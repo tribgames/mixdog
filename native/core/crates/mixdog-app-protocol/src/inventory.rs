@@ -742,6 +742,7 @@ pub static INVENTORY: &[(InventoryList, &str, Target)] = &[
     (InventoryList::Actions, "setHeartbeatEnabled", Target::Method("config/setHeartbeatEnabled")),
     (InventoryList::Actions, "setHeartbeatInterval", Target::Method("config/setHeartbeatInterval")),
     (InventoryList::Actions, "noteUserInput", Target::ClientNotification("client/activity")),
+    (InventoryList::Actions, "noteDraftProviders", Target::ClientNotification("client/draftRoute")),
     (InventoryList::Actions, "setReactionsEnabled", Target::Method("config/setReactionsEnabled")),
     (InventoryList::Actions, "setLeadAppearance", Target::Method("agent/setLeadAppearance")),
     (InventoryList::Actions, "setBotOrder", Target::Method("config/setBotOrder")),

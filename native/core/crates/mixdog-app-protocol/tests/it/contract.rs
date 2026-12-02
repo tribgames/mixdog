@@ -180,7 +180,7 @@ fn ds_all_1_every_inventory_name_is_mapped_once() {
         (InventoryList::Operations, "operations", 174),
         (InventoryList::Services, "services", 61),
         (InventoryList::Remote, "remote", 190),
-        (InventoryList::Actions, "actions", 305),
+        (InventoryList::Actions, "actions", 306),
     ];
     let methods: HashSet<&str> = CLIENT_METHODS.iter().map(|s| s.method).collect();
     let notifications: HashSet<&str> = SERVER_NOTIFICATIONS.iter().map(|s| s.method).collect();

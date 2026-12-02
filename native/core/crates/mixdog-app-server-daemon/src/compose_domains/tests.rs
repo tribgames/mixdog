@@ -558,6 +558,7 @@ fn every_method_of_the_domains_built_here_has_a_real_service() {
                         HeartbeatStore::new(mixdog_services::bots::state_json::StateJson::new(dir.join("heartbeat.json"), tokens.durability_io)),
                         Arc::new(mixdog_services::scheduler::SystemClock),
                     ),
+                    draft_routes: Arc::new(mixdog_core_domains::domains::client::NoopDraftRoute),
                     remote: remote(&dir.join("remote")),
                     local_target: Arc::new(NoDial),
                     connections_power: Arc::default(),

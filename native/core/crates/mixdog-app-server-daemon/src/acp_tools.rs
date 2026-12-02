@@ -471,6 +471,17 @@ impl OutsideAgents for AgentTurns {
         self.preset_of(header).is_some()
     }
 
+    fn reserve_standby(&self, thread: &ThreadId, header: &Header) -> Option<Box<dyn Send + Sync>> {
+        let provider = header
+            .get("pendingRoute")
+            .and_then(|route| route.get("provider"))
+            .and_then(Value::as_str)
+            .filter(|provider| !provider.is_empty())
+            .or_else(|| header.get("provider").and_then(Value::as_str).filter(|provider| !provider.is_empty()))?;
+        let preset = self.agents.preset_of_route(provider)?;
+        self.agents.reserve_standby(preset, thread).map(|hold| Box::new(hold) as Box<dyn Send + Sync>)
+    }
+
     /// An agent still being checked has no refusal yet: its own turn waits for the check. Nor has a route on a model of
     /// another preset of the agent, whatever this preset's state: its own turn refuses it naming that preset, and it does
     /// not hop to a fallback provider as a route on an agent that cannot run does.

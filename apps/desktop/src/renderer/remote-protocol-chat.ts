@@ -656,6 +656,10 @@ export const sharedFor = (scoped: ChatClient): ChatHostShared => {
       }),
       // `client/activity` is the desktop window's rate-limited presence ping; Node's phone never sent one.
       noteUserInput: () => undefined,
+      noteDraftProviders: (providers) => {
+        const normalized = [...new Set(providers.map((provider) => String(provider).trim()).filter(Boolean))].sort();
+        client.notify('client/draftRoute', { providers: normalized });
+      },
       respond: (id, answer) => client.respond(id as never, answer as never),
       pendingServerRequests: () => client.pendingServerRequests(),
     },

@@ -234,7 +234,7 @@ impl Agents {
         }
         if installed.is_none() {
             self.set_step(preset, check, Step::Installing);
-        } else if self.begin_update(preset, check) {
+        } else if self.prepare_update(preset, check).await {
             (self.parts.changed)();
         } else {
             return installed;

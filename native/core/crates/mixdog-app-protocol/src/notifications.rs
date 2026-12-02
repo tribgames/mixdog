@@ -345,6 +345,9 @@ pub enum ClientNotification {
     #[serde(rename = "client/activity")]
     #[cfg_attr(feature = "codegen", ts(rename = "client/activity"))]
     ClientActivity(crate::v2::host::ClientActivityParams),
+    #[serde(rename = "client/draftRoute")]
+    #[cfg_attr(feature = "codegen", ts(rename = "client/draftRoute"))]
+    ClientDraftRoute(crate::v2::host::ClientDraftRouteParams),
     #[serde(rename = "client/perfLog")]
     #[cfg_attr(feature = "codegen", ts(rename = "client/perfLog"))]
     ClientPerfLog(crate::v2::host::ClientPerfLogParams),
@@ -447,6 +450,7 @@ pub static CLIENT_NOTIFICATIONS: &[crate::common::NotificationSpec] = &[
     crate::common::NotificationSpec { method: "terminal/resize", params: "TerminalResizeParams", delivery: None },
     crate::common::NotificationSpec { method: "process/input", params: "ProcessInputParams", delivery: None },
     crate::common::NotificationSpec { method: "client/activity", params: "ClientActivityParams", delivery: None },
+    crate::common::NotificationSpec { method: "client/draftRoute", params: "ClientDraftRouteParams", delivery: None },
     crate::common::NotificationSpec { method: "client/perfLog", params: "ClientPerfLogParams", delivery: None },
     crate::common::NotificationSpec { method: "host/power", params: "HostPowerParams", delivery: None },
     crate::common::NotificationSpec { method: "host/update/report", params: "HostUpdateReportParams", delivery: None },

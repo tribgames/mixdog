@@ -16,6 +16,8 @@ mod rows;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use adapters::AcpDraftStandby;
+
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -159,6 +161,8 @@ pub struct DomainSeams {
     pub local: LocalSeams,
     /// The heartbeat's `UserActivity` (`noteUserInput`): WP-CHANNELS.
     pub user_activity: Arc<UserActivity>,
+    /// Reconciles ACP standby servers with active New Task draft providers (`client/draftRoute`).
+    pub draft_routes: Arc<dyn mixdog_core_domains::domains::client::DraftRouteSink>,
     /// The remote runtime (host/power suspend/resume, the bridge target): WP-REMOTE.
     pub remote: Arc<RemoteRuntime>,
     /// The bridge target that serves phones from this core (LocalDialer over the connection hub).
@@ -279,6 +283,8 @@ pub struct ComposedDomains {
     pub watcher: ConfigWatcher,
     /// Bind the built `Domains` once registered: the doctor reads its statuses through it.
     pub late: Arc<LateDomains>,
+    /// Call connection_closed(id) when a connection closes.
+    pub client: Arc<mixdog_core_domains::domains::client::ClientService>,
     /// Call connection_closed(id) when a connection closes.
     pub system: Arc<mixdog_spawn::service::SystemService>,
     pub host: Arc<mixdog_core_domains::domains::host::HostService>,
@@ -459,6 +465,7 @@ pub async fn compose_domains_post(inputs: &DomainInputs, post: PostSeams, pre: P
         tool_modules,
         watcher,
         late,
+        client: rows.client,
         system: rows.system,
         host: rows.host,
         extensions,

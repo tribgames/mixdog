@@ -65,6 +65,10 @@ function laneOf(client: Client) {
         ],
       }),
       noteUserInput: () => undefined,
+      noteDraftProviders: (providers) => {
+        const normalized = [...new Set(providers.map((provider) => String(provider).trim()).filter(Boolean))].sort();
+        client.notify('client/draftRoute', { providers: normalized });
+      },
       respond: (id, answer) => client.respond(id, answer as never),
       pendingServerRequests: () => client.pendingServerRequests(),
     },

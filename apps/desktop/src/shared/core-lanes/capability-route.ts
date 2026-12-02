@@ -38,6 +38,7 @@ export interface CapabilityProtocol {
   call(method: string, params: unknown): Promise<unknown>;
   snapshot(): DesktopSectionsSnapshot;
   noteUserInput(at: number): void;
+  noteDraftProviders(providers: readonly string[]): void;
   respond(
     id: string | number,
     answer:
@@ -302,6 +303,10 @@ const callCapability = async (
     protocol.noteUserInput(args[0] as number);
     return { ok: true };
   }
+  if (capability === 'noteDraftProviders') {
+    protocol.noteDraftProviders(args[0] as readonly string[]);
+    return { ok: true };
+  }
   // A call without a session reaches here only with its control thread (`send`); one whose op has no thread names none.
   const thread = sessionId;
   // `retryFailedTurn(sessionId, turnKey)` names its thread as its first argument; left out, it is the one addressed.
@@ -373,7 +378,12 @@ export function createCapabilityLane({ protocol }: { protocol: CapabilityProtoco
   /** A call of the control session (`invokeControlResult`, session-host-transport.ts): it names a control thread the client holds,
    *  whatever happened to the socket since the thread was started; one that fails is that call's failure and nothing more. */
   const send = async (capability: string, args: readonly unknown[], sessionId?: string): Promise<unknown> => {
-    if (sessionId || capability === 'noteUserInput' || !usesCallSession(capability, args))
+    if (
+      sessionId ||
+      capability === 'noteUserInput' ||
+      capability === 'noteDraftProviders' ||
+      !usesCallSession(capability, args)
+    )
       return callCapability(request, protocol, capability, args, sessionId);
     return callCapability(request, protocol, capability, args, await controlThread());
   };

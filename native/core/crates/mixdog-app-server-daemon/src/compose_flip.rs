@@ -2625,6 +2625,7 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
             voice_prompt: Some(Arc::new(DirectoryVoicePromptSource(late.clone()))),
         },
         user_activity: user_activity.clone(),
+        draft_routes: Arc::new(crate::compose_domains::AcpDraftStandby::new(acp_agents.clone())),
         remote: built_remote.runtime.clone(),
         connections_power: connections_power.clone(),
         local_target: late_dialer.clone(), // bound by `serving::start` once the connection hub exists (true cycle: hub is built after compose)
@@ -6263,6 +6264,7 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
             .with_owner(built_remote.runtime.clone())
             .with_owner(computer.scope_reports.clone())
             .with_owner(composed.host.clone())
+            .with_owner(composed.client.clone())
             .with_owner(composed.setup_requests.clone()),
         )
         .map_err(|_| ComposeError::AlreadyBound("connection owners"))?;

@@ -690,6 +690,7 @@
   "setHeartbeatEnabled",
   "setHeartbeatInterval",
   "noteUserInput",
+  "noteDraftProviders",
   "setReactionsEnabled",
   "setLeadAppearance",
   "setBotOrder",

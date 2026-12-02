@@ -266,7 +266,7 @@ pub(crate) struct Slot {
     pub(crate) running: Option<Running>,
     fault: Option<(Action, String)>,
     /// Sessions being started on the CLI: it is not replaced under them.
-    starting: usize,
+    pub(crate) starting: usize,
     /// What the last check that opened a session learned of the signed-in account.
     pub(crate) account: Account,
     /// The quota reads running on the CLI, by id: the feature's switch and a sign-out end every one.
@@ -332,6 +332,12 @@ impl Slot {
 pub(crate) struct Starting {
     agents: Arc<Agents>,
     preset: String,
+}
+
+impl Starting {
+    pub(crate) fn new(agents: Arc<Agents>, preset: String) -> Self {
+        Self { agents, preset }
+    }
 }
 
 impl Drop for Starting {
@@ -712,17 +718,44 @@ impl Agents {
         }
     }
 
+    /// Reaps any idle standby server when no active session/start blocks an update, then claims the update slot.
+    pub(crate) async fn prepare_update(&self, preset: &AgentPreset, check: u64) -> bool {
+        let blocked = {
+            let slots = lock(&self.slots);
+            slots.get(&preset.id).is_none_or(|slot| slot.starting > 0)
+                || lock(&self.sessions).values().any(|session| session.preset.id == preset.id && !session.connection.exited().is_cancelled())
+                || lock(&self.shared).contains_key(&preset.id)
+                || self.has_active_own_server_of(&preset.id)
+                || self.draining_of(&preset.id)
+                || lock(&self.stops).iter().any(|stop| {
+                    !stop.handle.is_finished()
+                        && stop.preset.as_deref().is_none_or(|id| id == preset.id)
+                        && !stop.owner.as_ref().is_some_and(crate::host::OwnHostOwner::is_standby)
+                })
+        };
+        if blocked {
+            return false;
+        }
+        self.await_standby_stops(&preset.id).await;
+        self.begin_update(preset, check)
+    }
+
     /// Whether the program may be replaced now: no session's agent runs on it, none is being started or waits for the
     /// check to start, no server of it runs, starts or is still ending, and no sign-in runs on it.
+    /// Holds `self.slots` across the usage checks so `standby_program` / `hold_program` cannot acquire+drop `starting`
+    /// while inserting a new `OwnHostSlot::Starting` between `in_use` and `slot.starting == 0`.
     pub(crate) fn begin_update(&self, preset: &AgentPreset, check: u64) -> bool {
+        let mut slots = lock(&self.slots);
+        let Some(slot) = slots.get_mut(&preset.id) else { return false };
+        if slot.starting > 0 {
+            return false;
+        }
         let in_use = lock(&self.sessions).values().any(|session| session.preset.id == preset.id && !session.connection.exited().is_cancelled())
             || lock(&self.shared).contains_key(&preset.id)
             || self.has_own_server_of(&preset.id)
             || self.draining_of(&preset.id)
             || lock(&self.stops).iter().any(|stop| !stop.handle.is_finished() && stop.preset.as_deref().is_none_or(|id| id == preset.id));
-        let mut slots = lock(&self.slots);
-        let Some(slot) = slots.get_mut(&preset.id) else { return false };
-        if in_use || slot.starting > 0 {
+        if in_use {
             return false;
         }
         match slot.running.as_mut().filter(|running| running.id == check) {
@@ -754,7 +787,7 @@ impl Agents {
             (Err(Fault::NotFound), None, _) if plan == Plan::Install => {
                 self.set_fault(preset, Some((Action::Install, format!("{} has no installer for this system", preset.label))));
             }
-            (Ok(found), _, Some(update)) if plan != Plan::Look && self.begin_update(preset, check) => {
+            (Ok(found), _, Some(update)) if plan != Plan::Look && self.prepare_update(preset, check).await => {
                 (self.parts.changed)();
                 // A failed update leaves the CLI that was there, which the check goes on with.
                 let updated = succeeded(run_within(&self.parts.processes, Self::plain(&found.program, update, cwd), UPKEEP_LIMIT).await);
@@ -1012,6 +1045,7 @@ impl Agents {
             && self.keep_told(preset, probed, epoch, Some(sign_in)).await
         {
             (self.parts.changed)();
+            self.warm_demanded_standby(preset);
             return;
         }
         {
@@ -1133,6 +1167,7 @@ impl Agents {
             *epoch += 1;
             *epoch
         };
+        self.release_standby(&preset.id);
         self.write_told(preset, None).await;
         if let Some(slot) = lock(&self.slots).get_mut(&preset.id) {
             if let Some(running) = slot.running.take() {
@@ -1265,7 +1300,12 @@ impl Agents {
             // before the first check never started); one found signed out has no account to keep a reading of.
             match event {
                 Some(AccountEvent::Left) => agents.account_left(&preset.id, AccountEvent::Left),
-                Some(event) => agents.tell(&preset.id, event),
+                Some(event) => {
+                    agents.tell(&preset.id, event);
+                    if event == AccountEvent::Askable {
+                        agents.warm_demanded_standby(&preset);
+                    }
+                }
                 None => {}
             }
             let _ = finished.send(true);
@@ -1289,6 +1329,7 @@ impl Agents {
         for preset in &self.parts.presets {
             self.share_check(&mut lock(&self.slots), preset, Plan::Refresh);
         }
+        self.warm_all_demanded_standbys();
         (self.parts.changed)();
     }
 
@@ -1512,6 +1553,9 @@ impl Agents {
             for (_, read) in slot.usage_reads.drain(..) {
                 read.cancel();
             }
+        }
+        if event == AccountEvent::Left {
+            self.release_standby(preset_id);
         }
         self.tell(preset_id, event);
     }

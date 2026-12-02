@@ -5528,6 +5528,14 @@
     },
     {
       "list": "actions",
+      "name": "noteDraftProviders",
+      "target": {
+        "kind": "clientNotification",
+        "target": "client/draftRoute"
+      }
+    },
+    {
+      "list": "actions",
       "name": "setReactionsEnabled",
       "target": {
         "kind": "method",

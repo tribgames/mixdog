@@ -465,6 +465,7 @@ export const CAPABILITY_ARITY = {
   setHeartbeatEnabled: [1, 1],
   setHeartbeatInterval: [1, 1],
   noteUserInput: [1, 1],
+  noteDraftProviders: [1, 1],
   getReactionSettings: [0, 0],
   setReactionsEnabled: [1, 1],
   getToolModuleSettings: [0, 0],
@@ -1518,6 +1519,12 @@ function validateSettingCapabilityArgs(capability: DesktopCapability, args: read
   }
   if (capability === 'noteUserInput' && (typeof args[0] !== 'number' || !Number.isFinite(args[0]) || args[0] <= 0)) {
     throw new TypeError('noteUserInput requires a positive time in milliseconds.');
+  }
+  if (capability === 'noteDraftProviders') {
+    if (!Array.isArray(args[0]) || args[0].length > 32) {
+      throw new TypeError('noteDraftProviders requires an array of provider ids.');
+    }
+    for (const provider of args[0]) requiredString(provider, 'draft provider id', 128);
   }
   if (capability === 'setHeartbeatInterval' && !HEARTBEAT_INTERVAL_CHOICES.includes(args[0] as number)) {
     throw new TypeError(`setHeartbeatInterval requires ${HEARTBEAT_INTERVAL_CHOICES.join(', ')} minutes.`);

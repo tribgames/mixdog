@@ -21,6 +21,13 @@ pub trait ConnectionOwner: Send + Sync {
     fn connection_closed(&self, connection: ConnectionId);
 }
 
+impl ConnectionOwner for mixdog_core_domains::domains::client::ClientService {
+    /// Draft provider standby demands held by the connection.
+    fn connection_closed(&self, connection: ConnectionId) {
+        mixdog_core_domains::domains::client::ClientService::connection_closed(self, connection);
+    }
+}
+
 impl ConnectionOwner for mixdog_core_domains::domains::host::HostService {
     fn connection_closed(&self, connection: ConnectionId) {
         mixdog_core_domains::domains::host::HostService::connection_closed(self, connection);
@@ -240,5 +247,44 @@ mod tests {
         assert_eq!(*recorder.0.lock().unwrap(), vec![ConnectionId(6), ConnectionId(5)], "every owner is told, once per close");
         terminal.tabs().dispose_all();
         mixdog_rt::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    #[test]
+    fn connection_owners_releases_client_draft_route_on_close() {
+        use mixdog_core_domains::domains::client::AppInputSink;
+        use mixdog_core_domains::domains::client::ClientService;
+        use mixdog_core_domains::domains::client::DraftRouteSink;
+        use mixdog_core_domains::domains::client::PerfSink;
+
+        #[derive(Default)]
+        struct Sink {
+            syncs: Mutex<Vec<Vec<String>>>,
+        }
+        impl AppInputSink for Sink {
+            fn note_user_input(&self, _at_ms: i64) {}
+        }
+        impl PerfSink for Sink {
+            fn line(&self, _line: &str) {}
+        }
+        impl DraftRouteSink for Sink {
+            fn sync_providers(&self, providers: &[String]) {
+                self.syncs.lock().unwrap().push(providers.to_vec());
+            }
+        }
+
+        let sink = Arc::new(Sink::default());
+        let client = ClientService::new(sink.clone(), sink.clone(), sink.clone());
+        let owners = ConnectionOwners::of(vec![client.clone()]);
+
+        client.notify(Method("client/draftRoute"), json!({ "providers": ["acp-antigravity"] }), ConnectionId(11));
+        assert_eq!(*sink.syncs.lock().unwrap(), vec![vec!["acp-antigravity".to_owned()]]);
+
+        // Unrelated connection closing leaves connection 11's demand intact.
+        owners.connection_closed(ConnectionId(12));
+        assert_eq!(sink.syncs.lock().unwrap().len(), 1);
+
+        // Connection 11 closing releases its demand through ConnectionOwners.
+        owners.connection_closed(ConnectionId(11));
+        assert_eq!(*sink.syncs.lock().unwrap(), vec![vec!["acp-antigravity".to_owned()], Vec::<String>::new()]);
     }
 }

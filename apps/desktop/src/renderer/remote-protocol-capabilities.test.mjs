@@ -55,7 +55,9 @@ async function phoneClient(voice) {
         });
       } else if (request.method === 'voice/getVoiceStatus') {
         conn.serverSend({ id: request.id, result: voice });
-      } else conn.serverSend({ id: request.id, result: {} });
+      } else if (request.id !== undefined) {
+        conn.serverSend({ id: request.id, result: {} });
+      }
     }
   })();
   return { client: await connecting, sent };
@@ -159,4 +161,26 @@ test('a read capability is answered with its value alone: the session state is n
   const change = await invokePhoneCapability(host, { capability: 'setFast', args: [true] }, false);
   assert.ok('snapshot' in change, 'a change answers with the session state');
   assert.ok(sent.some((request) => request.method === 'thread/read'));
+});
+
+test('noteDraftProviders over the remote capability lane transmits client/draftRoute notifications', async () => {
+  const { client, sent } = await phoneClient({});
+  const host = { ctx: {}, client: () => client, declareLane() {} };
+
+  const warm = await adapter.calls.invokeCapability(
+    [{ capability: 'noteDraftProviders', args: [[' acp-antigravity ', 'acp-antigravity']] }],
+    host
+  );
+  assert.deepEqual(warm.value, { ok: true });
+  const clear = await adapter.calls.invokeCapability([{ capability: 'noteDraftProviders', args: [[]] }], host);
+  assert.deepEqual(clear.value, { ok: true });
+
+  // Flush the mock network reader loop by issuing one RPC round trip.
+  await adapter.calls.invokeCapability([{ capability: 'getVoiceStatus', args: [] }], host);
+
+  const draftNotifications = sent.filter((frame) => frame.method === 'client/draftRoute');
+  assert.deepEqual(draftNotifications, [
+    { method: 'client/draftRoute', params: { providers: ['acp-antigravity'] } },
+    { method: 'client/draftRoute', params: { providers: [] } },
+  ]);
 });

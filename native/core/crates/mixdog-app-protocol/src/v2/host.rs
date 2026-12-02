@@ -1162,6 +1162,13 @@ pub struct ClientActivityParams {
     pub at: i64,
 }
 
+/// `client/draftRoute`: sent when a client's active New Task draft selects or releases ACP providers.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "codegen", derive(schemars::JsonSchema, ts_rs::TS))]
+pub struct ClientDraftRouteParams {
+    pub providers: Vec<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "codegen", derive(schemars::JsonSchema, ts_rs::TS))]
 pub struct ClientPerfLogParams {

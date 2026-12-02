@@ -61,6 +61,7 @@ fn installed_version(path: &std::path::Path) -> String {
 pub(super) struct Rows {
     pub services: Vec<Arc<dyn DomainService>>,
     pub transfer_sources: Vec<Arc<dyn TransferSource>>,
+    pub client: Arc<ClientService>,
     pub system: Arc<mixdog_spawn::service::SystemService>,
     pub host: Arc<HostService>,
     /// The one update service: `setup` `set_auto_update` answers its `getUpdateSettings()`.
@@ -81,7 +82,8 @@ pub(super) async fn build(
     let mut transfer_sources: Vec<Arc<dyn TransferSource>> = Vec::new();
 
     let perf = StderrPerf::new(inputs.env.as_ref()("MIXDOG_DESKTOP_PERF").as_deref() == Some("1"));
-    services.push(ClientService::new(Arc::new(ActivityInput::new(seams.user_activity.clone())), Arc::new(perf)));
+    let client = ClientService::new(Arc::new(ActivityInput::new(seams.user_activity.clone())), Arc::new(perf), seams.draft_routes.clone());
+    services.push(client.clone());
 
     let power = Arc::new(RemotePower::new(seams.remote.clone(), seams.local_target.clone()));
     // network-watch.ts: the leg redials at once when the machine comes back online or its addresses change (the old main process reported
@@ -169,7 +171,7 @@ pub(super) async fn build(
 
     let system = mixdog_spawn::service::SystemService::new(inputs.scoped_feeds.clone());
     services.push(system.clone());
-    Ok(Rows { services, transfer_sources, system, host, update, package_version: current_version })
+    Ok(Rows { services, transfer_sources, client, system, host, update, package_version: current_version })
 }
 
 #[cfg(test)]

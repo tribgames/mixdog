@@ -26,6 +26,7 @@ use mixdog_core_config::workflow::WorkflowConfig;
 use mixdog_core_domains::domains::Domains;
 use mixdog_core_domains::domains::ai_admin::provider_status::ProviderRoster;
 use mixdog_core_domains::domains::client::AppInputSink;
+use mixdog_core_domains::domains::client::DraftRouteSink;
 use mixdog_core_domains::domains::diagnostics::DoctorSources;
 use mixdog_core_domains::domains::diagnostics::Probe;
 use mixdog_core_domains::domains::diagnostics::ProbeFailed;
@@ -43,6 +44,21 @@ use mixdog_tools::orch::util::PortError;
 use serde_json::Map;
 use serde_json::Value;
 use serde_json::json;
+
+/// Reconciles ACP standby servers with the providers demanded by active New Task drafts.
+pub(crate) struct AcpDraftStandby(Arc<mixdog_acp::agents::Agents>);
+
+impl AcpDraftStandby {
+    pub(crate) fn new(agents: Arc<mixdog_acp::agents::Agents>) -> Self {
+        Self(agents)
+    }
+}
+
+impl DraftRouteSink for AcpDraftStandby {
+    fn sync_providers(&self, providers: &[String]) {
+        self.0.sync_standby(providers);
+    }
+}
 
 /// `getProviderAccounts(provider)` of the setup tool: the provider admin's roster read.
 pub(super) struct RosterAccounts(pub(super) Arc<dyn ProviderRoster>);

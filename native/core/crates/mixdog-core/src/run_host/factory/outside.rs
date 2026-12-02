@@ -199,6 +199,11 @@ async fn commit_hidden_message(port: &RunPort, rows: &StoredRows, message: &Agen
 pub trait OutsideAgents: Send + Sync + 'static {
     /// The route `header` names is one of these agents'.
     fn serves(&self, header: &Header) -> bool;
+    /// Atomically reserves any prewarmed standby server for `thread`'s accepted turn before `turn/start`
+    /// returns its ACK; dropping the returned guard releases the reservation if the turn ends before claiming it.
+    fn reserve_standby(&self, _thread: &ThreadId, _header: &Header) -> Option<Box<dyn Send + Sync>> {
+        None
+    }
     /// The agent of the route `header` names cannot run now (turned off, not installed, signed out, failed to start):
     /// what it says why. `None` for an agent that can run, and for one whose turn waits for it.
     fn refusal(&self, _header: &Header) -> Option<String> {

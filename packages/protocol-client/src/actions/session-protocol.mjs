@@ -269,6 +269,7 @@ export const SESSION_CONFIGURE_ACTIONS = Object.freeze([
   'setHeartbeatEnabled',
   'setHeartbeatInterval',
   'noteUserInput',
+  'noteDraftProviders',
   'setReactionsEnabled',
   'setLeadAppearance',
   'setBotOrder',

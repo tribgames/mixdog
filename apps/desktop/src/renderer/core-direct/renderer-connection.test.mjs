@@ -287,6 +287,76 @@ test('activity_rate_limited', async () => {
   assert.equal(client.calls.filter((c) => c.notify === 'client/activity').length, 2);
 });
 
+test('draft_providers_dedup_release_and_resync_on_reconnect', async () => {
+  const clients = [];
+  const connection = createRendererConnection({
+    open: async () => {
+      const next = fakeClient();
+      clients.push(next);
+      return next;
+    },
+  });
+  await connection.start();
+  const first = clients[0];
+
+  // Initial empty set sends nothing; non-empty sends once and deduplicates repeats/reordering.
+  connection.noteDraftProviders([]);
+  connection.noteDraftProviders(['acp-antigravity']);
+  connection.noteDraftProviders([' acp-antigravity ', 'acp-antigravity']);
+  assert.deepEqual(
+    first.calls.filter((c) => c.notify === 'client/draftRoute'),
+    [{ notify: 'client/draftRoute', params: { providers: ['acp-antigravity'] } }]
+  );
+
+  // Reconnecting the same client re-sends the active draft providers once ready again.
+  first.emit({ type: 'status', status: { state: 'reconnecting', attempt: 1 } });
+  first.emit({ type: 'status', status: { state: 'ready' } });
+  assert.deepEqual(
+    first.calls.filter((c) => c.notify === 'client/draftRoute'),
+    [
+      { notify: 'client/draftRoute', params: { providers: ['acp-antigravity'] } },
+      { notify: 'client/draftRoute', params: { providers: ['acp-antigravity'] } },
+    ]
+  );
+
+  // Reopening with a new client replays the active demand on the new handshake.
+  await connection.reopen();
+  const second = clients[1];
+  assert.deepEqual(
+    second.calls.filter((c) => c.notify === 'client/draftRoute'),
+    [{ notify: 'client/draftRoute', params: { providers: ['acp-antigravity'] } }]
+  );
+
+  // Clearing sends [] once and deduplicates subsequent empty updates.
+  connection.noteDraftProviders([]);
+  connection.noteDraftProviders([]);
+  assert.deepEqual(
+    second.calls.filter((c) => c.notify === 'client/draftRoute'),
+    [
+      { notify: 'client/draftRoute', params: { providers: ['acp-antigravity'] } },
+      { notify: 'client/draftRoute', params: { providers: [] } },
+    ]
+  );
+
+  // Clearing desired providers while disconnected prevents replaying stale demand on reconnect.
+  connection.noteDraftProviders(['acp-antigravity']);
+  const countBeforeDrop = second.calls.filter((c) => c.notify === 'client/draftRoute').length;
+  second.emit({ type: 'status', status: { state: 'reconnecting', attempt: 1 } });
+  connection.noteDraftProviders([]);
+  assert.equal(
+    second.calls.filter((c) => c.notify === 'client/draftRoute').length,
+    countBeforeDrop,
+    'clearing while disconnected must not transmit until ready'
+  );
+  second.emit({ type: 'status', status: { state: 'ready' } });
+  assert.equal(
+    second.calls.filter((c) => c.notify === 'client/draftRoute').length,
+    countBeforeDrop,
+    'reconnecting after clearing while disconnected must not replay stale ACP provider'
+  );
+  await connection.close();
+});
+
 const absent = Object.assign(new Error('x'), {
   detail: { kind: 'rpc', code: -32602, data: { reason: 'invalidParams' } },
 });

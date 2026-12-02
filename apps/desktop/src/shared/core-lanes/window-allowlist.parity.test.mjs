@@ -37,6 +37,7 @@ const NO_REQUEST_CAPABILITIES = [
   'listProviders',
   'listWorkflows',
   'noteUserInput',
+  'noteDraftProviders',
 ];
 
 /** Argument lists that reach the branches of a router: none, an object, strings, and the action shapes the goal call takes. */
@@ -180,8 +181,8 @@ test('every capability resolves, and none to a host-role method', () => {
   assert.deepEqual(unresolved.sort(), [...NO_REQUEST_CAPABILITIES].sort());
   for (const capability of unresolved) {
     assert.ok(
-      capability === 'noteUserInput' || isSectionCapability(capability),
-      `${capability} resolves to nothing and is neither a section nor the activity notification`
+      capability === 'noteUserInput' || capability === 'noteDraftProviders' || isSectionCapability(capability),
+      `${capability} resolves to nothing and is neither a section nor a client notification`
     );
   }
 });

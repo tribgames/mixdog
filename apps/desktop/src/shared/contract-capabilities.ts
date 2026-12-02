@@ -33,6 +33,7 @@ export const DESKTOP_CAPABILITIES = [
   // setHeartbeatInterval(minutes): minutes between Mixy's heartbeat checks, one of a fixed set.
   'setHeartbeatInterval',
   'noteUserInput',
+  'noteDraftProviders',
   'getReactionSettings',
   'setReactionsEnabled',
   'getToolModuleSettings',

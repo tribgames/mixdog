@@ -11672,8 +11672,6 @@ async fn per_session_server_back_to_back_search_and_image_serialize_stopping_tre
 /// remaining after the grace period, and must remove the unpack folder afterward.
 #[tokio::test]
 async fn per_session_server_graceful_close_awaits_and_reaps_helper_outliving_root() {
-    use mixdog_core_api::domain::process::ProcessManager as _;
-
     // 1. Helper outlives root briefly (300 ms, within grace) while holding an unpacked file: stop awaits the helper
     // and then removes the temp dir cleanly.
     {
@@ -11736,5 +11734,219 @@ async fn per_session_server_graceful_close_awaits_and_reaps_helper_outliving_roo
         assert!(!world.processes.tree_alive(conn.handle()), "job/containment must be empty after kill_tree");
         assert!(world.server_temps().iter().all(|temp| !exists(temp)), "unpack temp dir removed once helper was killed");
         within("hang world shutdown", world.agents.shutdown()).await;
+    }
+}
+
+/// Prewarming standby for `ProcessScope::PerSessionServer` caps at 1 server tree, `start_ahead` stays a no-op,
+/// claiming a ready standby skips spawn + `initialize` without auto-spawning a replacement, additional concurrent
+/// sessions cold-start normally, and ephemeral (`search`) runs never claim standby.
+#[tokio::test]
+async fn per_session_server_standby_cap_one_and_claim_skips_spawn_and_initialize() {
+    use mixdog_tools::web::AcpSearchBackend;
+    use mixdog_tools::web::AcpSearchRequest;
+
+    let pid_dir = tempfile::tempdir().expect("standby cap pid dir");
+    let pid_dir_str = pid_dir.path().to_string_lossy().into_owned();
+    let world = World::official(&[("FAKE_AGENT_CHILD_PID_DIR", &pid_dir_str)]);
+    let _ = world.checked().await;
+
+    // Repeated warm_standby / sync_standby calls and start_ahead must spawn at most 1 standby server tree.
+    world.agents.warm_standby(&world.preset);
+    world.agents.warm_standby(&world.preset);
+    world.agents.sync_standby(&[world.preset.provider.clone()]);
+    world.agents.start_ahead(&ThreadId::from("sess_ahead_noop"), &world.preset);
+
+    world.logs("initialize").await;
+    within("standby tree recorded", async {
+        while recorded_server_trees(pid_dir.path()).is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    assert_eq!(world.logged("start acp"), 1, "standby cap must stay 1: {:?}", world.log());
+    assert_eq!(world.logged("initialize"), 1, "standby initializes once: {:?}", world.log());
+    assert_eq!(recorded_server_trees(pid_dir.path()).len(), 1);
+
+    // Thread A claims the ready standby: no second spawn or initialize occurs, and no replacement standby auto-spawns.
+    let a = ThreadId::from("sess_standby_a");
+    assert!(world.answer_in(&a, &world.folder("a"), "whoami").await.starts_with("session=sess-1 "));
+    assert_eq!(world.logged("start acp"), 1, "claiming ready standby skipped spawn: {:?}", world.log());
+    assert_eq!(world.logged("initialize"), 1, "claiming ready standby skipped initialize: {:?}", world.log());
+    assert_eq!(recorded_server_trees(pid_dir.path()).len(), 1);
+
+    // Thread B cold-starts normally because claiming A did not auto-spawn another standby.
+    let b = ThreadId::from("sess_standby_b");
+    assert!(world.answer_in(&b, &world.folder("b"), "whoami").await.starts_with("session=sess-1 "));
+    assert_eq!(world.logged("start acp"), 2, "second concurrent session cold-started: {:?}", world.log());
+    assert_eq!(world.logged("initialize"), 2, "{:?}", world.log());
+
+    // Prewarm a fresh standby (#3), then run ephemeral search: search must never claim standby #3 (it spawns #4),
+    // leaving standby #3 ready for Thread C without spawning #5.
+    world.agents.warm_standby(&world.preset);
+    within("standby #3 initialized", async {
+        while world.logged("initialize") < 3 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    let search = mixdog_acp::search::AgentWebSearch::new(world.agents.clone());
+    let search_reply = within(
+        "ephemeral search",
+        search.search(
+            AcpSearchRequest {
+                provider: world.preset.provider.clone(),
+                model: "default".into(),
+                effort: None,
+                query: "whoami".into(),
+                site: None,
+                locale: None,
+                max_results: 5,
+                context_size: "low".into(),
+            },
+            &CancellationToken::new(),
+        ),
+    )
+    .await
+    .expect("ephemeral search");
+    assert!(!search_reply.answer.is_empty());
+    assert_eq!(world.logged("start acp"), 4, "ephemeral search spawned its own tree without claiming standby: {:?}", world.log());
+
+    let c = ThreadId::from("sess_standby_c");
+    assert!(world.answer_in(&c, &world.folder("c"), "whoami").await.starts_with("session=sess-1 "));
+    assert_eq!(world.logged("start acp"), 4, "thread C claimed untouched standby #3: {:?}", world.log());
+    assert_eq!(world.logged("initialize"), 4, "{:?}", world.log());
+
+    within("shutdown", world.agents.shutdown()).await;
+    for tree in recorded_server_trees(pid_dir.path()) {
+        wait_tree_reaped("standby cap test tree reaped", tree).await;
+    }
+    assert!(world.server_temps().iter().all(|temp| !exists(temp)));
+}
+
+/// Opening a `ProcessScope::PerSessionServer` thread session while standby `initialize` is still in flight adopts
+/// that in-flight standby instead of spawning a duplicate server tree.
+#[tokio::test]
+async fn per_session_server_standby_in_flight_adoption_avoids_double_spawn() {
+    let pid_dir = tempfile::tempdir().expect("standby inflight pid dir");
+    let pid_dir_str = pid_dir.path().to_string_lossy().into_owned();
+    let world = World::official(&[("FAKE_AGENT_HOLD_INIT", "1"), ("FAKE_AGENT_CHILD_PID_DIR", &pid_dir_str)]);
+    let _ = world.checked().await;
+
+    world.agents.warm_standby(&world.preset);
+    let held_init = within("standby reaches held initialize", world.events.told("held initialize")).await;
+    assert_eq!(world.logged("start acp"), 1, "{:?}", world.log());
+
+    let a = ThreadId::from("sess_standby_adopt");
+    let adopt_dir = world.folder("adopt");
+    let surface = Surface::default();
+    let turn = world.prompt_in(&a, &adopt_dir, &surface, "whoami", None, CancellationToken::new());
+    tokio::pin!(turn);
+    tokio::select! {
+        end = &mut turn => panic!("turn finished while adopted standby initialize was still held: {end:?}"),
+        () = tokio::time::sleep(Duration::from_millis(80)) => {}
+    }
+    assert_eq!(world.logged("start acp"), 1, "adopting in-flight standby must not spawn a second server: {:?}", world.log());
+
+    // Releasing held initialize completes thread A on the single adopted server tree.
+    drop(held_init);
+    let end = within("adopted turn completes", &mut turn).await;
+    assert!(completed_text(&end).starts_with("session=sess-1 "), "{end:?}");
+    assert_eq!(world.logged("start acp"), 1, "{:?}", world.log());
+    assert_eq!(world.logged("initialize"), 1, "{:?}", world.log());
+    assert_eq!(recorded_server_trees(pid_dir.path()).len(), 1);
+
+    within("shutdown", world.agents.shutdown()).await;
+    for tree in recorded_server_trees(pid_dir.path()) {
+        wait_tree_reaped("adopted standby tree reaped", tree).await;
+    }
+    assert!(world.server_temps().iter().all(|temp| !exists(temp)));
+}
+
+/// Releasing an unused standby immediately tears down its process tree and removes its unpack temp directory.
+#[tokio::test]
+async fn per_session_server_standby_release_reaps_process_and_temp_dir() {
+    let pid_dir = tempfile::tempdir().expect("standby release pid dir");
+    let pid_dir_str = pid_dir.path().to_string_lossy().into_owned();
+    let world = World::official(&[("FAKE_AGENT_CHILD_PID_DIR", &pid_dir_str)]);
+    let _ = world.checked().await;
+
+    world.agents.sync_standby(&[world.preset.provider.clone()]);
+    world.logs("initialize").await;
+    within("standby tree recorded", async {
+        while recorded_server_trees(pid_dir.path()).is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    let trees = recorded_server_trees(pid_dir.path());
+    assert_eq!(trees.len(), 1);
+    let temps = world.server_temps();
+    assert!(!temps.is_empty() && temps.iter().any(|temp| exists(temp)), "standby created unpack temp dir");
+
+    world.agents.sync_standby(&[]);
+    wait_tree_reaped("released standby tree reaped", trees[0]).await;
+    within("standby unpack temp dir removed", async {
+        while world.server_temps().iter().any(|temp| exists(temp)) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    within("shutdown", world.agents.shutdown()).await;
+}
+
+/// Sign-out and shutdown both reap any unclaimed standby server tree and its unpack temp directory.
+#[tokio::test]
+async fn per_session_server_standby_reaped_on_sign_out_and_shutdown() {
+    // 1. Sign-out reaps standby tree and temp dir.
+    {
+        let pid_dir = tempfile::tempdir().expect("standby signout pid dir");
+        let pid_dir_str = pid_dir.path().to_string_lossy().into_owned();
+        let world = World::official(&[("FAKE_AGENT_CHILD_PID_DIR", &pid_dir_str)]);
+        let _ = world.checked().await;
+
+        world.agents.warm_standby(&world.preset);
+        world.logs("initialize").await;
+        within("standby tree recorded before sign_out", async {
+            while recorded_server_trees(pid_dir.path()).is_empty() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await;
+        let trees = recorded_server_trees(pid_dir.path());
+        assert_eq!(trees.len(), 1);
+
+        within("sign_out completes", world.agents.sign_out(&world.preset)).await.expect("sign_out");
+        wait_tree_reaped("standby tree reaped on sign_out", trees[0]).await;
+        within("standby temp dir removed on sign_out", async {
+            while world.server_temps().iter().any(|temp| exists(temp)) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await;
+        within("sign_out world shutdown", world.agents.shutdown()).await;
+    }
+
+    // 2. Shutdown reaps standby tree and temp dir.
+    {
+        let pid_dir = tempfile::tempdir().expect("standby shutdown pid dir");
+        let pid_dir_str = pid_dir.path().to_string_lossy().into_owned();
+        let world = World::official(&[("FAKE_AGENT_CHILD_PID_DIR", &pid_dir_str)]);
+        let _ = world.checked().await;
+
+        world.agents.warm_standby(&world.preset);
+        world.logs("initialize").await;
+        within("standby tree recorded before shutdown", async {
+            while recorded_server_trees(pid_dir.path()).is_empty() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await;
+        let trees = recorded_server_trees(pid_dir.path());
+        assert_eq!(trees.len(), 1);
+
+        within("shutdown reaps standby", world.agents.shutdown()).await;
+        wait_tree_reaped("standby tree reaped on shutdown", trees[0]).await;
+        assert!(world.server_temps().iter().all(|temp| !exists(temp)));
     }
 }

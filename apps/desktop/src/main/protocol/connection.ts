@@ -181,6 +181,8 @@ export interface ProtocolConnection {
   sendBinary(frame: Uint8Array): void;
   /** The user operated this app (`input` event). Sends `client/activity` unless one went out within the minute. */
   noteUserInput(at: number): void;
+  /** The ACP providers demanded by currently visible New Task drafts (`client/draftRoute`). */
+  noteDraftProviders(providers: readonly string[]): void;
   close(): Promise<void>;
 }
 
@@ -192,6 +194,18 @@ const isAbsentFeed = (error: unknown): boolean => {
 
 const toStatus = (state: string): DesktopProtocolStatus =>
   state === 'ready' || state === 'closed' ? state : 'reconnecting';
+
+const normalizeDraftProviders = (providers: readonly string[]): string[] => {
+  const unique = new Set<string>();
+  for (const provider of providers) {
+    const trimmed = String(provider || '').trim();
+    if (trimmed) unique.add(trimmed);
+  }
+  return [...unique].sort();
+};
+
+const sameStringList = (a: readonly string[], b: readonly string[]): boolean =>
+  a.length === b.length && a.every((value, index) => value === b[index]);
 
 export function createProtocolConnection({ open, log }: ProtocolConnectionOptions): ProtocolConnection {
   /** One line to the desktop diagnostics log (`link-log.mjs`): which owner (epoch) and what the connection did; never frames. */
@@ -227,6 +241,15 @@ export function createProtocolConnection({ open, log }: ProtocolConnectionOption
   };
   const replacedListeners = new Set<() => void>();
   let lastActivityAt = Number.NEGATIVE_INFINITY;
+  let draftProviders: readonly string[] = [];
+  let sentDraftProviders: readonly string[] | null = null;
+  const syncDraftProviders = (target: ConnectionClient): void => {
+    if (status !== 'ready' || target !== client) return;
+    if (sentDraftProviders !== null && sameStringList(sentDraftProviders, draftProviders)) return;
+    if (sentDraftProviders === null && draftProviders.length === 0) return;
+    target.notify('client/draftRoute', { providers: [...draftProviders] });
+    sentDraftProviders = draftProviders;
+  };
   let unsubscribeClient: (() => void) | null = null;
   let resolveSynced!: () => void;
   let rejectSynced!: (error: unknown) => void;
@@ -419,6 +442,7 @@ export function createProtocolConnection({ open, log }: ProtocolConnectionOption
     unsubscribeStore?.();
     unsubscribeClient = null;
     unsubscribeStore = null;
+    sentDraftProviders = null;
     logins.loseAll();
     const closing = client;
     client = null;
@@ -435,6 +459,7 @@ export function createProtocolConnection({ open, log }: ProtocolConnectionOption
     }
     client = opened;
     status = toStatus(opened.status.state);
+    sentDraftProviders = null;
     const owns = (): boolean => mine === epoch && client === opened;
     let subscribed = false;
     let snapshotFolded = false;
@@ -466,8 +491,14 @@ export function createProtocolConnection({ open, log }: ProtocolConnectionOption
         const next = toStatus((event as { status: { state: string } }).status.state);
         const wasReady = status === 'ready';
         status = next;
-        if (next === 'ready' && !wasReady) restoreScopedFeeds(opened);
-        if (next !== 'ready') logins.loseAll();
+        if (next === 'ready' && !wasReady) {
+          restoreScopedFeeds(opened);
+          syncDraftProviders(opened);
+        }
+        if (next !== 'ready') {
+          sentDraftProviders = null;
+          logins.loseAll();
+        }
         if (subscribed && next === 'closed') settleAppSnapshot(undefined, new Error('The core connection is closed.'));
       } else if (event.type === 'notification') {
         const { method, params } = (event as { notification: { method: string; params?: unknown } }).notification;
@@ -485,6 +516,7 @@ export function createProtocolConnection({ open, log }: ProtocolConnectionOption
     await opened.subscribeApp();
     if (!owns()) return false;
     subscribed = true;
+    syncDraftProviders(opened);
     if (snapshotFolded) settleAppSnapshot(opened);
     else if (status === 'closed') settleAppSnapshot(undefined, new Error('The core connection is closed.'));
     return true;
@@ -651,6 +683,10 @@ export function createProtocolConnection({ open, log }: ProtocolConnectionOption
       lastActivityAt = at;
       client.notify('client/activity', { at });
     },
+    noteDraftProviders(providers) {
+      draftProviders = normalizeDraftProviders(providers);
+      if (client && status === 'ready') syncDraftProviders(client);
+    },
     async close() {
       unsubscribeClient?.();
       unsubscribeStore?.();
@@ -659,6 +695,8 @@ export function createProtocolConnection({ open, log }: ProtocolConnectionOption
       feedWatches.clear();
       replacedListeners.clear();
       storeListeners.clear();
+      draftProviders = [];
+      sentDraftProviders = null;
       closedByOwner = true;
       epoch += 1;
       newest = null;

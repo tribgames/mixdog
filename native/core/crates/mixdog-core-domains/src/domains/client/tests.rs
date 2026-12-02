@@ -10,6 +10,7 @@ use mixdog_core_base::support::testing::request;
 struct Recorder {
     inputs: Mutex<Vec<i64>>,
     lines: Mutex<Vec<String>>,
+    draft_syncs: Mutex<Vec<Vec<String>>>,
 }
 
 impl AppInputSink for Recorder {
@@ -24,13 +25,23 @@ impl PerfSink for Recorder {
     }
 }
 
+impl DraftRouteSink for Recorder {
+    fn sync_providers(&self, providers: &[String]) {
+        self.draft_syncs.lock().unwrap().push(providers.to_vec());
+    }
+}
+
 fn rig() -> (Arc<ClientService>, Arc<Recorder>) {
     let recorder = Arc::new(Recorder::default());
-    (ClientService::new(recorder.clone(), recorder.clone()), recorder)
+    (ClientService::new(recorder.clone(), recorder.clone(), recorder.clone()), recorder)
 }
 
 fn send(service: &ClientService, method: &'static str, params: Value) -> Admit {
     service.notify(Method(method), params, ConnectionId(1))
+}
+
+fn send_from(service: &ClientService, method: &'static str, params: Value, connection: u64) -> Admit {
+    service.notify(Method(method), params, ConnectionId(connection))
 }
 
 #[test]
@@ -57,4 +68,32 @@ fn a_time_that_is_not_positive_and_params_that_do_not_decode_are_dropped() {
 async fn the_namespace_has_no_requests() {
     let (service, _) = rig();
     assert!(matches!(service.call(request("client/activity", json!({ "at": 1 }), None)).await, Err(CoreError::InvalidParams { .. })));
+}
+
+#[test]
+fn draft_route_tracks_per_connection_demand_and_releases_on_disconnect() {
+    let (service, recorder) = rig();
+
+    // Connection 1 demands `acp-antigravity`; non-empty notifications always forward (idempotent in `warm_standby`)
+    // so a consumed or pre-ready standby is warmed when a client selects the provider again.
+    assert!(matches!(send_from(&service, "client/draftRoute", json!({ "providers": [" acp-antigravity ", ""] }), 1), Admit::Accepted));
+    assert_eq!(*recorder.draft_syncs.lock().unwrap(), vec![vec!["acp-antigravity".to_owned()]]);
+
+    // Connection 2 also demands `acp-antigravity`: non-empty update still forwards so a consumed standby warms.
+    assert!(matches!(send_from(&service, "client/draftRoute", json!({ "providers": ["acp-antigravity"] }), 2), Admit::Accepted));
+    assert_eq!(*recorder.draft_syncs.lock().unwrap(), vec![vec!["acp-antigravity".to_owned()], vec!["acp-antigravity".to_owned()]]);
+
+    // Disconnecting connection 1 keeps demand alive because connection 2 still holds it (no extra sync).
+    service.connection_closed(ConnectionId(1));
+    assert_eq!(recorder.draft_syncs.lock().unwrap().len(), 2);
+
+    // Disconnecting connection 2 drops the last demand and syncs empty set to release standby.
+    service.connection_closed(ConnectionId(2));
+    assert_eq!(*recorder.draft_syncs.lock().unwrap(), vec![vec!["acp-antigravity".to_owned()], vec!["acp-antigravity".to_owned()], Vec::<String>::new()]);
+
+    // Repeated empty update, disconnecting an unknown connection, or malformed params are no-ops.
+    assert!(matches!(send_from(&service, "client/draftRoute", json!({ "providers": [] }), 3), Admit::Accepted));
+    service.connection_closed(ConnectionId(99));
+    assert!(matches!(send_from(&service, "client/draftRoute", json!({ "providers": 123 }), 3), Admit::Accepted));
+    assert_eq!(recorder.draft_syncs.lock().unwrap().len(), 3);
 }

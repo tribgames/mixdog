@@ -1,6 +1,7 @@
 import { useCallback, useRef, useState } from 'react';
 import { usePaneTypingFocus } from '../use-composer-focus';
 import { useDraftPanePreferences } from '../use-draft-pane-preferences';
+import { useDraftStandbySync } from '../use-draft-standby';
 import { useUnreadSessions } from '../app-unread-sessions';
 import { useSessionCatalog } from '../app-session-catalog';
 import { useAppOnboarding } from '../use-app-boot';
@@ -75,6 +76,12 @@ export function useAppNavigationShell(shell: AppWorkspaceShell) {
     projectCatalogValidated,
     preferredDraftProjectPath,
     effectiveDraftProjectPath,
+  });
+  useDraftStandbySync({
+    leaves: paneWorkspace.leaves,
+    selection,
+    resolvedDraftPrefsFor,
+    connected,
   });
   const [sessionCatalogReady, setSessionCatalogReady] = useState(false);
   const [startupSettled, setStartupSettled] = useState(() =>

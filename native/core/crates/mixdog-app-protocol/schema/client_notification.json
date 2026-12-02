@@ -193,6 +193,21 @@
       ],
       "type": "object"
     },
+    "ClientDraftRouteParams": {
+      "description": "`client/draftRoute`: sent when a client's active New Task draft selects or releases ACP providers.",
+      "properties": {
+        "providers": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "providers"
+      ],
+      "type": "object"
+    },
     "ClientPerfLogParams": {
       "properties": {
         "line": {
@@ -2106,6 +2121,24 @@
         },
         "params": {
           "$ref": "#/definitions/ClientActivityParams"
+        }
+      },
+      "required": [
+        "method",
+        "params"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "method": {
+          "enum": [
+            "client/draftRoute"
+          ],
+          "type": "string"
+        },
+        "params": {
+          "$ref": "#/definitions/ClientDraftRouteParams"
         }
       },
       "required": [

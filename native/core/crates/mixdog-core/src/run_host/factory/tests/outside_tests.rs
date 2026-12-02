@@ -77,6 +77,9 @@ struct Agent {
     round1_ready: Option<Arc<tokio::sync::Notify>>,
     /// When set, runs `compact_mid_turn` inside `tokio::select!` on `turn.cancel` (matching `runs.rs`) and notifies on cancel.
     mid_turn_compact_cancelled: Option<Arc<tokio::sync::Notify>>,
+    /// Active RAII standby reservations held by in-flight turns (`RunHostFactory::start`), plus each reserved `(thread, provider)`.
+    reserved_active: Arc<std::sync::atomic::AtomicUsize>,
+    reserved_log: Mutex<Vec<(ThreadId, String)>>,
 }
 
 /// The header key the stand-in agent's own session is kept under.
@@ -93,6 +96,27 @@ fn provider_of(header: &mixdog_store::schema::record::Header) -> &str {
 impl OutsideAgents for Agent {
     fn serves(&self, header: &mixdog_store::schema::record::Header) -> bool {
         matches!(provider_of(header), "outside" | AGENT_ROUTE)
+    }
+
+    fn reserve_standby(&self, thread: &ThreadId, header: &mixdog_store::schema::record::Header) -> Option<Box<dyn Send + Sync>> {
+        struct DropCount(Arc<std::sync::atomic::AtomicUsize>);
+        impl Drop for DropCount {
+            fn drop(&mut self) {
+                self.0.fetch_sub(1, Ordering::SeqCst);
+            }
+        }
+        let provider = header
+            .get("pendingRoute")
+            .and_then(|route| route.get("provider"))
+            .and_then(Value::as_str)
+            .filter(|provider| !provider.is_empty())
+            .or_else(|| header.get("provider").and_then(Value::as_str).filter(|provider| !provider.is_empty()))?;
+        if !matches!(provider, "outside" | AGENT_ROUTE) {
+            return None;
+        }
+        self.reserved_active.fetch_add(1, Ordering::SeqCst);
+        lock(&self.reserved_log).push((thread.clone(), provider.to_owned()));
+        Some(Box::new(DropCount(self.reserved_active.clone())))
     }
 
     fn refusal(&self, _: &mixdog_store::schema::record::Header) -> Option<String> {
@@ -2312,4 +2336,41 @@ async fn outside_turn_compaction_ok_none_suppresses_same_turn_retries() {
 
     assert!(matches!(lock(&agent.compacted).first(), Some(Ok(None))), "expected Ok(None) on empty conversation: {:?}", lock(&agent.compacted));
     assert_eq!(lock(&agent.seen_due).clone(), vec![None, None], "compaction_due must be suppressed immediately after Ok(None) and on continuation round");
+}
+
+/// Defect 1: `turn/start` invokes `OutsideAgents::reserve_standby` synchronously inside `RunHostFactory::start`
+/// BEFORE the `turn/start` ACK returns, and releases the RAII reservation when the turn ends.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn turn_start_reserves_outside_standby_before_ack_and_releases_on_turn_end() {
+    let agent = Arc::new(Agent { hold: true, ..Agent::default() });
+    let header = json!({ "provider": "outside", "model": "default" });
+    OUTSIDE.with(|slot| *slot.borrow_mut() = Some(agent.clone()));
+    let world = turn_world_at(
+        scripted(&[]),
+        Arc::new(NoMcp),
+        Vec::new(),
+        false,
+        None,
+        None,
+        Arc::new(MockFileService::default()),
+        false,
+        Arc::new(Fixed),
+        Arc::new(HeaderCompactConfig),
+        false,
+        None,
+    )
+    .await;
+    let (id, handle) = started_thread(&world, header).await;
+
+    let handed = agent.handed.notified();
+    start_turn(&id, &handle, "hello").await;
+    // Immediately upon `turn/start` ACK — even before `handed` completes — the standby reservation must already be held.
+    assert_eq!(agent.reserved_active.load(Ordering::SeqCst), 1, "standby must be reserved before turn/start ACKs");
+    assert_eq!(*lock(&agent.reserved_log), vec![(id.clone(), "outside".to_owned())]);
+
+    handed.await;
+    let ctx = CallContext::connection(ConnectionId(1), mixdog_protocol::Origin::Local, mixdog_rt::CancellationToken::new());
+    handle.stop(mixdog_core_api::thread::Stop { turn: None, restore_prompt: Some(false), submission_id: None, ctx }).await.expect("stop");
+    until(&world, &handle, "the stopped turn's end", || true).await;
+    assert_eq!(agent.reserved_active.load(Ordering::SeqCst), 0, "RAII standby reservation must drop when turn settles");
 }

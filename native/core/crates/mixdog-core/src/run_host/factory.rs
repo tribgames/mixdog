@@ -402,6 +402,9 @@ pub trait RunParts: Send + Sync + 'static {
 impl RunFactory for RunHostFactory {
     fn start(&self, run: RunStart) -> Pin<Box<dyn Future<Output = RunOutcome> + Send>> {
         let (parts, liveness, search_usage) = (self.parts.clone(), self.liveness.clone(), self.search_usage.clone());
+        // Reserve any prewarmed standby synchronously before `turn/start` ACKs so draft-tab promotion's
+        // `client/draftRoute { providers: [] }` cannot reap it while `session-run` performs workspace admission.
+        let standby_hold = parts.outside_agents().and_then(|outside| outside.reserve_standby(&run.thread, &run.header));
         let before_loop = BeforeLoop {
             port: run.port.clone(),
             input_item: run.input_item.clone(),
@@ -414,6 +417,7 @@ impl RunFactory for RunHostFactory {
         // The turn's future is large: it is built and boxed here, so no copy of it is made on the stack of the thread that polls it.
         let turn: Pin<Box<dyn Future<Output = RunOutcome> + Send>> = Box::pin(drive_turn(parts, liveness, search_usage, run, before_loop.asked.clone()));
         Box::pin(async move {
+            let _standby_hold = standby_hold;
             // Its token is the one every store and route read the turn makes waits under.
             let outcome = mixdog_agent::compact::blob_reads::within_turn(cancel, turn).await;
             before_loop.settle(outcome).await

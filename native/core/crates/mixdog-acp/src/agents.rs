@@ -336,6 +336,12 @@ pub struct Agents {
     pub(crate) unloaded: Mutex<std::collections::HashSet<ThreadId>>,
     /// The shared servers each loaded thread had started ahead of its sub-agents' sessions, by preset id.
     pub(crate) ahead: Mutex<HashMap<ThreadId, HashMap<String, AheadSlot>>>,
+    /// Providers currently demanded by active New Task drafts (`sync_standby`), remembered so
+    /// `PerSessionServer` standbys warm automatically once a preset becomes ready, is enabled, or signs in.
+    pub(crate) standby_demand: Mutex<std::collections::HashSet<String>>,
+    /// Account epoch captured when an accepted turn reserves a `PerSessionServer` preset before workspace admission,
+    /// keyed by thread id as `(preset_id, reservation_id, account_epoch)`.
+    pub(crate) reserved_standby_epochs: Mutex<HashMap<ThreadId, (String, u64, u64)>>,
     /// What the user approved for the rest of each thread's session.
     pub(crate) grants: Mutex<HashMap<ThreadId, Arc<Mutex<std::collections::HashSet<mixdog_tools::policy::GrantKey>>>>>,
     /// What each agent said when it refused the signed-in account, by preset id; `None` until it is read from where it is kept.
@@ -445,6 +451,8 @@ impl Agents {
             carried: Mutex::default(),
             unloaded: Mutex::default(),
             ahead: Mutex::default(),
+            standby_demand: Mutex::default(),
+            reserved_standby_epochs: Mutex::default(),
             grants: Mutex::default(),
             refused: Mutex::default(),
             logins: Mutex::default(),
@@ -558,6 +566,7 @@ impl Agents {
             refused.clone()
         };
         self.parts.refusals.keep(kept).await;
+        self.release_standby(&preset.id);
         (self.parts.changed)();
     }
 
@@ -644,6 +653,7 @@ impl Agents {
             .map(|preset| {
                 if enabled {
                     self.known(preset);
+                    self.warm_demanded_standby(preset);
                 }
                 let slots = lock(&self.slots);
                 let slot = slots.get(&preset.id).filter(|_| enabled);
@@ -799,6 +809,44 @@ impl Agents {
         }
     }
 
+    /// Whether `preset_id` is currently enabled, not stopping, unrefused, `Ready`, and not installing or updating.
+    pub(crate) fn standby_preset_ready(&self, preset_id: &str) -> bool {
+        if !self.enabled() || self.stopping.load(std::sync::atomic::Ordering::SeqCst) {
+            return false;
+        }
+        if lock(&self.refused).as_ref().is_some_and(|refused| refused.contains_key(preset_id)) {
+            return false;
+        }
+        let slots = lock(&self.slots);
+        let Some(slot) = slots.get(preset_id) else {
+            return false;
+        };
+        matches!(slot.readiness, Some(Readiness::Ready { .. }))
+            && !matches!(slot.running_step(), Some(crate::upkeep::Step::Installing | crate::upkeep::Step::Updating))
+    }
+
+    /// The preset's program as the last check found it, held against a concurrent CLI update while a standby reserves
+    /// its slot. Returns `None` if the preset is not currently ready, was refused, or is installing/updating.
+    pub(crate) fn standby_program(self: &Arc<Self>, preset: &AgentPreset) -> Option<(crate::session::Program, crate::upkeep::Starting)> {
+        if !self.enabled() || self.stopping.load(std::sync::atomic::Ordering::SeqCst) {
+            return None;
+        }
+        if lock(&self.refused).as_ref().is_some_and(|refused| refused.contains_key(&preset.id)) {
+            return None;
+        }
+        let mut slots = lock(&self.slots);
+        let slot = slots.get_mut(&preset.id)?;
+        if !matches!(slot.readiness, Some(Readiness::Ready { .. })) {
+            return None;
+        }
+        if matches!(slot.running_step(), Some(crate::upkeep::Step::Installing | crate::upkeep::Step::Updating)) {
+            return None;
+        }
+        slot.starting += 1;
+        let program = slot.program.clone().unwrap_or_else(|| crate::session::Program::at(preset.command.clone()));
+        Some((program, crate::upkeep::Starting::new(self.clone(), preset.id.clone())))
+    }
+
     /// The preset's program as the last check found it.
     pub(crate) fn program(&self, preset: &AgentPreset) -> crate::session::Program {
         lock(&self.slots).get(&preset.id).and_then(|slot| slot.program.clone()).unwrap_or_else(|| crate::session::Program::at(preset.command.clone()))
@@ -942,7 +990,7 @@ impl Agents {
             lock(&self.opening).insert(thread.clone(), Start { id, ended: ended.clone() })
         };
         if superseded.is_some() {
-            self.close_thread_own_servers(&thread);
+            self.close_superseded_thread_own_servers(&thread);
         }
         Opening { agents: self, thread, id, ended }
     }
@@ -1068,30 +1116,21 @@ impl Agents {
                 if !opening.current() || self.stopping.load(std::sync::atomic::Ordering::SeqCst) {
                     return Err(Refusal::Closed);
                 }
-                let open = Open {
+                let make_open = || Open {
                     preset,
                     program: &program,
-                    cwd,
+                    cwd: cwd.clone(),
                     definitions: &self.parts.definitions,
-                    stored,
-                    rules,
-                    held,
-                    grants,
+                    stored: stored.clone(),
+                    rules: rules.clone(),
+                    held: held.clone(),
+                    grants: grants.clone(),
                     handed: make_handed(),
                     temp: None,
                 };
-                self.open_own_server(
-                    preset,
-                    &program,
-                    crate::host::OwnHostOwner::Thread(thread.clone()),
-                    Some(opening.token()),
-                    self.parts.files.clone(),
-                    open,
-                    wake,
-                    make_on_exit(),
-                )
-                .await
-                .map(crate::session::OwnedSession::into_parts)
+                self.open_thread_own_server(preset, &program, thread, opening.token(), self.parts.files.clone(), make_open, wake, make_on_exit)
+                    .await
+                    .map(crate::session::OwnedSession::into_parts)
             }
             // The preset's one server, started by the first session that needs it, serves this one beside the others.
             // An open that fails says why, and leaves the server as it is: only the server's exit ends it.
@@ -1192,6 +1231,7 @@ impl Agents {
     /// A turn or an open found `preset`'s agent signed out, saying `message`: what it last told of itself, the account
     /// included, stands no longer, in memory and in `probe-cache.json`, so no later start of the app reads it ready.
     pub(crate) async fn signed_out(&self, preset: &AgentPreset, message: String) {
+        self.release_standby(&preset.id);
         self.not_ready(preset, |version| Readiness::SignedOut { version, message });
         self.forget_told(preset).await;
     }

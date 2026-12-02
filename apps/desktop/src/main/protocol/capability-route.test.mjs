@@ -33,7 +33,7 @@ const paramsSchema = (method) => clientMethods.definitions[clientMethods.methods
 
 /** Capabilities with no request op (desktop-gaps-1): the spec map points them at a pushed section or deletes them. They
  *  fail before anything is sent. `noteUserInput` is a notification, sent by the lane and not routed to a request. */
-const NOTIFIED = ['noteUserInput'];
+const NOTIFIED = ['noteUserInput', 'noteDraftProviders'];
 const HANDLER_REQUIRES_THREAD = [
   'getBranchMenu',
   'setOutputStyle',
@@ -62,7 +62,7 @@ function recordingLane(answer = async () => ({ ok: true })) {
   const calls = [];
   const all = [];
   const states = new Map();
-  const world = { starts: 0, failStarts: 0, shell: [], inputs: [], responses: [] };
+  const world = { starts: 0, failStarts: 0, shell: [], inputs: [], draftProviders: [], responses: [] };
   const listeners = new Set();
   // The live client's pending set (the library client's: added on an ask the core offers every connection, removed on resolve,
   // dropped with the socket).
@@ -70,6 +70,7 @@ function recordingLane(answer = async () => ({ ok: true })) {
   const protocol = {
     snapshot: () => ({ status: 'ready', entries: world.shell }),
     noteUserInput: (at) => world.inputs.push(at),
+    noteDraftProviders: (providers) => world.draftProviders.push([...providers]),
     respond: (id, answer) => world.responses.push({ id, answer }),
     pendingServerRequests: () => pending,
     onEvent: (listener) => {
@@ -772,6 +773,17 @@ test('noteUserInput is the client/activity notification: it sends no request and
   const result = await lane.invoke('noteUserInput', [1234], 'pane-1');
   assert.deepEqual(result.value, { ok: true });
   assert.deepEqual(world.inputs, [1234]);
+  assert.deepEqual(
+    all.filter((call) => call.method !== 'thread/read'),
+    []
+  );
+});
+
+test('noteDraftProviders is the client/draftRoute notification: it sends no request and answers { ok: true }', async () => {
+  const { all, lane, world } = recordingLane();
+  const result = await lane.invoke('noteDraftProviders', [['acp-antigravity']], 'pane-1');
+  assert.deepEqual(result.value, { ok: true });
+  assert.deepEqual(world.draftProviders, [['acp-antigravity']]);
   assert.deepEqual(
     all.filter((call) => call.method !== 'thread/read'),
     []

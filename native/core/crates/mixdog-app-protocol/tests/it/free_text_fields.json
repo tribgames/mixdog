@@ -3233,6 +3233,7 @@
     "answer model/proxy/execute /result/reason/partialModel",
     "answer model/proxy/execute /result/reason/rejectedTool",
     "answer model/proxy/execute /result/route/wire",
+    "notification client/draftRoute /providers/*",
     "notification model/proxy/event /event/call/nativeType",
     "notification model/proxy/event /event/calls/*/nativeType",
     "notification model/proxy/event /event/model",

@@ -786,6 +786,11 @@ export type ChannelTestWebhookParams = { opId: OpId, threadId?: ThreadId, name: 
  */
 export type ClientActivityParams = { at: number, };
 
+/**
+ * `client/draftRoute`: sent when a client's active New Task draft selects or releases ACP providers.
+ */
+export type ClientDraftRouteParams = { providers: Array<string>, };
+
 export type ClientInfo = { name: string, title?: string,
 /**
  * Must equal the core's `serverVersion` (version gate, no ranges).
@@ -795,7 +800,7 @@ version: string, kind: ConnectionKind, build?: string, };
 /**
  * Client notifications (X11): they take no in-flight slot.
  */
-export type ClientNotification = { "method": "initialized" } | { "method": "terminal/input", "params": TerminalInputParams } | { "method": "terminal/resize", "params": TerminalResizeParams } | { "method": "process/input", "params": ProcessInputParams } | { "method": "client/activity", "params": ClientActivityParams } | { "method": "client/perfLog", "params": ClientPerfLogParams } | { "method": "host/power", "params": HostPowerParams } | { "method": "host/update/report", "params": HostUpdateReportParams } | { "method": "host/browser/surface", "params": HostBrowserSurfaceParams } | { "method": "host/screen/displaysChanged", "params": ScreenDisplaysParams } | { "method": "host/screen/indicator/stop", "params": ScreenIndicatorStopParams } | { "method": "host/browser/page", "params": HostBrowserPageParams } | { "method": "host/browser/frame", "params": HostBrowserFrameParams } | { "method": "host/browser/events", "params": HostBrowserEventsParams } | { "method": "host/browser/page/facts", "params": HostBrowserPageFactsParams } | { "method": "host/browser/userInput", "params": HostBrowserUserInputParams } | { "method": "browser/streamAck", "params": BrowserStreamAckParams } | { "method": "host/notification/clicked", "params": HostNotificationClickedParams } | { "method": "host/window/closed", "params": HostWindowClosedParams } | { "method": "computer/pointerReleased", "params": ComputerPointerReleasedParams } | { "method": "host/computer/scopeReport", "params": HostComputerScopeReportParams } | { "method": "model/proxy/event", "params": ModelProxyEventParams } | { "method": "model/proxy/heartbeat", "params": ModelProxyHeartbeatParams } | { "method": "modelProxy/cancel", "params": ModelProxyRunCancelParams } | { "method": "ui/newTab/created", "params": UiNewTabCreatedParams } | { "method": "ui/terminalRun/claimed", "params": UiTerminalRunClaimedParams } | { "method": "ui/screenSessions/changed", "params": UiScreenSessionsChangedParams } | { "method": "remote/connectionTimeline", "params": RemoteConnectionTimelineParams } | { "method": "setup/declined", "params": SetupDeclinedParams };
+export type ClientNotification = { "method": "initialized" } | { "method": "terminal/input", "params": TerminalInputParams } | { "method": "terminal/resize", "params": TerminalResizeParams } | { "method": "process/input", "params": ProcessInputParams } | { "method": "client/activity", "params": ClientActivityParams } | { "method": "client/draftRoute", "params": ClientDraftRouteParams } | { "method": "client/perfLog", "params": ClientPerfLogParams } | { "method": "host/power", "params": HostPowerParams } | { "method": "host/update/report", "params": HostUpdateReportParams } | { "method": "host/browser/surface", "params": HostBrowserSurfaceParams } | { "method": "host/screen/displaysChanged", "params": ScreenDisplaysParams } | { "method": "host/screen/indicator/stop", "params": ScreenIndicatorStopParams } | { "method": "host/browser/page", "params": HostBrowserPageParams } | { "method": "host/browser/frame", "params": HostBrowserFrameParams } | { "method": "host/browser/events", "params": HostBrowserEventsParams } | { "method": "host/browser/page/facts", "params": HostBrowserPageFactsParams } | { "method": "host/browser/userInput", "params": HostBrowserUserInputParams } | { "method": "browser/streamAck", "params": BrowserStreamAckParams } | { "method": "host/notification/clicked", "params": HostNotificationClickedParams } | { "method": "host/window/closed", "params": HostWindowClosedParams } | { "method": "computer/pointerReleased", "params": ComputerPointerReleasedParams } | { "method": "host/computer/scopeReport", "params": HostComputerScopeReportParams } | { "method": "model/proxy/event", "params": ModelProxyEventParams } | { "method": "model/proxy/heartbeat", "params": ModelProxyHeartbeatParams } | { "method": "modelProxy/cancel", "params": ModelProxyRunCancelParams } | { "method": "ui/newTab/created", "params": UiNewTabCreatedParams } | { "method": "ui/terminalRun/claimed", "params": UiTerminalRunClaimedParams } | { "method": "ui/screenSessions/changed", "params": UiScreenSessionsChangedParams } | { "method": "remote/connectionTimeline", "params": RemoteConnectionTimelineParams } | { "method": "setup/declined", "params": SetupDeclinedParams };
 
 export type ClientPerfLogParams = { line: string, };
 
@@ -21635,6 +21640,11 @@ export const methodTable = {
       "delivery": null,
       "method": "client/activity",
       "params": "ClientActivityParams"
+    },
+    {
+      "delivery": null,
+      "method": "client/draftRoute",
+      "params": "ClientDraftRouteParams"
     },
     {
       "delivery": null,

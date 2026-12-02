@@ -46,6 +46,7 @@ export const ACTION_NAMESPACES = Object.freeze({
     'setOutputStyle',
     'setProgressHint',
     'noteUserInput',
+    'noteDraftProviders',
     'stopShellJob',
     'stopShellJobs',
     'releaseShellJob',

@@ -12519,6 +12519,11 @@
     },
     {
       "delivery": null,
+      "method": "client/draftRoute",
+      "params": "ClientDraftRouteParams"
+    },
+    {
+      "delivery": null,
       "method": "client/perfLog",
       "params": "ClientPerfLogParams"
     },

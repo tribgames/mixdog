@@ -71,6 +71,18 @@ const listenSet = <T>(listeners: Set<T>, listener: T): (() => void) => {
   return () => void listeners.delete(listener);
 };
 
+const normalizeDraftProviders = (providers: readonly string[]): string[] => {
+  const unique = new Set<string>();
+  for (const provider of providers) {
+    const trimmed = String(provider || '').trim();
+    if (trimmed) unique.add(trimmed);
+  }
+  return [...unique].sort();
+};
+
+const sameStringList = (a: readonly string[], b: readonly string[]): boolean =>
+  a.length === b.length && a.every((value, index) => value === b[index]);
+
 /** What a window of this connection hears: the scoped-feed notifications (`fs/changed`, `system/ports/updated`, login
  *  updates), the loss of a sign-in feed, the section changes of the scoped feeds it watches (`push`), and optionally
  *  when a watched scoped feed is dropped (`feedLost`). */
@@ -135,6 +147,7 @@ export type RendererConnection = Pick<
   | 'respond'
   | 'pendingServerRequests'
   | 'noteUserInput'
+  | 'noteDraftProviders'
   | 'close'
 > & {
   watchFeed(window: RendererWindow, feedId: string, options?: { refresh?: boolean }): Promise<{ absent: boolean }>;
@@ -190,6 +203,15 @@ export function createRendererConnection({
   let newest: Promise<void> | null = null;
   let inflight: Promise<void> | null = null;
   let lastActivityAt = Number.NEGATIVE_INFINITY;
+  let draftProviders: readonly string[] = [];
+  let sentDraftProviders: readonly string[] | null = null;
+  const syncDraftProviders = (target: ConnectionClient): void => {
+    if (status !== 'ready' || target !== client) return;
+    if (sentDraftProviders !== null && sameStringList(sentDraftProviders, draftProviders)) return;
+    if (sentDraftProviders === null && draftProviders.length === 0) return;
+    target.notify('client/draftRoute', { providers: [...draftProviders] });
+    sentDraftProviders = draftProviders;
+  };
   let syncedSettled = true;
   let resolveSynced!: () => void;
   let rejectSynced!: (error: unknown) => void;
@@ -439,6 +461,7 @@ export function createRendererConnection({
     unsubscribeStore?.();
     unsubscribeClient = null;
     unsubscribeStore = null;
+    sentDraftProviders = null;
     for (const [flowId, feed] of loginFeeds) loseLoginFeed(flowId, feed);
     const closing = client;
     client = null;
@@ -459,6 +482,7 @@ export function createRendererConnection({
     client = loose;
     everOpened = true;
     status = toStatus(loose.status.state);
+    sentDraftProviders = null;
     const owns = (): boolean => mine === epoch && client === loose;
     let subscribed = false;
     let snapshotFolded = false;
@@ -483,8 +507,14 @@ export function createRendererConnection({
         const wasReady = status === 'ready';
         status = next;
         link = linkOfStatus((event as { status: { state: string; attempt?: number; reason?: unknown } }).status);
-        if (next === 'ready' && !wasReady) restoreScopedFeeds(loose);
-        if (next !== 'ready') for (const [flowId, feed] of loginFeeds) loseLoginFeed(flowId, feed);
+        if (next === 'ready' && !wasReady) {
+          restoreScopedFeeds(loose);
+          syncDraftProviders(loose);
+        }
+        if (next !== 'ready') {
+          sentDraftProviders = null;
+          for (const [flowId, feed] of loginFeeds) loseLoginFeed(flowId, feed);
+        }
         if (subscribed && next === 'closed') settleAppSnapshot(undefined, new Error('The core connection is closed.'));
         publishState();
       } else if (event.type === 'notification') {
@@ -510,6 +540,7 @@ export function createRendererConnection({
     await loose.subscribeApp();
     if (!owns()) return false;
     subscribed = true;
+    syncDraftProviders(loose);
     if (snapshotFolded) settleAppSnapshot(loose);
     else if (status === 'closed') settleAppSnapshot(undefined, new Error('The core connection is closed.'));
     return true;
@@ -675,6 +706,10 @@ export function createRendererConnection({
       lastActivityAt = at;
       client.notify('client/activity', { at });
     },
+    noteDraftProviders(providers) {
+      draftProviders = normalizeDraftProviders(providers);
+      if (client && status === 'ready') syncDraftProviders(client);
+    },
     async close() {
       unsubscribeClient?.();
       unsubscribeStore?.();
@@ -688,6 +723,8 @@ export function createRendererConnection({
       stateListeners.clear();
       storeListeners.clear();
       eventListeners.clear();
+      draftProviders = [];
+      sentDraftProviders = null;
       closedByOwner = true;
       epoch += 1;
       newest = null;

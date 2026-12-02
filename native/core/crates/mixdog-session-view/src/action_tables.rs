@@ -56,6 +56,7 @@ pub const ACTION_NAMESPACES: &[(&str, &[&str])] = &[
             "setOutputStyle",
             "setProgressHint",
             "noteUserInput",
+            "noteDraftProviders",
             "stopShellJob",
             "stopShellJobs",
             "releaseShellJob",
