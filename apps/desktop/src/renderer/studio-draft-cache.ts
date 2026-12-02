@@ -1,19 +1,18 @@
+import { catalogStorageKey } from './catalog-storage-scope';
 import { recordOrNull as record } from './record-utils';
 import { contentLocalStorage, isRemoteContentSurface } from './remote-conversation-privacy';
+import { sameStudioClip, type StudioSavedSlots, type StudioSlotItem } from './studio-attachments';
+import type { StudioFrameLayout, StudioPictureLike } from './studio-frame-slots';
 import {
   DEFAULT_STUDIO_OPTIONS,
   MEDIA_KINDS,
   type MediaKind,
-  sameStudioClip,
   type StudioClip,
-  type StudioFrameLayout,
   type StudioOptions,
-  type StudioPictureLike,
-  type StudioSavedSlots,
-  type StudioSlotItem,
 } from './studio-support';
 
 const DRAFT_METADATA_KEY = 'mixdog.studio-draft.v1';
+const ROUTE_PREFERENCE_KEY = 'mixdog.studio-route.v1';
 const DATABASE_NAME = 'mixdog-studio-cache';
 const DATABASE_VERSION = 1;
 const REFERENCE_STORE = 'references';
@@ -28,6 +27,11 @@ export const MAX_STUDIO_DRAFT_BASE64_CHARS = 64 * 1024 * 1024;
 export interface StudioKindRoute {
   laneId: string;
   model: string;
+}
+
+export interface StudioRoutePreference {
+  kind: MediaKind;
+  routes: Partial<Record<MediaKind, StudioKindRoute>>;
 }
 
 interface StudioDraftMetadata {
@@ -130,6 +134,52 @@ export function writeStudioDraftMetadata(
     if (draft) storage.setItem(DRAFT_METADATA_KEY, JSON.stringify(draft));
   } catch {
     // Draft persistence is a convenience; a full/disabled store must not block Studio.
+  }
+}
+
+function normalizeStudioRoutePreference(value: unknown): StudioRoutePreference | null {
+  const raw = record(value);
+  if (!raw) return null;
+  const kind = MEDIA_KINDS.find((entry) => entry === raw.kind);
+  const routes = normalizeStudioKindRoutes(raw.routes);
+  if (!kind && !Object.keys(routes).length) return null;
+  return { kind: kind ?? 'image', routes };
+}
+
+function routePreferenceStorageKey(): string {
+  return catalogStorageKey(ROUTE_PREFERENCE_KEY);
+}
+
+function preferenceLocalStorage(): Pick<Storage, 'getItem' | 'setItem'> | null {
+  try {
+    return typeof window !== 'undefined' ? window.localStorage : null;
+  } catch {
+    return null;
+  }
+}
+
+// Route choices (kind and per-kind lane/model) contain no conversation content, so they
+// persist in localStorage even on surfaces whose draft prompt cache stays in memory.
+export function readStudioRoutePreference(
+  storage: Pick<Storage, 'getItem'> | null = preferenceLocalStorage()
+): StudioRoutePreference | null {
+  try {
+    const raw = storage?.getItem(routePreferenceStorageKey());
+    return raw ? normalizeStudioRoutePreference(JSON.parse(raw)) : null;
+  } catch {
+    return null;
+  }
+}
+
+export function writeStudioRoutePreference(
+  value: StudioRoutePreference,
+  storage: Pick<Storage, 'setItem'> | null = preferenceLocalStorage()
+): void {
+  try {
+    const preference = normalizeStudioRoutePreference(value);
+    if (preference) storage?.setItem(routePreferenceStorageKey(), JSON.stringify(preference));
+  } catch {
+    // Route persistence is a convenience; a full/disabled store must not block Studio.
   }
 }
 

@@ -310,7 +310,7 @@ test('area editor reports when a picture fails to load and lets the user close i
 
     const alert = host.querySelector('.studio-paint-room [role="alert"]');
     assert.ok(alert, 'stage should display an alert when image fails to load');
-    assert.match(alert.textContent, /Couldn't load this picture\./);
+    assert.match(alert.textContent, /Couldn't load image\./);
     assert.equal(host.querySelector('.studio-paint-go'), null, 'disabled Generate button is replaced on load failure');
 
     const closeButton = [...host.querySelectorAll('.studio-paint-actions button')].find(

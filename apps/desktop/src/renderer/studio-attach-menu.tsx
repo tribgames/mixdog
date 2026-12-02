@@ -83,8 +83,8 @@ export function StudioRecentRow({
             <button
               type="button"
               className="studio-recent-x"
-              aria-label={t('Remove from Recent')}
-              data-tooltip={t('Remove from Recent')}
+              aria-label={t('Remove from recent')}
+              data-tooltip={t('Remove from recent')}
               onClick={() => onForget(entry)}
             >
               <X size={11} aria-hidden="true" />
@@ -165,7 +165,7 @@ export function StudioAttachMenu({
         }}
       >
         <FolderOpen size={16} aria-hidden="true" />
-        {t('Choose a file')}
+        {t('Choose file')}
       </button>
       <hr className="studio-attach-menu-sep" />
       <p className="studio-attach-menu-title">{t('Recent')}</p>

@@ -32,18 +32,17 @@ const {
   writeStudioDraftReferences,
 } = await import('./studio-draft-cache.ts');
 const {
-  DEFAULT_STUDIO_OPTIONS,
   EMPTY_STUDIO_ATTACHMENTS,
   studioAttachmentsFrom,
   studioFitAttachments,
-  studioPickWay,
   studioSlotAdd,
   studioSlotContext,
   studioSlotMove,
   studioSlotPut,
   studioSlotRemove,
-  studioVideoWay,
-} = await import('./studio-support.ts');
+} = await import('./studio-attachments.ts');
+const { studioPickWay, studioVideoWay } = await import('./studio-request-options.ts');
+const { DEFAULT_STUDIO_OPTIONS } = await import('./studio-support.ts');
 
 const PIXEL =
   'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJ' +
@@ -64,11 +63,11 @@ async function mount(element, t) {
 const press = (target, key) =>
   act(async () => target.dispatchEvent(new window.KeyboardEvent('keydown', { key, bubbles: true })));
 
-/** Opens the kept chip in `host` and presses its Clear kept attachments. */
+/** Opens the kept chip in `host` and presses its Clear kept action. */
 async function clearKept(host) {
   await act(async () => host.querySelector('button.studio-kept').click());
   const clear = [...document.querySelectorAll('.studio-kept-pop button')].find(
-    (button) => button.textContent === 'Clear kept attachments'
+    (button) => button.textContent === 'Clear kept'
   );
   await act(async () => clear.click());
 }
@@ -200,7 +199,7 @@ test('pinned frames are named by their place, a new keyframe goes before the las
 
   attachments = studioAttachmentsFrom(attachments.pictures.slice(0, 2), [], makeCtx(2));
   await rerender(slots(2));
-  await act(async () => host.querySelector('button[aria-label="Swap first and last frames"]').click());
+  await act(async () => host.querySelector('button[aria-label="Swap first and last"]').click());
   assert.deepEqual(
     attachments.pictures.map((reference) => reference?.base64),
     ['2', '1']
@@ -1008,7 +1007,7 @@ test('a picture picked for an empty slot never replaces what filled that slot wh
     'the picture now in Last stays'
   );
   assert.ok(
-    messages.some((message) => /not added/.test(message)),
+    messages.some((message) => /skipped/.test(message)),
     'the picked file is reported left out'
   );
 });
@@ -1083,7 +1082,7 @@ test('a rework way takes only the first new video in a batch and refuses a stale
     'the video already in the source slot is not replaced'
   );
   assert.equal(live.attachments.keptVideos.length, 0);
-  assert.ok(messages.some((message) => /not added/.test(message)));
+  assert.ok(messages.some((message) => /skipped/.test(message)));
 
   // If the previously held source was emptied before the add lands, openOnly still fills the open source slot.
   live.attachments = EMPTY_STUDIO_ATTACHMENTS;

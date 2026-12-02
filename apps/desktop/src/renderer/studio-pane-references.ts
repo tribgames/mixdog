@@ -11,8 +11,9 @@ import {
   writeStudioDraftClips,
   writeStudioDraftReferences,
 } from './studio-draft-cache';
-import { studioReferenceChip, type StudioReference } from './studio-media-state';
-import type { StudioClip, StudioSavedSlots, StudioSlotItem } from './studio-support';
+import type { StudioSavedSlots, StudioSlotItem } from './studio-attachments';
+import { studioReferenceChip, type StudioReference } from './studio-media-types';
+import type { StudioClip } from './studio-support';
 
 /** A file used lately, as the slots take it. */
 export type StudioRecentItem = StudioSlotItem<StudioReference>;

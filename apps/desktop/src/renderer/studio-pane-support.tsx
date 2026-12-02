@@ -2,25 +2,26 @@ import type { Dispatch, SetStateAction } from 'react';
 import { t } from './i18n';
 import type { StudioOptionRow, StudioSliderRow } from './StudioRouteMenu';
 import { runStudioThumbnailTask } from './studio-thumbnail-task';
+import { type posterFromVideo, thumbFromImage } from './studio-media-decode';
 import {
-  callCapability,
-  mediaCountLabel,
-  type modelControls,
-  pillLabel,
-  type posterFromVideo,
-  thumbFromImage,
-  type MediaAsset,
-  type MediaAssetRead,
-  type MediaKind,
-  type StudioApi,
   studioDurationRangeFor,
   studioDurationsFor,
-  type StudioOptions,
   studioPickWay,
   studioResolutionsFor,
   studioSentOptions,
   studioVideoWay,
   studioWayReworks,
+} from './studio-request-options';
+import {
+  callCapability,
+  mediaCountLabel,
+  type modelControls,
+  pillLabel,
+  type MediaAsset,
+  type MediaAssetRead,
+  type MediaKind,
+  type StudioApi,
+  type StudioOptions,
 } from './studio-support';
 
 // Thumbnails are round-trip bound, not byte bound: a strictly sequential loop
@@ -33,6 +34,7 @@ export const STUDIO_NARROW_PANE = 760;
 export const TILE_SIZES = [3, 4, 5, 6] as const;
 export const TILE_SIZE_KEY = 'mixdog.studio-tile-size';
 export const RATIO_CACHE_KEY = 'mixdog.studio-tile-ratios';
+export const DISMISSED_JOBS_KEY = 'mixdog.studio-dismissed-jobs';
 let videoPosterFallbackTail: Promise<void> = Promise.resolve();
 
 export function scheduleVideoPosterFallback<T>(task: () => Promise<T>): Promise<T> {
@@ -187,26 +189,35 @@ export function startStudioThumbnailHydration({
       asset.id,
       {
         variant: 'thumb',
-        // Chromium can capture a still when the host cannot build a video
-        // rendition. Only local IPC may pay for the original clip bytes.
-        allowOriginal: localTransport && asset.kind === 'video',
+        allowOriginal: false,
       },
     ])) as MediaAssetRead | null;
     if (signal.aborted) return;
-    if (!result?.base64) throw new Error('thumbnail data unavailable');
     // Runtime metadata only carries a duration for some lanes; the poster
     // probe is authoritative for the tile badge.
-    let durationSeconds = Number(result.durationSeconds) || 0;
-    const raw = `data:${result.mime || (asset.kind === 'video' ? 'video/mp4' : 'image/png')};base64,${result.base64}`;
-    const needsVideoPoster =
-      asset.kind === 'video' &&
-      (result.downgraded || result.variant !== 'thumb' || String(result.mime || '').startsWith('video/'));
-    if (needsVideoPoster) {
+    let durationSeconds = Number(result?.durationSeconds) || 0;
+    const returnedMime = String(result?.mime || '');
+    const hasStillThumb = Boolean(
+      result?.base64 &&
+        !result.downgraded &&
+        (asset.kind !== 'video' || (!returnedMime.startsWith('video/') && (result.variant === 'thumb' || !result.variant)))
+    );
+    if (hasStillThumb && result?.base64) {
+      const raw = `data:${returnedMime || 'image/png'};base64,${result.base64}`;
+      rememberDuration(asset.id, durationSeconds);
+      rememberThumb(asset, raw, durationSeconds);
+      return;
+    }
+    if (asset.kind === 'video' && localTransport) {
+      // Stream the original clip over the media protocol instead of pulling it
+      // through one RPC reply, which breaks the core socket on large clips.
+      const streamUrl = assetUrl(asset.id, 'original');
+      if (!streamUrl) throw new Error('thumbnail data unavailable');
       // One decoder at a time: retaining a live <video> per tile previously
       // exhausted Windows GPU resources and blacked the renderer window.
       const poster = await scheduleVideoPosterFallback(() => {
         if (signal.aborted) throw new Error('thumbnail hydration cancelled');
-        return captureVideoPoster(raw);
+        return captureVideoPoster(streamUrl, undefined, signal);
       });
       if (signal.aborted) return;
       if (!poster.url) throw new Error('thumbnail decode failed');
@@ -215,8 +226,7 @@ export function startStudioThumbnailHydration({
       rememberThumb(asset, poster.url, durationSeconds);
       return;
     }
-    rememberDuration(asset.id, durationSeconds);
-    rememberThumb(asset, raw, durationSeconds);
+    throw new Error('thumbnail data unavailable');
   };
   void (async () => {
     const worker = async (): Promise<void> => {
@@ -405,7 +415,7 @@ export function studioRouteRows({
   const durationSlider: StudioSliderRow | null =
     kind !== 'image' && range && (operation === 'extend' || !durations?.length)
       ? {
-          label: operation === 'extend' ? t('Added length') : t('Duration'),
+          label: operation === 'extend' ? t('Extend by') : t('Duration'),
           min: range[0] ?? 1,
           max: range[1] ?? 15,
           value: Math.min(range[1] ?? 15, Math.max(range[0] ?? 1, sent.duration)),

@@ -17,7 +17,8 @@ import type { StudioModelEntry, StudioOptionRow, StudioSliderRow } from './Studi
 import { StudioModelSelect } from './studio-model-select';
 import { StudioDurationChip, StudioPriceCheck, StudioPriceSlot } from './studio-composer-popovers';
 import { type StudioNotice, StudioNoticeLine } from './studio-composer-notice';
-import type { StudioReference } from './studio-media-state';
+import type { StudioSlotTarget } from './studio-attachments';
+import type { StudioReference } from './studio-media-types';
 import { StudioBoardPicker } from './studio-board-components';
 import type { StudioBoard } from './studio-boards';
 import { fileInputKind, runStudioGenerate } from './studio-pane-generation';
@@ -37,15 +38,8 @@ import {
 import { StudioDropNote, StudioInputIcon, useStudioDrag } from './studio-attach-drag';
 import { StudioAttachMenu } from './studio-attach-menu';
 import type { StudioRecentItem } from './studio-pane-references';
-import {
-  MEDIA_KINDS,
-  type MediaKind,
-  type StudioClip,
-  type StudioInput,
-  type StudioRoom,
-  type StudioSlotTarget,
-  studioRoomSize,
-} from './studio-support';
+import { studioRoomSize } from './studio-request-options';
+import { MEDIA_KINDS, type MediaKind, type StudioClip, type StudioInput, type StudioRoom } from './studio-support';
 import type { StudioPrice } from './studio-price';
 import { StudioOptionSelect } from './studio-option-select';
 import { ProgressSpinner } from './ProgressSpinner';
@@ -64,7 +58,7 @@ function StudioPriceTag({ price, over }: { price: StudioPrice; over: boolean }) 
 
 function StudioPriceState({ price, over }: { price: StudioPrice; over: boolean }) {
   if (price.pending) {
-    const text = t('Checking the price…');
+    const text = t('Checking cost…');
     return (
       <span className="studio-price" role="status" aria-label={text} data-tooltip={text}>
         <ProgressSpinner size={12} aria-hidden="true" />
@@ -74,7 +68,7 @@ function StudioPriceState({ price, over }: { price: StudioPrice; over: boolean }
   if (price.credits !== null) {
     const total = price.credits.toLocaleString();
     const text = price.cutout
-      ? t('Up to {{credits}} credits, plus removing the background', { credits: total })
+      ? t('Up to {{credits}} credits + background removal', { credits: total })
       : t('Up to {{credits}} credits', { credits: total });
     return (
       <span
@@ -552,7 +546,7 @@ export function StudioComposer({
     };
   }, []);
   const reason: StudioNotice | null =
-    block ?? (prompt.trim() ? null : { tone: 'warning', text: t('Write a prompt first.') });
+    block ?? (prompt.trim() ? null : { tone: 'warning', text: t('Enter a prompt.') });
   const canGenerate = Boolean(lane && !reason);
   // An error always shows first. A press that cannot run shows why on the card's edge, until the reason changes or
   // an error arrives; a reason that holds again later waits for the next press.
@@ -635,11 +629,11 @@ export function StudioComposer({
       <Plus size={16} aria-hidden="true" />
     </button>
   );
-  let placeholder = t('Describe the image you want…');
+  let placeholder = t('Describe the image…');
   if (kind === 'video') placeholder = t('Describe the video…');
   if (ways?.rework && ways.way === 'extend') placeholder = t('Describe what happens next…');
-  if (ways?.rework && ways.way === 'edit') placeholder = t('Describe how to change the video…');
-  if (kind === 'audio') placeholder = t('Write the words to speak, or describe the music…');
+  if (ways?.rework && ways.way === 'edit') placeholder = t('Describe the changes…');
+  if (kind === 'audio') placeholder = t('Enter speech text or describe music…');
   const textarea = (
     <StudioPromptTextarea
       kind={kind}

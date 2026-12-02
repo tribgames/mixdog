@@ -40,7 +40,9 @@ const { studioRouteRows } = await import('./studio-pane-support.tsx');
 const { SurfaceActiveContext } = await import('./surface-activity.ts');
 const { createStudioGenerationActions, fileInputKind } = await import('./studio-pane-generation.ts');
 const { StudioPane } = await import('./StudioView.tsx');
-const { DEFAULT_STUDIO_OPTIONS, EMPTY_STUDIO_ATTACHMENTS, requestOptions } = await import('./studio-support.ts');
+const { EMPTY_STUDIO_ATTACHMENTS } = await import('./studio-attachments.ts');
+const { requestOptions } = await import('./studio-request-options.ts');
+const { DEFAULT_STUDIO_OPTIONS } = await import('./studio-support.ts');
 
 const nextTask = () => act(() => new Promise((resolve) => setTimeout(resolve, 0)));
 
@@ -518,7 +520,7 @@ test('a blocked Generate says why on the card edge, and Enter shows the reason i
       );
     });
   await enter();
-  assert.equal(notice(), 'Write a prompt first.');
+  assert.equal(notice(), 'Enter a prompt.');
   assert.equal(runs, 0);
   await view.setPrompt('A lighthouse');
   assert.equal(notice(), '', 'the reason leaves once it no longer holds');
@@ -586,10 +588,10 @@ test('a Dreamina price over the per-run limit or the credits left blocks before 
   let opened = 0;
   const openLimit = () => (opened += 1);
   const overLimit = studioSpendNotice(240, 100, 5000, openLimit);
-  assert.equal(overLimit.text, 'Costs more than the 100 credits one run may spend.');
+  assert.equal(overLimit.text, 'Over the 100-credit limit.');
   overLimit.action.onPress();
   assert.equal(opened, 1, 'Change limit opens the setting');
-  assert.equal(studioSpendNotice(80, 100, '50', openLimit).text, 'Costs more than the 50 credits left.');
+  assert.equal(studioSpendNotice(80, 100, '50', openLimit).text, 'Exceeds your 50 credits left.');
   assert.equal(studioSpendNotice(80, 100, 500, openLimit), null);
   assert.equal(studioSpendNotice(null, 100, 0, openLimit), null, 'a price not known yet blocks nothing');
 });
@@ -601,7 +603,7 @@ test('a price that could not be checked opens its reason by press and checks aga
   });
   await view.render();
   const why = view.host.querySelector('button.studio-price');
-  assert.equal(why.getAttribute('aria-label'), "Couldn't check the price");
+  assert.equal(why.getAttribute('aria-label'), "Couldn't check cost");
   await act(async () => why.click());
   const popover = document.querySelector('.studio-price-popover');
   assert.match(popover.textContent, /Dreamina did not answer\./);
@@ -675,7 +677,7 @@ test('a reason shown on a press lasts until it changes or an error arrives', asy
       );
     });
   await enter();
-  assert.equal(notice(), 'Write a prompt first.');
+  assert.equal(notice(), 'Enter a prompt.');
   const error = { tone: 'danger', text: 'Moving the work failed.', onDismiss: () => {} };
   await view.render({ error });
   assert.equal(notice(), 'Moving the work failed.', 'a later error is not hidden by the asked reason');

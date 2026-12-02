@@ -2,7 +2,34 @@ import type { Dispatch, SetStateAction } from 'react';
 import { localFileMimeTypeForPath } from '../shared/local-files';
 import { t } from './i18n';
 import { absolutePathsForDragPayload, localFilesFromPaths, readFileDragPayload } from './file-drag';
-import type { QueuedMediaRequest, StudioMediaJob, StudioReference } from './studio-media-state';
+import {
+  type StudioAttachments,
+  type StudioSlotContext,
+  type StudioSlotItem,
+  type StudioSlotTarget,
+  studioAttachmentsTakeOneMore,
+  studioFitAttachments,
+  studioHoldsItem,
+  studioShownAttachments,
+  studioShowsClip,
+  studioShowsItem,
+  studioSlotAdd,
+  studioSlotOccupant,
+  studioSlotPut,
+  studioWayMissing,
+} from './studio-attachments';
+import { type posterFromVideo, soundLength } from './studio-media-decode';
+import type { QueuedMediaRequest, StudioMediaJob, StudioReference } from './studio-media-types';
+import {
+  mediaReferencesOf,
+  requestOptions,
+  studioModelRoom,
+  studioPickWay,
+  studioVideoWay,
+  studioWayFor,
+  studioWayReworks,
+  studioWayRoom,
+} from './studio-request-options';
 import {
   callCapability,
   MEDIA_KINDS,
@@ -10,35 +37,11 @@ import {
   type MediaJob,
   type MediaKind,
   type MediaLane,
-  mediaReferencesOf,
   type modelControls,
-  type posterFromVideo,
-  requestOptions,
-  soundLength,
   type StudioApi,
-  type StudioAttachments,
   type StudioClip,
   type StudioInput,
   type StudioOptions,
-  type StudioSlotContext,
-  type StudioSlotItem,
-  type StudioSlotTarget,
-  studioAttachmentsTakeOneMore,
-  studioFitAttachments,
-  studioHoldsItem,
-  studioModelRoom,
-  studioPickWay,
-  studioShownAttachments,
-  studioShowsClip,
-  studioShowsItem,
-  studioSlotAdd,
-  studioSlotOccupant,
-  studioSlotPut,
-  studioVideoWay,
-  studioWayFor,
-  studioWayMissing,
-  studioWayReworks,
-  studioWayRoom,
 } from './studio-support';
 import { rawNotice, type ScreenNotice } from './ErrorNotice';
 import { namedFileType, scheduleVideoPosterFallback, studioReferenceName } from './studio-pane-support';
@@ -176,8 +179,7 @@ export function createStudioGenerationActions({
   };
 
   // A file that joins no slot says so instead of vanishing.
-  const reportLeftOut = () =>
-    showNotice(t('Some files were not added: no room is left, or this model does not take that kind of file.'), 'info');
+  const reportLeftOut = () => showNotice(t('Some files skipped: slots full or unsupported type.'), 'info');
   const reportDuplicate = () => showNotice(t('Already attached.'), 'info');
   // Files join the way that takes them at apply time (studioWayFor), deduplicating before room is consumed.
   // `cut`: files were already left out before these were read, so the one notice covers them too.
@@ -388,7 +390,7 @@ export function createStudioGenerationActions({
     // A file the drop could not read is an error on the composer's edge.
     if (!taken.image && !taken.video && !taken.audio) {
       if (errors[0]) setError(errors[0]);
-      else if (!shownCopies) showNotice(t('Drop an image file to add a reference.'), 'info');
+      else if (!shownCopies) showNotice(t('Drop an image to attach.'), 'info');
       return;
     }
     if (errors[0]) setError(errors[0]);
@@ -443,7 +445,7 @@ export function createStudioGenerationActions({
       }
       // An empty answer must surface an error: silently returning would leave
       // Generate looking like a dead button with nothing to read anywhere.
-      setError(t('Generation did not start — the runtime returned no job.'));
+      setError(t("Couldn't start generation."));
     } catch (reason) {
       setError(rawNotice(reason));
     }
@@ -482,7 +484,14 @@ export function createStudioGenerationActions({
 
   const cancel = async (id: string) => {
     try {
-      await callCapability(api, 'cancelMediaJob', [id]);
+      const result = (await callCapability(api, 'cancelMediaJob', [id])) as {
+        canceled?: boolean;
+        alreadySubmitted?: boolean;
+      } | null;
+      if (result?.alreadySubmitted) {
+        setError(t('Could not cancel — this generation was already submitted and will be charged.'));
+        return;
+      }
       // A cancel is deliberate: drop the slot instead of leaving a dead tile.
       dismissJob(id);
     } catch (reason) {

@@ -178,10 +178,15 @@ const pressArrow = (key, target = window) =>
     target.dispatchEvent(new window.KeyboardEvent('keydown', { key, bubbles: true }));
   });
 
-test('Studio pushes its settled selection to the runtime once as the media default', async () => {
+test('Studio leaves runtime defaults alone for an unpicked stand-in and pushes once the user picks a model', async () => {
+  clearStudioDraft();
   const studio = await renderDetailStudio();
   try {
     assert.equal(studio.host.querySelectorAll('.studio-tile-open').length, 2);
+    assert.deepEqual(studio.record.rememberedDefaults, [], 'an unpicked stand-in never overwrites media defaults');
+
+    await act(async () => document.querySelector('.studio-model-trigger')?.click());
+    await act(async () => document.querySelector('.model-option-row')?.click());
     assert.deepEqual(studio.record.rememberedDefaults, [{ kind: 'image', lane: 'gemini', model: 'image-model' }]);
   } finally {
     await studio.unmount();
@@ -527,7 +532,7 @@ test('the area editor keeps its picture on the RPC fallback when the viewer unde
     await act(async () => host.querySelectorAll('.studio-tile-open')[0].click());
     await settle();
     const area = [...host.querySelectorAll('.studio-detail-block--edits button')].find((button) =>
-      button.textContent.includes('Edit an area')
+      button.textContent.includes('Edit area')
     );
     await act(async () => area.click());
     await settle();
@@ -885,9 +890,12 @@ test('a failed gateway catalog says so in the model list and offers Retry', asyn
 
 /** Studio host for the detail tests: the two images, an optional larger
  *  total, and every capability call recorded. */
-function detailApi({ total = assets.length, calls = [] } = {}) {
+function detailApi({ total = assets.length, calls = [], mediaUrls = [] } = {}) {
   return {
-    mediaUrl: () => PIXEL,
+    mediaUrl: (id, variant) => {
+      mediaUrls.push([id, variant]);
+      return PIXEL;
+    },
     invokeCapability: async ({ capability, args = [] }) => {
       calls.push({ capability, args });
       if (capability === 'listMediaLanes') return { value: [lane], snapshot: null };
@@ -1045,9 +1053,10 @@ test('To video starts a video from the picture as its first frame, on a model th
 test('Studio detail reuses a prompt, adds the asset as a reference, and deletes it with an Undo', async () => {
   window.localStorage.clear();
   const calls = [];
+  const mediaUrls = [];
   const referenceStore = memoryReferenceStore();
   await writeStudioAssetReferences('asset-older', [{ base64: 'cmVmZXJlbmNl', mime: 'image/png' }], referenceStore);
-  const studio = await renderStudio(detailApi({ calls }), referenceStore);
+  const studio = await renderStudio(detailApi({ calls, mediaUrls }), referenceStore);
   const { host } = studio;
   const composer = () => host.querySelector('textarea[aria-label="Generation prompt"]');
   const referenceSources = () =>
@@ -1081,10 +1090,7 @@ test('Studio detail reuses a prompt, adds the asset as a reference, and deletes 
       'the asset joins the next run as a reference'
     );
     assert.ok(
-      calls.some(
-        ({ capability, args }) =>
-          capability === 'readMediaAsset' && args[0] === 'asset-newer' && args[1]?.variant === 'original'
-      ),
+      mediaUrls.some(([id, variant]) => id === 'asset-newer' && variant === 'original'),
       'the reference is read from the original'
     );
 
@@ -1335,7 +1341,7 @@ test('switching kind keeps attachments, remembers per-kind models across restart
       ['First frame · Required', 'Last frame']
     );
     assert.equal(studio.host.querySelector('.studio-composer .send-button').disabled, true);
-    assert.equal(studio.host.querySelector('.studio-notice').textContent, 'Add the first frame to generate.');
+    assert.equal(studio.host.querySelector('.studio-notice').textContent, 'Add the first frame.');
 
     // Switch to Audio -> shows +3 kept (pic-2, pic-3, clip-1).
     await act(async () => kindButton(studio.host, 'Audio').click());
@@ -2032,6 +2038,145 @@ test('dragging mixed [video, png] and [png, video] onto a full image-only slot b
     assert.equal(imageFirst.dataTransfer.dropEffect, 'copy');
     assert.ok(imageFirst.text.includes('Replace'), '[png, video] offers Replace on the filled slot');
     await endDrag();
+  } finally {
+    await studio.unmount();
+  }
+});
+
+test('canceling an already-submitted generation keeps its running tile and tells the user it will be charged', async () => {
+  clearStudioDraft();
+  writeStudioDraftMetadata({
+    kind: 'image',
+    laneId: 'gemini',
+    model: 'image-model',
+    options: { aspectRatio: '1:1' },
+    prompt: 'Submitted prompt',
+  });
+  const referenceStore = memoryReferenceStore();
+  const base = detailApi();
+  let cancelAnswer = { id: 'submitted-job', canceled: false, alreadySubmitted: true };
+  const canceledIds = [];
+  const api = {
+    ...base,
+    invokeCapability: async (request) => {
+      if (request.capability === 'startMediaJob') {
+        return {
+          value: {
+            id: 'submitted-job',
+            status: 'running',
+            kind: 'image',
+            lane: 'gemini',
+            model: 'image-model',
+            prompt: 'Submitted prompt',
+            options: { aspectRatio: '1:1' },
+            progress: 42,
+            assetId: null,
+            error: null,
+          },
+          snapshot: null,
+        };
+      }
+      if (request.capability === 'cancelMediaJob') {
+        canceledIds.push(request.args[0]);
+        return { value: cancelAnswer, snapshot: null };
+      }
+      return base.invokeCapability(request);
+    },
+  };
+  const studio = await renderStudio(api, referenceStore);
+  const { host } = studio;
+  try {
+    await settle(30);
+    await act(async () => {
+      host.querySelector('.send-button').click();
+    });
+    await settle(30);
+
+    const pendingTile = () => host.querySelector('.studio-tile--pending[data-studio-asset-id="submitted-job"]');
+    assert.ok(pendingTile(), 'running tile appears after Generate');
+
+    const cancelButton = pendingTile().querySelector('button[aria-label="Cancel generation"]');
+    await act(async () => {
+      cancelButton.click();
+    });
+    await settle(20);
+
+    assert.deepEqual(canceledIds, ['submitted-job']);
+    assert.ok(pendingTile(), 'already-submitted generation tile must stay visible after cancel');
+    assert.match(
+      host.querySelector('.studio-notice[data-tone="danger"]')?.textContent ?? '',
+      /Could not cancel — this generation was already submitted and will be charged\./
+    );
+
+    // A normal cancel still removes the pending tile.
+    cancelAnswer = { id: 'submitted-job', canceled: true };
+    await act(async () => {
+      pendingTile().querySelector('button[aria-label="Cancel generation"]').click();
+    });
+    await settle(20);
+    assert.equal(pendingTile(), null, 'ordinary cancel removes the pending tile');
+  } finally {
+    await studio.unmount();
+  }
+});
+
+test('a kept expand result with a warning shows that doubt on its gallery tile and in the detail view', async () => {
+  clearStudioDraft();
+  const referenceStore = memoryReferenceStore();
+  const expandWarning = 'The expanded border may still contain unfilled magenta marker pixels.';
+  const warnedAssets = [
+    {
+      ...assets[0],
+      id: 'asset-warned',
+      prompt: 'Expanded landscape',
+      warning: expandWarning,
+    },
+    {
+      ...assets[1],
+      id: 'asset-clean',
+      prompt: 'Clean landscape',
+    },
+  ];
+  const base = detailApi();
+  const api = {
+    ...base,
+    invokeCapability: async (request) => {
+      if (request.capability === 'listMediaAssets') {
+        return { value: { assets: warnedAssets, total: warnedAssets.length }, snapshot: null };
+      }
+      return base.invokeCapability(request);
+    },
+  };
+  const studio = await renderStudio(api, referenceStore);
+  const { host } = studio;
+  try {
+    await settle(30);
+    const warnedTile = host.querySelector('.studio-tile[data-studio-asset-id="asset-warned"]');
+    const cleanTile = host.querySelector('.studio-tile[data-studio-asset-id="asset-clean"]');
+    assert.ok(warnedTile, 'warned asset tile renders in gallery');
+    assert.ok(cleanTile, 'clean asset tile renders in gallery');
+
+    const tileWarning = warnedTile.querySelector('.studio-tile-warning');
+    assert.ok(tileWarning, 'warned gallery tile shows a warning badge');
+    assert.equal(tileWarning.getAttribute('data-tooltip'), expandWarning);
+    assert.equal(tileWarning.getAttribute('title'), null, 'tile warning omits native title to avoid double tooltips');
+    assert.equal(tileWarning.getAttribute('aria-label'), `Warning: ${expandWarning}`);
+    assert.equal(cleanTile.querySelector('.studio-tile-warning'), null, 'clean gallery tile shows no warning');
+
+    await act(async () => {
+      warnedTile.querySelector('.studio-tile-open').click();
+    });
+    await settle(20);
+    const detailWarning = host.querySelector('.studio-detail-block--warning');
+    assert.ok(detailWarning, 'detail viewer shows the warning block for a warned asset');
+    assert.ok(detailWarning.textContent.includes(expandWarning), 'detail warning displays the exact warning text');
+
+    // Paging to the clean asset removes the warning block.
+    await act(async () => {
+      host.querySelector('.studio-detail-nav[data-direction="next"]').click();
+    });
+    await settle(20);
+    assert.equal(host.querySelector('.studio-detail-block--warning'), null, 'clean asset detail hides the warning');
   } finally {
     await studio.unmount();
   }

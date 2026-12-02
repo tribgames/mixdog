@@ -235,3 +235,65 @@ test('a document card opens in its conversation Project preview tab, never the O
   assert.deepEqual(opened, [['C:/work', 'report #1.docx', undefined]]);
   assert.deepEqual(launched, []);
 });
+
+test('remote transcript video and audio cards without a byte lane never request original clips over readMediaAsset', async (t) => {
+  const { dom, restore } = installTestDom(null, {
+    html: '<!doctype html><div id="root"></div>',
+    jsdom: { url: 'https://relay.test/' },
+    expose: ['navigator'],
+  });
+  const reads = [];
+  dom.window.mixdogRemoteServer = 'https://relay.test';
+  dom.window.mixdogDesktop = {
+    mediaUrl: () => '',
+    invokeCapability: async ({ capability, args = [] }) => {
+      reads.push([capability, args]);
+      if (capability === 'readMediaAsset') {
+        return { value: { base64: '', mime: 'video/mp4', available: false }, snapshot: null };
+      }
+      return { value: null, snapshot: null };
+    },
+  };
+  const root = createRoot(dom.window.document.getElementById('root'));
+  t.after(async () => {
+    await act(async () => root.unmount());
+    delete dom.window.mixdogRemoteServer;
+    restore();
+  });
+
+  await act(async () => {
+    root.render(
+      React.createElement(ToolActivityGroup, {
+        items: [
+          media({ ok: true, assetId: 'vid-card', output: 'C:/work/clip.mp4' }, { action: 'generate', kind: 'video' }),
+          media({ ok: true, assetId: 'aud-card', output: 'C:/work/voice.mp3' }, { action: 'generate', kind: 'audio' }),
+        ],
+      })
+    );
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  });
+
+  const videoButton = dom.window.document.querySelector('.transcript-artifact-frame[aria-label="clip.mp4"]');
+  const audioButton = dom.window.document.querySelector('.transcript-artifact-audio-load');
+  assert.ok(videoButton);
+  assert.ok(audioButton);
+  assert.equal(videoButton.disabled, true, 'video card cannot play inline without a byte lane');
+  assert.equal(audioButton.disabled, true, 'audio card cannot play inline without a byte lane');
+
+  await act(async () => {
+    videoButton.click();
+    audioButton.click();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  });
+
+  assert.deepEqual(
+    reads,
+    [['readMediaAsset', ['vid-card', { variant: 'thumb', allowOriginal: false }]]],
+    'transcript cards only ask for a non-original video thumb and never read original video or audio over RPC'
+  );
+  assert.equal(
+    dom.window.document.querySelectorAll('button[aria-label="Download / Share"]').length,
+    2,
+    'both cards keep the chunked download action'
+  );
+});

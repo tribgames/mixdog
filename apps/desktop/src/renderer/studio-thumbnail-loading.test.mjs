@@ -217,3 +217,115 @@ for (const interruption of ['direct load', 'deactivation', 'unmount']) {
     }
   });
 }
+
+test('a video without a core-built poster captures its tile poster and length from the media URL, never RPC original', async () => {
+  window.localStorage.clear();
+  window.localStorage.setItem('mixdog.studio-draft.v1', JSON.stringify({ kind: 'video' }));
+  const reads = [];
+  const cached = [];
+  const captured = [];
+  const videoAsset = {
+    id: 'clip-2k-upscale',
+    kind: 'video',
+    lane: 'dreamina',
+    model: 'edit:upscale',
+    prompt: 'Upscaled clip',
+    options: { aspectRatio: '16:9', resolution: '2K' },
+    mime: 'video/mp4',
+    bytes: 32_000_000,
+    createdAt: 10,
+  };
+  const api = {
+    mediaUrl: (id, variant) => `mixdog-media://asset/${id}?variant=${variant}`,
+    invokeCapability: async ({ capability, args = [] }) => {
+      let value = null;
+      if (capability === 'listMediaLanes') value = [];
+      if (capability === 'listMediaAssets') {
+        const rows = args[0].kind === 'video' ? [videoAsset] : [];
+        value = { assets: rows, total: rows.length };
+      }
+      if (capability === 'readMediaAsset') {
+        reads.push(args);
+        const options = args[1] ?? {};
+        if (options.allowOriginal || options.variant === 'original') {
+          throw new Error('Max payload size exceeded');
+        }
+        value = { id: args[0], variant: 'thumb', available: false, path: '', base64: '' };
+      }
+      if (capability === 'cacheMediaThumbnail') {
+        cached.push(args);
+        value = { id: args[0], available: true };
+      }
+      return { value, snapshot: null };
+    },
+  };
+  const referenceStore = { read: async () => [], write: async () => {}, remove: async () => {} };
+  const captureVideoPoster = async (sourceUrl, _maxEdge, signal) => {
+    captured.push({ sourceUrl, aborted: Boolean(signal?.aborted) });
+    return { url: 'data:image/jpeg;base64,cG9zdGVy', duration: 10 };
+  };
+  const host = document.createElement('main');
+  document.body.append(host);
+  const root = createRoot(host);
+  try {
+    await act(async () => {
+      root.render(React.createElement(StudioPane, { api, referenceStore, captureVideoPoster }));
+    });
+    const tile = () => host.querySelector('[data-studio-asset-id="clip-2k-upscale"]');
+    const initialImage = tile()?.querySelector('img');
+    assert.equal(initialImage?.getAttribute('src'), 'mixdog-media://asset/clip-2k-upscale?variant=thumb');
+    // Core has no cached poster on disk, so the direct thumb URL returns 404.
+    await act(async () => {
+      initialImage.dispatchEvent(new window.Event('error'));
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 40));
+    });
+    assert.equal(reads.length, 1);
+    assert.equal(reads[0][0], 'clip-2k-upscale');
+    assert.notEqual(reads[0][1]?.allowOriginal, true, 'video tile fallback must never request original bytes over RPC');
+    assert.deepEqual(captured, [
+      { sourceUrl: 'mixdog-media://asset/clip-2k-upscale?variant=original', aborted: false },
+    ]);
+    assert.equal(tile()?.querySelector('img')?.getAttribute('src'), 'data:image/jpeg;base64,cG9zdGVy');
+    assert.equal(tile()?.querySelector('.studio-tile-badge')?.textContent, '10s');
+    assert.deepEqual(cached, [
+      ['clip-2k-upscale', { mime: 'image/jpeg', base64: 'cG9zdGVy', durationSeconds: 10 }],
+    ]);
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+  }
+});
+
+test('posterFromVideo aborts cleanly and releases its video element when cancelled', async () => {
+  const { posterFromVideo } = await import('./studio-media-decode.ts');
+  const controller = new AbortController();
+  let createdVideo = null;
+  let loadCount = 0;
+  const originalCreate = document.createElement.bind(document);
+  document.createElement = (tag, options) => {
+    const element = originalCreate(tag, options);
+    if (String(tag).toLowerCase() === 'video') {
+      createdVideo = element;
+      element.load = () => {
+        loadCount += 1;
+      };
+    }
+    return element;
+  };
+  try {
+    const pending = posterFromVideo('mixdog-media://asset/clip-1?variant=original', 420, controller.signal);
+    assert.ok(createdVideo);
+    assert.equal(createdVideo.crossOrigin, 'anonymous');
+    controller.abort();
+    await assert.rejects(pending, /cancelled/);
+    assert.equal(createdVideo.getAttribute('src'), null);
+    assert.equal(createdVideo.onerror, null);
+    assert.equal(createdVideo.onloadeddata, null);
+    assert.equal(createdVideo.onseeked, null);
+    assert.equal(loadCount, 1);
+  } finally {
+    document.createElement = originalCreate;
+  }
+});

@@ -215,7 +215,7 @@ export function StudioCleanupBar({
               onClick={() =>
                 run(() =>
                   onCleanUp({ before: Date.now() - days * DAY_MS }, (total) =>
-                    t('Delete {{total}} items older than {{days}} days permanently? This cannot be undone.', {
+                    t("Delete {{total}} items older than {{days}} days? This can't be undone.", {
                       total,
                       days,
                     })
@@ -232,9 +232,7 @@ export function StudioCleanupBar({
             role="menuitem"
             className="studio-cleanup-danger"
             onClick={() =>
-              run(() =>
-                onCleanUp({ missing: true }, (total) => t('Remove {{total}} items whose files are missing?', { total }))
-              )
+              run(() => onCleanUp({ missing: true }, (total) => t('Remove {{total}} missing items?', { total })))
             }
           >
             <ImageOff size={14} aria-hidden="true" />
@@ -247,13 +245,13 @@ export function StudioCleanupBar({
             onClick={() =>
               run(() =>
                 onCleanUp({ all: true }, (total) =>
-                  t('Delete all {{total}} items in this tab permanently? This cannot be undone.', { total })
+                  t("Delete all {{total}} items in this tab? This can't be undone.", { total })
                 )
               )
             }
           >
             <Trash2 size={14} aria-hidden="true" />
-            {t('Delete all in this tab')}
+            {t('Delete all in tab')}
           </button>
         </div>
       ) : null}

@@ -143,10 +143,14 @@ export function useStudioLaneChoice({
     () => MEDIA_KINDS.filter((entry) => lanes.some((lane) => lane.authenticated && lane.kinds.includes(entry))),
     [lanes]
   );
+  const kindPending = useMemo(
+    () => lanes.some((entry) => entry.authenticated && entry.catalogPending && entry.supportedKinds?.includes(kind)),
+    [kind, lanes]
+  );
   // biome-ignore lint/correctness/useExhaustiveDependencies: setKind is a state setter
   useEffect(() => {
-    if (kindsOffered.length && !kindsOffered.includes(kind)) setKind(kindsOffered[0]);
-  }, [kindsOffered, kind]);
+    if (kindsOffered.length && !kindsOffered.includes(kind) && !kindPending) setKind(kindsOffered[0]);
+  }, [kind, kindPending, kindsOffered]);
   const lanePending = useMemo(
     () =>
       Boolean(

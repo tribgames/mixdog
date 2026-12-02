@@ -4,6 +4,16 @@ import { dismissDesktopToast, showDesktopToast } from './desktop-toasts';
 import { rawNotice, type ScreenNotice } from './ErrorNotice';
 import { t } from './i18n';
 import {
+  type StudioAttachments,
+  type StudioSlotContext,
+  type StudioSlotTarget,
+  studioAllAttachments,
+  studioAttachmentsFrom,
+  studioShowsPicture,
+  studioSlotContext,
+  studioSlotOccupant,
+} from './studio-attachments';
+import {
   readStudioAssetMask,
   readStudioAssetReferences,
   removeStudioAssetReferences,
@@ -15,7 +25,7 @@ import {
   studioReferenceChip,
   type StudioMediaJob,
   type StudioReference,
-} from './studio-media-state';
+} from './studio-media-types';
 import {
   cloneStudioDraft,
   resolveStudioReuseRoute,
@@ -28,6 +38,7 @@ import {
 import { type createStudioGenerationActions, readStudioReference } from './studio-pane-generation';
 import type { createStudioMediaActions } from './studio-pane-media-actions';
 import { mediaFile } from './studio-pane-support';
+import { studioModelRoom, studioPickWay, studioRestoredOptions, studioVideoWay } from './studio-request-options';
 import {
   callCapability,
   DEFAULT_STUDIO_OPTIONS,
@@ -37,22 +48,10 @@ import {
   type MediaLane,
   modelControls,
   type StudioApi,
-  type StudioAttachments,
   type StudioClip,
   type StudioOptions,
-  type StudioSlotContext,
-  type StudioSlotTarget,
-  studioAllAttachments,
-  studioAttachmentsFrom,
   studioEditLabel,
-  studioModelRoom,
-  studioPickWay,
-  studioRestoredOptions,
   studioReworkLabel,
-  studioShowsPicture,
-  studioSlotContext,
-  studioSlotOccupant,
-  studioVideoWay,
 } from './studio-support';
 
 type GenerationActions = ReturnType<typeof createStudioGenerationActions>;
@@ -64,34 +63,26 @@ function switchedRouteNotice(route: StudioReuseRoute | null): string | null {
         provider: route.originalLaneLabel,
         model: route.modelLabel,
       })
-    : t('The original model is unavailable; switched to {{model}}.', { model: route.modelLabel });
+    : t('Original model unavailable — switched to {{model}}.', { model: route.modelLabel });
 }
 
 function missingInputsNotice(missingRefs: boolean, missingClips: boolean, forRegenerate: boolean): string {
   if (forRegenerate) {
     if (missingRefs && missingClips) {
-      return t(
-        'Cannot regenerate: the reference pictures and clips this work was made with are not saved on this device. Reuse the prompt to attach them again.'
-      );
+      return t("Original images and clips aren't on this device.");
     }
     if (missingRefs) {
-      return t(
-        'Cannot regenerate: the reference pictures this work was made with are not saved on this device. Reuse the prompt to attach them again.'
-      );
+      return t("Original reference images aren't on this device.");
     }
-    return t(
-      'Cannot regenerate: the reference clips this work was made with are not saved on this device. Reuse the prompt to attach them again.'
-    );
+    return t("Original reference clips aren't on this device.");
   }
   if (missingRefs && missingClips) {
-    return t(
-      'The original reference pictures and clips are not saved on this device; attach them again before generating.'
-    );
+    return t("Original images and clips aren't saved here. Attach them again.");
   }
   if (missingRefs) {
-    return t('The original reference pictures are not saved on this device; attach them again before generating.');
+    return t("Original reference images aren't saved here. Attach them again.");
   }
-  return t('The original reference clips are not saved on this device; attach them again before generating.');
+  return t("Original reference clips aren't saved here. Attach them again.");
 }
 
 /** Deletes a work from the media store and forgets the references it was made with. */
@@ -268,9 +259,9 @@ export function createStudioAssetActions({
     // The run that produced this asset goes with it. A job left behind would
     // re-open its queue slot the moment the asset left the gallery.
     setJobs((current) => current.filter((entry) => entry.assetId !== asset.id));
-    let deleted = t('Deleted an image');
-    if (asset.kind === 'video') deleted = t('Deleted a video');
-    if (asset.kind === 'audio') deleted = t('Deleted an audio clip');
+    let deleted = t('Image deleted');
+    if (asset.kind === 'video') deleted = t('Video deleted');
+    if (asset.kind === 'audio') deleted = t('Audio deleted');
     const toast = showToast(deleted, 'info', {
       groupKey: `studio-delete:${asset.id}`,
       action: { label: t('Undo'), run: () => deferredDeletes.undo(asset) },
@@ -369,7 +360,7 @@ export function createStudioAssetActions({
           : null;
         if (route && !route.available) {
           showToast(
-            t('Sign in to {{provider}} or another provider to reuse this work.', {
+            t('Sign in to {{provider}} or another provider to reuse this.', {
               provider: route.originalLaneLabel,
             }),
             'warn',
@@ -384,7 +375,7 @@ export function createStudioAssetActions({
           const room = studioModelRoom(modelControls(laneSpec(targetLane, 'image'), targetModel), 'image');
           if (room.image <= 0) {
             showToast(
-              t('{{edit}} results cannot be restored because {{model}} does not take reference images.', {
+              t("Can't restore {{edit}}: {{model}} doesn't support reference images.", {
                 edit: studioEditLabel('retouch'),
                 model: route.modelLabel,
               }),
@@ -400,12 +391,9 @@ export function createStudioAssetActions({
           sourcePicture = await readStudioReference(mediaFile(sourceAsset, await readOriginalMedia(sourceAsset)));
         } catch {
           showToast(
-            t(
-              '{{edit}} results cannot be restored into the composer because the original picture is no longer available.',
-              {
-                edit: studioEditLabel('retouch'),
-              }
-            ),
+            t("Can't restore {{edit}}: original image is missing.", {
+              edit: studioEditLabel('retouch'),
+            }),
             'warn',
             { groupKey: `studio-reuse-edit:${asset.id}` }
           );
@@ -424,9 +412,7 @@ export function createStudioAssetActions({
         const switched = switchedRouteNotice(route);
         const parts = [
           ...(switched ? [switched] : []),
-          t(
-            'Retouch edit could not be restored; loaded the original picture and instruction into the composer. Generate will make a plain image run.'
-          ),
+          t('Loaded the original image and prompt instead. Generating will run a normal image generation.'),
         ];
         showToast(parts.join(' '), 'warn', {
           groupKey: 'studio-draft-replace',
@@ -435,12 +421,9 @@ export function createStudioAssetActions({
         return;
       }
       showToast(
-        t(
-          '{{edit}} results cannot be restored into the composer. Use Regenerate to run the edit again, or edit the original picture.',
-          {
-            edit: studioEditLabel(asset.edit.id),
-          }
-        ),
+        t("{{edit}} can't be loaded here. Use Regenerate or edit the original image.", {
+          edit: studioEditLabel(asset.edit.id),
+        }),
         'warn',
         { groupKey: `studio-reuse-edit:${asset.id}` }
       );
@@ -449,7 +432,7 @@ export function createStudioAssetActions({
 
     if (asset.model.startsWith('edit:')) {
       showToast(
-        t('{{edit}} results cannot be restored into the composer. Open the original work to run the edit again.', {
+        t("{{edit}} can't be loaded here. Open the original to edit again.", {
           edit: studioReworkLabel(asset.model) ?? t('Edit'),
         }),
         'warn',
@@ -461,7 +444,7 @@ export function createStudioAssetActions({
     const route = lanes?.length ? resolveStudioReuseRoute(lanes, asset) : null;
     if (route && !route.available) {
       showToast(
-        t('Sign in to {{provider}} or another provider to reuse this work.', {
+        t('Sign in to {{provider}} or another provider to reuse this.', {
           provider: route.originalLaneLabel,
         }),
         'warn',
@@ -483,7 +466,7 @@ export function createStudioAssetActions({
     });
 
     const switched = switchedRouteNotice(route);
-    const parts = [switched ?? t('Prompt restored into the composer.')];
+    const parts = [switched ?? t('Prompt loaded.')];
     if (missingInputs) parts.push(missingInputsNotice(missingRefs, missingClips, false));
 
     showToast(parts.join(' '), switched || missingInputs ? 'warn' : 'info', {
@@ -549,8 +532,8 @@ export function createStudioAssetActions({
       promptRef.current?.focus({ preventScroll: true });
       const notice =
         targetWay === 'first_last_frame'
-          ? t('Switched to video with this picture as the first frame.')
-          : t('Switched to video with this picture as a reference.');
+          ? t('Switched to video with this first frame.')
+          : t('Switched to video with this reference.');
       showToast(notice, 'info', {
         groupKey: 'studio-draft-replace',
         action: undoAction(previous),
@@ -566,9 +549,7 @@ export function createStudioAssetActions({
     if (asset.edit) {
       const mask = asset.edit.id === 'area' ? await readStudioAssetMask(asset.id, referenceStore) : '';
       if (asset.edit.id === 'area' && !mask) {
-        const message = t(
-          'This area edit can no longer be repeated here. Open the original picture and paint the area again.'
-        );
+        const message = t("Can't repeat this area edit. Open the original image and paint again.");
         setError(message);
         showToast(message, 'warn', { groupKey: `studio-missing-mask:${asset.id}` });
         return;
@@ -603,7 +584,7 @@ export function createStudioAssetActions({
         return;
       }
       showToast(
-        t('This edit cannot be repeated without its original clip. Open the original work to run the edit again.'),
+        t("Can't repeat this edit without the original clip. Open the original instead."),
         'warn',
         { groupKey: `studio-missing-refs:${asset.id}` }
       );

@@ -68,45 +68,6 @@
   grid-column: 1;
   justify-self: start;
 }
-/* Enters selection: a tile press checks it, and the selection's actions take the composer's place. */
-.studio-select-mode {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  height: 26px;
-  padding: 0 10px;
-  border: 0;
-  border-radius: var(--mx-radius-pill);
-  color: var(--mx-text);
-  background: var(--mx-bg-layer-1);
-  font-family: var(--mx-font-sans);
-  font-size: var(--mx-font-minor);
-  white-space: nowrap;
-  cursor: pointer;
-}
-.studio-select-mode:hover:not(:disabled) {
-  background: var(--mx-hover);
-}
-.studio-select-mode:disabled {
-  opacity: var(--mx-op-disabled);
-  cursor: default;
-}
-/* A narrow bar keeps Select's mark alone; its name stays the button's label. */
-@container (max-width: 460px) {
-  .studio-select-mode {
-    width: 28px;
-    padding: 0;
-    justify-content: center;
-  }
-  .studio-select-mode > span {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-    clip: rect(0, 0, 0, 0);
-    white-space: nowrap;
-  }
-}
 .studio-selection-bar {
   display: flex;
   align-items: center;
@@ -206,7 +167,8 @@
   gap: 4px;
   min-width: 0;
 }
-/* Round 28px icon trigger beside the scale slider. */
+/* Round 28px icon buttons beside the scale slider: Select and Clean up. */
+.studio-select-mode,
 .studio-cleanup > .studio-cleanup-trigger {
   display: inline-flex;
   align-items: center;
@@ -221,9 +183,11 @@
   box-shadow: none;
   cursor: pointer;
 }
+.studio-select-mode:hover:not(:disabled),
 .studio-cleanup > .studio-cleanup-trigger:hover:not(:disabled) {
   background: var(--mx-hover);
 }
+.studio-select-mode:disabled,
 .studio-cleanup > .studio-cleanup-trigger:disabled {
   opacity: var(--mx-op-disabled);
   cursor: default;
@@ -555,6 +519,42 @@ html[data-mixdog-mobile-tabs] .studio-panel .studio-board-count {
   background: var(--mx-media-scrim);
   font-size: var(--mx-font-micro);
   letter-spacing: var(--mx-tracking-wide);
+  transition: opacity var(--mx-motion-chrome);
+}
+.studio-tile-warning {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  z-index: 2;
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: calc(100% - 46px);
+  height: 20px;
+  padding: 0 8px;
+  border-radius: var(--mx-radius-pill);
+  color: var(--mx-warning);
+  background: var(--mx-media-scrim);
+  font-size: var(--mx-font-micro);
+  letter-spacing: var(--mx-tracking-wide);
+  white-space: nowrap;
+  overflow: hidden;
+}
+.studio-tile-warning > svg {
+  flex: none;
+}
+.studio-tile-warning > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.studio-tile:has(.studio-tile-check) .studio-tile-warning {
+  left: 36px;
+  max-width: calc(100% - 44px);
+}
+.studio-tile[data-size="tiny"] .studio-tile-warning {
+  padding: 0 6px;
 }
 /* The tile's actions in its top-right corner, shown on hover: use as reference, regenerate, download,
    delete. */
@@ -658,6 +658,10 @@ html[data-mixdog-mobile-tabs] .studio-tile-actions button:not(.studio-tile-more)
 }
 .studio-tile:hover .studio-tile-label {
   opacity: 1;
+}
+/* The label leads with the length, so the badge under it steps aside. */
+.studio-tile:hover:has(.studio-tile-label) .studio-tile-badge {
+  opacity: 0;
 }
 /* The results of one run that sit side by side share one plate behind them, across the gap between. */
 .studio-tile[data-bundle]::before {
@@ -888,6 +892,7 @@ html[data-mixdog-mobile-tabs] .studio-tile-actions button:not(.studio-tile-more)
   animation: none;
   background: color-mix(in srgb, var(--mx-danger) 8%, var(--mx-bg-layer-1));
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--mx-danger) 38%, transparent);
+  padding: 12px 14px;
   /* A small tile scrolls its notice rather than cutting off Retry and Dismiss. */
   place-items: safe center;
   overflow-y: auto;
@@ -2229,7 +2234,7 @@ html[data-mixdog-mobile-tabs] .studio-composer[data-layout="stacked"] textarea {
   color: var(--mx-text-muted);
   background: transparent;
   font-size: var(--mx-font-ui);
-  font-weight: var(--mx-weight-regular);
+  font-weight: var(--mx-weight-semibold);
   text-transform: capitalize;
   cursor: pointer;
 }
@@ -2910,6 +2915,22 @@ html[data-mixdog-skin] .desktop-boot-cover > .desktop-loading-surface {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+.studio-detail-block--warning {
+  color: var(--mx-warning);
+  background: var(--mx-warning-bg);
+  box-shadow: inset 0 0 0 var(--mx-hairline) var(--mx-warning);
+}
+.studio-detail-block--warning .studio-detail-block-head {
+  color: var(--mx-warning);
+}
+.studio-detail-block--warning .studio-detail-block-head > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.studio-detail-block .studio-detail-warning {
+  overflow-wrap: anywhere;
+}
 /* Google's markup for the searches behind a grounded result, shown as given in a shadow root of its own. */
 .studio-detail-suggestions {
   min-width: 0;
@@ -3463,8 +3484,17 @@ span.studio-detail-edit-engine {
     background: var(--mx-bg-layer-1);
     box-shadow: inset 0 0 0 var(--mx-hairline) var(--mx-border-muted);
   }
+  .studio-detail-block--warning {
+    padding: 10px 12px;
+    border-radius: var(--mx-radius-lg);
+    background: var(--mx-warning-bg);
+    box-shadow: inset 0 0 0 var(--mx-hairline) var(--mx-warning);
+  }
   .studio-detail-block + .studio-detail-block .studio-detail-block-head {
     display: none;
+  }
+  .studio-detail-block + .studio-detail-block--prompt .studio-detail-block-head {
+    display: flex;
   }
   /* The prompt's tools keep to one line beside its name: Copy and Reuse show their glyphs alone. */
   .studio-detail-block-head .studio-detail-tool-label {

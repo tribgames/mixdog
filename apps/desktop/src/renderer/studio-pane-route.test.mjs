@@ -14,7 +14,8 @@ globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 const { createRoot } = await import('react-dom/client');
 const { useStudioRouteSync } = await import('./studio-pane-route.ts');
 const { studioRouteRows } = await import('./studio-pane-support.tsx');
-const { DEFAULT_STUDIO_OPTIONS, modelControls, requestOptions } = await import('./studio-support.ts');
+const { requestOptions } = await import('./studio-request-options.ts');
+const { DEFAULT_STUDIO_OPTIONS, modelControls } = await import('./studio-support.ts');
 
 test('options snap onto a gateway model whose quality tiers have no "auto"', async () => {
   const model = { id: 'openai/gpt-image-2.5/flare/text-to-image', label: 'GPT Image 2.5 Flare' };
@@ -769,6 +770,159 @@ test('useStudioRouteSync snaps only to model-wide limits and keeps remembered op
     assert.equal(currentOptions.duration, 15, 'Omni firstLastFrameDurationRange must not overwrite stored 15s');
     assert.equal(requestOptions(omniControls, 'video', currentOptions, 2).duration, 10);
     assert.equal(requestOptions(omniControls, 'video', currentOptions, 1).duration, 15);
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+  }
+});
+
+test('a stand-in shown when nothing is remembered locally never overwrites the runtime media default', async () => {
+  const geminiSpec = {
+    defaultModel: 'gemini_omni_1.1_flash',
+    controls: {},
+    models: [{ id: 'gemini_omni_1.1_flash', label: 'Gemini Omni 1.1 Flash', controls: {} }],
+  };
+  const geminiLane = {
+    id: 'gemini',
+    label: 'Gemini',
+    authType: 'api-key',
+    authProvider: 'google',
+    authenticated: true,
+    kinds: ['video'],
+    image: null,
+    video: geminiSpec,
+  };
+  const dreaminaSpec = {
+    defaultModel: 'seedance-2-mini',
+    controls: {},
+    models: [{ id: 'seedance-2-mini', label: 'Dreamina Seedance 2.0 Mini', controls: {} }],
+  };
+  const dreaminaLane = {
+    id: 'dreamina',
+    label: 'Dreamina',
+    authType: 'connector',
+    authProvider: 'dreamina',
+    authenticated: true,
+    kinds: ['video'],
+    image: null,
+    video: dreaminaSpec,
+  };
+  const defaults = [];
+  const api = {
+    invokeCapability: async ({ capability, args }) => {
+      if (capability === 'setMediaDefault') defaults.push(args[0]);
+      return { value: null, snapshot: null };
+    },
+  };
+  function Probe({ lane, activeModel, laneId, model, spec, lanePending = false }) {
+    const [, setOptions] = React.useState(DEFAULT_STUDIO_OPTIONS);
+    useStudioRouteSync({
+      active: true,
+      activeModel,
+      api,
+      kind: 'video',
+      lane,
+      laneId,
+      lanePending,
+      model,
+      setOptions,
+      spec,
+    });
+    return null;
+  }
+  const host = document.createElement('main');
+  document.body.append(host);
+  const root = createRoot(host);
+  try {
+    // Switching to video with nothing remembered locally displays the first lane as a stand-in:
+    // setMediaDefault must not be called with Gemini Omni.
+    await act(async () =>
+      root.render(
+        React.createElement(Probe, {
+          lane: geminiLane,
+          activeModel: 'gemini_omni_1.1_flash',
+          laneId: '',
+          model: '',
+          spec: geminiSpec,
+        })
+      )
+    );
+    assert.deepEqual(defaults, [], 'unpicked stand-in must not overwrite media/defaults.json');
+
+    // Picking Dreamina Seedance 2.0 Mini explicitly pushes that pick as the runtime default.
+    await act(async () =>
+      root.render(
+        React.createElement(Probe, {
+          lane: dreaminaLane,
+          activeModel: 'seedance-2-mini',
+          laneId: 'dreamina',
+          model: 'seedance-2-mini',
+          spec: dreaminaSpec,
+        })
+      )
+    );
+    assert.deepEqual(defaults, [{ kind: 'video', lane: 'dreamina', model: 'seedance-2-mini' }]);
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+  }
+});
+
+test('a remembered lane with an empty model never overwrites media/defaults.json with the lane’s first model', async () => {
+  const dreaminaSpec = {
+    defaultModel: 'seedance-2',
+    controls: {},
+    models: [
+      { id: 'seedance-2', label: 'Dreamina Seedance 2.0', controls: {} },
+      { id: 'seedance-2-mini', label: 'Dreamina Seedance 2.0 Mini', controls: {} },
+    ],
+  };
+  const dreaminaLane = {
+    id: 'dreamina',
+    label: 'Dreamina',
+    authType: 'connector',
+    authProvider: 'dreamina',
+    authenticated: true,
+    kinds: ['video'],
+    image: null,
+    video: dreaminaSpec,
+  };
+  const defaults = [];
+  const api = {
+    invokeCapability: async ({ capability, args }) => {
+      if (capability === 'setMediaDefault') defaults.push(args[0]);
+      return { value: null, snapshot: null };
+    },
+  };
+  function Probe({ activeModel, model }) {
+    const [, setOptions] = React.useState(DEFAULT_STUDIO_OPTIONS);
+    useStudioRouteSync({
+      active: true,
+      activeModel,
+      api,
+      kind: 'video',
+      lane: dreaminaLane,
+      laneId: 'dreamina',
+      lanePending: false,
+      model,
+      setOptions,
+      spec: dreaminaSpec,
+    });
+    return null;
+  }
+  const host = document.createElement('main');
+  document.body.append(host);
+  const root = createRoot(host);
+  try {
+    await act(async () =>
+      root.render(React.createElement(Probe, { activeModel: 'seedance-2', model: '' }))
+    );
+    assert.deepEqual(defaults, [], 'a lane-only remembered default must not be overwritten with the list’s first model');
+
+    await act(async () =>
+      root.render(React.createElement(Probe, { activeModel: 'seedance-2-mini', model: 'seedance-2-mini' }))
+    );
+    assert.deepEqual(defaults, [{ kind: 'video', lane: 'dreamina', model: 'seedance-2-mini' }]);
   } finally {
     await act(async () => root.unmount());
     host.remove();

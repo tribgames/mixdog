@@ -17,7 +17,9 @@ import { useAttachmentContextMenu } from './attachment-context-menu';
 import { t } from './i18n';
 import { MarkdownOpenFileContext } from './MarkdownLink';
 import { contextMenuRowProps, ScmContextMenu, type ScmContextMenuState } from './ScmContextMenu';
-import type { StudioReference } from './studio-media-state';
+import type { StudioSlotItem, StudioSlotTarget } from './studio-attachments';
+import { studioFrameSlots } from './studio-frame-slots';
+import type { StudioReference } from './studio-media-types';
 import { studioMediaExtension, studioReferenceName } from './studio-pane-support';
 import {
   type StudioDropAction,
@@ -27,16 +29,8 @@ import {
   studioSlotAction,
   useStudioDrag,
 } from './studio-attach-drag';
-import {
-  type StudioClip,
-  type StudioInput,
-  type StudioRoom,
-  type StudioSlotItem,
-  type StudioSlotTarget,
-  studioClock,
-  studioFrameSlots,
-  studioRoomSize,
-} from './studio-support';
+import { studioRoomSize } from './studio-request-options';
+import { type StudioClip, type StudioInput, type StudioRoom, studioClock } from './studio-support';
 
 type SlotDrop = {
   source: StudioSlotTarget;
@@ -349,7 +343,7 @@ export function StudioKeptIndicator({
             aria-label={t('Kept attachments')}
             style={place ?? { visibility: 'hidden' }}
           >
-            <p className="studio-kept-pop-title">{t('Not sent in this way')}</p>
+            <p className="studio-kept-pop-title">{t('Not used in this mode')}</p>
             {items.map((item, at) => (
               // biome-ignore lint/suspicious/noArrayIndexKey: the rows list the held items in their held order
               <div key={at} className="studio-kept-row">
@@ -372,7 +366,7 @@ export function StudioKeptIndicator({
                   }}
                 >
                   <X size={16} aria-hidden="true" />
-                  {t('Clear kept attachments')}
+                  {t('Clear kept')}
                 </button>
               </>
             )}
@@ -427,7 +421,7 @@ export function StudioWayPicker({ choice, place }: { choice: StudioWayChoice; pl
   if (choice.ways.length < 2) return null;
   const next = hub?.source && hub.fit?.fit === 'switch' ? hub.fit.way : '';
   return (
-    <div className="studio-ways" data-place={place} role="tablist" aria-label={t('How to make the video')}>
+    <div className="studio-ways" data-place={place} role="tablist" aria-label={t('Video mode')}>
       {choice.ways.map((entry) => (
         <button
           key={entry.id}
@@ -648,8 +642,8 @@ export function StudioWaySlots({
           key="swap"
           type="button"
           className="studio-slot-swap"
-          aria-label={t('Swap first and last frames')}
-          data-tooltip={t('Swap first and last frames')}
+          aria-label={t('Swap first and last')}
+          data-tooltip={t('Swap first and last')}
           disabled={!frames.first && !frames.last}
           onClick={() => onSlotMove(firstTarget, lastTarget)}
         >

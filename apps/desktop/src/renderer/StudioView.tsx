@@ -1,6 +1,5 @@
 import {
   type ComponentProps,
-  type DragEvent,
   type UIEvent,
   useCallback,
   useEffect,
@@ -9,88 +8,28 @@ import {
   useRef,
   useState,
 } from 'react';
-import {
-  type StudioDragSource,
-  type StudioDropFit,
-  StudioSlotsProvider,
-  studioDragInputs,
-  studioSlotHolding,
-  useStudioDragHub,
-} from './studio-attach-drag';
+import { StudioSlotsProvider } from './studio-attach-drag';
 import { t } from './i18n';
 import { useForegroundMedia } from './media-lifecycle';
 import { isMobileDeviceSurface, isMobileRemoteSurface, isPhoneSurfaceMarked } from './mobile-surface';
-import { rawNotice, type ScreenNotice, screenNoticeText } from './ErrorNotice';
-import { openConnectorsTab } from './connector-connect';
-import { openProviderSettings } from './open-provider-settings-event';
-import {
-  type StudioNotice,
-  StudioNoticeLine,
-  studioMissingText,
-  studioNoProviderText,
-  studioNoticeText,
-  studioSpendNotice,
-} from './studio-composer-notice';
-import { StudioCleanupBar, StudioSelectionBar } from './studio-cleanup';
+import { rawNotice, type ScreenNotice } from './ErrorNotice';
+import { StudioCleanupBar } from './studio-cleanup';
 import { ensureStudioLoad, reportStudioLoadStage } from './renderer-load-metrics';
 import type { StudioReferenceStore } from './studio-draft-cache';
-import {
-  EMPTY_STUDIO_ATTACHMENTS,
-  laneSpec,
-  type MediaAsset,
-  modelControls,
-  posterFromVideo,
-  requestOptions,
-  studioAllAttachments,
-  studioEditEngine,
-  studioEditEngines,
-  studioEditLabel,
-  studioFitAttachments,
-  studioKeptCount,
-  studioMergeAttachments,
-  studioPickWay,
-  studioReworkLabel,
-  studioShownAttachments,
-  studioShowsClip,
-  studioShowsPicture,
-  studioSlotClearKept,
-  studioSlotMove,
-  studioSlotRemove,
-  studioTargetRowHeight,
-  studioVideoWay,
-  studioVideoWays,
-  studioWayFor,
-  studioWayReworks,
-  studioWayRoom,
-  type StudioApi,
-  type StudioAttachments,
-  type StudioClip,
-  type StudioEdit,
-  type StudioSavedSlots,
-  type StudioInput,
-  type StudioSlotContext,
-  type StudioSlotTarget,
-} from './studio-support';
-import type { StudioKeptItem, StudioWayChoice } from './studio-reference-ways';
-import type { ScmContextMenuItem } from './ScmContextMenu';
+import { studioTargetRowHeight } from './studio-gallery-layout';
+import { posterFromVideo } from './studio-media-decode';
+import { requestOptions } from './studio-request-options';
+import { type MediaAsset, modelControls, type StudioApi } from './studio-support';
 import type { AttachmentOpenFile } from './attachment-context-menu';
-import { StudioAreaEditor } from './studio-area-editor';
 import { useStudioPrice } from './studio-price';
 import { useDreaminaConnector } from './dreamina-connector';
 import { useSessionRailSlot } from './session-rail-layout';
-import { StudioRail } from './studio-rail';
 import type { StudioModelEntry } from './StudioRouteMenu';
 import { useStudioDetailView, useStudioDraft, useStudioGridMotion } from './studio-pane-state';
-import { StudioComposer } from './studio-composer';
 import { StudioGallery } from './studio-gallery';
-import { StudioDetailViewer } from './studio-media-components';
-import {
-  useStudioAssetGallery,
-  useStudioMediaJobs,
-  useStudioMediaUrls,
-  type StudioMediaJob,
-  type StudioReference,
-} from './studio-media-state';
+import { useStudioAssetGallery } from './studio-asset-gallery';
+import { useStudioMediaJobs } from './studio-media-state';
+import { useStudioMediaUrls } from './studio-media-urls';
 import { useStudioBoardSync } from './studio-pane-boards';
 import { useStudioPanelRegistration } from './studio-panel-bridge';
 import { promptAction } from './app-confirm';
@@ -104,28 +43,35 @@ import {
 } from './studio-boards';
 import { SurfaceActiveContext, useSurfaceActive } from './surface-activity';
 import { shouldFocusSurfaceInput, touchPrimaryPointer } from './surface-input-focus';
-import { EAGER_THUMB_COUNT, mediaFile, TILE_SIZES, studioRouteRows, studioWayLabel } from './studio-pane-support';
-import { type StudioLoadPart, useStudioLaneCatalog, useStudioLaneChoice, useStudioLoad } from './studio-pane-catalog';
+import { EAGER_THUMB_COUNT, TILE_SIZES, studioRouteRows } from './studio-pane-support';
+import { useStudioLaneCatalog, useStudioLaneChoice, useStudioLoad } from './studio-pane-catalog';
 import { useStudioDetailPaging } from './studio-pane-detail';
 import { useStudioJobClock, useStudioReadyReport } from './studio-pane-status';
-import { retainRecordKeys, useStudioThumbnailHydration, useStudioThumbnailState } from './studio-pane-thumbnails';
+import { useStudioThumbnailHydration, useStudioThumbnailState } from './studio-pane-thumbnails';
 import { StudioHeader, studioDropHandlers } from './studio-pane-chrome';
 import { studioModelEntries } from './studio-pane-models';
 import { useStudioTileSize } from './studio-pane-persisted';
-import { studioPreviewFor, useStudioSelectedPreview } from './studio-pane-preview';
 import {
   createStudioAssetActions,
   deleteStudioAsset,
   useStudioCompletedJobRequests,
   useStudioDeferredDeletes,
 } from './studio-pane-asset-actions';
+import { studioAssetModelLabel, studioAssetVoiceLabel } from './studio-pane-asset-labels';
 import { type StudioDraftSnapshot, useStudioAssetPictureIndex, useStudioAssetRoutes } from './studio-pane-asset-routes';
+import { useStudioPaneAttachments } from './studio-pane-attachments';
+import { StudioPaneDock } from './studio-pane-dock';
+import { useStudioPaneDrag } from './studio-pane-drag';
+import { useStudioPaneEdits } from './studio-pane-edits';
 import { useStudioPaneObserver } from './studio-pane-geometry';
+import { useStudioJobReveal } from './studio-pane-job-reveal';
 import { createStudioMediaActions } from './studio-pane-media-actions';
-import { type StudioRecentItem, useStudioDraftReferences } from './studio-pane-references';
-import { createStudioGenerationActions, readStudioReference } from './studio-pane-generation';
-import { useComposerNotice } from './use-composer-notice';
+import { useStudioSelectedPreview } from './studio-pane-preview';
+import type { StudioRecentItem } from './studio-pane-references';
+import { createStudioGenerationActions } from './studio-pane-generation';
 import { useStudioGridRows } from './studio-pane-layout';
+import { useStudioPaneNotices } from './studio-pane-notices';
+import { StudioPaneOverlays } from './studio-pane-overlays';
 import { useStudioRouteSync } from './studio-pane-route';
 import { useStudioSelection } from './studio-pane-selection';
 
@@ -183,7 +129,7 @@ function StudioPaneSurface({
     setOptions,
     prompt,
     setPrompt,
-  } = useStudioDraft(active);
+  } = useStudioDraft(active, api);
   // The open board (shared with the rail panel): the gallery shows only its
   // results and new runs join it; '' is "전체", every result.
   const { boards, openId: boardId, total: allCount, loaded: boardsLoaded } = useStudioBoards(api, active);
@@ -232,11 +178,7 @@ function StudioPaneSurface({
   // Hover preview: exactly one <video> is mounted at a time (a grid full of
   // live decoders is what took the window down before).
   const [hoverId, setHoverId] = useState('');
-  const [fullUrls, setFullUrls] = useState<Record<string, string>>({});
   const [tileSize, updateTileSize] = useStudioTileSize();
-  // Pictures, videos and audio clips shared across kinds, models and ways.
-  const [attachments, setAttachments] = useState<StudioAttachments<StudioReference>>(() => EMPTY_STUDIO_ATTACHMENTS);
-  const fileInput = useRef<HTMLInputElement>(null);
   const { jobs, runningKey, setJobs } = useStudioMediaJobs({
     active,
     api,
@@ -304,10 +246,6 @@ function StudioPaneSurface({
   useEffect(() => {
     retainThumbnails(new Set(assets.map((asset) => asset.id)));
   }, [assets, retainThumbnails]);
-  // A hover preview's data URL lives only while its tile is hovered.
-  useEffect(() => {
-    setFullUrls((current) => retainRecordKeys(current, (id) => id === hoverId));
-  }, [hoverId, fullUrls]);
   const { available, kindsOffered, lane, lanePending, spec, activeModel } = useStudioLaneChoice({
     lanes,
     kind,
@@ -349,88 +287,40 @@ function StudioPaneSurface({
   // Controls belong to the MODEL: Veo takes 4/6/8s, Grok takes a 1-15s range,
   // Omni takes none — a lane-wide guess would offer rejected values.
   const controls = modelControls(spec, activeModel);
-  // A video is made one way at a time; switching kind, model or way keeps every attachment and only
-  // re-partitions what fits into the active slots versus what stays kept out of sight.
-  const way = studioVideoWay(controls, kind, options);
-  const room = studioWayRoom(controls, kind, way);
-  const rework = studioWayReworks(controls, way);
-  const slotContext: StudioSlotContext = { room, way, rework };
-  const slotContextRef = useRef(slotContext);
-  slotContextRef.current = slotContext;
-  const roomKey = `${kind}|${lane?.id || ''}|${activeModel}|${way}|${rework ? 1 : 0}|${room.image}|${room.video}|${room.audio}|${room.total ?? ''}`;
-  const [fittedKey, setFittedKey] = useState(roomKey);
-  let currentAttachments = attachments;
-  if (fittedKey !== roomKey) {
-    currentAttachments = studioFitAttachments(attachments, slotContext);
-    setFittedKey(roomKey);
-    setAttachments(currentAttachments);
-  }
-  const applyStateRef = useRef({ attachments: currentAttachments, controls, kind, options });
-  applyStateRef.current = { attachments: currentAttachments, controls, kind, options };
-  const allHeld = useMemo(() => studioAllAttachments(currentAttachments), [currentAttachments]);
-  const shown = useMemo(() => studioShownAttachments(currentAttachments), [currentAttachments]);
-  const keptCount = studioKeptCount(currentAttachments);
-  const missing = studioMissingText(controls, way, {
-    references: currentAttachments.pictures,
-    clips: shown.clips,
-  });
-  // A studio video shows the gallery's still of it.
-  const withPoster = useCallback(
-    (clip: StudioClip): StudioClip => {
-      if (clip.kind !== 'video' || clip.poster || !clip.assetId) return clip;
-      const poster = thumbnails.thumbs[clip.assetId] || assetUrl(clip.assetId, 'thumb');
-      return poster ? { ...clip, poster } : clip;
-    },
-    [assetUrl, thumbnails.thumbs]
-  );
-  const displayClips = useMemo(() => shown.clips.map(withPoster), [shown.clips, withPoster]);
-  const hydrateAttachments = useCallback(
-    (cachedRefs: StudioReference[], cachedClips: StudioClip[], saved: StudioSavedSlots) => {
-      setAttachments((current) =>
-        studioMergeAttachments(current, cachedRefs, cachedClips, slotContextRef.current, saved)
-      );
-    },
-    []
-  );
-  const { showNotice } = useComposerNotice();
-  const announceUnsaved = useCallback(
-    () => showNotice(t('Large files stay attached for this session, but are not kept after a restart.'), 'info'),
-    [showNotice]
-  );
-  const recentFiles = useStudioDraftReferences(
+  const {
+    applyStateRef,
+    currentAttachments,
+    displayClips,
+    fileInput,
+    handleClearKept,
+    handleSlotMove,
+    handleSlotRemove,
+    keptCount,
+    keptItems,
+    missing,
+    openAttach,
+    recent,
+    recentFiles,
+    room,
+    setAttachments,
+    showNotice,
+    shown,
+    slotContextRef,
+    takePendingAttachTarget,
+    way,
+    wayChoice,
+  } = useStudioPaneAttachments({
     active,
+    activeModel,
+    assetUrl,
+    controls,
+    kind,
+    lane,
+    options,
     referenceStore,
-    allHeld.references,
-    allHeld.clips,
-    {
-      frameLayout: currentAttachments.frameLayout,
-      sourceEmptied: currentAttachments.sourceEmptied,
-      arranged: currentAttachments.arranged,
-    },
-    hydrateAttachments,
-    announceUnsaved
-  );
-  // Recent offers what the slots do not show now (a kept item comes back from it), shown as the slots show it.
-  const recent = useMemo(
-    () =>
-      recentFiles.recent.flatMap((entry): StudioRecentItem[] => {
-        if (entry.kind === 'image') return studioShowsPicture(currentAttachments, entry.item) ? [] : [entry];
-        if (studioShowsClip(currentAttachments, entry.item)) return [];
-        return [entry.kind === 'video' ? { kind: 'video', item: withPoster(entry.item) } : entry];
-      }),
-    [currentAttachments, recentFiles.recent, withPoster]
-  );
-  const ways = studioVideoWays(controls, kind);
-  const wayChoice: StudioWayChoice | null = ways.length
-    ? {
-        ways: ways.map((id) => ({ id, label: studioWayLabel(controls, id) })),
-        way,
-        rework,
-        minReferences: controls.minReferences ?? 0,
-        required: (controls.minReferences ?? 0) > 0,
-        onPick: (next) => setOptions((current) => studioPickWay(current, controls, next)),
-      }
-    : null;
+    setOptions,
+    thumbs: thumbnails.thumbs,
+  });
 
   const price = useStudioPrice({
     api,
@@ -471,47 +361,12 @@ function StudioPaneSurface({
     setOptions,
     showNotice,
   });
-  const pendingAttachTargetRef = useRef<StudioSlotTarget | null>(null);
-  const clearAttachCancelRef = useRef<(() => void) | null>(null);
-  const clearPendingAttach = useCallback(() => {
-    pendingAttachTargetRef.current = null;
-    clearAttachCancelRef.current?.();
-    clearAttachCancelRef.current = null;
-  }, []);
-  const openAttach = useCallback(
-    (target?: StudioSlotTarget) => {
-      clearPendingAttach();
-      pendingAttachTargetRef.current = target ?? null;
-      const input = fileInput.current;
-      if (!input) return;
-      const onCancel = () => clearPendingAttach();
-      input.addEventListener('cancel', onCancel, { once: true });
-      clearAttachCancelRef.current = () => input.removeEventListener('cancel', onCancel);
-      input.click();
-    },
-    [clearPendingAttach]
-  );
   const handlePickedFiles = useCallback(
     async (files: FileList | File[]) => {
-      const target = pendingAttachTargetRef.current;
-      clearPendingAttach();
-      await addFiles(files, false, target);
+      await addFiles(files, false, takePendingAttachTarget());
     },
-    [addFiles, clearPendingAttach]
+    [addFiles, takePendingAttachTarget]
   );
-  useEffect(() => clearPendingAttach, [clearPendingAttach]);
-  const handleSlotMove = useCallback(
-    (from: StudioSlotTarget, to: StudioSlotTarget, position: 'before' | 'after' = 'before') => {
-      setAttachments((current) => studioSlotMove(current, slotContextRef.current, from, to, position).state);
-    },
-    []
-  );
-  const handleSlotRemove = useCallback((target: StudioSlotTarget) => {
-    setAttachments((current) => studioSlotRemove(current, slotContextRef.current, target).state);
-  }, []);
-  const handleClearKept = useCallback(() => {
-    setAttachments((current) => studioSlotClearKept(current));
-  }, []);
   const handleAddRecent = (entry: StudioRecentItem) => void addItems([entry]);
 
   const {
@@ -541,11 +396,8 @@ function StudioPaneSurface({
     createStudioMediaActions({
       api,
       assetUrl,
-      fullUrls,
-      localTransport,
       setCopiedAssetId,
       setError,
-      setFullUrls,
       setHoverId,
     });
 
@@ -632,66 +484,32 @@ function StudioPaneSurface({
       return false;
     }
   };
-  const modelLabelOf = (asset: MediaAsset) => {
-    const rework = studioReworkLabel(asset.model);
-    if (rework) return rework;
-    const label =
-      laneSpec(lanes.find((entry) => entry.id === asset.lane) ?? null, asset.kind)?.models.find(
-        (entry) => entry.id === asset.model
-      )?.label || asset.model;
-    return asset.edit ? `${studioEditLabel(asset.edit.id)} · ${label}` : label;
-  };
-  // Dreamina reworks a finished image or video when it is connected; each rework is a run of its own.
-  const connectorLane = lanes.find((entry) => entry.authType === 'connector' && entry.authenticated) ?? null;
-  const editAsset = async (asset: MediaAsset, model: string, editOptions: Record<string, string>) => {
-    try {
-      if (!connectorLane) return;
-      // A video is reworked from the studio's own file, sent by its id.
-      const sources =
-        asset.kind === 'video'
-          ? {
-              references: [],
-              clips: [{ kind: 'video' as const, mime: asset.mime, name: asset.prompt, assetId: asset.id }],
-            }
-          : { references: [await readStudioReference(mediaFile(asset, await readOriginalMedia(asset)))] };
-      setSelected(null);
-      setKind(asset.kind);
-      await startQueuedRequest({
-        lane: connectorLane.id,
-        kind: asset.kind,
-        model,
-        prompt: asset.prompt,
-        options: editOptions,
-        ...sources,
-      });
-    } catch (reason) {
-      setError(rawNotice(reason));
-    }
-  };
-  // A picture is edited by any signed-in image model that edits: the one picked for edits, else the model
-  // in use, else the first.
-  const editEngines = useMemo(() => studioEditEngines(lanes), [lanes]);
-  const [editEnginePick, setEditEnginePick] = useState('');
-  const editEngine = studioEditEngine(editEngines, editEnginePick, { lane: lane?.id || '', model: activeModel });
-  const editCreditLimit = editEngine?.connector ? (dreamina.status?.creditLimit ?? null) : null;
-  // Only its own picture: while it is still on its way the editor waits, never showing the work paged from.
-  const paintingPreview = studioPreviewFor(preview, painting?.id ?? '');
-  const paintingUrl = painting ? assetUrl(painting.id, 'display') || paintingPreview.url : '';
-  const editImage = async (asset: MediaAsset, edit: Omit<StudioEdit, 'assetId'>) => {
-    if (!editEngine) return;
-    setPainting(null);
-    setSelected(null);
-    setKind('image');
-    await startQueuedRequest({
-      lane: editEngine.lane,
-      kind: 'image',
-      model: editEngine.model,
-      prompt: asset.prompt.trim() || studioEditLabel(edit.id),
-      options: {},
-      references: [],
-      edit: { ...edit, assetId: asset.id },
-    });
-  };
+  const modelLabelOf = (asset: MediaAsset) => studioAssetModelLabel(lanes, asset);
+  const {
+    connectorLane,
+    editAsset,
+    editCreditLimit,
+    editEngine,
+    editEngines,
+    editImage,
+    paintingPreview,
+    paintingUrl,
+    setEditEnginePick,
+  } = useStudioPaneEdits({
+    activeModel,
+    assetUrl,
+    creditLimit: dreamina.status?.creditLimit ?? null,
+    lane,
+    lanes,
+    painting,
+    preview,
+    readOriginalMedia,
+    setError,
+    setKind,
+    setPainting,
+    setSelected,
+    startQueuedRequest,
+  });
   // A studio work's clip shows as the gallery shows it: a video's still and the clip's length.
   const clipLookOf = (asset: MediaAsset) => ({
     poster: asset.kind === 'video' ? thumbnails.thumbs[asset.id] || assetUrl(asset.id, 'thumb') : undefined,
@@ -725,15 +543,7 @@ function StudioPaneSurface({
     setSelected,
     promptRef,
   });
-  // The voice a work was asked to speak in, by the name its model gives it.
-  const voiceLabelOf = (asset: MediaAsset) => {
-    const recorded = (asset.options || {}) as Record<string, unknown>;
-    const voices = Array.isArray(recorded.voices) ? recorded.voices : [];
-    const id = String(recorded.voice || voices[0] || '');
-    if (!id) return '';
-    const spec = laneSpec(lanes.find((entry) => entry.id === asset.lane) ?? null, asset.kind);
-    return modelControls(spec, asset.model).voices?.find((voice) => voice.id === id)?.label || id;
-  };
+  const voiceLabelOf = (asset: MediaAsset) => studioAssetVoiceLabel(lanes, asset);
   // Select all checks every work in the tab, loaded or not: one not loaded yet saves by its id, its kind the
   // tab's and its type the one its bytes arrive with.
   const downloadChecked = async () => {
@@ -801,57 +611,25 @@ function StudioPaneSurface({
   const railHost = active && tabKey && railSlot.draftId === tabKey ? railSlot.element : null;
   const railTaken = Boolean(railHost) && !railSlot.covered;
 
-  // One line on the composer's top edge: why Generate cannot run, or what went wrong.
-  const spend =
-    lane?.authType === 'connector'
-      ? studioSpendNotice(price.credits, dreamina.status?.creditLimit ?? null, balance, openConnectorsTab)
-      : null;
-  const noProvider = studioNoProviderText(kind);
-  let block: StudioNotice | null = null;
-  if (!lane) {
-    block = catalogSettled
-      ? {
-          tone: 'warning',
-          text: noProvider,
-          action: { label: t('Connect providers'), onPress: openProviderSettings },
-          // An empty gallery already says so over its blank.
-          onAsk: visibleAssets.length === 0 && pendingJobs.length === 0 && !galleryLoading,
-        }
-      : { tone: 'info', text: t('Loading models…') };
-  } else if (missing) {
-    block = { tone: 'warning', text: missing };
-  } else {
-    block = spend;
-  }
-  const catalogFailed = Boolean(catalogErrorText) && screenNoticeText(error) === catalogErrorText;
-  const loadFailed = error && failure?.notice === error ? failure.parts : null;
-  const reload: readonly StudioLoadPart[] | null = loadFailed ?? (catalogFailed ? ['models'] : null);
-  let reloadLabel = t('Reload gallery');
-  if (reload?.length === 2) reloadLabel = t('Reload models and gallery');
-  else if (reload?.[0] === 'models') reloadLabel = t('Reload models');
-  const errorNotice: StudioNotice | null = error
-    ? {
-        tone: 'danger',
-        // A catalog failure reads as the runtime wrote it (lane, auth, reason).
-        ...(catalogFailed ? { text: catalogErrorText } : studioNoticeText(error)),
-        action: reload ? { label: reloadLabel, disabled: loading, onPress: () => retry(reload) } : undefined,
-        onDismiss: () => setError(''),
-      }
-    : null;
-  const [dismissedWarnings, setDismissedWarnings] = useState<ReadonlySet<string>>(() => new Set());
-  const warned = lanes.find(
-    (entry) => entry.catalogWarning && !dismissedWarnings.has(`${entry.id}:${entry.catalogWarning}`)
-  );
-  const warningNotice: StudioNotice | null = warned
-    ? {
-        tone: 'warning',
-        text: `${warned.label}: ${warned.catalogWarning}`,
-        onDismiss: () =>
-          setDismissedWarnings((current) => new Set(current).add(`${warned.id}:${warned.catalogWarning}`)),
-      }
-    : null;
-  const modelEmptyText = catalogSettled ? noProvider : t('Loading models…');
-  const selectingNotice = errorNotice ?? warningNotice;
+  const { block, errorNotice, modelEmptyText, selectingNotice, spend, warningNotice } = useStudioPaneNotices({
+    balance,
+    catalogErrorText,
+    catalogSettled,
+    creditLimit: dreamina.status?.creditLimit ?? null,
+    error,
+    failure,
+    galleryLoading,
+    kind,
+    lane,
+    lanes,
+    loading,
+    missing,
+    pendingJobsCount: pendingJobs.length,
+    priceCredits: price.credits,
+    retry,
+    setError,
+    visibleAssetsCount: visibleAssets.length,
+  });
 
   const selectModel = (entry: StudioModelEntry) => {
     setLaneId(entry.lane);
@@ -865,148 +643,42 @@ function StudioPaneSurface({
     loadMoreAssets,
     setError,
   });
-  // Only a run this pane queued can be asked again; another window's or the agent's run has no request here.
-  // The failed tile, with its reason, stays until the new run has started.
-  const retrying = useRef(new Set<string>());
-  const retryJob = (entry: StudioMediaJob) => {
-    if (!entry.request || retrying.current.has(entry.id)) return;
-    retrying.current.add(entry.id);
-    void startQueuedRequest(entry.request).then((started) => {
-      retrying.current.delete(entry.id);
-      if (started) dismissJob(entry.id);
-    });
-  };
-  // A run started here, from the composer or the viewer, brings its tile into view. It is known by the request
-  // this pane holds for it, whether the job feed or the start's answer brought the run in first.
-  const startedJobs = useRef<ReadonlySet<string> | null>(null);
-  const [revealId, setRevealId] = useState('');
-  useEffect(() => {
-    const known = startedJobs.current;
-    const started = jobs.filter((entry) => entry.request);
-    startedJobs.current = new Set(started.map((entry) => entry.id));
-    const fresh = known ? started.find((entry) => !known.has(entry.id)) : undefined;
-    if (fresh) setRevealId(fresh.id);
-  }, [jobs]);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the tile lands once the rows are laid out again
-  useLayoutEffect(() => {
-    const results = resultsRef.current;
-    if (!revealId || !results) return;
-    const run = boardJobs.find((entry) => entry.id === revealId);
-    // A run gone, or one this view does not show (another kind or board), is not waited for.
-    if (!run?.request || run.request.kind !== kind) {
-      setRevealId('');
-      return;
-    }
-    const tile = [...results.querySelectorAll<HTMLElement>('.studio-tile[data-studio-asset-id]')].find(
-      (node) => node.dataset.studioAssetId === revealId
-    );
-    if (!tile) return;
-    setRevealId('');
-    const box = results.getBoundingClientRect();
-    const place = tile.getBoundingClientRect();
-    if (place.top >= box.top && place.bottom <= box.bottom) return;
-    // Its day heading comes into view with it.
-    results.scrollTop = Math.max(0, results.scrollTop + place.top - box.top - 40);
-  }, [revealId, layoutSections, kind, boardId]);
-
-  // What a dragged or recent file meets: the way in use, the way letting go switches to, or the reason it
-  // stays out.
-  const modelName =
-    modelEntries.find((entry) => entry.lane === lane?.id && entry.model === activeModel)?.label || activeModel;
-  const refusalOf = (input: StudioInput) => {
-    if (input === 'image') return t('{{model}} does not take images', { model: modelName });
-    return input === 'video'
-      ? t('{{model}} does not take videos', { model: modelName })
-      : t('{{model}} does not take audio', { model: modelName });
-  };
-  const fitOf = (source: StudioDragSource): StudioDropFit | null => {
-    // Files known only once dropped are let in; the drop decides what joins and says what stays out.
-    if (source.from === 'files' && source.unknown) return { fit: 'here' };
-    const inputs = studioDragInputs(source);
-    if (!inputs.length) {
-      return source.from === 'files' && source.other
-        ? { fit: 'refuse', reason: t('{{model}} does not take this kind of file', { model: modelName }) }
-        : null;
-    }
-    const target = studioWayFor(controls, kind, options, inputs);
-    if (target === null) return { fit: 'refuse', reason: refusalOf(inputs[0]) };
-    const fit: StudioDropFit =
-      target === way ? { fit: 'here' } : { fit: 'switch', way: target, label: studioWayLabel(controls, target) };
-    // A work Use as reference refuses (already attached, no room), and a recent file or files with no room left for
-    // any kind they carry, are refused the same way while dragged; refused only for room, they still replace a held
-    // one of their kind in the way in use.
-    // Files stand for the kinds the way takes; the rest stay out on the drop.
-    const targetRoom = studioWayRoom(controls, kind, target);
-    const states =
-      source.from === 'asset'
-        ? [referenceActionState(source.asset)]
-        : inputs.filter((input) => targetRoom[input] > 0).map((input) => referenceActionState({ id: '', kind: input }));
-    if (states.some((state) => state.enabled || state.busy)) return fit;
-    const [state] = states;
-    return state.full && fit.fit === 'here'
-      ? { fit: 'here', full: state.reason }
-      : { fit: 'refuse', reason: state.reason };
-  };
-  const recentRefusal = (input: StudioInput) =>
-    studioWayFor(controls, kind, options, [input]) === null ? refusalOf(input) : null;
-  const keptItems: StudioKeptItem[] = [
-    ...currentAttachments.keptPictures.map((picture) => ({ input: 'image' as const, look: picture.url })),
-    ...[...currentAttachments.keptVideos, ...currentAttachments.keptAudios]
-      .map(withPoster)
-      .map((clip) => ({ input: clip.kind, look: clip.poster, seconds: clip.seconds })),
-  ].map((item) => {
-    // The way that sends it: one taking more of its kind than the way in use, which holds it back.
-    const shownInWay = room[item.input];
-    const sends = ways.find((entry) => entry !== way && studioWayRoom(controls, kind, entry)[item.input] > shownInWay);
-    return sends ? { ...item, way: studioWayLabel(controls, sends) } : item;
+  const { retryJob } = useStudioJobReveal({
+    boardId,
+    boardJobs,
+    dismissJob,
+    jobs,
+    kind,
+    layoutSections,
+    resultsRef,
+    startQueuedRequest,
   });
-  const { hub: dragHub, ghost: dragGhost } = useStudioDragHub({
+  const { dragGhost, dragHub, dragTile, recentRefusal, workMenu } = useStudioPaneDrag({
     active,
-    within: (node) => Boolean(studioRootRef.current?.contains(node) || railHost?.contains(node)),
-    fitOf,
-    onPlace: (entry, target) => void addItems([entry], target),
-    onAsset: (asset, target) => void takeAsReference(asset, target),
-    onFiles: (transfer, target) => void addDroppedFiles(transfer, target),
-    // Only this computer's media lane serves a work's original to a drop outside the app.
-    originalUrl: (assetId) => (localTransport ? assetUrl(assetId, 'original') : ''),
-    // Dragged out of the slots: its slot stays empty and it leads the recent files. Only the item dragged
-    // leaves, wherever an add during the drag put it.
-    onRemove: (target, item) => {
-      setAttachments((current) => {
-        const holding = studioSlotHolding(current, target, item);
-        return holding ? studioSlotRemove(current, slotContextRef.current, holding).state : current;
-      });
-      recentFiles.remember([item]);
-    },
+    activeModel,
+    addDroppedFiles,
+    addItems,
+    assets,
+    assetUrl,
+    controls,
+    kind,
+    lane,
+    localTransport,
+    modelEntries,
+    openAsset,
+    openDetail,
+    options,
+    railHost,
+    referenceActionState,
+    rememberRecent: recentFiles.remember,
+    saveAsset,
+    setAttachments,
+    slotContextRef,
+    studioRootRef,
+    takeAsReference,
+    thumbs: thumbnails.thumbs,
+    way,
   });
-  // A clip attached from the gallery: its work opens in the detail view and saves from its original.
-  const workMenu = (clip: StudioClip): ScmContextMenuItem[] => {
-    const listed = assets.find((entry) => entry.id === clip.assetId);
-    const asset: MediaAsset = listed ?? {
-      id: clip.assetId ?? '',
-      kind: clip.kind,
-      lane: '',
-      model: '',
-      prompt: clip.name,
-      mime: clip.mime,
-      bytes: 0,
-      createdAt: 0,
-    };
-    return [
-      {
-        id: 'open',
-        label: t('Open'),
-        onSelect: () => (listed ? openDetail(asset) : void openAsset(asset)),
-      },
-      { id: 'save', label: t('Save file as…'), onSelect: () => void saveAsset(asset) },
-    ];
-  };
-  const dragTile = (event: DragEvent<HTMLElement>, asset: MediaAsset) => {
-    // A picture's own drag data would read as a file from outside.
-    event.dataTransfer.clearData();
-    const look = asset.kind === 'audio' ? undefined : thumbnails.thumbs[asset.id] || assetUrl(asset.id, 'thumb');
-    dragHub.begin(event, { from: 'asset', asset, look });
-  };
 
   return (
     <StudioSlotsProvider hub={dragHub} workMenu={workMenu} openFile={onOpenFile}>
@@ -1060,7 +732,6 @@ function StudioPaneSurface({
                 durations={thumbnails.durations}
                 eagerThumbnailCount={EAGER_THUMB_COUNT}
                 failedThumbs={thumbnails.failedThumbs}
-                fullUrls={fullUrls}
                 gridMotionReady={gridMotionReady}
                 gridRef={gridRef}
                 gridWidth={gridWidth}
@@ -1104,182 +775,110 @@ function StudioPaneSurface({
                 onTileDragStart={dragTile}
               />
             </div>
-            <div className="studio-dock">
-              {/* Progress AND job failures live on the pending tile; the composer's top edge holds only
-              pane-level notices, over the selection bar while it has the composer's place. */}
-              {selecting && (
-                <>
-                  {selectingNotice && <StudioNoticeLine notice={selectingNotice} />}
-                  <StudioSelectionBar
-                    ownsPage={active && focused}
-                    boards={boards}
-                    selectedCount={checkedIds.size}
-                    visibleCount={visibleAssets.length}
-                    allSelected={allChecked}
-                    onSelectAll={() => void selectAll()}
-                    onDeselectAll={deselectAll}
-                    onMoveToBoard={moveChecked}
-                    onNewBoard={() =>
-                      void moveToNewBoard([...checkedIds]).then((moved) => {
-                        if (moved) exitSelection();
-                      })
-                    }
-                    onDownload={() => void downloadChecked()}
-                    onDelete={() =>
-                      void Promise.resolve(
-                        cleanUp({ ids: [...checkedIds] }, (total) =>
-                          t('Delete {{total}} selected items permanently? This cannot be undone.', { total })
-                        )
-                      ).then(recountBoards)
-                    }
-                    onExit={exitSelection}
-                  />
-                  <div className="studio-composer-controls" />
-                </>
-              )}
-              <StudioComposer
-                hidden={selecting}
-                block={block}
-                error={errorNotice}
-                warning={warningNotice}
-                dropping={dropping}
-                fileInput={fileInput}
-                keptCount={keptCount}
-                kept={keptItems}
-                kind={kind}
-                price={price}
-                priceOver={Boolean(spend)}
-                lane={lane?.id || ''}
-                model={activeModel}
-                modelEmptyText={modelEmptyText}
-                modelEntries={modelEntries}
-                prompt={prompt}
-                promptRef={promptRef}
-                railTaken={railTaken}
-                references={currentAttachments.pictures}
-                clips={displayClips}
-                room={room}
-                ways={wayChoice}
-                routeRows={routeRows}
-                slider={durationSlider}
-                recent={recent}
-                recentRefusal={recentRefusal}
-                onAddRecent={handleAddRecent}
-                onForgetRecent={recentFiles.forget}
-                onAttach={openAttach}
-                onClearKept={handleClearKept}
-                onFiles={addFiles}
-                onPickedFiles={handlePickedFiles}
-                onGenerate={() => void generate()}
-                onOpenReference={openReference}
-                onPromptChange={setPrompt}
-                onSlotMove={handleSlotMove}
-                onSlotRemove={handleSlotRemove}
-                boards={boards}
-                boardId={boardId}
-                onSelectBoard={openStudioBoard}
-                onSelectModel={selectModel}
-              />
-            </div>
-            {railHost && (
-              <StudioRail
-                host={railHost}
-                boards={boards}
-                boardId={boardId}
-                onSelectBoard={openStudioBoard}
-                modelEntries={modelEntries}
-                modelEmptyText={modelEmptyText}
-                lane={lane?.id || ''}
-                model={activeModel}
-                onSelectModel={selectModel}
-                rows={routeRows}
-                slider={durationSlider}
-                references={currentAttachments.pictures}
-                clips={displayClips}
-                keptCount={keptCount}
-                kept={keptItems}
-                onClearKept={handleClearKept}
-                room={room}
-                ways={wayChoice}
-                onAttach={openAttach}
-                recent={recent}
-                recentRefusal={recentRefusal}
-                onAddRecent={handleAddRecent}
-                onForgetRecent={recentFiles.forget}
-                onOpenReference={openReference}
-                onSlotMove={handleSlotMove}
-                onSlotRemove={handleSlotRemove}
-                credits={
-                  lane?.authType === 'connector'
-                    ? {
-                        price,
-                        count: Math.min(controls.maxCount ?? 1, Math.max(1, options.count)),
-                        countLabel: routeRows.find((row) => row.id === 'count')?.valueLabel ?? '',
-                        over: Boolean(spend),
-                      }
-                    : null
-                }
-              />
-            )}
-            {selected && (
-              <StudioDetailViewer
-                asset={selected}
-                assets={visibleAssets}
-                assetUrl={assetUrl}
-                makeVideo={makeVideoState(selected)}
-                referenceAction={referenceActionState(selected)}
-                copied={copiedAssetId === selected.id}
-                edits={connectorLane ? { creditLimit: dreamina.status?.creditLimit ?? null } : null}
-                imageEdits={
-                  editEngine ? { engines: editEngines, engine: editEngine, creditLimit: editCreditLimit } : null
-                }
-                filmThumb={(asset) => thumbnails.thumbs[asset.id] || assetUrl(asset.id, 'thumb')}
-                localTransport={localTransport}
-                mediaForeground={mediaForeground}
-                modelLabel={modelLabelOf(selected)}
-                onEdit={(asset, model, editOptions) => void editAsset(asset, model, editOptions)}
-                onEditImage={(asset, edit) => void editImage(asset, edit)}
-                onPaint={setPainting}
-                onPickEditEngine={setEditEnginePick}
-                onMakeVideo={(asset) => void makeVideo(asset)}
-                onSelectAsset={setSelected}
-                previewUrl={studioPreviewFor(preview, selected.id).url}
-                promptOpen={promptOpen}
-                providerLabel={selectedLane?.label || selected.lane}
-                thumbUrl={thumbnails.thumbs[selected.id] || ''}
-                voiceLabel={voiceLabelOf(selected)}
-                onClose={() => setSelected(null)}
-                onCopyPrompt={(asset) => void copyPrompt(asset)}
-                onNext={nextAsset ? () => setSelected(nextAsset) : undefined}
-                onOpenAsset={(asset) => void openAsset(asset)}
-                onOpenFolder={(asset) => void openAssetFolder(asset)}
-                onPrevious={previousAsset ? () => setSelected(previousAsset) : undefined}
-                onRegenerate={(asset) => void regenerate(asset)}
-                onRemove={(asset) => {
-                  // The viewer moves on to the next work, or the one before at the end, instead of closing.
-                  const neighbour = nextAsset ?? previousAsset;
-                  remove(asset);
-                  if (neighbour) setSelected(neighbour);
-                }}
-                onReusePrompt={(asset) => void reusePrompt(asset)}
-                onSave={(asset) => void saveAsset(asset)}
-                onTogglePrompt={togglePrompt}
-                onUrlBroken={markUrlBroken}
-                onUseAsReference={(asset) => void takeAsReference(asset)}
-              />
-            )}
-            {painting && editEngine && (
-              <StudioAreaEditor
-                key={painting.id}
-                ownsPage={active && focused}
-                url={paintingUrl}
-                pending={!paintingUrl && !paintingPreview.failed}
-                engine={editEngine}
-                creditLimit={editCreditLimit}
-                onCancel={() => setPainting(null)}
-                onSubmit={(edit) => void editImage(painting, edit)}
-              />
-            )}
+            <StudioPaneDock
+              active={active}
+              activeModel={activeModel}
+              allChecked={allChecked}
+              block={block}
+              boardId={boardId}
+              boards={boards}
+              checkedIds={checkedIds}
+              cleanUp={cleanUp}
+              controls={controls}
+              deselectAll={deselectAll}
+              displayClips={displayClips}
+              downloadChecked={downloadChecked}
+              dropping={dropping}
+              durationSlider={durationSlider}
+              errorNotice={errorNotice}
+              exitSelection={exitSelection}
+              fileInput={fileInput}
+              focused={focused}
+              generate={generate}
+              handleAddRecent={handleAddRecent}
+              handleClearKept={handleClearKept}
+              handlePickedFiles={handlePickedFiles}
+              handleSlotMove={handleSlotMove}
+              handleSlotRemove={handleSlotRemove}
+              keptCount={keptCount}
+              keptItems={keptItems}
+              kind={kind}
+              lane={lane}
+              modelEmptyText={modelEmptyText}
+              modelEntries={modelEntries}
+              moveChecked={moveChecked}
+              moveToNewBoard={moveToNewBoard}
+              onAddFiles={addFiles}
+              onForgetRecent={recentFiles.forget}
+              onOpenReference={openReference}
+              onPromptChange={setPrompt}
+              onSelectBoard={openStudioBoard}
+              onSelectModel={selectModel}
+              openAttach={openAttach}
+              options={options}
+              price={price}
+              prompt={prompt}
+              promptRef={promptRef}
+              railHost={railHost}
+              railTaken={railTaken}
+              recent={recent}
+              recentRefusal={recentRefusal}
+              recountBoards={recountBoards}
+              references={currentAttachments.pictures}
+              room={room}
+              routeRows={routeRows}
+              selectAll={selectAll}
+              selecting={selecting}
+              selectingNotice={selectingNotice}
+              spend={spend}
+              visibleCount={visibleAssets.length}
+              warningNotice={warningNotice}
+              wayChoice={wayChoice}
+            />
+            <StudioPaneOverlays
+              active={active}
+              assetUrl={assetUrl}
+              connectorLane={connectorLane}
+              copiedAssetId={copiedAssetId}
+              copyPrompt={copyPrompt}
+              dreaminaCreditLimit={dreamina.status?.creditLimit ?? null}
+              editAsset={editAsset}
+              editCreditLimit={editCreditLimit}
+              editEngine={editEngine}
+              editEngines={editEngines}
+              editImage={editImage}
+              focused={focused}
+              localTransport={localTransport}
+              makeVideo={makeVideo}
+              makeVideoState={makeVideoState}
+              markUrlBroken={markUrlBroken}
+              mediaForeground={mediaForeground}
+              modelLabelOf={modelLabelOf}
+              nextAsset={nextAsset}
+              openAsset={openAsset}
+              openAssetFolder={openAssetFolder}
+              painting={painting}
+              paintingPreview={paintingPreview}
+              paintingUrl={paintingUrl}
+              preview={preview}
+              previousAsset={previousAsset}
+              promptOpen={promptOpen}
+              referenceActionState={referenceActionState}
+              regenerate={regenerate}
+              remove={remove}
+              reusePrompt={reusePrompt}
+              saveAsset={saveAsset}
+              selected={selected}
+              selectedLane={selectedLane}
+              setEditEnginePick={setEditEnginePick}
+              setPainting={setPainting}
+              setSelected={setSelected}
+              takeAsReference={takeAsReference}
+              thumbs={thumbnails.thumbs}
+              togglePrompt={togglePrompt}
+              visibleAssets={visibleAssets}
+              voiceLabelOf={voiceLabelOf}
+            />
           </div>
         </div>
       </div>

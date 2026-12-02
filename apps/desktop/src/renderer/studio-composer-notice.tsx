@@ -4,15 +4,10 @@ import { AlertCircle, X } from 'lucide-react';
 import { codedErrorCode } from '../shared/coded-error';
 import { errorMessageText, errorSummary, errorWording, type ScreenNotice } from './ErrorNotice';
 import { t } from './i18n';
-import {
-  type MediaControls,
-  type MediaKind,
-  type StudioClip,
-  studioFrameSlots,
-  studioWayMissing,
-  studioWayReworks,
-  studioWayRoom,
-} from './studio-support';
+import { studioWayMissing } from './studio-attachments';
+import { studioFrameSlots } from './studio-frame-slots';
+import { studioWayReworks, studioWayRoom } from './studio-request-options';
+import type { MediaControls, MediaKind, StudioClip } from './studio-support';
 
 export interface StudioNotice {
   /** `info`: a wait; `warning`: what stops Generate or a lane's warning; `danger`: a failure. */
@@ -73,9 +68,9 @@ export function studioNoticeText(notice: ScreenNotice): { text: string; details?
 }
 
 export function studioNoProviderText(kind: MediaKind): string {
-  if (kind === 'video') return t('No signed-in provider makes videos.');
-  if (kind === 'audio') return t('No signed-in provider makes audio.');
-  return t('No signed-in provider makes images.');
+  if (kind === 'video') return t('No video provider connected.');
+  if (kind === 'audio') return t('No audio provider connected.');
+  return t('No image provider connected.');
 }
 
 /** What the way in use still lacks before Generate can run; '' when it lacks nothing. */
@@ -85,17 +80,17 @@ export function studioMissingText(
   inputs: { references: readonly (unknown | null)[]; clips: readonly StudioClip[] }
 ): string {
   if (!studioWayMissing(controls, way, inputs)) return '';
-  if (studioWayReworks(controls, way)) return t('Add the source video to generate.');
+  if (studioWayReworks(controls, way)) return t('Add a source video.');
   if (way === 'first_last_frame') {
     const frames = studioFrameSlots(inputs.references, controls, studioWayRoom(controls, 'video', way));
-    if (frames.firstRequired) return t('Add the first frame to generate.');
-    if (frames.lastRequired) return t('Add the last frame to generate.');
-    if (frames.requiredKeyframes.length) return t('Fill the empty keyframe to generate.');
+    if (frames.firstRequired) return t('Add the first frame.');
+    if (frames.lastRequired) return t('Add the last frame.');
+    if (frames.requiredKeyframes.length) return t('Fill the empty keyframe.');
   }
   const least = controls.minReferences ?? 0;
   return least > 1
-    ? t('Add at least {{count}} pictures to generate.', { count: least })
-    : t('Add a picture to generate.');
+    ? t('Add at least {{count}} images.', { count: least })
+    : t('Add an image first.');
 }
 
 /** A Dreamina price one run may not spend: over the per-run limit, or over the credits left (the account reports
@@ -112,14 +107,14 @@ export function studioSpendNotice(
   if (limit !== null && credits > limit) {
     return {
       tone: 'warning',
-      text: t('Costs more than the {{credits}} credits one run may spend.', { credits: limit.toLocaleString() }),
+      text: t('Over the {{credits}}-credit limit.', { credits: limit.toLocaleString() }),
       action: { label: t('Change limit'), onPress: onChangeLimit },
     };
   }
   if (balance !== null && credits > balance) {
     return {
       tone: 'warning',
-      text: t('Costs more than the {{credits}} credits left.', { credits: balance.toLocaleString() }),
+      text: t('Exceeds your {{credits}} credits left.', { credits: balance.toLocaleString() }),
     };
   }
   return null;

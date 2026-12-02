@@ -163,7 +163,7 @@ export function StudioPriceCheck({
 }) {
   const popover = useStudioPopover(260, 120, 'end', placement);
   const triggerRef = popover.trigger.ref;
-  const label = t("Couldn't check the price");
+  const label = t("Couldn't check cost");
   // Checking again swaps the "?" for the check: the focus waits on the price's slot, and comes back to a "?"
   // that returns.
   const recheck = () => {
@@ -192,7 +192,7 @@ export function StudioPriceCheck({
         label,
         'studio-price-popover',
         <>
-          <p className="studio-popover-text">{t("Couldn't check the price. {{reason}}", { reason: error })}</p>
+          <p className="studio-popover-text">{t("Couldn't check cost. {{reason}}", { reason: error })}</p>
           {onRecheck && (
             <button type="button" className="studio-popover-button" onClick={recheck}>
               {t('Check again')}

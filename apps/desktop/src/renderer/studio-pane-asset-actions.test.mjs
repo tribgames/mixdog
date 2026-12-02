@@ -23,20 +23,16 @@ globalThis.ResizeObserver = class {
 const { readStudioDraftReferenceState, writeStudioAssetReferences, writeStudioDraftReferences } = await import(
   './studio-draft-cache.ts'
 );
-const { studioReferenceChip } = await import('./studio-media-state.ts');
+const { studioReferenceChip } = await import('./studio-media-types.ts');
 const { createStudioAssetActions } = await import('./studio-pane-asset-actions.ts');
 const { createStudioAssetRoutes, resolveStudioReuseRoute, studioMakeVideoState, studioReferenceActionState } =
   await import('./studio-pane-asset-routes.ts');
 const { StudioGallery } = await import('./studio-gallery.tsx');
 const { StudioDetailViewer } = await import('./studio-media-components.tsx');
-const {
-  DEFAULT_STUDIO_OPTIONS,
-  EMPTY_STUDIO_ATTACHMENTS,
-  modelControls,
-  studioAllAttachments,
-  studioFitAttachments,
-  studioSlotContext,
-} = await import('./studio-support.ts');
+const { EMPTY_STUDIO_ATTACHMENTS, studioAllAttachments, studioFitAttachments, studioSlotContext } = await import(
+  './studio-attachments.ts'
+);
+const { DEFAULT_STUDIO_OPTIONS, modelControls } = await import('./studio-support.ts');
 
 const PNG_BYTES = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
 
@@ -356,7 +352,7 @@ test('Regenerate refuses to queue when recorded picture or clip references are m
   assert.equal(harness.calls.started.length, 0, 'never spends credits on a text-only run when references are missing');
   const toast = harness.calls.toasts.at(-1);
   assert.equal(toast.tone, 'warn');
-  assert.match(toast.text, /reference pictures.*not saved on this device/i);
+  assert.match(toast.text, /Original reference images aren't on this device/i);
   assert.equal(toast.options.action?.label, 'Reuse prompt');
 
   // Clicking Reuse prompt from the toast restores the prompt, drops held clips, warns about missing refs, and offers Undo.
@@ -368,20 +364,20 @@ test('Regenerate refuses to queue when recorded picture or clip references are m
   assert.deepEqual(harness.state.attachments.keptVideos, []);
   assert.deepEqual(harness.state.attachments.keptAudios, []);
   const reuseToast = harness.calls.toasts.at(-1);
-  assert.match(reuseToast.text, /reference pictures.*not saved on this device/i);
+  assert.match(reuseToast.text, /Original reference images aren't saved here/i);
   assert.equal(reuseToast.options.action?.label, 'Undo');
 
   // Asset made with clips cannot regenerate locally because clips are not cached locally.
   const assetWithClip = { ...baseAsset, id: 'asset-clip', kind: 'video', clipCount: 1 };
   await harness.actions.regenerate(assetWithClip);
   assert.equal(harness.calls.started.length, 0);
-  assert.match(harness.calls.toasts.at(-1).text, /reference clips.*not saved on this device/i);
+  assert.match(harness.calls.toasts.at(-1).text, /Original reference clips aren't on this device/i);
 
   // Asset made with both pictures and clips names both.
   const assetWithBoth = { ...baseAsset, id: 'asset-both', kind: 'video', referenceCount: 1, clipCount: 1 };
   await harness.actions.regenerate(assetWithBoth);
   assert.equal(harness.calls.started.length, 0);
-  assert.match(harness.calls.toasts.at(-1).text, /reference pictures and clips/i);
+  assert.match(harness.calls.toasts.at(-1).text, /Original images and clips aren't on this device/i);
 });
 
 test('Regenerate runs when all recorded references are cached locally, and preserves pre-change behaviour without counts', async () => {
@@ -546,8 +542,8 @@ test('To video from a sound with no room leaves route unchanged, never drops hel
     ['held-sound'],
     'held sound must never be dropped silently'
   );
-  assert.match(audioFull.calls.toasts.at(-1).text, /Seedance 2 already holds an audio clip/);
-  assert.doesNotMatch(audioFull.calls.toasts.at(-1).text, /Some files were not added/);
+  assert.match(audioFull.calls.toasts.at(-1).text, /Seedance 2 already has an audio clip/);
+  assert.doesNotMatch(audioFull.calls.toasts.at(-1).text, /Some files skipped/);
 
   // Case 2: Total reference slots full (maxTotalReferences = 4, 4 pictures already attached, 0 audio clips).
   const totalFull = makeHarness({
@@ -569,8 +565,8 @@ test('To video from a sound with no room leaves route unchanged, never drops hel
   assert.equal(totalFull.state.kind, 'image', 'route kind stays unchanged when total slots are full');
   assert.equal(totalFull.state.model, 'seedream');
   assert.deepEqual(totalFull.state.attachments.audios, []);
-  assert.match(totalFull.calls.toasts.at(-1).text, /no reference slots left.*4/);
-  assert.doesNotMatch(totalFull.calls.toasts.at(-1).text, /Some files were not added/);
+  assert.match(totalFull.calls.toasts.at(-1).text, /reference slots full.*4/);
+  assert.doesNotMatch(totalFull.calls.toasts.at(-1).text, /Some files skipped/);
 });
 
 test('studioMakeVideoState names signed-out providers instead of hiding To video', () => {
@@ -623,7 +619,7 @@ test('studioMakeVideoState names signed-out providers instead of hiding To video
     assetKind: 'audio',
   });
   assert.equal(videoOnlySignedOut.enabled, false);
-  assert.equal(videoOnlySignedOut.reason, 'No signed-in video model takes audio clips.');
+  assert.equal(videoOnlySignedOut.reason, 'No connected video model supports audio.');
   assert.doesNotMatch(videoOnlySignedOut.reason, /Google Gemini/);
 });
 
@@ -638,7 +634,7 @@ test('Use as reference enforces one rule across unsupported kinds, full slots, e
     assetKind: 'audio',
   });
   assert.equal(unsupported.enabled, false);
-  assert.match(unsupported.reason, /does not take reference audio.*Switch to another model/i);
+  assert.match(unsupported.reason, /doesn't support reference audio/i);
 
   const full = studioReferenceActionState({
     controls: noAudioModel,
@@ -649,7 +645,7 @@ test('Use as reference enforces one rule across unsupported kinds, full slots, e
     assetKind: 'image',
   });
   assert.equal(full.enabled, false);
-  assert.match(full.reason, /No room left.*switch models/i);
+  assert.match(full.reason, /Reference image slots full/i);
 
   // Hidden keptPictures and emptied (null) frame slots do not block adding when a visible slot is free.
   const okWithKept = studioReferenceActionState({
@@ -739,7 +735,7 @@ test('Already-attached picture or clip disables Use as reference without hiding 
     assetId: 'pic-other',
   });
   assert.equal(otherPicState.enabled, false);
-  assert.match(otherPicState.reason, /No room left/i);
+  assert.match(otherPicState.reason, /Reference image slots full/i);
 
   // Attached audio clip shows "Already attached." on a model that takes audio.
   const attachedClipState = studioReferenceActionState({
@@ -886,11 +882,11 @@ test('Regenerate of a clip-based work created in this session reuses the complet
 test('To video from a picture says first frame only when landing in first_last_frame and reference otherwise', async () => {
   const frameHarness = makeHarness({ lanes: [geminiLane], initial: { refs: [], clips: [] } });
   await frameHarness.routes.makeVideo(baseAsset);
-  assert.equal(frameHarness.calls.toasts.at(-1).text, 'Switched to video with this picture as the first frame.');
+  assert.equal(frameHarness.calls.toasts.at(-1).text, 'Switched to video with this first frame.');
 
   const refOnlyHarness = makeHarness({ lanes: [dreaminaLane], initial: { refs: [], clips: [] } });
   await refOnlyHarness.routes.makeVideo(baseAsset);
-  assert.equal(refOnlyHarness.calls.toasts.at(-1).text, 'Switched to video with this picture as a reference.');
+  assert.equal(refOnlyHarness.calls.toasts.at(-1).text, 'Switched to video with this reference.');
 });
 
 test('Reuse of edit results warns that retouch cannot be restored as an edit and blocks non-restorable edits', async () => {
@@ -905,7 +901,7 @@ test('Reuse of edit results warns that retouch cannot be restored as an edit and
   ]) {
     await harness.actions.reusePrompt(editAsset);
     assert.equal(harness.state.prompt, 'existing draft prompt', `draft untouched for ${editAsset.id}`);
-    assert.match(harness.calls.toasts.at(-1).text, /cannot be restored into the composer/i);
+    assert.match(harness.calls.toasts.at(-1).text, /can't be loaded here/i);
   }
 
   // Retouch loads original picture + instruction and warns that Generate will make a plain run, with Undo.
@@ -921,7 +917,7 @@ test('Reuse of edit results warns that retouch cannot be restored as an edit and
   assert.deepEqual(harness.state.attachments.audios, []);
   const retouchToast = harness.calls.toasts.at(-1);
   assert.equal(retouchToast.tone, 'warn');
-  assert.match(retouchToast.text, /Retouch edit could not be restored.*plain image run/i);
+  assert.match(retouchToast.text, /Loaded the original image and prompt instead.*normal image generation/i);
   assert.equal(retouchToast.options.action?.label, 'Undo');
 
   // If the source picture of a retouch edit is missing, draft stays untouched and a clear notice is shown.
@@ -933,7 +929,7 @@ test('Reuse of edit results warns that retouch cannot be restored as an edit and
   });
   await brokenRetouch.actions.reusePrompt(retouchAsset);
   assert.equal(brokenRetouch.state.prompt, 'existing draft prompt');
-  assert.match(brokenRetouch.calls.toasts.at(-1).text, /original picture is no longer available/i);
+  assert.match(brokenRetouch.calls.toasts.at(-1).text, /original image is missing/i);
 });
 
 test('Reuse from a signed-out provider names the model it switched to', async () => {
@@ -990,7 +986,6 @@ const galleryProps = (asset, refActionState, overrides = {}) => ({
   durations: {},
   eagerThumbnailCount: 2,
   failedThumbs: {},
-  fullUrls: {},
   gridMotionReady: true,
   gridRef: { current: null },
   gridWidth: 700,

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { callCapability, type MediaAsset, type MediaAssetRead, type StudioApi } from './studio-support';
 import { rawNotice, type ScreenNotice } from './ErrorNotice';
-import type { useStudioMediaUrls } from './studio-media-state';
+import type { useStudioMediaUrls } from './studio-media-urls';
 
 type StudioMediaUrls = ReturnType<typeof useStudioMediaUrls>;
 
@@ -19,9 +19,9 @@ export function studioPreviewFor(preview: StudioPreview, assetId: string): Studi
   return preview.assetId === assetId ? preview : { ...NO_PREVIEW, assetId };
 }
 
-/** Selected asset preview. With a byte-lane URL the DOM loads it directly;
- *  this RPC payload is only the fallback for a host without that lane (no
- *  asset id while the DOM loads it or nothing is selected). */
+/** Selected image preview. With a byte-lane URL the DOM loads it directly;
+ *  this RPC payload is only the fallback for an image on a host without that
+ *  lane. Video and audio stream only through the byte lane. */
 export function useStudioSelectedPreview(
   api: StudioApi,
   assetUrl: StudioMediaUrls['assetUrl'],
@@ -35,7 +35,7 @@ export function useStudioSelectedPreview(
     const token = ++previewToken.current;
     // While the lane probe is in flight the RPC fallback would race it and
     // pull a payload the DOM is about to fetch itself.
-    if (!selected || laneReady === null || assetUrl(selected.id, selected.kind === 'image' ? 'display' : 'original')) {
+    if (selected?.kind !== 'image' || laneReady === null || assetUrl(selected.id, 'display')) {
       setPreview(NO_PREVIEW);
       return;
     }
@@ -44,7 +44,7 @@ export function useStudioSelectedPreview(
         const result = (await callCapability(api, 'readMediaAsset', [
           selected.id,
           {
-            variant: selected.kind === 'image' ? 'display' : 'original',
+            variant: 'display',
             allowOriginal: true,
           },
         ])) as MediaAssetRead | null;

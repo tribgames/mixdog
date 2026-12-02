@@ -3,7 +3,7 @@ import { alertAction, confirmAction } from './app-confirm';
 import { t } from './i18n';
 import type { StudioCleanupRequest } from './studio-cleanup';
 import { removeStudioAssetReferences, type StudioReferenceStore } from './studio-draft-cache';
-import type { StudioMediaJob } from './studio-media-state';
+import type { StudioMediaJob } from './studio-media-types';
 import { callCapability, type MediaAsset, type MediaKind, type StudioApi } from './studio-support';
 import { rawNotice, type ScreenNotice } from './ErrorNotice';
 

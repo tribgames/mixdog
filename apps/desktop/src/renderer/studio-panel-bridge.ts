@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useSyncExternalStore } from 'react';
-import type { StudioMediaJob } from './studio-media-state';
+import type { StudioMediaJob } from './studio-media-types';
 
 interface StudioPanelState {
   /** The owning pane's key, '' when no Studio pane is shown. */

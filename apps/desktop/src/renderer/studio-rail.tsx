@@ -8,19 +8,15 @@ import { OpenSelect } from './OpenSelect';
 import { ProgressSpinner } from './ProgressSpinner';
 import { RailSection } from './session-rail-parts';
 import { StudioReferenceChips } from './studio-composer';
+import type { StudioSlotTarget } from './studio-attachments';
 import type { StudioBoard } from './studio-boards';
-import type { StudioReference } from './studio-media-state';
+import type { StudioReference } from './studio-media-types';
 import { StudioDropNote } from './studio-attach-drag';
 import { StudioRecentRow } from './studio-attach-menu';
 import type { StudioRecentItem } from './studio-pane-references';
 import { type StudioKeptItem, type StudioWayChoice, StudioWayPicker, StudioWaySlots } from './studio-reference-ways';
-import {
-  type StudioClip,
-  type StudioInput,
-  type StudioRoom,
-  type StudioSlotTarget,
-  studioRoomSize,
-} from './studio-support';
+import { studioRoomSize } from './studio-request-options';
+import type { StudioClip, StudioInput, StudioRoom } from './studio-support';
 import { StudioModelSelect } from './studio-model-select';
 import { StudioPriceCheck, StudioPriceSlot } from './studio-composer-popovers';
 import { StudioOptionSelect } from './studio-option-select';
@@ -41,7 +37,7 @@ function StudioRailBoard({
     <OpenSelect
       className="session-rail-select"
       menuWidth="anchor"
-      ariaLabel={t('Board for new results')}
+      ariaLabel={t('Target board')}
       leading={<LayoutGrid size={14} aria-hidden="true" />}
       value={current ? current.id : ''}
       displayValue={current ? current.name : t('No board')}
@@ -91,7 +87,7 @@ function StudioRailCredits({
   if (price.pending) {
     spend = (
       <span className="studio-rail-value" role="status">
-        <ProgressSpinner size={12} aria-label={t('Checking the price…')} />
+        <ProgressSpinner size={12} aria-label={t('Checking cost…')} />
       </span>
     );
   } else if (price.credits !== null) {
@@ -125,7 +121,7 @@ function StudioRailCredits({
           })}
         </p>
       )}
-      {price.cutout && <p className="studio-rail-note">{t('Removing the background costs extra.')}</p>}
+      {price.cutout && <p className="studio-rail-note">{t('Background removal costs extra.')}</p>}
     </>
   );
 }

@@ -316,7 +316,7 @@ test('a job the core does not hold keeps running with its progress through the f
   const [watched, silent] = state.current.jobs;
   assert.equal(watched.status, 'running', 'a job held by the core is not lost');
   assert.equal(silent.status, 'failed');
-  assert.match(silent.error, /Lost track of this run/);
+  assert.match(silent.error, /Interrupted by restart\./);
   core.set(job(0, { progress: 10 }));
   await drain();
   assert.equal(state.current.jobs[0].progress, 10);
@@ -1519,7 +1519,7 @@ test('a run that left the feed stays running when the store read fails, finds re
   assert.deepEqual(refreshed, ['image']);
   const missing = state.current.jobs.find((entry) => entry.id === 'missing-1');
   assert.equal(missing?.status, 'failed');
-  assert.match(missing?.error ?? '', /Lost track of this run/);
+  assert.match(missing?.error ?? '', /Interrupted by restart\./);
 });
 
 test('a loss check outdated by a reset neither loses the run nor clears a newer check of the same run', async (context) => {
@@ -1577,4 +1577,180 @@ test('a loss check outdated by a reset neither loses the run nor clears a newer 
     'newer check resolves the run cleanly once its saved result is found'
   );
   assert.deepEqual(refreshed, ['image']);
+});
+
+test('the mediaJobs feed carries errorCode from core jobs into StudioMediaJob on update, adoption, and duplicate merge', async (context) => {
+  const { core, state, drain } = await mountJobs(context);
+  await drain();
+
+  const request = {
+    lane: 'dreamina',
+    kind: 'video',
+    model: 'edit:promote',
+    prompt: 'Draft clip',
+    options: { resolution: '1080p' },
+    references: [],
+  };
+
+  // 1. Locally started job transitions to failed with errorCode from the core snapshot while keeping request.
+  await act(async () =>
+    state.current.setJobs([
+      { ...job('local-limit', { kind: 'video', lane: 'dreamina', model: 'edit:promote', errorCode: null }), request },
+    ])
+  );
+  await drain();
+  core.set(
+    job('local-limit', {
+      status: 'failed',
+      kind: 'video',
+      lane: 'dreamina',
+      model: 'edit:promote',
+      error:
+        'This promotion costs up to 455 credits, above the limit of 100 credits per generation. Nothing was spent. Raise the limit in Extensions → Connectors → Dreamina.',
+      errorCode: 'MEDIA_CREDIT_LIMIT',
+    })
+  );
+  await drain();
+  const localFailed = state.current.jobs.find((entry) => entry.id === 'local-limit');
+  assert.equal(localFailed?.status, 'failed');
+  assert.equal(localFailed?.errorCode, 'MEDIA_CREDIT_LIMIT');
+  assert.deepEqual(localFailed?.request, request);
+
+  // 2. Live external failure adopted directly carries its errorCode; missing/blank errorCode normalizes to null.
+  core.set(
+    job('ext-limit', {
+      status: 'failed',
+      lane: 'dreamina',
+      error: 'over limit',
+      errorCode: 'MEDIA_CREDIT_LIMIT',
+    }),
+    job('ext-plain', {
+      status: 'failed',
+      error: 'upstream failure',
+      errorCode: '   ',
+    })
+  );
+  await drain();
+  assert.equal(state.current.jobs.find((entry) => entry.id === 'ext-limit')?.errorCode, 'MEDIA_CREDIT_LIMIT');
+  assert.equal(state.current.jobs.find((entry) => entry.id === 'ext-plain')?.errorCode, null);
+
+  // 3. Fast failure pushed before startMediaJob calls setJobs keeps errorCode and attaches request on merge.
+  core.set(
+    job('race-limit', {
+      status: 'failed',
+      kind: 'video',
+      lane: 'dreamina',
+      model: 'edit:promote',
+      error: 'over limit',
+      errorCode: 'MEDIA_CREDIT_LIMIT',
+    })
+  );
+  await drain();
+  await act(async () =>
+    state.current.setJobs((current) => [
+      { ...job('race-limit', { status: 'running', progress: 0, errorCode: null }), request },
+      ...current,
+    ])
+  );
+  const merged = state.current.jobs.find((entry) => entry.id === 'race-limit');
+  assert.equal(merged?.status, 'failed');
+  assert.equal(merged?.errorCode, 'MEDIA_CREDIT_LIMIT');
+  assert.deepEqual(merged?.request, request);
+});
+
+test('a dismissed recovered failed tile stays dismissed across Studio reopen and window reload', async (context) => {
+  const recoveredJob = job('rec-lost-1', {
+    status: 'failed',
+    recovered: true,
+    lane: 'dreamina',
+    error: 'This generation was already charged on Dreamina before the restart.',
+    errorCode: 'MEDIA_ALREADY_SUBMITTED',
+  });
+  const { core, state, drain, unmount } = await mountJobs(context, {
+    initial: [recoveredJob],
+  });
+  await drain();
+
+  assert.deepEqual(
+    state.current.jobs.map((entry) => entry.id),
+    ['rec-lost-1'],
+    'recovered failed job from the initial snapshot is shown before dismissal'
+  );
+
+  await act(async () => state.current.setJobs((current) => current.filter((entry) => entry.id !== 'rec-lost-1')));
+  await drain();
+  assert.deepEqual(state.current.jobs, [], 'dismissing removes the recovered tile');
+
+  const persisted = window.localStorage.getItem('mixdog.studio-dismissed-jobs');
+  assert.ok(persisted?.includes('rec-lost-1'), 'dismissed id is persisted in localStorage');
+
+  // Reopen Studio in the same window (unmount + remount against the same core still holding rec-lost-1).
+  await unmount();
+  const reopenedState = { current: null };
+  const stableAssets = [];
+  const noopRefresh = async () => [];
+  const noopError = () => undefined;
+  const reopenApi = {
+    sections: core.sections,
+    invokeCapability: async () => ({ ok: true, value: { assets: [], total: 0 } }),
+  };
+  function ReopenedPane() {
+    reopenedState.current = useStudioMediaJobs({
+      active: true,
+      api: reopenApi,
+      assets: stableAssets,
+      refreshAssetKind: noopRefresh,
+      setError: noopError,
+    });
+    return null;
+  }
+  const reopenHost = document.createElement('div');
+  document.body.append(reopenHost);
+  const reopenRoot = createRoot(reopenHost);
+  await act(async () => reopenRoot.render(React.createElement(ReopenedPane)));
+  await drain();
+  assert.deepEqual(reopenedState.current.jobs, [], 'dismissed recovered tile does not reappear on Studio reopen');
+  await act(async () => reopenRoot.unmount());
+  reopenHost.remove();
+
+  // Window reload: new DOM initialized with the persisted localStorage, core holds dismissed rec-lost-1 plus a fresh rec-lost-2.
+  const freshRecoveredJob = job('rec-lost-2', {
+    status: 'failed',
+    recovered: true,
+    lane: 'dreamina',
+    error: 'Another generation was already charged on Dreamina before the restart.',
+    errorCode: 'MEDIA_ALREADY_SUBMITTED',
+  });
+  const { restore: restoreReload } = installTestDom(null, { html: '<!doctype html><main></main>' });
+  const reloadRoot = createRoot(document.querySelector('main'));
+  try {
+    window.localStorage.setItem('mixdog.studio-dismissed-jobs', persisted);
+    const reloadedCore = mediaCore({ initial: [recoveredJob, freshRecoveredJob] });
+    const reloadedState = { current: null };
+    const reloadApi = {
+      sections: reloadedCore.sections,
+      invokeCapability: async () => ({ ok: true, value: { assets: [], total: 0 } }),
+    };
+    function ReloadedPane() {
+      reloadedState.current = useStudioMediaJobs({
+        active: true,
+        api: reloadApi,
+        assets: stableAssets,
+        refreshAssetKind: noopRefresh,
+        setError: noopError,
+      });
+      return null;
+    }
+    const drainReload = () => act(async () => new Promise((resolve) => setImmediate(resolve)));
+    await act(async () => reloadRoot.render(React.createElement(ReloadedPane)));
+    await drainReload();
+    assert.deepEqual(
+      reloadedState.current.jobs.map((entry) => entry.id),
+      ['rec-lost-2'],
+      'reloaded window keeps rec-lost-1 dismissed while still showing a new recovered failure'
+    );
+  } finally {
+    await act(async () => reloadRoot.unmount());
+    restoreReload();
+  }
 });

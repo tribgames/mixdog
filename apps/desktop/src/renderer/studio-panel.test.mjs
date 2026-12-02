@@ -337,7 +337,7 @@ test('an open board shows only its results by day, takes results from All, and n
       'Copy prompt',
       'Select',
       'Add to board',
-      'Delete asset',
+      'Delete',
     ]
   );
   await clickMenu('Add to board');

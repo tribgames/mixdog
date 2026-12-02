@@ -20,17 +20,15 @@ import { dataTransferHasDroppableFiles, MIXDOG_ABSOLUTE_PATHS_MIME, MIXDOG_PROJE
 import { t } from './i18n';
 import { MarkdownOpenFileContext } from './MarkdownLink';
 import type { ScmContextMenuItem } from './ScmContextMenu';
-import type { StudioReference } from './studio-media-state';
-import { namedFileType, studioMediaExtension } from './studio-pane-support';
 import {
-  type MediaAsset,
   type StudioAttachments,
-  type StudioClip,
-  type StudioInput,
   type StudioSlotItem,
   type StudioSlotTarget,
   studioSlotOccupant,
-} from './studio-support';
+} from './studio-attachments';
+import type { StudioReference } from './studio-media-types';
+import { namedFileType, studioMediaExtension } from './studio-pane-support';
+import type { MediaAsset, StudioClip, StudioInput } from './studio-support';
 
 /** What is dragged toward the slots. */
 export type StudioDragSource =
@@ -570,7 +568,7 @@ function StudioDragGhost({
           {badge.icon}
         </span>
       )}
-      {action === 'remove' && <span className="studio-drag-say">{t('Release to remove')}</span>}
+      {action === 'remove' && <span className="studio-drag-say">{t('Drop to remove')}</span>}
     </div>
   );
 }
@@ -586,7 +584,7 @@ export function StudioDropNote() {
       {fit.fit === 'switch' ? (
         <>
           {input ? <StudioInputIcon input={input} size={12} /> : null}
-          {t('Dropping switches to {{way}}', { way: fit.label })}
+          {t('Drop to switch to {{way}}', { way: fit.label })}
         </>
       ) : (
         <>

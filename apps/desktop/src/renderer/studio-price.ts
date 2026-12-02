@@ -4,15 +4,9 @@
 import { useCallback, useEffect, useState } from 'react';
 import { errorMessage } from './editor-pane-session-errors';
 import { contentLocalStorage } from './remote-conversation-privacy';
-import type { StudioReference } from './studio-media-state';
-import {
-  callCapability,
-  type MediaKind,
-  type MediaLane,
-  mediaReferencesOf,
-  type StudioApi,
-  type StudioClip,
-} from './studio-support';
+import type { StudioReference } from './studio-media-types';
+import { mediaReferencesOf } from './studio-request-options';
+import { callCapability, type MediaKind, type MediaLane, type StudioApi, type StudioClip } from './studio-support';
 
 export interface StudioPrice {
   /** Credits one generation may spend; null when unknown. */

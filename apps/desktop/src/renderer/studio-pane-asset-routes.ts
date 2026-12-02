@@ -1,8 +1,28 @@
 import { type Dispatch, type RefObject, type SetStateAction, useCallback, useMemo, useState } from 'react';
 import { showDesktopToast } from './desktop-toasts';
 import { t } from './i18n';
+import {
+  type StudioAttachments,
+  type StudioSlotContext,
+  type StudioSlotTarget,
+  studioAttachmentsTakeOneMore,
+  studioFitAttachments,
+  studioShowsClip,
+  studioShowsPicture,
+  studioSlotAdd,
+  studioVisibleRoomSpare,
+} from './studio-attachments';
 import type { StudioKindRoute } from './studio-draft-cache';
-import type { StudioReference } from './studio-media-state';
+import type { StudioPictureLike } from './studio-frame-slots';
+import type { StudioReference } from './studio-media-types';
+import {
+  studioModelRoom,
+  studioPickWay,
+  studioRoomSize,
+  studioVideoWays,
+  studioWayFor,
+  studioWayRoom,
+} from './studio-request-options';
 import {
   laneSpec,
   type MediaAsset,
@@ -10,24 +30,8 @@ import {
   type MediaLane,
   modelControls,
   resolveStudioModel,
-  type StudioAttachments,
   type StudioClip,
   type StudioOptions,
-  type StudioPictureLike,
-  type StudioSlotContext,
-  type StudioSlotTarget,
-  studioAttachmentsTakeOneMore,
-  studioFitAttachments,
-  studioModelRoom,
-  studioPickWay,
-  studioRoomSize,
-  studioShowsClip,
-  studioShowsPicture,
-  studioSlotAdd,
-  studioVideoWays,
-  studioVisibleRoomSpare,
-  studioWayFor,
-  studioWayRoom,
 } from './studio-support';
 
 type MediaControls = ReturnType<typeof modelControls>;
@@ -271,25 +275,25 @@ export function studioReferenceActionState<R extends StudioPictureLike = StudioR
   if (!hasLane) {
     return {
       enabled: false,
-      reason: t('No model is available right now. Switch to another model or sign in to a provider.'),
+      reason: t('No model available.'),
     };
   }
   const way = studioWayFor(controls, kind, options, [assetKind]);
   if (way === null) {
-    let reason = t('This model does not take reference images. Switch to another model.');
-    if (assetKind === 'video') reason = t('This model does not take reference videos. Switch to another model.');
-    else if (assetKind === 'audio') reason = t('This model does not take reference audio. Switch to another model.');
+    let reason = t("This model doesn't support reference images.");
+    if (assetKind === 'video') reason = t("This model doesn't support reference videos.");
+    else if (assetKind === 'audio') reason = t("This model doesn't support reference audio.");
     return { enabled: false, reason };
   }
   if (assetId && studioAssetAlreadyAttached(attachments, { id: assetId, kind: assetKind }, knownPictureBase64)) {
     return { enabled: false, reason: t('Already attached.') };
   }
   if (!studioAttachmentsTakeOneMore(controls, kind, options, assetKind, attachments)) {
-    let reason = t('No room left for another reference image on this model. Remove one or switch models.');
+    let reason = t('Reference image slots full.');
     if (assetKind === 'video') {
-      reason = t('No room left for another reference video on this model. Remove one or switch models.');
+      reason = t('Reference video slots full.');
     } else if (assetKind === 'audio') {
-      reason = t('No room left for another reference audio clip on this model. Remove one or switch models.');
+      reason = t('Reference audio slots full.');
     }
     return { enabled: false, full: true, reason };
   }
@@ -328,7 +332,7 @@ export function studioMakeVideoState({
   const isAudio = assetKind === 'audio';
   if (isAudio ? soundVideo : pictureVideo) return { enabled: true, busy: false, reason: '' };
   if (lanes.some((entry) => entry.authenticated && entry.supportedKinds?.includes('video') && entry.catalogPending)) {
-    return { enabled: false, reason: t('Video models are still loading.') };
+    return { enabled: false, reason: t('Loading video models…') };
   }
   const signedOut = lanes.filter(
     (entry) =>
@@ -340,15 +344,15 @@ export function studioMakeVideoState({
     return {
       enabled: false,
       reason: isAudio
-        ? t('Sign in to {{providers}} to turn this audio into a video.', { providers: providers.join(', ') })
-        : t('Sign in to {{providers}} to turn this picture into a video.', { providers: providers.join(', ') }),
+        ? t('Sign in to {{providers}} to make a video from audio.', { providers: providers.join(', ') })
+        : t('Sign in to {{providers}} to make a video from an image.', { providers: providers.join(', ') }),
     };
   }
   return {
     enabled: false,
     reason: isAudio
-      ? t('No signed-in video model takes audio clips.')
-      : t('No signed-in video model takes reference pictures.'),
+      ? t('No connected video model supports audio.')
+      : t('No connected video model supports images.'),
   };
 }
 
@@ -425,17 +429,17 @@ function studioSoundVideoRoomError<R extends StudioPictureLike = StudioReference
   const spare = studioVisibleRoomSpare(fitted, soundContext);
   if (spare.audio <= 0) {
     return soundContext.room.audio === 1
-      ? t('Cannot add audio: {{model}} already holds an audio clip. Remove it first.', { model: target.modelLabel })
-      : t('Cannot add audio: {{model}} already holds {{limit}} audio clips. Remove one first.', {
+      ? t('{{model}} already has an audio clip. Remove it first.', { model: target.modelLabel })
+      : t('{{model}} is at its {{limit}}-clip audio limit. Remove one first.', {
           model: target.modelLabel,
           limit: soundContext.room.audio,
         });
   }
   if (spare.total <= 0) {
-    return t(
-      'Cannot add audio: {{model}} has no reference slots left (maximum {{limit}} total). Remove a picture or clip first.',
-      { model: target.modelLabel, limit: soundContext.room.total ?? studioRoomSize(soundContext.room) }
-    );
+    return t('{{model}} reference slots full (max {{limit}}). Remove one first.', {
+      model: target.modelLabel,
+      limit: soundContext.room.total ?? studioRoomSize(soundContext.room),
+    });
   }
   return '';
 }
@@ -603,7 +607,7 @@ function buildStudioAssetRoutes(
         return studioSlotAdd(fitted, soundContext, [{ kind: 'audio', item: sound }]).state;
       });
       promptRef.current?.focus({ preventScroll: true });
-      showToast(t('Switched to video with this audio clip.'), 'info', {
+      showToast(t('Switched to video with this audio.'), 'info', {
         groupKey: 'studio-draft-replace',
         action: {
           label: t('Undo'),

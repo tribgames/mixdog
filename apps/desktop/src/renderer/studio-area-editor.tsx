@@ -380,7 +380,7 @@ export function StudioAreaEditor({
       className="studio-detail studio-paint"
       role="dialog"
       aria-modal="true"
-      aria-label={t('Edit an area')}
+      aria-label={t('Edit area')}
       tabIndex={-1}
     >
       <div className="studio-detail-card">
@@ -388,10 +388,10 @@ export function StudioAreaEditor({
           <div ref={roomRef} className="studio-paint-room">
             {loadFailed ? (
               <div className="studio-paint-error" role="alert">
-                <p className="studio-paint-hint">{t("Couldn't load this picture.")}</p>
+                <p className="studio-paint-hint">{t("Couldn't load image.")}</p>
               </div>
             ) : !picture ? (
-              <span className="studio-thumbnail-loading" role="status" aria-label={t('Loading picture…')}>
+              <span className="studio-thumbnail-loading" role="status" aria-label={t('Loading image…')}>
                 <ProgressSpinner size={20} className="studio-spinner" aria-hidden="true" />
               </span>
             ) : fit ? (
@@ -411,7 +411,7 @@ export function StudioAreaEditor({
                   width={picture[0]}
                   height={picture[1]}
                   data-tool={tool}
-                  aria-label={t('Paint the part to change, or leave it blank to change the whole picture.')}
+                  aria-label={t('Paint an area to edit, or leave blank for the whole image.')}
                   onPointerDown={begin}
                   onPointerMove={extend}
                   onPointerUp={finish}
@@ -427,7 +427,7 @@ export function StudioAreaEditor({
         </div>
         <aside className="studio-detail-side">
           <header>
-            <b>{t('Edit an area')}</b>
+            <b>{t('Edit area')}</b>
             <button type="button" className="studio-detail-close" aria-label={t('Close')} onClick={onCancel}>
               <X size={16} aria-hidden="true" />
             </button>
@@ -494,7 +494,7 @@ export function StudioAreaEditor({
             <p className="studio-paint-hint">
               {hasArea
                 ? t('Only the painted area changes.')
-                : t('Paint the part to change, or leave it blank to change the whole picture.')}
+                : t('Paint an area to edit, or leave blank for the whole image.')}
             </p>
             <textarea
               ref={promptRef}

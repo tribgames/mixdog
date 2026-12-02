@@ -13,6 +13,7 @@ const {
   readStudioDraftClips,
   readStudioDraftMetadata,
   readStudioDraftReferenceState,
+  readStudioRoutePreference,
   forgetStudioRecent,
   readStudioRecent,
   rememberStudioRecent,
@@ -21,7 +22,9 @@ const {
   writeStudioDraftClips,
   writeStudioDraftMetadata,
   writeStudioDraftReferences,
+  writeStudioRoutePreference,
 } = await import('./studio-draft-cache.ts');
+const { purgeRemoteConversationCaches } = await import('./remote-conversation-privacy.ts');
 const {
   EMPTY_STUDIO_ATTACHMENTS,
   studioAllAttachments,
@@ -29,7 +32,7 @@ const {
   studioFitAttachments,
   studioMergeAttachments,
   studioSlotRemove,
-} = await import('./studio-support.ts');
+} = await import('./studio-attachments.ts');
 
 function memoryReferenceStore() {
   const values = new Map();
@@ -182,6 +185,22 @@ test('per-kind routes survive a metadata reload', () => {
   writeStudioDraftMetadata(draft);
 
   assert.deepEqual(readStudioDraftMetadata(), draft);
+});
+
+test('Studio route preferences persist in localStorage across reload and startup cache purges', () => {
+  window.localStorage.clear();
+  const route = {
+    kind: 'video',
+    routes: {
+      image: { laneId: 'gemini', model: 'imagen-4' },
+      video: { laneId: 'dreamina', model: 'seedance-2-mini' },
+    },
+  };
+  writeStudioRoutePreference(route);
+  assert.ok(window.localStorage.length > 0, 'route preference is stored in localStorage even on http/https');
+
+  purgeRemoteConversationCaches(window.localStorage, window.sessionStorage, undefined);
+  assert.deepEqual(readStudioRoutePreference(), route, 'startup conversation cache purge keeps Studio route choices');
 });
 
 test('draft clips persist studio works by id and picked files within size bounds', async () => {

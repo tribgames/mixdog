@@ -1,6 +1,37 @@
 import { useState } from 'react';
-import { mediaFrameRatio, type MediaAsset } from './studio-support';
-import { RATIO_CACHE_KEY, TILE_SIZE_KEY, TILE_SIZES } from './studio-pane-support';
+import { mediaFrameRatio } from './studio-gallery-layout';
+import type { MediaAsset } from './studio-support';
+import { DISMISSED_JOBS_KEY, RATIO_CACHE_KEY, TILE_SIZE_KEY, TILE_SIZES } from './studio-pane-support';
+
+const MAX_DISMISSED_JOBS = 200;
+
+/** Failed/recovered job tiles the user dismissed, kept across Studio reopens and reloads. */
+export function readDismissedStudioJobs(): Set<string> {
+  try {
+    const raw = JSON.parse(window.localStorage.getItem(DISMISSED_JOBS_KEY) || '[]');
+    if (!Array.isArray(raw)) return new Set();
+    return new Set(raw.filter((entry): entry is string => typeof entry === 'string' && entry.length > 0));
+  } catch {
+    return new Set();
+  }
+}
+
+export function updateDismissedStudioJobs(add: readonly string[], remove: readonly string[] = []): void {
+  if (!add.length && !remove.length) return;
+  try {
+    const stored = readDismissedStudioJobs();
+    for (const id of remove) stored.delete(id);
+    for (const id of add) {
+      stored.delete(id);
+      stored.add(id);
+    }
+    const list = [...stored];
+    const bounded = list.length > MAX_DISMISSED_JOBS ? list.slice(list.length - MAX_DISMISSED_JOBS) : list;
+    window.localStorage.setItem(DISMISSED_JOBS_KEY, JSON.stringify(bounded));
+  } catch {
+    // Dismissed job persistence is a convenience.
+  }
+}
 
 /** Gallery density (top-right control), remembered across sessions. */
 export function useStudioTileSize(): [number, (next: number) => void] {

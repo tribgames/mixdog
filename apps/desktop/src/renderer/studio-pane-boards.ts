@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import type { useStudioAssetGallery } from './studio-asset-gallery';
 import { onStudioAssetsMoved, refreshStudioBoards, type StudioBoard } from './studio-boards';
-import type { StudioMediaJob, useStudioAssetGallery } from './studio-media-state';
+import type { StudioMediaJob } from './studio-media-types';
 import { MEDIA_KINDS, type MediaAsset, type StudioApi } from './studio-support';
 import { rawNotice, type ScreenNotice } from './ErrorNotice';
 

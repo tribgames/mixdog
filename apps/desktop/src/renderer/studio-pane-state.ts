@@ -3,35 +3,96 @@
 // entry motion.
 import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useMobileBack } from './mobile-back';
-import { readStudioDraftMetadata, type StudioKindRoute, writeStudioDraftMetadata } from './studio-draft-cache';
+import { recordOrNull as record } from './record-utils';
+import {
+  readStudioDraftMetadata,
+  readStudioRoutePreference,
+  type StudioKindRoute,
+  writeStudioDraftMetadata,
+  writeStudioRoutePreference,
+} from './studio-draft-cache';
 import { useStudioDetailKeyboardNav } from './studio-pane-detail-nav';
 import { useStudioGridWidth } from './studio-pane-geometry';
+import { STUDIO_GRID_MAX_WIDTH } from './studio-gallery-layout';
 import {
+  callCapability,
   DEFAULT_STUDIO_OPTIONS,
-  STUDIO_GRID_MAX_WIDTH,
+  MEDIA_KINDS,
   type MediaAsset,
   type MediaKind,
+  type StudioApi,
   type StudioOptions,
 } from './studio-support';
 
 /** The composer draft — mode, per-kind lane and model, options, prompt — restored from
  *  the last session and saved while the pane is active. */
-export function useStudioDraft(active: boolean) {
+export function useStudioDraft(active: boolean, api?: StudioApi) {
   const [restoredDraft] = useState(() => readStudioDraftMetadata());
   const [route, setRoute] = useState<{
     kind: MediaKind;
     routes: Partial<Record<MediaKind, StudioKindRoute>>;
   }>(() => {
-    const kind = restoredDraft?.kind || 'image';
-    const routes: Partial<Record<MediaKind, StudioKindRoute>> = { ...(restoredDraft?.routes ?? {}) };
-    if (restoredDraft && (restoredDraft.laneId || restoredDraft.model) && !routes[kind]) {
-      routes[kind] = { laneId: restoredDraft.laneId, model: restoredDraft.model };
+    const restoredRoute = readStudioRoutePreference();
+    const draftRoutes: Partial<Record<MediaKind, StudioKindRoute>> = { ...(restoredDraft?.routes ?? {}) };
+    if (restoredDraft && (restoredDraft.laneId || restoredDraft.model) && !draftRoutes[restoredDraft.kind]) {
+      draftRoutes[restoredDraft.kind] = { laneId: restoredDraft.laneId, model: restoredDraft.model };
     }
+    const routes: Partial<Record<MediaKind, StudioKindRoute>> = {
+      ...draftRoutes,
+      ...(restoredRoute?.routes ?? {}),
+    };
+    const kind = restoredRoute?.kind ?? restoredDraft?.kind ?? 'image';
     return { kind, routes };
   });
   const kind = route.kind;
   const laneId = route.routes[kind]?.laneId ?? '';
   const model = route.routes[kind]?.model ?? '';
+  const routesRef = useRef(route.routes);
+  routesRef.current = route.routes;
+  const hydratedDefaultsForApi = useRef<StudioApi | null>(null);
+  useEffect(() => {
+    if (!active || !api || hydratedDefaultsForApi.current === api) return;
+    const missingKinds = MEDIA_KINDS.filter(
+      (entry) => !routesRef.current[entry]?.laneId && !routesRef.current[entry]?.model
+    );
+    if (!missingKinds.length) {
+      hydratedDefaultsForApi.current = api;
+      return;
+    }
+    let cancelled = false;
+    void Promise.all(
+      missingKinds.map(async (entry) => {
+        try {
+          const value = await callCapability(api, 'getMediaDefault', [entry]);
+          const raw = record(value);
+          const lane = typeof raw?.lane === 'string' ? raw.lane.trim() : '';
+          const modelName = typeof raw?.model === 'string' ? raw.model.trim() : '';
+          return lane ? ([entry, { laneId: lane, model: modelName }] as const) : null;
+        } catch {
+          return null;
+        }
+      })
+    ).then((results) => {
+      if (cancelled) return;
+      hydratedDefaultsForApi.current = api;
+      const recovered = results.filter((item): item is readonly [MediaKind, StudioKindRoute] => item !== null);
+      if (!recovered.length) return;
+      setRoute((current) => {
+        let changed = false;
+        const nextRoutes = { ...current.routes };
+        for (const [entry, saved] of recovered) {
+          if (!nextRoutes[entry]?.laneId && !nextRoutes[entry]?.model) {
+            nextRoutes[entry] = saved;
+            changed = true;
+          }
+        }
+        return changed ? { ...current, routes: nextRoutes } : current;
+      });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [active, api]);
   const setKind = useCallback((next: MediaKind) => {
     setRoute((current) => (current.kind === next ? current : { ...current, kind: next }));
   }, []);
@@ -71,6 +132,7 @@ export function useStudioDraft(active: boolean) {
   const [prompt, setPrompt] = useState(restoredDraft?.prompt || '');
   useEffect(() => {
     if (!active) return;
+    writeStudioRoutePreference({ kind, routes: route.routes });
     writeStudioDraftMetadata({ kind, laneId, model, routes: route.routes, options, prompt });
   }, [active, kind, laneId, model, options, prompt, route.routes]);
   return {

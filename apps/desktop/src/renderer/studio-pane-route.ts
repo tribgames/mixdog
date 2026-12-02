@@ -1,4 +1,5 @@
 import { type Dispatch, type SetStateAction, useEffect, useRef } from 'react';
+import { studioVideoWay, studioWayReworks } from './studio-request-options';
 import {
   callCapability,
   type laneSpec,
@@ -7,8 +8,6 @@ import {
   modelControls,
   type StudioApi,
   type StudioOptions,
-  studioVideoWay,
-  studioWayReworks,
 } from './studio-support';
 
 type LaneSpec = ReturnType<typeof laneSpec>;
@@ -39,17 +38,19 @@ export function useStudioRouteSync({
   spec: LaneSpec;
 }) {
   const pushedDefault = useRef('');
-  // The route shown is the remembered one (or none is remembered yet), not a stand-in for it.
+  // Only a route with a picked lane and model may update the runtime default; an unpicked
+  // stand-in (including a lane-only default with an empty model) never overwrites media/defaults.json.
+  const showsPickedRoute = Boolean(laneId && model && lane?.id === laneId && model === activeModel);
   const showsRemembered = (!laneId && !model) || (lane?.id === laneId && (!model || model === activeModel));
   useEffect(() => {
-    if (!active || !lane || !activeModel || lanePending || !showsRemembered) return;
+    if (!active || !lane || !activeModel || lanePending || !showsPickedRoute) return;
     const key = `${kind}|${lane.id}|${activeModel}`;
     if (pushedDefault.current === key) return;
     pushedDefault.current = key;
     void callCapability(api, 'setMediaDefault', [{ kind, lane: lane.id, model: activeModel }]).catch(() => {
       // A host without the capability keeps the local selection only.
     });
-  }, [active, activeModel, api, kind, lane, lanePending, showsRemembered]);
+  }, [active, activeModel, api, kind, lane, lanePending, showsPickedRoute]);
 
   // Snap options onto the chosen model's contract so its chips show values it takes (a 12s clip carried onto
   // Veo shows 4s). A stand-in shown while the remembered route loads, or after its catalog failed, is not the

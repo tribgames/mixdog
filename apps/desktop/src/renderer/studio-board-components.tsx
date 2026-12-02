@@ -121,7 +121,7 @@ export function StudioBoardPicker({
         aria-haspopup="menu"
         aria-expanded={open}
         aria-label={t('Board: {{name}}', { name: label })}
-        data-tooltip={t('Board for new results')}
+        data-tooltip={t('Target board')}
         onClick={() => setOpen(!open)}
       >
         {current ? <StudioBoardIcon /> : <LayoutGrid size={16} strokeWidth={1.75} aria-hidden="true" />}

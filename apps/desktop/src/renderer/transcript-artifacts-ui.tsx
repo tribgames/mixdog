@@ -10,7 +10,7 @@ import { t } from './i18n';
 import { fileSnapshot, usePersistedThumbnail } from './persisted-thumbnail';
 import { verifyLocalLink } from './local-link-resolver';
 import { MarkdownLink, MarkdownProjectContext, MarkdownSessionContext } from './MarkdownLink';
-import { ClipLoadCancelled, useGeneratedMediaFallback } from './generated-media-fallback';
+import { useGeneratedMediaFallback } from './generated-media-fallback';
 import { fileDownloadBlockedReason, startFileDownload, useFileDownloadSupport } from './file-download-panel';
 import { fileDownloadReasonMessage } from './file-download-transfer';
 import { isRemoteHostRenderer } from './remote-ui-projection';
@@ -77,14 +77,8 @@ function MediaFigure({
   square,
   target,
   openDefault,
-  loadClip,
-  clip = '',
 }: {
   artifact: TranscriptArtifact;
-  /** Video without a media lane: reads the clip when the dialog opens. */
-  loadClip?: () => Promise<string>;
-  /** The clip `loadClip` produced; its owner revokes it and clears it here. */
-  clip?: string;
   original: string;
   preview: string;
   actions: ReactNode;
@@ -121,8 +115,7 @@ function MediaFigure({
   let source = '';
   if (!failed) source = video ? preview : preview || original;
   const thumbnail = source || kept || '';
-  const playable = original || clip;
-  const openable = (Boolean(original) || (video && Boolean(loadClip))) && (video || !failed);
+  const openable = Boolean(original) && (video || !failed);
   const frame = mediaFrame(artifact.kind, size, artifact.aspect, square);
   const label = video ? artifact.name : t('Open image');
   return (
@@ -140,10 +133,6 @@ function MediaFigure({
         disabled={!openable}
         onClick={(event) => {
           if (!video) setLightbox({ items: lightboxItemsFor(event.currentTarget), startId: id });
-          if (video && !original && !clip && loadClip)
-            loadClip().catch((reason) => {
-              if (!(reason instanceof ClipLoadCancelled)) setFailed(true);
-            });
           setExpanded(true);
         }}
       >
@@ -202,7 +191,7 @@ function MediaFigure({
             <MediaDownloadButton assetId={artifact.assetId} name={artifact.name} />
           )}
           {/* biome-ignore lint/a11y/useMediaCaption: generated media carries no caption track to offer. */}
-          {playable && <video src={playable} poster={preview || undefined} controls preload="none" playsInline />}
+          {original && <video src={original} poster={preview || undefined} controls preload="none" playsInline />}
         </dialog>
       )}
       {expanded && !video && lightbox && (
@@ -298,22 +287,13 @@ function GeneratedMedia({
     </>
   );
   if (kind === 'audio') {
-    return (
-      <AudioFigure
-        artifact={artifact}
-        src={laneOriginal || fallback.clip}
-        loadClip={laneOriginal ? undefined : fallback.loadClip}
-        actions={actions}
-      />
-    );
+    return <AudioFigure artifact={artifact} src={laneOriginal} actions={actions} />;
   }
   return (
     <MediaFigure
       artifact={artifact}
       original={laneOriginal || (kind === 'video' ? '' : fallback.still)}
       preview={lanePreview || fallback.still}
-      loadClip={laneOriginal ? undefined : fallback.loadClip}
-      clip={laneOriginal ? '' : fallback.clip}
       square={square}
       openDefault={remote ? undefined : () => void open()}
       actions={actions}
@@ -321,20 +301,16 @@ function GeneratedMedia({
   );
 }
 
-/** A generated sound on the same plate as a picture: the player above its name. Without a media lane
- *  the clip is read when the user first plays it. */
+/** A generated sound on the same plate as a picture: the player above its name. */
 function AudioFigure({
   artifact,
   src,
-  loadClip,
   actions,
 }: {
   artifact: TranscriptArtifact;
   src: string;
-  loadClip?: () => Promise<string>;
   actions: ReactNode;
 }) {
-  const [failed, setFailed] = useState(false);
   return (
     <figure
       className="transcript-artifact-media"
@@ -345,19 +321,9 @@ function AudioFigure({
         <AudioLines size={22} aria-hidden="true" />
         {src ? (
           // biome-ignore lint/a11y/useMediaCaption: generated media carries no caption track to offer.
-          <audio src={src} controls preload="none" autoPlay={Boolean(loadClip)} />
+          <audio src={src} controls preload="none" />
         ) : (
-          <button
-            type="button"
-            className="transcript-artifact-audio-load"
-            aria-label={t('Play')}
-            disabled={!loadClip || failed}
-            onClick={() =>
-              loadClip?.().catch((reason) => {
-                if (!(reason instanceof ClipLoadCancelled)) setFailed(true);
-              })
-            }
-          >
+          <button type="button" className="transcript-artifact-audio-load" aria-label={t('Play')} disabled>
             <Play size={16} fill="currentColor" aria-hidden="true" />
           </button>
         )}

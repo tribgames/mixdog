@@ -1,4 +1,5 @@
 import {
+  AlertTriangle,
   AudioLines,
   Ban,
   Check,
@@ -14,7 +15,7 @@ import {
   Video,
   Zap,
 } from 'lucide-react';
-import { openConnectorsTab } from './connector-connect';
+import { openConnectorsTab, openDreaminaSettings } from './connector-connect';
 import { openProviderSettings } from './open-provider-settings-event';
 import { ErrorNotice } from './ErrorNotice';
 import { studioNoProviderText } from './studio-composer-notice';
@@ -46,20 +47,19 @@ import type { StudioGridSection } from './studio-pane-layout';
 import { ProgressSpinner } from './ProgressSpinner';
 import { BrandTile } from './WorkspaceEmptyState';
 import { t } from './i18n';
-import { StudioThumbnail } from './studio-media-components';
-import type { StudioMediaJob } from './studio-media-state';
+import { type JustifiedTile, mediaFrameRatio } from './studio-gallery-layout';
+import type { StudioMediaJob } from './studio-media-types';
 import type { StudioActionState } from './studio-pane-asset-routes';
 import {
   assetLabel,
   mediaCountLabel,
-  mediaFrameRatio,
   mediaJobCount,
   mediaKindLabel,
   studioClock,
-  type JustifiedTile,
   type MediaAsset,
   type MediaKind,
 } from './studio-support';
+import { StudioThumbnail } from './studio-thumbnail';
 
 function tileStyle(tile: JustifiedTile, lastRow: boolean, gridWidth: number): CSSProperties {
   // Flex ratios make every tile follow a live pane resize in the same frame;
@@ -116,11 +116,11 @@ function PendingTile({
   const determinate = progress > 0;
   // A run waiting for its provider's free slot has no clock and no rail yet.
   const waiting = pending.status === 'queued';
-  const timing = waiting ? t('Waiting in line') : jobElapsed(pending);
+  const timing = waiting ? t('Queued') : jobElapsed(pending);
   const queuedReference = pending.request?.references[0];
   const queuedPrompt = pending.request?.prompt || pending.prompt || '';
   const count = mediaJobCount(pending);
-  const stateLabel = waiting ? t('Waiting in line') : t('Generating');
+  const stateLabel = waiting ? t('Queued') : t('Generating');
   return (
     <figure
       aria-live="polite"
@@ -136,7 +136,15 @@ function PendingTile({
             {...(pending.error && !pending.errorWorded
               ? { error: pending.error }
               : { summary: pending.error || t('Generation failed') })}
+            recovery={pending.errorCode === 'MEDIA_CREDIT_LIMIT' ? '' : undefined}
             onRetry={pending.request ? () => onRetry(pending) : undefined}
+            action={
+              pending.errorCode === 'MEDIA_CREDIT_LIMIT' ? (
+                <button type="button" onClick={openDreaminaSettings}>
+                  {t('Change limit')}
+                </button>
+              ) : undefined
+            }
             onDismiss={() => onDismiss(pending.id)}
           />
         </div>
@@ -313,9 +321,15 @@ function StudioTopbar({
           />
         </label>
         {!selecting && (
-          <button type="button" className="studio-select-mode" disabled={!selectable} onClick={onSelectMode}>
-            <SquareCheck size={14} aria-hidden="true" />
-            <span>{t('Select')}</span>
+          <button
+            type="button"
+            className="studio-select-mode"
+            aria-label={t('Select')}
+            data-tooltip={t('Select')}
+            disabled={!selectable}
+            onClick={onSelectMode}
+          >
+            <SquareCheck size={16} aria-hidden="true" />
           </button>
         )}
         {cleanup}
@@ -339,7 +353,6 @@ function StudioAssetTile({
   mediaForeground,
   hovering,
   assetUrl,
-  fullUrl,
   thumb,
   thumbFailed,
   duration,
@@ -376,7 +389,6 @@ function StudioAssetTile({
   mediaForeground: boolean;
   hovering: boolean;
   assetUrl: (assetId: string, variant: 'thumb' | 'original') => string;
-  fullUrl: string | undefined;
   thumb: string | undefined;
   thumbFailed: boolean;
   duration: number | undefined;
@@ -407,6 +419,7 @@ function StudioAssetTile({
   // to avoid the renderer GPU exhaustion this guard fixed.
   const hoverPreview = !narrowPane && asset.kind === 'video' && localTransport;
   const eagerLocalImage = localTransport && asset.kind === 'image' && assetIndex < eagerThumbnailCount;
+  const seconds = asset.durationSeconds || duration;
   return (
     <figure
       className={`studio-tile ${selected ? 'selected' : ''}${checked ? ' checked' : ''}`}
@@ -448,8 +461,8 @@ function StudioAssetTile({
         onMouseEnter={hoverPreview ? () => onHoverStart(asset) : undefined}
         onMouseLeave={hoverPreview ? onHoverEnd : undefined}
       >
-        {mediaForeground && hoverPreview && hovering && (assetUrl(asset.id, 'original') || fullUrl) ? (
-          <video src={assetUrl(asset.id, 'original') || fullUrl} muted loop autoPlay playsInline preload="metadata" />
+        {mediaForeground && hoverPreview && hovering && assetUrl(asset.id, 'original') ? (
+          <video src={assetUrl(asset.id, 'original')} muted loop autoPlay playsInline preload="metadata" />
         ) : null}
         {/* A sound has no picture: its tile reads the words it speaks or the music it describes. */}
         {asset.kind === 'audio' ? <span className="studio-tile-audio-text">{asset.prompt}</span> : null}
@@ -473,9 +486,18 @@ function StudioAssetTile({
           }
           onLoad={() => onThumbnailLoad(asset)}
         />
-        {asset.durationSeconds || duration ? (
-          <span className="studio-tile-badge">{asset.durationSeconds || duration}s</span>
+        {asset.warning ? (
+          <span
+            className="studio-tile-warning"
+            role="note"
+            aria-label={t('Warning: {{warning}}', { warning: asset.warning })}
+            data-tooltip={asset.warning}
+          >
+            <AlertTriangle size={12} aria-hidden="true" />
+            <span>{t('Warning')}</span>
+          </span>
         ) : null}
+        {seconds ? <span className="studio-tile-badge">{seconds}s</span> : null}
       </button>
       {selecting ? (
         <span className="studio-tile-check" aria-hidden="true">
@@ -520,8 +542,8 @@ function StudioAssetTile({
           <button
             type="button"
             className="studio-tile-remove"
-            aria-label={t('Delete asset')}
-            data-tooltip={t('Delete asset')}
+            aria-label={t('Delete')}
+            data-tooltip={t('Delete')}
             onClick={() => onDelete(asset)}
           >
             <Trash2 size={15} aria-hidden="true" />
@@ -547,7 +569,9 @@ function StudioAssetTile({
       {!selecting && (
         <span className="studio-tile-label" aria-hidden="true">
           <span className="studio-tile-label-text">
-            {[modelLabel, String(asset.options?.aspectRatio || '')].filter(Boolean).join(' · ')}
+            {[seconds ? `${seconds}s` : '', modelLabel, String(asset.options?.aspectRatio || '')]
+              .filter(Boolean)
+              .join(' · ')}
           </span>
           {asset.credits ? (
             <span className="studio-tile-label-credits">
@@ -578,7 +602,6 @@ export function StudioGallery({
   durations,
   eagerThumbnailCount,
   failedThumbs,
-  fullUrls,
   gridMotionReady,
   gridRef,
   gridWidth,
@@ -646,7 +669,6 @@ export function StudioGallery({
   durations: Record<string, number>;
   eagerThumbnailCount: number;
   failedThumbs: Record<string, boolean>;
-  fullUrls: Record<string, string>;
   gridMotionReady: boolean;
   gridRef: RefObject<HTMLDivElement | null>;
   gridWidth: number;
@@ -819,7 +841,7 @@ export function StudioGallery({
             ...boardMenu(liveAsset),
             {
               id: 'delete',
-              label: t('Delete asset'),
+              label: t('Delete'),
               danger: true,
               separatorBefore: true,
               onSelect: () => onDelete(liveAsset),
@@ -841,7 +863,7 @@ export function StudioGallery({
           {t('Connect providers')}
         </button>
         <button type="button" onClick={openConnectorsTab}>
-          {t('Connect connectors')}
+          {t('Set up connectors')}
         </button>
       </span>
     </>
@@ -883,7 +905,7 @@ export function StudioGallery({
             </strong>
             <p>
               {t(
-                "Move results here from a result's menu or in selection mode. What you make while this board is open gathers here."
+                'Move items here from their menu or selection mode. New generations here are added automatically.'
               )}
             </p>
             {noProviderNotice}
@@ -950,7 +972,6 @@ export function StudioGallery({
                         mediaForeground={mediaForeground}
                         hovering={hoverId === asset.id}
                         assetUrl={assetUrl}
-                        fullUrl={fullUrls[asset.id]}
                         thumb={thumbs[asset.id]}
                         thumbFailed={Boolean(failedThumbs[asset.id])}
                         duration={durations[asset.id]}

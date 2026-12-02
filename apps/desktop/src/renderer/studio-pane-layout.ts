@@ -1,16 +1,18 @@
 import { useMemo } from 'react';
 import { t, uiFormatLocale } from './i18n';
-import type { StudioMediaJob } from './studio-media-state';
 import {
   type JustifiedTile,
   justifiedRows,
-  type MediaAsset,
-  type MediaKind,
   mediaFrameRatio,
-  mediaJobCount,
-  shouldKeepMediaJobSlot,
   STUDIO_GRID_GAP,
   STUDIO_GRID_MAX_WIDTH,
+} from './studio-gallery-layout';
+import type { StudioMediaJob } from './studio-media-types';
+import {
+  type MediaAsset,
+  type MediaKind,
+  mediaJobCount,
+  shouldKeepMediaJobSlot,
 } from './studio-support';
 
 export interface StudioGalleryGroup {

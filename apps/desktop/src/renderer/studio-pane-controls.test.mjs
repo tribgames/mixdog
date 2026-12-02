@@ -15,8 +15,11 @@ globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
 const { DESKTOP_TOAST_EVENT } = await import('./desktop-toasts.tsx');
 const { StudioSelectionBar } = await import('./studio-cleanup.tsx');
+const { StudioDetailStage } = await import('./studio-detail-stage.tsx');
+const { useStudioMediaUrls } = await import('./studio-media-urls.ts');
 const { groupStudioGalleryAssets } = await import('./studio-pane-layout.ts');
 const { createStudioMediaActions } = await import('./studio-pane-media-actions.ts');
+const { useStudioSelectedPreview } = await import('./studio-pane-preview.ts');
 
 const dispatchEscape = (target) => {
   const event = new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
@@ -134,11 +137,8 @@ test('copyPrompt marks Copied only when clipboard write succeeds and shows an er
   const actions = createStudioMediaActions({
     api: undefined,
     assetUrl: () => '',
-    fullUrls: {},
-    localTransport: true,
     setCopiedAssetId: (value) => copiedStates.push(value),
     setError: () => {},
-    setFullUrls: () => {},
     setHoverId: () => {},
   });
 
@@ -148,7 +148,7 @@ test('copyPrompt marks Copied only when clipboard write succeeds and shows an er
     await actions.copyPrompt(asset);
     assert.equal(copiedStates.includes(asset.id), false, 'missing clipboard must not set Copied');
     assert.equal(toasts.at(-1)?.tone, 'error');
-    assert.equal(toasts.at(-1)?.text, "Couldn't copy the prompt.");
+    assert.equal(toasts.at(-1)?.text, "Couldn't copy prompt.");
 
     // 2. Rejected clipboard write: must NOT mark Copied, must tell the user it failed.
     copiedStates.length = 0;
@@ -160,7 +160,7 @@ test('copyPrompt marks Copied only when clipboard write succeeds and shows an er
     await actions.copyPrompt(asset);
     assert.equal(copiedStates.includes(asset.id), false, 'rejected clipboard write must not set Copied');
     assert.equal(toasts.at(-1)?.tone, 'error');
-    assert.equal(toasts.at(-1)?.text, "Couldn't copy the prompt.");
+    assert.equal(toasts.at(-1)?.text, "Couldn't copy prompt.");
 
     // 3. Successful clipboard write: sets Copied and emits no error toast.
     copiedStates.length = 0;
@@ -207,11 +207,8 @@ test('copyPrompt scopes copied state to the copied asset and cancels stale clear
   const actions = createStudioMediaActions({
     api: undefined,
     assetUrl: () => '',
-    fullUrls: {},
-    localTransport: true,
     setCopiedAssetId,
     setError: () => {},
-    setFullUrls: () => {},
     setHoverId: () => {},
   });
 
@@ -290,4 +287,378 @@ test('groupStudioGalleryAssets groups works older than a week by calendar month'
     koGrouped[0].label,
     new Intl.DateTimeFormat('ko', { year: 'numeric', month: 'long' }).format(new Date(2026, 10, 1))
   );
+});
+
+test('desktop video Download fetches the media protocol URL and never pulls original clips over readMediaAsset', async () => {
+  const originalFetch = globalThis.fetch;
+  const originalCreateObjectURL = URL.createObjectURL;
+  const originalRevokeObjectURL = URL.revokeObjectURL;
+  const originalClick = window.HTMLAnchorElement.prototype.click;
+
+  const videoAsset = {
+    id: '550e8400-e29b-41d4-a716-446655440001',
+    kind: 'video',
+    lane: 'dreamina',
+    model: 'seedance',
+    prompt: 'A 2K upscale clip',
+    mime: 'video/mp4',
+    bytes: 32 * 1024 * 1024,
+    createdAt: 1,
+  };
+  const audioAsset = {
+    ...videoAsset,
+    id: '550e8400-e29b-41d4-a716-446655440002',
+    kind: 'audio',
+    mime: 'audio/mpeg',
+  };
+  const clipBytes = new Uint8Array([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70]);
+  const fetched = [];
+  const reads = [];
+  const saved = [];
+  const errors = [];
+
+  globalThis.fetch = async (url) => {
+    fetched.push(String(url));
+    return new Response(clipBytes, { status: 200, headers: { 'content-type': 'video/mp4' } });
+  };
+  const blobs = new Map();
+  URL.createObjectURL = (blob) => {
+    const href = `blob:test/save-${blobs.size}`;
+    blobs.set(href, blob);
+    return href;
+  };
+  URL.revokeObjectURL = () => {};
+  window.HTMLAnchorElement.prototype.click = function click() {
+    saved.push({ href: this.href, download: this.download, blob: blobs.get(this.href) });
+  };
+
+  try {
+    const api = {
+      invokeCapability: async ({ capability, args = [] }) => {
+        reads.push([capability, args]);
+        return { value: { base64: 'AAAA', mime: 'video/mp4' }, snapshot: null };
+      },
+    };
+    const actions = createStudioMediaActions({
+      api,
+      assetUrl: (id, variant) => `mixdog-media://asset/${id}?variant=${variant}`,
+      setCopiedAssetId: () => {},
+      setError: (notice) => errors.push(notice),
+      setHoverId: () => {},
+    });
+
+    await actions.saveAsset(videoAsset);
+    assert.deepEqual(fetched, [`mixdog-media://asset/${videoAsset.id}?variant=original`]);
+    assert.deepEqual(reads, [], 'desktop video Download must never read the original clip over RPC');
+    assert.deepEqual(errors, []);
+    assert.equal(saved.length, 1);
+    assert.equal(saved[0].download, `mixdog-${videoAsset.id}.mp4`);
+    assert.deepEqual(new Uint8Array(await saved[0].blob.arrayBuffer()), clipBytes);
+
+    // Without a byte-lane URL, video/audio Download must fail instead of falling back to RPC.
+    const noLane = createStudioMediaActions({
+      api,
+      assetUrl: () => '',
+      setCopiedAssetId: () => {},
+      setError: (notice) => errors.push(notice),
+      setHoverId: () => {},
+    });
+    await noLane.saveAsset(videoAsset);
+    await noLane.saveAsset(audioAsset);
+    assert.deepEqual(reads, [], 'missing byte lane must not fall back to readMediaAsset for clips');
+    assert.equal(errors.length, 2);
+  } finally {
+    globalThis.fetch = originalFetch;
+    URL.createObjectURL = originalCreateObjectURL;
+    URL.revokeObjectURL = originalRevokeObjectURL;
+    window.HTMLAnchorElement.prototype.click = originalClick;
+  }
+});
+
+test('hoverPreview never falls back to reading an inline original clip over readMediaAsset', async () => {
+  const reads = [];
+  const hovered = [];
+  const videoAsset = {
+    id: 'vid-hover',
+    kind: 'video',
+    lane: 'dreamina',
+    model: 'seedance',
+    prompt: 'Hovered clip',
+    mime: 'video/mp4',
+    bytes: 32 * 1024 * 1024,
+    createdAt: 1,
+  };
+  const actions = createStudioMediaActions({
+    api: {
+      invokeCapability: async ({ capability, args = [] }) => {
+        reads.push([capability, args]);
+        return { value: { base64: 'AAAA', mime: 'video/mp4' }, snapshot: null };
+      },
+    },
+    assetUrl: () => '',
+    setCopiedAssetId: () => {},
+    setError: () => {},
+    setHoverId: (id) => hovered.push(id),
+  });
+
+  await actions.hoverPreview(videoAsset);
+  assert.deepEqual(hovered, ['vid-hover']);
+  assert.deepEqual(reads, [], 'hoverPreview must never call readMediaAsset for an inline original');
+});
+
+test('useStudioSelectedPreview never falls back to inline original RPC for video or audio', async () => {
+  const reads = [];
+  const errors = [];
+  const api = {
+    invokeCapability: async ({ capability, args = [] }) => {
+      reads.push([capability, args]);
+      return { value: { base64: 'AAAA', mime: 'image/png' }, snapshot: null };
+    },
+  };
+  const videoAsset = {
+    id: 'vid-selected',
+    kind: 'video',
+    lane: 'dreamina',
+    model: 'seedance',
+    prompt: 'Selected video',
+    mime: 'video/mp4',
+    bytes: 32 * 1024 * 1024,
+    createdAt: 1,
+  };
+  const audioAsset = { ...videoAsset, id: 'aud-selected', kind: 'audio', mime: 'audio/mpeg' };
+  const imageAsset = { ...videoAsset, id: 'img-selected', kind: 'image', mime: 'image/png' };
+
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = createRoot(host);
+  const current = {};
+  const assetUrl = () => '';
+  const setError = (notice) => errors.push(notice);
+  const Probe = ({ selected }) => {
+    current.preview = useStudioSelectedPreview(api, assetUrl, false, selected, setError);
+    return null;
+  };
+
+  try {
+    await act(async () => {
+      root.render(React.createElement(Probe, { selected: videoAsset }));
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    });
+    assert.deepEqual(reads, [], 'selected video without a byte lane must not call readMediaAsset');
+    assert.equal(current.preview.url, '');
+
+    await act(async () => {
+      root.render(React.createElement(Probe, { selected: audioAsset }));
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    });
+    assert.deepEqual(reads, [], 'selected audio without a byte lane must not call readMediaAsset');
+    assert.equal(current.preview.url, '');
+
+    await act(async () => {
+      root.render(React.createElement(Probe, { selected: imageAsset }));
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    });
+    assert.deepEqual(reads, [['readMediaAsset', ['img-selected', { variant: 'display', allowOriginal: true }]]]);
+    assert.equal(current.preview.url, 'data:image/png;base64,AAAA');
+    assert.deepEqual(errors, []);
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+  }
+});
+
+test('saveAsset still reads and saves a video after detail playback errors mark its media link broken', async () => {
+  const videoAsset = {
+    id: 'vid-unplayable-codec',
+    kind: 'video',
+    lane: 'dreamina',
+    model: 'seedance',
+    prompt: 'HEVC clip',
+    mime: 'video/mp4',
+    bytes: 4096,
+    createdAt: 1,
+  };
+  const clipBytes = new Uint8Array([0, 0, 0, 24, 102, 116, 121, 112]);
+  const originalFetch = globalThis.fetch;
+  const originalCreateObjectURL = URL.createObjectURL;
+  const originalRevokeObjectURL = URL.revokeObjectURL;
+  const originalClick = window.HTMLAnchorElement.prototype.click;
+  const fetched = [];
+  const reads = [];
+  const saved = [];
+  const errors = [];
+
+  globalThis.fetch = async (url) => {
+    fetched.push(String(url));
+    return new Response(clipBytes, { status: 200, headers: { 'content-type': 'video/mp4' } });
+  };
+  const blobs = new Map();
+  URL.createObjectURL = (blob) => {
+    const href = `blob:test/codec-save-${blobs.size}`;
+    blobs.set(href, blob);
+    return href;
+  };
+  URL.revokeObjectURL = () => {};
+  window.HTMLAnchorElement.prototype.click = function click() {
+    saved.push({ href: this.href, download: this.download, blob: blobs.get(this.href) });
+  };
+
+  const api = {
+    mediaUrl: (id, variant) => `mixdog-media://asset/${id}?variant=${variant}`,
+    invokeCapability: async ({ capability, args = [] }) => {
+      reads.push([capability, args]);
+      return { value: { base64: 'AAAA', mime: 'video/mp4' }, snapshot: null };
+    },
+  };
+
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = createRoot(host);
+  let latest = null;
+  function Harness() {
+    const urls = useStudioMediaUrls(api, true);
+    const actions = createStudioMediaActions({
+      api,
+      assetUrl: urls.assetUrl,
+      setCopiedAssetId: () => {},
+      setError: (notice) => errors.push(notice),
+      setHoverId: () => {},
+    });
+    latest = { urls, actions };
+    const mediaSrc = urls.assetUrl(videoAsset.id, 'original') || undefined;
+    return React.createElement(StudioDetailStage, {
+      asset: videoAsset,
+      displayUrl: '',
+      posterUrl: undefined,
+      mediaSrc,
+      localTransport: urls.localTransport,
+      mediaForeground: true,
+      onClose: () => {},
+      onUrlBroken: urls.markUrlBroken,
+      onZoomedChange: () => {},
+    });
+  }
+
+  try {
+    await act(async () => {
+      root.render(React.createElement(Harness));
+    });
+    const video = host.querySelector('video');
+    assert.equal(video.getAttribute('src'), 'mixdog-media://asset/vid-unplayable-codec?variant=original');
+
+    // Simulate an unplayable codec error on the <video> element.
+    await act(async () => {
+      video.dispatchEvent(new window.Event('error'));
+    });
+    assert.equal(
+      latest.urls.assetUrl(videoAsset.id, 'original'),
+      '',
+      'playback error marks the playback URL broken'
+    );
+    assert.equal(
+      host.querySelector('video').hasAttribute('src'),
+      false,
+      'after playback breaks, video drops its src attribute instead of rendering src=""'
+    );
+
+    // Saving the clip must still succeed via the byte lane without reopening Studio or using RPC.
+    await latest.actions.saveAsset(videoAsset);
+    assert.deepEqual(errors, [], 'saving must not fail with "Couldn\'t read media file." after a playback error');
+    assert.deepEqual(reads, [], 'saving must not fall back to readMediaAsset RPC for video');
+    assert.deepEqual(fetched, ['mixdog-media://asset/vid-unplayable-codec?variant=original']);
+    assert.equal(saved.length, 1);
+    assert.equal(saved[0].download, 'mixdog-vid-unplayable-codec.mp4');
+    assert.deepEqual(new Uint8Array(await saved[0].blob.arrayBuffer()), clipBytes);
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+    globalThis.fetch = originalFetch;
+    URL.createObjectURL = originalCreateObjectURL;
+    URL.revokeObjectURL = originalRevokeObjectURL;
+    window.HTMLAnchorElement.prototype.click = originalClick;
+  }
+});
+
+test('StudioDetailStage renders no empty src attribute on video or audio when there is no byte lane', async () => {
+  const videoAsset = {
+    id: 'vid-no-lane',
+    kind: 'video',
+    lane: 'dreamina',
+    model: 'seedance',
+    prompt: 'Clip without lane',
+    mime: 'video/mp4',
+    bytes: 1024,
+    createdAt: 1,
+  };
+  const audioAsset = { ...videoAsset, id: 'aud-no-lane', kind: 'audio', mime: 'audio/mpeg' };
+  const broken = [];
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = createRoot(host);
+
+  try {
+    await act(async () => {
+      root.render(
+        React.createElement(StudioDetailStage, {
+          asset: videoAsset,
+          displayUrl: '',
+          posterUrl: '',
+          mediaSrc: '',
+          localTransport: false,
+          mediaForeground: true,
+          onClose: () => {},
+          onUrlBroken: (id, variant) => broken.push([id, variant]),
+          onZoomedChange: () => {},
+        })
+      );
+    });
+    const video = host.querySelector('video');
+    assert.ok(video, 'video element renders');
+    assert.equal(video.hasAttribute('src'), false, 'video must not render src="" when mediaSrc is empty');
+    assert.equal(video.getAttribute('src'), null);
+    assert.equal(video.hasAttribute('poster'), false, 'video must not render poster="" when posterUrl is empty');
+
+    await act(async () => {
+      root.render(
+        React.createElement(StudioDetailStage, {
+          asset: audioAsset,
+          displayUrl: '',
+          posterUrl: undefined,
+          mediaSrc: '',
+          localTransport: false,
+          mediaForeground: true,
+          onClose: () => {},
+          onUrlBroken: (id, variant) => broken.push([id, variant]),
+          onZoomedChange: () => {},
+        })
+      );
+    });
+    const audio = host.querySelector('audio');
+    assert.ok(audio, 'audio element renders');
+    assert.equal(audio.hasAttribute('src'), false, 'audio must not render src="" when mediaSrc is empty');
+    assert.equal(audio.getAttribute('src'), null);
+    assert.deepEqual(broken, []);
+
+    await act(async () => {
+      root.render(
+        React.createElement(StudioDetailStage, {
+          asset: videoAsset,
+          displayUrl: '',
+          posterUrl: 'mixdog-media://asset/vid-no-lane?variant=thumb',
+          mediaSrc: 'mixdog-media://asset/vid-no-lane?variant=original',
+          localTransport: true,
+          mediaForeground: true,
+          onClose: () => {},
+          onUrlBroken: (id, variant) => broken.push([id, variant]),
+          onZoomedChange: () => {},
+        })
+      );
+    });
+    const readyVideo = host.querySelector('video');
+    assert.equal(readyVideo.getAttribute('src'), 'mixdog-media://asset/vid-no-lane?variant=original');
+    assert.equal(readyVideo.getAttribute('poster'), 'mixdog-media://asset/vid-no-lane?variant=thumb');
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+  }
 });

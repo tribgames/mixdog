@@ -92,7 +92,7 @@ export function DreaminaConnectorRow({
     line = reconnect ? t('Install Dreamina CLI to reconnect.') : '';
   } else if (reconnect) {
     tag = { label: t('Reconnect required'), tone: 'danger' };
-    line = failure || t('Sign in to Dreamina again to reconnect.');
+    line = failure || t('Sign in to Dreamina again.');
   } else if (failure) {
     tag = { label: t('Failed'), tone: 'danger' };
     line = failure;
@@ -126,8 +126,8 @@ function CreditLimit({ state, locked }: { state: DreaminaConnectorState; locked:
       }}
     >
       <ExtensionField
-        label={t('Credit limit per generation')}
-        note={t('A generation priced above this limit does not run, and nothing is spent.')}
+        label={t('Credit limit per run')}
+        note={t("Runs over this limit won't start and spend no credits.")}
       >
         <input
           type="number"
@@ -235,8 +235,8 @@ export function DreaminaConnectorDetail({
           <span className="dreamina-update">
             <span>
               {status.update.version
-                ? t('Dreamina CLI {{version}} is available.', { version: status.update.version })
-                : t('A newer Dreamina CLI is available.')}
+                ? t('Dreamina CLI {{version}} available', { version: status.update.version })
+                : t('Dreamina CLI update available')}
               {status.update.summary ? ` ${status.update.summary}` : ''}
             </span>
             {status.update.installable && (
@@ -270,8 +270,8 @@ export function DreaminaConnectorDetail({
       )}
       <ExtensionSection title={t('What it can do')}>
         <ul className="connectors-can-do">
-          <li>{t('Generate images, videos, and audio in Studio with Dreamina models.')}</li>
-          <li>{t('Each generation spends Dreamina credits.')}</li>
+          <li>{t('Generate images, videos, and audio in Studio with Dreamina.')}</li>
+          <li>{t('Uses Dreamina credits per run.')}</li>
         </ul>
       </ExtensionSection>
     </ExtensionDetailDialog>

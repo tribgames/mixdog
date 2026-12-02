@@ -1,19 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  DEFAULT_STUDIO_OPTIONS,
   EMPTY_STUDIO_ATTACHMENTS,
-  requestOptions,
   studioAllAttachments,
   studioAttachmentsFrom,
   studioAttachmentsTakeOneMore,
   studioFitAttachments,
-  studioFrameSlots,
   studioKeptCount,
   studioMergeAttachments,
-  studioPickWay,
-  studioRestoredOptions,
-  studioRoomSize,
   studioShownAttachments,
   studioSlotAdd,
   studioSlotClearKept,
@@ -21,10 +15,18 @@ import {
   studioSlotMove,
   studioSlotPut,
   studioSlotRemove,
+  studioWayMissing,
+} from './studio-attachments.ts';
+import { studioFrameSlots } from './studio-frame-slots.ts';
+import {
+  requestOptions,
+  studioPickWay,
+  studioRestoredOptions,
+  studioRoomSize,
   studioVideoWay,
   studioWayFor,
-  studioWayMissing,
-} from './studio-support.ts';
+} from './studio-request-options.ts';
+import { DEFAULT_STUDIO_OPTIONS } from './studio-support.ts';
 import { studioWayLabel } from './studio-pane-support.tsx';
 
 // Dreamina Seedance 2.0 as its catalog publishes it: a first and a last frame, or omni references.

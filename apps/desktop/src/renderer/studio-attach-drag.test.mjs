@@ -29,9 +29,8 @@ const { StudioComposer, StudioReferenceChips } = await import('./studio-composer
 const { studioDropHandlers } = await import('./studio-pane-chrome.tsx');
 const { studioMediaExtension } = await import('./studio-pane-support.tsx');
 const { createStudioGenerationActions } = await import('./studio-pane-generation.ts');
-const { DEFAULT_STUDIO_OPTIONS, EMPTY_STUDIO_ATTACHMENTS, studioAttachmentsFrom, studioSlotContext } = await import(
-  './studio-support.ts'
-);
+const { EMPTY_STUDIO_ATTACHMENTS, studioAttachmentsFrom, studioSlotContext } = await import('./studio-attachments.ts');
+const { DEFAULT_STUDIO_OPTIONS } = await import('./studio-support.ts');
 
 const PIXEL =
   'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJ' +
@@ -208,7 +207,7 @@ test('an attached picture dragged out of the slots is removed on letting go, and
   const last = slotOf(host, 'Last frame');
   await fire(last, 'dragstart', data);
   await fire(document.body, 'dragover', data);
-  assert.ok(document.body.textContent.includes('Release to remove'));
+  assert.ok(document.body.textContent.includes('Drop to remove'));
   await fire(document.body, 'drop', data);
   await fire(last, 'dragend', data);
   assert.deepEqual(calls.remove, [
@@ -220,7 +219,7 @@ test('an attached picture dragged out of the slots is removed on letting go, and
   await fire(document.body, 'dragover', transfer());
   await fire(last, 'dragend', transfer());
   assert.equal(calls.remove.length, 1);
-  assert.ok(!document.body.textContent.includes('Release to remove'));
+  assert.ok(!document.body.textContent.includes('Drop to remove'));
 });
 
 test('what leaves the app lands as a file: a picture or picked clip by its bytes, a work by its original', () => {
@@ -293,7 +292,7 @@ test('a file only another way takes names the way letting go switches to', async
   });
   const data = transfer({ types: ['Files'], items: [{ kind: 'file', type: 'video/mp4', getAsFile: () => null }] });
   await fire(host.querySelector('.studio-slots'), 'dragover', data);
-  assert.equal(host.querySelector('.studio-drop-note')?.textContent, 'Dropping switches to Omni reference');
+  assert.equal(host.querySelector('.studio-drop-note')?.textContent, 'Drop to switch to Omni reference');
   assert.equal(host.querySelector('.studio-ways button[data-next]')?.textContent, 'Omni reference');
 });
 
@@ -357,7 +356,7 @@ async function dropFiles({ controls, kind }, attachments, files) {
   return state;
 }
 
-const LEFT_OUT = 'Some files were not added: no room is left, or this model does not take that kind of file.';
+const LEFT_OUT = 'Some files skipped: slots full or unsupported type.';
 
 test('dropped copies are left out before the drop is cut to the model’s room', async () => {
   const controls = { referenceModes: ['first_last_frame'], maxFrames: 2, maxReferences: 2 };
@@ -693,7 +692,7 @@ test('the reorder mark leaves a sibling once the slot is dragged off it', async 
   await fire(host.querySelector('[aria-label="Open image · Image 2"]'), 'dragover', data);
   assert.ok(host.querySelector('[data-drop-position]'), 'the sibling shows where it lands');
   await fire(document.body, 'dragover', data);
-  assert.ok(document.body.textContent.includes('Release to remove'));
+  assert.ok(document.body.textContent.includes('Drop to remove'));
   assert.equal(host.querySelector('[data-drop-position]'), null);
 });
 
