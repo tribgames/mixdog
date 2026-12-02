@@ -104,18 +104,22 @@ export function useStudioMediaJobs({
       setJobsRaw((current) => {
         const raw = typeof action === 'function' ? action(current) : action;
         const next = dedupeJobs(raw);
-        const prevIds = new Set(current.map((entry) => entry.id));
+        const prevById = new Map(current.map((entry) => [entry.id, entry]));
         const nextIds = new Set(next.map((entry) => entry.id));
         const addedDismissed: string[] = [];
         const removedDismissed: string[] = [];
-        for (const id of prevIds) {
+        for (const [id, entry] of prevById) {
           if (!nextIds.has(id)) {
             dismissedRef.current.add(id);
-            addedDismissed.push(id);
+            // Only recovered failures are re-adopted from snapshots across reopens/reloads;
+            // keeping ordinary cancellations out prevents them from evicting dismissed recoveries.
+            if (entry.status === 'failed' && entry.recovered === true) {
+              addedDismissed.push(id);
+            }
           }
         }
         for (const id of nextIds) {
-          if (!prevIds.has(id)) {
+          if (!prevById.has(id)) {
             dismissedRef.current.delete(id);
             removedDismissed.push(id);
             appliedRevisionsRef.current.delete(id);

@@ -4,6 +4,7 @@ import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { installTestDom } from './test-support/test-dom.mjs';
 import { useStudioMediaJobs } from './studio-media-state.ts';
+import { catalogStorageKey } from './catalog-storage-scope.ts';
 import { readStudioAssetMask, readStudioAssetReferences } from './studio-draft-cache.ts';
 import { useStudioBoards, useStudioBoardsWatch } from './studio-boards.ts';
 import { screenNoticeText } from './ErrorNotice.tsx';
@@ -1681,7 +1682,8 @@ test('a dismissed recovered failed tile stays dismissed across Studio reopen and
   await drain();
   assert.deepEqual(state.current.jobs, [], 'dismissing removes the recovered tile');
 
-  const persisted = window.localStorage.getItem('mixdog.studio-dismissed-jobs');
+  const dismissedKey = catalogStorageKey('mixdog.studio-dismissed-jobs');
+  const persisted = window.localStorage.getItem(dismissedKey);
   assert.ok(persisted?.includes('rec-lost-1'), 'dismissed id is persisted in localStorage');
 
   // Reopen Studio in the same window (unmount + remount against the same core still holding rec-lost-1).
@@ -1724,7 +1726,7 @@ test('a dismissed recovered failed tile stays dismissed across Studio reopen and
   const { restore: restoreReload } = installTestDom(null, { html: '<!doctype html><main></main>' });
   const reloadRoot = createRoot(document.querySelector('main'));
   try {
-    window.localStorage.setItem('mixdog.studio-dismissed-jobs', persisted);
+    window.localStorage.setItem(catalogStorageKey('mixdog.studio-dismissed-jobs'), persisted);
     const reloadedCore = mediaCore({ initial: [recoveredJob, freshRecoveredJob] });
     const reloadedState = { current: null };
     const reloadApi = {
@@ -1752,5 +1754,122 @@ test('a dismissed recovered failed tile stays dismissed across Studio reopen and
   } finally {
     await act(async () => reloadRoot.unmount());
     restoreReload();
+  }
+});
+
+test('a dismissed recovered failure is not evicted by 200+ ordinary job removals and stale entries are pruned on snapshot', async (context) => {
+  const keptRecovered = job('rec-keep-1', {
+    status: 'failed',
+    recovered: true,
+    lane: 'dreamina',
+    error: 'Already charged before restart.',
+    errorCode: 'MEDIA_ALREADY_SUBMITTED',
+  });
+  const sweptRecovered = job('rec-swept-1', {
+    status: 'failed',
+    recovered: true,
+    lane: 'dreamina',
+    error: 'Older recovered failure that the core will later sweep.',
+    errorCode: 'MEDIA_ALREADY_SUBMITTED',
+  });
+  const { core, state, drain, unmount } = await mountJobs(context, {
+    initial: [keptRecovered, sweptRecovered],
+  });
+  await drain();
+
+  await act(async () => state.current.setJobs([]));
+  await drain();
+
+  // Simulate 220 ordinary cancellations and non-recovered failure dismissals.
+  for (let index = 0; index < 220; index += 1) {
+    const ordinary = job(`ordinary-${index}`, {
+      status: index % 3 === 0 ? 'failed' : index % 2 === 0 ? 'queued' : 'running',
+      error: index % 3 === 0 ? 'transient failure' : null,
+    });
+    await act(async () => state.current.setJobs([ordinary]));
+    await act(async () => state.current.setJobs([]));
+  }
+  await drain();
+
+  const dismissedKey = catalogStorageKey('mixdog.studio-dismissed-jobs');
+  const storedAfterOrdinaries = JSON.parse(window.localStorage.getItem(dismissedKey) || '[]');
+  assert.ok(storedAfterOrdinaries.includes('rec-keep-1'), 'dismissed recovered failure survives 220 ordinary removals');
+  assert.ok(
+    !storedAfterOrdinaries.some((id) => id.startsWith('ordinary-')),
+    'ordinary canceled or non-recovered jobs are not persisted in dismissed storage'
+  );
+
+  // Core sweeps rec-swept-1 while still holding rec-keep-1; reopening Studio keeps rec-keep-1 hidden and prunes rec-swept-1.
+  core.remove('rec-swept-1');
+  await unmount();
+  const reopenedState = { current: null };
+  const stableAssets = [];
+  const noopRefresh = async () => [];
+  const noopError = () => undefined;
+  const reopenApi = {
+    sections: core.sections,
+    invokeCapability: async () => ({ ok: true, value: { assets: [], total: 0 } }),
+  };
+  function ReopenedPane() {
+    reopenedState.current = useStudioMediaJobs({
+      active: true,
+      api: reopenApi,
+      assets: stableAssets,
+      refreshAssetKind: noopRefresh,
+      setError: noopError,
+    });
+    return null;
+  }
+  const reopenHost = document.createElement('div');
+  document.body.append(reopenHost);
+  const reopenRoot = createRoot(reopenHost);
+  try {
+    await act(async () => reopenRoot.render(React.createElement(ReopenedPane)));
+    await drain();
+    assert.deepEqual(reopenedState.current.jobs, [], 'rec-keep-1 stays hidden after reopen despite 220 ordinary removals');
+    const pruned = JSON.parse(window.localStorage.getItem(dismissedKey) || '[]');
+    assert.deepEqual(pruned, ['rec-keep-1'], 'full snapshot prunes swept recovered IDs while keeping live dismissed IDs');
+  } finally {
+    await act(async () => reopenRoot.unmount());
+    reopenHost.remove();
+  }
+});
+
+test('dismissed recovered job persistence is scoped per remote host so another device snapshot cannot erase it', async () => {
+  const { readDismissedStudioJobs, updateDismissedStudioJobs, pruneDismissedStudioJobs } = await import(
+    './studio-pane-persisted.ts'
+  );
+  const previousWindow = globalThis.window;
+  const storage = new Map();
+  const fakeLocalStorage = {
+    getItem: (key) => (storage.has(key) ? storage.get(key) : null),
+    setItem: (key, value) => storage.set(key, String(value)),
+    removeItem: (key) => storage.delete(key),
+  };
+  let pathname = '/d/host-a';
+  globalThis.window = {
+    localStorage: fakeLocalStorage,
+    location: {
+      protocol: 'https:',
+      origin: 'https://relay.example',
+      hostname: 'relay.example',
+      get pathname() {
+        return pathname;
+      },
+    },
+  };
+  try {
+    updateDismissedStudioJobs(['rec-host-a']);
+    assert.deepEqual([...readDismissedStudioJobs()], ['rec-host-a']);
+
+    // Switching to another host on the same relay origin must not see or prune host-a's dismissal.
+    pathname = '/d/host-b';
+    assert.deepEqual([...readDismissedStudioJobs()], []);
+    pruneDismissedStudioJobs(new Set(['rec-host-b']));
+
+    pathname = '/d/host-a';
+    assert.deepEqual([...readDismissedStudioJobs()], ['rec-host-a'], 'host-b snapshot must not erase host-a dismissal');
+  } finally {
+    globalThis.window = previousWindow;
   }
 });

@@ -1,6 +1,8 @@
+import { useEffect, useRef } from 'react';
 import { StudioAreaEditor } from './studio-area-editor';
 import { StudioDetailViewer } from './studio-media-components';
 import type { StudioActionState } from './studio-pane-asset-routes';
+import { clearStudioCopyPromptTimer } from './studio-pane-media-actions';
 import { studioPreviewFor, type StudioPreview } from './studio-pane-preview';
 import type { MediaAsset, MediaLane, StudioEdit, StudioEditEngine } from './studio-support';
 
@@ -91,6 +93,10 @@ export function StudioPaneOverlays({
   visibleAssets: readonly MediaAsset[];
   voiceLabelOf: (asset: MediaAsset) => string;
 }) {
+  const copyPromptRef = useRef(copyPrompt);
+  copyPromptRef.current = copyPrompt;
+  useEffect(() => () => clearStudioCopyPromptTimer(copyPromptRef.current), []);
+
   return (
     <>
       {selected && (

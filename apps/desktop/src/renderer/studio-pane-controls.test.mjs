@@ -19,6 +19,7 @@ const { StudioDetailStage } = await import('./studio-detail-stage.tsx');
 const { useStudioMediaUrls } = await import('./studio-media-urls.ts');
 const { groupStudioGalleryAssets } = await import('./studio-pane-layout.ts');
 const { createStudioMediaActions } = await import('./studio-pane-media-actions.ts');
+const { StudioPaneOverlays } = await import('./studio-pane-overlays.tsx');
 const { useStudioSelectedPreview } = await import('./studio-pane-preview.ts');
 
 const dispatchEscape = (target) => {
@@ -179,6 +180,7 @@ test('copyPrompt marks Copied only when clipboard write succeeds and shows an er
     assert.deepEqual(copiedStates, [asset.id]);
     assert.equal(toasts.length, 0);
   } finally {
+    actions.dispose();
     window.removeEventListener(DESKTOP_TOAST_EVENT, onToast);
     if (originalClipboard) Object.defineProperty(window.navigator, 'clipboard', originalClipboard);
     else delete window.navigator.clipboard;
@@ -235,6 +237,128 @@ test('copyPrompt scopes copied state to the copied asset and cancels stale clear
     t.mock.timers.tick(700);
     assert.equal(copiedAssetId, '', 'copied state clears after asset B timer finishes');
   } finally {
+    actions.dispose();
+    if (originalClipboard) Object.defineProperty(window.navigator, 'clipboard', originalClipboard);
+    else delete window.navigator.clipboard;
+  }
+});
+
+test('copyPrompt clears its copied reset timer when Studio unmounts and ignores late clipboard writes', async (t) => {
+  const originalClipboard = Object.getOwnPropertyDescriptor(window.navigator, 'clipboard');
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const asset = {
+    id: 'asset-unmount',
+    kind: 'image',
+    lane: 'gemini',
+    model: 'imagen',
+    prompt: 'Unmount prompt',
+    mime: 'image/png',
+    bytes: 100,
+    createdAt: 1,
+  };
+  const overlayProps = (copyPrompt) => ({
+    active: true,
+    assetUrl: () => '',
+    connectorLane: null,
+    copiedAssetId: '',
+    copyPrompt,
+    dreaminaCreditLimit: null,
+    editAsset: async () => {},
+    editCreditLimit: null,
+    editEngine: null,
+    editEngines: [],
+    editImage: async () => {},
+    focused: true,
+    localTransport: true,
+    makeVideo: async () => {},
+    makeVideoState: () => ({ enabled: false, reason: '' }),
+    markUrlBroken: () => {},
+    mediaForeground: true,
+    modelLabelOf: () => '',
+    nextAsset: null,
+    openAsset: async () => {},
+    openAssetFolder: async () => {},
+    painting: null,
+    paintingPreview: { url: '', failed: false },
+    paintingUrl: '',
+    preview: { assetId: '', url: '', failed: false },
+    previousAsset: null,
+    promptOpen: false,
+    referenceActionState: () => ({ enabled: false, reason: '' }),
+    regenerate: async () => {},
+    remove: () => {},
+    reusePrompt: async () => {},
+    saveAsset: async () => {},
+    selected: null,
+    selectedLane: null,
+    setEditEnginePick: () => {},
+    setPainting: () => {},
+    setSelected: () => {},
+    takeAsReference: async () => {},
+    thumbs: {},
+    togglePrompt: () => {},
+    visibleAssets: [],
+    voiceLabelOf: () => '',
+  });
+
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = createRoot(host);
+  try {
+    // 1. Timer already scheduled when Studio unmounts: must not fire after unmount.
+    Object.defineProperty(window.navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText: async () => {} },
+    });
+    const setterCalls = [];
+    const actions = createStudioMediaActions({
+      api: undefined,
+      assetUrl: () => '',
+      setCopiedAssetId: (value) => setterCalls.push(value),
+      setError: () => {},
+      setHoverId: () => {},
+    });
+    await act(async () => {
+      root.render(React.createElement(StudioPaneOverlays, overlayProps(actions.copyPrompt)));
+    });
+    await actions.copyPrompt(asset);
+    assert.deepEqual(setterCalls, ['asset-unmount']);
+
+    await act(async () => root.unmount());
+    t.mock.timers.tick(2_000);
+    assert.deepEqual(setterCalls, ['asset-unmount'], 'unmounting Studio cancels the 1.5s copied reset timer');
+
+    // 2. Unmount while clipboard write is still pending: late resolution must not set state or schedule a timer.
+    let resolveWrite = () => {};
+    Object.defineProperty(window.navigator, 'clipboard', {
+      configurable: true,
+      value: {
+        writeText: () =>
+          new Promise((resolve) => {
+            resolveWrite = resolve;
+          }),
+      },
+    });
+    const lateCalls = [];
+    const lateActions = createStudioMediaActions({
+      api: undefined,
+      assetUrl: () => '',
+      setCopiedAssetId: (value) => lateCalls.push(value),
+      setError: () => {},
+      setHoverId: () => {},
+    });
+    const root2 = createRoot(host);
+    await act(async () => {
+      root2.render(React.createElement(StudioPaneOverlays, overlayProps(lateActions.copyPrompt)));
+    });
+    const pendingCopy = lateActions.copyPrompt(asset);
+    await act(async () => root2.unmount());
+    resolveWrite();
+    await pendingCopy;
+    t.mock.timers.tick(2_000);
+    assert.deepEqual(lateCalls, [], 'clipboard write resolving after unmount does not update state or schedule timers');
+  } finally {
+    host.remove();
     if (originalClipboard) Object.defineProperty(window.navigator, 'clipboard', originalClipboard);
     else delete window.navigator.clipboard;
   }

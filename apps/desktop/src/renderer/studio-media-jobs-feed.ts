@@ -7,6 +7,7 @@ import { t } from './i18n';
 import { sectionStoreFor } from './section-store';
 import { findJobResults, mediaJobHostFor, outputAssetIdsOf } from './studio-media-job-host';
 import type { QueuedMediaRequest, StudioMediaJob } from './studio-media-types';
+import { pruneDismissedStudioJobs } from './studio-pane-persisted';
 import { acquireScopedFeed, subscribeScopedFeedPushes, type ScopedFeedLeaseHandle } from './studio-scoped-feed';
 import { mediaJobInFlight, type MediaAsset, type MediaKind, type StudioApi } from './studio-support';
 
@@ -401,6 +402,14 @@ export function subscribeMediaJobsFeed({
   const markReady = () => {
     if (stopped || !storeReady || !allJobsSubscribed || !allJobsSnapshotReady) return;
     if (!feedReady) {
+      if (sections.status() === 'ready') {
+        const liveIds = new Set<string>();
+        for (const entry of sections.list('mediaJobs')) {
+          const value = sectionJobValue(entry.value);
+          if (value) liveIds.add(value.id);
+        }
+        pruneDismissedStudioJobs(liveIds);
+      }
       // Record pre-existing terminal jobs before enabling live adoption and null reads.
       follow();
       feedReady = true;

@@ -57,7 +57,29 @@ export async function openMediaFolderFromWindow(api: MediaOpenApi, assetId: stri
 }
 
 type CopySetter = Dispatch<SetStateAction<string>>;
+type CopyPromptAction = (asset: MediaAsset) => Promise<void>;
 const copyTimers = new WeakMap<CopySetter, number>();
+const copyGenerations = new WeakMap<CopySetter, number>();
+const copySetters = new WeakMap<CopyPromptAction, CopySetter>();
+
+function clearPendingCopyTimer(setCopiedAssetId: CopySetter): void {
+  const pending = copyTimers.get(setCopiedAssetId);
+  if (pending !== undefined) {
+    window.clearTimeout(pending);
+    copyTimers.delete(setCopiedAssetId);
+  }
+}
+
+function cancelCopyPromptSetter(setCopiedAssetId: CopySetter): void {
+  copyGenerations.set(setCopiedAssetId, (copyGenerations.get(setCopiedAssetId) ?? 0) + 1);
+  clearPendingCopyTimer(setCopiedAssetId);
+}
+
+/** Cancels any pending prompt-copied reset timer owned by `copyPrompt`'s Studio pane. */
+export function clearStudioCopyPromptTimer(copyPrompt: CopyPromptAction): void {
+  const setter = copySetters.get(copyPrompt);
+  if (setter) cancelCopyPromptSetter(setter);
+}
 
 // Per-asset actions of the detail viewer and the tile hover: reading original
 // bytes, saving/sharing, opening in the OS, copying the prompt, hover preview.
@@ -137,20 +159,17 @@ export function createStudioMediaActions({
     setHoverId(asset.id);
   };
 
-  const copyPrompt = async (asset: MediaAsset) => {
-    const clearPendingTimer = () => {
-      const pending = copyTimers.get(setCopiedAssetId);
-      if (pending !== undefined) {
-        window.clearTimeout(pending);
-        copyTimers.delete(setCopiedAssetId);
-      }
-    };
+  const copyPrompt: CopyPromptAction = async (asset) => {
+    const generation = (copyGenerations.get(setCopiedAssetId) ?? 0) + 1;
+    copyGenerations.set(setCopiedAssetId, generation);
+    clearPendingCopyTimer(setCopiedAssetId);
     try {
       if (typeof navigator.clipboard?.writeText !== 'function') {
         throw new Error('Clipboard unavailable');
       }
       await navigator.clipboard.writeText(asset.prompt);
-      clearPendingTimer();
+      if (copyGenerations.get(setCopiedAssetId) !== generation) return;
+      clearPendingCopyTimer(setCopiedAssetId);
       setCopiedAssetId(asset.id);
       const timer = window.setTimeout(() => {
         if (copyTimers.get(setCopiedAssetId) === timer) copyTimers.delete(setCopiedAssetId);
@@ -158,11 +177,15 @@ export function createStudioMediaActions({
       }, 1_500);
       copyTimers.set(setCopiedAssetId, timer);
     } catch {
-      clearPendingTimer();
+      if (copyGenerations.get(setCopiedAssetId) !== generation) return;
+      clearPendingCopyTimer(setCopiedAssetId);
       setCopiedAssetId('');
       showDesktopToast(t("Couldn't copy prompt."), 'error');
     }
   };
+  copySetters.set(copyPrompt, setCopiedAssetId);
 
-  return { copyPrompt, hoverPreview, openAsset, openAssetFolder, readOriginalMedia, saveAsset };
+  const dispose = () => cancelCopyPromptSetter(setCopiedAssetId);
+
+  return { copyPrompt, dispose, hoverPreview, openAsset, openAssetFolder, readOriginalMedia, saveAsset };
 }

@@ -521,6 +521,7 @@ html[data-mixdog-mobile-tabs] .studio-panel .studio-board-count {
   letter-spacing: var(--mx-tracking-wide);
   transition: opacity var(--mx-motion-chrome);
 }
+/* High-contrast theme-invariant warning pill over bright or dark thumbnails. */
 .studio-tile-warning {
   position: absolute;
   top: 8px;
@@ -530,12 +531,13 @@ html[data-mixdog-mobile-tabs] .studio-panel .studio-board-count {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  max-width: calc(100% - 46px);
+  max-width: calc(100% - 48px);
   height: 20px;
   padding: 0 8px;
   border-radius: var(--mx-radius-pill);
-  color: var(--mx-warning);
-  background: var(--mx-media-scrim);
+  color: #fde68a;
+  background: rgba(24, 18, 12, 0.88);
+  box-shadow: inset 0 0 0 var(--mx-hairline) rgba(253, 230, 138, 0.35);
   font-size: var(--mx-font-micro);
   letter-spacing: var(--mx-tracking-wide);
   white-space: nowrap;
@@ -549,12 +551,19 @@ html[data-mixdog-mobile-tabs] .studio-panel .studio-board-count {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+/* Desktop wide tiles show all five top-right hover buttons (5×28px + 4×4px + 6px inset = 162px). */
+.studio-tile[data-size="wide"]:has(.studio-tile-actions) .studio-tile-warning {
+  max-width: calc(100% - 176px);
+}
 .studio-tile:has(.studio-tile-check) .studio-tile-warning {
   left: 36px;
   max-width: calc(100% - 44px);
 }
 .studio-tile[data-size="tiny"] .studio-tile-warning {
-  padding: 0 6px;
+  padding: 0 5px;
+}
+.studio-tile[data-size="tiny"] .studio-tile-warning > span {
+  display: none;
 }
 /* The tile's actions in its top-right corner, shown on hover: use as reference, regenerate, download,
    delete. */
@@ -597,11 +606,35 @@ html[data-mixdog-mobile-tabs] .studio-panel .studio-board-count {
   .studio-tile-actions button:not(.studio-tile-more) {
     display: none;
   }
+  .studio-tile[data-size="wide"]:has(.studio-tile-actions) .studio-tile-warning {
+    max-width: calc(100% - 48px);
+  }
 }
 html[data-mixdog-mobile-tabs] .studio-tile-actions {
   opacity: 1;
 }
 html[data-mixdog-mobile-tabs] .studio-tile-actions button:not(.studio-tile-more) {
+  display: none;
+}
+/* Phone keeps only the 36px overflow trigger at right: 6px (42px from the right edge). */
+html[data-mixdog-mobile-tabs] .studio-tile:has(.studio-tile-actions) .studio-tile-warning {
+  max-width: calc(100% - var(--mx-touch-row-main, 36px) - 20px);
+}
+/* Tiny phone tiles (down to 50px at density 6) have no top clearance beside the 36px trigger or check;
+   collapse the warning to a 4px bottom bar strictly below y=42. */
+html[data-mixdog-mobile-tabs] .studio-tile[data-size="tiny"] .studio-tile-warning {
+  top: auto;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  max-width: none;
+  height: 4px;
+  padding: 0;
+  border-radius: 0;
+  background: #fde68a;
+  box-shadow: inset 0 1px 0 rgba(24, 18, 12, 0.88);
+}
+html[data-mixdog-mobile-tabs] .studio-tile[data-size="tiny"] .studio-tile-warning > svg {
   display: none;
 }
 /* A work's phone sheet leads its head with the work's picture. */
