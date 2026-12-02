@@ -258,10 +258,3 @@ html[data-mixdog-mobile-tabs] .transcript-visualize-head {
   outline: 2px solid var(--mx-focus);
   outline-offset: -2px;
 }
-.transcript-visualize-error {
-  display: block;
-  padding: 0 12px 10px;
-  color: var(--mx-danger, #d9534f);
-  font-size: var(--mx-font-meta);
-  overflow-wrap: anywhere;
-}

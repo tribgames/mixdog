@@ -32,7 +32,7 @@ import { agentPoolStore } from './agent-activity-model';
 import type { TranscriptItem } from './desktop-types';
 import { t } from './i18n';
 import { usePersistedThumbnail } from './persisted-thumbnail';
-import { visualizeFailureMessage } from './VisualizePanelExtras';
+import { reportVisualizeFailure } from './VisualizePanelExtras';
 import {
   monogramHue,
   noteVisualizeCards,
@@ -135,9 +135,18 @@ function cardVersion(
   );
 }
 
+function callTitle(call: VisualizeCardCall, tab: VisualizeTabView | null): string {
+  return (
+    tab?.label ||
+    call.label ||
+    call.content?.title ||
+    (call.content ? visualizeInlineKindLabel(call.content.kind) : call.targets.join(', '))
+  );
+}
+
 /** Show the call's tab on the card's version in the side panel, or open it
  *  again when it was closed (no agent turn). Rejects when the card's version
- *  cannot be shown (the card then says why). */
+ *  cannot be shown (the panel then says why). */
 function openCall(sessionId: string, call: VisualizeCardCall): Promise<void> {
   const tab = visualizeCardTab(visualizeStateFor(sessionId), call);
   if (tab) {
@@ -195,11 +204,7 @@ function VisualizeTile({
   const kind = visualizeCardKind(call, tab);
   const Icon = KIND_ICONS[kind.kind];
   const problems = tab?.problems?.length ?? 0;
-  const title =
-    tab?.label ||
-    call.label ||
-    call.content?.title ||
-    (call.content ? visualizeInlineKindLabel(call.content.kind) : call.targets.join(', '));
+  const title = callTitle(call, tab);
   const panelOnScreen = useVisualizePanelOnScreen(sessionId);
   const shown = Boolean(tab && newest && panelOnScreen && state.active === tab.id);
   // The picture carries only "New" and "Version N": a newer version already
@@ -274,12 +279,19 @@ function VisualizeTurnCard({
   /** The turn's Undo, when this card stands in for every file the turn changed. */
   undo?: ReactNode;
 }) {
-  const [error, setError] = useState('');
+  // A failure is the side panel's to report: a line here would move the transcript.
   const run = (list: readonly VisualizeCardCall[]) => {
-    setError('');
     void (async () => {
-      for (const call of list) await openCall(sessionId, call);
-    })().catch((reason: unknown) => setError(visualizeFailureMessage(reason)));
+      for (const call of list) {
+        try {
+          await openCall(sessionId, call);
+        } catch (reason) {
+          const name = callTitle(call, visualizeCardTab(visualizeStateFor(sessionId), call));
+          reportVisualizeFailure(reason, t("Couldn't open {{name}}.", { name }));
+          return;
+        }
+      }
+    })();
   };
   // Every tab of the turn comes up, the first one shown last.
   const showAll = () => run([...calls].reverse());
@@ -342,7 +354,6 @@ function VisualizeTurnCard({
           </button>
         </div>
       ) : null}
-      {error ? <span className="transcript-visualize-error">{error}</span> : null}
     </section>
   );
 }

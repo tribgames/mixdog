@@ -29,23 +29,27 @@ type Notice = { error: false; text: string } | { error: true; notice: ScreenNoti
 /** "v3": the number of versions an entry kept (not a sentence to translate). */
 const versionTag = (count: number): string => 'v'.concat(String(count));
 
-/** The reason of a failed command, without Electron's "Error invoking remote
- *  method '…': Error:" wrapper (the panel's notices and the chat cards). */
-export const visualizeFailureMessage = (reason: unknown): string =>
-  missingTargetMessage(reason) || fileDownloadFailureMessage(reason).replace(/^\w*Error:\s*/, '');
-
 /** The main process words a deleted target for the model; say it in the UI language. */
 const missingTargetMessage = (reason: unknown): string => {
   const missing = /^target not found: (.+)$/.exec(fileDownloadFailureMessage(reason).replace(/^\w*Error:\s*/, ''));
   return missing ? t('File not found (it may have been deleted or moved): {{file}}', { file: missing[1] }) : '';
 };
 
-/** A failed command as a toast notice: a worded cause as is, else the raw
- *  failure headed by the command that failed. */
+/** A failed command's notice: a worded cause as is, else the raw failure
+ *  headed by the command that failed. */
+const visualizeFailureScreenNotice = (reason: unknown, failed: string): ScreenNotice =>
+  missingTargetMessage(reason) || fileDownloadFailureNotice(reason, failed);
+
 const visualizeFailureNotice = (reason: unknown, failed: string): Notice => ({
   error: true,
-  notice: missingTargetMessage(reason) || fileDownloadFailureNotice(reason, failed),
+  notice: visualizeFailureScreenNotice(reason, failed),
 });
+
+/** A panel command asked from outside the panel (a chat card) that failed,
+ *  reported as the panel reports its own. */
+export function reportVisualizeFailure(reason: unknown, failed: string): void {
+  showNoticeToast(visualizeFailureScreenNotice(reason, failed), { scope: 'visualize' });
+}
 
 /** Download pane `index` to this device (paired remote clients): inline
  *  content and HTML pages as text, everything else as the bytes the pane
