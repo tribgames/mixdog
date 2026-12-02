@@ -10,9 +10,10 @@ use tokio_util::sync::CancellationToken;
 
 use super::dreamina::{
     CliReply, Counts, DREAMINA_LANE, Dreamina, DreaminaCli, DreaminaRequest, EDIT_CUTOUT, EDIT_DEPTH, EDIT_INTERPOLATE, EDIT_PROMOTE, EDIT_UPSCALE,
-    JOB_ID_OPTION, MAX_ERROR_CHARS, MEDIA_ALREADY_SUBMITTED, MEDIA_PRICE_DEFERRED, UPDATE_COMMANDS, format_install_error, mode_for, operation_progress,
-    option_flags, project, read_result_bounded, read_submissions, register_submitted_hook,
+    JOB_ID_OPTION, MAX_ERROR_CHARS, MEDIA_ALREADY_SUBMITTED, MEDIA_PRICE_DEFERRED, SubmissionHook, UPDATE_COMMANDS, format_install_error, mode_for,
+    operation_progress, option_flags, project, read_result_bounded, read_submissions, register_submitted_hook,
 };
+use super::edits::{RECOVERY_AREA_UNBLENDED_WARNING, RECOVERY_EXPAND_UNBLENDED_WARNING};
 use super::jobs::{GeneratedMedia, GenerationRequest, JobEvent, MediaClip, MediaFailure, MediaGenerator, MediaJobs, PriceRequest, ResolvedMedia};
 use super::references::{ImageReference, Reference, References, Target};
 use super::store::MediaStore;
@@ -1563,7 +1564,7 @@ impl MediaGenerator for DreaminaTestGenerator {
             model: model.to_owned(),
             max_references,
             request_model: None,
-            controls: json!({ "maxReferences": max_references, "maxVideoReferences": 1 }),
+            controls: json!({ "maxReferences": max_references, "maxVideoReferences": 1, "aspectRatio": ["1:1", "16:9", "9:16"] }),
         })
     }
 
@@ -2251,10 +2252,24 @@ async fn sign_in_wait_uses_ten_minute_timeout_while_operation_wait_uses_short_wi
     assert_eq!(*op_timeout, Duration::from_secs(90), "operation wait process budget must be 90s");
 }
 
-/// Review fix 3: Cancelling during pre-submit persistence (right after `notify_submitted(true)` and before `cli.run`)
-/// rolls back submission tracking and never invokes `node run`, `node upscale`, or `node promote`.
+/// Review fix 3 & 4: When `try_mark_submitted` sees cancellation before submission is finalized,
+/// Dreamina rolls back submission tracking and never invokes `node run`, `node upscale`, or `node promote`.
 #[tokio::test]
 async fn cancel_during_submission_persist_rolls_back_before_cli_run_for_all_paths() {
+    struct CancelBeforeMark {
+        cancel: CancellationToken,
+        attempts: Arc<Mutex<Vec<bool>>>,
+    }
+    impl SubmissionHook for CancelBeforeMark {
+        fn try_mark_submitted(&self) -> bool {
+            self.cancel.cancel();
+            let marked = !self.cancel.is_cancelled();
+            self.attempts.lock().unwrap().push(marked);
+            marked
+        }
+        fn clear_submitted(&self) {}
+    }
+
     let (_dir, cli, dreamina) = connected(6).await;
     let draft = json!({ "projectId": "project-1", "nodeId": "node_draft", "resolutions": ["1080p"] });
     let picture = finished_image().await;
@@ -2268,17 +2283,8 @@ async fn cancel_during_submission_persist_rolls_back_before_cli_run_for_all_path
         let job_id = format!("race-job-{case_name}");
         options[JOB_ID_OPTION] = json!(job_id);
         let cancel = CancellationToken::new();
-        let seen_flags = Arc::new(Mutex::new(Vec::<bool>::new()));
-        let _guard = register_submitted_hook(&job_id, {
-            let cancel = cancel.clone();
-            let seen_flags = seen_flags.clone();
-            Arc::new(move |submitted| {
-                seen_flags.lock().unwrap().push(submitted);
-                if submitted {
-                    cancel.cancel();
-                }
-            })
-        });
+        let attempts = Arc::new(Mutex::new(Vec::<bool>::new()));
+        let _guard = register_submitted_hook(&job_id, Arc::new(CancelBeforeMark { cancel: cancel.clone(), attempts: attempts.clone() }));
         let calls_before = cli.calls().len();
         let deleted_before = deleted_nodes(&cli).len();
         let err = dreamina
@@ -2286,7 +2292,7 @@ async fn cancel_during_submission_persist_rolls_back_before_cli_run_for_all_path
             .await
             .unwrap_err();
         assert_eq!(err.code.as_deref(), Some("MEDIA_CANCELED"), "{case_name}: {err:?}");
-        assert_eq!(*seen_flags.lock().unwrap(), vec![true, false], "{case_name} must roll back submitted flag");
+        assert_eq!(*attempts.lock().unwrap(), vec![false], "{case_name} must atomically refuse submission when cancelled");
         assert!(dreamina.pending_submissions().await.is_empty(), "{case_name} must remove persisted submission");
         let new_steps: Vec<String> = cli.calls()[calls_before..].iter().map(|c| c.iter().take(2).cloned().collect::<Vec<_>>().join(" ")).collect();
         assert!(
@@ -2407,4 +2413,729 @@ async fn cancelling_recovered_job_before_resume_and_cutout_failure_report_canvas
         "cutout fallback must name submission location: {}",
         failure.message
     );
+}
+
+/// Defect 1: Local save failure keeps the remote canvas node and recovery records alive with canvas location,
+/// and startup recovery resumes a partially saved multi-output bundle to save only the missing outputs before deleting the node.
+#[tokio::test]
+async fn save_failure_preserves_canvas_node_and_partial_bundle_recovers_remaining_outputs_without_duplicates() {
+    struct MultiWaitCli {
+        inner: Arc<FakeCli>,
+        count: usize,
+    }
+    #[async_trait]
+    impl DreaminaCli for MultiWaitCli {
+        async fn installed(&self) -> bool {
+            true
+        }
+        async fn install(&self, t: &str, c: &str) -> Result<(), String> {
+            self.inner.install(t, c).await
+        }
+        async fn run(&self, args: Vec<String>, timeout: Duration, cancel: Option<CancellationToken>) -> CliReply {
+            if args.starts_with(&["operation".to_owned(), "wait".to_owned()]) {
+                self.inner.calls.lock().unwrap().push(args);
+                let resources: Vec<Value> = (1..=self.count).map(|n| json!({ "resourceId": format!("resource-{n}"), "state": "succeeded" })).collect();
+                return ok(json!({ "state": "succeeded", "resources": resources }));
+            }
+            self.inner.run(args, timeout, cancel).await
+        }
+    }
+
+    let io = mixdog_rt::testing::tokens().durability_io;
+    let dir = tempfile::tempdir().unwrap();
+    let seq = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let marks = super::store::Marks {
+        now: Arc::new(|| 1_000),
+        id: {
+            let seq = seq.clone();
+            Arc::new(move || format!("id-{}", seq.fetch_add(1, Ordering::SeqCst)))
+        },
+    };
+    let store = Arc::new(MediaStore::with_marks(dir.path(), io, marks));
+    // id-0 = job, id-1 = output 0 (succeeds), id-2 = output 1 (blocked by non-empty directory).
+    let date = mixdog_js::time::local_fields(1_000.0).unwrap();
+    let date_dir = format!("{}-{:02}-{:02}", date.year, date.month, date.day);
+    let blocker = dir.path().join("media/assets/images/dreamina/seedream_4.5").join(date_dir).join("id-2.png");
+    std::fs::create_dir_all(&blocker).unwrap();
+    std::fs::write(blocker.join("keep"), b"block").unwrap();
+
+    let cli = FakeCli::new(12);
+    let dreamina = Dreamina::new(cli.clone(), dir.path(), io);
+    dreamina.set(&json!({ "connected": true })).await.unwrap();
+    let jobs = MediaJobs::new(store.clone(), DreaminaTestGenerator::new(dreamina.clone()), Some(4));
+
+    let started = jobs
+        .start(&json!({
+            "lane": DREAMINA_LANE,
+            "kind": "image",
+            "model": "seedream_4.5",
+            "prompt": "two cats",
+            "options": { "aspectRatio": "1:1", "resolution": "2K", "count": 2 }
+        }))
+        .await
+        .unwrap();
+    let job_id = started["id"].as_str().unwrap().to_owned();
+    let failed = settle_job(&jobs, &job_id).await;
+    assert_eq!(failed["status"], "failed", "{failed}");
+    assert_eq!(failed["assetId"], "id-1", "{failed}");
+    assert_eq!(failed["assetIds"], json!(["id-1"]), "{failed}");
+    let created_call = cli.call_of("node create");
+    let created_node = value_of(&created_call, "--node-id").to_owned();
+    let err = failed["error"].as_str().unwrap();
+    assert!(
+        err.contains("https://dreamina.example/canvas") && err.contains("project-1") && err.contains(&created_node),
+        "save failure must include canvas location: {err}"
+    );
+    assert!(deleted_nodes(&cli).is_empty(), "remote canvas node must stay alive when local save fails");
+    assert!(dreamina.pending_submissions().await.contains_key(&job_id), "submission record must survive save failure");
+
+    // Clear the blocker and restart: MediaJobs::build must NOT skip the partially saved 2-output bundle.
+    std::fs::remove_dir_all(&blocker).unwrap();
+    let restarted_inner = FakeCli::new(12);
+    let restarted_dreamina = Dreamina::new(Arc::new(MultiWaitCli { inner: restarted_inner.clone(), count: 2 }), dir.path(), io);
+    let restarted_store = Arc::new(MediaStore::new(dir.path(), io));
+    let restarted_jobs = MediaJobs::new(restarted_store.clone(), DreaminaTestGenerator::new(restarted_dreamina.clone()), Some(4));
+    let recovered = settle_job(&restarted_jobs, &job_id).await;
+    assert_eq!(recovered["status"], "done", "{recovered}");
+    let asset_ids = recovered["assetIds"].as_array().unwrap();
+    assert_eq!(asset_ids.len(), 2, "all 2 outputs must be reported: {recovered}");
+    assert_eq!(asset_ids[0], "id-1", "already-saved output 0 must be reused without duplicate save");
+    assert_eq!(restarted_store.assets_of_job(&job_id).unwrap().len(), 2, "must not duplicate already-saved outputs");
+    assert!(!restarted_inner.steps().contains(&"node run".to_owned()), "recovery must not re-run generation");
+    assert_eq!(deleted_nodes(&restarted_inner), vec![created_node], "remote canvas node is deleted only after all outputs save");
+    assert!(restarted_dreamina.pending_submissions().await.is_empty(), "submission record cleared once all outputs save");
+}
+
+/// Defect 2: Transparent image cutout persists its submission identity BEFORE `node cutout image` runs,
+/// and restart recovery resumes the persisted cutout submitId instead of submitting a second paid cutout.
+#[tokio::test]
+async fn transparent_cutout_persists_before_cli_run_and_resumes_without_double_charging() {
+    struct HoldSecondWaitCli {
+        inner: Arc<FakeCli>,
+        waits: std::sync::atomic::AtomicUsize,
+        cutout_wait_started: Arc<tokio::sync::Notify>,
+    }
+    #[async_trait]
+    impl DreaminaCli for HoldSecondWaitCli {
+        async fn installed(&self) -> bool {
+            true
+        }
+        async fn install(&self, t: &str, c: &str) -> Result<(), String> {
+            self.inner.install(t, c).await
+        }
+        async fn run(&self, args: Vec<String>, timeout: Duration, cancel: Option<CancellationToken>) -> CliReply {
+            if args.starts_with(&["operation".to_owned(), "wait".to_owned()]) && self.waits.fetch_add(1, Ordering::SeqCst) == 1 {
+                self.inner.calls.lock().unwrap().push(args);
+                self.cutout_wait_started.notify_one();
+                return std::future::pending().await;
+            }
+            self.inner.run(args, timeout, cancel).await
+        }
+    }
+
+    let io = mixdog_rt::testing::tokens().durability_io;
+    let dir = tempfile::tempdir().unwrap();
+    let first_inner = FakeCli::new(6);
+    let cutout_wait_started = Arc::new(tokio::sync::Notify::new());
+    let dreamina = Dreamina::new(
+        Arc::new(HoldSecondWaitCli {
+            inner: first_inner.clone(),
+            waits: std::sync::atomic::AtomicUsize::new(0),
+            cutout_wait_started: cutout_wait_started.clone(),
+        }),
+        dir.path(),
+        io,
+    );
+    dreamina.set(&json!({ "connected": true })).await.unwrap();
+    let store = Arc::new(MediaStore::new(dir.path(), io));
+    let jobs = MediaJobs::new(store, DreaminaTestGenerator::new(dreamina.clone()), Some(4));
+
+    let started = jobs
+        .start(&json!({
+            "lane": DREAMINA_LANE,
+            "kind": "image",
+            "model": "seedream_4.5",
+            "prompt": "transparent fox",
+            "options": { "aspectRatio": "1:1", "resolution": "2K", "background": "transparent" }
+        }))
+        .await
+        .unwrap();
+    let job_id = started["id"].as_str().unwrap().to_owned();
+    cutout_wait_started.notified().await;
+
+    let cutout_call = first_inner.call_of("node cutout");
+    let cutout_submit_id = value_of(&cutout_call, "--submit-id").to_owned();
+    let cutout_node_id = value_of(&cutout_call, "--node-id").to_owned();
+    let sub = dreamina.pending_submissions().await.remove(&job_id).expect("submission persisted");
+    assert_eq!(sub.cutouts.len(), 1, "cutout submission must be journaled before waiting: {sub:?}");
+    assert_eq!(sub.cutouts[0].submit_id, cutout_submit_id);
+    assert_eq!(sub.cutouts[0].node_id, cutout_node_id);
+    assert_eq!(sub.cutouts[0].output_node_id.as_deref(), Some("node_output"));
+
+    // Restart: recovery must observe BOTH parent and cutout submitIds and NEVER run `node cutout` again.
+    let restarted_cli = FakeCli::new(6);
+    let restarted_dreamina = Dreamina::new(restarted_cli.clone(), dir.path(), io);
+    let restarted_store = Arc::new(MediaStore::new(dir.path(), io));
+    let restarted_jobs = MediaJobs::new(restarted_store.clone(), DreaminaTestGenerator::new(restarted_dreamina.clone()), Some(4));
+    let done = settle_job(&restarted_jobs, &job_id).await;
+    assert_eq!(done["status"], "done", "{done}");
+    assert!(!restarted_cli.steps().contains(&"node run".to_owned()), "must not re-submit parent generation");
+    assert!(!restarted_cli.steps().contains(&"node cutout".to_owned()), "must not double-charge cutout on restart");
+    let waited_ids: Vec<String> =
+        restarted_cli.calls().into_iter().filter(|c| c.starts_with(&["operation".to_owned(), "wait".to_owned()])).filter_map(|c| c.get(2).cloned()).collect();
+    assert_eq!(waited_ids, vec![sub.submit_id.clone(), cutout_submit_id], "must observe parent and persisted cutout submit IDs");
+    assert_eq!(
+        deleted_nodes(&restarted_cli),
+        vec![cutout_node_id, "node_output".to_owned(), sub.node_id],
+        "cutout and parent canvas nodes are deleted only after local save succeeds"
+    );
+    assert!(restarted_dreamina.pending_submissions().await.is_empty());
+}
+
+/// Defect 3: Journal write errors abort before spending credits (both `Dreamina::record_submission` and
+/// `MediaJobs::persist_job`), and live `observe` / `download_all` failures after submission keep the canvas node
+/// alive and include `submission_location`.
+#[tokio::test]
+async fn journal_write_failure_aborts_before_spending_and_live_observe_download_failure_keeps_node_with_location() {
+    let io = mixdog_rt::testing::tokens().durability_io;
+
+    // 1. Dreamina::record_submission write failure aborts before `node run` and discards unrun node.
+    let (dir1, cli1, dreamina1) = connected(6).await;
+    std::fs::create_dir_all(dir1.path().join("media/dreamina-runs.json")).unwrap();
+    let err = generate_image(&dreamina1, json!({ "aspectRatio": "1:1", "resolution": "2K" })).await.unwrap_err();
+    assert_eq!(err.code.as_deref(), Some("MEDIA_STORAGE_ERROR"), "{err:?}");
+    assert!(!cli1.steps().contains(&"node run".to_owned()), "must not spend when submission journal write fails");
+    assert_eq!(deleted_nodes(&cli1).len(), 1, "unrun node must be discarded");
+
+    // 2. MediaJobs::persist_job write failure aborts before invoking Dreamina CLI.
+    let (dir2, cli2, dreamina2) = connected(6).await;
+    let store2 = Arc::new(MediaStore::new(dir2.path(), io));
+    std::fs::create_dir_all(dir2.path().join("media/jobs.json")).unwrap();
+    let jobs2 = MediaJobs::new(store2, DreaminaTestGenerator::new(dreamina2), Some(4));
+    let started = jobs2
+        .start(&json!({
+            "lane": DREAMINA_LANE,
+            "kind": "image",
+            "model": "seedream_4.5",
+            "prompt": "blocked jobs journal",
+            "options": { "aspectRatio": "1:1", "resolution": "2K" }
+        }))
+        .await
+        .unwrap();
+    let failed = settle_job(&jobs2, started["id"].as_str().unwrap()).await;
+    assert_eq!(failed["status"], "failed", "{failed}");
+    assert_eq!(failed["errorCode"], "MEDIA_STORAGE_ERROR", "{failed}");
+    assert!(!cli2.steps().contains(&"node create".to_owned()) && !cli2.steps().contains(&"node run".to_owned()), "must not spend when jobs.json write fails");
+
+    // 3. Live `observe` and `download_all` failures after submission keep the canvas node and name its location.
+    struct FailStepCli {
+        inner: Arc<FakeCli>,
+        fail_step: &'static str,
+        message: &'static str,
+    }
+    #[async_trait]
+    impl DreaminaCli for FailStepCli {
+        async fn installed(&self) -> bool {
+            true
+        }
+        async fn install(&self, t: &str, c: &str) -> Result<(), String> {
+            self.inner.install(t, c).await
+        }
+        async fn run(&self, args: Vec<String>, timeout: Duration, cancel: Option<CancellationToken>) -> CliReply {
+            let step = args.iter().take(2).cloned().collect::<Vec<_>>().join(" ");
+            if step == self.fail_step {
+                self.inner.calls.lock().unwrap().push(args);
+                return CliReply {
+                    exit: 1,
+                    timed_out: false,
+                    body: json!({ "ok": false, "error": { "code": 1, "message": self.message } }),
+                    output: String::new(),
+                };
+            }
+            self.inner.run(args, timeout, cancel).await
+        }
+    }
+
+    for (fail_step, msg) in [("operation wait", "gateway timeout"), ("resource download", "download reset")] {
+        let dir = tempfile::tempdir().unwrap();
+        let inner = FakeCli::new(6);
+        let dreamina = Dreamina::new(Arc::new(FailStepCli { inner: inner.clone(), fail_step, message: msg }), dir.path(), io);
+        dreamina.set(&json!({ "connected": true })).await.unwrap();
+        let store = Arc::new(MediaStore::new(dir.path(), io));
+        let jobs = MediaJobs::new(store, DreaminaTestGenerator::new(dreamina.clone()), Some(4));
+        let started = jobs
+            .start(&json!({
+                "lane": DREAMINA_LANE,
+                "kind": "image",
+                "model": "seedream_4.5",
+                "prompt": "post-submit fail",
+                "options": { "aspectRatio": "1:1", "resolution": "2K" }
+            }))
+            .await
+            .unwrap();
+        let job_id = started["id"].as_str().unwrap().to_owned();
+        let failed = settle_job(&jobs, &job_id).await;
+        assert_eq!(failed["status"], "failed", "{fail_step}: {failed}");
+        let created_call = inner.call_of("node create");
+        let created_node = value_of(&created_call, "--node-id");
+        let err = failed["error"].as_str().unwrap();
+        assert!(
+            err.contains(msg) && err.contains("https://dreamina.example/canvas") && err.contains("project-1") && err.contains(created_node),
+            "{fail_step} error must include reason and canvas location: {err}"
+        );
+        assert!(deleted_nodes(&inner).is_empty(), "{fail_step}: remote canvas node must stay alive after submission");
+        assert!(dreamina.pending_submissions().await.contains_key(&job_id), "{fail_step}: submission record stays for restart recovery");
+    }
+}
+
+/// Defect 4: `MediaJobs::cancel` and `try_mark_submitted` synchronize under the same `MediaJobs::jobs` lock,
+/// so the `cancel()` reply (`canceled: true` vs `alreadySubmitted: true`) always agrees with whether the paid CLI ran.
+#[tokio::test]
+async fn atomic_cancel_and_submission_always_agree_with_cli_execution() {
+    struct GateStepCli {
+        inner: Arc<FakeCli>,
+        gate_step: &'static str,
+        reached: Arc<tokio::sync::Notify>,
+        release: Arc<tokio::sync::Notify>,
+    }
+    #[async_trait]
+    impl DreaminaCli for GateStepCli {
+        async fn installed(&self) -> bool {
+            true
+        }
+        async fn install(&self, t: &str, c: &str) -> Result<(), String> {
+            self.inner.install(t, c).await
+        }
+        async fn run(&self, args: Vec<String>, timeout: Duration, cancel: Option<CancellationToken>) -> CliReply {
+            let step = args.iter().take(2).cloned().collect::<Vec<_>>().join(" ");
+            if step == self.gate_step {
+                self.reached.notify_one();
+                self.release.notified().await;
+            }
+            self.inner.run(args, timeout, cancel).await
+        }
+    }
+
+    let io = mixdog_rt::testing::tokens().durability_io;
+
+    // Deterministic case 1: cancel arrives before `try_mark_submitted` (during `node confirm`) -> `canceled: true`, no `node run`.
+    let dir1 = tempfile::tempdir().unwrap();
+    let inner1 = FakeCli::new(6);
+    let reached1 = Arc::new(tokio::sync::Notify::new());
+    let release1 = Arc::new(tokio::sync::Notify::new());
+    let dreamina1 = Dreamina::new(
+        Arc::new(GateStepCli { inner: inner1.clone(), gate_step: "node confirm", reached: reached1.clone(), release: release1.clone() }),
+        dir1.path(),
+        io,
+    );
+    dreamina1.set(&json!({ "connected": true })).await.unwrap();
+    let jobs1 = MediaJobs::new(Arc::new(MediaStore::new(dir1.path(), io)), DreaminaTestGenerator::new(dreamina1), Some(4));
+    let started1 = jobs1
+        .start(&json!({
+            "lane": DREAMINA_LANE,
+            "kind": "image",
+            "model": "seedream_4.5",
+            "prompt": "cancel before mark",
+            "options": { "aspectRatio": "1:1", "resolution": "2K" }
+        }))
+        .await
+        .unwrap();
+    let id1 = started1["id"].as_str().unwrap().to_owned();
+    reached1.notified().await;
+    let reply1 = jobs1.cancel(&id1);
+    release1.notify_one();
+    let done1 = settle_job(&jobs1, &id1).await;
+    assert_eq!(reply1, json!({ "id": id1, "canceled": true }));
+    assert_eq!(done1["status"], "canceled", "{done1}");
+    assert!(!inner1.steps().contains(&"node run".to_owned()), "CLI must not run when cancel returned canceled: true");
+
+    // Deterministic case 2: cancel arrives right after `try_mark_submitted` (at `node run`) -> `alreadySubmitted: true`, `node run` executes.
+    let dir2 = tempfile::tempdir().unwrap();
+    let inner2 = FakeCli::new(6);
+    let reached2 = Arc::new(tokio::sync::Notify::new());
+    let release2 = Arc::new(tokio::sync::Notify::new());
+    let dreamina2 = Dreamina::new(
+        Arc::new(GateStepCli { inner: inner2.clone(), gate_step: "node run", reached: reached2.clone(), release: release2.clone() }),
+        dir2.path(),
+        io,
+    );
+    dreamina2.set(&json!({ "connected": true })).await.unwrap();
+    let jobs2 = MediaJobs::new(Arc::new(MediaStore::new(dir2.path(), io)), DreaminaTestGenerator::new(dreamina2), Some(4));
+    let started2 = jobs2
+        .start(&json!({
+            "lane": DREAMINA_LANE,
+            "kind": "image",
+            "model": "seedream_4.5",
+            "prompt": "cancel after mark",
+            "options": { "aspectRatio": "1:1", "resolution": "2K" }
+        }))
+        .await
+        .unwrap();
+    let id2 = started2["id"].as_str().unwrap().to_owned();
+    reached2.notified().await;
+    let reply2 = jobs2.cancel(&id2);
+    release2.notify_one();
+    let done2 = settle_job(&jobs2, &id2).await;
+    assert_eq!(reply2, json!({ "id": id2, "canceled": false, "alreadySubmitted": true }));
+    assert_eq!(done2["status"], "failed", "{done2}");
+    assert_eq!(done2["errorCode"], MEDIA_ALREADY_SUBMITTED, "{done2}");
+    assert!(inner2.steps().contains(&"node run".to_owned()), "CLI must have run when cancel returned alreadySubmitted: true");
+
+    // Concurrent race: cancel racing right after `node confirm` finishes must ALWAYS match whether `node run` ran.
+    for round in 0..12 {
+        let dir = tempfile::tempdir().unwrap();
+        let inner = FakeCli::new(6);
+        let confirm_done = Arc::new(tokio::sync::Notify::new());
+        struct NotifyAfterConfirm {
+            inner: Arc<FakeCli>,
+            confirm_done: Arc<tokio::sync::Notify>,
+        }
+        #[async_trait]
+        impl DreaminaCli for NotifyAfterConfirm {
+            async fn installed(&self) -> bool {
+                true
+            }
+            async fn install(&self, t: &str, c: &str) -> Result<(), String> {
+                self.inner.install(t, c).await
+            }
+            async fn run(&self, args: Vec<String>, timeout: Duration, cancel: Option<CancellationToken>) -> CliReply {
+                let is_confirm = args.starts_with(&["node".to_owned(), "confirm".to_owned()]);
+                let reply = self.inner.run(args, timeout, cancel).await;
+                if is_confirm {
+                    self.confirm_done.notify_one();
+                }
+                reply
+            }
+        }
+        let dreamina = Dreamina::new(Arc::new(NotifyAfterConfirm { inner: inner.clone(), confirm_done: confirm_done.clone() }), dir.path(), io);
+        dreamina.set(&json!({ "connected": true })).await.unwrap();
+        let jobs = MediaJobs::new(Arc::new(MediaStore::new(dir.path(), io)), DreaminaTestGenerator::new(dreamina), Some(4));
+        let started = jobs
+            .start(&json!({
+                "lane": DREAMINA_LANE,
+                "kind": "image",
+                "model": "seedream_4.5",
+                "prompt": format!("race {round}"),
+                "options": { "aspectRatio": "1:1", "resolution": "2K" }
+            }))
+            .await
+            .unwrap();
+        let job_id = started["id"].as_str().unwrap().to_owned();
+        confirm_done.notified().await;
+        if round % 2 == 1 {
+            tokio::task::yield_now().await;
+        }
+        let reply = jobs.cancel(&job_id);
+        let settled = settle_job(&jobs, &job_id).await;
+        let cli_ran = inner.steps().contains(&"node run".to_owned());
+        if cli_ran {
+            assert_eq!(reply["canceled"], false, "round {round}: CLI ran so cancel cannot claim canceled: true ({reply}, {settled})");
+            if settled["status"] != "done" {
+                assert_eq!(reply["alreadySubmitted"], true, "round {round}: CLI ran so cancel must report alreadySubmitted ({reply}, {settled})");
+            }
+        } else {
+            assert_eq!(reply, json!({ "id": job_id, "canceled": true }), "round {round}: CLI did not run so cancel must report canceled: true ({settled})");
+            assert_eq!(settled["status"], "canceled", "round {round}: {settled}");
+        }
+    }
+}
+
+/// Defect 5: Persisted `area` edit masks are re-applied cleanly after restart (and cleaned up afterward),
+/// and missing `area` masks or `expand` source pictures attach a clear warning instead of silently pretending blending succeeded.
+#[tokio::test]
+async fn restarted_area_edit_reapplies_persisted_mask_and_missing_source_or_mask_attaches_warning() {
+    use base64::Engine as _;
+    use image::{DynamicImage, ImageFormat, Rgba, RgbaImage};
+    use std::io::Cursor;
+
+    fn solid_png(width: u32, height: u32, color: [u8; 4]) -> Vec<u8> {
+        let img = RgbaImage::from_pixel(width, height, Rgba(color));
+        let mut out = Vec::new();
+        DynamicImage::ImageRgba8(img).write_to(&mut Cursor::new(&mut out), ImageFormat::Png).unwrap();
+        out
+    }
+
+    fn left_half_mask_png(width: u32, height: u32) -> Vec<u8> {
+        let img = RgbaImage::from_fn(width, height, |x, _| if x < width / 2 { Rgba([255, 255, 255, 255]) } else { Rgba([0, 0, 0, 0]) });
+        let mut out = Vec::new();
+        DynamicImage::ImageRgba8(img).write_to(&mut Cursor::new(&mut out), ImageFormat::Png).unwrap();
+        out
+    }
+
+    struct PngResultCli {
+        inner: Arc<FakeCli>,
+        png: Vec<u8>,
+        hold_wait: Option<Arc<tokio::sync::Notify>>,
+    }
+    #[async_trait]
+    impl DreaminaCli for PngResultCli {
+        async fn installed(&self) -> bool {
+            true
+        }
+        async fn install(&self, t: &str, c: &str) -> Result<(), String> {
+            self.inner.install(t, c).await
+        }
+        async fn run(&self, args: Vec<String>, timeout: Duration, cancel: Option<CancellationToken>) -> CliReply {
+            if args.starts_with(&["operation".to_owned(), "wait".to_owned()])
+                && let Some(notify) = &self.hold_wait
+            {
+                notify.notify_one();
+                std::future::pending::<()>().await;
+            }
+            if args.starts_with(&["resource".to_owned(), "download".to_owned()]) {
+                let resource = args.get(2).cloned().unwrap_or_default();
+                let folder = PathBuf::from(value_of(&args, "--output"));
+                std::fs::create_dir_all(&folder).unwrap();
+                let path = folder.join("result.png");
+                std::fs::write(&path, &self.png).unwrap();
+                return ok(json!({ "resourceId": resource, "path": path.to_string_lossy(), "size": self.png.len(), "contentType": "image/png" }));
+            }
+            self.inner.run(args, timeout, cancel).await
+        }
+    }
+
+    struct InlineAcceptVault {
+        blobs: Mutex<std::collections::HashMap<String, (mixdog_image_egress::Manifest, Arc<[u8]>)>>,
+        next: std::sync::atomic::AtomicU64,
+    }
+    #[async_trait]
+    impl mixdog_core_api::domain::image_supply::ImageSupply for InlineAcceptVault {
+        async fn inline(&self, base64: &str) -> Result<mixdog_image_egress::Manifest, mixdog_core_api::domain::image_supply::SupplyError> {
+            let bytes: Arc<[u8]> = base64::engine::general_purpose::STANDARD
+                .decode(base64)
+                .map_err(|_| mixdog_core_api::domain::image_supply::SupplyError::NotAnImage("not base64".into()))?
+                .into();
+            let key = format!("{:064x}", self.next.fetch_add(1, Ordering::Relaxed));
+            let manifest = mixdog_image_egress::Manifest {
+                validator_version: 1,
+                original: key.clone(),
+                name: String::new(),
+                encoded_len: bytes.len() as u64,
+                outcome: mixdog_image_egress::Outcome::Accepted {
+                    kind: mixdog_image_egress::ImageKind::Png,
+                    width: 16,
+                    height: 16,
+                    frames: 1,
+                    rendition: None,
+                },
+            };
+            self.blobs.lock().unwrap().insert(key, (manifest.clone(), bytes));
+            Ok(manifest)
+        }
+        async fn stored(&self, id: &str) -> Result<mixdog_image_egress::Manifest, mixdog_core_api::domain::image_supply::SupplyError> {
+            self.blobs.lock().unwrap().get(id).map(|(manifest, _)| manifest.clone()).ok_or(mixdog_core_api::domain::image_supply::SupplyError::Missing)
+        }
+        async fn bytes(
+            &self,
+            manifest: &mixdog_image_egress::Manifest,
+            _: mixdog_image_egress::Choice,
+        ) -> Result<Arc<[u8]>, mixdog_core_api::domain::image_supply::SupplyError> {
+            self.blobs
+                .lock()
+                .unwrap()
+                .get(&manifest.original)
+                .map(|(_, bytes)| bytes.clone())
+                .ok_or(mixdog_core_api::domain::image_supply::SupplyError::Missing)
+        }
+    }
+    mixdog_core_api::domain::image_supply::install(Arc::new(InlineAcceptVault {
+        blobs: Mutex::new(std::collections::HashMap::new()),
+        next: std::sync::atomic::AtomicU64::new(1),
+    }));
+    let io = mixdog_rt::testing::tokens().durability_io;
+    let source_blue = solid_png(16, 16, [0, 0, 255, 255]);
+    let model_red = solid_png(16, 16, [255, 0, 0, 255]);
+    let mask_b64 = base64::engine::general_purpose::STANDARD.encode(left_half_mask_png(16, 16));
+
+    // Part A: Restarted `area` edit with persisted mask intact blends cleanly and cleans up the pending mask file.
+    let dir1 = tempfile::tempdir().unwrap();
+    let store1 = Arc::new(MediaStore::new(dir1.path(), io));
+    let src1 = store1.save_asset("image", DREAMINA_LANE, "seedream_4.5", "blue", json!({}), "image/png", &source_blue, Default::default()).unwrap();
+    let src1_id = src1["id"].as_str().unwrap().to_owned();
+    let wait1 = Arc::new(tokio::sync::Notify::new());
+    let dreamina1 = Dreamina::new(Arc::new(PngResultCli { inner: FakeCli::new(6), png: model_red.clone(), hold_wait: Some(wait1.clone()) }), dir1.path(), io);
+    dreamina1.set(&json!({ "connected": true })).await.unwrap();
+    let jobs1 = MediaJobs::new(store1, DreaminaTestGenerator::new(dreamina1), Some(4));
+    let started1 = jobs1
+        .start(&json!({
+            "lane": DREAMINA_LANE,
+            "kind": "image",
+            "model": "seedream_4.5",
+            "prompt": "paint red",
+            "edit": { "id": "area", "assetId": src1_id, "instruction": "make it red", "mask": mask_b64 }
+        }))
+        .await
+        .unwrap();
+    let job1_id = started1["id"].as_str().unwrap().to_owned();
+    wait1.notified().await;
+    let mask_file = dir1.path().join("media/pending").join(format!("{job1_id}.png"));
+    assert!(mask_file.exists(), "area mask must be persisted while job is in flight");
+
+    let restarted1_dreamina = Dreamina::new(Arc::new(PngResultCli { inner: FakeCli::new(6), png: model_red.clone(), hold_wait: None }), dir1.path(), io);
+    let restarted1_store = Arc::new(MediaStore::new(dir1.path(), io));
+    let restarted1_jobs = MediaJobs::new(restarted1_store.clone(), DreaminaTestGenerator::new(restarted1_dreamina), Some(4));
+    let done1 = settle_job(&restarted1_jobs, &job1_id).await;
+    assert_eq!(done1["status"], "done", "{done1}");
+    assert!(done1.get("warning").is_none(), "clean area recovery should have no warning: {done1}");
+    let saved1_id = done1["assetId"].as_str().unwrap();
+    let (saved1_entry, saved1_bytes) = restarted1_store.read_original(saved1_id, 10_000_000).unwrap().unwrap();
+    assert!(saved1_entry.get("warning").is_none(), "{saved1_entry}");
+    let blended = image::load_from_memory(&saved1_bytes).unwrap().to_rgba8();
+    assert_eq!(blended.get_pixel(2, 8).0, [255, 0, 0, 255], "painted left half must take model output");
+    assert_eq!(blended.get_pixel(13, 8).0, [0, 0, 255, 255], "unpainted right half must preserve original blue");
+    assert!(!mask_file.exists(), "pending area mask file must be cleaned up when job finishes");
+
+    // Part B: Restarted `area` edit when pending mask file is missing attaches a clear warning.
+    let dir2 = tempfile::tempdir().unwrap();
+    let store2 = Arc::new(MediaStore::new(dir2.path(), io));
+    let src2 = store2.save_asset("image", DREAMINA_LANE, "seedream_4.5", "blue", json!({}), "image/png", &source_blue, Default::default()).unwrap();
+    let src2_id = src2["id"].as_str().unwrap().to_owned();
+    let wait2 = Arc::new(tokio::sync::Notify::new());
+    let dreamina2 = Dreamina::new(Arc::new(PngResultCli { inner: FakeCli::new(6), png: model_red.clone(), hold_wait: Some(wait2.clone()) }), dir2.path(), io);
+    dreamina2.set(&json!({ "connected": true })).await.unwrap();
+    let jobs2 = MediaJobs::new(store2, DreaminaTestGenerator::new(dreamina2), Some(4));
+    let started2 = jobs2
+        .start(&json!({
+            "lane": DREAMINA_LANE,
+            "kind": "image",
+            "model": "seedream_4.5",
+            "prompt": "paint red",
+            "edit": { "id": "area", "assetId": src2_id, "instruction": "make it red", "mask": mask_b64 }
+        }))
+        .await
+        .unwrap();
+    let job2_id = started2["id"].as_str().unwrap().to_owned();
+    wait2.notified().await;
+    std::fs::remove_file(dir2.path().join("media/pending").join(format!("{job2_id}.png"))).unwrap();
+
+    let restarted2_dreamina = Dreamina::new(Arc::new(PngResultCli { inner: FakeCli::new(6), png: model_red.clone(), hold_wait: None }), dir2.path(), io);
+    let restarted2_store = Arc::new(MediaStore::new(dir2.path(), io));
+    let restarted2_jobs = MediaJobs::new(restarted2_store.clone(), DreaminaTestGenerator::new(restarted2_dreamina), Some(4));
+    let done2 = settle_job(&restarted2_jobs, &job2_id).await;
+    assert_eq!(done2["status"], "done", "{done2}");
+    assert_eq!(done2["warning"], RECOVERY_AREA_UNBLENDED_WARNING, "{done2}");
+    let saved2 = restarted2_store.find_asset_by_job_or_id(done2["assetId"].as_str().unwrap()).unwrap().unwrap();
+    assert_eq!(saved2["warning"], RECOVERY_AREA_UNBLENDED_WARNING, "{saved2}");
+
+    // Part C: Restarted `expand` edit when original source picture was deleted attaches a clear warning.
+    let dir3 = tempfile::tempdir().unwrap();
+    let store3 = Arc::new(MediaStore::new(dir3.path(), io));
+    let src3 = store3.save_asset("image", DREAMINA_LANE, "seedream_4.5", "blue", json!({}), "image/png", &source_blue, Default::default()).unwrap();
+    let src3_id = src3["id"].as_str().unwrap().to_owned();
+    let wait3 = Arc::new(tokio::sync::Notify::new());
+    let dreamina3 = Dreamina::new(Arc::new(PngResultCli { inner: FakeCli::new(6), png: model_red.clone(), hold_wait: Some(wait3.clone()) }), dir3.path(), io);
+    dreamina3.set(&json!({ "connected": true })).await.unwrap();
+    let jobs3 = MediaJobs::new(store3.clone(), DreaminaTestGenerator::new(dreamina3), Some(4));
+    let started3 = jobs3
+        .start(&json!({
+            "lane": DREAMINA_LANE,
+            "kind": "image",
+            "model": "seedream_4.5",
+            "prompt": "widen",
+            "edit": { "id": "expand", "assetId": src3_id, "ratio": "16:9" }
+        }))
+        .await
+        .unwrap();
+    let job3_id = started3["id"].as_str().unwrap().to_owned();
+    wait3.notified().await;
+    store3.delete_asset(&src3_id).unwrap();
+
+    let restarted3_dreamina = Dreamina::new(Arc::new(PngResultCli { inner: FakeCli::new(6), png: model_red, hold_wait: None }), dir3.path(), io);
+    let restarted3_store = Arc::new(MediaStore::new(dir3.path(), io));
+    let restarted3_jobs = MediaJobs::new(restarted3_store.clone(), DreaminaTestGenerator::new(restarted3_dreamina), Some(4));
+    let done3 = settle_job(&restarted3_jobs, &job3_id).await;
+    assert_eq!(done3["status"], "done", "{done3}");
+    assert_eq!(done3["warning"], RECOVERY_EXPAND_UNBLENDED_WARNING, "{done3}");
+    let saved3 = restarted3_store.find_asset_by_job_or_id(done3["assetId"].as_str().unwrap()).unwrap().unwrap();
+    assert_eq!(saved3["warning"], RECOVERY_EXPAND_UNBLENDED_WARNING, "{saved3}");
+}
+
+/// Defect 6: `ACTIVE_SCRATCH` is process-wide so a second `Dreamina` instance on the same `data_dir`
+/// sweeps orphan scratch directories without deleting another instance's live scratch directory.
+#[tokio::test]
+async fn second_dreamina_instance_sweep_does_not_delete_live_scratch_of_first_instance() {
+    struct HoldDownloadCli {
+        inner: Arc<FakeCli>,
+        reached_download: Arc<tokio::sync::Notify>,
+        release_download: Arc<tokio::sync::Notify>,
+    }
+    #[async_trait]
+    impl DreaminaCli for HoldDownloadCli {
+        async fn installed(&self) -> bool {
+            true
+        }
+        async fn install(&self, t: &str, c: &str) -> Result<(), String> {
+            self.inner.install(t, c).await
+        }
+        async fn run(&self, args: Vec<String>, timeout: Duration, cancel: Option<CancellationToken>) -> CliReply {
+            if args.starts_with(&["resource".to_owned(), "download".to_owned()]) {
+                let folder = PathBuf::from(value_of(&args, "--output"));
+                std::fs::create_dir_all(&folder).unwrap();
+                std::fs::write(folder.join("in-flight.tmp"), b"live").unwrap();
+                self.reached_download.notify_one();
+                self.release_download.notified().await;
+            }
+            self.inner.run(args, timeout, cancel).await
+        }
+    }
+
+    let io = mixdog_rt::testing::tokens().durability_io;
+    let dir = tempfile::tempdir().unwrap();
+    let scratch_root = dir.path().join("media/dreamina");
+    let reached = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let dreamina1 = Dreamina::new(
+        Arc::new(HoldDownloadCli { inner: FakeCli::new(6), reached_download: reached.clone(), release_download: release.clone() }),
+        dir.path(),
+        io,
+    );
+    dreamina1.set(&json!({ "connected": true })).await.unwrap();
+
+    let run = {
+        let dreamina1 = dreamina1.clone();
+        tokio::spawn(async move { generate_image(&dreamina1, json!({ "aspectRatio": "1:1", "resolution": "2K" })).await })
+    };
+    reached.notified().await;
+
+    // Create an unrelated orphan alongside dreamina1's live scratch directory, then sweep from a SECOND Dreamina instance.
+    let orphan = scratch_root.join("orphan-from-previous-process");
+    std::fs::create_dir_all(&orphan).unwrap();
+    std::fs::write(orphan.join("stale.bin"), b"old").unwrap();
+
+    let dreamina2 = Dreamina::new(FakeCli::new(6), dir.path(), io);
+    dreamina2.sweep_scratch().await;
+
+    assert!(!orphan.exists(), "orphan directory must be swept by second instance");
+    let remaining: Vec<PathBuf> = std::fs::read_dir(&scratch_root).unwrap().flatten().map(|e| e.path()).collect();
+    assert_eq!(remaining.len(), 1, "first instance's live scratch directory must survive second instance's sweep: {remaining:?}");
+    assert!(remaining[0].join("0").join("result").join("in-flight.tmp").exists(), "live scratch contents must remain intact");
+
+    release.notify_one();
+    run.await.unwrap().unwrap();
+    assert!(std::fs::read_dir(&scratch_root).unwrap().next().is_none(), "live scratch directory is cleaned up once run ends");
+}
+
+#[test]
+fn append_submission_location_preserves_canvas_location_even_on_500_char_diagnostic() {
+    let sub = super::dreamina::DreaminaSubmission {
+        kind: "node".into(),
+        submit_id: "sub-1".into(),
+        project_id: "proj-42".into(),
+        node_id: "node_abc".into(),
+        output_node_id: None,
+        credits: Some(10),
+        duration_seconds: None,
+        canvas_url: "https://dreamina.capcut.com/canvas/proj-42".into(),
+        cutouts: Vec::new(),
+    };
+    let long_diagnostic = "x".repeat(500);
+    let combined = super::dreamina::append_submission_location(&sub, long_diagnostic);
+    assert!(combined.encode_utf16().count() <= 500, "bounded to 500 UTF-16 code units: len={}", combined.encode_utf16().count());
+    assert!(combined.contains("https://dreamina.capcut.com/canvas/proj-42"), "must preserve canvas URL: {combined}");
+    assert!(combined.contains("node_abc"), "must preserve node id: {combined}");
+
+    let dir = tempfile::tempdir().unwrap();
+    let media_dir = dir.path().join("media");
+    std::fs::create_dir_all(super::dreamina::submissions_path(&media_dir)).unwrap();
+    assert!(super::dreamina::read_submissions_checked(&media_dir).is_err(), "journal I/O error must surface Err instead of empty");
 }

@@ -29,6 +29,7 @@ const MAX_PROMPT_CHARS: usize = 8_000;
 /// Generations one lane runs at once; a start beyond it waits in line for a slot of that lane.
 const DEFAULT_MAX_ACTIVE_JOBS: usize = 4;
 const JOBS_FILE: &str = "jobs.json";
+const PENDING_DIR: &str = "pending";
 pub(super) const MAX_REFERENCE_BYTES: usize = 12 * 1024 * 1024;
 pub use super::upstream::MAX_GENERATED_MEDIA_BYTES;
 
@@ -391,6 +392,8 @@ struct PersistedJob {
     reference_count: usize,
     #[serde(default)]
     clip_count: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    expected_count: Option<usize>,
     started_at: i64,
 }
 
@@ -400,6 +403,35 @@ fn media_dir_of(store: &MediaStore) -> PathBuf {
 
 fn jobs_file(media_dir: &Path) -> PathBuf {
     media_dir.join(JOBS_FILE)
+}
+
+fn pending_mask_path(media_dir: &Path, id: &str) -> PathBuf {
+    media_dir.join(PENDING_DIR).join(format!("{id}.png"))
+}
+
+#[allow(clippy::disallowed_methods, reason = "runs as a durability-lane job")]
+fn read_pending_mask_file(media_dir: &Path, id: &str) -> Option<Vec<u8>> {
+    std::fs::read(pending_mask_path(media_dir, id)).ok().filter(|bytes| !bytes.is_empty())
+}
+
+#[allow(clippy::disallowed_methods, reason = "runs as a durability-lane job")]
+fn remove_pending_mask_file(media_dir: &Path, id: &str) {
+    let _ = std::fs::remove_file(pending_mask_path(media_dir, id));
+}
+
+struct JobSubmissionHook {
+    jobs: Arc<MediaJobs>,
+    id: String,
+}
+
+impl dreamina::SubmissionHook for JobSubmissionHook {
+    fn try_mark_submitted(&self) -> bool {
+        self.jobs.try_mark_submitted(&self.id)
+    }
+
+    fn clear_submitted(&self) {
+        self.jobs.clear_submitted(&self.id);
+    }
 }
 
 fn lock_jobs_file(file: &Path) -> std::io::Result<mixdog_statefile::LockHold> {
@@ -534,7 +566,9 @@ impl MediaJobs {
         let mut stale_jobs = Vec::new();
         let mut saved_submissions = Vec::new();
         for record in persisted {
-            let already_saved = store.assets_of_job(&record.id).is_ok_and(|assets| !assets.is_empty());
+            let expected =
+                record.expected_count.or_else(|| record.options.get("count").and_then(Value::as_u64).and_then(|n| usize::try_from(n).ok())).unwrap_or(1).max(1);
+            let already_saved = store.assets_of_job(&record.id).is_ok_and(|assets| assets.len() >= expected);
             if already_saved {
                 stale_jobs.push(record.id.clone());
                 saved_submissions.push(record.id);
@@ -582,6 +616,9 @@ impl MediaJobs {
                                     }
                                     changed
                                 });
+                                for id in &stale_jobs {
+                                    remove_pending_mask_file(&dir, id);
+                                }
                             }
                             if !saved_submissions.is_empty() {
                                 let _ = dreamina::mutate_submissions(&dir, |map| {
@@ -696,6 +733,7 @@ impl MediaJobs {
             "assetId": null, "error": null, "errorCode": null, "startedAt": started_at, "endedAt": null,
         });
         let edit_name = edit.as_ref().map(|e| e.id.name().to_owned());
+        let area_mask = edit.as_ref().filter(|e| e.id == edits::EditId::Area).map(|e| e.mask.clone());
         if let Some(name) = &edit_name {
             snapshot["edit"] = json!(name);
         }
@@ -711,7 +749,7 @@ impl MediaJobs {
                     let selection = json!({"kind": resolved.kind, "lane": resolved.lane, "model": resolved.model});
                     let _ = this.store.run(move |store| store.set_default(&selection)).await;
                 }
-                this.run(id, resolved, prompt, (work, clips), board_id, who, edit_name, cancel).await;
+                this.run(id, resolved, prompt, (work, clips), board_id, who, edit_name, area_mask, cancel).await;
             })
         };
         let ready = {
@@ -793,19 +831,87 @@ impl MediaJobs {
         Ok((resolved, Work { ask: prepared.prompt, options: prepared.options, references, finish: Some(prepared.finish), meta }))
     }
 
-    async fn persist_job(&self, record: PersistedJob) {
-        let _ = self
-            .store
+    fn try_mark_submitted(&self, id: &str) -> bool {
+        let mut jobs = self.jobs.lock().unwrap();
+        let Some(job) = jobs.get_mut(id) else {
+            return false;
+        };
+        if job.cancel.is_cancelled() {
+            return false;
+        }
+        job.snapshot.as_object_mut().expect("snapshot is an object").insert("submitted".into(), json!(true));
+        let _ = self.updates.send(JobEvent::Changed(job.snapshot.clone()));
+        true
+    }
+
+    fn clear_submitted(&self, id: &str) {
+        self.update(id, |s| {
+            s.remove("submitted");
+        });
+    }
+
+    async fn persist_area_mask(&self, id: &str, mask: Vec<u8>) -> Result<(), MediaFailure> {
+        let id = id.to_owned();
+        self.store
+            .run(move |store| {
+                let path = pending_mask_path(&media_dir_of(store), &id);
+                super::store::write_atomic(&path, &mask, false)
+            })
+            .await
+            .map_err(|e| MediaFailure::new(format!("Could not save area edit mask before running: {e}"), e.code()))?
+            .map_err(|e| MediaFailure::new(format!("Could not save area edit mask before running: {e}"), "MEDIA_STORAGE_ERROR"))
+    }
+
+    async fn remove_pending_mask(&self, id: &str) {
+        let id = id.to_owned();
+        let _ = self.store.run(move |store| remove_pending_mask_file(&media_dir_of(store), &id)).await;
+    }
+
+    async fn read_pending_mask(&self, id: &str) -> Option<Vec<u8>> {
+        let id = id.to_owned();
+        self.store.run(move |store| read_pending_mask_file(&media_dir_of(store), &id)).await.ok().flatten()
+    }
+
+    async fn persist_job(&self, record: PersistedJob) -> Result<(), MediaFailure> {
+        self.store
             .run(move |store| {
                 let dir = media_dir_of(store);
                 let id = record.id.clone();
-                let value = serde_json::to_value(&record).unwrap_or(Value::Null);
-                let _ = mutate_persisted_jobs(&dir, |map| {
+                let value = serde_json::to_value(&record).map_err(|e| std::io::Error::other(e.to_string()))?;
+                mutate_persisted_jobs(&dir, |map| {
                     map.insert(id, value);
                     true
-                });
+                })
             })
-            .await;
+            .await
+            .map_err(|e| MediaFailure::new(format!("Could not save job recovery state before running: {e}"), e.code()))?
+            .map_err(|e| MediaFailure::new(format!("Could not save job recovery state before running: {e}"), "MEDIA_STORAGE_ERROR"))
+    }
+
+    async fn update_persisted_expected_count(&self, id: &str, expected: usize) -> Result<(), MediaFailure> {
+        let id = id.to_owned();
+        self.store
+            .run(move |store| {
+                let dir = media_dir_of(store);
+                mutate_persisted_jobs(&dir, |map| {
+                    let Some(Value::Object(entry)) = map.get_mut(&id) else {
+                        return false;
+                    };
+                    if entry.get("expectedCount").and_then(Value::as_u64) == Some(expected as u64) {
+                        return false;
+                    }
+                    entry.insert("expectedCount".into(), json!(expected));
+                    true
+                })
+            })
+            .await
+            .map_err(|e| MediaFailure::new(format!("Could not update job recovery count before saving: {e}"), e.code()))?
+            .map_err(|e| MediaFailure::new(format!("Could not update job recovery count before saving: {e}"), "MEDIA_STORAGE_ERROR"))
+    }
+
+    async fn read_submission(&self, id: &str) -> Result<Option<dreamina::DreaminaSubmission>, String> {
+        let id = id.to_owned();
+        self.store.run(move |store| dreamina::read_submissions_checked(&media_dir_of(store)).map(|mut map| map.remove(&id))).await.map_err(|e| e.to_string())?
     }
 
     async fn clear_persisted_job(&self, id: &str) {
@@ -816,12 +922,44 @@ impl MediaJobs {
                 let dir = media_dir_of(store);
                 let _ = mutate_persisted_jobs(&dir, |map| map.remove(&id).is_some());
                 let _ = dreamina::mutate_submissions(&dir, |map| map.remove(&id).is_some());
+                remove_pending_mask_file(&dir, &id);
             })
             .await;
     }
 
+    async fn clear_persisted_job_record(&self, id: &str) {
+        let id = id.to_owned();
+        let _ = self
+            .store
+            .run(move |store| {
+                let dir = media_dir_of(store);
+                let _ = mutate_persisted_jobs(&dir, |map| map.remove(&id).is_some());
+                remove_pending_mask_file(&dir, &id);
+            })
+            .await;
+    }
+
+    fn fail_before_run(&self, id: &str, resolved: &ResolvedMedia, failure: MediaFailure) {
+        self.finish(id, |s| {
+            s.insert("endedAt".into(), json!((self.store.marks().now)()));
+            s.insert("status".into(), json!("failed"));
+            let redacted = dreamina::redact_cli_text(&failure.message);
+            let message = mixdog_js::slice_utf16(&redacted, dreamina::MAX_ERROR_CHARS);
+            s.insert("error".into(), json!(message));
+            s.insert("errorCode".into(), json!(failure.code));
+            mixdog_rt::node_console_error!(
+                "[media] job failed lane={} model={} kind={} code={}: {}",
+                resolved.lane,
+                resolved.model,
+                resolved.kind,
+                failure.code.as_deref().unwrap_or("none"),
+                message
+            );
+        });
+    }
+
     /// Picks up a persisted Dreamina submission after restart and finishes it through the normal save/settle path.
-    async fn resume(self: Arc<Self>, record: PersistedJob, submission: dreamina::DreaminaSubmission, cancel: CancellationToken) {
+    async fn resume(self: Arc<Self>, mut record: PersistedJob, submission: dreamina::DreaminaSubmission, cancel: CancellationToken) {
         let resolved = ResolvedMedia {
             kind: record.kind,
             lane: record.lane,
@@ -830,27 +968,73 @@ impl MediaJobs {
             request_model: record.request_model,
             controls: record.controls,
         };
-        let finish = if !cancel.is_cancelled()
-            && let Some(edit_val) = record.edit_meta.get("edit")
-            && edit_val["id"] == "expand"
-            && let Ok(Some(edit_req)) = EditRequest::from_json(Some(edit_val))
+        let mut finish = None;
+        if !cancel.is_cancelled()
+            && let Some(edit_val) = record.edit_meta.get("edit").cloned()
         {
-            let asset_id = edit_req.asset_id.clone();
-            let source =
-                self.store.run(move |store| store.read_original(&asset_id, MAX_GENERATED_MEDIA_BYTES as u64)).await.ok().and_then(Result::ok).flatten();
-            if let Some((_, bytes)) = source.filter(|(entry, _)| entry["kind"] == "image") {
-                let (controls, max_pictures) = (resolved.controls.clone(), resolved.max_references);
-                tokio::task::spawn_blocking(move || edits::prepare(&edit_req, &controls, max_pictures, &bytes))
-                    .await
-                    .ok()
-                    .and_then(Result::ok)
-                    .map(|p| p.finish)
-            } else {
-                None
+            match edit_val["id"].as_str() {
+                Some("expand") => {
+                    let prepared = if let Ok(edit_req) = EditRequest::from_persisted(&edit_val, None) {
+                        let asset_id = edit_req.asset_id.clone();
+                        let source = self
+                            .store
+                            .run(move |store| store.read_original(&asset_id, MAX_GENERATED_MEDIA_BYTES as u64))
+                            .await
+                            .ok()
+                            .and_then(Result::ok)
+                            .flatten();
+                        if let Some((_, bytes)) = source.filter(|(entry, _)| entry["kind"] == "image") {
+                            let (controls, max_pictures) = (resolved.controls.clone(), resolved.max_references);
+                            tokio::task::spawn_blocking(move || edits::prepare(&edit_req, &controls, max_pictures, &bytes))
+                                .await
+                                .ok()
+                                .and_then(Result::ok)
+                                .map(|p| p.finish)
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    };
+                    if let Some(rebuilt) = prepared {
+                        finish = Some(rebuilt);
+                    } else {
+                        record.edit_meta.insert("warning".into(), json!(edits::RECOVERY_EXPAND_UNBLENDED_WARNING));
+                    }
+                }
+                Some("area") => {
+                    let mask = self.read_pending_mask(&record.id).await;
+                    let prepared = if let Ok(edit_req) = EditRequest::from_persisted(&edit_val, mask) {
+                        let asset_id = edit_req.asset_id.clone();
+                        let source = self
+                            .store
+                            .run(move |store| store.read_original(&asset_id, MAX_GENERATED_MEDIA_BYTES as u64))
+                            .await
+                            .ok()
+                            .and_then(Result::ok)
+                            .flatten();
+                        if let Some((_, bytes)) = source.filter(|(entry, _)| entry["kind"] == "image") {
+                            let (controls, max_pictures) = (resolved.controls.clone(), resolved.max_references);
+                            tokio::task::spawn_blocking(move || edits::prepare(&edit_req, &controls, max_pictures, &bytes))
+                                .await
+                                .ok()
+                                .and_then(Result::ok)
+                                .map(|p| p.finish)
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    };
+                    if let Some(rebuilt) = prepared {
+                        finish = Some(rebuilt);
+                    } else {
+                        record.edit_meta.insert("warning".into(), json!(edits::RECOVERY_AREA_UNBLENDED_WARNING));
+                    }
+                }
+                _ => {}
             }
-        } else {
-            None
-        };
+        }
         let who = Who { account: record.account, session_id: record.session_id, source_type: record.source_type };
         let work = Work { ask: record.prompt.clone(), options: record.options, references: Vec::new(), finish, meta: record.edit_meta };
         self.run_inner(
@@ -877,33 +1061,48 @@ impl MediaJobs {
         board_id: String,
         who: Who,
         edit_name: Option<String>,
+        area_mask: Option<Vec<u8>>,
         cancel: CancellationToken,
     ) {
         let reference_count = if work.meta.contains_key("edit") { 0 } else { work.references.len() };
         let clip_count = clips.len();
         if resolved.lane == dreamina::DREAMINA_LANE {
+            if let Some(mask) = area_mask
+                && let Err(failure) = self.persist_area_mask(&id, mask).await
+            {
+                self.fail_before_run(&id, &resolved, failure);
+                return;
+            }
             let started_at = self.get(&id).and_then(|s| s["startedAt"].as_i64()).unwrap_or_else(|| (self.store.marks().now)());
-            self.persist_job(PersistedJob {
-                id: id.clone(),
-                kind: resolved.kind.clone(),
-                lane: resolved.lane.clone(),
-                model: resolved.model.clone(),
-                max_references: resolved.max_references,
-                request_model: resolved.request_model.clone(),
-                controls: resolved.controls.clone(),
-                prompt: prompt.clone(),
-                options: work.options.clone(),
-                board_id: board_id.clone(),
-                account: who.account.clone(),
-                session_id: who.session_id.clone(),
-                source_type: who.source_type.clone(),
-                edit_meta: work.meta.clone(),
-                edit_name,
-                reference_count,
-                clip_count,
-                started_at,
-            })
-            .await;
+            let expected_count = work.options.get("count").and_then(Value::as_u64).and_then(|n| usize::try_from(n).ok()).filter(|n| *n > 0);
+            if let Err(failure) = self
+                .persist_job(PersistedJob {
+                    id: id.clone(),
+                    kind: resolved.kind.clone(),
+                    lane: resolved.lane.clone(),
+                    model: resolved.model.clone(),
+                    max_references: resolved.max_references,
+                    request_model: resolved.request_model.clone(),
+                    controls: resolved.controls.clone(),
+                    prompt: prompt.clone(),
+                    options: work.options.clone(),
+                    board_id: board_id.clone(),
+                    account: who.account.clone(),
+                    session_id: who.session_id.clone(),
+                    source_type: who.source_type.clone(),
+                    edit_meta: work.meta.clone(),
+                    edit_name,
+                    reference_count,
+                    clip_count,
+                    expected_count,
+                    started_at,
+                })
+                .await
+            {
+                self.remove_pending_mask(&id).await;
+                self.fail_before_run(&id, &resolved, failure);
+                return;
+            }
         }
         self.run_inner(id, resolved, prompt, (work, clips), (reference_count, clip_count), board_id, who, None, cancel).await;
     }
@@ -930,21 +1129,7 @@ impl MediaJobs {
                 map.insert(dreamina::RESUME_OPTION.into(), serde_json::to_value(sub).unwrap_or(Value::Null));
             }
         }
-        let _submitted_guard = tracked.then(|| {
-            let (this, job_id) = (self.clone(), id.clone());
-            dreamina::register_submitted_hook(
-                &id,
-                Arc::new(move |submitted: bool| {
-                    this.update(&job_id, |s| {
-                        if submitted {
-                            s.insert("submitted".into(), json!(true));
-                        } else {
-                            s.remove("submitted");
-                        }
-                    });
-                }),
-            )
-        });
+        let _submitted_guard = tracked.then(|| dreamina::register_submitted_hook(&id, Arc::new(JobSubmissionHook { jobs: self.clone(), id: id.clone() })));
         let progress = {
             let (this, id) = (self.clone(), id.clone());
             Arc::new(move |value: f64| {
@@ -991,8 +1176,15 @@ impl MediaJobs {
             Err(failure) if failure.usage.is_some() => self.bill(&resolved, failure.usage.as_deref(), &who).await,
             Err(_) => {}
         }
+        let mut save_stage_failed = false;
         let result = match (result, finish) {
-            (Ok(media), Some(finish)) => finished(media, finish).await,
+            (Ok(media), Some(finish)) => {
+                let done = finished(media, finish).await;
+                if done.is_err() {
+                    save_stage_failed = true;
+                }
+                done
+            }
             (result, _) => result,
         };
         let described = (resolved.lane.clone(), resolved.model.clone(), resolved.kind.clone());
@@ -1001,9 +1193,10 @@ impl MediaJobs {
             Saved(Vec<Value>),
             Failed { failure: MediaFailure, saved: Vec<Value> },
         }
-        let outcome = match result {
+        let mut outcome = match result {
             Err(failure) => RunOutcome::Failed { failure, saved: Vec::new() },
             Ok(media) if media.outputs.is_empty() || media.outputs.iter().any(|out| out.bytes.is_empty() || out.bytes.len() > MAX_GENERATED_MEDIA_BYTES) => {
+                save_stage_failed = true;
                 RunOutcome::Failed { failure: MediaFailure::new("generated media exceeds the media size limit", "MEDIA_RESULT_TOO_LARGE"), saved: Vec::new() }
             }
             Ok(media) => {
@@ -1030,41 +1223,82 @@ impl MediaJobs {
                     meta.insert("credits".into(), mixdog_js::json_number(credits as f64 / media.outputs.len() as f64));
                 }
                 let bundle = media.outputs.len();
+                let mut existing_by_index = std::collections::HashMap::new();
                 let mut assets = Vec::with_capacity(bundle);
                 let mut failure = None;
-                for (index, output) in media.outputs.into_iter().enumerate() {
-                    let mut meta = meta.clone();
-                    if bundle > 1 {
-                        meta.insert("outputIndex".into(), json!(index));
-                    }
-                    if let Some(d) = output.duration_seconds.filter(|d| *d > 0.0) {
-                        meta.insert("durationSeconds".into(), mixdog_js::json_number(d));
-                    }
-                    meta.extend(output.meta);
-                    let (resolved, prompt, options) = (resolved.clone(), prompt.clone(), options.clone());
-                    let saved = self
-                        .store
-                        .run(move |store| {
-                            store.save_asset(&resolved.kind, &resolved.lane, &resolved.model, &prompt, options, &output.mime, &output.bytes, meta)
-                        })
-                        .await
-                        .and_then(|saved| saved)
-                        .map_err(|e| MediaFailure::new(e.to_string(), e.code()));
-                    match saved {
-                        Ok(asset) => {
-                            // A sound has no picture to tile.
-                            if let Some(renditions) = self.renditions.as_ref().filter(|_| asset["kind"] != "audio") {
-                                variants::prewarm(
-                                    self.store.clone(),
-                                    renditions.clone(),
-                                    asset["id"].as_str().unwrap_or_default().to_owned(),
-                                    asset["kind"] == "video",
-                                );
+                if tracked {
+                    if let Err(error) = self.update_persisted_expected_count(&id, bundle).await {
+                        save_stage_failed = true;
+                        failure = Some(error);
+                    } else {
+                        let job_id = id.clone();
+                        match self
+                            .store
+                            .run(move |store| store.assets_of_job(&job_id))
+                            .await
+                            .and_then(|res| res)
+                            .map_err(|e| MediaFailure::new(e.to_string(), e.code()))
+                        {
+                            Ok(existing_assets) => {
+                                if bundle == 1 {
+                                    if let Some(first) = existing_assets.into_iter().next() {
+                                        existing_by_index.insert(0usize, first);
+                                    }
+                                } else {
+                                    for asset in existing_assets {
+                                        if let Some(idx) = asset.get("outputIndex").and_then(Value::as_u64).and_then(|n| usize::try_from(n).ok()) {
+                                            existing_by_index.insert(idx, asset);
+                                        }
+                                    }
+                                }
                             }
-                            assets.push(asset);
+                            Err(error) => {
+                                save_stage_failed = true;
+                                failure = Some(error);
+                            }
                         }
-                        Err(error) => {
-                            failure.get_or_insert(error);
+                    }
+                }
+                if failure.is_none() {
+                    for (index, output) in media.outputs.into_iter().enumerate() {
+                        if let Some(existing) = existing_by_index.remove(&index) {
+                            assets.push(existing);
+                            continue;
+                        }
+                        let mut meta = meta.clone();
+                        if bundle > 1 {
+                            meta.insert("outputIndex".into(), json!(index));
+                        }
+                        if let Some(d) = output.duration_seconds.filter(|d| *d > 0.0) {
+                            meta.insert("durationSeconds".into(), mixdog_js::json_number(d));
+                        }
+                        meta.extend(output.meta);
+                        let (resolved, prompt, options) = (resolved.clone(), prompt.clone(), options.clone());
+                        let saved = self
+                            .store
+                            .run(move |store| {
+                                store.save_asset(&resolved.kind, &resolved.lane, &resolved.model, &prompt, options, &output.mime, &output.bytes, meta)
+                            })
+                            .await
+                            .and_then(|saved| saved)
+                            .map_err(|e| MediaFailure::new(e.to_string(), e.code()));
+                        match saved {
+                            Ok(asset) => {
+                                // A sound has no picture to tile.
+                                if let Some(renditions) = self.renditions.as_ref().filter(|_| asset["kind"] != "audio") {
+                                    variants::prewarm(
+                                        self.store.clone(),
+                                        renditions.clone(),
+                                        asset["id"].as_str().unwrap_or_default().to_owned(),
+                                        asset["kind"] == "video",
+                                    );
+                                }
+                                assets.push(asset);
+                            }
+                            Err(error) => {
+                                save_stage_failed = true;
+                                failure.get_or_insert(error);
+                            }
                         }
                     }
                 }
@@ -1075,7 +1309,31 @@ impl MediaJobs {
             }
         };
         if tracked {
-            self.clear_persisted_job(&id).await;
+            match &mut outcome {
+                RunOutcome::Saved(_) => {
+                    dreamina::finalize_saved(&id).await;
+                    self.clear_persisted_job_record(&id).await;
+                }
+                RunOutcome::Failed { failure, .. } => {
+                    dreamina::drop_pending_cleanup(&id);
+                    match self.read_submission(&id).await {
+                        Ok(existing_sub) => {
+                            if save_stage_failed {
+                                if let Some(sub) = &existing_sub {
+                                    failure.message = dreamina::append_submission_location(sub, std::mem::take(&mut failure.message));
+                                }
+                            } else if !cancel.is_cancelled() && resume.is_none() && existing_sub.is_some() {
+                                // Preserve recovery records so restart can resume after a live post-submit observe/download failure.
+                            } else {
+                                self.clear_persisted_job(&id).await;
+                            }
+                        }
+                        Err(_) => {
+                            // Journal read failed transiently: keep persisted recovery records intact rather than clearing a paid job.
+                        }
+                    }
+                }
+            }
         }
         self.finish(&id, |s| {
             s.insert("endedAt".into(), json!((self.store.marks().now)()));
@@ -1884,7 +2142,7 @@ mod tests {
                 let job_id = req.options[dreamina::JOB_ID_OPTION].as_str().unwrap().to_owned();
                 self.reached_before.notify_one();
                 self.proceed.notified().await;
-                dreamina::notify_submitted_for_test(&job_id, true);
+                assert!(dreamina::try_mark_submitted_for_test(&job_id));
                 self.reached_after.notify_one();
                 req.cancel.cancelled().await;
                 Err(MediaFailure::new("already submitted", dreamina::MEDIA_ALREADY_SUBMITTED))
@@ -1929,7 +2187,7 @@ mod tests {
             }
             async fn generate(&self, req: GenerationRequest) -> Result<GeneratedMedia, MediaFailure> {
                 let job_id = req.options[dreamina::JOB_ID_OPTION].as_str().unwrap().to_owned();
-                dreamina::notify_submitted_for_test(&job_id, true);
+                assert!(dreamina::try_mark_submitted_for_test(&job_id));
                 self.submitted.notify_one();
                 req.cancel.cancelled().await;
                 Err(MediaFailure::new("Dreamina could not download the result: timeout", "MEDIA_UPSTREAM_FAILED"))

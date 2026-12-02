@@ -30,6 +30,12 @@ pub const STUDIO_EMPTY_MASK_ERROR: &str = "Paint the area to change first.";
 pub const AGENT_EMPTY_MASK_ERROR: &str = "The area edit mask has no opaque pixels; mark the area to change with opaque pixels (alpha > 0) in the mask image.";
 /// Doubt reported on a kept expand result when an added border edge still looks mostly like the magenta marker.
 pub const EXPAND_MARKER_WARNING: &str = "The expanded border may still contain unfilled magenta marker pixels.";
+/// Warning recorded on a restart-recovered area edit when its original picture or mask could not be read to re-apply the mask.
+pub const RECOVERY_AREA_UNBLENDED_WARNING: &str =
+    "This area edit finished after a restart, but its original picture or mask could not be read, so the raw model output was saved without masking.";
+/// Warning recorded on a restart-recovered expand edit when its original picture could not be read to re-blend the frame.
+pub const RECOVERY_EXPAND_UNBLENDED_WARNING: &str =
+    "This expand edit finished after a restart, but its original picture could not be read, so the raw model output was saved without re-blending.";
 
 /// Rewrites Studio-specific edit refusals so the agent `media` tool explains what is wrong with its input.
 pub fn for_agent(mut failure: MediaFailure) -> MediaFailure {
@@ -100,6 +106,12 @@ impl EditRequest {
     /// The request's `edit`, when it names one; a malformed one is an error, never ignored.
     pub fn from_json(value: Option<&Value>) -> Result<Option<Self>, MediaFailure> {
         let Some(value) = value.filter(|value| !value.is_null()) else { return Ok(None) };
+        let mask = value.get("mask").and_then(Value::as_str).map(|text| mixdog_js::js_trim(text)).and_then(decode_base64);
+        Self::from_persisted(value, mask).map(Some)
+    }
+
+    /// Reconstructs an edit request from saved edit metadata and an optional raw mask image (for restart recovery).
+    pub fn from_persisted(value: &Value, mask: Option<Vec<u8>>) -> Result<Self, MediaFailure> {
         let text = |key: &str| value.get(key).and_then(Value::as_str).map(|text| mixdog_js::js_trim(text).to_owned()).unwrap_or_default();
         let id = EditId::parse(&text("id")).ok_or_else(|| invalid("The edit is not one Studio knows."))?;
         let asset_id = text("assetId");
@@ -115,10 +127,10 @@ impl EditRequest {
                 if edit.instruction.is_empty() {
                     return Err(invalid("Say what to change in the area."));
                 }
-                let mask = decode_base64(&text("mask")).ok_or_else(|| invalid("The area's mask is not a picture."))?;
-                Ok(Some(Self { mask, ..edit }))
+                let mask = mask.filter(|bytes| !bytes.is_empty()).ok_or_else(|| invalid("The area's mask is not a picture."))?;
+                Ok(Self { mask, ..edit })
             }
-            _ => Ok(Some(edit)),
+            _ => Ok(edit),
         }
     }
 
