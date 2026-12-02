@@ -20,6 +20,7 @@ use super::named::name_measured_patch;
 use super::nodepath;
 use super::patch::change_path_key;
 use super::patch::clean;
+use super::patch::is_relative_outside_file;
 use super::patch::obj_str;
 use super::patch::patch_of;
 use super::ports::CurrentFile;
@@ -189,13 +190,13 @@ fn group_legacy_files(
     let mut late: IndexSet<String> = IndexSet::new();
     for record in records {
         let root = clean(obj_str(record, "root")).to_owned();
-        let mut entries: Vec<Obj> = Vec::new();
+        let mut entries: Vec<(Obj, bool)> = Vec::new();
         if kinds.contains(&obj_str(record, "kind")) {
-            entries.extend(record.get("files").and_then(Value::as_array).into_iter().flatten().filter_map(|v| v.as_object().cloned()));
+            entries.extend(record.get("files").and_then(Value::as_array).into_iter().flatten().filter_map(|v| v.as_object().cloned()).map(|f| (f, false)));
         }
-        entries.extend(record.get("outside").and_then(Value::as_array).into_iter().flatten().filter_map(|v| v.as_object().cloned()));
-        for file in entries {
-            if obj_str(&file, "path").is_empty() || obj_str(&file, "state") == "reverted" {
+        entries.extend(record.get("outside").and_then(Value::as_array).into_iter().flatten().filter_map(|v| v.as_object().cloned()).map(|f| (f, true)));
+        for (file, from_outside) in entries {
+            if obj_str(&file, "path").is_empty() || obj_str(&file, "state") == "reverted" || is_relative_outside_file(&file, from_outside) {
                 continue;
             }
             let abs = absolute_path(&root, obj_str(&file, "path"));

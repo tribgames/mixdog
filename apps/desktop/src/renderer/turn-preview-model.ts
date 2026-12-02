@@ -15,10 +15,12 @@ import {
 export type TurnPreviewBadge = 'new';
 
 export interface TurnPreviewFile {
-  /** Root-relative path (forward slashes). */
+  /** Root-relative path, or absolute outside the root (forward slashes). */
   path: string;
-  /** What the panel opens: the path under the reply's root (as is without one). */
+  /** What the panel opens: as is when absolute, else under the reply's root. */
   target: string;
+  /** The file lies outside the turn's recorded root. */
+  outside?: true;
   kind: Exclude<VisualizePaneKind, 'inline'>;
   /** The turn created it. */
   created: boolean;
@@ -47,10 +49,20 @@ function turnPreviewSurfaced(path: string, surfaced: readonly string[]): boolean
   });
 }
 
-/** The file `target` names under `root`, as the panel opens it. */
+/** The file `path` names: as is when absolute, else under `root`, as the panel opens it. */
 function previewTarget(root: string, path: string): string {
+  if (isAbsolutePath(path)) return path;
   const base = root.replace(/\\/g, '/').replace(/\/+$/, '');
   return base ? `${base}/${path}` : path;
+}
+
+function isOutsideRoot(file: TurnChangesFile, path: string, root: string): boolean {
+  if (file.outside === true) return true;
+  if (!isAbsolutePath(path)) return false;
+  if (!root) return true;
+  const base = fileIdentity('', root).replace(/\/+$/, '');
+  const resolved = fileIdentity('', path);
+  return resolved !== base && !resolved.startsWith(`${base}/`);
 }
 
 export function turnPreviewFiles(
@@ -68,7 +80,7 @@ export function turnPreviewFiles(
   for (const file of files) {
     if (file.state !== 'applied') continue;
     const path = turnChangeOpenPath(file);
-    if (!path || isAbsolutePath(path)) continue;
+    if (!path) continue;
     const kind = visualizeKindForPath(path);
     if (!kind || !turnPreviewSurfaced(path, surfaced)) continue;
     const target = previewTarget(root, path);
@@ -76,7 +88,16 @@ export function turnPreviewFiles(
     if (taken.has(identity)) continue;
     taken.add(identity);
     const created = file.status === 'A';
-    previews.push({ path, target, kind, created, confident: true, badge: turnPreviewBadge(created) });
+    const outside = isOutsideRoot(file, path, root);
+    previews.push({
+      path,
+      target,
+      ...(outside ? { outside: true as const } : {}),
+      kind,
+      created,
+      confident: true,
+      badge: turnPreviewBadge(created),
+    });
   }
   return previews;
 }

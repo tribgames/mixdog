@@ -255,11 +255,16 @@ pub fn tracked_relative_path(root: &str, side: &Side) -> String {
     rel.replace('\\', "/")
 }
 
-/// A side's name in the review: relative to `root` inside it, else the tool's display path.
+/// A side's name in the review: relative to `root` inside it, else its absolute path when `root`
+/// is known, else the tool's display path.
 pub fn view_path(root: &str, side: &Side) -> String {
     let rel = tracked_relative_path(root, side);
     if !rel.is_empty() {
         return rel;
+    }
+    let full = clean(&side.path);
+    if !clean(root).is_empty() && !full.is_empty() && nodepath::is_absolute_host(full) {
+        return display_path(full);
     }
     display_path(if side.display_path.is_empty() { &side.path } else { &side.display_path })
 }

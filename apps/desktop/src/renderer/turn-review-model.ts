@@ -3,7 +3,7 @@ import { findPatch, PATCH_CACHE_LIMIT } from './transcript-diff';
 import type { TranscriptItem } from './desktop-types';
 import { carriedSum, placedHash, textHash } from './list-carry';
 import { analyzePatchFiles, type parseUnifiedDiff } from './renderer-logic.mjs';
-import { toolRowRevision, uiDiffDigest, type UiDiffSummary } from './transcript-tool-core';
+import { flattenedToolActivityItems, toolRowRevision, uiDiffDigest, type UiDiffSummary } from './transcript-tool-core';
 import {
   sessionDiffRowsOf,
   isAbsolutePath,
@@ -149,23 +149,41 @@ export function summarizeTurnReviewPatch(patch: string): TurnReviewSummary {
   }
 }
 
-export type TurnReviewDiffSegment = string | { row: TurnReviewRowRef; summary: UiDiffSummary };
+export type TurnReviewDiffSegment =
+  | string
+  | { patch: string; cwd?: string }
+  | { row: TurnReviewRowRef; summary: UiDiffSummary; cwd?: string };
+
+function analyzeSegment(segment: TurnReviewDiffSegment): AnalyzedFile[] {
+  if (typeof segment === 'string') {
+    try {
+      return analyzeTurnReviewPatch(segment);
+    } catch {
+      /* malformed/non-diff payload — skip */
+      return [];
+    }
+  }
+  if ('patch' in segment) {
+    try {
+      return analyzeTurnReviewPatch(segment.patch);
+    } catch {
+      /* malformed/non-diff payload — skip */
+      return [];
+    }
+  }
+  return segment.summary.sections.flatMap((section) => section.files.map((file) => ({ ...file, row: segment.row })));
+}
+
 /** Diffs in transcript order, summarized as one change. Each is analyzed on its
  *  own: joined as text, a plain `---/+++` patch after a `diff --git` one counts
  *  to the wrong file. */
-export function summarizeTurnReviewSegments(segments: readonly TurnReviewDiffSegment[]): TurnReviewSummary {
+export function summarizeTurnReviewSegments(segments: readonly TurnReviewDiffSegment[], cwd = ''): TurnReviewSummary {
   const analyzed: AnalyzedFile[] = [];
   for (const segment of segments) {
-    if (typeof segment !== 'string') {
-      analyzed.push(
-        ...segment.summary.sections.flatMap((section) => section.files.map((file) => ({ ...file, row: segment.row })))
-      );
-      continue;
-    }
-    try {
-      analyzed.push(...analyzeTurnReviewPatch(segment));
-    } catch {
-      /* malformed/non-diff payload — skip */
+    const segmentCwd = typeof segment === 'string' ? '' : (segment.cwd ?? '');
+    for (const file of analyzeSegment(segment)) {
+      const name = segmentCwd || cwd ? resolveReviewPath(file.name, segmentCwd, cwd) : file.name;
+      analyzed.push(name === file.name ? file : { ...file, name });
     }
   }
   return summarizeAnalyzed(analyzed);
@@ -372,13 +390,63 @@ export function summarizeTurnReviewOperations(items: TranscriptItem[], turnStart
   };
 }
 
+/** The folder a tool call ran in, when the call or its row names one. */
+function itemCwd(item: TranscriptItem, args?: Record<string, unknown> | null): string {
+  const parsed = args ?? parseToolArgs(item.args);
+  for (const key of ['cwd', 'root'] as const) {
+    const value = parsed?.[key];
+    if (typeof value === 'string' && value.trim()) return value.trim();
+  }
+  return typeof item.cwd === 'string' ? item.cwd.trim() : '';
+}
+
+function normalizePathSegments(path: string): string {
+  const clean = path.replace(/\\/g, '/');
+  const unc = clean.startsWith('//');
+  const abs = !unc && clean.startsWith('/');
+  const parts: string[] = [];
+  for (const part of clean.split('/')) {
+    if (!part || part === '.') continue;
+    if (part === '..') {
+      if (parts.length && parts.at(-1) !== '..' && !/^[a-z]:$/i.test(parts.at(-1) ?? '')) parts.pop();
+      else if (!abs && !unc && !/^[a-z]:\//i.test(clean)) parts.push('..');
+    } else parts.push(part);
+  }
+  return `${unc ? '//' : abs ? '/' : ''}${parts.join('/')}`;
+}
+
+function joinUnderFolder(folder: string, rel: string): string {
+  const base = folder.replace(/\\/g, '/').replace(/\/+$/, '');
+  if (!base) return folder.replace(/\\/g, '/').startsWith('/') ? normalizePathSegments(`/${rel}`) : rel;
+  return normalizePathSegments(`${base}/${rel}`);
+}
+
+/** Resolve a file path from a tool call against that call's own folder
+ *  (`callCwd`), then strip `sessionCwd` when inside it. A relative path from a
+ *  call in another folder stays outside `sessionCwd`. */
+function resolveReviewPath(rawName: string, callCwd: string, sessionCwd: string): string {
+  const clean = rawName.replace(/\\/g, '/').replace(/^\.\//, '');
+  let resolved = clean;
+  if (callCwd && !isAbsolutePath(clean)) {
+    let folder = callCwd.replace(/\\/g, '/');
+    if (!isAbsolutePath(folder) && sessionCwd) folder = joinUnderFolder(sessionCwd, folder);
+    resolved = joinUnderFolder(folder, clean);
+  } else if (!isAbsolutePath(clean) && sessionCwd && clean.split('/').includes('..')) {
+    resolved = joinUnderFolder(sessionCwd, clean);
+  } else if (isAbsolutePath(clean)) {
+    resolved = normalizePathSegments(clean);
+  }
+  return sessionCwd ? reviewKey(resolved, sessionCwd) : resolved;
+}
+
 /** A `write` call publishes no diff: its content counted as added lines, as the
  *  activity card counts them. */
-function writeToolPatch(item: TranscriptItem): string | null {
+function writeToolPatch(item: TranscriptItem, cwd = ''): string | null {
   const args = parseToolArgs(item.args) || {};
-  const target = String(args.file_path ?? args.filePath ?? args.path ?? '').replace(/\\/g, '/');
+  const rawTarget = String(args.file_path ?? args.filePath ?? args.path ?? '').replace(/\\/g, '/');
   const content = typeof args.content === 'string' ? args.content : '';
-  if (!target || !content) return null;
+  if (!rawTarget || !content) return null;
+  const target = cwd && isAbsolutePath(cwd) && !isAbsolutePath(rawTarget) ? joinUnderFolder(cwd, rawTarget) : rawTarget;
   const lines = content.replace(/\n$/, '').split('\n');
   const created = /^\s*Created\b/.test(String(item.result ?? ''));
   return `diff --git a/${target} b/${target}\n${created ? 'new file mode 100644\n--- /dev/null\n' : `--- a/${target}\n`}+++ b/${target}\n@@ -0,0 +1,${lines.length} @@\n${lines.map((line: string) => `+${line}`).join('\n')}\n`;
@@ -418,25 +486,46 @@ export function transcriptReviewKey(items: readonly TranscriptItem[]): string {
   return `${count}:${sum}`;
 }
 
+function pushPatchSegment(segments: TurnReviewDiffSegment[], item: TranscriptItem, cwd: string): void {
+  const digest = uiDiffDigest(item);
+  if (digest) {
+    const id = typeof item.uiDiffMemberId === 'string' ? item.uiDiffMemberId : String(item.id ?? '');
+    segments.push({ row: { id, revision: toolRowRevision(item) }, summary: digest, ...(cwd ? { cwd } : {}) });
+    return;
+  }
+  const uiDiff = typeof item.uiDiff === 'string' ? item.uiDiff : null;
+  const patch = uiDiff !== null ? uiDiff : findPatch(item);
+  if (patch) segments.push(cwd ? { patch, cwd } : patch);
+}
+
 function transcriptDiffSegments(items: TranscriptItem[]): TurnReviewDiffSegment[] {
   const segments: TurnReviewDiffSegment[] = [];
   for (const item of items) {
     const source = diffSource(item);
     if (source === null) continue;
+    const cwd = itemCwd(item);
     if (source === 'written') {
-      const patch = writeToolPatch(item);
-      if (patch) segments.push(patch);
+      const patch = writeToolPatch(item, cwd);
+      if (patch) segments.push(cwd ? { patch, cwd } : patch);
       continue;
     }
-    const digest = uiDiffDigest(item);
-    if (digest) {
-      const id = typeof item.uiDiffMemberId === 'string' ? item.uiDiffMemberId : String(item.id ?? '');
-      segments.push({ row: { id, revision: toolRowRevision(item) }, summary: digest });
-      continue;
+    if (item.aggregate === true && Array.isArray(item.toolMembers) && item.toolMembers.length > 0) {
+      const members = flattenedToolActivityItems([item]).filter((member) => diffSource(member) === 'patch');
+      if (members.some((member) => itemCwd(member))) {
+        const before = segments.length;
+        for (const member of members) {
+          pushPatchSegment(segments, member, itemCwd(member) || cwd);
+        }
+        if (segments.length > before) continue;
+        const owner =
+          typeof item.uiDiffMemberId === 'string'
+            ? members.find((member) => String(member.id ?? '') === item.uiDiffMemberId)
+            : undefined;
+        pushPatchSegment(segments, item, (owner ? itemCwd(owner) : '') || cwd);
+        continue;
+      }
     }
-    const uiDiff = typeof item.uiDiff === 'string' ? item.uiDiff : null;
-    const patch = uiDiff !== null ? uiDiff : findPatch(item);
-    if (patch) segments.push(patch);
+    pushPatchSegment(segments, item, cwd);
   }
   return segments;
 }
@@ -453,16 +542,7 @@ export function reviewKey(rawName: string, cwd: string): string {
 /** Every successful patch-publishing tool call of the whole transcript, not
  *  just the current turn. */
 export function summarizeSessionTranscriptReview(items: TranscriptItem[], cwd = ''): TurnReviewSummary {
-  const summary = summarizeTurnReviewSegments(transcriptDiffSegments(items));
-  if (!cwd) return summary;
-  const files: TurnReviewSummary['files'] = new Map();
-  for (const [name, entry] of summary.files) {
-    const relative = reviewKey(name, cwd);
-    const merged = files.get(relative);
-    if (merged) foldEntry(merged, entry);
-    else files.set(relative, entry);
-  }
-  return turnReviewSummaryOf(files);
+  return summarizeTurnReviewSegments(transcriptDiffSegments(items), cwd);
 }
 
 /** The session diff pane's rows (the runtime's session-wide, session-owned

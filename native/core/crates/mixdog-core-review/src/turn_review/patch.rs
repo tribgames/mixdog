@@ -613,6 +613,20 @@ pub fn is_unmeasured_file(file: &Obj) -> bool {
         }
 }
 
+/// Why a record file lies outside its recorded root.
+pub const OUTSIDE_ROOT_REASON: &str = "file is outside the recorded root";
+
+/// True when a record file entry represents an edit outside the recorded root.
+pub(super) fn is_outside_change_file(file: &Obj) -> bool {
+    obj_true(file, "outside") || obj_str(file, "reason") == OUTSIDE_ROOT_REASON || super::disk::is_outside_path(obj_str(file, "path"))
+}
+
+/// True for a legacy outside-root entry written under a relative display path (resolving it
+/// against the recorded root would point inside the root at a different or missing file).
+pub(super) fn is_relative_outside_file(file: &Obj, from_outside_list: bool) -> bool {
+    (from_outside_list || is_outside_change_file(file)) && !super::disk::is_outside_path(obj_str(file, "path"))
+}
+
 fn public_change_file(file: &Obj) -> Obj {
     let mut out = Obj::new();
     out.insert("path".into(), file.get("path").cloned().unwrap_or(Value::Null));
@@ -624,6 +638,9 @@ fn public_change_file(file: &Obj) -> Obj {
     out.insert("deletions".into(), count_of(file, "deletions"));
     if obj_true(file, "binary") {
         out.insert("binary".into(), Value::Bool(true));
+    }
+    if is_outside_change_file(file) {
+        out.insert("outside".into(), Value::Bool(true));
     }
     out.insert("state".into(), Value::String(file_state(file).into()));
     let revertable = obj_true(file, "revertable");
@@ -692,6 +709,7 @@ pub fn turn_changes_reply(status: &str, checkpoint_id: &str, record: Option<&Obj
     for entry in &outside {
         let mut copy = (*entry).clone();
         copy.insert("revertable".into(), Value::Bool(false));
+        copy.insert("outside".into(), Value::Bool(true));
         listed.push(public_change_file(&copy));
     }
     let revision = record.map_or(0.0, |r| obj_f64(r, "revision"));
@@ -722,7 +740,11 @@ pub fn turn_changes_reply(status: &str, checkpoint_id: &str, record: Option<&Obj
 
 fn find_outside_change<'a>(outside: &[&'a Obj], value: &str) -> Option<&'a Obj> {
     let key = change_path_key(value);
-    outside.iter().find(|entry| change_path_key(obj_str(entry, "path")) == key).copied()
+    outside
+        .iter()
+        .find(|entry| change_path_key(obj_str(entry, "path")) == key)
+        .or_else(|| outside.iter().find(|entry| !obj_str(entry, "oldPath").is_empty() && change_path_key(obj_str(entry, "oldPath")) == key))
+        .copied()
 }
 
 /// A record file's patch as a review shows it: a binary body becomes the `Binary files … differ`

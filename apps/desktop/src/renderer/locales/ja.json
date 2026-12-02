@@ -2336,6 +2336,7 @@
   "File name results": "ファイル名の結果",
   "File not found (it may have been deleted or moved): {{file}}": "ファイルが見つかりません（削除または移動された可能性があります）: {{file}}",
   "File not found in the Project: {{file}}": "プロジェクト内にファイルが見つかりません: {{file}}",
+  "File not found.": "ファイルが見つかりません。",
   "file path": "ファイルパス",
   "File reading": "ファイル読み取り",
   "File reading_done": "ファイルを読み取りました",

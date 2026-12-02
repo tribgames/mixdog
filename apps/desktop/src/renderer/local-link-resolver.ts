@@ -85,6 +85,12 @@ async function resolveAbsolute(target: string, path: string, sessionId?: string)
     : { project: entry.projectPath, path: entry.relPath };
 }
 
+/** Resolve a raw OS absolute path (already decoded, not a Markdown href) into
+ *  the `(project, path, accessToken)` opener tuple via host path resolution. */
+export function resolveAbsoluteLocalPath(target: string, sessionId?: string): Promise<ResolvedLocalLink> {
+  return resolveAbsolute(target.replace(/\\/g, '/'), target, sessionId);
+}
+
 /** Relative names resolve in the conversation's folder, then by name in the
  *  registered Projects. Absolute paths, `../` paths and files of a folder that
  *  is not itself a registered Project open by their absolute location. */

@@ -2440,6 +2440,7 @@
   "File name results": "Résultats par nom de fichier",
   "File not found (it may have been deleted or moved): {{file}}": "Fichier introuvable (peut-être supprimé ou déplacé) : {{file}}",
   "File not found in the Project: {{file}}": "Fichier introuvable dans le projet : {{file}}",
+  "File not found.": "Fichier introuvable.",
   "file path": "chemin du fichier",
   "File reading": "Lecture de fichiers",
   "File reading_done": "Fichiers lus",

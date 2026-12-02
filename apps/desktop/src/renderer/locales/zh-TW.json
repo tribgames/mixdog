@@ -2336,6 +2336,7 @@
   "File name results": "檔案名稱結果",
   "File not found (it may have been deleted or moved): {{file}}": "找不到檔案（可能已刪除或移動）：{{file}}",
   "File not found in the Project: {{file}}": "在專案中找不到檔案：{{file}}",
+  "File not found.": "找不到檔案。",
   "file path": "檔案路徑",
   "File reading": "讀取檔案",
   "File reading_done": "已讀取檔案",

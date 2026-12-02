@@ -46,6 +46,7 @@ import {
   reportVisualizeBlockedNetwork,
   reportVisualizeRender,
   setVisualizePanelOnScreen,
+  useVisualizeMissingTarget,
   useVisualizeState,
   useVisualizeUpdatedTabs,
   VISUALIZE_SIDE_BY_SIDE_MIN_WIDTH,
@@ -1365,9 +1366,11 @@ function VisualizeBodies({
   commenting,
   zoom,
   showSolo,
+  notice,
 }: {
   sessionId: string;
   keptTabs: VisualizeTab[];
+  /** '' while `notice` stands in for the active tab (its body then stays mounted, kept). */
   activeId: string;
   panelActive: boolean;
   solo: number | null;
@@ -1379,9 +1382,11 @@ function VisualizeBodies({
   commenting: boolean;
   zoom: VisualizeZoom;
   showSolo(index: number | null): void;
+  notice: ReactNode;
 }) {
   return (
     <div className="visualize-bodies">
+      {notice}
       {keptTabs.map((shown) => {
         const live = shown.id === activeId;
         const shownCount = shown.panes.length;
@@ -1496,6 +1501,15 @@ export function VisualizePane({ sessionId, active, onClose }: { sessionId: strin
   const remoteSource = window.mixdogDesktop?.visualizePaneSource;
   const tab = state.tabs.find((candidate) => candidate.id === state.active) ?? state.tabs.at(-1) ?? null;
   const tabId = tab?.id ?? '';
+  // A chat card's file that is gone: said in place of the active tab, named in full by the tooltip.
+  const missing = useVisualizeMissingTarget(sessionId);
+  const missingNotice = missing ? (
+    <div className="visualize-empty mx-empty-state" ref={emptyStateHost} role="status" title={missing}>
+      {t('File not found.')}
+    </div>
+  ) : null;
+  // The tab whose actions and chrome the panel offers: none while the line hides it.
+  const chromeTab = missing ? null : tab;
   // The tab whose page-problem list is expanded.
   const [problemsOpen, setProblemsOpen] = useState('');
   const toggleProblems = (id: string, selected: boolean) => {
@@ -1534,14 +1548,14 @@ export function VisualizePane({ sessionId, active, onClose }: { sessionId: strin
     panel,
     // Not the revision: a reload of the tab's files keeps the user's zoom.
     scopeKey: tab ? `${sessionId}\0${tab.id}` : '',
-    enabled: active && Boolean(tab),
+    enabled: active && Boolean(chromeTab),
   });
   const { scale: zoom, setScale: setZoom } = zoomControl;
-  const zoomable = Boolean(tab?.panes.some((pane) => pane.kind !== 'audio' && pane.kind !== 'video'));
+  const zoomable = Boolean(chromeTab?.panes.some((pane) => pane.kind !== 'audio' && pane.kind !== 'video'));
 
-  const { commenting, setComment, commentAction } = useVisualizeCommentMode(sessionId, tab, body);
+  const { commenting, setComment, commentAction } = useVisualizeCommentMode(sessionId, chromeTab, body);
 
-  useVisualizeSoloKeys({ active: active && !commenting, solo, sessionId, tabId, paneCount });
+  useVisualizeSoloKeys({ active: active && !commenting && !missing, solo, sessionId, tabId, paneCount });
 
   const {
     elementsOpen,
@@ -1553,21 +1567,23 @@ export function VisualizePane({ sessionId, active, onClose }: { sessionId: strin
     setTweaksOpen,
     hasTweaks,
     tweaksAction,
-  } = useVisualizeDrawers(sessionId, tab, body);
+  } = useVisualizeDrawers(sessionId, chromeTab, body);
 
   // "All visuals", the source toggle and the export menu.
-  const extras = useVisualizePanelExtras(sessionId, state, tab, Boolean(remoteSource), active);
+  const extras = useVisualizePanelExtras(sessionId, state, chromeTab, Boolean(remoteSource), active);
 
-  useMobileBack(active && Boolean(tab?.problems?.length && problemsOpen === tab.id), () => setProblemsOpen(''));
-  useMobileBack(active && Boolean(tab && hasTweaks && tweaksOpen), () => setTweaksOpen(false));
-  useMobileBack(active && Boolean(tab && hasHtml && elementsOpen), () => setElementsOpen(false));
+  useMobileBack(active && Boolean(chromeTab?.problems?.length && problemsOpen === chromeTab.id), () =>
+    setProblemsOpen('')
+  );
+  useMobileBack(active && Boolean(chromeTab && hasTweaks && tweaksOpen), () => setTweaksOpen(false));
+  useMobileBack(active && Boolean(chromeTab && hasHtml && elementsOpen), () => setElementsOpen(false));
   useMobileBack(active && commenting, () => setComment(false));
 
   const left = (
     <VisualizeTabStrip
       sessionId={sessionId}
       tabs={state.tabs}
-      activeId={tab?.id}
+      activeId={missing ? undefined : tab?.id}
       strip={strip}
       updated={updated}
       problemsOpen={problemsOpen}
@@ -1591,26 +1607,26 @@ export function VisualizePane({ sessionId, active, onClose }: { sessionId: strin
           ])}
           onClose={onClose}
         />
-        {tab?.problems?.length && problemsOpen === tab.id ? <VisualizeProblemList tab={tab} /> : null}
-        {tab && hasTweaks && tweaksOpen ? (
-          <VisualizeTweaksDrawer sessionId={sessionId} tab={tab} onHide={() => setTweaksOpen(false)} />
+        {chromeTab?.problems?.length && problemsOpen === chromeTab.id ? <VisualizeProblemList tab={chromeTab} /> : null}
+        {chromeTab && hasTweaks && tweaksOpen ? (
+          <VisualizeTweaksDrawer sessionId={sessionId} tab={chromeTab} onHide={() => setTweaksOpen(false)} />
         ) : null}
         {extras.strips}
-        {tab && hasHtml && elementsOpen ? (
+        {chromeTab && hasHtml && elementsOpen ? (
           <VisualizeElements
-            tab={tab}
+            tab={chromeTab}
             readings={inspection.readings}
             refresh={inspection.refresh}
             highlight={inspection.highlight}
             onClose={() => setElementsOpen(false)}
-            onPin={(pane, selector) => startElementPin(tab.id, pane, selector, setComment)}
+            onPin={(pane, selector) => startElementPin(chromeTab.id, pane, selector, setComment)}
           />
         ) : null}
         {tab ? (
           <VisualizeBodies
             sessionId={sessionId}
             keptTabs={keptTabs}
-            activeId={tab.id}
+            activeId={missing ? '' : tab.id}
             panelActive={active}
             solo={solo}
             stacked={stacked}
@@ -1621,13 +1637,16 @@ export function VisualizePane({ sessionId, active, onClose }: { sessionId: strin
             commenting={commenting}
             zoom={zoomControl}
             showSolo={showSolo}
+            notice={missingNotice}
           />
         ) : (
-          <div className="visualize-empty mx-empty-state" ref={emptyStateHost}>
-            {t('Results the agent shows will appear here.')}
-          </div>
+          (missingNotice ?? (
+            <div className="visualize-empty mx-empty-state" ref={emptyStateHost}>
+              {t('Results the agent shows will appear here.')}
+            </div>
+          ))
         )}
-        {((zoomable && zoomBarVisible) || paneCount > 1) && (
+        {chromeTab && ((zoomable && zoomBarVisible) || paneCount > 1) && (
           <VisualizeZoomPill tab={tab} solo={solo} zoom={zoom} setZoom={setZoom} showSolo={showSolo} />
         )}
       </section>

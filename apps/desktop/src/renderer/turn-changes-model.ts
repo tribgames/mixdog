@@ -6,6 +6,7 @@ import { registerIdleReclaim } from './idle-reclaim';
 import type { DesktopCapability } from '../shared/contract-capabilities';
 import type { TranscriptItem } from './desktop-types';
 import { summarizeSessionTranscriptReview } from './turn-review-model';
+import { isAbsolutePath } from './session-diff-model';
 import type { TranscriptRowModel } from './transcript-rows';
 import { flattenedToolActivityItems } from './transcript-tool-core';
 
@@ -28,6 +29,8 @@ export type TurnChangesFile = {
   /** Git ignores this file. The record lists only the agent's own tool writes,
    *  so it is still a turn artifact. */
   ignored?: true;
+  /** The file lies outside the turn's recorded root. */
+  outside?: true;
 };
 export type TurnChangesReply = {
   status: 'ready' | 'pending' | 'none' | 'missing';
@@ -114,6 +117,7 @@ function decodeTurnChangesReply(value: unknown): TurnChangesReply | null {
         ...(file.patchOmitted === true ? { patchOmitted: true as const } : {}),
         ...(file.unmeasured === true ? { unmeasured: true } : {}),
         ...(file.ignored === true ? { ignored: true as const } : {}),
+        ...(file.outside === true ? { outside: true as const } : {}),
         state: file.state === 'reverted' ? 'reverted' : 'applied',
         revertable: file.revertable === true,
         ...(typeof file.reason === 'string' && file.reason ? { reason: file.reason } : {}),
@@ -547,11 +551,21 @@ function turnChangeFileExists(file: TurnChangesFile): boolean {
   return true;
 }
 
+const OUTSIDE_ROOT_REASON = 'file is outside the recorded root';
+
+/** A legacy outside-root entry written under a relative display path: resolving
+ *  it against the lead's root would point at a wrong or missing file. */
+function isUnresolvedOutsideFile(file: TurnChangesFile, path: string): boolean {
+  return (file.outside === true || file.reason === OUTSIDE_ROOT_REASON) && !isAbsolutePath(path);
+}
+
 /** The path to open for the file in its current state: a reverted rename is
- *  back at its old path; null when the file does not exist on disk. */
+ *  back at its old path; null when the file does not exist on disk or is an
+ *  old outside-root record without an absolute path. */
 export function turnChangeOpenPath(file: TurnChangesFile): string | null {
   if (!turnChangeFileExists(file)) return null;
-  return file.state === 'reverted' && file.status === 'R' && file.oldPath ? file.oldPath : file.path;
+  const path = file.state === 'reverted' && file.status === 'R' && file.oldPath ? file.oldPath : file.path;
+  return isUnresolvedOutsideFile(file, path) ? null : path;
 }
 
 /** What a turn's changes card lists, and so what the diff pane shows for that
@@ -571,9 +585,9 @@ export function listedTurnChanges(
  *  write publishes no patch, so the card does not carry what it wrote. */
 function editsOf(item: TranscriptItem): TranscriptItem[] {
   if (item.aggregate !== true) return [item];
-  const writes = flattenedToolActivityItems([item]).filter(
-    (member) => String(member.name || '').toLowerCase() === 'write'
-  );
+  const writes = flattenedToolActivityItems([item])
+    .filter((member) => String(member.name || '').toLowerCase() === 'write')
+    .map((member) => (!member.cwd && typeof item.cwd === 'string' && item.cwd ? { ...member, cwd: item.cwd } : member));
   return [...writes.reverse(), item];
 }
 
@@ -611,6 +625,7 @@ export function recordedTurnChanges(
   for (const [name, entry] of summarizeSessionTranscriptReview(items, root).files) {
     const path = normalizeChangePath(name);
     if (!path) continue;
+    const outside = isAbsolutePath(path) || path === '..' || path.startsWith('../');
     const status = String(entry.status || 'M').toUpperCase();
     files.push({
       path,
@@ -618,6 +633,7 @@ export function recordedTurnChanges(
       additions: entry.additions,
       deletions: entry.deletions,
       ...(entry.binary ? { binary: true } : {}),
+      ...(outside ? { outside: true as const } : {}),
       state: 'applied',
       revertable: false,
     });
@@ -698,7 +714,8 @@ export function withTranscriptCounts(
   if (!items || !files.some((file) => file.unmeasured)) return files;
   const transcript = summarizeSessionTranscriptReview(items, root);
   return files.map((file) => {
-    const entry = file.unmeasured ? transcript.files.get(file.path) : undefined;
+    const entry =
+      file.unmeasured && !isUnresolvedOutsideFile(file, file.path) ? transcript.files.get(file.path) : undefined;
     return entry ? { ...file, additions: entry.additions, deletions: entry.deletions, unmeasured: false } : file;
   });
 }

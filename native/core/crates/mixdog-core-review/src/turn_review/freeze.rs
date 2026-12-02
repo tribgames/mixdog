@@ -7,6 +7,7 @@ use serde_json::Value;
 use super::line_diff::LineDiffBudget;
 use super::line_diff::LineDiffer;
 use super::named::named_change_patch;
+use super::patch::OUTSIDE_ROOT_REASON;
 use super::patch::RawFile;
 use super::patch::TrackedFileInput;
 use super::patch::tracked_change_file;
@@ -41,14 +42,14 @@ fn untrackable_record_file(differ: &LineDiffer, edit: &Edit, root: &str, budget:
     if !view_patch.is_empty() {
         meta.insert("viewPatch".into(), Value::String(view_patch));
     }
+    if !edit.inside {
+        meta.insert("outside".into(), Value::Bool(true));
+    }
     if edit.omitted {
         meta.insert("binary".into(), Value::Bool(true));
     }
     meta.insert("revertable".into(), Value::Bool(false));
-    meta.insert(
-        "reason".into(),
-        Value::String(if edit.omitted { "binary/large file content was not captured" } else { "file is outside the recorded root" }.into()),
-    );
+    meta.insert("reason".into(), Value::String(if edit.omitted { "binary/large file content was not captured" } else { OUTSIDE_ROOT_REASON }.into()));
     RawFile { meta, patch: None }
 }
 

@@ -14,7 +14,8 @@ import {
 } from 'react';
 import { t } from './i18n';
 import { caughtNotice, ErrorNotice, type ScreenNotice, screenNoticeProps } from './ErrorNotice';
-import { showDesktopToast, showNoticeToast } from './desktop-toasts';
+import { showDesktopToast, showErrorToast, showNoticeToast } from './desktop-toasts';
+import { resolveAbsoluteLocalPath } from './local-link-resolver';
 import { publishReviewInvalidation } from './review-invalidation';
 import { SetiFileIcon } from './SetiFileIcon';
 import { requestSessionDiffTurn } from './session-diff-focus';
@@ -61,7 +62,7 @@ export type TurnChangesSurface = {
   trailingCheckpointShown?: boolean;
   /** Opens the pane's session diff (the composer files segment's route). */
   onOpenSessionDiff?: () => void;
-  onOpenFile?: (project: string, rel: string) => void;
+  onOpenFile?: (project: string, rel: string, line?: number, accessToken?: string) => void;
 };
 
 export const TurnChangesContext = createContext<TurnChangesSurface | null>(null);
@@ -441,8 +442,22 @@ function activateTurnChange(
   visualized: readonly string[] | undefined
 ) {
   const openFile = (target: TurnChangesFile) => {
+    const onOpenFile = surface.onOpenFile;
     const path = turnChangeOpenPath(target);
-    if (root && path) surface.onOpenFile?.(root, path);
+    if (!onOpenFile || !path) return;
+    if (isAbsolutePath(path)) {
+      void resolveAbsoluteLocalPath(path, surface.sessionId)
+        .then((resolved) => {
+          if (resolved.directory) return;
+          if (resolved.accessToken) onOpenFile(resolved.project, resolved.path, undefined, resolved.accessToken);
+          else onOpenFile(resolved.project, resolved.path);
+        })
+        .catch((error: unknown) => {
+          showErrorToast(t('Unable to open file'), error);
+        });
+      return;
+    }
+    if (root) onOpenFile(root, path);
   };
   if (file && (event.ctrlKey || event.metaKey)) {
     event.preventDefault();

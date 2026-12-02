@@ -69,7 +69,8 @@ async function mountCard(
     busy: false,
     turnRunning: false,
     onOpenSessionDiff: () => diffOpened.push(true),
-    onOpenFile: (project, rel) => opened.push([project, rel]),
+    onOpenFile: (project, rel, line, accessToken) =>
+      opened.push(accessToken !== undefined || line !== undefined ? [project, rel, line, accessToken] : [project, rel]),
     ...surface,
   };
   const ref = { checkpointId: 'cp', boundary: 'done-1', trailing: false, ...turnChanges };
@@ -1077,4 +1078,110 @@ test('a reclosed trailing card stays held while running if its checkpoint never 
   await view.render({ ...view.value, turnRunning: true, trailingCheckpointShown: true });
   assert.equal(view.calls.length, 1);
   assert.ok(view.q('.turn-changes-card'), 'a checkpoint that already stood idle stays visible');
+});
+
+test('outside-root file click resolves its exact path and never joins onto the lead root', async (t) => {
+  const worktreeFile = 'D:/worktrees/feat/src/app.ts';
+  const outsideFile = file(worktreeFile, {
+    outside: true,
+    revertable: false,
+    reason: 'file is outside the recorded root',
+  });
+  const legacyOutside = file('src/legacy.ts', {
+    outside: true,
+    revertable: false,
+    reason: 'file is outside the recorded root',
+  });
+
+  await t.test('resolves absolute outside-root file via host path resolution, even without a lead root', async (t) => {
+    for (const root of [ROOT, '']) {
+      await t.test(root ? 'with lead root' : 'without lead root', async (t) => {
+        const view = await mountCard(t, { reply: () => ready([outsideFile], { root }) });
+        const resolvedCalls = [];
+        view.dom.window.mixdogDesktop.resolveLocalPaths = async (paths, sessionId, options) => {
+          resolvedCalls.push([paths, sessionId, options]);
+          return [
+            {
+              absolutePath: worktreeFile,
+              name: 'app.ts',
+              dir: false,
+              size: 12,
+              projectPath: 'D:/worktrees/feat',
+              relPath: 'src/app.ts',
+              accessToken: 'tok-outside',
+            },
+          ];
+        };
+        await view.click(view.q('.turn-changes-file-main'), { ctrlKey: true });
+        await settle();
+        assert.deepEqual(resolvedCalls, [[[worktreeFile], 's1', { chatLink: true }]]);
+        assert.deepEqual(view.opened, [['D:/worktrees/feat', 'src/app.ts', undefined, 'tok-outside']]);
+      });
+    }
+  });
+
+  await t.test('unresolved outside-root file opens nothing and reports an error toast', async (t) => {
+    const view = await mountCard(t, { reply: () => ready([outsideFile]) });
+    view.dom.window.mixdogDesktop.resolveLocalPaths = async () => [];
+    await view.click(view.q('.turn-changes-file-main'), { ctrlKey: true });
+    await settle();
+    assert.deepEqual(view.opened, [], 'never falls back to opening under the lead root');
+    assert.equal(view.toasts.length, 1);
+  });
+
+  await t.test('legacy relative outside-root record opens nothing', async (t) => {
+    const view = await mountCard(t, { reply: () => ready([legacyOutside]) });
+    let resolved = 0;
+    view.dom.window.mixdogDesktop.resolveLocalPaths = async () => {
+      resolved += 1;
+      return [];
+    };
+    await view.click(view.q('.turn-changes-file-main'), { ctrlKey: true });
+    await settle();
+    assert.equal(resolved, 0);
+    assert.deepEqual(view.opened, []);
+  });
+});
+
+test('recordedTurnChanges resolves relative tool writes from another cwd as outside-root absolute paths', () => {
+  const worktree = 'D:/worktrees/feat';
+  const rows = [
+    {
+      _tag: 'UserMessage',
+      key: 'u',
+      turnKey: 't',
+      item: { kind: 'user', id: 'cp', text: 'build preview' },
+      attachedUser: false,
+    },
+    {
+      _tag: 'ToolActivity',
+      key: 'w0',
+      turnKey: 't',
+      items: [
+        {
+          kind: 'tool',
+          id: 'w0',
+          name: 'write',
+          cwd: worktree,
+          args: { file_path: 'docs/preview.html', content: '<h1>worktree</h1>\n' },
+          result: 'Created docs/preview.html',
+          count: 1,
+          completedCount: 1,
+        },
+      ],
+    },
+    {
+      _tag: 'AssistantPart',
+      key: 'r',
+      turnKey: 't',
+      item: { kind: 'assistant', id: 'r', text: 'See [preview](docs/preview.html).' },
+      turnChanges: { checkpointId: 'cp', boundary: 'done-1', trailing: false },
+    },
+  ];
+  const recorded = recordedTurnChanges(rows, 'cp', ROOT);
+  assert.deepEqual(
+    recorded.files.map((entry) => [entry.path, entry.outside]),
+    [['D:/worktrees/feat/docs/preview.html', true]],
+    'never emits a lead-root relative path for a call made in another cwd'
+  );
 });

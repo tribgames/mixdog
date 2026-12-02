@@ -760,3 +760,151 @@ async fn outside_file_in_tracked_turn_returns_its_patch_when_asked_by_listed_pat
         assert_eq!(review_patch["patch"].as_str(), Some(expected_patch.as_str()));
     }
 }
+
+/// A worker running in another folder (such as a git worktree) records edits outside the lead's
+/// root by their absolute path (never the worker's cwd-relative display path), keeps in-root
+/// patches/lookup/undo working, and an already-written legacy record with a relative outside-root
+/// name never reads or blames a same-named file inside the lead's root.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn worker_edit_in_another_folder_records_absolute_path_and_keeps_in_root_flows_working() {
+    // 1. Git lead turn + worker in a sibling folder (git worktree cwd).
+    let (rig, _gated, _bases) = gated_git_rig(usize::MAX);
+    let agent_wt = rig.ws.parent().unwrap().join("agent-worktree");
+    std::fs::create_dir_all(agent_wt.join("docs")).unwrap();
+    let agent_wt_text = plain(&agent_wt);
+    let worker_file = agent_wt.join("docs").join("preview.html");
+    let expected_abs = plain(&worker_file).replace('\\', "/");
+
+    rig.begin("cp1").await;
+    rig.edit("s1", "a.txt", Some("two\n")).await;
+
+    let worker = rig.review.begin_agent_review("s1", "worker-wt", "worker", "wt").expect("worker bound");
+    std::fs::write(&worker_file, "<h1>hello</h1>\n").unwrap();
+    rig.review
+        .record_tool_changes(
+            "worker-wt",
+            &agent_wt_text,
+            vec![CallChange {
+                path: plain(&worker_file),
+                new_path: None,
+                before: ReviewContent::Absent,
+                after: ReviewContent::bytes(b"<h1>hello</h1>\n".to_vec()),
+            }],
+        )
+        .await;
+    assert!(worker.complete(Vec::new()));
+    rig.seal(1, "cp1").await;
+
+    let listed = rig.changes("cp1").await;
+    assert_eq!(listed["status"], "ready");
+    assert_eq!(listed["canUndo"], true, "outside-root worker edit must not block in-root undo");
+    let entries = listed["files"].as_array().unwrap();
+    let paths: Vec<&str> = entries.iter().map(|f| f["path"].as_str().unwrap()).collect();
+    assert!(paths.contains(&"a.txt"), "{paths:?}");
+    assert!(paths.contains(&expected_abs.as_str()), "expected absolute outside path {expected_abs}, got {paths:?}");
+    assert!(!paths.contains(&"docs/preview.html"), "must not store worker-relative display path: {paths:?}");
+
+    let outside_entry = entries.iter().find(|f| f["path"].as_str() == Some(expected_abs.as_str())).unwrap();
+    assert_eq!(outside_entry["status"], "A");
+    assert_eq!(outside_entry["additions"], 1);
+    assert_eq!(outside_entry["deletions"], 0);
+    assert_eq!(outside_entry["revertable"], false);
+    assert_eq!(outside_entry["reason"], "file is outside the recorded root");
+    assert_eq!(outside_entry["outside"], true);
+
+    let outside_patch =
+        rig.review.turn_changes("s1", ChangesRead { checkpoint_id: "cp1".into(), patch: true, file: Some(expected_abs.clone()) }).await.unwrap();
+    let patch_text = outside_patch["patch"].as_str().unwrap();
+    assert!(patch_text.contains(&format!("diff --git a/{expected_abs} b/{expected_abs}\n")), "{patch_text}");
+    assert!(patch_text.contains("+<h1>hello</h1>\n"), "{patch_text}");
+
+    let in_root_patch = rig.review.turn_changes("s1", ChangesRead { checkpoint_id: "cp1".into(), patch: true, file: Some("a.txt".into()) }).await.unwrap();
+    assert!(in_root_patch["patch"].as_str().unwrap().contains("diff --git a/a.txt b/a.txt\n"));
+
+    let rev = listed["revision"].as_f64().unwrap();
+    let undone = rig.review.revert_turn_changes("s1", "cp1", None, rev).await.unwrap();
+    assert_eq!(undone["canUndo"], false);
+    assert_eq!(rig.read("a.txt").as_deref(), Some("one\n"), "in-root edit undone");
+    assert_eq!(std::fs::read_to_string(&worker_file).unwrap(), "<h1>hello</h1>\n", "outside-root file untouched by undo");
+
+    // 2. Non-Git (tracked) lead turn: worker outside-root edit lands in `files` by absolute path,
+    //    `find_change_file` / `turn_review_file_patch` find it, and per-file undo of in-root works.
+    let mut tracked = Rig::new();
+    tracked.write("a.txt", "one\n");
+    let tracked_wt = tracked.ws.parent().unwrap().join("tracked-wt");
+    std::fs::create_dir_all(tracked_wt.join("docs")).unwrap();
+    let tracked_wt_text = plain(&tracked_wt);
+    let tracked_worker_file = tracked_wt.join("docs").join("preview.html");
+    let tracked_abs = plain(&tracked_worker_file).replace('\\', "/");
+
+    tracked.begin("cp1").await;
+    tracked.edit("s1", "a.txt", Some("two\n")).await;
+    let worker2 = tracked.review.begin_agent_review("s1", "worker-2", "worker", "wt").expect("worker bound");
+    std::fs::write(&tracked_worker_file, "<p>wt</p>\n").unwrap();
+    tracked
+        .review
+        .record_tool_changes(
+            "worker-2",
+            &tracked_wt_text,
+            vec![CallChange {
+                path: plain(&tracked_worker_file),
+                new_path: None,
+                before: ReviewContent::Absent,
+                after: ReviewContent::bytes(b"<p>wt</p>\n".to_vec()),
+            }],
+        )
+        .await;
+    assert!(worker2.complete(Vec::new()));
+    tracked.seal(1, "cp1").await;
+
+    let tracked_listed = tracked.changes("cp1").await;
+    let tracked_paths: Vec<&str> = tracked_listed["files"].as_array().unwrap().iter().map(|f| f["path"].as_str().unwrap()).collect();
+    assert!(tracked_paths.contains(&tracked_abs.as_str()), "{tracked_paths:?}");
+    assert!(!tracked_paths.contains(&"docs/preview.html"), "{tracked_paths:?}");
+
+    let stored = tracked.review.store().load_turn_change_record("s1", "cp1").await.unwrap();
+    assert!(super::patch::find_change_file(&stored, &tracked_abs).is_some(), "find_change_file locates outside entry by absolute path");
+    assert!(super::patch::find_change_file(&stored, "a.txt").is_some(), "find_change_file locates in-root entry");
+
+    let rev_t = tracked_listed["revision"].as_f64().unwrap();
+    tracked.review.revert_turn_changes("s1", "cp1", Some("a.txt"), rev_t).await.unwrap();
+    assert_eq!(tracked.read("a.txt").as_deref(), Some("one\n"), "per-file in-root undo works beside outside-root entry");
+
+    tracked.restart().await;
+    let after_restart = tracked.review.turn_review_file_patch(&tracked.ws_text, "s1", &tracked_abs).await;
+    assert!(after_restart["patch"].as_str().unwrap().contains("+<p>wt</p>\n"), "{after_restart:?}");
+
+    // 3. Legacy record already written with the old relative name for an outside-root file must
+    //    not read or blame a same-named file inside the lead's root.
+    std::fs::create_dir_all(tracked.ws.join("docs")).unwrap();
+    tracked.write("docs/preview.html", "lead decoy line 1\nlead decoy line 2\n");
+    let mut legacy = serde_json::Map::new();
+    legacy.insert("checkpointId".into(), json!("cp-legacy"));
+    legacy.insert("kind".into(), json!("tracked"));
+    legacy.insert("root".into(), json!(tracked.ws_text));
+    legacy.insert("counts".into(), json!("own"));
+    legacy.insert(
+        "files".into(),
+        json!([{
+            "path": "docs/preview.html",
+            "status": "A",
+            "additions": 0,
+            "deletions": 0,
+            "revertable": false,
+            "reason": "file is outside the recorded root",
+            "patch": Value::Null,
+        }]),
+    );
+    tracked.review.store().upsert_turn_change_record("s-legacy", &legacy).await.unwrap();
+
+    let legacy_reply = tracked.review.turn_changes("s-legacy", ChangesRead { checkpoint_id: "cp-legacy".into(), patch: false, file: None }).await.unwrap();
+    let legacy_file = &legacy_reply["files"].as_array().unwrap()[0];
+    assert_eq!(legacy_file["additions"], 0, "must not measure decoy file inside lead root: {legacy_file:?}");
+
+    let session_diff = tracked.review.session_review_diff(&tracked.ws_text, "s-legacy").await;
+    let session_paths: Vec<&str> = session_diff["files"].as_array().unwrap().iter().filter_map(|f| f["path"].as_str()).collect();
+    assert!(
+        !session_paths.contains(&"docs/preview.html"),
+        "session review must not resolve legacy relative outside entry against lead root: {session_paths:?}"
+    );
+}

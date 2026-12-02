@@ -86,6 +86,10 @@ const emptiedListeners = new Set<RevealListener>();
 /** Reveals asked for before the app shell subscribed (a reloaded renderer
  *  hydrates before its effects run); delivered to the first listener. */
 const pendingReveals = new Set<string>();
+/** Per session: the file a chat card asked to show that is gone, and the tab
+ *  that was active then. The panel's body says so until another tab is shown
+ *  or picked. This device's only: the host never had a tab for it. */
+const missingOpens = new Map<string, { target: string; active: string | null }>();
 let connected = false;
 let disconnectHost: (() => void) | null = null;
 let startupHydrateRequest: Promise<unknown> | null = null;
@@ -322,6 +326,10 @@ function syncGoneOnlyState(state: VisualizeSessionState): boolean {
 
 function setStatesMap(next: Map<string, VisualizeSessionState>): void {
   states = next;
+  // Another tab came forward (or the session left): the gone file's line is over.
+  for (const [sessionId, missing] of missingOpens) {
+    if ((next.get(sessionId)?.active ?? null) !== missing.active) missingOpens.delete(sessionId);
+  }
   let total = 0;
   for (const [id, state] of states) {
     evictedSessions.delete(id);
@@ -594,6 +602,7 @@ export function resetVisualizePanelMemory(): void {
   userPicks.clear();
   userOpens.clear();
   previewOpens.clear();
+  missingOpens.clear();
   updatedTabs = new Map();
   heldSince.clear();
   heldCalls.clear();
@@ -615,6 +624,7 @@ export function releaseVisualizeSession(sessionId: string): void {
   userPicks.delete(sessionId);
   userOpens.delete(sessionId);
   previewOpens.delete(sessionId);
+  missingOpens.delete(sessionId);
   heldSince.delete(sessionId);
   heldCalls.delete(sessionId);
   pendingReveals.delete(sessionId);
@@ -1354,6 +1364,7 @@ export function onVisualizeRevealRequested(listener: RevealListener): () => void
  *  bring it back (the next agent open or update still does). */
 export function suppressVisualizeReveal(sessionId: string): void {
   if (!sessionId) return;
+  forgetVisualizeMissing(sessionId);
   const memory = panelMemory();
   memory.closed.add(sessionId);
   memory.open.delete(sessionId);
@@ -1413,9 +1424,35 @@ export function visualizeTabTooltip(tab: Pick<VisualizeSessionState['tabs'][numb
   return [tab.label, ...tab.panes.map((pane) => pane.target)].join('\n');
 }
 
+/** A chat card's file is gone: the panel comes forward and its body says so. */
+export function showVisualizeMissing(sessionId: string, target: string): void {
+  missingOpens.set(sessionId, { target, active: visualizeStateFor(sessionId).active });
+  allowVisualizeReveal(sessionId);
+  emit();
+  requestReveal(sessionId);
+}
+
+function forgetVisualizeMissing(sessionId: string): void {
+  if (missingOpens.delete(sessionId)) emit();
+}
+
+/** The gone file the panel's body names, or '' while it shows its tab. */
+export function visualizeMissingTarget(sessionId: string): string {
+  return missingOpens.get(sessionId)?.target ?? '';
+}
+
+export function useVisualizeMissingTarget(sessionId: string): string {
+  return useSyncExternalStore(
+    subscribe,
+    () => visualizeMissingTarget(sessionId),
+    () => ''
+  );
+}
+
 /** The user picked `tabId` (the tab strip, a chat card): it holds the panel
  *  against opens and updates of other tabs while the panel stays on screen. */
 export function activateVisualizeTab(sessionId: string, tabId: string): void {
+  forgetVisualizeMissing(sessionId);
   userPicks.set(sessionId, tabId);
   setUpdated(sessionId, tabId, false);
   const state = states.get(sessionId);
@@ -1437,10 +1474,18 @@ export function revealVisualizeTab(sessionId: string, tabId: string): void {
 
 /** A chat card click on a closed tab: open the same file targets again (no
  *  agent turn); main's open then reveals the panel, which the click allowed. */
-export function reopenVisualizeTargets(sessionId: string, tabId: string, targets: string[], label = ''): Promise<void> {
+export function reopenVisualizeTargets(
+  sessionId: string,
+  tabId: string,
+  targets: string[],
+  label = '',
+  { exact = false }: { exact?: boolean } = {}
+): Promise<void> {
   const matches = (tab: VisualizeTabView) => {
     const live = livePanes(tab);
-    return live.length === targets.length && live.every((pane, index) => sameTarget(pane.target, targets[index]));
+    return (
+      live.length === targets.length && live.every((pane, index) => sameTarget(pane.target, targets[index], exact))
+    );
   };
   return userOpen(sessionId, matches, () =>
     window.mixdogDesktop?.visualizeCommand?.({
@@ -1456,13 +1501,14 @@ export function reopenVisualizeTargets(sessionId: string, tabId: string, targets
 export async function openTurnPreviews(
   sessionId: string,
   targets: readonly string[],
-  { reveal = true }: { reveal?: boolean } = {}
+  { reveal = true, exactTargets }: { reveal?: boolean; exactTargets?: ReadonlySet<string> } = {}
 ): Promise<void> {
   for (const target of targets) {
+    const exact = Boolean(exactTargets?.has(target));
     const request: UserOpen = {
       matches: (tab) => {
         const live = livePanes(tab);
-        return live.length === 1 && sameTarget(live[0].target, target);
+        return live.length === 1 && sameTarget(live[0].target, target, exact);
       },
       expires: Date.now() + USER_OPEN_TTL_MS,
       ...(reveal ? {} : { silent: true }),

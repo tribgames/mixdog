@@ -16,6 +16,7 @@ import {
   reopenVisualizeTargets,
   requestVisualizeVersion,
   restoreVisualizeVersion,
+  showVisualizeMissing,
   toggleVisualizeCompare,
   visualizeExportPane,
   visualizeHistoryTime,
@@ -29,26 +30,29 @@ type Notice = { error: false; text: string } | { error: true; notice: ScreenNoti
 /** "v3": the number of versions an entry kept (not a sentence to translate). */
 const versionTag = (count: number): string => 'v'.concat(String(count));
 
+/** The file of a failure the main process words "target not found", else ''. */
+const missingTarget = (reason: unknown): string =>
+  /^target not found: (.+)$/.exec(fileDownloadFailureMessage(reason).replace(/^\w*Error:\s*/, ''))?.[1] ?? '';
+
 /** The main process words a deleted target for the model; say it in the UI language. */
 const missingTargetMessage = (reason: unknown): string => {
-  const missing = /^target not found: (.+)$/.exec(fileDownloadFailureMessage(reason).replace(/^\w*Error:\s*/, ''));
-  return missing ? t('File not found (it may have been deleted or moved): {{file}}', { file: missing[1] }) : '';
+  const file = missingTarget(reason);
+  return file ? t('File not found (it may have been deleted or moved): {{file}}', { file }) : '';
 };
 
-/** A failed command's notice: a worded cause as is, else the raw failure
- *  headed by the command that failed. */
-const visualizeFailureScreenNotice = (reason: unknown, failed: string): ScreenNotice =>
-  missingTargetMessage(reason) || fileDownloadFailureNotice(reason, failed);
-
+/** A failed command as a toast notice: a worded cause as is, else the raw
+ *  failure headed by the command that failed. */
 const visualizeFailureNotice = (reason: unknown, failed: string): Notice => ({
   error: true,
-  notice: visualizeFailureScreenNotice(reason, failed),
+  notice: missingTargetMessage(reason) || fileDownloadFailureNotice(reason, failed),
 });
 
-/** A panel command asked from outside the panel (a chat card) that failed,
- *  reported as the panel reports its own. */
-export function reportVisualizeFailure(reason: unknown, failed: string): void {
-  showNoticeToast(visualizeFailureScreenNotice(reason, failed), { scope: 'visualize' });
+/** A panel command a chat card asked for that failed: a gone file is said in
+ *  the panel's body, anything else as the panel's own failures are. */
+export function reportVisualizeFailure(sessionId: string, reason: unknown, failed: string): void {
+  const file = missingTarget(reason);
+  if (file) showVisualizeMissing(sessionId, file);
+  else showNoticeToast(fileDownloadFailureNotice(reason, failed), { scope: 'visualize' });
 }
 
 /** Download pane `index` to this device (paired remote clients): inline

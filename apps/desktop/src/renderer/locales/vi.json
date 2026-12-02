@@ -2336,6 +2336,7 @@
   "File name results": "Kết quả theo tên tệp",
   "File not found (it may have been deleted or moved): {{file}}": "Không tìm thấy tệp (có thể đã bị xóa hoặc di chuyển): {{file}}",
   "File not found in the Project: {{file}}": "Không tìm thấy tệp trong Dự án: {{file}}",
+  "File not found.": "Không tìm thấy tệp.",
   "file path": "đường dẫn tệp",
   "File reading": "Đọc tệp",
   "File reading_done": "Đã đọc tệp",

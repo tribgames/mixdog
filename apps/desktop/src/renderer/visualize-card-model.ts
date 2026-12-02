@@ -13,6 +13,7 @@ import {
 } from '../shared/core-src/runtime/visualize-bridge/tool-meta.mjs';
 import type { TranscriptItem } from './desktop-types';
 import { t } from './i18n';
+import { isRemoteHostRenderer } from './remote-ui-projection';
 import { type SurfaceOwnerSources, surfaceOwnerChain } from './session-browser-policy';
 import { asRecord } from './text-format';
 import {
@@ -81,6 +82,9 @@ export interface VisualizeCardCall {
   pending: boolean;
   /** The file targets as the agent named them (1-3); empty for inline content. */
   targets: string[];
+  /** Outside-root absolute targets: match only a tab showing that exact path,
+   *  never a relative suffix under another root. */
+  exactTargets?: true;
   /** The direct-renderer content the agent opened (no files): what a closed
    *  card opens again from, with no agent turn. */
   content?: VisualizeInlineContent;
@@ -346,13 +350,24 @@ export function monogramHue(title: string): number {
   return hash;
 }
 
-const normalized = (path: string) => path.replace(/\\/g, '/').replace(/^\.\//, '');
-/** Same file: equal, or one is the other's project-relative tail (a remote
- *  client sees cwd-relative targets where the agent may have named absolute ones). */
-export function sameTarget(a: string, b: string): boolean {
-  const left = normalized(a);
-  const right = normalized(b);
-  return left === right || left.endsWith(`/${right}`) || right.endsWith(`/${left}`);
+const normalized = (path: string) => path.replace(/\\/g, '/').replace(/^\.\/(?!\/)/, '');
+const isWindowsDrive = (path: string) => /^[a-z]:\//i.test(path);
+/** Same file: equal (case-insensitively on Windows drive paths), or — unless
+ *  `exact` — one is the other's project-relative tail (a remote client sees
+ *  cwd-relative targets where the agent may have named absolute ones). An
+ *  `exact` file lies outside the session's folder, which a remote client sees
+ *  by its bare name only. */
+export function sameTarget(a: string, b: string, exact = false): boolean {
+  let left = normalized(a);
+  let right = normalized(b);
+  if (isWindowsDrive(left) || isWindowsDrive(right)) {
+    left = left.toLowerCase();
+    right = right.toLowerCase();
+  }
+  if (left === right) return true;
+  const tail = left.endsWith(`/${right}`) || right.endsWith(`/${left}`);
+  if (!exact) return tail;
+  return tail && isRemoteHostRenderer() && !(left.includes('/') && right.includes('/'));
 }
 
 /** The files `calls` showed as visualize cards (finished opens only): a
@@ -374,8 +389,9 @@ function showsCall(tab: VisualizeTabView, call: VisualizeCardCall): boolean {
     const shown = live[0]?.inline;
     return live.length === 1 && shown?.kind === call.content.kind && shown.title === call.content.title;
   }
+  const exact = Boolean(call.exactTargets);
   // A preview's one file may be one pane of a side-by-side tab.
-  return showsTargets(live, call.targets) || Boolean(call.preview && holdsTarget(live, call.targets));
+  return showsTargets(live, call.targets, exact) || Boolean(call.preview && holdsTarget(live, call.targets, exact));
 }
 
 /** The live panes; a tab stepped back to a kept version shows only that
@@ -385,8 +401,8 @@ export function livePanes(tab: VisualizeTabView): VisualizeTabView['panes'] {
   return current.length ? current : tab.panes;
 }
 
-function holdsTarget(live: VisualizeTabView['panes'], targets: readonly string[]): boolean {
-  return targets.length === 1 && live.some((pane) => sameTarget(pane.target, targets[0]));
+function holdsTarget(live: VisualizeTabView['panes'], targets: readonly string[], exact = false): boolean {
+  return targets.length === 1 && live.some((pane) => sameTarget(pane.target, targets[0], exact));
 }
 
 /** The live panel tab a card stands for: its id, showing the same files;
@@ -413,8 +429,8 @@ export function visualizeCardVersionTarget(
   return version;
 }
 
-function showsTargets(live: VisualizeTabView['panes'], targets: readonly string[]): boolean {
-  return live.length === targets.length && live.every((pane, index) => sameTarget(pane.target, targets[index]));
+function showsTargets(live: VisualizeTabView['panes'], targets: readonly string[], exact = false): boolean {
+  return live.length === targets.length && live.every((pane, index) => sameTarget(pane.target, targets[index], exact));
 }
 
 /** The live panel tab showing exactly the files `targets` (a preview tile's
@@ -422,12 +438,13 @@ function showsTargets(live: VisualizeTabView['panes'], targets: readonly string[
  *  null when none does. */
 export function visualizeTabForTargets(
   state: VisualizeSessionState,
-  targets: readonly string[]
+  targets: readonly string[],
+  exact = false
 ): VisualizeTabView | null {
   if (!targets.length) return null;
   return (
-    state.tabs.find((tab) => showsTargets(livePanes(tab), targets)) ??
-    state.tabs.find((tab) => holdsTarget(livePanes(tab), targets)) ??
+    state.tabs.find((tab) => showsTargets(livePanes(tab), targets, exact)) ??
+    state.tabs.find((tab) => holdsTarget(livePanes(tab), targets, exact)) ??
     null
   );
 }

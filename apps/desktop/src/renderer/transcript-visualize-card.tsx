@@ -160,7 +160,7 @@ function openCall(sessionId: string, call: VisualizeCardCall): Promise<void> {
   const tabId = call.tabId || 'preview';
   return call.content
     ? reopenVisualizeContent(sessionId, tabId, call.content, call.label)
-    : reopenVisualizeTargets(sessionId, tabId, call.targets, call.label);
+    : reopenVisualizeTargets(sessionId, tabId, call.targets, call.label, { exact: call.exactTargets });
 }
 
 function tileState(closed: boolean, newest: boolean): string {
@@ -287,7 +287,7 @@ function VisualizeTurnCard({
           await openCall(sessionId, call);
         } catch (reason) {
           const name = callTitle(call, visualizeCardTab(visualizeStateFor(sessionId), call));
-          reportVisualizeFailure(reason, t("Couldn't open {{name}}.", { name }));
+          reportVisualizeFailure(sessionId, reason, t("Couldn't open {{name}}.", { name }));
           return;
         }
       }
@@ -620,8 +620,9 @@ function useTurnPreviews({
         id: `preview:${checkpointId}:${file.path}`,
         pending: false,
         targets: [file.target],
+        ...(file.outside ? { exactTargets: true as const } : {}),
         label: previewFileLabel(file.path),
-        tabId: visualizeTabForTargets(state, [file.target])?.id ?? '',
+        tabId: visualizeTabForTargets(state, [file.target], Boolean(file.outside))?.id ?? '',
         at,
         preview: true,
         ...(file.badge ? { badge: file.badge } : {}),
@@ -658,7 +659,13 @@ function useTurnPreviews({
         ? turnPreviewFiles(reply.files, reply.root, opened, replyText, splitSurfaced(surfacedKey))
         : [];
     const order = turnPreviewOpenOrder(read);
-    if (order.length) void openTurnPreviews(sessionId, order, { reveal: !agentOpens });
+    const exactTargets = new Set(read.filter((preview) => preview.outside).map((preview) => preview.target));
+    if (order.length) {
+      void openTurnPreviews(sessionId, order, {
+        reveal: !agentOpens,
+        ...(exactTargets.size ? { exactTargets } : {}),
+      });
+    }
   }, [settled, reply, changesSession, checkpointId, opened, replyText, surfacedKey, sessionId, agentOpens]);
   return { calls, marked, visualized, reading };
 }

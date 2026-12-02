@@ -2492,6 +2492,7 @@
   "File name results": "Результаты по имени файла",
   "File not found (it may have been deleted or moved): {{file}}": "Файл не найден (возможно, удалён или перемещён): {{file}}",
   "File not found in the Project: {{file}}": "Файл не найден в проекте: {{file}}",
+  "File not found.": "Файл не найден.",
   "file path": "путь к файлу",
   "File reading": "Чтение файлов",
   "File reading_done": "Файлы прочитаны",

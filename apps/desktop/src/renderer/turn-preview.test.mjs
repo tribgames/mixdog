@@ -2,9 +2,10 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import React, { act } from 'react';
 import { installTestDom, toolModulesSource } from './test-support/test-dom.mjs';
-import { TurnChangesContext } from './TurnChangesCard.tsx';
+import { TurnChangesContext, TurnRowsContext } from './TurnChangesCard.tsx';
+import { MarkdownProjectContext } from './MarkdownLink.tsx';
 import { PreviewedTurnChangesCard, ToolVisualizeCards } from './transcript-visualize-card.tsx';
-import { resetTurnChangesCache } from './turn-changes-model.ts';
+import { resetTurnChangesCache, turnChangeOpenPath } from './turn-changes-model.ts';
 import { versionProducedAt } from '../shared/visualize.ts';
 import { linkedLocalPaths } from './markdown-plugins.ts';
 import { preloadAgentPool } from './agent-activity-model.ts';
@@ -976,4 +977,203 @@ test('more than six tiles page at the card’s bottom-right', async (t) => {
   assert.equal(view.qa('.transcript-visualize-tile').length, 2);
   assert.equal(view.q('.transcript-visualize-page-label').textContent, '2 / 2');
   assert.equal(view.qa('.transcript-visualize-page')[1].disabled, true);
+});
+
+test('outside-root absolute file opens its own path; old relative outside-root record opens nothing', async (t) => {
+  const worktreeFile = 'D:/worktrees/feat/docs/preview.html';
+  const outsideAbs = file(worktreeFile, 'A', {
+    revertable: false,
+    outside: true,
+    reason: 'file is outside the recorded root',
+  });
+  const previewsByRelLink = turnPreviewFiles([outsideAbs], ROOT, [], 'See [preview](docs/preview.html).');
+  assert.deepEqual(
+    previewsByRelLink.map((p) => [p.path, p.target, p.kind, p.badge]),
+    [[worktreeFile, worktreeFile, 'html', 'new']],
+    'linked by its relative path, the preview opens the recorded absolute path, never joined onto the lead root'
+  );
+  const previewsByAbsLink = turnPreviewFiles([outsideAbs], ROOT, [], `See [preview](${worktreeFile}).`);
+  assert.deepEqual(turnPreviewOpenOrder(previewsByAbsLink), [worktreeFile]);
+
+  // Mounted preview card + changed-files card: clicking the tile opens the worktree file,
+  // and the changed-files card does not duplicate it.
+  const view = await mountTurn(t, {
+    files: [outsideAbs, file('src/app.ts')],
+    replyText: 'See [preview](docs/preview.html).',
+  });
+  const tiles = view.qa('.transcript-visualize-tile');
+  assert.deepEqual(
+    tiles.map((tile) => tile.querySelector('b').textContent),
+    ['preview.html']
+  );
+  assert.equal(view.q('.turn-changes-card').dataset.fileCount, '1');
+  await view.click(tiles[0]);
+  assert.deepEqual(view.commands, [
+    { sessionId: 's1', tabId: 'preview', action: 'reopen', targets: [worktreeFile], label: 'preview.html' },
+  ]);
+
+  // An old record already written with the relative name for an outside-root file must never
+  // resolve onto the lead root and open a wrong file.
+  const legacyByReason = file('docs/preview.html', 'A', {
+    revertable: false,
+    reason: 'file is outside the recorded root',
+  });
+  const legacyByFlag = file('assets/big.png', 'A', {
+    revertable: false,
+    outside: true,
+    reason: 'binary/large file content was not captured',
+  });
+  assert.equal(turnChangeOpenPath(legacyByReason), null);
+  assert.equal(turnChangeOpenPath(legacyByFlag), null);
+  assert.deepEqual(
+    turnPreviewFiles(
+      [legacyByReason, legacyByFlag],
+      ROOT,
+      [],
+      'See [preview](docs/preview.html) and [img](assets/big.png).'
+    ),
+    []
+  );
+});
+
+test('a live lead tab with the same relative path never hijacks an outside-root preview tile', async (t) => {
+  const worktreeFile = 'D:/worktrees/feat/docs/preview.html';
+  const outsideAbs = file(worktreeFile, 'A', {
+    revertable: false,
+    outside: true,
+    reason: 'file is outside the recorded root',
+  });
+  // Lead already has a live tab showing the same relative path under the lead project.
+  showTabs([{ id: 'v-lead', label: 'preview.html', revision: 1, panes: [{ target: 'docs/preview.html' }] }]);
+  const view = await mountTurn(t, {
+    files: [outsideAbs],
+    replyText: 'See [preview](docs/preview.html).',
+  });
+  const tiles = view.qa('.transcript-visualize-tile');
+  assert.equal(tiles.length, 1);
+  await view.click(tiles[0]);
+  assert.deepEqual(
+    view.commands,
+    [{ sessionId: 's1', tabId: 'preview', action: 'reopen', targets: [worktreeFile], label: 'preview.html' }],
+    'clicking opens the exact worktree file instead of revealing the lead tab'
+  );
+
+  // Once a tab showing the exact worktree file is live, clicking reveals that tab instead of reopening.
+  await act(async () =>
+    showTabs([
+      { id: 'v-lead', label: 'preview.html', revision: 1, panes: [{ target: 'docs/preview.html' }] },
+      { id: 'v-worktree', label: 'preview.html', revision: 1, panes: [{ target: worktreeFile }] },
+    ])
+  );
+  await settle();
+  view.commands.length = 0;
+  await view.click(view.qa('.transcript-visualize-tile')[0]);
+  assert.equal(visualizeStateFor('s1').active, 'v-worktree');
+  assert.deepEqual(
+    view.commands,
+    [{ sessionId: 's1', tabId: 'v-worktree', action: 'activate' }],
+    'activates the exact worktree tab'
+  );
+});
+
+test('before the authoritative turn-changes read arrives, a fallback tile for another-cwd write opens the worktree path', async (t) => {
+  resetTurnChangesCache();
+  resetTurnPreviews();
+  resetVisualizeCardMemory();
+  resetVisualizePanelMemory();
+  resyncVisualizeStates([]);
+  const worktree = 'D:/worktrees/feat';
+  const worktreeFile = `${worktree}/docs/preview.html`;
+  // Lead tab with the same relative path must not hijack the fallback tile either.
+  showTabs([{ id: 'v-lead', label: 'preview.html', revision: 1, panes: [{ target: 'docs/preview.html' }] }]);
+  const { dom, document, root } = installTestDom(t, {
+    expose: ['HTMLElement', 'Node', 'Event', 'MouseEvent', 'CustomEvent'],
+    rootId: 'root',
+  });
+  t.after(() => resyncVisualizeStates([]));
+  const commands = [];
+  let resolveChanges;
+  dom.window.mixdogDesktop = {
+    invokeCapability: () => new Promise((resolve) => (resolveChanges = (value) => resolve({ value }))),
+    visualizeCommand: async (command) => {
+      commands.push(command);
+    },
+  };
+  const writeItem = {
+    id: 'w1',
+    kind: 'tool',
+    name: 'write',
+    cwd: worktree,
+    args: { file_path: 'docs/preview.html', content: '<h1>worktree</h1>\n' },
+    result: 'Created docs/preview.html',
+    status: 'done',
+    completedAt: 10,
+  };
+  const rows = [
+    { _tag: 'UserMessage', key: 'u1', turnKey: 'turn:1', item: { kind: 'user', id: 'cp', text: 'make preview' } },
+    { _tag: 'ToolActivity', key: 't1', turnKey: 'turn:1', items: [writeItem] },
+    {
+      _tag: 'AssistantPart',
+      key: 'a1',
+      turnKey: 'turn:1',
+      item: { kind: 'assistant', id: 'a1', text: 'See [preview](docs/preview.html).' },
+      turnChanges: { checkpointId: 'cp', boundary: 'd1', trailing: false },
+    },
+  ];
+  const turnChanges = { checkpointId: 'cp', boundary: 'd1', trailing: false };
+  await act(async () => {
+    root.render(
+      h(
+        MarkdownProjectContext.Provider,
+        { value: ROOT },
+        h(
+          TurnRowsContext.Provider,
+          { value: () => rows },
+          h(
+            TurnChangesContext.Provider,
+            { value: { sessionId: 's1', busy: false, turnRunning: false, onOpenSessionDiff() {}, onOpenFile() {} } },
+            h(ToolVisualizeCards, {
+              items: [writeItem],
+              sessionId: 's1',
+              turnChanges,
+              replyText: 'See [preview](docs/preview.html).',
+              surfacedBefore: [],
+              endTurnKey: 'turn:1',
+            })
+          )
+        )
+      )
+    );
+  });
+  await settle();
+  const tile = document.querySelector('.transcript-visualize-tile');
+  assert.ok(tile, 'fallback tile renders before getTurnChanges resolves');
+  await act(async () => {
+    tile.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
+  });
+  assert.deepEqual(
+    commands,
+    [{ sessionId: 's1', tabId: 'preview', action: 'reopen', targets: [worktreeFile], label: 'preview.html' }],
+    'fallback tile opens the worktree file, never the lead-root path or lead tab'
+  );
+  // Resolving the authoritative read keeps the tile bound to the exact worktree file.
+  await act(async () =>
+    resolveChanges({
+      status: 'ready',
+      checkpointId: 'cp',
+      revision: 1,
+      root: ROOT,
+      files: [file(worktreeFile, 'A', { revertable: false, outside: true, reason: 'file is outside the recorded root' })],
+      canUndo: false,
+      canReapply: false,
+    })
+  );
+  await settle();
+  commands.length = 0;
+  await act(async () => {
+    document.querySelector('.transcript-visualize-tile').dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
+  });
+  assert.deepEqual(commands, [
+    { sessionId: 's1', tabId: 'preview', action: 'reopen', targets: [worktreeFile], label: 'preview.html' },
+  ]);
 });

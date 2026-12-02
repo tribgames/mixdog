@@ -2388,6 +2388,7 @@
   "File name results": "Ergebnisse nach Dateiname",
   "File not found (it may have been deleted or moved): {{file}}": "Datei nicht gefunden (möglicherweise gelöscht oder verschoben): {{file}}",
   "File not found in the Project: {{file}}": "Datei im Projekt nicht gefunden: {{file}}",
+  "File not found.": "Datei nicht gefunden.",
   "file path": "Dateipfad",
   "File reading": "Dateien lesen",
   "File reading_done": "Dateien gelesen",
