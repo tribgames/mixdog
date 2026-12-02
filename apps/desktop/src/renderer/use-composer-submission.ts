@@ -20,6 +20,7 @@ import { t } from './i18n';
 import { composerSubmitErrorText } from './composer-submit-error';
 import { requestOpenModelPicker } from './model-picker-event';
 import { recognisedAgentRoomSlash, recognisedSlashSpan } from './slash-commands';
+import { consumeReplyQuotes, draftWithReplyQuotes, replyQuotesFor } from './reply-quotes';
 import { registerSentImages } from './transcript-metrics';
 import { MAX_SUBMIT_TEXT_LENGTH, type ComposerAttachment } from './composer-support';
 import {
@@ -345,10 +346,14 @@ export function useComposerSubmission({
     ) => {
       const origin = routeRef.current;
       const editorDraft = textarea.current?.value ?? draftRef.current;
-      const submittedDraft = submitted?.draft ?? editorDraft;
+      const typedDraft = submitted?.draft ?? editorDraft;
       const submittedAttachments = [...attachmentsRef.current];
-      const text = (slashOverride || submittedDraft).trim();
-      const slashCommand = plainText ? recognisedAgentRoomSlash(text) : recognisedSlashSpan(text) !== null;
+      const typed = (slashOverride || typedDraft).trim();
+      const slashCommand = plainText ? recognisedAgentRoomSlash(typed) : recognisedSlashSpan(typed) !== null;
+      // Passages quoted from a reply lead the message that answers them (never a slash command).
+      const quotes = slashCommand ? [] : replyQuotesFor(sessionId);
+      const submittedDraft = draftWithReplyQuotes(quotes, typedDraft);
+      const text = slashCommand ? typed : submittedDraft.trim();
       // An attachment still reading would be left out of the message. Keep the
       // draft in place and say so; the user sends once the chip has landed.
       if (!slashCommand && pendingLoads.current > 0 && !transitioningRef.current) {
@@ -492,6 +497,7 @@ export function useComposerSubmission({
         if (accepted === true) {
           // Sent: the chips go, and the pages drop their markers.
           if (hasFeedback && sessionId) consumeVisualizeFeedback(sessionId, feedback);
+          if (quotes.length && sessionId) consumeReplyQuotes(sessionId, quotes);
           registerSentAttachments(submissionId, sentAttachmentData(committedAttachments));
           if (selectedSkill) onSkillSubmitted?.(selectedSkill);
           resolveComposerSubmissionRecovery(submissionId);

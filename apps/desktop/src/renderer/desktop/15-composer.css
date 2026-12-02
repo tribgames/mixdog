@@ -3908,21 +3908,10 @@ button.attachment-card-file {
   gap: 8px;
   padding: 0 6px 0 12px;
 }
-/* The tag trails the question; the actions sit at the far end. */
-.btw-tag {
-  flex: none;
-  margin-inline-end: auto;
-  padding: 1px 6px;
-  border-radius: var(--mx-radius-sm);
-  font-size: var(--mx-font-meta);
-  font-weight: var(--mx-weight-medium);
-  line-height: var(--mx-line-meta);
-  color: var(--mx-accent);
-  background: color-mix(in srgb, var(--mx-accent) 12%, transparent);
-}
-/* Question and answer read on the transcript's prose tier (.message-body). */
+/* Question and answer read on the transcript's prose tier (.message-body).
+   The question takes the row; the actions sit at the far end. */
 .btw-question {
-  flex: 0 1 auto;
+  flex: 1 1 auto;
   min-width: 0;
   overflow: hidden;
   font-family: var(--mx-font-prose);
@@ -4021,8 +4010,131 @@ html[data-mixdog-mobile-tabs] .composer-paste-dialog textarea {
 .btw-body .markdown > :last-child {
   margin-bottom: 0;
 }
-.btw-body[data-error] {
+.btw-failed {
   color: var(--mx-danger);
+}
+/* A side chat's passage and its later questions: muted runs between the answers. */
+.btw-quote,
+.composer-quote blockquote,
+.message.user .message-body .message-quote {
+  margin: 0;
+  padding: 0 0 0 12px;
+  border-left: 3px solid var(--mx-border);
+  color: var(--mx-text-muted);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: keep-all;
+}
+.btw-quote {
+  margin-bottom: 8px;
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+}
+.btw-turn {
+  margin-bottom: 14px;
+}
+.btw-asked {
+  margin: 0 0 6px;
+  color: var(--mx-text-muted);
+}
+.btw-reply {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 8px 8px;
+  padding: 0 4px 0 10px;
+  border-radius: var(--mx-radius-md);
+  box-shadow: inset 0 0 0 var(--mx-hairline) var(--mx-border);
+}
+.btw-reply input,
+.reply-selection-ask input {
+  flex: 1;
+  min-width: 0;
+  height: 32px;
+  padding: 0;
+  font-family: var(--mx-font-prose);
+  font-size: var(--mx-font-ui);
+  color: var(--mx-text);
+  background: transparent;
+  border: 0;
+  outline: 0;
+}
+.btw-reply input::placeholder,
+.reply-selection-ask input::placeholder {
+  color: var(--mx-text-muted);
+}
+.btw-reply-send,
+.reply-selection-send {
+  width: 24px;
+  height: 24px;
+  display: grid;
+  flex: none;
+  place-items: center;
+  padding: 0;
+  color: var(--mx-bg-base);
+  background: var(--mx-text);
+  border: 0;
+  border-radius: 50%;
+  cursor: pointer;
+}
+.btw-reply-send:disabled,
+.reply-selection-send:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+/* The passages the next message quotes, above its text. */
+.composer-quotes {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 12px 10px 0 16px;
+  list-style: none;
+}
+.composer-quote {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+.composer-quote blockquote {
+  flex: 1;
+  min-width: 0;
+  display: -webkit-box;
+  overflow: hidden;
+  font-family: var(--mx-font-prose);
+  font-size: var(--mx-font-ui);
+  line-height: 22px;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+.composer-quote-remove {
+  width: 24px;
+  height: 24px;
+  display: grid;
+  flex: none;
+  place-items: center;
+  padding: 0;
+  color: var(--mx-text-muted);
+  background: transparent;
+  border: 0;
+  border-radius: var(--mx-radius-md);
+  cursor: pointer;
+}
+.composer-quote-remove:hover,
+.composer-quote-remove:focus-visible {
+  color: var(--mx-text);
+  background: var(--mx-hover);
+  outline: 0;
+}
+.message.user .message-body .message-quote {
+  margin-bottom: 6px;
+}
+html[data-mixdog-mobile-tabs] .composer-quote-remove {
+  width: var(--mx-touch, 44px);
+  height: var(--mx-touch, 44px);
+  margin: -10px -10px -10px 0;
 }
 .btw-pending {
   display: inline-flex;

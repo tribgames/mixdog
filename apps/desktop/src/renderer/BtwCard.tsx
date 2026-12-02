@@ -1,6 +1,6 @@
 // /btw card: docked directly above the composer, transient, never part of the
 // transcript. State comes from btw-side-question.ts.
-import { Check, Copy, RotateCcw, X } from 'lucide-react';
+import { ArrowUp, Check, Copy, RotateCcw, X } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { type BtwCardState, createBtwController } from './btw-side-question';
 import { errorMessageText } from './ErrorNotice';
@@ -87,11 +87,17 @@ export function useBtwCard(sessionId: string | undefined, active: boolean, block
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
   }, [api, open, active, blocked]);
-  const ask = useCallback((id: string, question: string) => void api.ask(id, question), [api]);
+  const ask = useCallback((id: string, question: string, quote?: string) => void api.ask(id, question, quote), [api]);
+  const followUp = useCallback(
+    (question: string) => {
+      if (sessionId) void api.followUp(sessionId, question);
+    },
+    [api, sessionId]
+  );
   const retry = useCallback(() => {
     if (sessionId) void api.retry(sessionId);
   }, [api, sessionId]);
-  return { card, ask, retry, close: api.close };
+  return { card, ask, followUp, retry, close: api.close };
 }
 
 const NO_REQUEST_NOTICE = 'Send a message first, then try /btw.';
@@ -139,24 +145,67 @@ function CopyAnswerButton({ text }: { text: string }) {
   );
 }
 
-export function BtwCard({ card, onClose, onRetry }: { card: BtwCardState; onClose(): void; onRetry(): void }) {
+/** The field under an answer that asks on in the same side chat. */
+function FollowUpField({ onAsk }: { onAsk(question: string): void }) {
+  const [draft, setDraft] = useState('');
+  const question = draft.trim();
+  return (
+    <form
+      className="btw-reply"
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (!question) return;
+        setDraft('');
+        onAsk(question);
+      }}
+    >
+      <input
+        type="text"
+        value={draft}
+        aria-label={t('Ask a follow-up')}
+        placeholder={t('Ask a follow-up')}
+        onChange={(event) => setDraft(event.target.value)}
+      />
+      <button type="submit" className="btw-reply-send" aria-label={t('Send')} disabled={!question}>
+        <ArrowUp size={14} aria-hidden="true" />
+      </button>
+    </form>
+  );
+}
+
+export function BtwCard({
+  card,
+  onClose,
+  onRetry,
+  onFollowUp,
+}: {
+  card: BtwCardState;
+  onClose(): void;
+  onRetry(): void;
+  onFollowUp?(question: string): void;
+}) {
   const phone = usePhoneSurfaceMarked();
   const pending = card.status === 'pending';
   const failed = card.status === 'failed';
   const answer = card.status === 'answered' ? sideMessage(card.text) : null;
   const answerReady = useAnswerReady(answer);
   const bodyRef = useMoreBelow();
+  const earlier = card.earlier ?? [];
+  // The newest exchange is the one being read: each ask brings it into view.
+  useEffect(() => {
+    const node = bodyRef.current;
+    if (node && earlier.length) node.scrollTop = node.scrollHeight;
+  }, [bodyRef, earlier.length]);
   let closeTooltip: string;
   if (pending) closeTooltip = t('Cancel');
   else if (failed) closeTooltip = t('Esc to close');
   else closeTooltip = t('Esc to close · not saved to the conversation');
   return (
-    <section className="btw-card" data-status={card.status} aria-label={t('Side question')}>
+    <section className="btw-card" data-status={card.status} aria-label={t('Side chat')}>
       <div className="btw-head">
-        <span className="btw-question" title={card.question}>
-          {card.question}
+        <span className="btw-question" title={(earlier[0] ?? card).question}>
+          {(earlier[0] ?? card).question}
         </span>
-        <span className="btw-tag">btw</span>
         {card.status === 'answered' && <CopyAnswerButton text={card.text} />}
         {failed && (
           <button
@@ -179,20 +228,37 @@ export function BtwCard({ card, onClose, onRetry }: { card: BtwCardState; onClos
           <X size={14} aria-hidden="true" />
         </button>
       </div>
-      <div ref={bodyRef} className="btw-body" data-error={failed || undefined} role={pending ? 'status' : undefined}>
+      <div ref={bodyRef} className="btw-body" role={pending ? 'status' : undefined}>
+        {earlier.map((turn, index) => (
+          // biome-ignore lint/suspicious/noArrayIndexKey: the exchanges of a side chat only ever grow at the end.
+          <div key={index} className="btw-turn">
+            {index > 0 && <p className="btw-asked">{turn.question}</p>}
+            {turn.quote && <blockquote className="btw-quote">{turn.quote}</blockquote>}
+            <div className="markdown">
+              <MarkdownBody text={sideMessage(turn.text)} copyControl={CopyControl} />
+            </div>
+          </div>
+        ))}
+        {earlier.length > 0 && <p className="btw-asked">{card.question}</p>}
+        {card.quote && <blockquote className="btw-quote">{card.quote}</blockquote>}
         {(pending || (answer !== null && !answerReady)) && (
           <span className="btw-pending">
             <ProgressSpinner size={12} />
             {phone ? t('Answering…') : t('Answering… · Esc to cancel')}
           </span>
         )}
-        {failed && <FailureNotice error={card.error} />}
+        {failed && (
+          <span className="btw-failed">
+            <FailureNotice error={card.error} />
+          </span>
+        )}
         {answer !== null && answerReady && (
           <div className="markdown">
             <MarkdownBody text={answer} copyControl={CopyControl} />
           </div>
         )}
       </div>
+      {onFollowUp && answer !== null && answerReady && <FollowUpField onAsk={onFollowUp} />}
     </section>
   );
 }

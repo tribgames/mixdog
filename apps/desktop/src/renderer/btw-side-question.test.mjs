@@ -135,6 +135,46 @@ test('a new ask replaces a pending card, cancelling it', async () => {
   assert.equal(controller.current().text, 'fresh');
 });
 
+test('a side chat about a passage sends the passage with the question', async () => {
+  const { controller, calls, pending } = harness();
+  const done = controller.ask('s1', 'why?', 'line one\nline two');
+  assert.deepEqual(calls[0].args, ['About this passage of the conversation:\n> line one\n> line two\n\nwhy?']);
+  pending[0].resolve({ text: 'because' });
+  await done;
+  assert.equal(controller.current().quote, 'line one\nline two');
+});
+
+test('a follow-up carries the side chat so far and keeps it on the card', async () => {
+  const { controller, calls, pending } = harness();
+  const first = controller.ask('s1', 'why?', 'the passage');
+  pending[0].resolve({ text: 'because' });
+  await first;
+  const second = controller.followUp('s1', 'and then?');
+  assert.deepEqual(calls.at(-1).args, [
+    'This side chat so far:\n> the passage\nQ: why?\nA: because\n\nFollow-up question: and then?',
+  ]);
+  assert.equal(controller.current().status, 'pending');
+  pending[1].resolve({ text: 'it ends' });
+  await second;
+  assert.deepEqual(controller.current(), {
+    question: 'and then?',
+    earlier: [{ question: 'why?', quote: 'the passage', text: 'because' }],
+    status: 'answered',
+    text: 'it ends',
+    error: '',
+  });
+});
+
+test('a follow-up waits for the answer it follows', async () => {
+  const { controller, calls, pending } = harness();
+  const first = controller.ask('s1', 'why?');
+  await controller.followUp('s1', 'too early');
+  assert.equal(calls.length, 1);
+  assert.equal(controller.current().question, 'why?');
+  pending[0].resolve({ text: 'because' });
+  await first;
+});
+
 test('closing an answered card does not call cancelSide', async () => {
   const { controller, calls, pending } = harness();
   const done = controller.ask('s1', 'q');

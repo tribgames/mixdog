@@ -11,6 +11,7 @@ import {
   MarkdownProjectContext,
   MarkdownSessionContext,
 } from './MarkdownLink';
+import { ReplySelectionMenu } from './ReplySelectionMenu';
 import { TranscriptDevicesContext, TranscriptViewerDeviceContext } from './transcript-row';
 import type { TranscriptRowModel } from './transcript-rows';
 import { useScrollProgress } from './scroll-progress';
@@ -315,6 +316,14 @@ export function ConversationTranscript({
           {!draftMode && routeSessionId && <ImageCheckStatus key={routeSessionId} sessionId={routeSessionId} />}
         </div>
       </div>
+      {!draftMode && routeSessionId && (
+        <ReplySelectionMenu
+          key={routeSessionId}
+          viewport={viewport}
+          sessionId={routeSessionId}
+          sideChat={!agentMode}
+        />
+      )}
       {itemCount > 0 && <JumpToLatestButton visible={follow.showJump} onJump={timeline.jumpToLatest} />}
       {cover}
     </div>

@@ -112,6 +112,8 @@ import {
 } from './composer-room-ask';
 import { useComposerRoomTags } from './use-composer-room-tags';
 import { useVisualizeFeedback, visualizeFeedbackPending } from './visualize-feedback-store';
+import { ReplyQuoteBlocks } from './ReplyQuoteBlocks';
+import { onSideChatRequest, useReplyQuotes } from './reply-quotes';
 
 // Perf diagnostics (MIXDOG_DESKTOP_PERF=1): keystroke→paint latency, logged
 // only when a frame is actually slow.
@@ -798,6 +800,13 @@ export const Composer = memo(function Composer(props: ComposerProps) {
   useEffect(() => setEditingPasteId(null), [identityScope, paneActive]);
   const editingPaste = attachments.find((attachment) => attachment.id === editingPasteId);
   const btw = useBtwCard(sessionId, paneActive, selector.open || slash.open || mention.open || skillMention.open);
+  const askSide = btw.ask;
+  useEffect(() => {
+    if (!sessionId || !paneActive) return;
+    return onSideChatRequest((request) => {
+      if (request.sessionId === sessionId) askSide(sessionId, request.question, request.quote);
+    });
+  }, [sessionId, paneActive, askSide]);
   const suggestion = useNextMessageSuggestion({
     sessionId: draftMode || agentMode ? undefined : sessionId,
     turnBusy,
@@ -975,7 +984,9 @@ export const Composer = memo(function Composer(props: ComposerProps) {
   }, [draft, attachments]);
   // Pins and picks queued from the session's visualize panel make a message
   // sendable on their own.
-  const feedbackPending = visualizeFeedbackPending(useVisualizeFeedback(sessionId));
+  // Passages quoted from a reply do the same.
+  const quotesPending = useReplyQuotes(sessionId).length > 0;
+  const feedbackPending = visualizeFeedbackPending(useVisualizeFeedback(sessionId)) || quotesPending;
   const onSubmit = (event: FormEvent) => {
     event.preventDefault();
     void send('', 'form-submit');
@@ -1141,7 +1152,7 @@ export const Composer = memo(function Composer(props: ComposerProps) {
   return (
     <>
       <ComposerBanners draggingFiles={draggingFiles} transitioning={transitioning} dropTarget={dropTargetRef.current} />
-      {btw.card && <BtwCard card={btw.card} onClose={btw.close} onRetry={btw.retry} />}
+      {btw.card && <BtwCard card={btw.card} onClose={btw.close} onRetry={btw.retry} onFollowUp={btw.followUp} />}
       {/* The phone's pickers line keeps its height after the first message,
           so the card below it never moves when the chat starts. */}
       {phone && !agentMode && <div className="composer-context-line">{contextBar}</div>}
@@ -1228,6 +1239,7 @@ export const Composer = memo(function Composer(props: ComposerProps) {
             onOpenFile={onOpenFile}
           />
         )}
+        <ReplyQuoteBlocks sessionId={draftMode ? undefined : sessionId} />
         <VisualizeFeedbackCards sessionId={sessionId} />
         {editingPaste && (
           <ComposerPastedTextDialog

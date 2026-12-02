@@ -57,6 +57,7 @@ import { HeldRequestCard } from './ApprovalCard';
 import { AgentTaskLine } from './agent-task-line';
 import { MessageReactions, messageReactionsOf } from './message-reactions';
 import { asRecord } from './text-format';
+import { splitLeadingQuotes } from './reply-quotes';
 
 export { routineNoticeText };
 export { loadAttachmentThumbnail, ReturnedAttachments } from './transcript-attachments';
@@ -591,6 +592,8 @@ export const TranscriptRow = memo(
     const { attachedImages, markerChips, pastedFold, fileFold, tweaksFold } = user
       ? foldUserContent(item, text, pastedTexts)
       : NO_USER_FOLD;
+    // The passages a message quotes from a reply lead it as `> ` blocks.
+    const sent = splitLeadingQuotes(tweaksFold.text);
     const appliedSkills = user ? appliedSkillsOf(item) : [];
     const reactions = user ? messageReactionsOf(item) : [];
     const originalMissingNote = user ? originalImagesMissingText(item.originalImagesMissing) : null;
@@ -625,9 +628,15 @@ export const TranscriptRow = memo(
           {(!user || tweaksFold.text || tweaksFold.lines.length > 0) && (
             // biome-ignore lint/a11y/noStaticElementInteractions: only suppresses native drag; the body is not an interactive control.
             <div className="message-body" onDragStart={(event) => event.preventDefault()}>
+              {sent.quotes.map((quote, index) => (
+                // biome-ignore lint/suspicious/noArrayIndexKey: quotes are parsed from a sent message and never reorder.
+                <blockquote key={`quote-${index}`} className="message-quote">
+                  {quote}
+                </blockquote>
+              ))}
               {user &&
-                Boolean(tweaksFold.text) &&
-                splitInlinePastes(tweaksFold.text).map((part, index) =>
+                Boolean(sent.rest) &&
+                splitInlinePastes(sent.rest).map((part, index) =>
                   'paste' in part ? (
                     // biome-ignore lint/suspicious/noArrayIndexKey: parts are parsed from a sent message and never reorder.
                     <SentPasteBlock key={`paste-${index}`} text={pastedTexts[part.paste]} />

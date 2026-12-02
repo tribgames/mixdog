@@ -1,0 +1,27 @@
+// The composer's blocks for the passages its next message quotes.
+import { X } from 'lucide-react';
+import { t } from './i18n';
+import { removeReplyQuote, useReplyQuotes } from './reply-quotes';
+
+export function ReplyQuoteBlocks({ sessionId }: { sessionId?: string }) {
+  const quotes = useReplyQuotes(sessionId);
+  if (!sessionId || !quotes.length) return null;
+  return (
+    <ul className="composer-quotes" aria-label={t('Quoted text')}>
+      {quotes.map((quote, index) => (
+        <li key={quote} className="composer-quote">
+          <blockquote title={quote}>{quote}</blockquote>
+          <button
+            type="button"
+            className="composer-quote-remove"
+            aria-label={t('Remove quote')}
+            data-tooltip={t('Remove quote')}
+            onClick={() => removeReplyQuote(sessionId, index)}
+          >
+            <X size={14} aria-hidden="true" />
+          </button>
+        </li>
+      ))}
+    </ul>
+  );
+}
