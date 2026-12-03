@@ -3,9 +3,11 @@ import { useCallback, useRef, useState } from 'react';
 import { agentIdOfHomeSession } from '../shared/core-src/runtime/agent/orchestrator/session/agent-home.mjs';
 import { roomIdOfSession } from '../shared/core-src/runtime/agent/orchestrator/session/agent-room.mjs';
 import type { DesktopSessionSummary } from '../shared/contract';
+import { showErrorToast } from './desktop-toasts';
 import { t } from './i18n';
 import { notificationMenuItems } from './notification-controls';
 import { MxIcon } from './MxIcon';
+import { sessionProjectKey } from './project-catalog-cache';
 import type { ScmContextMenuItem, ScmContextMenuState } from './ScmContextMenu';
 import { sessionLabel } from './session-sidebar-rows';
 import type { ProjectSessionGroup } from './session-sidebar-sections';
@@ -98,11 +100,12 @@ export function projectMoveItems({
 export function sessionMenuItems(
   session: DesktopSessionSummary,
   rowKey: string,
-  actions: SessionMenuActions
+  actions: SessionMenuActions,
+  displayLabel = sessionLabel(session)
 ): ScmContextMenuItem[] {
   const { onOpenSessionInSplit, onInheritSession, onArchiveSession, onFavoriteSession, onAddProject } = actions;
   const { projectGroups, moveSession } = actions;
-  const label = sessionLabel(session);
+  const label = displayLabel;
   const archived = session.archived === true;
   const items: ScmContextMenuItem[] = [
     { id: 'open', label: t('Open'), onSelect: () => actions.onResumeSession(session.id) },
@@ -114,6 +117,34 @@ export function sessionMenuItems(
       onSelect: () => onOpenSessionInSplit(session.id, label),
     });
   }
+  const projectKey =
+    actions.sessionGroupKeys.get(session.id) ??
+    sessionProjectKey(session, actions.projectGroups.map((group) => group.key));
+  const projectName = actions.projectGroups.find((group) => group.key === projectKey)?.name ?? '';
+  const copy = (value: string) =>
+    void copyTextToClipboard(value).catch((error) => {
+      showErrorToast(t('Copy failed'), error);
+    });
+  const copyItems: ScmContextMenuItem[] = [
+    {
+      id: 'copy-session-name',
+      label: t('Session name'),
+      onSelect: () => copy(label),
+    },
+    {
+      id: 'copy-session-id',
+      label: t('Session ID'),
+      onSelect: () => copy(session.id),
+    },
+  ];
+  if (projectName) {
+    copyItems.push({
+      id: 'copy-project-name',
+      label: t('Project name'),
+      onSelect: () => copy(projectName),
+    });
+  }
+  items.push({ id: 'copy', label: t('Copy'), children: copyItems });
   // A bot's home chat and a room's log are named by the bot / room: a session
   // title edit would be overwritten (and is wrong), so they offer no Rename
   // here — the bot / room rows rename the real thing. Only archived ones list.
@@ -235,10 +266,12 @@ export function useSidebarMenus(actions: SessionMenuActions & ProjectMenuActions
   const [menuOriginId, setMenuOriginId] = useState('');
   const closeContextMenu = useCallback(() => setContextMenu(null), []);
   // One identity for the memoised rows; the menu reads the current actions.
-  const openSessionMenu = useStableEvent((session: DesktopSessionSummary, point: MenuPoint, rowKey: string) => {
-    setMenuOriginId(session.id);
-    setContextMenu({ label: sessionLabel(session), ...point, items: sessionMenuItems(session, rowKey, actions) });
-  });
+  const openSessionMenu = useStableEvent(
+    (session: DesktopSessionSummary, point: MenuPoint, rowKey: string, label: string) => {
+      setMenuOriginId(session.id);
+      setContextMenu({ label, ...point, items: sessionMenuItems(session, rowKey, actions, label) });
+    }
+  );
   const [projectRename, setProjectRename] = useState<ProjectRename | null>(null);
   const projectRenameRef = useRef(projectRename);
   projectRenameRef.current = projectRename;

@@ -941,6 +941,7 @@ test('right-click menus offer per-target actions for sessions and project folder
     assert.deepEqual(menuLabels(), [
       'Open',
       'Open in split pane',
+      'Copy',
       'Rename',
       'Fork session',
       'Add to favorites',
@@ -965,7 +966,7 @@ test('right-click menus offer per-target actions for sessions and project folder
     });
     const parkedRow = document.querySelector('.session-row[data-session-id="parked"]');
     await act(async () => rightClick(parkedRow));
-    assert.deepEqual(menuLabels(), ['Open', 'Open in split pane', 'Rename', 'Restore', 'Delete']);
+    assert.deepEqual(menuLabels(), ['Open', 'Open in split pane', 'Copy', 'Rename', 'Restore', 'Delete']);
     await act(async () => choose('Restore'));
     assert.deepEqual(calls.pop(), ['archive', 'parked', false]);
 
@@ -1000,6 +1001,215 @@ test('right-click menus offer per-target actions for sessions and project folder
     assert.deepEqual(calls.pop(), ['rename-project', 'C:/Work/Alpha', 'Alpha App']);
     assert.equal(folder.querySelector('.project-folder-rename'), null);
   } finally {
+    await act(async () => root.unmount());
+    restore();
+  }
+});
+
+test('session menu Copy submenu writes the displayed session values', async () => {
+  const { restore } = installDom();
+  const copied = [];
+  Object.defineProperty(navigator, 'clipboard', {
+    configurable: true,
+    value: {
+      async writeText(text) {
+        copied.push(text);
+      },
+    },
+  });
+  const { SessionSidebar } = await import('./session-sidebar.tsx');
+  const root = createRoot(document.getElementById('root'));
+  const row = (id, fields = {}) => ({
+    id,
+    title: id,
+    preview: '',
+    updatedAt: 1,
+    activityAt: 1,
+    messageCount: 1,
+    cwd: '',
+    classification: 'task',
+    projectPath: null,
+    working: false,
+    ...fields,
+  });
+  const rightClick = (element) =>
+    element.dispatchEvent(
+      new window.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 5, clientY: 5 })
+    );
+  const openCopy = async (sessionId) => {
+    const sessionRow = document.querySelector(`[data-session-id="${sessionId}"]`);
+    assert.ok(sessionRow, `session row ${sessionId} is rendered`);
+    await act(async () => rightClick(sessionRow));
+    const copy = document.querySelector('[role="menu"] [data-action-id="copy"]');
+    assert.ok(copy, 'session menu offers Copy');
+    await act(async () => copy.click());
+    return document.querySelector('[data-action-id="copy-session-name"]')?.closest('[role="menu"]');
+  };
+  try {
+    await act(async () =>
+      root.render(
+        React.createElement(SessionSidebar, {
+          open: true,
+          sessions: [
+            row('copy-session', { title: 'Displayed session name', cwd: 'C:/Work/Alpha' }),
+            row('copy-without-project'),
+          ],
+          sessionsReady: true,
+          projects: [{ name: 'Alpha', path: 'C:/Work/Alpha', alias: 'Alpha Display' }],
+          selection: { kind: 'new' },
+          onNewTask() {},
+          onResumeSession() {},
+          async onRenameSession() {},
+          async onArchiveSession() {},
+          async onDeleteSession() {},
+        })
+      )
+    );
+    for (const [id, expected] of [
+      ['copy-session-name', 'Displayed session name'],
+      ['copy-session-id', 'copy-session'],
+      ['copy-project-name', 'Alpha Display'],
+    ]) {
+      const submenu = await openCopy('copy-session');
+      assert.ok(submenu, 'Copy submenu opens');
+      const item = submenu.querySelector(`[data-action-id="${id}"]`);
+      assert.ok(item, `Copy submenu offers ${id}`);
+      await act(async () => item.click());
+      assert.equal(copied.at(-1), expected, `copy ${id} writes its displayed value`);
+    }
+    const submenu = await openCopy('copy-without-project');
+    assert.ok(submenu, 'Copy submenu opens without a project');
+    assert.deepEqual(
+      [...submenu.querySelectorAll('[role="menuitem"]')].map((item) => item.textContent),
+      ['Session name', 'Session ID']
+    );
+  } finally {
+    await act(async () => root.unmount());
+    restore();
+  }
+});
+
+test('session menu Copy uses the grouped fork row label', async () => {
+  const { restore } = installDom();
+  const copied = [];
+  Object.defineProperty(navigator, 'clipboard', {
+    configurable: true,
+    value: {
+      async writeText(text) {
+        copied.push(text);
+      },
+    },
+  });
+  const { SessionSidebar } = await import('./session-sidebar.tsx');
+  const root = createRoot(document.getElementById('root'));
+  const row = (id, fields = {}) => ({
+    id,
+    title: 'Shared title',
+    preview: '',
+    updatedAt: 1,
+    activityAt: 1,
+    messageCount: 1,
+    cwd: '',
+    classification: 'task',
+    projectPath: null,
+    working: false,
+    ...fields,
+  });
+  try {
+    await act(async () =>
+      root.render(
+        React.createElement(SessionSidebar, {
+          open: true,
+          sessions: [
+            row('copy-fork-root', { createdAt: 1, activityAt: 10 }),
+            row('copy-fork', { createdAt: 2, activityAt: 20, inheritedFromSessionId: 'copy-fork-root' }),
+          ],
+          sessionsReady: true,
+          selection: { kind: 'new' },
+          onNewTask() {},
+          onResumeSession() {},
+          async onRenameSession() {},
+          async onArchiveSession() {},
+          async onDeleteSession() {},
+        })
+      )
+    );
+    const forkRow = document.querySelector('[data-session-id="copy-fork"]');
+    const forkLabel = forkRow.querySelector('.session-row-copy b').textContent;
+    assert.equal(forkLabel, 'Shared title (fork 1)', 'the fork row keeps its grouped display label');
+    await act(async () =>
+      forkRow.dispatchEvent(
+        new window.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 5, clientY: 5 })
+      )
+    );
+    await act(async () => document.querySelector('[data-action-id="copy"]').click());
+    await act(async () => document.querySelector('[data-action-id="copy-session-name"]').click());
+    assert.equal(copied.at(-1), forkLabel, 'copy uses the grouped fork row label');
+  } finally {
+    await act(async () => root.unmount());
+    restore();
+  }
+});
+
+test('session menu Copy reports a rejected clipboard write', async () => {
+  const { restore } = installDom();
+  Object.defineProperty(navigator, 'clipboard', {
+    configurable: true,
+    value: {
+      async writeText() {
+        throw new Error('clipboard denied');
+      },
+    },
+  });
+  const { DESKTOP_TOAST_EVENT } = await import('./desktop-toasts.tsx');
+  const { SessionSidebar } = await import('./session-sidebar.tsx');
+  const root = createRoot(document.getElementById('root'));
+  const toasts = [];
+  const onToast = (event) => toasts.push(event.detail);
+  window.addEventListener(DESKTOP_TOAST_EVENT, onToast);
+  try {
+    await act(async () =>
+      root.render(
+        React.createElement(SessionSidebar, {
+          open: true,
+          sessions: [
+            {
+              id: 'copy-error',
+              title: 'Copy error',
+              preview: '',
+              updatedAt: 1,
+              activityAt: 1,
+              messageCount: 1,
+              cwd: '',
+              classification: 'task',
+              projectPath: null,
+              working: false,
+            },
+          ],
+          sessionsReady: true,
+          selection: { kind: 'new' },
+          onNewTask() {},
+          onResumeSession() {},
+          async onRenameSession() {},
+          async onArchiveSession() {},
+          async onDeleteSession() {},
+        })
+      )
+    );
+    const sessionRow = document.querySelector('[data-session-id="copy-error"]');
+    await act(async () =>
+      sessionRow.dispatchEvent(
+        new window.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 5, clientY: 5 })
+      )
+    );
+    await act(async () => document.querySelector('[data-action-id="copy"]').click());
+    await act(async () => document.querySelector('[data-action-id="copy-session-id"]').click());
+    assert.equal(toasts.length, 1, 'clipboard failure emits one toast');
+    assert.equal(toasts[0].tone, 'error', 'clipboard failure is an error toast');
+    assert.equal(toasts[0].text, 'Copy failed', 'clipboard failure names the failed action');
+    assert.equal(toasts[0].details, 'clipboard denied', 'clipboard failure keeps the cause');
+  } finally {
+    window.removeEventListener(DESKTOP_TOAST_EVENT, onToast);
     await act(async () => root.unmount());
     restore();
   }
