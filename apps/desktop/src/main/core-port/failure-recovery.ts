@@ -1,6 +1,6 @@
 // Measured on Windows (node 22): a directory watch fires for the atomic replace (write a staging file, rename over daemon.json) made by
 // another process, with an event naming `daemon.json`.
-import { processRuns } from '../../../../../packages/protocol-client/src/launch/ensure-core.mjs';
+import { pingCore, processRuns } from '../../../../../packages/protocol-client/src/launch/ensure-core.mjs';
 import type { BootFailure } from './boot-progress';
 
 export interface RecoveryReports {
@@ -13,16 +13,26 @@ export interface RecoveryWatch {
   close(): void;
 }
 
+interface RecoveryState {
+  state: string;
+  rpcPort: number | null;
+  pid?: number | null;
+  controlPort?: number | null;
+  token?: string | null;
+}
+
 export interface RecoveryOptions {
   reports: RecoveryReports;
   runtimeRoot: string;
-  readState(): Promise<{ state: string; rpcPort: number | null; pid?: number | null }>;
+  readState(): Promise<RecoveryState>;
   /** Makes sure the runtime directory exists (the app's own, private to the user). */
   ensureRoot(): void;
   /** `fs.watch` over a directory: told of every change in it (`onChange`) and when the watch itself stops (`onEnd`: an error or a close). */
   watch(directory: string, onChange: () => void, onEnd: () => void): RecoveryWatch;
   /** Whether a process still runs: a discovery file outlives a core that was killed. */
   runs?(pid: number): boolean;
+  /** The ask of a serving core's control listener (`pingCore` outside a test). */
+  ping?(state: RecoveryState): Promise<{ refused?: boolean }>;
   /** The desktop diagnostics log. */
   log(event: string, fields: Record<string, unknown>): void;
 }
@@ -34,6 +44,7 @@ export function watchRecovery({
   ensureRoot,
   watch,
   runs = processRuns,
+  ping = pingCore,
   log,
 }: RecoveryOptions): () => void {
   /** The failure being watched for, and the watch of the runtime directory for it. */
@@ -51,10 +62,12 @@ export function watchRecovery({
     }
   };
 
-  /** The launcher's judgment of a serving core (ensure-core.mjs ``ensureCore``): a discovery that names a process that no longer runs names no core. */
-  const serving = (state: { state: string; rpcPort: number | null; pid?: number | null }): boolean => {
+  /** The launcher's judgment of a serving core (ensure-core.mjs ``ensureCore``): a discovery that names a process that no longer
+   *  runs, or whose control port refuses the connection, names no core. */
+  const serving = async (state: RecoveryState): Promise<boolean> => {
     if (Number.isInteger(state.pid) && !runs(state.pid as number)) return false;
-    return state.state === 'serving' && Boolean(state.rpcPort);
+    if (state.state !== 'serving' || !state.rpcPort) return false;
+    return !(Number.isInteger(state.controlPort) && (await ping(state)).refused);
   };
 
   /** A block ends when the process it stood on has gone: the blocked core goes on by itself (it waits on the OS's word of that exit). */
@@ -65,9 +78,10 @@ export function watchRecovery({
 
   const look = async (failure: BootFailure): Promise<void> => {
     const state = await readState().catch(() => null);
+    const served = state ? await serving(state) : false;
     // The read answers for the failure that asked: one that has gone or been replaced since is not the answer's to clear.
     if (!live || standing !== failure || reports.current().failure !== failure) return;
-    if (!unblocked(failure) && (!state || !serving(state))) return;
+    if (!unblocked(failure) && !served) return;
     standing = null;
     stopWatching();
     try {

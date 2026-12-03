@@ -151,6 +151,33 @@ test('a stale discovery document does not clear a real failure: a serving state 
   assert.equal(reports.confirmed(), null, 'a live core that serves');
 });
 
+test('a serving state whose pid runs as another program does not clear a real failure: its control port refuses the connection', async () => {
+  const reports = confirmedReports();
+  let refused = true;
+  let onChange;
+  watchRecovery({
+    ensureRoot() {},
+    log() {},
+    reports,
+    runtimeRoot: 'r',
+    readState: async () => ({ ...serving, controlPort: 4243, token: 't' }),
+    runs: () => true,
+    ping: async () => ({ refused }),
+    watch: (_directory, change) => {
+      onChange = change;
+      return { close() {} };
+    },
+  });
+  await tick();
+  await tick();
+  assert.ok(reports.confirmed(), 'the pid is another program by now');
+  refused = false;
+  onChange();
+  await tick();
+  await tick();
+  assert.equal(reports.confirmed(), null, 'a core that listens');
+});
+
 test('a read answers for the failure that started it: one outstanding when the failure was replaced does not clear the new one', async () => {
   const reports = confirmedReports();
   let release;

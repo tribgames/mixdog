@@ -278,6 +278,9 @@ export async function ensureCore({
         last = null;
       }
       if (last && Number.isInteger(last.pid) && !runs(last.pid)) last = null;
+      // The system gives an ended process's pid to another: a serving core listens on its control port, so a file whose port
+      // refuses the connection names no core either. A busy or slow listener is a live core's.
+      if (last?.state === 'serving' && Number.isInteger(last.controlPort) && (await ping(last)).refused) last = null;
       // The earlier version's daemon is asked once to step aside, before anything is started against it: it answers to a newer
       // build by closing once its running work has ended (what it did for every newer 1.4 build), so the start resolves itself.
       // An attempt that finds the core blocked on it takes what it answered.
@@ -349,7 +352,7 @@ export const CORE_SLEEP_GAP_MS = 5_000;
 /**
  * Asks the core named by `discovery` over its control listener (a thread of its own, so it answers while the runtime is
  * wedged). `answered` is false for no answer within `timeoutMs` and for a refusal; when it answered, `stalledMs` is how long
- * its runtime has answered nothing (the control status's `stalledMs`).
+ * its runtime has answered nothing (the control status's `stalledMs`). `refused` is true when nothing listens on the port.
  */
 export async function pingCore(discovery, { timeoutMs = CORE_PING_TIMEOUT_MS, fetchImpl = fetch } = {}) {
   try {
@@ -360,8 +363,8 @@ export async function pingCore(discovery, { timeoutMs = CORE_PING_TIMEOUT_MS, fe
     if (!response.ok) return { answered: false, stalledMs: 0 };
     const status = await response.json();
     return { answered: true, stalledMs: Math.max(0, Number(status?.stalledMs) || 0) };
-  } catch {
-    return { answered: false, stalledMs: 0 };
+  } catch (error) {
+    return { answered: false, stalledMs: 0, refused: error?.cause?.code === 'ECONNREFUSED' };
   }
 }
 

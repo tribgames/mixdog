@@ -45,7 +45,14 @@ test('pingCore: a core answering reports its stall; a refusal and silence are no
     );
     assert.deepEqual(
       await pingCore({ state: 'serving', rpcPort: 1, controlPort: silent.port, token: 't0k' }, { timeoutMs: 150 }),
-      { answered: false, stalledMs: 0 }
+      { answered: false, stalledMs: 0, refused: false }
+    );
+    // A port nothing listens on refuses the connection: that, unlike silence, says the core is gone.
+    const gone = await controlListener(null);
+    gone.close();
+    assert.deepEqual(
+      await pingCore({ state: 'serving', rpcPort: 1, controlPort: gone.port, token: 't0k' }, { timeoutMs: 500 }),
+      { answered: false, stalledMs: 0, refused: true }
     );
   } finally {
     live.close();

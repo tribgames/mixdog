@@ -357,6 +357,44 @@ test('a discovery file left by a process that no longer runs names no core: one 
   assert.equal(launches, 0);
 });
 
+test('a serving discovery whose pid now belongs to another process names no core: one is started', async () => {
+  const stale = { state: 'serving', rpcPort: 5151, blocked: null, pid: 3184, controlPort: 5152, token: 'old' };
+  const started = { state: 'serving', rpcPort: 6060, blocked: null, pid: 99, controlPort: 6061, token: 'new' };
+  let clock = 0;
+  let launches = 0;
+  const served = await ensureCore({
+    readDiscovery: async () => (launches && clock >= 300 ? started : stale),
+    launch: async () => {
+      launches += 1;
+    },
+    sleep: async (ms) => {
+      clock += ms;
+    },
+    now: () => clock,
+    readyTimeoutMs: DESKTOP_CORE_READY_TIMEOUT_MS,
+    // Both pids run: 3184 is some other program's by now.
+    runs: () => true,
+    ping: async (discovery) => ({ answered: discovery.controlPort === 6061, stalledMs: 0, refused: discovery.controlPort !== 6061 }),
+  });
+  assert.deepEqual(served, started);
+  assert.equal(launches, 1);
+
+  // A live core too busy to answer is still the core: it is attached to, not started against.
+  launches = 0;
+  const busy = await ensureCore({
+    readDiscovery: async () => stale,
+    launch: async () => {
+      launches += 1;
+    },
+    sleep: async () => {},
+    readyTimeoutMs: DESKTOP_CORE_READY_TIMEOUT_MS,
+    runs: () => true,
+    ping: async () => ({ answered: false, stalledMs: 0 }),
+  });
+  assert.deepEqual(busy, stale);
+  assert.equal(launches, 0);
+});
+
 test('live legacy discovery starts one Rust contender and reports its prior-owner verdict', async (context) => {
   const root = mkdtempSync(join(tmpdir(), 'local-core-'));
   context.after(() => rmSync(root, { recursive: true, force: true }));
