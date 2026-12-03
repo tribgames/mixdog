@@ -5,7 +5,7 @@ la section Unreleased est vide, et l'estampille avec la version publiée.
 
 ## Unreleased
 
-Cette version ajoute le connecteur Dreamina, enrichit Studio avec l'édition d'images et de vidéos, ajoute la citation de réponses avec une discussion parallèle et les suggestions de message suivant, et renforce l'isolation d'Antigravity, le compactage ainsi que la fiabilité des médias.
+Cette version ajoute le connecteur Dreamina, enrichit Studio avec l'édition d'images et de vidéos, ajoute la citation de réponses avec une discussion parallèle et les suggestions de message suivant, et rafraîchit l'interface mobile aux côtés de l'isolation d'Antigravity, du compactage et de la fiabilité des médias.
 
 ### Nouvelles fonctionnalités
 
@@ -18,18 +18,21 @@ Cette version ajoute le connecteur Dreamina, enrichit Studio avec l'édition d'i
 
 ### Modifications
 
+- Modification des menus mobiles, des Réglages, des écrans de commandes et de Studio pour utiliser des feuilles inférieures, une navigation dans les Réglages à deux niveaux, des palettes en plein écran et des mises en page respectant les zones sûres.
 - Modification des conversations reprises pour qu'elles démarrent leur premier tour sans attendre la connexion des serveurs MCP ; les appels vers des serveurs en cours de connexion attendent et réessaient proprement.
 - Modification des sessions Antigravity pour les exécuter dans des processus serveur isolés et préchauffer un unique serveur de réserve pour les nouvelles tâches, réduisant les temps d'attente au démarrage et les processus résiduels.
 - Modification de la dictée vocale pour utiliser le dossier, les fichiers et les termes récents de la session comme contexte, tout en filtrant les bruits hors parole et les boucles répétitives.
 - Modification des fichiers locaux trop volumineux pour qu'ils soient joints par leur chemin afin que l'IA puisse les lire directement sur le disque au lieu d'échouer avec une erreur de taille (#463).
 - Modification du décompte de tokens GPT dans la vue Contexte pour utiliser le vocabulaire publié du tokenizer et l'afficher sous forme d'un seul total combiné.
 - Ajout des champs actifs `provider` et `model` de la session aux charges utiles du hook `PreToolUse` (#332).
-- Ajustement des mises en page bureau et mobile, des Réglages, des boîtes de dialogue, de l'éditeur d'itinéraires, des vues Studio et des traductions en 11 langues pour des écrans étroits plus nets et des avis plus clairs.
+- Ajustement des mises en page bureau, des Réglages, des boîtes de dialogue, de l'éditeur d'itinéraires, des menus de modèles de Studio et des traductions en 11 langues pour des écrans étroits plus nets et des avis plus clairs.
 
 ### Corrections de bugs
 
+- Correction des importations de mots de passe et de cookies depuis Chrome 157+ sous Windows qui échouaient avec une seule erreur générique d'élévation, en mettant à jour le programme auxiliaire et en séparant les messages d'échec d'élévation (#468).
+- Correction des approbations du navigateur qui apparaissaient aussi en double sous forme de carte d'outil `approval requested by hook`, et des approbations ACP externes qui perdaient leur nom d'agent ou leurs règles de consentement uniquement persistantes.
 - Correction des vérifications de quota Antigravity qui lançaient des processus CLI en arrière-plan à l'état inactif ; l'utilisation n'interroge désormais le serveur officiel en cours d'exécution que lorsqu'une session est active (#461).
-- Correction du compactage ACP qui abandonnait des sessions ou perdait des résultats d'outils en cas d'échec ; les résumés sont désormais enregistrés de manière atomique, conservent des résultats d'outils plus complets et se déclenchent au plus tard à 90 % de capacité.
+- Correction du compactage ACP qui abandonnait des sessions ou perdait des résultats d'outils en cas d'échec ; les résumés sont désormais enregistrés de manière atomique et conservent des résultats d'outils plus complets.
 - Correction de la génération d'images Gemini et des téléchargements de médias qui échouaient avec des erreurs HTTP/2 et des messages `fetch failed` peu clairs.
 - Correction des compétences sans déclencheur `when_to_use` qui omettaient leur description et suppression de la limite d'affichage à 80 compétences (#459).
 - Correction de la liste des modèles ChatGPT qui prenait du retard sur les modèles nouvellement publiés.
@@ -46,6 +49,7 @@ Cette version ajoute le connecteur Dreamina, enrichit Studio avec l'édition d'i
 - Correction de l'indicateur de saisie dans les discussions de bot qui ne suivait pas la dernière réponse du tour.
 - Correction des agents en cours de finalisation qui affichaient brièvement un état `unknown` avant de se stabiliser.
 - Correction des boutons d'icône mobiles conservant une surbrillance de survol bloquée, du bouton `+` du tiroir tronqué sur les téléphones étroits et des lignes des Réglages qui ne passaient pas à la ligne.
+- Correction de la palette de commandes tronquée sous les fenêtres de bureau étroites et suppression du bouton d'actualisation en double au-dessus des comptes Antigravity ACP connectés.
 - Correction des dépassements du budget de pièces jointes qui supprimaient trop de pièces jointes antérieures au lieu de les réduire proprement par référence.
 - Correction d'une liste Mes compétences vide qui répétait le bouton d'ajout au lieu d'afficher un message d'état vide.
 

@@ -5,7 +5,7 @@ the Unreleased section is empty, and stamps it with the released version.
 
 ## Unreleased
 
-This release adds the Dreamina connector, expands Studio with image and video editing, adds reply quoting with side chat and next-message suggestions, and hardens Antigravity isolation, compaction, and media reliability.
+This release adds the Dreamina connector, expands Studio with image and video editing, adds reply quoting with side chat and next-message suggestions, and refreshes mobile UI alongside Antigravity isolation, compaction, and media reliability.
 
 ### New features
 
@@ -18,18 +18,21 @@ This release adds the Dreamina connector, expands Studio with image and video ed
 
 ### Changes
 
+- Changed mobile menus, Settings, command screens, and Studio to use bottom sheets, two-level Settings drill-down, full-screen palettes, and safe-area layouts.
 - Changed resumed conversations to start their first turn without waiting for MCP servers to connect; calls to connecting servers wait and retry cleanly.
 - Changed Antigravity sessions to run in isolated server processes and prewarm a single standby server for new tasks, cutting startup waits and leftover processes.
 - Changed voice dictation to use the session's folder, files, and recent terms as context while filtering out non-speech noise and repeated loops.
 - Changed oversized local files to attach by path so the AI can read them directly from disk instead of failing with a size error (#463).
 - Changed GPT token counts in the Context view to use the published tokenizer vocabulary and display as a single combined count.
 - Added the session's live `provider` and `model` fields to `PreToolUse` hook payloads (#332).
-- Adjusted desktop and mobile layouts, Settings, dialogs, the route editor, Studio views, and 11-locale translations for cleaner narrow screens and clearer notices.
+- Adjusted desktop layouts, Settings, dialogs, the route editor, Studio model menus, and 11-locale translations for cleaner narrow screens and clearer notices.
 
 ### Bug fixes
 
+- Fixed Windows Chrome 157+ password and cookie imports failing with a single generic elevation error by updating the helper and separating elevation failure messages (#468).
+- Fixed browser approvals also appearing as a duplicate `approval requested by hook` tool card, and external ACP approvals losing their agent name or lasting-only consent rules.
 - Fixed Antigravity quota checks launching background CLI processes while idle; usage now queries the running official server only while a session is active (#461).
-- Fixed ACP compaction dropping sessions or losing tool findings on failure; summaries now save atomically, keep fuller tool results, and trigger by 90% capacity.
+- Fixed ACP compaction dropping sessions or losing tool findings on failure; summaries now save atomically and keep fuller tool results.
 - Fixed Gemini image generation and media downloads failing with HTTP/2 errors and unclear `fetch failed` messages.
 - Fixed skills without a `when_to_use` trigger omitting their description and removed the 80-skill listing cap (#459).
 - Fixed the ChatGPT model list falling behind newly released models.
@@ -46,6 +49,7 @@ This release adds the Dreamina connector, expands Studio with image and video ed
 - Fixed the typing indicator in bot chats not following the turn's last reply.
 - Fixed finishing agents briefly showing an `unknown` status before settling.
 - Fixed mobile icon buttons keeping a stuck hover highlight, the drawer `+` button clipping on narrow phones, and Settings rows failing to wrap.
+- Fixed the command palette clipping below narrow desktop windows and removed the duplicate refresh button above connected Antigravity ACP accounts.
 - Fixed attachment budget overruns trimming too many earlier attachments instead of referencing them down cleanly.
 - Fixed an empty My skills list repeating the add button instead of showing an empty-state message.
 

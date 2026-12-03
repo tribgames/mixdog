@@ -4,7 +4,7 @@ Modifiche rilevanti, dalla più recente. La pipeline di deploy rifiuta di rilasc
 
 ## Unreleased
 
-Questa versione aggiunge il connettore Dreamina, amplia Studio con la modifica di immagini e video, aggiunge la citazione delle risposte con chat laterale e i suggerimenti per il messaggio successivo, e rafforza l'isolamento di Antigravity, la compattazione e l'affidabilità dei contenuti multimediali.
+Questa versione aggiunge il connettore Dreamina, amplia Studio con la modifica di immagini e video, aggiunge la citazione delle risposte con chat laterale e i suggerimenti per il messaggio successivo, e rinnova l'interfaccia mobile insieme all'isolamento di Antigravity, alla compattazione e all'affidabilità dei contenuti multimediali.
 
 ### Nuove funzionalità
 
@@ -17,18 +17,21 @@ Questa versione aggiunge il connettore Dreamina, amplia Studio con la modifica d
 
 ### Modifiche
 
+- Modificati i menu su mobile, le Impostazioni, le schermate dei comandi e Studio per usare fogli inferiori, navigazione a due livelli nelle Impostazioni, palette a schermo intero e layout con area sicura.
 - Modificate le conversazioni riprese affinché avviino il primo turno senza attendere la connessione dei server MCP; le chiamate ai server in fase di connessione attendono e riprovano correttamente.
 - Modificate le sessioni di Antigravity affinché vengano eseguite in processi server isolati e preriscaldino un singolo server di riserva per le nuove attività, riducendo le attese all'avvio e i processi residui.
 - Modificata la dettatura vocale per usare la cartella, i file e i termini recenti della sessione come contesto, filtrando al contempo i rumori non vocali e i loop ripetuti.
 - Modificati i file locali troppo grandi affinché vengano allegati tramite percorso, così l'IA può leggerli direttamente dal disco invece di fallire con un errore di dimensione (#463).
 - Modificati i conteggi dei token GPT nella vista Contesto affinché usino il vocabolario pubblicato del tokenizer e vengano mostrati come un unico conteggio combinato.
 - Aggiunti i campi attivi `provider` e `model` della sessione ai payload dell'hook `PreToolUse` (#332).
-- Regolati i layout desktop e mobile, le Impostazioni, le finestre di dialogo, l'editor dei percorsi, le viste di Studio e le traduzioni in 11 lingue per schermi stretti più puliti e avvisi più chiari.
+- Regolati i layout desktop, le Impostazioni, le finestre di dialogo, l'editor dei percorsi, i menu dei modelli di Studio e le traduzioni in 11 lingue per schermi stretti più puliti e avvisi più chiari.
 
 ### Correzioni di bug
 
+- Risolto il problema per cui le importazioni di password e cookie da Chrome 157+ su Windows fallivano con un unico errore generico di elevazione, aggiornando l'helper e separando i messaggi di errore di elevazione (#468).
+- Risolto il problema per cui le approvazioni del browser apparivano anche come scheda strumento duplicata `approval requested by hook` e le approvazioni ACP esterne perdevano il nome dell'agente o le regole di consenso solo permanenti.
 - Risolto il problema per cui i controlli di quota di Antigravity avviavano processi CLI in background quando inattivi; l'utilizzo ora interroga il server ufficiale in esecuzione solo mentre una sessione è attiva (#461).
-- Risolto il problema per cui la compattazione ACP scartava le sessioni o perdeva i risultati degli strumenti in caso di errore; i riepiloghi ora vengono salvati in modo atomico, mantengono risultati degli strumenti più completi e si attivano entro il 90% di capacità.
+- Risolto il problema per cui la compattazione ACP scartava le sessioni o perdeva i risultati degli strumenti in caso di errore; i riepiloghi ora vengono salvati in modo atomico e mantengono risultati degli strumenti più completi.
 - Risolto il problema per cui la generazione di immagini con Gemini e i download multimediali fallivano con errori HTTP/2 e messaggi `fetch failed` poco chiari.
 - Risolto il problema per cui le skill prive di un trigger `when_to_use` omettevano la propria descrizione e rimosso il limite di 80 skill nell'elenco (#459).
 - Risolto il problema per cui l'elenco dei modelli ChatGPT restava indietro rispetto ai modelli rilasciati di recente.
@@ -45,6 +48,7 @@ Questa versione aggiunge il connettore Dreamina, amplia Studio con la modifica d
 - Risolto il problema per cui l'indicatore di digitazione nelle chat dei bot non seguiva l'ultima risposta del turno.
 - Risolto il problema per cui gli agenti in fase di completamento mostravano brevemente uno stato `unknown` prima di stabilizzarsi.
 - Risolto il problema per cui i pulsanti icona su mobile mantenevano bloccata l'evidenziazione al passaggio, il pulsante `+` del cassetto veniva tagliato sui telefoni stretti e le righe delle Impostazioni non andavano a capo.
+- Risolto il problema per cui la palette dei comandi veniva tagliata sotto le finestre desktop strette e rimosso il pulsante di aggiornamento duplicato sopra gli account Antigravity ACP connessi.
 - Risolto il problema per cui il superamento del budget degli allegati tagliava troppi allegati precedenti invece di ridurli ordinatamente a riferimenti.
 - Risolto il problema per cui un elenco vuoto in Le mie skill ripeteva il pulsante di aggiunta invece di mostrare un messaggio di stato vuoto.
 

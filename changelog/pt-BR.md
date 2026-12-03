@@ -4,7 +4,7 @@ Principais mudanças, das mais recentes para as mais antigas. O pipeline de Depl
 
 ## Unreleased
 
-Esta versão adiciona o conector Dreamina, expande o Studio com edição de imagens e vídeos, adiciona citação de respostas com chat paralelo e sugestões para a próxima mensagem, além de reforçar o isolamento do Antigravity, a compactação e a confiabilidade de mídia.
+Esta versão adiciona o conector Dreamina, expande o Studio com edição de imagens e vídeos, adiciona citação de respostas com chat paralelo e sugestões para a próxima mensagem, além de renovar a interface móvel junto com o isolamento do Antigravity, a compactação e a confiabilidade de mídia.
 
 ### Novos recursos
 
@@ -17,18 +17,21 @@ Esta versão adiciona o conector Dreamina, expande o Studio com edição de imag
 
 ### Alterações
 
+- Alterados os menus no celular, Configurações, telas de comandos e o Studio para usar folhas inferiores, navegação em dois níveis nas Configurações, paletas em tela cheia e layouts com área segura.
 - Alteradas as conversas retomadas para iniciar o primeiro turno sem esperar a conexão dos servidores MCP; chamadas para servidores que ainda estão conectando aguardam e tentam novamente sem falhas.
 - Alteradas as sessões do Antigravity para rodar em processos de servidor isolados e pré-aquecer um único servidor de reserva para novas tarefas, reduzindo esperas na inicialização e processos remanescentes.
 - Alterado o ditado por voz para usar a pasta, os arquivos e os termos recentes da sessão como contexto, filtrando ruídos que não são fala e loops repetidos.
 - Alterados os arquivos locais grandes demais para serem anexados por caminho, permitindo que a IA os leia diretamente do disco em vez de falhar com um erro de tamanho (#463).
 - Alterada a contagem de tokens GPT na visualização Contexto para usar o vocabulário publicado do tokenizador e exibi-la como uma única contagem combinada.
 - Adicionados os campos ativos `provider` e `model` da sessão aos payloads do hook `PreToolUse` (#332).
-- Ajustados os layouts para desktop e celular, Configurações, diálogos, o editor de rotas, as visualizações do Studio e as traduções em 11 idiomas para telas estreitas mais limpas e avisos mais claros.
+- Ajustados os layouts para desktop, Configurações, diálogos, o editor de rotas, os menus de modelos do Studio e as traduções em 11 idiomas para telas estreitas mais limpas e avisos mais claros.
 
 ### Correções de bugs
 
+- Corrigido o problema em que as importações de senhas e cookies do Chrome 157+ no Windows falhavam com um único erro genérico de elevação, atualizando o helper e separando as mensagens de falha de elevação (#468).
+- Corrigido o problema em que as aprovações do navegador também apareciam como um cartão de ferramenta duplicado `approval requested by hook`, e as aprovações ACP externas perdiam o nome do agente ou as regras de consentimento apenas permanentes.
 - Corrigido o problema em que as verificações de cota do Antigravity iniciavam processos de CLI em segundo plano enquanto ocioso; agora o uso consulta o servidor oficial em execução apenas quando há uma sessão ativa (#461).
-- Corrigido o problema em que a compactação ACP descartava sessões ou perdia resultados de ferramentas em caso de falha; agora os resumos são salvos de forma atômica, mantêm resultados de ferramentas mais completos e são acionados até 90% da capacidade.
+- Corrigido o problema em que a compactação ACP descartava sessões ou perdia resultados de ferramentas em caso de falha; agora os resumos são salvos de forma atômica e mantêm resultados de ferramentas mais completos.
 - Corrigido o problema em que a geração de imagens do Gemini e os downloads de mídia falhavam com erros HTTP/2 e mensagens pouco claras de `fetch failed`.
 - Corrigido o problema em que skills sem um gatilho `when_to_use` omitiam a própria descrição e removido o limite de 80 skills na listagem (#459).
 - Corrigido o problema em que a lista de modelos do ChatGPT ficava desatualizada em relação aos modelos recém-lançados.
@@ -45,6 +48,7 @@ Esta versão adiciona o conector Dreamina, expande o Studio com edição de imag
 - Corrigido o problema em que o indicador de digitação em chats de bot não acompanhava a última resposta do turno.
 - Corrigido o problema em que agentes em finalização exibiam brevemente um status `unknown` antes de se estabilizarem.
 - Corrigido o problema em que botões de ícone no celular mantinham o destaque de hover travado, o botão `+` da gaveta ficava cortado em celulares estreitos e linhas de Configurações não quebravam linha.
+- Corrigido o problema em que a paleta de comandos ficava cortada abaixo de janelas estreitas no desktop e removido o botão de atualizar duplicado acima das contas Antigravity ACP conectadas.
 - Corrigido o problema em que o estouro do limite de anexos removia anexos anteriores demais em vez de reduzi-los de forma organizada para referências.
 - Corrigido o problema em que uma lista vazia em Minhas skills repetia o botão de adicionar em vez de exibir uma mensagem de estado vazio.
 

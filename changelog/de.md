@@ -4,7 +4,7 @@ Wichtige Änderungen, die neuesten zuerst. Die Deploy-Pipeline verweigert einen 
 
 ## Unreleased
 
-Diese Version fügt den Dreamina-Konnektor hinzu, erweitert Studio um Bild- und Videobearbeitung, ergänzt Antwortzitate mit Seitenchat und Vorschlägen für die nächste Nachricht und stärkt die Isolation von Antigravity, die Komprimierung sowie die Medienzuverlässigkeit.
+Diese Version fügt den Dreamina-Konnektor hinzu, erweitert Studio um Bild- und Videobearbeitung, ergänzt Antwortzitate mit Seitenchat und Vorschlägen für die nächste Nachricht und überarbeitet die mobile Oberfläche neben der Isolation von Antigravity, der Komprimierung und der Medienzuverlässigkeit.
 
 ### Neue Funktionen
 
@@ -17,18 +17,21 @@ Diese Version fügt den Dreamina-Konnektor hinzu, erweitert Studio um Bild- und 
 
 ### Änderungen
 
+- Mobile Menüs, Einstellungen, Befehlsbildschirme und Studio so geändert, dass Bottom-Sheets, eine zweistufige Navigation in den Einstellungen, Vollbild-Paletten und Safe-Area-Layouts verwendet werden.
 - Fortgesetzte Unterhaltungen so geändert, dass ihr erster Durchgang startet, ohne auf die Verbindung von MCP-Servern zu warten; Aufrufe an gerade verbindende Server warten und werden sauber wiederholt.
 - Antigravity-Sitzungen so geändert, dass sie in isolierten Serverprozessen laufen und ein einzelner Standby-Server für neue Aufgaben vorgewärmt wird, was Startwartezeiten und übrig gebliebene Prozesse reduziert.
 - Spracheingabe so geändert, dass Ordner, Dateien und kürzlich verwendete Begriffe der Sitzung als Kontext genutzt werden, während Geräusche ohne Sprache und Wiederholungsschleifen herausgefiltert werden.
 - Übergroße lokale Dateien so geändert, dass sie per Pfad angehängt werden, sodass die KI sie direkt von der Festplatte lesen kann, statt mit einem Größenfehler abzubrechen (#463).
 - GPT-Token-Zählungen in der Ansicht „Kontext“ so geändert, dass sie das veröffentlichte Tokenizer-Vokabular nutzen und als ein einzelner kombinierter Wert angezeigt werden.
 - Die aktiven Sitzungsfelder `provider` und `model` zu `PreToolUse`-Hook-Payloads hinzugefügt (#332).
-- Desktop- und Mobil-Layouts, Einstellungen, Dialoge, den Routen-Editor, Studio-Ansichten sowie die Übersetzungen für 11 Sprachen angepasst, um schmale Bildschirme aufgeräumter und Hinweise klarer darzustellen.
+- Desktop-Layouts, Einstellungen, Dialoge, den Routen-Editor, Studio-Modellmenüs sowie die Übersetzungen für 11 Sprachen angepasst, um schmale Bildschirme aufgeräumter und Hinweise klarer darzustellen.
 
 ### Fehlerbehebungen
 
+- Behoben, dass Passwort- und Cookie-Importe aus Chrome 157+ unter Windows mit einem einzigen allgemeinen Fehler bei der Rechteerweiterung fehlschlugen, indem das Hilfsprogramm aktualisiert und die Fehlermeldungen bei fehlgeschlagener Rechteerweiterung getrennt wurden (#468).
+- Behoben, dass Browser-Genehmigungen zusätzlich als doppelte `approval requested by hook`-Werkzeugkarte erschienen und externe ACP-Genehmigungen ihren Agentennamen oder nur dauerhaft geltende Zustimmungsregeln verloren.
 - Behoben, dass Antigravity-Kontingentprüfungen im Leerlauf CLI-Prozesse im Hintergrund starteten; die Nutzung fragt den laufenden offiziellen Server nun nur noch bei aktiver Sitzung ab (#461).
-- Behoben, dass die ACP-Komprimierung bei Fehlern Sitzungen verwarf oder Werkzeugergebnisse verlor; Zusammenfassungen werden nun atomar gespeichert, behalten ausführlichere Werkzeugergebnisse bei und werden bis 90 % Auslastung ausgelöst.
+- Behoben, dass die ACP-Komprimierung bei Fehlern Sitzungen verwarf oder Werkzeugergebnisse verlor; Zusammenfassungen werden nun atomar gespeichert und behalten ausführlichere Werkzeugergebnisse bei.
 - Behoben, dass Gemini-Bilderzeugung und Mediendownloads mit HTTP/2-Fehlern und unklaren `fetch failed`-Meldungen fehlschlugen.
 - Behoben, dass Skills ohne `when_to_use`-Auslöser ihre Beschreibung wegließen, und die Obergrenze von 80 Skills in der Liste entfernt (#459).
 - Behoben, dass die ChatGPT-Modellliste hinter neu veröffentlichten Modellen zurückblieb.
@@ -45,6 +48,7 @@ Diese Version fügt den Dreamina-Konnektor hinzu, erweitert Studio um Bild- und 
 - Behoben, dass die Tipp-Anzeige in Bot-Chats nicht der letzten Antwort des Durchgangs folgte.
 - Behoben, dass beendende Agenten kurz den Status `unknown` anzeigten, bevor sich der Status stabilisierte.
 - Behoben, dass mobile Symbolschaltflächen eine hängen gebliebene Hover-Hervorhebung behielten, die `+`-Schaltfläche im Drawer auf schmalen Smartphones abgeschnitten wurde und Zeilen in den Einstellungen nicht umbrachen.
+- Behoben, dass die Befehlspalette unterhalb schmaler Desktop-Fenster abgeschnitten wurde, und die doppelte Aktualisieren-Schaltfläche über verbundenen Antigravity-ACP-Konten entfernt.
 - Behoben, dass Überschreitungen des Anhangsbudgets zu viele frühere Anhänge verwarfen, statt sie sauber über Verweise zu verkleinern.
 - Behoben, dass eine leere Liste unter „Meine Skills“ die Hinzufügen-Schaltfläche wiederholte, statt eine Meldung für den leeren Zustand anzuzeigen.
 

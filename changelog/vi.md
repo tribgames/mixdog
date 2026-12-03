@@ -4,7 +4,7 @@ Các thay đổi đáng chú ý, mới nhất ở trên cùng. Quy trình Deploy
 
 ## Unreleased
 
-Bản phát hành này bổ sung trình kết nối Dreamina, mở rộng Studio với tính năng chỉnh sửa hình ảnh và video, bổ sung tính năng trích dẫn câu trả lời kèm trò chuyện phụ và gợi ý tin nhắn tiếp theo, đồng thời củng cố khả năng cô lập Antigravity, nén ngữ cảnh và độ tin cậy của phương tiện.
+Bản phát hành này bổ sung trình kết nối Dreamina, mở rộng Studio với tính năng chỉnh sửa hình ảnh và video, bổ sung tính năng trích dẫn câu trả lời kèm trò chuyện phụ và gợi ý tin nhắn tiếp theo, đồng thời làm mới giao diện di động cùng với cải thiện khả năng cô lập Antigravity, nén ngữ cảnh và độ tin cậy của phương tiện.
 
 ### Tính năng mới
 
@@ -17,18 +17,21 @@ Bản phát hành này bổ sung trình kết nối Dreamina, mở rộng Studio
 
 ### Thay đổi
 
+- Thay đổi các menu di động, Cài đặt, màn hình lệnh và Studio sang sử dụng trang trượt dưới đáy, điều hướng Cài đặt hai cấp, bảng toàn màn hình và bố cục theo vùng an toàn.
 - Thay đổi các cuộc trò chuyện được tiếp tục để bắt đầu lượt đầu tiên mà không cần chờ máy chủ MCP kết nối; các lệnh gọi tới máy chủ đang kết nối sẽ chờ và thử lại gọn gàng.
 - Thay đổi các phiên Antigravity sang chạy trong các tiến trình máy chủ tách biệt và làm ấm sẵn một máy chủ dự phòng cho các tác vụ mới, giúp giảm thời gian chờ khởi động và tiến trình còn sót lại.
 - Thay đổi tính năng đọc chính tả bằng giọng nói để sử dụng thư mục, tệp và các thuật ngữ gần đây của phiên làm ngữ cảnh, đồng thời lọc bỏ tiếng ồn không phải lời nói và các vòng lặp lặp lại.
 - Thay đổi các tệp cục bộ vượt quá kích thước sang đính kèm theo đường dẫn để AI có thể đọc trực tiếp từ ổ đĩa thay vì báo lỗi kích thước (#463).
 - Thay đổi cách đếm token GPT trong chế độ xem Ngữ cảnh sang sử dụng bộ từ vựng tokenizer đã công bố và hiển thị thành một tổng số duy nhất.
 - Bổ sung các trường `provider` và `model` hiện tại của phiên vào dữ liệu payload của hook `PreToolUse` (#332).
-- Điều chỉnh bố cục máy tính và di động, Cài đặt, hộp thoại, trình chỉnh sửa tuyến, các chế độ xem Studio và bản dịch 11 ngôn ngữ để màn hình hẹp gọn gàng hơn và thông báo rõ ràng hơn.
+- Điều chỉnh bố cục máy tính, Cài đặt, hộp thoại, trình chỉnh sửa tuyến, các menu mô hình Studio và bản dịch 11 ngôn ngữ để màn hình hẹp gọn gàng hơn và thông báo rõ ràng hơn.
 
 ### Sửa lỗi
 
+- Sửa lỗi nhập mật khẩu và cookie từ Chrome 157+ trên Windows thất bại với một lỗi nâng quyền chung duy nhất bằng cách cập nhật trình hỗ trợ và tách riêng các thông báo khi nâng quyền thất bại (#468).
+- Sửa lỗi phê duyệt trình duyệt đồng thời xuất hiện dưới dạng thẻ công cụ `approval requested by hook` bị trùng lặp, và các yêu cầu phê duyệt ACP bên ngoài bị mất tên agent hoặc quy tắc chấp thuận chỉ áp dụng dài hạn.
 - Sửa lỗi kiểm tra hạn mức Antigravity khởi chạy các tiến trình CLI chạy nền khi đang rảnh; mức sử dụng giờ đây chỉ truy vấn máy chủ chính thức đang chạy khi có phiên hoạt động (#461).
-- Sửa lỗi nén ACP làm mất phiên hoặc mất kết quả tìm kiếm của công cụ khi gặp sự cố; bản tóm tắt giờ đây được lưu nguyên tử, giữ kết quả công cụ đầy đủ hơn và kích hoạt trước mức 90% dung lượng.
+- Sửa lỗi nén ACP làm mất phiên hoặc mất kết quả tìm kiếm của công cụ khi gặp sự cố; bản tóm tắt giờ đây được lưu nguyên tử và giữ kết quả công cụ đầy đủ hơn.
 - Sửa lỗi tạo hình ảnh Gemini và tải xuống phương tiện thất bại với lỗi HTTP/2 và thông báo `fetch failed` không rõ ràng.
 - Sửa lỗi các kỹ năng không có điều kiện kích hoạt `when_to_use` bị bỏ sót phần mô tả, đồng thời gỡ bỏ giới hạn hiển thị 80 kỹ năng (#459).
 - Sửa lỗi danh sách mô hình ChatGPT không theo kịp các mô hình mới phát hành.
@@ -45,6 +48,7 @@ Bản phát hành này bổ sung trình kết nối Dreamina, mở rộng Studio
 - Sửa lỗi chỉ báo đang nhập trong cuộc trò chuyện với bot không đi theo câu trả lời cuối cùng của lượt.
 - Sửa lỗi các agent đang hoàn tất hiển thị thoáng qua trạng thái `unknown` trước khi ổn định.
 - Sửa lỗi các nút biểu tượng trên di động bị kẹt trạng thái tô sáng khi di chuột, nút `+` của ngăn kéo bị cắt trên điện thoại màn hình hẹp và các hàng trong Cài đặt không xuống dòng.
+- Sửa lỗi bảng lệnh bị cắt ở phía dưới các cửa sổ máy tính hẹp và gỡ bỏ nút làm mới bị trùng phía trên các tài khoản Antigravity ACP đã kết nối.
 - Sửa lỗi khi vượt quá ngân sách tệp đính kèm lại cắt bỏ quá nhiều tệp đính kèm trước đó thay vì thu gọn chúng thành tham chiếu một cách gọn gàng.
 - Sửa lỗi danh sách Kỹ năng của tôi khi trống lại lặp lại nút thêm thay vì hiển thị thông báo trạng thái trống.
 
