@@ -1891,16 +1891,29 @@ impl Reply<'_> {
         let name = call.tool.name(self.cards());
         let key = call.tool.grant_key(self.agent());
         // Work of a kind Mixdog has a tool for (a read, an edit, a command) is judged first, as a call of that tool is
-        // in this session: its surface, its PreToolUse hooks and its human gate, on every file the call touches. What
+        // in this session: its surface, its PreToolUse hooks and its human gate, on every file the call touches. In
+        // non-bot sessions where plain tool calls pass unless a hook or surface stops them, unclassified agent tools
+        // (e.g. external MCP resources) go through the same session gate instead of forcing an approval card. What
         // they allow or refuse is answered so, for this one call; what they would ask the user about is asked on the
         // call's card, and so is what they would run only changed, as the agent's call cannot be.
         let mut remembered = true;
-        if let (Some(allow), Some(calls), Some((tool, arguments))) = (once.clone(), self.context.calls.clone(), call.tool.as_session_call()) {
+        if let Some(calls) = self.context.calls.clone() {
             let (id, shown) = (call.id.clone(), if call.tool.title.is_empty() { name.clone() } else { call.tool.title.clone() });
-            match self.piped(calls.judge(&id, tool, &arguments)).await {
+            let judged = match call.tool.as_session_call() {
+                Some((tool, arguments)) => self.piped(calls.judge(&id, tool, &arguments)).await,
+                None => {
+                    let tool = call.tool.outside_policy_name(self.agent());
+                    let arguments = call.tool.outside_arguments();
+                    self.piped(calls.judge_outside(&id, &tool, &arguments)).await
+                }
+            };
+            match judged {
                 Judged::Allowed => {
-                    self.mark(CallMark::ToolCall).await;
-                    return Ok(outcome(Some(allow)));
+                    // Only auto-approve one-call options; lasting-only requests still ask on the card.
+                    if let Some(allow) = once.clone() {
+                        self.mark(CallMark::ToolCall).await;
+                        return Ok(outcome(Some(allow)));
+                    }
                 }
                 Judged::Refused(refusal) => {
                     self.mark(CallMark::ToolCall).await;

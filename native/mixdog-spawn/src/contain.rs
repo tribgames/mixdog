@@ -45,6 +45,7 @@ mod imp {
     use std::sync::RwLock;
     use std::sync::RwLockReadGuard;
     use std::sync::Weak;
+    use std::sync::atomic::AtomicBool;
     use std::sync::atomic::AtomicUsize;
     use std::sync::atomic::Ordering;
 
@@ -134,6 +135,27 @@ mod imp {
         .as_ref()
     }
 
+    fn associate_port(job: HANDLE) -> Option<(usize, Arc<Notify>)> {
+        let port = port()?;
+        let key = port.next_key.fetch_add(1, Ordering::Relaxed);
+        let notify = Arc::new(Notify::new());
+        port.watchers.lock().unwrap_or_else(|e| e.into_inner()).insert(key, Arc::downgrade(&notify));
+        let association = JOBOBJECT_ASSOCIATE_COMPLETION_PORT { CompletionKey: key as *mut std::ffi::c_void, CompletionPort: port.handle };
+        let set = unsafe {
+            SetInformationJobObject(
+                job,
+                JobObjectAssociateCompletionPortInformation,
+                std::ptr::addr_of!(association).cast(),
+                std::mem::size_of::<JOBOBJECT_ASSOCIATE_COMPLETION_PORT>() as u32,
+            )
+        };
+        if set == 0 {
+            port.watchers.lock().unwrap_or_else(|e| e.into_inner()).remove(&key);
+            return None;
+        }
+        Some((key, notify))
+    }
+
     /// The limit flags of a new job: every job kills its members when its last handle closes; one that
     /// allows breakaway lets a member start a child with CREATE_BREAKAWAY_FROM_JOB (the computer helper's
     /// cursor watchdog, which must outlive the helper), and only that child leaves the job; one with
@@ -175,9 +197,14 @@ mod imp {
         /// handle names the job this process itself runs in.
         job: RwLock<HANDLE>,
         breakaway_ok: bool,
-        /// Set by the first [`Self::signal`]: the job's key at the port and the signal for "no members", or `None` when
-        /// the job could not report there.
-        watch: OnceLock<Option<(usize, Arc<Notify>)>>,
+        watch: Option<(usize, Arc<Notify>)>,
+        /// Process handles captured immediately before `TerminateJobObject`. Windows zeroes `ActiveProcesses` before
+        /// closing terminated processes' handle tables and locks, so the job is not treated as empty until every
+        /// captured process handle has signalled its exit.
+        terminating: Mutex<Vec<Arc<crate::console_hosts::Member>>>,
+        /// Set when `kill()` could not freeze new spawns or open every live member of the job before
+        /// `TerminateJobObject`, so teardown must not claim verified completion.
+        unverified_kill: AtomicBool,
     }
 
     unsafe impl Send for Containment {}
@@ -208,20 +235,58 @@ mod imp {
                 unsafe { CloseHandle(job) };
                 return Err(error);
             }
-            Ok(Self { job: RwLock::new(job), breakaway_ok, watch: OnceLock::new() })
+            let watch = associate_port(job);
+            Ok(Self { job: RwLock::new(job), breakaway_ok, watch, terminating: Mutex::new(Vec::new()), unverified_kill: AtomicBool::new(false) })
         }
 
         fn handle(&self) -> RwLockReadGuard<'_, HANDLE> {
             self.job.read().unwrap_or_else(|e| e.into_inner())
         }
 
+        fn has_terminating(&self) -> bool {
+            let mut terminating = self.terminating.lock().unwrap_or_else(|e| e.into_inner());
+            terminating.retain(|member| !member.exited());
+            !terminating.is_empty()
+        }
+
+        fn terminating_snapshot(&self) -> Vec<Arc<crate::console_hosts::Member>> {
+            let mut terminating = self.terminating.lock().unwrap_or_else(|e| e.into_inner());
+            terminating.retain(|member| !member.exited());
+            terminating.clone()
+        }
+
+        async fn wait_terminating(&self, within: std::time::Duration) {
+            let members = self.terminating_snapshot();
+            if members.is_empty() {
+                return;
+            }
+            let _ = tokio::task::spawn_blocking(move || {
+                crate::console_hosts::wait_all(&members, within);
+            })
+            .await;
+            let _ = self.has_terminating();
+        }
+
+        /// Queries `ActiveProcesses` before `has_terminating()`: `kill()` publishes captured handles under the
+        /// `terminating` mutex before calling `TerminateJobObject`, so any zero count caused by `TerminateJobObject`
+        /// happens-after that publish and is guaranteed to observe those handles here.
+        fn active_of_handle(&self, job: HANDLE) -> Option<u32> {
+            let active = active_of(job)?;
+            if active == 0 && self.has_terminating() {
+                return Some(1);
+            }
+            Some(active)
+        }
+
         /// Processes of the job still running (none once it was released); `None` when the job could not be asked.
         fn active(&self) -> Option<u32> {
             let job = self.handle();
-            if job.is_null() {
-                return Some(0);
+            let active = if job.is_null() { Some(0) } else { active_of(*job) };
+            drop(job);
+            match active {
+                Some(0) if self.has_terminating() => Some(1),
+                other => other,
             }
-            active_of(*job)
         }
 
         /// After a root that ended: the console hosts it leaves are given time to signal their own exit
@@ -238,7 +303,7 @@ mod imp {
                 crate::testing::settle_window();
             });
             drop(job);
-            if leaving {
+            if leaving || self.has_terminating() {
                 self.await_empty(crate::console_hosts::SETTLE_DEADLINE.saturating_sub(started.elapsed()));
             }
         }
@@ -252,22 +317,39 @@ mod imp {
                     self.0.unpark();
                 }
             }
-            // A job read empty gains no process, so only one still counting a process is watched.
-            if !matches!(self.observe(), super::Seen::Running { .. }) {
-                return;
-            }
+            let deadline = std::time::Instant::now() + within;
             let Some(notify) = self.signal() else {
+                let members = self.terminating_snapshot();
+                if !members.is_empty() {
+                    crate::console_hosts::wait_all(&members, deadline.saturating_duration_since(std::time::Instant::now()));
+                    let _ = self.has_terminating();
+                }
                 return;
             };
-            let deadline = std::time::Instant::now() + within;
             let waker = std::task::Waker::from(Arc::new(Unpark(std::thread::current())));
             let mut context = std::task::Context::from_waker(&waker);
             loop {
+                let members = self.terminating_snapshot();
+                if !members.is_empty() {
+                    let left = deadline.saturating_duration_since(std::time::Instant::now());
+                    if left.is_zero() {
+                        return;
+                    }
+                    crate::console_hosts::wait_all(&members, left);
+                    let _ = self.has_terminating();
+                    continue;
+                }
                 let mut notified = std::pin::pin!(notify.notified());
-                // Registered before the count is read, so the last exit in between is not missed.
+                // Registered before the count is read, so the last exit or a concurrent `kill()` in between is not missed.
                 notified.as_mut().enable();
+                if self.has_terminating() {
+                    continue;
+                }
                 if !matches!(self.observe(), super::Seen::Running { .. }) {
                     return;
+                }
+                if self.has_terminating() {
+                    continue;
                 }
                 while std::future::Future::poll(notified.as_mut(), &mut context).is_pending() {
                     let left = deadline.saturating_duration_since(std::time::Instant::now());
@@ -286,16 +368,16 @@ mod imp {
         pub(crate) fn release_if_empty(&self) -> bool {
             let mut job = self.job.write().unwrap_or_else(|e| e.into_inner());
             if job.is_null() {
-                return true;
+                return !self.has_terminating();
             }
-            if active_of(*job) != Some(0) {
+            if self.active_of_handle(*job) != Some(0) {
                 return false;
             }
             self.close(*job);
             *job = std::ptr::null_mut();
             drop(job);
             // A wait the port's last message has not reached yet looks again, and finds the job gone.
-            if let Some(Some((_, notify))) = self.watch.get() {
+            if let Some((_, notify)) = &self.watch {
                 notify.notify_waiters();
             }
             true
@@ -303,7 +385,7 @@ mod imp {
 
         /// Stops the job's reports to the port and closes its handle.
         fn close(&self, job: HANDLE) {
-            if let (Some(Some((key, _))), Some(port)) = (self.watch.get(), port()) {
+            if let (Some((key, _)), Some(port)) = (&self.watch, port()) {
                 port.watchers.lock().unwrap_or_else(|e| e.into_inner()).remove(key);
             }
             unsafe { CloseHandle(job) };
@@ -326,35 +408,10 @@ mod imp {
         /// A job is not named by a pid, so the root's exit changes nothing about it.
         pub(crate) fn root_reaped(&self) {}
 
-        /// Starts reporting this job to the completion port and returns the signal that is raised whenever its last
-        /// process ends; `None` if the job cannot report there. Windows takes one association per job, so the first call
-        /// makes it and every other caller, concurrent or later, waits for that one and gets its answer.
-        fn signal(&self) -> Option<Arc<Notify>> {
-            let watch = self.watch.get_or_init(|| {
-                let job = self.handle();
-                if job.is_null() {
-                    return None;
-                }
-                let port = port()?;
-                let key = port.next_key.fetch_add(1, Ordering::Relaxed);
-                let notify = Arc::new(Notify::new());
-                port.watchers.lock().unwrap_or_else(|e| e.into_inner()).insert(key, Arc::downgrade(&notify));
-                let association = JOBOBJECT_ASSOCIATE_COMPLETION_PORT { CompletionKey: key as *mut std::ffi::c_void, CompletionPort: port.handle };
-                let set = unsafe {
-                    SetInformationJobObject(
-                        *job,
-                        JobObjectAssociateCompletionPortInformation,
-                        std::ptr::addr_of!(association).cast(),
-                        std::mem::size_of::<JOBOBJECT_ASSOCIATE_COMPLETION_PORT>() as u32,
-                    )
-                };
-                if set == 0 {
-                    port.watchers.lock().unwrap_or_else(|e| e.into_inner()).remove(&key);
-                    return None;
-                }
-                Some((key, notify))
-            });
-            watch.as_ref().map(|(_, notify)| Arc::clone(notify))
+        /// The signal raised when the job's last process ends, or `None` if the job could not be associated with the
+        /// completion port.
+        fn signal(&self) -> Option<&Notify> {
+            self.watch.as_ref().map(|(_, notify)| notify.as_ref())
         }
 
         /// Whether this job can be watched for its last process ending.
@@ -375,23 +432,36 @@ mod imp {
             }
         }
 
-        /// Completes when the job is seen empty; wakes on the port's message. A job that cannot be asked, or that
-        /// cannot be watched, is not empty: no message will announce its end, so it is asked again every
-        /// `RECHECK`, as Node does where it has no exit event (`TERMINATION_RECHECK_MS`).
+        /// Completes when the job is seen empty and every captured terminating process handle has signalled its exit.
         async fn until_gone(&self) {
-            let Some(notify) = self.signal() else {
-                while self.observe() != super::Seen::Gone {
-                    tokio::time::sleep(RECHECK).await;
-                }
-                return;
-            };
+            let notify = self.signal();
             loop {
+                if self.has_terminating() {
+                    self.wait_terminating(KILL_WAIT).await;
+                    continue;
+                }
+                let Some(notify) = notify else {
+                    match self.observe() {
+                        super::Seen::Gone => return,
+                        super::Seen::Running { .. } | super::Seen::Unknown => tokio::time::sleep(RECHECK).await,
+                    }
+                    continue;
+                };
                 let mut notified = std::pin::pin!(notify.notified());
-                // Registered before the count is read, so the last exit in between is not missed.
+                // Registered before the count is read, so the last exit or a concurrent `kill()` in between is not missed.
                 notified.as_mut().enable();
+                if self.has_terminating() {
+                    continue;
+                }
                 match self.observe() {
                     super::Seen::Gone => return,
-                    super::Seen::Running { .. } => notified.await,
+                    super::Seen::Running { .. } => {
+                        if self.has_terminating() {
+                            continue;
+                        }
+                        // Bounded wait guards against a dropped Windows completion-port notification.
+                        let _ = tokio::time::timeout(RECHECK, notified).await;
+                    }
                     super::Seen::Unknown => tokio::time::sleep(RECHECK).await,
                 }
             }
@@ -407,7 +477,32 @@ mod imp {
         pub(crate) fn kill(&self) {
             let job = self.handle();
             if !job.is_null() {
+                // Freeze new process creation inside the job (ActiveProcessLimit = 1 rejects any spawn while >= 1
+                // member is active) before snapshotting members so no descendant can enter between snapshot and kill.
+                let mut freeze = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+                freeze.BasicLimitInformation.LimitFlags = job_limit_flags(false, true);
+                freeze.BasicLimitInformation.ActiveProcessLimit = 1;
+                let frozen = unsafe {
+                    SetInformationJobObject(
+                        *job,
+                        JobObjectExtendedLimitInformation,
+                        std::ptr::addr_of!(freeze).cast(),
+                        std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+                    )
+                } != 0;
+                let (live, complete) = crate::console_hosts::snapshot_members(*job);
+                if !frozen || !complete {
+                    self.unverified_kill.store(true, Ordering::Release);
+                }
+                if !live.is_empty() {
+                    let mut terminating = self.terminating.lock().unwrap_or_else(|e| e.into_inner());
+                    terminating.retain(|member| !member.exited());
+                    terminating.extend(live.into_iter().filter(|member| !member.exited()).map(Arc::new));
+                }
                 unsafe { TerminateJobObject(*job, KILL_EXIT_CODE) };
+                if let Some((_, notify)) = &self.watch {
+                    notify.notify_waiters();
+                }
             }
         }
 
@@ -417,7 +512,7 @@ mod imp {
 
         pub(crate) fn shutdown_outcome(&self) -> ShutdownOutcome {
             match self.active() {
-                Some(0) if !self.breakaway_ok => ShutdownOutcome::Clean,
+                Some(0) if !self.breakaway_ok && !self.unverified_kill.load(Ordering::Acquire) => ShutdownOutcome::Clean,
                 Some(1..) => ShutdownOutcome::ConfirmedFailure,
                 _ => ShutdownOutcome::Unverified,
             }
@@ -445,7 +540,7 @@ mod imp {
                 let _ = tokio::time::timeout(KILL_WAIT, self.until_gone()).await;
                 if !self.occupied() {
                     self.release_if_empty();
-                    return true;
+                    return !self.unverified_kill.load(Ordering::Acquire);
                 }
             }
             false

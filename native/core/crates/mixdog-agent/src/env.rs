@@ -1023,6 +1023,15 @@ pub trait ToolGate: Send + Sync {
         None
     }
 
+    /// Judges an unclassified call of an outside agent's own tool under a single session-facts
+    /// snapshot. Returns `None` when the session requires explicit user approval on the agent's
+    /// card (such as bot sessions), or `Some(decision)` when the call passes through the session's
+    /// plain tool gate.
+    async fn check_outside_call(&self, call_id: &str, call: &GateCall) -> Option<GateDecision> {
+        let _ = (call_id, call);
+        None
+    }
+
     /// An approved ask may carry the user's edit of the call.
     fn apply_approval(&self, call: &GateCall, decision: &mixdog_protocol::ToolApprovalDecision) -> GateCall {
         let _ = decision;
@@ -1359,31 +1368,9 @@ impl PolicyGate {
         surface.live_feature_denied = Some(self.session.live_setting_denied());
         surface
     }
-}
-
-#[async_trait]
-impl mixdog_tools::policy::pipeline::AccountResolver for PolicyGate {
-    async fn resolve_account(&self, name: &str, args: &JsonValue) -> Result<Option<mixdog_tools::policy::pipeline::CallAccount>, String> {
-        self.session
-            .account(&GateCall::new(name, args.clone()))
-            .await?
-            .map(|account| {
-                if account.name.is_empty() || account.id.is_empty() {
-                    return Err("The connector account has no stable identity.".to_owned());
-                }
-                Ok(mixdog_tools::policy::pipeline::CallAccount {
-                    binding: mixdog_core_api::domain::tool::ConnectorAccountBinding { name: account.name, id: account.id },
-                    label: account.label,
-                })
-            })
-            .transpose()
-    }
-}
-
-#[async_trait]
-impl ToolGate for PolicyGate {
-    async fn check_call(&self, call_id: &str, call: &GateCall) -> GateDecision {
-        let facts = self.session.facts().await;
+    /// Runs `policy.authorize_with_accounts` against an already-fetched `facts` snapshot so
+    /// decisions that inspect `facts` before authorizing never see a second, drifted snapshot.
+    async fn check_call_with_facts(&self, call_id: &str, call: &GateCall, facts: &mixdog_tools::policy::SessionFacts) -> GateDecision {
         let mut surface = self.session.surface();
         surface.live_feature_denied = Some(self.session.live_setting_denied());
         let call_id = ToolCallId::from(call_id);
@@ -1396,7 +1383,7 @@ impl ToolGate for PolicyGate {
                     name: &call.name,
                     args: call.args.clone(),
                     cwd: call.cwd.as_deref().unwrap_or(&self.cwd),
-                    facts: &facts,
+                    facts,
                     surface: &surface,
                     schema_name: call.schema_name.as_deref(),
                     settings: self.session.settings(),
@@ -1425,6 +1412,41 @@ impl ToolGate for PolicyGate {
                 }
             }
         }
+    }
+}
+
+#[async_trait]
+impl mixdog_tools::policy::pipeline::AccountResolver for PolicyGate {
+    async fn resolve_account(&self, name: &str, args: &JsonValue) -> Result<Option<mixdog_tools::policy::pipeline::CallAccount>, String> {
+        self.session
+            .account(&GateCall::new(name, args.clone()))
+            .await?
+            .map(|account| {
+                if account.name.is_empty() || account.id.is_empty() {
+                    return Err("The connector account has no stable identity.".to_owned());
+                }
+                Ok(mixdog_tools::policy::pipeline::CallAccount {
+                    binding: mixdog_core_api::domain::tool::ConnectorAccountBinding { name: account.name, id: account.id },
+                    label: account.label,
+                })
+            })
+            .transpose()
+    }
+}
+
+#[async_trait]
+impl ToolGate for PolicyGate {
+    async fn check_call(&self, call_id: &str, call: &GateCall) -> GateDecision {
+        let facts = self.session.facts().await;
+        self.check_call_with_facts(call_id, call, &facts).await
+    }
+
+    async fn check_outside_call(&self, call_id: &str, call: &GateCall) -> Option<GateDecision> {
+        let facts = self.session.facts().await;
+        if facts.acting_bot.is_some() {
+            return None;
+        }
+        Some(self.check_call_with_facts(call_id, call, &facts).await)
     }
 
     async fn refresh_policy(&self, call: &GateCall) {

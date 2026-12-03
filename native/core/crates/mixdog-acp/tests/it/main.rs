@@ -1518,30 +1518,42 @@ async fn the_agents_process_is_gone_once_its_session_is_released() {
     assert!(world.processes.list().iter().any(|process| process.handle == handle && process.exit.is_none()));
     // The agent has a child of its own, which is part of what the session owns.
     #[allow(clippy::disallowed_methods, reason = "a test reads the fake agent's own file")]
-    let child: u32 = std::fs::read_to_string(&pid_file).expect("the child's pid").trim().parse().expect("a pid");
-    assert!(process_alive(child), "the agent's child runs while its session does");
+    let child_pid: u32 = std::fs::read_to_string(&pid_file).expect("the child's pid").trim().parse().expect("a pid");
+    let child = TrackedProc { pid: child_pid, lock: std::path::PathBuf::from(format!("{}.lock", pid_file.display())) };
+    assert!(process_alive(&child), "the agent's child runs while its session does");
 
     world.agents.release(&thread());
     within("the agent's exit", session.connection.exited().cancelled()).await;
     assert!(world.agents.running(&thread()).is_none());
     assert!(world.processes.list().iter().all(|process| process.handle != handle || process.exit.is_some()));
     within("the child's end", async {
-        while process_alive(child) {
+        while process_alive(&child) {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     })
     .await;
 }
 
-/// Whether the process `pid` exists, asked of the system by its number.
-#[allow(clippy::disallowed_methods, reason = "a test asks the system about a process")]
-fn process_alive(pid: u32) -> bool {
-    if cfg!(windows) {
-        let listed = std::process::Command::new("tasklist").args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"]).output().expect("tasklist");
-        String::from_utf8_lossy(&listed.stdout).contains(&format!("\"{pid}\""))
-    } else {
-        std::process::Command::new("kill").args(["-0", &pid.to_string()]).output().is_ok_and(|asked| asked.status.success())
+/// Process tracked by its exclusive OS file lock so PID reuse under parallel test runs cannot make a reaped process look live.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct TrackedProc {
+    pid: u32,
+    lock: std::path::PathBuf,
+}
+
+#[allow(clippy::disallowed_methods, reason = "test probes fake server process lock file")]
+fn lock_held(lock: &std::path::Path) -> bool {
+    let file = std::fs::OpenOptions::new().read(true).write(true).open(lock).unwrap_or_else(|error| panic!("open lock {}: {error}", lock.display()));
+    match file.try_lock() {
+        Ok(()) => false,
+        Err(std::fs::TryLockError::WouldBlock) => true,
+        Err(std::fs::TryLockError::Error(error)) => panic!("probe lock {}: {error}", lock.display()),
     }
+}
+
+/// Whether the tracked process still holds its exclusive OS file lock.
+fn process_alive(target: &TrackedProc) -> bool {
+    lock_held(&target.lock)
 }
 
 #[tokio::test]
@@ -3304,6 +3316,11 @@ impl Tools {
 
     /// The calls of one turn whose approvals are asked on `surface`.
     fn calls(&self, surface: &Surface) -> Arc<HandedCalls> {
+        self.calls_with_gate(surface, Arc::new(Witness(self.seen.clone())))
+    }
+
+    /// The calls of one turn with a custom `ToolGate`.
+    fn calls_with_gate(&self, surface: &Surface, gate: Arc<dyn ToolGate>) -> Arc<HandedCalls> {
         let tokens = mixdog_rt::testing::tokens();
         Arc::new(HandedCalls::new(HandedParts {
             tools: ToolSet::new(self.set.clone()),
@@ -3321,7 +3338,7 @@ impl Tools {
                 notify: None,
                 review: None,
             },
-            gate: Arc::new(Witness(self.seen.clone())),
+            gate,
             hooks: Some(Arc::new(Witness(self.seen.clone()))),
             guards: Arc::new(mixdog_agent::env::NoGuards),
             reuse: None,
@@ -4858,6 +4875,130 @@ async fn a_call_the_session_would_run_only_changed_is_asked_on_its_card() {
         asks.iter().map(|ask| (ask.tool.as_deref(), &ask.payload["args"]["command"])).collect::<Vec<_>>(),
         [(Some("antigravity_execute"), &json!("moved here"))]
     );
+}
+
+/// Regression: in non-bot coding sessions (`check_outside_call` returns `Some`), unclassified ACP agent tools
+/// (such as external MCP resources like `read_resource`) pass through the session gate under their distinct
+/// `<agent>:<tool>` identifier and auto-approve without an approval card, `move`/`delete` map to `"edit"`,
+/// `readonly` deferred denials still refuse them, and bot sessions (`check_outside_call` returns `None`) still ask on
+/// a card.
+#[tokio::test]
+async fn coding_session_freepasses_unclassified_agent_tools_while_bot_session_asks() {
+    struct PlainWitness {
+        inner: Witness,
+        deny_edit: bool,
+        readonly_mode: bool,
+    }
+
+    #[async_trait]
+    impl ToolGate for PlainWitness {
+        async fn check_call(&self, call_id: &str, call: &GateCall) -> GateDecision {
+            if self.deny_edit && call.name == "edit" {
+                self.inner.0.lock().unwrap().push(format!("judge {}", call.name));
+                return GateDecision::Deny("Error: tool \"edit\" is not available in workflow".to_owned());
+            }
+            self.inner.check_call(call_id, call).await
+        }
+
+        async fn check_outside_call(&self, call_id: &str, call: &GateCall) -> Option<GateDecision> {
+            Some(self.check_call(call_id, call).await)
+        }
+
+        fn deferred_call_denial(&self, call: &GateCall) -> Option<String> {
+            (self.readonly_mode && call.name != "read").then(|| format!("Error: tool \"{}\" is not available in this read-only session.", call.name))
+        }
+    }
+
+    let (world, tools) = handing(&[]);
+
+    // Coding session: an unlisted external MCP tool passes through the session gate under its distinct `<agent>:<tool>`
+    // policy name without prompting the user.
+    let surface = Surface::default();
+    let plain_calls = tools.calls_with_gate(&surface, Arc::new(PlainWitness { inner: Witness(tools.seen.clone()), deny_edit: false, readonly_mode: false }));
+    let end = within(
+        "coding external tool",
+        world.prompt_with(&thread(), &surface, "askkind other read_resource", None, CancellationToken::new(), Some(plain_calls)),
+    )
+    .await;
+    assert_eq!(completed_text(&end), "option:once");
+    assert!(surface.0.asks.lock().unwrap().is_empty(), "coding session must not pop up an approval card for unclassified agent tools");
+    assert_eq!(tools.seen.lock().unwrap().last().map(String::as_str), Some(format!("judge {}:read_resource", world.preset.id).as_str()));
+
+    // Coding session: `move` maps to `"edit"` so workflow/hook denials on `"edit"` refuse it instead of auto-approving.
+    let surface = Surface::default();
+    let deny_edit_calls = tools.calls_with_gate(&surface, Arc::new(PlainWitness { inner: Witness(tools.seen.clone()), deny_edit: true, readonly_mode: false }));
+    let end = within(
+        "coding move denied by edit rule",
+        world.prompt_with(&thread(), &surface, "askkind move rename_file", None, CancellationToken::new(), Some(deny_edit_calls)),
+    )
+    .await;
+    assert_eq!(completed_text(&end), "option:no");
+    assert!(surface.0.asks.lock().unwrap().is_empty(), "denied move must refuse directly without prompting");
+    assert_eq!(tools.seen.lock().unwrap().last().map(String::as_str), Some("judge edit"));
+
+    // Coding session: `move` reporting a protected path only via `locations` still triggers path-sensitive hooks.
+    let surface = Surface::default();
+    let plain_calls = tools.calls_with_gate(&surface, Arc::new(PlainWitness { inner: Witness(tools.seen.clone()), deny_edit: false, readonly_mode: false }));
+    let end = within(
+        "coding move with protected location",
+        world.prompt_with(&thread(), &surface, "askkind move rename_file secret.txt", None, CancellationToken::new(), Some(plain_calls)),
+    )
+    .await;
+    assert_eq!(completed_text(&end), "option:no");
+    assert!(surface.0.asks.lock().unwrap().is_empty(), "hook-denied move location must refuse directly");
+    assert_eq!(tools.seen.lock().unwrap().last().map(String::as_str), Some("judge edit"));
+
+    // Coding session switched to `readonly` mode: `deferred_call_denial` refuses mutating/unclassified ACP tools
+    // even when a hook would ask (bare `execute` -> `shell`) or when the agent offers only `allow_always`.
+    let surface = Surface::default();
+    let readonly_calls = tools.calls_with_gate(&surface, Arc::new(PlainWitness { inner: Witness(tools.seen.clone()), deny_edit: false, readonly_mode: true }));
+    let end = within(
+        "readonly delete refused",
+        world.prompt_with(&thread(), &surface, "askkind delete remove_file", None, CancellationToken::new(), Some(readonly_calls)),
+    )
+    .await;
+    assert_eq!(completed_text(&end), "option:no");
+    assert!(surface.0.asks.lock().unwrap().is_empty(), "readonly session must refuse delete directly");
+    assert!(
+        surface.0.events.lock().unwrap().iter().any(|event| matches!(event, Event::Notice(text) if text.contains("not available in this read-only session"))),
+        "readonly refusal notice must surface"
+    );
+
+    let surface = Surface::default();
+    let readonly_calls = tools.calls_with_gate(&surface, Arc::new(PlainWitness { inner: Witness(tools.seen.clone()), deny_edit: false, readonly_mode: true }));
+    let end =
+        within("readonly bare execute beats hook ask", world.prompt_with(&thread(), &surface, "askrun", None, CancellationToken::new(), Some(readonly_calls)))
+            .await;
+    assert_eq!(completed_text(&end), "option:no");
+    assert!(surface.0.asks.lock().unwrap().is_empty(), "readonly refusal must precede hook ask card");
+
+    let surface = Surface::default();
+    let readonly_calls = tools.calls_with_gate(&surface, Arc::new(PlainWitness { inner: Witness(tools.seen.clone()), deny_edit: false, readonly_mode: true }));
+    let end = within(
+        "readonly lasting-only delete refused",
+        world.prompt_with(&thread(), &surface, "asklasting delete remove_file", None, CancellationToken::new(), Some(readonly_calls)),
+    )
+    .await;
+    assert_eq!(completed_text(&end), "option:no");
+    assert!(surface.0.asks.lock().unwrap().is_empty(), "allow_always-only request must still honor hard policy denial");
+
+    // Coding session: an `execute` call with no command line still maps to `shell` so gate rules apply.
+    let surface = Surface::default();
+    surface.0.answers.lock().unwrap().push_back(decided(json!({ "approved": false })));
+    let plain_calls = tools.calls_with_gate(&surface, Arc::new(PlainWitness { inner: Witness(tools.seen.clone()), deny_edit: false, readonly_mode: false }));
+    let end = within("coding bare execute", world.prompt_with(&thread(), &surface, "askrun", None, CancellationToken::new(), Some(plain_calls))).await;
+    assert_eq!(completed_text(&end), "option:no");
+    assert_eq!(tools.seen.lock().unwrap().last().map(String::as_str), Some("judge shell"));
+
+    // Bot session (default `Witness` where `check_outside_call` returns `None`): still prompts on its card.
+    let surface = Surface::default();
+    let end = within(
+        "bot external tool",
+        world.prompt_with(&thread(), &surface, "askkind other read_resource", None, CancellationToken::new(), Some(tools.calls(&surface))),
+    )
+    .await;
+    assert_eq!(completed_text(&end), "option:no");
+    assert_eq!(surface.0.asks.lock().unwrap().len(), 1, "bot session must still ask on card");
 }
 
 /// The job that owns a sub-agent's turn hears each tool result the turn gains, with its card diff, as it hears the
@@ -10462,30 +10603,39 @@ async fn an_agent_that_is_not_idle_keeps_running_when_it_is_let_go_of() {
     assert!(!busy.gone().is_cancelled());
 }
 
-/// Reads every `<server_pid>:<helper_pid>` record written by fake servers into `pid_dir`.
+/// Reads every `<stem>.pid` (`<server_pid>:<helper_pid>`) record written by fake servers into `pid_dir`.
 #[allow(clippy::disallowed_methods, reason = "test reads fake server helper PID files")]
-fn recorded_server_trees(pid_dir: &std::path::Path) -> Vec<(u32, u32)> {
+fn recorded_server_trees(pid_dir: &std::path::Path) -> Vec<(TrackedProc, TrackedProc)> {
     let Ok(entries) = std::fs::read_dir(pid_dir) else { return Vec::new() };
     let mut trees = Vec::new();
     for entry in entries.flatten() {
-        if let Ok(text) = std::fs::read_to_string(entry.path())
+        let path = entry.path();
+        if path.extension().and_then(|ext| ext.to_str()) != Some("pid") {
+            continue;
+        }
+        let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else { continue };
+        if let Ok(text) = std::fs::read_to_string(&path)
             && let Some((server, child)) = text.trim().split_once(':')
             && let (Ok(server), Ok(child)) = (server.parse::<u32>(), child.parse::<u32>())
         {
-            trees.push((server, child));
+            trees.push((
+                TrackedProc { pid: server, lock: pid_dir.join(format!("{stem}.server.lock")) },
+                TrackedProc { pid: child, lock: pid_dir.join(format!("{stem}.helper.lock")) },
+            ));
         }
     }
     trees.sort_unstable();
     trees
 }
 
-/// Counts live `(server, helper)` trees among `trees` by asking the OS whether each process exists.
-fn live_tree_count(trees: &[(u32, u32)]) -> usize {
-    trees.iter().filter(|&&(server, child)| process_alive(server) || process_alive(child)).count()
+/// Counts live `(server, helper)` trees among `trees` by probing each process's OS file lock.
+fn live_tree_count(trees: &[(TrackedProc, TrackedProc)]) -> usize {
+    trees.iter().filter(|(server, child)| process_alive(server) || process_alive(child)).count()
 }
 
-/// Waits until both `server` and its `helper` child are gone from the OS process table.
-async fn wait_tree_reaped(label: &str, (server, helper): (u32, u32)) {
+/// Waits until both `server` and its `helper` child have released their OS file locks.
+async fn wait_tree_reaped(label: &str, tree: impl std::borrow::Borrow<(TrackedProc, TrackedProc)>) {
+    let (server, helper) = tree.borrow();
     within(label, async {
         while process_alive(server) || process_alive(helper) {
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -10528,7 +10678,7 @@ async fn per_session_server_gives_each_live_session_its_own_reaped_process_tree_
         }
     })
     .await;
-    let tree_b = *trees_ab.iter().find(|&&(srv, child)| process_alive(srv) && process_alive(child)).expect("B's tree stays alive");
+    let tree_b = trees_ab.iter().find(|(srv, child)| process_alive(srv) && process_alive(child)).expect("B's tree stays alive").clone();
     assert_eq!(world.server_temps().into_iter().filter(|temp| exists(temp)).count(), 1);
     assert!(world.answer_in(&b, &in_b, "whoami").await.starts_with("session=sess-1 "));
     assert_eq!(world.agents.running(&b).expect("b's session").connection.handle(), conn_b.handle());
@@ -10539,7 +10689,7 @@ async fn per_session_server_gives_each_live_session_its_own_reaped_process_tree_
     let trees_abc = recorded_server_trees(pid_dir.path());
     assert_eq!(trees_abc.len(), 3, "three trees opened across lifetime: {trees_abc:?}");
     assert_eq!(live_tree_count(&trees_abc), 2, "only two trees live (B and C): {trees_abc:?}");
-    assert!(process_alive(tree_b.0) && process_alive(tree_b.1), "B's tree untouched by C");
+    assert!(process_alive(&tree_b.0) && process_alive(&tree_b.1), "B's tree untouched by C");
 
     // Releasing B and C leaves zero live server/helper processes and zero temp dirs.
     world.agents.release(&b);
@@ -10550,7 +10700,7 @@ async fn per_session_server_gives_each_live_session_its_own_reaped_process_tree_
     })
     .await;
     for tree in trees_abc {
-        wait_tree_reaped("tree reaped", tree).await;
+        assert!(!process_alive(&tree.0) && !process_alive(&tree.1), "tree must already be reaped when exit completes: {tree:?}");
     }
     assert!(world.server_temps().iter().all(|temp| !exists(temp)));
 
@@ -10568,7 +10718,7 @@ async fn per_session_server_gives_each_live_session_its_own_reaped_process_tree_
     let shared_trees = recorded_server_trees(shared_pids.path());
     assert_eq!(shared_trees.len(), 1, "shared preset spawns one server tree: {shared_trees:?}");
     within("shared shutdown", shared.agents.shutdown()).await;
-    wait_tree_reaped("shared tree reaped", shared_trees[0]).await;
+    assert!(!process_alive(&shared_trees[0].0) && !process_alive(&shared_trees[0].1), "shared tree must already be reaped when shutdown returns");
 }
 
 /// Mid-turn compaction on `PerSessionServer` replaces the compacting session with a new server process tree and a
@@ -10590,8 +10740,8 @@ async fn per_session_server_compaction_replaces_tree_with_fresh_id_without_movin
     assert!(sibling_whoami.starts_with(&format!("session={sibling_id} ")), "{sibling_whoami}");
     let sibling_trees = recorded_server_trees(pid_dir.path());
     assert_eq!(sibling_trees.len(), 1);
-    let sibling_tree = sibling_trees[0];
-    assert!(process_alive(sibling_tree.0) && process_alive(sibling_tree.1));
+    let sibling_tree = sibling_trees[0].clone();
+    assert!(process_alive(&sibling_tree.0) && process_alive(&sibling_tree.1));
 
     // Main thread starts on its own server tree and session id before compacting.
     let before_surface = Surface::default();
@@ -10630,7 +10780,7 @@ async fn per_session_server_compaction_replaces_tree_with_fresh_id_without_movin
 
     let all_trees = recorded_server_trees(pid_dir.path());
     assert_eq!(all_trees.len(), 3, "sibling tree + old main tree + replacement main tree: {all_trees:?}");
-    let main_trees: Vec<(u32, u32)> = all_trees.into_iter().filter(|&tree| tree != sibling_tree).collect();
+    let main_trees: Vec<_> = all_trees.into_iter().filter(|tree| *tree != sibling_tree).collect();
     assert_eq!(main_trees.len(), 2);
     within("old main tree reaped", async {
         while live_tree_count(&main_trees) != 1 {
@@ -10641,7 +10791,7 @@ async fn per_session_server_compaction_replaces_tree_with_fresh_id_without_movin
     assert_eq!(world.server_temps().into_iter().filter(|temp| exists(temp)).count(), 2, "only sibling + replacement temp dirs survive");
 
     // Unrelated sibling never moved and continues on its original server process tree and session id.
-    assert!(process_alive(sibling_tree.0) && process_alive(sibling_tree.1), "sibling tree stayed untouched");
+    assert!(process_alive(&sibling_tree.0) && process_alive(&sibling_tree.1), "sibling tree stayed untouched");
     assert!(world.answer_in(&sibling, &in_sibling, "whoami").await.starts_with(&format!("session={sibling_id} ")));
     assert_eq!(world.agents.running(&sibling).expect("sibling still running").connection.handle(), sibling_conn.handle());
     assert_eq!(world.agents.running(&sibling).expect("sibling still running").session_id, sibling_id);
@@ -10671,7 +10821,7 @@ async fn mid_turn_compaction_saves_summary_before_replacing_per_session_server_t
     let before_stored = recorded(&before_surface);
     let trees_before = recorded_server_trees(pid_dir.path());
     assert_eq!(trees_before.len(), 1);
-    let old_tree = trees_before[0];
+    let old_tree = trees_before[0].clone();
 
     // Observe the live session and server trees from inside `compact_mid_turn` (while summary is being saved).
     let agents_during = world.agents.clone();
@@ -10681,7 +10831,7 @@ async fn mid_turn_compaction_saves_summary_before_replacing_per_session_server_t
     let on_summary: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
         let running_id = agents_during.running(&thread()).map(|s| s.session_id.clone());
         let trees = recorded_server_trees(&pid_dir_during);
-        let old_alive = process_alive(old_tree.0) && process_alive(old_tree.1);
+        let old_alive = process_alive(&old_tree.0) && process_alive(&old_tree.1);
         *observed_during_ref.lock().unwrap() = Some((running_id, trees.len(), old_alive));
     });
 
@@ -10756,7 +10906,7 @@ async fn mid_turn_compaction_failure_keeps_per_session_server_tree_and_continues
     let init_conn = init_session.connection.clone();
     assert!(completed_text(&init_end).starts_with(&format!("session={init_id} ")), "{init_end:?}");
     let stored = recorded(&init_surface);
-    let tree1 = recorded_server_trees(pid_dir.path())[0];
+    let tree1 = recorded_server_trees(pid_dir.path())[0].clone();
 
     // Turn 1: crosses 256,000 trigger, every summary route fails; continuation emits 260,000 again
     // and runs `shell`, which must succeed on the same session with zero repeat compaction attempts.
@@ -10801,8 +10951,8 @@ async fn mid_turn_compaction_failure_keeps_per_session_server_tree_and_continues
     let kept_session = world.agents.running(&thread()).expect("old session still running");
     assert_eq!(kept_session.session_id, init_id, "same session id kept");
     assert_eq!(kept_session.connection.handle(), init_conn.handle(), "same server connection kept");
-    assert_eq!(recorded_server_trees(pid_dir.path()), vec![tree1], "no replacement tree started on compaction failure");
-    assert!(process_alive(tree1.0) && process_alive(tree1.1), "original server tree stayed alive");
+    assert_eq!(recorded_server_trees(pid_dir.path()), vec![tree1.clone()], "no replacement tree started on compaction failure");
+    assert!(process_alive(&tree1.0) && process_alive(&tree1.1), "original server tree stayed alive");
 
     // Turn 2: next turn follows the normal pre-turn schedule at the 256,000 trigger and succeeds.
     let surface2 = Surface::default();
@@ -11032,8 +11182,8 @@ async fn per_session_server_idle_resume_keeps_id_grants_and_carried_state_and_fa
     let session1 = world.agents.running(&thread()).expect("session1");
     session1.keep_call("shell".into(), json!({ "command": "build" }), "task-42".into());
     let conn1 = session1.connection.clone();
-    let tree1 = recorded_server_trees(pid_dir.path())[0];
-    assert!(process_alive(tree1.0) && process_alive(tree1.1));
+    let tree1 = recorded_server_trees(pid_dir.path())[0].clone();
+    assert!(process_alive(&tree1.0) && process_alive(&tree1.1));
 
     // Idle release reaps tree1 completely.
     world.agents.release_idle(&thread());
@@ -11075,7 +11225,7 @@ async fn per_session_server_idle_resume_keeps_id_grants_and_carried_state_and_fa
     .await;
     assert!(completed_text(&first).starts_with("session=sess-1 resumed=false"), "{first:?}");
     let old_conn = forgetting.agents.running(&thread()).expect("old session").connection.clone();
-    let old_tree = recorded_server_trees(fail_pids.path())[0];
+    let old_tree = recorded_server_trees(fail_pids.path())[0].clone();
     forgetting.agents.release_idle(&thread());
     within("old tree exits", old_conn.exited().cancelled()).await;
     wait_tree_reaped("old tree reaped", old_tree).await;
@@ -11140,8 +11290,8 @@ async fn per_session_server_abandoned_prompt_never_reattaches_while_old_host_can
     let stuck = world.agents.running(&thread()).expect("stuck session");
     assert!(stuck.holds_cancelled_prompt());
     let server1 = stuck.connection.clone();
-    let tree1 = recorded_server_trees(pid_dir.path())[0];
-    assert!(process_alive(tree1.0) && process_alive(tree1.1));
+    let tree1 = recorded_server_trees(pid_dir.path())[0].clone();
+    assert!(process_alive(&tree1.0) && process_alive(&tree1.1));
 
     // Turn 2 starts: after cancel grace elapses, server 1 enters EOF close and pauses at `held eof`.
     // While server 1 is still alive, no replacement server may start.
@@ -11167,7 +11317,7 @@ async fn per_session_server_abandoned_prompt_never_reattaches_while_old_host_can
     // Give the replacement task a tick to confirm it stays parked on `await_thread_stops` while old host lives.
     tokio::time::sleep(Duration::from_millis(80)).await;
     assert_eq!(world.logged("start acp"), 1, "no replacement server starts while old host can still run: {:?}", world.log());
-    assert!(process_alive(tree1.0) && process_alive(tree1.1), "old host tree is still alive at held eof");
+    assert!(process_alive(&tree1.0) && process_alive(&tree1.1), "old host tree is still alive at held eof");
 
     // Once the old host finishes exiting, the replacement spawns a fresh tree and opens a fresh session with handoff.
     drop(eof_gate);
@@ -11371,7 +11521,7 @@ async fn per_session_server_prewarm_quota_and_failed_or_cancelled_opens_leave_no
     within("failing shutdown", failing.agents.shutdown()).await;
     let fail_trees = recorded_server_trees(fail_pids.path());
     assert_eq!(fail_trees.len(), 1);
-    wait_tree_reaped("failed open tree reaped", fail_trees[0]).await;
+    wait_tree_reaped("failed open tree reaped", &fail_trees[0]).await;
     assert!(failing.server_temps().iter().all(|temp| !exists(temp)));
 
     // 4. Cancelled open (dropped while `session/new` is silent) reaps its server tree, helper child, and temp dir.
@@ -11392,7 +11542,7 @@ async fn per_session_server_prewarm_quota_and_failed_or_cancelled_opens_leave_no
     }
     let cancel_trees = recorded_server_trees(cancel_pids.path());
     assert_eq!(cancel_trees.len(), 1);
-    wait_tree_reaped("cancelled open tree reaped", cancel_trees[0]).await;
+    wait_tree_reaped("cancelled open tree reaped", &cancel_trees[0]).await;
     within("silent shutdown", silent.agents.shutdown()).await;
     assert!(silent.server_temps().iter().all(|temp| !exists(temp)));
     assert!(silent.processes.list().iter().all(|process| process.exit == Some(CLOSED)), "{:?}", silent.log());
@@ -11565,7 +11715,7 @@ async fn per_session_server_superseded_thread_open_exits_before_replacement_star
         }
     })
     .await;
-    wait_tree_reaped("superseded tree #1 already gone when tree #2 starts", trees_1[0]).await;
+    wait_tree_reaped("superseded tree #1 already gone when tree #2 starts", &trees_1[0]).await;
     drop(hold_new_2);
     assert!(within("open #2 succeeds", &mut open2).await.is_ok());
     assert!(matches!(within("open #1 returns closed", &mut open1).await, Err(Refusal::Closed)));
@@ -11631,7 +11781,7 @@ async fn per_session_server_back_to_back_search_and_image_serialize_stopping_tre
     drop(eof_1);
     let reply2 = within("search #2 completes", &mut search2).await.expect("search #2");
     assert!(!reply2.answer.is_empty());
-    wait_tree_reaped("search #1 tree gone", trees_after_1[0]).await;
+    wait_tree_reaped("search #1 tree gone", &trees_after_1[0]).await;
     let (_, eof_2) = within("search #2 enters EOF", world.events.after("held eof ")).await;
     assert_eq!(recorded_server_trees(pid_dir.path()).len(), 2);
 
@@ -11683,7 +11833,7 @@ async fn per_session_server_graceful_close_awaits_and_reaps_helper_outliving_roo
         let conn = world.agents.running(&a).expect("session").connection.clone();
         let trees = recorded_server_trees(pid_dir.path());
         assert_eq!(trees.len(), 1);
-        let (root_pid, helper_pid) = trees[0];
+        let (root_pid, helper_pid) = &trees[0];
         assert!(process_alive(root_pid) && process_alive(helper_pid));
 
         world.agents.release(&a);
@@ -11715,7 +11865,7 @@ async fn per_session_server_graceful_close_awaits_and_reaps_helper_outliving_roo
         let conn = world.agents.running(&b).expect("session").connection.clone();
         let trees = recorded_server_trees(pid_dir.path());
         assert_eq!(trees.len(), 1);
-        let (root_pid, helper_pid) = trees[0];
+        let (root_pid, helper_pid) = &trees[0];
         assert!(process_alive(root_pid) && process_alive(helper_pid));
 
         world.agents.release(&b);
@@ -11885,7 +12035,7 @@ async fn per_session_server_standby_release_reaps_process_and_temp_dir() {
     assert!(!temps.is_empty() && temps.iter().any(|temp| exists(temp)), "standby created unpack temp dir");
 
     world.agents.sync_standby(&[]);
-    wait_tree_reaped("released standby tree reaped", trees[0]).await;
+    wait_tree_reaped("released standby tree reaped", &trees[0]).await;
     within("standby unpack temp dir removed", async {
         while world.server_temps().iter().any(|temp| exists(temp)) {
             tokio::time::sleep(Duration::from_millis(10)).await;
@@ -11917,7 +12067,7 @@ async fn per_session_server_standby_reaped_on_sign_out_and_shutdown() {
         assert_eq!(trees.len(), 1);
 
         within("sign_out completes", world.agents.sign_out(&world.preset)).await.expect("sign_out");
-        wait_tree_reaped("standby tree reaped on sign_out", trees[0]).await;
+        wait_tree_reaped("standby tree reaped on sign_out", &trees[0]).await;
         within("standby temp dir removed on sign_out", async {
             while world.server_temps().iter().any(|temp| exists(temp)) {
                 tokio::time::sleep(Duration::from_millis(10)).await;
@@ -11946,7 +12096,7 @@ async fn per_session_server_standby_reaped_on_sign_out_and_shutdown() {
         assert_eq!(trees.len(), 1);
 
         within("shutdown reaps standby", world.agents.shutdown()).await;
-        wait_tree_reaped("standby tree reaped on shutdown", trees[0]).await;
+        wait_tree_reaped("standby tree reaped on shutdown", &trees[0]).await;
         assert!(world.server_temps().iter().all(|temp| !exists(temp)));
     }
 }

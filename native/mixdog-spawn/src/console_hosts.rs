@@ -31,11 +31,14 @@ const MAXIMUM_WAIT_OBJECTS: usize = 64;
 pub(crate) const SETTLE_DEADLINE: Duration = Duration::from_secs(5);
 
 /// An open process of a job: its pid names it until the handle closes.
-struct Member(HANDLE);
+pub(crate) struct Member(HANDLE);
+
+unsafe impl Send for Member {}
+unsafe impl Sync for Member {}
 
 impl Member {
     /// Whether it has signalled its exit.
-    fn exited(&self) -> bool {
+    pub(crate) fn exited(&self) -> bool {
         (unsafe { WaitForSingleObject(self.0, 0) }) == WAIT_OBJECT_0
     }
 
@@ -59,11 +62,9 @@ impl Drop for Member {
     }
 }
 
-/// `job`'s processes as one look found them, each opened and confirmed a member; `None` when the job could not be
-/// listed or a listed process could not be opened for a reason other than having ended.
-fn members(job: HANDLE) -> Option<Vec<Member>> {
+fn list_pids(job: HANDLE) -> Option<Vec<usize>> {
     let mut room = 32usize;
-    let ids = loop {
+    loop {
         // The list's header (two u32s) takes one usize on 64-bit, then one usize per process.
         let mut buffer = vec![0usize; 1 + room];
         let ok = unsafe {
@@ -78,13 +79,19 @@ fn members(job: HANDLE) -> Option<Vec<Member>> {
         let error = io::Error::last_os_error();
         let list = unsafe { &*buffer.as_ptr().cast::<JOBOBJECT_BASIC_PROCESS_ID_LIST>() };
         if ok != 0 && list.NumberOfProcessIdsInList == list.NumberOfAssignedProcesses {
-            break buffer[1..1 + list.NumberOfProcessIdsInList as usize].to_vec();
+            return Some(buffer[1..1 + list.NumberOfProcessIdsInList as usize].to_vec());
         }
         if ok == 0 && error.raw_os_error() != Some(ERROR_MORE_DATA as i32) {
             return None;
         }
         room = (list.NumberOfAssignedProcesses as usize).max(room * 2);
-    };
+    }
+}
+
+/// `job`'s processes as one look found them, each opened and confirmed a member; `None` when the job could not be
+/// listed or a listed process could not be opened for a reason other than having ended.
+fn members(job: HANDLE) -> Option<Vec<Member>> {
+    let ids = list_pids(job)?;
     let mut members = Vec::with_capacity(ids.len());
     for pid in ids {
         let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE, 0, pid as u32) };
@@ -108,6 +115,37 @@ fn members(job: HANDLE) -> Option<Vec<Member>> {
     Some(members)
 }
 
+/// Best-effort snapshot of openable `job` members captured before `TerminateJobObject` so teardown can wait on their
+/// kernel exit signals without discarding handles if one unrelated member fails to open. The second element is `true`
+/// only when the job's PID list was read and every live member (excluding processes that already exited with
+/// `ERROR_INVALID_PARAMETER`) was opened and verified.
+pub(crate) fn snapshot_members(job: HANDLE) -> (Vec<Member>, bool) {
+    let Some(ids) = list_pids(job) else {
+        return (Vec::new(), false);
+    };
+    let mut complete = true;
+    let mut members = Vec::with_capacity(ids.len());
+    for pid in ids {
+        let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE, 0, pid as u32) };
+        if handle.is_null() {
+            if io::Error::last_os_error().raw_os_error() != Some(ERROR_INVALID_PARAMETER as i32) {
+                complete = false;
+            }
+            continue;
+        }
+        let member = Member(handle);
+        let mut inside = 0;
+        if unsafe { IsProcessInJob(handle, job, &mut inside) } == 0 {
+            complete = false;
+            continue;
+        }
+        if inside != 0 {
+            members.push(member);
+        }
+    }
+    (members, complete)
+}
+
 /// After a root that ended on its own: a job left holding nothing but console hosts and processes already exiting is
 /// waited on until every one has exited, or for `deadline` at most; a job holding anything else has survivors and is not
 /// waited on. `before_wait` runs
@@ -124,8 +162,25 @@ pub(crate) fn settle(job: HANDLE, deadline: Duration, before_wait: impl FnOnce()
     }
     if !members.is_empty() {
         before_wait();
-        let handles: Vec<HANDLE> = members.iter().map(|m| m.0).collect();
-        unsafe { WaitForMultipleObjects(handles.len() as u32, handles.as_ptr(), 1, deadline.as_millis() as u32) };
+        wait_all(&members, deadline);
     }
     true
+}
+
+/// Waits until every process in `members` has signalled its exit (after the kernel closes its handle table and file
+/// locks), or until `deadline` elapses, chunking into `MAXIMUM_WAIT_OBJECTS` batches.
+pub(crate) fn wait_all<M: std::borrow::Borrow<Member>>(members: &[M], deadline: Duration) {
+    let start = std::time::Instant::now();
+    for chunk in members.chunks(MAXIMUM_WAIT_OBJECTS) {
+        let handles: Vec<HANDLE> = chunk.iter().map(std::borrow::Borrow::borrow).filter(|m| !m.exited()).map(|m| m.0).collect();
+        if handles.is_empty() {
+            continue;
+        }
+        let left = deadline.saturating_sub(start.elapsed());
+        if left.is_zero() {
+            return;
+        }
+        let ms = left.as_millis().min(u32::MAX as u128) as u32;
+        unsafe { WaitForMultipleObjects(handles.len() as u32, handles.as_ptr(), 1, ms) };
+    }
 }

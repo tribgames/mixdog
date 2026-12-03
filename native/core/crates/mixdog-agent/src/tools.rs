@@ -1695,8 +1695,36 @@ pub(crate) async fn authorize(
     guards: &dyn TurnGuards,
 ) -> Result<GateCall, String> {
     let (call_id, name) = call;
-    let mut target = GateCall::new(name, arguments.clone()).at(cwd);
+    let target = GateCall::new(name, arguments.clone()).at(cwd);
     let decision = gate.check_call(call_id, &target).await;
+    finish_authorize(name, target, decision, cwd, gate, approvals, observer, guards).await
+}
+
+pub(crate) async fn authorize_outside(
+    call: (&str, &str),
+    arguments: &JsonValue,
+    cwd: &std::path::Path,
+    gate: &dyn ToolGate,
+    approvals: &dyn ApprovalGate,
+    observer: &dyn crate::env::RunObserver,
+    guards: &dyn TurnGuards,
+) -> Option<Result<GateCall, String>> {
+    let (call_id, name) = call;
+    let target = GateCall::new(name, arguments.clone()).at(cwd);
+    let decision = gate.check_outside_call(call_id, &target).await?;
+    Some(finish_authorize(name, target, decision, cwd, gate, approvals, observer, guards).await)
+}
+
+async fn finish_authorize(
+    name: &str,
+    mut target: GateCall,
+    decision: GateDecision,
+    cwd: &std::path::Path,
+    gate: &dyn ToolGate,
+    approvals: &dyn ApprovalGate,
+    observer: &dyn crate::env::RunObserver,
+    guards: &dyn TurnGuards,
+) -> Result<GateCall, String> {
     match decision {
         GateDecision::Allow => {}
         GateDecision::Rewrite(rewritten) => target = rewritten,

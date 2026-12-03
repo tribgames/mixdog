@@ -321,3 +321,59 @@ async fn a_survivor_that_ignores_sigterm_is_ended_by_the_forced_stop() {
     assert!(!pid_alive(sleeper), "the sleeper survived the kill");
     assert_eq!(watch.survivors(&h), None);
 }
+
+/// Regression: on Windows `TerminateJobObject` drops `ActiveProcesses` to 0 before the OS closes the terminated
+/// descendants' handle tables and locks. `kill_tree` must capture the job's process handles and wait until each has
+/// signalled exit so an immediate probe sees the descendant's exclusive file lock already released.
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn kill_tree_waits_until_terminated_descendant_releases_file_lock() {
+    use mixdog_core_api::domain::process::ProcessManager;
+
+    struct Cleanup(std::path::PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    let unique = format!(
+        "mixdog-spawn-lock-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos()
+    );
+    let dir = std::env::temp_dir().join(unique);
+    std::fs::create_dir_all(&dir).unwrap();
+    let _cleanup = Cleanup(dir.clone());
+    let lock_path = dir.join("descendant.lock");
+    let ready_path = dir.join("ready.flag");
+    let child_script = format!(
+        "$fs = [System.IO.File]::Open('{}', [System.IO.FileMode]::OpenOrCreate, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::ReadWrite); \
+         $fs.Lock(0, 1); \
+         Set-Content -Path '{}' -Value 'ready'; \
+         Start-Sleep -Seconds 90",
+        lock_path.display().to_string().replace('\'', "''"),
+        ready_path.display().to_string().replace('\'', "''"),
+    );
+    let root_script = format!(
+        "$p = Start-Process powershell -ArgumentList '-NoLogo','-NoProfile','-NonInteractive','-Command',@'\n{child_script}\n'@ -PassThru -WindowStyle Hidden; \
+         while (-not (Test-Path '{}')) {{ Start-Sleep -Milliseconds 10 }}; \
+         Write-Output \"CHILD=$($p.Id)\"",
+        ready_path.display().to_string().replace('\'', "''"),
+    );
+
+    let m = manager();
+    let h = handle("survivor-lock-release");
+    let _child = run_and_find(&m, &h, CommandSpec::Shell { script: root_script, shell: Some("powershell".to_owned()) }).await;
+
+    // Confirm the surviving descendant actually holds the exclusive OS lock before kill_tree.
+    let probe = std::fs::OpenOptions::new().read(true).write(true).open(&lock_path).unwrap();
+    assert!(matches!(probe.try_lock(), Err(std::fs::TryLockError::WouldBlock)), "survivor must hold lock before kill_tree");
+    drop(probe);
+
+    assert!(m.kill_tree(&h).await, "kill_tree must report the job empty");
+
+    // Immediately after kill_tree returns (with no sleep or retry), the terminated child's lock must already be released.
+    let after = std::fs::OpenOptions::new().read(true).write(true).open(&lock_path).unwrap();
+    after.try_lock().expect("terminated descendant's OS file lock must be released before kill_tree returns");
+}

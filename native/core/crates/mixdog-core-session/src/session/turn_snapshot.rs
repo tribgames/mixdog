@@ -157,6 +157,11 @@ impl ToolGate for ReviewGate {
     fn apply_approval(&self, call: &GateCall, decision: &mixdog_protocol::ToolApprovalDecision) -> GateCall {
         self.inner.apply_approval(call, decision)
     }
+
+    async fn check_outside_call(&self, call_id: &str, call: &GateCall) -> Option<GateDecision> {
+        self.snapshot.ready().await;
+        self.inner.check_outside_call(call_id, call).await
+    }
 }
 
 #[cfg(test)]

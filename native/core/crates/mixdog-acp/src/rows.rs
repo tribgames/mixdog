@@ -319,6 +319,33 @@ impl AgentTool {
         name.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' }).take(64).collect()
     }
 
+    /// Policy name used when judging an unclassified outside agent call through the session's tool gate:
+    /// file-mutating kinds map to `"edit"`, bare `"execute"` maps to `"shell"`, and any other agent tool uses its
+    /// distinct `<agent>:<tool>` identifier (matching [`Self::grant_key`]) or falls back to [`Self::name`] when
+    /// `tool` is absent.
+    pub fn outside_policy_name(&self, agent: &str) -> String {
+        match self.kind.as_str() {
+            "edit" | "delete" | "move" => "edit".to_owned(),
+            "execute" => "shell".to_owned(),
+            _ if self.is_generate_image() => format!("{agent}:generate_image"),
+            _ if !self.tool.is_empty() => format!("{agent}:{}", self.tool),
+            _ => self.name(agent),
+        }
+    }
+
+    /// Arguments passed to the session gate for an unclassified outside agent call: file-mutating kinds
+    /// (`edit`, `delete`, `move`) expose every reported file path (including ACP `locations`) as `{ "file_path": ... }`
+    /// so path-sensitive hooks enforce their rules uniformly; all other calls pass [`Self::arguments`].
+    pub fn outside_arguments(&self) -> Vec<Value> {
+        if matches!(self.kind.as_str(), "edit" | "delete" | "move") {
+            let files: Vec<Value> = self.files().into_iter().map(|(file, _)| json!({ "file_path": file })).collect();
+            if !files.is_empty() {
+                return files;
+            }
+        }
+        vec![self.arguments()]
+    }
+
     /// What an approval of this call for the rest of the session is remembered under, by the policy's own key of an
     /// action: the tool the agent names, as Mixdog remembers a tool of its own, so the approval covers that tool's
     /// later calls and no other tool's. `None` for what the policy never remembers (a deletion) and for a call whose

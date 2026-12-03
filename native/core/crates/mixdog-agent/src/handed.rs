@@ -593,6 +593,11 @@ impl HandedCalls {
         self.asks.judging().insert(id.to_owned(), false);
         let judging = Judging(&self.asks, id);
         for arguments in arguments {
+            // Hard deferred/readonly denials take precedence over hook asks or rewrites so a card cannot bypass them.
+            let initial = crate::env::GateCall::new(name, arguments.clone()).at(cwd.as_path());
+            if let Some(refusal) = env.gate.deferred_call_denial(&initial) {
+                return Judged::Refused(refusal);
+            }
             let judged = crate::tools::authorize(
                 (id, name),
                 arguments,
@@ -609,8 +614,57 @@ impl HandedCalls {
             match judged {
                 None => return Judged::Cancelled,
                 Some(Err(refusal)) => return Judged::Refused(refusal),
-                Some(Ok(target)) if target.name != name || target.args != *arguments => return Judged::Changed,
-                Some(Ok(_)) => {}
+                Some(Ok(target)) => {
+                    if let Some(refusal) = env.gate.deferred_call_denial(&target) {
+                        return Judged::Refused(refusal);
+                    }
+                    if target.name != name || target.args != *arguments {
+                        return Judged::Changed;
+                    }
+                }
+            }
+        }
+        Judged::Allowed
+    }
+
+    /// Like [`Self::judge`], for an unclassified call of an outside agent's own tool. Returns [`Judged::Asks`] when
+    /// the session's gate requires explicit user approval on the agent's card (such as bot sessions).
+    pub async fn judge_outside(&self, id: &str, name: &str, arguments: &[serde_json::Value]) -> Judged {
+        let env = &self.env;
+        let cwd = env.cwd_now();
+        self.asks.judging().insert(id.to_owned(), false);
+        let judging = Judging(&self.asks, id);
+        for arguments in arguments {
+            // Hard deferred/readonly denials take precedence over hook asks, rewrites, and approval cards.
+            let initial = crate::env::GateCall::new(name, arguments.clone()).at(cwd.as_path());
+            if let Some(refusal) = env.gate.deferred_call_denial(&initial) {
+                return Judged::Refused(refusal);
+            }
+            let judged = crate::tools::authorize_outside(
+                (id, name),
+                arguments,
+                cwd.as_path(),
+                env.gate.as_ref(),
+                env.tool_env.approvals.as_ref(),
+                env.observer.as_ref(),
+                env.guards.as_ref(),
+            );
+            let judged = crate::env::or_cancelled(&env.cancel, judged).await;
+            if judging.asked() {
+                return Judged::Asks;
+            }
+            match judged {
+                None => return Judged::Cancelled,
+                Some(None) => return Judged::Asks,
+                Some(Some(Err(refusal))) => return Judged::Refused(refusal),
+                Some(Some(Ok(target))) => {
+                    if let Some(refusal) = env.gate.deferred_call_denial(&target) {
+                        return Judged::Refused(refusal);
+                    }
+                    if target.name != name || target.args != *arguments {
+                        return Judged::Changed;
+                    }
+                }
             }
         }
         Judged::Allowed

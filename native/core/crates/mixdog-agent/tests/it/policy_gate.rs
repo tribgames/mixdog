@@ -457,3 +457,100 @@ async fn an_always_allow_that_cannot_be_saved_runs_the_call_and_tells_the_person
         assert_eq!(stored.lock().expect("stored").is_empty(), !save_works, "{label}: the grant is stored only when it could be saved");
     }
 }
+
+/// Unclassified outside-agent tools require user approval only in bot sessions; plain coding sessions pass them
+/// through the regular tool gate.
+#[tokio::test]
+async fn outside_tool_approval_is_required_only_for_bot_sessions() {
+    struct LeadSession;
+
+    #[async_trait]
+    impl GateSession for LeadSession {
+        fn connector_agent_id(&self) -> String {
+            "lead".into()
+        }
+        async fn facts(&self) -> SessionFacts {
+            SessionFacts {
+                agent_id: "lead".into(),
+                acting_bot: None,
+                contact_bot: None,
+                connector_agent_id: "lead".into(),
+                run: None,
+                life: Some("life".into()),
+            }
+        }
+        fn surface(&self) -> SessionSurface {
+            SessionSurface::default()
+        }
+        fn settings(&self) -> PolicySettings {
+            PolicySettings::default()
+        }
+        async fn account(&self, _: &GateCall) -> Result<Option<BoundAccount>, String> {
+            Ok(None)
+        }
+    }
+
+    let bot_rig = rig(Connectors::default(), SessionSurface::default(), false);
+    let outside_call = GateCall::new("antigravity:read_resource", json!({ "uri": "unity://scene" }));
+    assert_eq!(bot_rig.gate.check_outside_call("c-bot", &outside_call).await, None, "bot session requires outside tool approval on card");
+
+    let connectors = Arc::new(Connectors::default());
+    let policy = Arc::new(ToolPolicy::new(Arc::new(MemoryGrantStore::default()), connectors.clone()));
+    let lead_gate = PolicyGate::new(PolicyGateParts {
+        policy: policy.clone(),
+        connectors: connectors.clone(),
+        session: Arc::new(LeadSession),
+        tools: Arc::new(NoTools),
+        grants: Arc::new(SessionGrants::default()),
+        approvals: Arc::new(MockApprovalGate::default()),
+        observer: Arc::new(Events::default()),
+        guards: Arc::new(Guards::default()),
+        thread_id: ThreadId::from("t"),
+        cwd: std::path::PathBuf::from("."),
+        cancel: CancellationToken::new(),
+    });
+    assert_eq!(
+        lead_gate.check_outside_call("c-lead", &outside_call).await,
+        Some(GateDecision::Allow),
+        "coding Lead session allows unclassified outside tool through plain gate"
+    );
+
+    // Regression: a coding session switched to `readonly` mode (`mode_readonly: true, readonly: false`) must still
+    // deny mutating or unclassified calls via `deferred_call_denial`.
+    struct ReadonlyModeLeadSession;
+
+    #[async_trait]
+    impl GateSession for ReadonlyModeLeadSession {
+        fn connector_agent_id(&self) -> String {
+            "lead".into()
+        }
+        async fn facts(&self) -> SessionFacts {
+            LeadSession.facts().await
+        }
+        fn surface(&self) -> SessionSurface {
+            SessionSurface { mode_readonly: true, ..SessionSurface::default() }
+        }
+        fn settings(&self) -> PolicySettings {
+            PolicySettings::default()
+        }
+        async fn account(&self, _: &GateCall) -> Result<Option<BoundAccount>, String> {
+            Ok(None)
+        }
+    }
+
+    let readonly_gate = PolicyGate::new(PolicyGateParts {
+        policy,
+        connectors,
+        session: Arc::new(ReadonlyModeLeadSession),
+        tools: Arc::new(NoTools),
+        grants: Arc::new(SessionGrants::default()),
+        approvals: Arc::new(MockApprovalGate::default()),
+        observer: Arc::new(Events::default()),
+        guards: Arc::new(Guards::default()),
+        thread_id: ThreadId::from("t"),
+        cwd: std::path::PathBuf::from("."),
+        cancel: CancellationToken::new(),
+    });
+    assert!(readonly_gate.deferred_call_denial(&outside_call).is_some(), "mode_readonly must refuse unclassified outside tool");
+    assert!(readonly_gate.deferred_call_denial(&GateCall::new("edit", json!({}))).is_some(), "mode_readonly must refuse edit");
+}
