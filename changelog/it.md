@@ -4,6 +4,8 @@ Modifiche rilevanti, dalla più recente. La pipeline di deploy rifiuta di rilasc
 
 ## Unreleased
 
+## v1.5.3 - 2026-12-03
+
 Questa versione aggiunge il connettore Dreamina, amplia Studio con la modifica di immagini e video, aggiunge la citazione delle risposte con chat laterale e i suggerimenti per il messaggio successivo, e rinnova l'interfaccia mobile insieme all'isolamento di Antigravity, alla compattazione e all'affidabilità dei contenuti multimediali.
 
 ### Nuove funzionalità

@@ -4,6 +4,8 @@ Các thay đổi đáng chú ý, mới nhất ở trên cùng. Quy trình Deploy
 
 ## Unreleased
 
+## v1.5.3 - 2026-12-03
+
 Bản phát hành này bổ sung trình kết nối Dreamina, mở rộng Studio với tính năng chỉnh sửa hình ảnh và video, bổ sung tính năng trích dẫn câu trả lời kèm trò chuyện phụ và gợi ý tin nhắn tiếp theo, đồng thời làm mới giao diện di động cùng với cải thiện khả năng cô lập Antigravity, nén ngữ cảnh và độ tin cậy của phương tiện.
 
 ### Tính năng mới

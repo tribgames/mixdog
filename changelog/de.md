@@ -4,6 +4,8 @@ Wichtige Änderungen, die neuesten zuerst. Die Deploy-Pipeline verweigert einen 
 
 ## Unreleased
 
+## v1.5.3 - 2026-12-03
+
 Diese Version fügt den Dreamina-Konnektor hinzu, erweitert Studio um Bild- und Videobearbeitung, ergänzt Antwortzitate mit Seitenchat und Vorschlägen für die nächste Nachricht und überarbeitet die mobile Oberfläche neben der Isolation von Antigravity, der Komprimierung und der Medienzuverlässigkeit.
 
 ### Neue Funktionen

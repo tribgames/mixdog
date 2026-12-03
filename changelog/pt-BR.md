@@ -4,6 +4,8 @@ Principais mudanças, das mais recentes para as mais antigas. O pipeline de Depl
 
 ## Unreleased
 
+## v1.5.3 - 2026-12-03
+
 Esta versão adiciona o conector Dreamina, expande o Studio com edição de imagens e vídeos, adiciona citação de respostas com chat paralelo e sugestões para a próxima mensagem, além de renovar a interface móvel junto com o isolamento do Antigravity, a compactação e a confiabilidade de mídia.
 
 ### Novos recursos

@@ -5,6 +5,8 @@ la sección Unreleased esté vacía, y la marca con la versión publicada.
 
 ## Unreleased
 
+## v1.5.3 - 2026-12-03
+
 Esta versión añade el conector de Dreamina, amplía Studio con edición de imágenes y vídeo, incorpora citas de respuestas con chat paralelo y sugerencias para el siguiente mensaje, y renueva la interfaz móvil junto con el aislamiento de Antigravity, la compactación y la fiabilidad multimedia.
 
 ### Nuevas funciones
