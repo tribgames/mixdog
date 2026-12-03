@@ -614,7 +614,7 @@ impl OpenAiAdapter {
         let call = self.model_call(request, false);
         let driver = ModelDriver::new(self.http.clone());
         // The credential is held and the request is being handed to the transport: its tier is this attempt's.
-        identity.note_dispatched_speed_tier(wire_speed(&wire.body));
+        identity.note_dispatched_service_tier(&wire_service_tier(&wire.body));
         let (mut response, mut attempt) = driver.send(&call, packed.clone().unwrap_or_else(|| wire.clone()), exchange).await?;
         // `resendIfEncodingRejected`: a 400/415 of a compressed request is drained and the same request sent plain;
         // the latch is set only when that plain request is accepted (the encoding was the cause).
@@ -644,11 +644,11 @@ impl OpenAiAdapter {
         // Every operation on a socket is an attempt of the driver (a fallback, a refresh resume, a retry included): the head
         // wait counts from here, the acquire and the request frame within it, and the driver bounds each read after it.
         let attempt = self.model_call(request, true).begin();
-        let speed = wire_speed(&wire.body);
+        let tier = wire_service_tier(&wire.body);
         let sent = match attempt.bound(self.ws_submit(request, wire, credential, force_fresh)).await {
             // The request frame went out on the socket: only now does this attempt carry its tier.
             Ok(Ok(Submitted::Sent(sent))) => {
-                request.options.send_identity.note_dispatched_speed_tier(speed);
+                request.options.send_identity.note_dispatched_service_tier(&tier);
                 sent
             }
             Ok(Ok(Submitted::Rejected(refusal))) => {
@@ -957,22 +957,13 @@ impl OpenAiAdapter {
     }
 }
 
-/// The premium speed a Responses body (or `response.create` frame) asks for: `priority`, `ultrafast` or `fast`; any other
-/// tier, `flex` included, groups as standard speed (empty).
-fn wire_speed(body: &[u8]) -> &'static str {
+/// The service tier the actual Responses body (or `response.create` frame) carries.
+fn wire_service_tier(body: &[u8]) -> String {
     #[derive(serde::Deserialize)]
     struct Sent {
         service_tier: Option<String>,
     }
-    match serde_json::from_slice::<Sent>(body) {
-        Ok(Sent { service_tier: Some(tier) }) => match tier.as_str() {
-            "priority" => "priority",
-            "ultrafast" => "ultrafast",
-            "fast" => "fast",
-            _ => "",
-        },
-        _ => "",
-    }
+    serde_json::from_slice::<Sent>(body).ok().and_then(|sent| sent.service_tier).unwrap_or_default()
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1084,7 +1075,7 @@ impl ResponsesSend {
                 if error.partial_usage.is_some() && !crate::registry::accounted::handoff_abandoned_usage(&mut error, sent) {
                     return Err(error);
                 }
-                sent.note_dispatched_speed_tier("");
+                sent.note_dispatched_service_tier("");
                 if self.wire_kind == Wire::Http {
                     sent.restart_attempts();
                     self.adapter.renew_request_id(self.wire_kind, &mut self.wire);
@@ -1136,7 +1127,7 @@ impl ResponsesSend {
             if !crate::registry::accounted::handoff_abandoned_usage(&mut error, sent) {
                 return Err(error);
             }
-            sent.note_dispatched_speed_tier("");
+            sent.note_dispatched_service_tier("");
         }
         self.effort_reissued = true;
         self.retry = mixdog_core_api::domain::retry::RetryState::new(mixdog_core_api::domain::retry::RetryClass::Midstream, self.request.model.clone());

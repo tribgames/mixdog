@@ -317,7 +317,7 @@ impl GatewayReplay {
 
     async fn resend(&self, request: Arc<ModelRequest>) -> Result<Box<dyn ModelStream>, ProviderError> {
         request.options.send_identity.reissue();
-        request.options.send_identity.note_dispatched_speed_tier("");
+        request.options.send_identity.note_dispatched_service_tier("");
         match self {
             Self::XaiHttp { account, codec, .. } => {
                 request.options.send_identity.use_xai_http_fallback();

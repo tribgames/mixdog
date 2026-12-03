@@ -211,8 +211,8 @@ pub struct Abandoned {
     pub facts: Facts,
     pub model: Option<String>,
     account: Option<String>,
-    /// The speed tier of the abandoned attempt's own dispatched request.
-    pub speed_tier: String,
+    /// The service tier of the abandoned attempt's own dispatched request.
+    pub request_service_tier: String,
 }
 
 /// What a completed send produced.
@@ -535,8 +535,6 @@ pub struct SendAccounting {
     account: Option<Arc<dyn AccountOf>>,
     pinned_account: Option<String>,
     abandoned: Vec<Abandoned>,
-    /// The speed tier the latest attempt dispatched (see [`Self::note_attempt_speed`]).
-    speed_tier: String,
 }
 
 /// What recording did: the last write failure, if any (`usageAccountingError`).
@@ -583,17 +581,7 @@ impl SendAccounting {
 
     /// `sink` is `None` while no ledger is open: nothing is recorded.
     pub fn new(identity: SendIdentity, pricing: Arc<dyn UsagePricing>, sink: Option<Arc<dyn UsageSink>>) -> Self {
-        Self {
-            identity,
-            pricing,
-            sink,
-            now: Arc::new(wall_ms),
-            new_id: Arc::new(random_uuid),
-            account: None,
-            pinned_account: None,
-            abandoned: Vec::new(),
-            speed_tier: String::new(),
-        }
+        Self { identity, pricing, sink, now: Arc::new(wall_ms), new_id: Arc::new(random_uuid), account: None, pinned_account: None, abandoned: Vec::new() }
     }
 
     /// The roster each row's account is read from.
@@ -609,11 +597,9 @@ impl SendAccounting {
         self
     }
 
-    /// The speed tier of the request the send's latest attempt dispatched
-    /// (`SendIdentity::dispatched_speed_tier`; empty when it sent nothing or standard speed). It only groups the
-    /// rows for display: it never reaches the price, which the request's own pricing tier alone decides.
-    pub fn note_attempt_speed(&mut self, tier: String) {
-        self.speed_tier = tier;
+    /// The service tier of the request the latest attempt actually dispatched, not a picker preference.
+    pub(super) fn note_request_service_tier(&mut self, tier: String) {
+        self.identity.request_service_tier = tier;
     }
 
     pub(super) fn note_account(&mut self, account: Option<String>) {
@@ -621,10 +607,15 @@ impl SendAccounting {
     }
 
     /// A provider-local retry abandoned an attempt the provider still billed
-    /// (`noteAbandonedUsage`): the enclosing send records it with its own row, under the speed of the attempt that was
+    /// (`noteAbandonedUsage`): the enclosing send records it with its own row, under the tier of the attempt that was
     /// abandoned, which is the latest one noted until the next attempt dispatches.
     pub fn note_abandoned(&mut self, usage: &Usage, model: Option<String>) {
-        self.abandoned.push(Abandoned { facts: Facts::from(usage), model, speed_tier: self.speed_tier.clone(), account: self.pinned_account.clone() });
+        self.abandoned.push(Abandoned {
+            facts: Facts::from(usage),
+            model,
+            request_service_tier: self.identity.request_service_tier.clone(),
+            account: self.pinned_account.clone(),
+        });
     }
 
     /// `currentProviderAccountId` throws inside the row's construction: an error writes nothing.
@@ -637,7 +628,7 @@ impl SendAccounting {
         }
     }
 
-    async fn save(&self, row: Row<'_>, speed_tier: &str, pinned: Option<&str>, recorded: &mut Recorded) {
+    async fn save(&self, row: Row<'_>, request_service_tier: &str, pinned: Option<&str>, recorded: &mut Recorded) {
         let Some(sink) = &self.sink else { return };
         let identity = &self.identity;
         let completed = row.completed;
@@ -688,7 +679,7 @@ impl SendAccounting {
             input_tokens_inclusive: identity.input_tokens_inclusive,
             media: None,
             service_tier: completed.and_then(|c| c.service_tier.clone()).filter(|t| !t.is_empty()).or_else(|| facts.raw_service_tier.clone()),
-            request_service_tier: Some(completed.and_then(|c| c.request_service_tier.clone()).unwrap_or_else(|| identity.request_service_tier.clone()))
+            request_service_tier: Some(completed.and_then(|c| c.request_service_tier.clone()).unwrap_or_else(|| request_service_tier.to_owned()))
                 .filter(|t| !t.is_empty()),
             response_id: completed.and_then(|c| c.response_id.clone()).unwrap_or_default(),
             account,
@@ -697,6 +688,9 @@ impl SendAccounting {
             id: completed.and_then(|c| c.response_id.as_ref()).filter(|id| !id.is_empty()).map(|_| None).unwrap_or(Some(row.id.clone())),
             facts,
         };
+        // Speed statistics describe the dispatched request, independently of its billed rate or a response downgrade.
+        // Flex is discounted, but still belongs to the standard-speed group.
+        let speed_tier = if matches!(request_service_tier, "priority" | "fast" | "ultrafast") { request_service_tier } else { "" };
         let outcome = match make_usage_record_with(&args, speed_tier, self.pricing.as_ref(), self.new_id.as_ref()) {
             Ok(built) => sink.record_queued(built).await,
             Err(error) => Err(error),
@@ -718,7 +712,7 @@ impl SendAccounting {
                     timed: false,
                     outcome: None,
                 };
-                self.save(row, &attempt.speed_tier, attempt.account.as_deref(), recorded).await;
+                self.save(row, &attempt.request_service_tier, attempt.account.as_deref(), recorded).await;
             }
         }
     }
@@ -743,7 +737,7 @@ impl SendAccounting {
                         timed: false,
                         outcome: Some(RowOutcome::Cancelled { attempts: abandoned + 1 }),
                     };
-                    self.save(row, &self.speed_tier, self.pinned_account.as_deref(), &mut recorded).await;
+                    self.save(row, &self.identity.request_service_tier, self.pinned_account.as_deref(), &mut recorded).await;
                 }
             }
             Outcome::Failed(error) => {
@@ -763,7 +757,7 @@ impl SendAccounting {
                     timed: false,
                     outcome: Some(RowOutcome::Failed { attempts: abandoned + 1 }),
                 };
-                self.save(row, &self.speed_tier, self.pinned_account.as_deref(), &mut recorded).await;
+                self.save(row, &self.identity.request_service_tier, self.pinned_account.as_deref(), &mut recorded).await;
             }
             Outcome::Completed(done) => {
                 let row = Row {
@@ -774,7 +768,7 @@ impl SendAccounting {
                     timed: true,
                     outcome: Some(RowOutcome::Completed { attempts: abandoned + 1 }),
                 };
-                self.save(row, &self.speed_tier, self.pinned_account.as_deref(), &mut recorded).await;
+                self.save(row, &self.identity.request_service_tier, self.pinned_account.as_deref(), &mut recorded).await;
             }
         }
         recorded

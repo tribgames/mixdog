@@ -38,7 +38,7 @@ struct Journal {
 struct AbandonedUsage {
     usage: Box<Usage>,
     model: Option<Box<str>>,
-    speed: String,
+    request_service_tier: String,
     account: Option<String>,
 }
 
@@ -139,7 +139,7 @@ pub(crate) fn note_abandoned_usage(usage: Usage, model: Option<String>, sent: &m
             journal.abandoned.push(AbandonedUsage {
                 usage: Box::new(usage),
                 model: model.map(Into::into),
-                speed: sent.dispatched_speed_tier(),
+                request_service_tier: sent.dispatched_service_tier(),
                 account: sent.account().map(|s| s.account),
             });
             true
@@ -148,7 +148,7 @@ pub(crate) fn note_abandoned_usage(usage: Usage, model: Option<String>, sent: &m
 }
 
 /// Transfer the abandoned bill before an internal replay overwrites the
-/// attempt's speed or is cancelled. Without an accounting owner, leave the
+/// attempt's tier or is cancelled. Without an accounting owner, leave the
 /// usage on the error so the caller can settle it.
 pub(crate) fn handoff_abandoned_usage(error: &mut ProviderError, sent: &mixdog_core_api::domain::provider::SendIdentity) -> bool {
     ATTEMPT_USAGE
@@ -163,7 +163,7 @@ pub(crate) fn handoff_abandoned_usage(error: &mut ProviderError, sent: &mixdog_c
                 journal.abandoned.push(AbandonedUsage {
                     usage,
                     model: error.partial_model.take(),
-                    speed: sent.dispatched_speed_tier(),
+                    request_service_tier: sent.dispatched_service_tier(),
                     account: sent.account().map(|s| s.account),
                 });
             }
@@ -346,7 +346,7 @@ impl AccountedAdapter {
         let sent = request.options.send_identity.clone();
         // This attempt starts with nothing dispatched: a previous attempt's tier never labels it, and an attempt that fails
         // before its request is handed to the transport (credentials, admission) stays standard.
-        sent.note_dispatched_speed_tier("");
+        sent.note_dispatched_service_tier("");
         let journal = Arc::new(Mutex::new(Journal { has_sink: accounting.has_sink(), ..Journal::default() }));
         let mut pending = PendingOpen { open: Some(Open { accounting, sent, journal: journal.clone() }), group, runtime: tokio::runtime::Handle::current() };
         let opened =
@@ -623,13 +623,13 @@ impl PendingOpen {
     fn close(&mut self) -> (SendAccounting, Report) {
         let Open { mut accounting, sent, journal } = self.open.take().expect("attempt closed twice");
         let Journal { current, abandoned, .. } = std::mem::take(&mut *journal.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
-        for AbandonedUsage { usage, model, speed, account } in abandoned {
+        for AbandonedUsage { usage, model, request_service_tier, account } in abandoned {
             accounting.note_account(account);
-            accounting.note_attempt_speed(speed);
+            accounting.note_request_service_tier(request_service_tier);
             accounting.note_abandoned(&usage, model.map(String::from));
         }
         accounting.note_account(sent.account().map(|s| s.account));
-        accounting.note_attempt_speed(sent.dispatched_speed_tier());
+        accounting.note_request_service_tier(sent.dispatched_service_tier());
         (accounting, current)
     }
 }

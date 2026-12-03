@@ -970,8 +970,8 @@ pub struct SendIdentity {
     /// Transport marks raised and not yet delivered (`onStreamDelta('transport')`): bytes of the response arrived. Not a
     /// stage, not a keepalive and not progress; delivered apart from the stage list ([`Self::deliver_stages`]).
     transports: std::sync::Arc<std::sync::atomic::AtomicU32>,
-    /// The speed tier (`priority`, `fast`, `ultrafast`) of the request the send's current attempt dispatched, empty while none
-    /// went out or it was standard speed. For display grouping only: it is not the pricing tier. The adapter states it at
+    /// The service tier of the request the send's current attempt dispatched, empty while none went out or it carried none.
+    /// This includes discounted tiers such as `flex`, which are not premium speed. The adapter states it at
     /// the moment it hands a request to the transport, never from encoding or a picker preference; the accounting clears it
     /// before each attempt and reads it after, so one attempt's request never labels another's.
     dispatched_tier: std::sync::Arc<std::sync::Mutex<String>>,
@@ -1394,13 +1394,13 @@ impl SendIdentity {
         self.attempts.store(0, std::sync::atomic::Ordering::SeqCst);
     }
 
-    /// A request carrying `tier` (empty: standard speed) is being handed to the transport for the current attempt.
-    pub fn note_dispatched_speed_tier(&self, tier: &str) {
+    /// A request carrying `tier` (empty: no explicit tier) is being handed to the transport for the current attempt.
+    pub fn note_dispatched_service_tier(&self, tier: &str) {
         tier.clone_into(&mut self.dispatched_tier.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
     }
 
-    /// The speed tier of the request the current attempt dispatched last; empty when none went out.
-    pub fn dispatched_speed_tier(&self) -> String {
+    /// The service tier of the request the current attempt dispatched last; empty when none went out or it carried none.
+    pub fn dispatched_service_tier(&self) -> String {
         self.dispatched_tier.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
     }
 

@@ -32,7 +32,7 @@ struct Facts;
 
 impl ModelFactsSource for Facts {
     fn facts(&self, _: &str) -> ModelFacts {
-        ModelFacts { reasoning: Some(true), ..ModelFacts::default() }
+        ModelFacts { reasoning: Some(true), fast_tier: true, ultrafast_tier: true, ..ModelFacts::default() }
     }
 }
 
@@ -131,6 +131,43 @@ async fn result(adapter: &dyn ProviderAdapter, request: ModelRequest) -> (Vec<St
     }
     assert!(matches!(events.last(), Some(StreamEvent::Completed { .. })));
     (events, None)
+}
+
+#[tokio::test]
+async fn dispatched_service_tier_matches_the_http_body_and_websocket_frame() {
+    for transport in [TransportKind::Http1, TransportKind::WebSocket] {
+        for (fast, ultrafast, tier) in [(false, true, None), (true, false, Some("priority")), (true, true, Some("ultrafast"))] {
+            let http = Arc::new(Http::default());
+            let sockets = if transport == TransportKind::WebSocket {
+                vec![socket(&[DONE])]
+            } else {
+                http.replies.lock().unwrap().push_back((200, sse(&[DONE])));
+                Vec::new()
+            };
+            let dial = ScriptedDial::with(sockets);
+            let adapter = adapter(transport, TransportMode::WsDelta, context(None), Arc::new(Keys::default()), dial.clone(), http.clone());
+            let mut request = request();
+            request.options.fast = fast;
+            request.options.model_parameters = ultrafast.then(|| json!({"serviceTier": "ultrafast"}));
+            let identity = request.options.send_identity.clone();
+            let (_, error) = result(&adapter, request).await;
+            assert!(error.is_none(), "{transport:?} {tier:?}: {error:?}");
+            let sent: Vec<Value> = if transport == TransportKind::WebSocket {
+                dial.wire()
+                    .into_iter()
+                    .filter_map(|item| match item {
+                        SocketWire::Frame(text) => Some(serde_json::from_str(&text).unwrap()),
+                        _ => None,
+                    })
+                    .collect()
+            } else {
+                http.requests.lock().unwrap().clone()
+            };
+            assert_eq!(sent.len(), 1);
+            assert_eq!(sent[0].get("service_tier").and_then(Value::as_str), tier);
+            assert_eq!(identity.dispatched_service_tier(), tier.unwrap_or(""));
+        }
+    }
 }
 
 #[tokio::test]

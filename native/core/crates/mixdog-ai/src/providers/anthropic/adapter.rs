@@ -1871,7 +1871,7 @@ impl AnthropicAdapter {
         // Admitted and about to be written: only now does this attempt's request carry its speed. A write the cache owner
         // refused, or a warm or listing fetch, dispatches no model request and notes none.
         if let (Route::Model(_), Some(admit)) = (&route, admit) {
-            admit.request.options.send_identity.note_dispatched_speed_tier(admit.speed);
+            admit.request.options.send_identity.note_dispatched_service_tier(admit.speed);
         }
         let sent = match route {
             Route::Model(call) => self.driver.send(call, request, exchange).await.map(|(response, attempt)| (response, Some(attempt))),

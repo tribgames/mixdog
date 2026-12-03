@@ -380,7 +380,7 @@ impl PricingCatalog {
         // premium request needs the model's published Fast/Priority rates.
         let anthropic_fast = premium && sent_tier == "fast" && self.service.supports_anthropic_fast_mode(&pricing_model);
         let empty = Obj::new();
-        let rate_meta: &Obj = if args.service_tier.as_deref() == Some("flex") {
+        let rate_meta: &Obj = if non_empty(&args.service_tier).or_else(|| non_empty(&args.request_service_tier)) == Some("flex") {
             section(&meta, "flexPricing", &empty)
         } else if premium && !anthropic_fast {
             section(&meta, if sent_tier == "ultrafast" { "ultrafastPricing" } else { "fastPricing" }, &empty)

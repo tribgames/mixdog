@@ -502,7 +502,7 @@ impl AccountSender<()> for KeySend {
         if !owned && error.partial_usage.is_some() {
             return false;
         }
-        sent.note_dispatched_speed_tier("");
+        sent.note_dispatched_service_tier("");
         true
     }
 

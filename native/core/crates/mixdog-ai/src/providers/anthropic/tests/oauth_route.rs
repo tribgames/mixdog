@@ -329,12 +329,14 @@ async fn a_fast_request_the_pool_refuses_is_replayed_at_standard_speed_on_the_su
     let refused = with_headers(429, &refusal_body("rate_limit_error", "fast pool is full"), &[("retry-after", "120")]);
     let (adapter, http, _store) = subscription(config, vec![refused, Scripted::body(200, OK)]);
     let options = RequestOptions { fast: true, ..RequestOptions::default() };
+    let identity = options.send_identity.clone();
     assert_eq!(text_of(&adapter, ask("claude-opus-4-8", options)).await.unwrap(), "fine");
     let sent = http.sent();
     assert_eq!(sent.len(), 2);
     assert_eq!(body_of(&sent[0])["speed"], "fast");
     assert!(find(&sent[0].headers, "anthropic-beta").unwrap().contains("fast-mode"));
     assert!(body_of(&sent[1]).get("speed").is_none());
+    assert_eq!(identity.dispatched_service_tier(), "", "the replay must clear the refused Fast tier");
     assert!(find(&sent[1].headers, "anthropic-beta").unwrap().contains("fast-mode"), "the betas stay");
     assert!(!fast.available(crate::providers::anthropic::fast_mode::now_ms()));
 }

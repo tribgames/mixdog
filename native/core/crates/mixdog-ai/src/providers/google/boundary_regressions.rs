@@ -123,6 +123,29 @@ impl RequestAuth for Bound {
     }
 }
 
+#[tokio::test]
+async fn dispatched_service_tier_keeps_vertex_flex_and_priority_headers() {
+    for tier in [None, Some("priority"), Some("flex")] {
+        let http = Arc::new(Script::default());
+        http.answer(200, [Ok(Bytes::from_static(b"data: {\"candidates\":[{\"finishReason\":\"STOP\",\"content\":{\"parts\":[{\"text\":\"done\"}]}}]}\n\n"))]);
+        let adapter = super::vertex_express_at("fixture", None, http.clone(), traits());
+        let mut request = request();
+        request.options.model_parameters = tier.map(|tier| json!({"serviceTier": tier}));
+        let identity = request.options.send_identity.clone();
+        let mut stream = adapter.attempt(Arc::new(request)).await.unwrap();
+        let mut completed = false;
+        while let Some(event) = stream.next().await {
+            completed |= matches!(event.unwrap(), StreamEvent::Completed { .. });
+        }
+        assert!(completed);
+        let sent = http.sent.lock().unwrap();
+        assert_eq!(sent.len(), 1);
+        let header = sent[0].headers.iter().find(|(name, _)| name.eq_ignore_ascii_case("X-Vertex-AI-LLM-Shared-Request-Type"));
+        assert_eq!(header.map(|(_, value)| value.as_str()), tier);
+        assert_eq!(identity.dispatched_service_tier(), tier.unwrap_or(""));
+    }
+}
+
 async fn failure(stream: &mut dyn ModelStream) -> ProviderError {
     while let Some(event) = stream.next().await {
         match event {
