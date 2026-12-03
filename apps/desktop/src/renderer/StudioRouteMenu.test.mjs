@@ -146,12 +146,13 @@ test('a lane naming brands lists one row per brand whose models open beside the 
       BRAND_ROWS,
       'the lane’s order holds: a brand stands where its first model is listed, a brand of one model is its model’s row'
     );
-    assert.equal(brandRow('kling').querySelector('.studio-brand-count').textContent, '3');
+    assert.equal(brandRow('kling').textContent, 'kling', 'brand rows show the brand name without a model count');
     assert.ok(brandRow('kling').querySelector('.route-selection-check'), 'the brand holding the chosen model is marked');
     assert.equal(brandRow('bytedance').querySelector('.route-selection-check'), null);
 
     await hover(brandRow('kling'));
     await wait(REST);
+    assert.equal(document.querySelector('.studio-brand-flyout h3').textContent, 'kling');
     assert.deepEqual(titlesIn('.studio-brand-flyout'), KLING, 'resting on a brand opens its models');
     assert.deepEqual(titlesIn(catalog), BRAND_ROWS, 'the catalog stays beside them');
     await pressEscape();

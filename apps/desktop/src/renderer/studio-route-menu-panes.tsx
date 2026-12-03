@@ -262,7 +262,6 @@ export function StudioModelPane({
             <strong>{brand.name}</strong>
           </span>
         </span>
-        <span className="studio-brand-count">{brand.items.length}</span>
         {holdsCurrent && <RouteSelectionCheck />}
         <ChevronRight size={14} aria-hidden="true" />
       </button>
@@ -274,7 +273,6 @@ export function StudioModelPane({
       <h3>
         <span className="model-provider-heading">
           <span>{brand.name}</span>
-          <small>{brand.items.length}</small>
         </span>
       </h3>
       <div className="model-items">{brand.items.map((entry) => modelRow(entry))}</div>

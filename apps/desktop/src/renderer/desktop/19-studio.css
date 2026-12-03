@@ -1729,13 +1729,7 @@ html[data-mixdog-mobile-tabs] .studio-popover[data-phone-sheet] .studio-slider-e
 .studio-model-description {
   white-space: normal;
 }
-/* A brand in the model pane: its name as the listing gives it, how many models it has, the way in. */
-.studio-brand-count {
-  margin-left: auto;
-  color: var(--mx-text-muted);
-  font-size: var(--mx-font-meta);
-  font-variant-numeric: tabular-nums;
-}
+/* A brand in the model pane: its name as the listing gives it and the way in. */
 .studio-brand-row > svg {
   flex: none;
   color: var(--mx-text-muted);
