@@ -697,6 +697,8 @@ struct Catalog {
     reading: Option<CatalogFlight>,
 }
 
+type UploadCache = HashMap<(String, String), Arc<OnceCell<String>>>;
+
 pub struct Dreamina {
     cli: Arc<dyn DreaminaCli>,
     file: PathBuf,
@@ -704,7 +706,7 @@ pub struct Dreamina {
     scratch: PathBuf,
     io: DurabilityIo,
     /// Serializes disk saves so a failed write never mutates in-memory state.
-    save_lock: tokio::sync::Mutex<()>,
+    save_lock: tokio::sync::Semaphore,
     /// The saved connection once read; each write stores the latest of it.
     saved: Arc<Mutex<Option<Saved>>>,
     /// The live model catalog: every price and generation of the connection uses it; a listing reads it again.
@@ -720,7 +722,7 @@ pub struct Dreamina {
     drafts: Mutex<HashMap<String, Option<Vec<String>>>>,
     /// The resource each reference became on a canvas, by canvas, type and content: a picture or clip used
     /// again there is not sent again, and uploads of the same one at once share the first.
-    uploads: Mutex<HashMap<(String, String), Arc<OnceCell<String>>>>,
+    uploads: Mutex<UploadCache>,
     /// Ensures orphaned scratch directories left by a killed process are reaped once per startup.
     swept: OnceCell<()>,
 }
@@ -1498,7 +1500,7 @@ impl Dreamina {
             file: folder.join("dreamina.json"),
             scratch: folder.join("dreamina"),
             io,
-            save_lock: tokio::sync::Mutex::new(()),
+            save_lock: tokio::sync::Semaphore::new(1),
             saved: Arc::default(),
             catalog: Mutex::default(),
             sign_in: Mutex::default(),
@@ -1573,7 +1575,7 @@ impl Dreamina {
 
     async fn forget_submission(&self, key: &str) {
         let (dir, key) = (self.media_dir(), key.to_owned());
-        let _ = on_disk(self.io, move |_| mutate_submissions(&dir, |map| map.remove(&key).is_some())).await;
+        let _ = on_disk(self.io, move |_| mutate_submissions(&dir, |map| map.shift_remove(&key).is_some())).await;
     }
 
     #[cfg(test)]
@@ -1604,7 +1606,7 @@ impl Dreamina {
 
     /// Changes the saved connection and writes it; in-memory state updates only after the save succeeds.
     async fn update(&self, change: impl FnOnce(&mut Saved)) -> Result<Saved, String> {
-        let _guard = self.save_lock.lock().await;
+        let _guard = self.save_lock.acquire().await.map_err(|_| "The Dreamina connection could not be saved.".to_owned())?;
         let mut next = self.saved().await;
         change(&mut next);
         let (to_write, path) = (next.to_json(), self.file.clone());
@@ -2850,7 +2852,7 @@ impl Dreamina {
                 remaining = remaining.saturating_sub(charge);
                 match (picture.meta.get("credits").and_then(Value::as_i64), output.meta.get("credits").and_then(Value::as_i64)) {
                     (Some(own), Some(cutout)) => output.meta.insert("credits".into(), json!(own + cutout)),
-                    _ => output.meta.remove("credits"),
+                    _ => output.meta.shift_remove("credits"),
                 };
                 cut.push(output);
                 continue;
@@ -2974,7 +2976,7 @@ impl Dreamina {
             remaining = remaining.saturating_sub(charge);
             match (picture.meta.get("credits").and_then(Value::as_i64), output.meta.get("credits").and_then(Value::as_i64)) {
                 (Some(own), Some(cutout)) => output.meta.insert("credits".into(), json!(own + cutout)),
-                _ => output.meta.remove("credits"),
+                _ => output.meta.shift_remove("credits"),
             };
             cut.push(output);
         }

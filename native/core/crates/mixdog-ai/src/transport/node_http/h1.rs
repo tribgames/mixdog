@@ -129,7 +129,7 @@ impl Drop for Conn {
             if let Some(pool) = pool.upgrade() {
                 pool.vacate(key, born, generation);
             }
-            drop(flight);
+            let _flight = flight;
         });
     }
 }

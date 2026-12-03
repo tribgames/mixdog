@@ -6229,11 +6229,10 @@ impl Producers {
 
     fn enqueue(&self, ticket: &Arc<Ticket>, full: bool) -> Result<bool, FsErrorKind> {
         let mut s = self.lock();
-        if let Err(refusal) = (Stuck { config: &self.config, volumes: &s.volumes, last: s.last }).admission(ticket) {
+        (Stuck { config: &self.config, volumes: &s.volumes, last: s.last }).admission(ticket).inspect_err(|_| {
             #[cfg(feature = "count-jobs")]
             probe::answered(ticket.seq);
-            return Err(refusal);
-        }
+        })?;
         if let Some(class) = ticket.class
             && (full || s.queue_depth() >= self.config.admission(class))
         {

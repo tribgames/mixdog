@@ -590,6 +590,8 @@ mod cancel_tests {
 }
 
 pub(super) type SteerConsumeReply = oneshot::Sender<Result<(Vec<SteerInput>, Option<oneshot::Receiver<Result<(), RunError>>>), RunError>>;
+pub(super) type PreparedSteerBefore = Box<(ItemCommit, mixdog_protocol::message_class::RowFacts)>;
+pub(super) type PreparedSteerRow = (Vec<QueuedId>, Value, mixdog_protocol::message_class::RowFacts);
 
 pub(crate) enum ProducerMsg {
     Section(Section),
@@ -654,10 +656,7 @@ pub(crate) enum ProducerMsg {
         now_ms: i64,
         cancel: CancellationToken,
         gate: Arc<SteerConsumeGate>,
-        prepared: Result<
-            (Option<Box<(ItemCommit, mixdog_protocol::message_class::RowFacts)>>, Vec<(Vec<QueuedId>, Value, mixdog_protocol::message_class::RowFacts)>),
-            CoreError,
-        >,
+        prepared: Result<(Option<PreparedSteerBefore>, Vec<PreparedSteerRow>), CoreError>,
         reply: SteerConsumeReply,
     },
     /// The skills the turn's own prompt loaded (`recordAppliedSkills`): stamped on its input row.

@@ -124,7 +124,7 @@ fn chatgpt_engine_controls(base: Value, id: &str) -> Value {
         controls["format"] = json!(["png", "jpeg", "webp", "gif"]);
         controls["frameRange"] = json!([2, 16]);
         if let Some(settings) = controls.as_object_mut() {
-            settings.remove("background");
+            settings.shift_remove("background");
         }
     }
     controls

@@ -66,12 +66,12 @@ fn publishable_change(snapshot: &Value) -> SectionChange {
                 return change;
             }
         }
-        if obj.remove("imageRefusal").is_some()
+        if obj.shift_remove("imageRefusal").is_some()
             && let Some(change) = inline_if_fits(&*obj)
         {
             return change;
         }
-        obj.remove("revisedPrompt");
+        obj.shift_remove("revisedPrompt");
         if let Some(text) = obj.get("prompt").and_then(Value::as_str) {
             obj.insert("prompt".into(), json!(mixdog_js::slice_utf16(text, 256)));
         }
@@ -94,7 +94,7 @@ fn publishable_change(snapshot: &Value) -> SectionChange {
         if let Some(change) = inline_if_fits(&minimal) {
             return change;
         }
-        minimal.remove("assetIds");
+        minimal.shift_remove("assetIds");
     }
     SectionChange::Set(Bytes::from(serde_json::to_vec(&minimal).expect("minimal job snapshot serializes")))
 }

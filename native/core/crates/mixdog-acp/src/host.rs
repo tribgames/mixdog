@@ -1313,7 +1313,7 @@ impl Agents {
         if let Some((guard, incoming)) = prepared {
             match AgentSession::open_own_server(guard, incoming, files.clone(), make_open(), wake.clone(), make_on_exit()).await {
                 Ok(owned) => return Ok(owned),
-                Err(fault) if matches!(fault, Fault::Closed(_) | Fault::Start(_)) => {
+                Err(Fault::Closed(_) | Fault::Start(_)) => {
                     // Standby exited or closed before opening the session; fall back to cold start if still on the same epoch.
                 }
                 Err(fault) => return Err(fault),

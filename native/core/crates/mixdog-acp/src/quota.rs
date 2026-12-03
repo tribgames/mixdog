@@ -32,7 +32,7 @@ const NO_TURN: &str = "This session only reads the account's quota.";
 /// session on a server that closes none stops that server from taking the sessions after it. Only a read that ends
 /// with its command sent and unanswered ends the session, which cannot be asked again with a prompt open on it.
 struct Asking<'a> {
-    kept: &'a mut Option<Arc<AgentSession>>,
+    kept: &'a Mutex<Option<Arc<AgentSession>>>,
     session: Arc<AgentSession>,
     open: bool,
     prompt: Option<u64>,
@@ -46,7 +46,7 @@ impl Drop for Asking<'_> {
             }
             self.session.end();
         } else {
-            *self.kept = Some(self.session.clone());
+            *lock(self.kept) = Some(self.session.clone());
         }
     }
 }
@@ -76,10 +76,16 @@ impl Agents {
         }
         let (agents, server) = (self.clone(), server.clone());
         drop(mixdog_rt::spawn("acp.quota.release", TaskClass::Work, async move {
-            let mut kept = agents.quota.lock().await;
-            if kept.as_ref().is_some_and(|session| session.on_server(&server) && !server.serves_besides(Some(&session.session_id)))
-                && let Some(session) = kept.take()
-            {
+            let Ok(_permit) = agents.quota_gate.acquire().await else { return };
+            let ended = {
+                let mut kept = lock(&agents.quota);
+                if kept.as_ref().is_some_and(|session| session.on_server(&server) && !server.serves_besides(Some(&session.session_id))) {
+                    kept.take()
+                } else {
+                    None
+                }
+            };
+            if let Some(session) = ended {
                 session.end();
             }
         }));
@@ -89,26 +95,29 @@ impl Agents {
     /// (`command.data`). `None`: the server is not asked (it is not running, serves no other session, or is one that
     /// did not answer with a quota report before), or its answer was no quota report.
     pub(crate) async fn asked_report(self: &Arc<Self>, preset: &AgentPreset, command: &str) -> Option<Value> {
-        let mut kept = self.quota.lock().await;
-        // The kept session is asked for as long as its server serves another session, whether or not that server is
-        // the one new sessions open on: a server that takes no more serves the sessions it has until they leave.
-        let on_kept = kept.as_ref().and_then(|session| {
-            let server = session.shared_server().filter(|server| server.serves_besides(Some(&session.session_id)))?;
-            (!session.gone().is_cancelled()).then_some(server)
-        });
-        let (server, held) = match on_kept {
-            Some(server) => (server, kept.take()),
-            None => {
-                if let Some(session) = kept.take() {
-                    session.end();
+        let Ok(_permit) = self.quota_gate.acquire().await else { return None };
+        let (server, held) = {
+            let mut kept = lock(&self.quota);
+            // The kept session is asked for as long as its server serves another session, whether or not that server is
+            // the one new sessions open on: a server that takes no more serves the sessions it has until they leave.
+            let on_kept = kept.as_ref().and_then(|session| {
+                let server = session.shared_server().filter(|server| server.serves_besides(Some(&session.session_id)))?;
+                (!session.gone().is_cancelled()).then_some(server)
+            });
+            match on_kept {
+                Some(server) => (server, kept.take()),
+                None => {
+                    if let Some(session) = kept.take() {
+                        session.end();
+                    }
+                    let server = self.running_shared(&preset.id).filter(|server| server.serves_besides(None))?;
+                    (server, None)
                 }
-                let server = self.running_shared(&preset.id).filter(|server| server.serves_besides(None))?;
-                (server, None)
             }
         };
         let mark = Arc::downgrade(&server);
         if lock(&self.quota_unread).ptr_eq(&mark) {
-            *kept = held;
+            *lock(&self.quota) = held;
             return None;
         }
         let session = match held {
@@ -116,7 +125,7 @@ impl Agents {
             Some(session) => session,
             None => self.open_quota_session(preset, &server).await?,
         };
-        let mut asking = Asking { kept: &mut kept, session: session.clone(), open: false, prompt: None };
+        let mut asking = Asking { kept: &self.quota, session: session.clone(), open: false, prompt: None };
         let Ok(_in_use) = session.try_enter_use() else { return None };
         let mut unlisted = Unlisted { unread: &self.quota_unread, server: mark.clone(), armed: true };
         if !session.lists_command(command).await {

@@ -353,8 +353,10 @@ pub struct Agents {
     /// Told when the account a preset's CLI is signed in with may no longer be the one a quota was read of, and
     /// when the CLI becomes askable for it.
     pub(crate) account_changed: OnceLock<Arc<AccountTold>>,
-    /// The session the quota is asked on ([`crate::quota`]), between reads; held while one read runs.
-    pub(crate) quota: tokio::sync::Mutex<Option<Arc<AgentSession>>>,
+    /// Serializes quota reads and release across `.await`.
+    pub(crate) quota_gate: tokio::sync::Semaphore,
+    /// The session the quota is asked on ([`crate::quota`]), between reads; guarded by [`Self::quota_gate`].
+    pub(crate) quota: Mutex<Option<Arc<AgentSession>>>,
     /// The server that does not answer the quota command with a quota report: it is not sent it again.
     pub(crate) quota_unread: Mutex<std::sync::Weak<crate::shared::SharedServer>>,
     /// Starts the turn of a reply the agent began on its own; bound once the sessions exist.
@@ -458,7 +460,8 @@ impl Agents {
             logins: Mutex::default(),
             sign_in_answers: tokio::sync::Notify::new(),
             account_changed: OnceLock::new(),
-            quota: tokio::sync::Mutex::default(),
+            quota_gate: tokio::sync::Semaphore::new(1),
+            quota: Mutex::default(),
             quota_unread: Mutex::default(),
             wake: OnceLock::new(),
             tools: OnceLock::new(),

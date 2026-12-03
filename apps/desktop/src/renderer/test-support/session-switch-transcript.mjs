@@ -116,16 +116,16 @@ export const open = (id) => new Function('rig', `rig.ws.open(rig.ws.session('${i
 export const one = (p) => p.act(() => {}).then(([view]) => view);
 
 /** Session A (longer than the default tail) shown and at rest (`scroll`: read from that far above its end), then the
- *  sessions `then` opened in tabs of their own, one after another. The pane keeps the two shown before the current one
+ *  sessions `after` opened in tabs of their own, one after another. The pane keeps the two shown before the current one
  *  mounted and followed: with one session after A, A is kept; with three, A is let go and only its tab remains. */
-export async function leftLongSession(p, { scroll = 0, then = ['B'] } = {}) {
+export async function leftLongSession(p, { scroll = 0, after = ['B'] } = {}) {
   await p.act(() => {
     window.rig.core.seed('A', 300, { tools: 1 });
     window.rig.ws.open(window.rig.ws.session('A'));
   });
   if (scroll) await p.run((by) => window.rig.wheel('pane-1', by), scroll);
   const left = await one(p);
-  for (const id of then) {
+  for (const id of after) {
     await p.act((session) => {
       window.rig.core.seed(session, 12);
       window.rig.ws.open(window.rig.ws.session(session));

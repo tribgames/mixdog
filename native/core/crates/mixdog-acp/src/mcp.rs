@@ -36,6 +36,7 @@ use mixdog_agent::offload::ArtifactStore;
 use mixdog_agent::offload::OFFLOAD_PREFIX;
 use mixdog_ai::providers::compat::schema::Rule;
 use mixdog_ai::providers::compat::schema::wire_input_schema;
+#[cfg(any(test, feature = "test-support"))]
 use mixdog_core_api::domain::ext::FittedToolImage;
 use mixdog_core_api::domain::ext::ToolImageFitError;
 use mixdog_core_api::domain::ext::ToolImageFitter;

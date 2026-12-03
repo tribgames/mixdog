@@ -106,7 +106,7 @@ for (const scroll of [0, -3000]) {
 
   test(`back to a session the pane let go, ${place}: the pane shows what it showed until the session is read, then its end, followed`, async (t) => {
     const p = await rig(t);
-    await leftLongSession(p, { scroll, then: COLD });
+    await leftLongSession(p, { scroll, after: COLD });
     assert.deepEqual(await p.run(() => window.rig.core.followed().sort()), ['B', 'C', 'D'], 'A is no longer followed');
     const before = await one(p);
     const frames = await switchTo(p, 'A');
@@ -120,7 +120,7 @@ for (const scroll of [0, -3000]) {
 
   test(`back to a session whose kept state was dropped, ${place}: no cover, and its end, followed`, async (t) => {
     const p = await rig(t);
-    await leftLongSession(p, { scroll, then: COLD });
+    await leftLongSession(p, { scroll, after: COLD });
     await p.run(() => window.rig.store.evictInactive());
     assert.equal(await p.run(() => window.rig.store.get('A')), null, 'nothing is held of A');
     const before = await one(p);
@@ -162,7 +162,7 @@ test('a conversation the pane keeps mounted: the scroll made just before leaving
 
 test('the chat text size changed while away, the reader above the end: no frame is covered, and the return is the end, followed', async (t) => {
   const p = await rig(t);
-  await leftLongSession(p, { scroll: -3000, then: COLD });
+  await leftLongSession(p, { scroll: -3000, after: COLD });
   await p.act(() => window.rig.setTextSize('large'));
   const before = await one(p);
   const frames = await switchTo(p, 'A');
@@ -172,7 +172,7 @@ test('the chat text size changed while away, the reader above the end: no frame 
 
 test('row sizes learned at another text size, then the size set back: the return is the end, followed, and it stays', async (t) => {
   const p = await rig(t);
-  await leftLongSession(p, { scroll: -3000, then: COLD });
+  await leftLongSession(p, { scroll: -3000, after: COLD });
   // Sessions read at the large size teach the list sizes that are not those of the rows the reader comes back to.
   await p.act(() => window.rig.setTextSize('large'));
   for (const id of ['E', 'F']) {
@@ -205,7 +205,7 @@ test('a kept session at another text size: the frame of the switch shows the rea
 // ───────────────────────────── what changed while the session was not shown ─────────────────────────────
 
 /** Session S (`turns` turns, short enough to be held whole) shown and at rest, then other sessions opened. */
-async function leftSession(p, { turns = 30, scroll = 0, before = null, then = ['B'] } = {}) {
+async function leftSession(p, { turns = 30, scroll = 0, before = null, after = ['B'] } = {}) {
   await p.act((count) => {
     window.rig.core.seed('S', count, { tools: 1 });
     window.rig.ws.open(window.rig.ws.session('S'));
@@ -213,7 +213,7 @@ async function leftSession(p, { turns = 30, scroll = 0, before = null, then = ['
   if (before) await p.act(before);
   if (scroll) await p.run((by) => window.rig.wheel('pane-1', by), scroll);
   const left = await one(p);
-  for (const id of then) {
+  for (const id of after) {
     await p.act((session) => {
       window.rig.core.seed(session, 12);
       window.rig.ws.open(window.rig.ws.session(session));
@@ -222,11 +222,11 @@ async function leftSession(p, { turns = 30, scroll = 0, before = null, then = ['
   return left;
 }
 
-for (const then of [['B'], COLD]) {
-  const kept = then.length === 1 ? 'kept' : 'let go';
+for (const after of [['B'], COLD]) {
+  const kept = after.length === 1 ? 'kept' : 'let go';
   test(`turns ran while away (session ${kept}), the reader at the end: the first frame of the session is its new end, never the old one`, async (t) => {
     const p = await rig(t);
-    const left = await leftSession(p, { then });
+    const left = await leftSession(p, { after });
     await p.run(() => window.rig.core.seed('S', 3, { tools: 1 }));
     const before = await one(p);
     const frames = await switchTo(p, 'S');
@@ -241,7 +241,7 @@ for (const then of [['B'], COLD]) {
 
   test(`a turn started while away and still runs (session ${kept}): the session's first frame is the running end, with no gap under it`, async (t) => {
     const p = await rig(t);
-    await leftSession(p, { then });
+    await leftSession(p, { after });
     await p.run(() => {
       const { core } = window.rig;
       core.prompt('S');
@@ -268,7 +268,7 @@ for (const then of [['B'], COLD]) {
 
 test('turns ran while away (session kept), the reader scrolled up: the rows on screen stand where they were, the new ones below', async (t) => {
   const p = await rig(t);
-  const left = await leftSession(p, { scroll: -2500, then: ['B'] });
+  const left = await leftSession(p, { scroll: -2500, after: ['B'] });
   await p.run(() => window.rig.core.seed('S', 3, { tools: 1 }));
   const before = await one(p);
   const frames = await switchTo(p, 'S');
@@ -279,7 +279,7 @@ test('turns ran while away (session kept), the reader scrolled up: the rows on s
 
 test('more turns ran while away than the tail holds, the reader scrolled up: the return is the new end, followed', async (t) => {
   const p = await rig(t);
-  await leftSession(p, { scroll: -2500, then: COLD });
+  await leftSession(p, { scroll: -2500, after: COLD });
   await p.run(() => window.rig.core.seed('S', 20, { tools: 1 }));
   const before = await one(p);
   const frames = await switchTo(p, 'S');

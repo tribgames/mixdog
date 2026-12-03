@@ -259,7 +259,7 @@ fn lane_kind_view(lane: &LaneDef, kind: &str, models: &[Model]) -> Value {
             if let Some(own) = model.controls.as_object() {
                 for (key, value) in own {
                     if value.is_null() {
-                        controls.remove(key);
+                        controls.shift_remove(key);
                     } else {
                         controls.insert(key.clone(), value.clone());
                     }

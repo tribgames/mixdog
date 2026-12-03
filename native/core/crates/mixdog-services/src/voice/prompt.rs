@@ -184,7 +184,7 @@ fn split_identifier(name: &str) -> Vec<String> {
         .into_iter()
         .filter(|part| {
             let len = part.chars().count();
-            (len >= 3 && len <= 24) || is_acronym(part)
+            (3..=24).contains(&len) || is_acronym(part)
         })
         .collect()
 }
@@ -262,7 +262,7 @@ fn leading_ascii_tech_token(raw: &str) -> Option<&str> {
             break;
         }
     }
-    let candidate = trimmed[..end].trim_end_matches(|c: char| matches!(c, '-' | '_' | '.'));
+    let candidate = trimmed[..end].trim_end_matches(['-', '_', '.']);
     (!candidate.is_empty()).then_some(candidate)
 }
 

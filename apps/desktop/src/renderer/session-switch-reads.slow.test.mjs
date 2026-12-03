@@ -283,7 +283,7 @@ test('a reader on a record the history no longer holds: the return is to the end
  *  in frame 2 with the session's read out. Returns the view before the switch and every frame after it, the last one at
  *  rest. */
 async function returnEndedBy(p, ending) {
-  await leftLongSession(p, { scroll: -3000, then: COLD });
+  await leftLongSession(p, { scroll: -3000, after: COLD });
   const away = await one(p);
   await p.run(() => window.rig.core.hold());
   const frames = paneFrames(await p.frames(open('A'), { count: 16, at: { 2: ending }, rest: false }));
@@ -335,7 +335,7 @@ test('a read of the session answered after its window is shown (its newest rows,
 
 test('a read of the session answered while a pane comes back to it from old history: every frame from the handover is its end, followed', async (t) => {
   const p = await rig(t);
-  await leftLongSession(p, { scroll: -3000, then: COLD });
+  await leftLongSession(p, { scroll: -3000, after: COLD });
   const away = await one(p);
   await p.run(() => window.rig.core.hold());
   const step = ({ core }) => {

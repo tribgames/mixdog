@@ -106,7 +106,7 @@ impl EditRequest {
     /// The request's `edit`, when it names one; a malformed one is an error, never ignored.
     pub fn from_json(value: Option<&Value>) -> Result<Option<Self>, MediaFailure> {
         let Some(value) = value.filter(|value| !value.is_null()) else { return Ok(None) };
-        let mask = value.get("mask").and_then(Value::as_str).map(|text| mixdog_js::js_trim(text)).and_then(decode_base64);
+        let mask = value.get("mask").and_then(Value::as_str).map(mixdog_js::js_trim).and_then(decode_base64);
         Self::from_persisted(value, mask).map(Some)
     }
 
@@ -489,13 +489,13 @@ impl Finish {
             let w0 = u32::from(pixel[3]) * u32::from(255 - shown);
             let w1 = u32::from(over[3]) * u32::from(shown);
             let a_sum = w0 + w1;
-            if a_sum == 0 {
-                *pixel = Rgba([0, 0, 0, 0]);
-            } else {
+            if let Some(a_sum) = std::num::NonZeroU32::new(a_sum) {
                 for channel in 0..3 {
-                    pixel[channel] = ((u32::from(pixel[channel]) * w0 + u32::from(over[channel]) * w1) / a_sum) as u8;
+                    pixel[channel] = ((u32::from(pixel[channel]) * w0 + u32::from(over[channel]) * w1) / a_sum.get()) as u8;
                 }
-                pixel[3] = (a_sum / 255) as u8;
+                pixel[3] = (a_sum.get() / 255) as u8;
+            } else {
+                *pixel = Rgba([0, 0, 0, 0]);
             }
         }
         let mut bytes = Vec::new();

@@ -472,8 +472,8 @@ fn mutate_persisted_jobs(media_dir: &Path, change: impl FnOnce(&mut Map<String, 
 
 fn strip_internal_options(options: &mut Value) {
     if let Some(map) = options.as_object_mut() {
-        map.remove(dreamina::JOB_ID_OPTION);
-        map.remove(dreamina::RESUME_OPTION);
+        map.shift_remove(dreamina::JOB_ID_OPTION);
+        map.shift_remove(dreamina::RESUME_OPTION);
     }
 }
 
@@ -489,9 +489,10 @@ struct Work {
 }
 
 /// An edit's results as they are saved, each finished off the async workers.
-async fn finished(media: GeneratedMedia, finish: edits::Finish) -> Result<GeneratedMedia, MediaFailure> {
+async fn finished(store: &Arc<MediaStore>, media: GeneratedMedia, finish: edits::Finish) -> Result<GeneratedMedia, MediaFailure> {
     let GeneratedMedia { outputs, revised_prompt, usage, credits } = media;
-    let outputs = tokio::task::spawn_blocking(move || outputs.into_iter().map(|output| finish.apply(output)).collect::<Result<Vec<_>, _>>())
+    let outputs = store
+        .run(move |_| outputs.into_iter().map(|output| finish.apply(output)).collect::<Result<Vec<_>, _>>())
         .await
         .map_err(|_| MediaFailure::new("The edited picture could not be finished.", "MEDIA_EDIT_FAILED"))??;
     Ok(GeneratedMedia { outputs, revised_prompt, usage, credits })
@@ -612,7 +613,7 @@ impl MediaJobs {
                                 let _ = mutate_persisted_jobs(&dir, |map| {
                                     let mut changed = false;
                                     for id in &stale_jobs {
-                                        changed |= map.remove(id).is_some();
+                                        changed |= map.shift_remove(id).is_some();
                                     }
                                     changed
                                 });
@@ -624,7 +625,7 @@ impl MediaJobs {
                                 let _ = dreamina::mutate_submissions(&dir, |map| {
                                     let mut changed = false;
                                     for id in &saved_submissions {
-                                        changed |= map.remove(id).is_some();
+                                        changed |= map.shift_remove(id).is_some();
                                     }
                                     changed
                                 });
@@ -823,7 +824,9 @@ impl MediaJobs {
             return Ok((resolved, Work { ask: prompt.to_owned(), options, references, finish: None, meta }));
         }
         let (asked, controls, max_pictures) = (edit.clone(), resolved.controls.clone(), resolved.max_references);
-        let prepared = tokio::task::spawn_blocking(move || edits::prepare(&asked, &controls, max_pictures, &bytes))
+        let prepared = self
+            .store
+            .run(move |_| edits::prepare(&asked, &controls, max_pictures, &bytes))
             .await
             .map_err(|_| MediaFailure::new("The picture could not be prepared for the edit.", "MEDIA_EDIT_FAILED"))??;
         let mut references: Vec<Reference> = prepared.pictures.iter().map(|picture| encode(picture)).collect();
@@ -846,7 +849,7 @@ impl MediaJobs {
 
     fn clear_submitted(&self, id: &str) {
         self.update(id, |s| {
-            s.remove("submitted");
+            s.shift_remove("submitted");
         });
     }
 
@@ -920,8 +923,8 @@ impl MediaJobs {
             .store
             .run(move |store| {
                 let dir = media_dir_of(store);
-                let _ = mutate_persisted_jobs(&dir, |map| map.remove(&id).is_some());
-                let _ = dreamina::mutate_submissions(&dir, |map| map.remove(&id).is_some());
+                let _ = mutate_persisted_jobs(&dir, |map| map.shift_remove(&id).is_some());
+                let _ = dreamina::mutate_submissions(&dir, |map| map.shift_remove(&id).is_some());
                 remove_pending_mask_file(&dir, &id);
             })
             .await;
@@ -933,7 +936,7 @@ impl MediaJobs {
             .store
             .run(move |store| {
                 let dir = media_dir_of(store);
-                let _ = mutate_persisted_jobs(&dir, |map| map.remove(&id).is_some());
+                let _ = mutate_persisted_jobs(&dir, |map| map.shift_remove(&id).is_some());
                 remove_pending_mask_file(&dir, &id);
             })
             .await;
@@ -985,7 +988,8 @@ impl MediaJobs {
                             .flatten();
                         if let Some((_, bytes)) = source.filter(|(entry, _)| entry["kind"] == "image") {
                             let (controls, max_pictures) = (resolved.controls.clone(), resolved.max_references);
-                            tokio::task::spawn_blocking(move || edits::prepare(&edit_req, &controls, max_pictures, &bytes))
+                            self.store
+                                .run(move |_| edits::prepare(&edit_req, &controls, max_pictures, &bytes))
                                 .await
                                 .ok()
                                 .and_then(Result::ok)
@@ -1015,7 +1019,8 @@ impl MediaJobs {
                             .flatten();
                         if let Some((_, bytes)) = source.filter(|(entry, _)| entry["kind"] == "image") {
                             let (controls, max_pictures) = (resolved.controls.clone(), resolved.max_references);
-                            tokio::task::spawn_blocking(move || edits::prepare(&edit_req, &controls, max_pictures, &bytes))
+                            self.store
+                                .run(move |_| edits::prepare(&edit_req, &controls, max_pictures, &bytes))
                                 .await
                                 .ok()
                                 .and_then(Result::ok)
@@ -1179,7 +1184,7 @@ impl MediaJobs {
         let mut save_stage_failed = false;
         let result = match (result, finish) {
             (Ok(media), Some(finish)) => {
-                let done = finished(media, finish).await;
+                let done = finished(&self.store, media, finish).await;
                 if done.is_err() {
                     save_stage_failed = true;
                 }
