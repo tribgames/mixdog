@@ -433,10 +433,18 @@ impl GoogleAdapter {
         authorization: &Authorization,
         recovery: bool,
     ) -> Result<(HttpResponse, AttemptHandle), ProviderError> {
-        // Authorized and about to be written: the Vertex request-type header of this very request is its tier. Only Priority
-        // is a premium speed; Flex is discounted and groups as standard.
-        let priority = wire.headers.iter().any(|(name, value)| name.eq_ignore_ascii_case("X-Vertex-AI-LLM-Shared-Request-Type") && value == "priority");
-        request.options.send_identity.note_dispatched_speed_tier(if priority { "priority" } else { "" });
+        // Authorized and about to be written: the Vertex request-type header of this very request is its dispatched tier.
+        let tier = wire
+            .headers
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case("X-Vertex-AI-LLM-Shared-Request-Type"))
+            .map(|(_, value)| match value.as_str() {
+                "priority" => "priority",
+                "flex" => "flex",
+                _ => "",
+            })
+            .unwrap_or("");
+        request.options.send_identity.note_dispatched_speed_tier(tier);
         let sent = driver.send(&self.model_call(request, recovery), Self::authorized(wire, authorization), MODEL_STREAM_FETCH).await?;
         // The head, a refusal's too, tells the run the server is answering (`gemini.mjs:811`, `antigravity-transport.mjs:257`).
         request.options.send_identity.raise_stage("transport");

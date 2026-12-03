@@ -153,6 +153,20 @@ fn gemini_input_and_cache(um: &Value) -> (u64, u64) {
     (input, clamp(reported, input))
 }
 
+/// Vertex AI `usageMetadata.trafficType` as the canonical response `service_tier` pricing and the ledger honour.
+fn traffic_service_tier(um: &Value) -> Option<String> {
+    let traffic = um.get("trafficType").or_else(|| um.get("traffic_type")).and_then(Value::as_str)?.trim();
+    if traffic.is_empty() || traffic == "TRAFFIC_TYPE_UNSPECIFIED" {
+        return None;
+    }
+    Some(match traffic {
+        "ON_DEMAND" => "default".to_owned(),
+        "ON_DEMAND_PRIORITY" => "priority".to_owned(),
+        "ON_DEMAND_FLEX" => "flex".to_owned(),
+        other => other.to_ascii_lowercase(),
+    })
+}
+
 pub fn usage_of(um: &Value, style: UsageStyle) -> Usage {
     let prompt = count(um, PROMPT).unwrap_or(0);
     let reported_cache = count(um, GATEWAY_CACHE).unwrap_or(0);
@@ -167,6 +181,10 @@ pub fn usage_of(um: &Value, style: UsageStyle) -> Usage {
         }
         UsageStyle::ToolUseAdded => (prompt.saturating_add(count(um, TOOL_PROMPT).unwrap_or(0)), reported_cache),
     };
+    let mut raw = um.clone();
+    if let (Some(tier), Some(map)) = (traffic_service_tier(um), raw.as_object_mut()) {
+        map.entry("service_tier").or_insert_with(|| json!(tier));
+    }
     Usage {
         input_tokens: input,
         output_tokens: candidates.saturating_add(thoughts.unwrap_or(0)),
@@ -175,7 +193,7 @@ pub fn usage_of(um: &Value, style: UsageStyle) -> Usage {
         cache_write_1h_tokens: 0,
         reasoning_tokens: thoughts,
         reasoning_incomplete: false,
-        raw: Some(um.clone()),
+        raw: Some(raw),
         cost: None,
     }
 }

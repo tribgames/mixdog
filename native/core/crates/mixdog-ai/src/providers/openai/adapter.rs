@@ -957,8 +957,8 @@ impl OpenAiAdapter {
     }
 }
 
-/// The premium speed a Responses body (or `response.create` frame) asks for: `priority`, `ultrafast` or `fast`; any other
-/// tier, `flex` included, groups as standard speed (empty).
+/// The billing tier a Responses body (or `response.create` frame) asks for: `priority`, `ultrafast`, `fast` or `flex`;
+/// any other tier is standard (empty). Accounting keeps `flex` out of `sentSpeedTier`.
 fn wire_speed(body: &[u8]) -> &'static str {
     #[derive(serde::Deserialize)]
     struct Sent {
@@ -969,6 +969,7 @@ fn wire_speed(body: &[u8]) -> &'static str {
             "priority" => "priority",
             "ultrafast" => "ultrafast",
             "fast" => "fast",
+            "flex" => "flex",
             _ => "",
         },
         _ => "",

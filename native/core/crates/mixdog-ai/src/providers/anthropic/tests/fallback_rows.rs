@@ -116,8 +116,8 @@ fn sent_speed(row: &UsageRow) -> Option<String> {
     rates.get("sentSpeedTier").and_then(Value::as_str).map(str::to_owned)
 }
 
-/// A call whose request carried fast-mode speed is grouped as Fast by what was dispatched, and its recorded amounts and
-/// cost are those of the same turn at standard speed.
+/// A call whose request carried fast-mode speed is grouped as Fast by what was dispatched, without changing its token
+/// amounts.
 #[tokio::test]
 async fn a_turn_dispatched_at_fast_speed_is_grouped_fast_without_changing_its_amounts() {
     let (fast, body) = turn_asking_fast(true).await;

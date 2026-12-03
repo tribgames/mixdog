@@ -2206,6 +2206,7 @@ impl AnthropicAdapter {
                                 // No owner can record an internal replay here. Let the caller settle the billed attempt.
                                 return Ok(Box::new(opened));
                             }
+                            request.options.send_identity.note_dispatched_speed_tier("");
                         }
                         // A fresh send (`withAnthropicCapabilityFallback`): its thread is planned again, with no directive.
                         directive = None;

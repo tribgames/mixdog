@@ -371,19 +371,30 @@ impl PricingCatalog {
         };
 
         let prompt_tokens = input + cached + written;
-        // The tier the request carried decides its rate; only the OpenAI API
-        // bills a ramp-downgraded Priority request at Standard rates.
+        // The tier the request carried decides its rate, except on API routes where a
+        // reported `default`/`provisioned_throughput` downgrades to Standard and a reported
+        // premium tier upgrades to it where the model publishes that tier's rates (a
+        // committed-capacity tier such as Anthropic's Priority Tier has none and stays Standard).
         let sent_tier = args.request_service_tier.as_deref().unwrap_or("");
-        let premium =
-            matches!(sent_tier, "priority" | "ultrafast" | "fast") && !(args.kind.as_deref() == Some("api") && args.service_tier.as_deref() == Some("default"));
+        let reported_tier = non_empty(&args.service_tier);
+        let api = args.kind.as_deref() == Some("api");
+        let sent_premium = matches!(sent_tier, "priority" | "ultrafast" | "fast");
+        let published = |tier: &str| {
+            let key = if tier == "ultrafast" { "ultrafastPricing" } else { "fastPricing" };
+            meta.get(key).and_then(Value::as_object).is_some_and(|rates| !rates.is_empty())
+        };
+        let reported_premium = api && reported_tier.is_some_and(|tier| matches!(tier, "priority" | "ultrafast" | "fast") && published(tier));
+        let downgraded = api && matches!(reported_tier, Some("default" | "provisioned_throughput"));
+        let premium = (sent_premium && !downgraded) || reported_premium;
+        let premium_tier = if sent_premium { sent_tier } else { reported_tier.unwrap_or("") };
         // Anthropic fast mode is a flat 2x on fast-capable Opus; every other
         // premium request needs the model's published Fast/Priority rates.
-        let anthropic_fast = premium && sent_tier == "fast" && self.service.supports_anthropic_fast_mode(&pricing_model);
+        let anthropic_fast = premium && premium_tier == "fast" && self.service.supports_anthropic_fast_mode(&pricing_model);
         let empty = Obj::new();
-        let rate_meta: &Obj = if args.service_tier.as_deref() == Some("flex") {
+        let rate_meta: &Obj = if reported_tier == Some("flex") || (reported_tier.is_none() && sent_tier == "flex") {
             section(&meta, "flexPricing", &empty)
         } else if premium && !anthropic_fast {
-            section(&meta, if sent_tier == "ultrafast" { "ultrafastPricing" } else { "fastPricing" }, &empty)
+            section(&meta, if premium_tier == "ultrafast" { "ultrafastPricing" } else { "fastPricing" }, &empty)
         } else {
             &meta
         };

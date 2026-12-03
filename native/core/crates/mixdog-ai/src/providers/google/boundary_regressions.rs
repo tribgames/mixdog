@@ -427,3 +427,133 @@ async fn unary_prompt_block_and_auth_refusal_are_authoritative() {
         }
     }
 }
+
+#[allow(clippy::disallowed_methods, reason = "test fixture write")]
+async fn vertex_tier_catalog() -> (Arc<crate::catalog::CatalogService>, tempfile::TempDir) {
+    use crate::catalog::{CatalogService, CatalogSnapshot, LITELLM_CACHE_FILE, ModelsDevSource};
+    use crate::oauth::CredentialIo;
+
+    struct Offline;
+    #[async_trait]
+    impl HttpSend for Offline {
+        async fn send(&self, _: WireRequest, _: Exchange) -> Result<HttpResponse, ProviderError> {
+            Err(ProviderError::new(ErrorKind::Transient, DeliveryState::NotSent))
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let table = json!({
+        "vertex_ai/gemini-3.6-flash": {
+            "litellm_provider": "vertex_ai-language-models",
+            "input_cost_per_token": 2e-06,
+            "output_cost_per_token": 8e-06,
+            "input_cost_per_token_priority": 4e-06,
+            "output_cost_per_token_priority": 1.6e-05,
+            "input_cost_per_token_flex": 1e-06,
+            "output_cost_per_token_flex": 4e-06,
+            "max_input_tokens": 1000000,
+            "mode": "chat"
+        }
+    });
+    std::fs::write(dir.path().join(LITELLM_CACHE_FILE), json!({"fetchedAt": 1, "data": table}).to_string()).unwrap();
+    let tokens = mixdog_rt::testing::tokens();
+    let io = || CredentialIo { read: tokens.interactive_io, write: tokens.durability_io };
+    let metadata = ModelsDevSource::new(Arc::new(Offline), dir.path().to_path_buf(), io());
+    let litellm = ModelsDevSource::litellm(Arc::new(Offline), dir.path().to_path_buf(), io());
+    let service = Arc::new(CatalogService::cold_start(CatalogSnapshot::default(), Vec::new(), metadata).await.with_litellm(litellm).await);
+    (service, dir)
+}
+
+#[tokio::test]
+async fn vertex_served_traffic_type_overrides_dispatched_tier_for_pricing() {
+    use crate::catalog::CatalogPricing;
+    use crate::registry::accounted::{AccountedAdapter, AccountingDeps};
+    use crate::registry::accounting::UsageSink;
+
+    let (service, _dir) = vertex_tier_catalog().await;
+
+    // 100k input + 50k output => Standard $0.6, Priority $1.2, Flex $0.3.
+    let cases = [
+        ("priority", "ON_DEMAND", 0.6, "default", Some("priority")),
+        ("priority", "ON_DEMAND_PRIORITY", 1.2, "priority", Some("priority")),
+        ("flex", "ON_DEMAND_FLEX", 0.3, "flex", None),
+        ("flex", "ON_DEMAND", 0.6, "default", None),
+    ];
+    for (requested, traffic_type, expected_cost, expected_service_tier, expected_speed) in cases {
+        let http = Arc::new(Script::default());
+        let frame = Bytes::from(format!(
+            "data: {}\n\n",
+            json!({
+                "candidates": [{"finishReason": "STOP", "content": {"parts": [{"text": "ok"}]}}],
+                "usageMetadata": {
+                    "promptTokenCount": 100_000,
+                    "candidatesTokenCount": 50_000,
+                    "trafficType": traffic_type
+                }
+            })
+        ));
+        http.answer(200, [Ok(frame)]);
+        let (tx, mut rows) = tokio::sync::mpsc::unbounded_channel();
+        let sink: Arc<dyn UsageSink> = Arc::new(RowSink(tx));
+        let deps = AccountingDeps::new(Arc::new(CatalogPricing(Arc::clone(&service))), Arc::new(move || Some(sink.clone())));
+        let adapter = AccountedAdapter::wrap(Arc::new(super::vertex_express_at("fixture", None, http.clone(), traits())), "vertex-ai", Arc::new(deps));
+        let mut req = request();
+        req.options.model_parameters = Some(json!({"serviceTier": requested}));
+        let mut stream = adapter.attempt(Arc::new(req)).await.unwrap();
+        while let Some(event) = stream.next().await {
+            event.unwrap();
+        }
+        let sent = http.sent.lock().unwrap();
+        assert!(
+            sent[0].headers.iter().any(|(name, value)| name.eq_ignore_ascii_case("X-Vertex-AI-LLM-Shared-Request-Type") && value == requested),
+            "sent header for {requested}/{traffic_type}: {:?}",
+            sent[0].headers
+        );
+        let row = rows.recv().await.expect("one usage row");
+        let rates: Value = serde_json::from_str(row.rates.as_deref().unwrap()).unwrap();
+        assert_eq!(row.cost_usd, Some(expected_cost), "{requested}/{traffic_type}");
+        assert_eq!(rates["requestServiceTier"].as_str(), Some(requested), "{requested}/{traffic_type}");
+        assert_eq!(rates["serviceTier"].as_str(), Some(expected_service_tier), "{requested}/{traffic_type}");
+        assert_eq!(rates.get("sentSpeedTier").and_then(Value::as_str), expected_speed, "{requested}/{traffic_type}");
+    }
+}
+
+#[tokio::test]
+async fn vertex_flex_served_from_provisioned_throughput_prices_as_standard() {
+    use crate::catalog::CatalogPricing;
+    use crate::registry::accounted::{AccountedAdapter, AccountingDeps};
+    use crate::registry::accounting::UsageSink;
+
+    let (service, _dir) = vertex_tier_catalog().await;
+    let http = Arc::new(Script::default());
+    let frame = Bytes::from(format!(
+        "data: {}\n\n",
+        json!({
+            "candidates": [{"finishReason": "STOP", "content": {"parts": [{"text": "ok"}]}}],
+            "usageMetadata": {
+                "promptTokenCount": 100_000,
+                "candidatesTokenCount": 50_000,
+                "trafficType": "PROVISIONED_THROUGHPUT"
+            }
+        })
+    ));
+    http.answer(200, [Ok(frame)]);
+    let (tx, mut rows) = tokio::sync::mpsc::unbounded_channel();
+    let sink: Arc<dyn UsageSink> = Arc::new(RowSink(tx));
+    let deps = AccountingDeps::new(Arc::new(CatalogPricing(service)), Arc::new(move || Some(sink.clone())));
+    let adapter = AccountedAdapter::wrap(Arc::new(super::vertex_express_at("fixture", None, http.clone(), traits())), "vertex-ai", Arc::new(deps));
+    let mut req = request();
+    req.options.model_parameters = Some(json!({"serviceTier": "flex"}));
+    let mut stream = adapter.attempt(Arc::new(req)).await.unwrap();
+    while let Some(event) = stream.next().await {
+        event.unwrap();
+    }
+    let sent = http.sent.lock().unwrap();
+    assert!(sent[0].headers.iter().any(|(name, value)| name.eq_ignore_ascii_case("X-Vertex-AI-LLM-Shared-Request-Type") && value == "flex"));
+    let row = rows.recv().await.expect("one usage row");
+    let rates: Value = serde_json::from_str(row.rates.as_deref().unwrap()).unwrap();
+    assert_eq!(row.cost_usd, Some(0.6), "reported PROVISIONED_THROUGHPUT stops request-tier Flex pricing");
+    assert_eq!(rates["requestServiceTier"].as_str(), Some("flex"));
+    assert_eq!(rates["serviceTier"].as_str(), Some("provisioned_throughput"));
+    assert_eq!(rates.get("sentSpeedTier"), None);
+}

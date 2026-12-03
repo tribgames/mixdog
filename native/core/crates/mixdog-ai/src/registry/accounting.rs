@@ -211,7 +211,7 @@ pub struct Abandoned {
     pub facts: Facts,
     pub model: Option<String>,
     account: Option<String>,
-    /// The speed tier of the abandoned attempt's own dispatched request.
+    /// The dispatched tier of the abandoned attempt's own request.
     pub speed_tier: String,
 }
 
@@ -354,9 +354,9 @@ pub fn make_usage_record(args: &RecordArgs, pricing: &dyn UsagePricing, new_id: 
     make_usage_record_with(args, "", pricing, new_id)
 }
 
-/// [`make_usage_record`] for a request whose dispatched speed tier is known (`speed_tier`: `priority`, `fast`,
-/// `ultrafast`, or empty). The tier is only written beside the price snapshot as `sentSpeedTier`, for the ledger to group
-/// the call under Fast or Ultra Fast: price, cost and totals are those of the same record without it.
+/// [`make_usage_record`] with the attempt's dispatched tier (`priority`, `fast`, `ultrafast`, `flex`, or empty): only
+/// speed tiers (`priority`, `fast`, `ultrafast`) are written beside the price snapshot as `sentSpeedTier` so `flex`
+/// still groups as Standard speed; pricing reads `args.request_service_tier`.
 pub fn make_usage_record_with(args: &RecordArgs, speed_tier: &str, pricing: &dyn UsagePricing, new_id: &dyn Fn() -> String) -> Result<UsageRow, String> {
     let provider = text(&args.provider);
     let model = text(&args.model);
@@ -410,7 +410,7 @@ pub fn make_usage_record_with(args: &RecordArgs, speed_tier: &str, pricing: &dyn
     if !facts.output_tokens_known && !no_usage {
         rates_obj.insert("outputTokensKnown".into(), Value::Bool(false));
     }
-    if !speed_tier.is_empty() {
+    if matches!(speed_tier, "priority" | "fast" | "ultrafast") {
         rates_obj.insert("sentSpeedTier".into(), json!(speed_tier));
     }
     let cost_source = if no_usage { NO_USAGE_COST_SOURCE } else { cost_source_of(kind, cost_usd.is_some(), reported) };
@@ -535,7 +535,7 @@ pub struct SendAccounting {
     account: Option<Arc<dyn AccountOf>>,
     pinned_account: Option<String>,
     abandoned: Vec<Abandoned>,
-    /// The speed tier the latest attempt dispatched (see [`Self::note_attempt_speed`]).
+    /// The dispatched tier of the latest attempt (see [`Self::note_attempt_speed`]).
     speed_tier: String,
 }
 
@@ -609,9 +609,9 @@ impl SendAccounting {
         self
     }
 
-    /// The speed tier of the request the send's latest attempt dispatched
-    /// (`SendIdentity::dispatched_speed_tier`; empty when it sent nothing or standard speed). It only groups the
-    /// rows for display: it never reaches the price, which the request's own pricing tier alone decides.
+    /// The billing tier of the request the send's latest attempt dispatched
+    /// (`SendIdentity::dispatched_speed_tier`; empty when it sent nothing or standard). It reaches usage pricing as
+    /// `request_service_tier`, while only speed tiers (`priority`, `fast`, `ultrafast`) are written as `sentSpeedTier`.
     pub fn note_attempt_speed(&mut self, tier: String) {
         self.speed_tier = tier;
     }
@@ -688,8 +688,11 @@ impl SendAccounting {
             input_tokens_inclusive: identity.input_tokens_inclusive,
             media: None,
             service_tier: completed.and_then(|c| c.service_tier.clone()).filter(|t| !t.is_empty()).or_else(|| facts.raw_service_tier.clone()),
-            request_service_tier: Some(completed.and_then(|c| c.request_service_tier.clone()).unwrap_or_else(|| identity.request_service_tier.clone()))
-                .filter(|t| !t.is_empty()),
+            request_service_tier: completed
+                .and_then(|c| c.request_service_tier.clone())
+                .filter(|t| !t.is_empty())
+                .or_else(|| (!speed_tier.is_empty()).then(|| speed_tier.to_owned()))
+                .or_else(|| (!identity.request_service_tier.is_empty()).then(|| identity.request_service_tier.clone())),
             response_id: completed.and_then(|c| c.response_id.clone()).unwrap_or_default(),
             account,
             duration_ms,
