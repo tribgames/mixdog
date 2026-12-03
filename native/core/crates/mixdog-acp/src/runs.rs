@@ -116,15 +116,14 @@ fn after_summary(conversation: &dyn Conversation, rules: Option<String>, cwd: Ab
     (conversation.rebuilt_prompt().unwrap_or(rules), conversation.live_cwd().unwrap_or(cwd))
 }
 
-/// The token occupancy at which Mixdog compacts an ACP session: the lower of the session's own automatic compaction
-/// trigger and 90% of `effective_window`, so compaction runs before the agent's window is already full. `None` when
-/// automatic compaction is off or no effective window is known.
+/// The token occupancy at which Mixdog compacts an ACP session: the session's own automatic compaction trigger on the
+/// window the agent's context is held in, as for a provider's session. `None` when automatic compaction is off or no
+/// effective window is known.
 pub(crate) fn effective_compaction_trigger(conversation: &dyn Conversation, effective_window: u64) -> Option<u64> {
     if effective_window == 0 {
         return None;
     }
-    let ninety_percent = ((effective_window as u128 * 9) / 10) as u64;
-    conversation.auto_compaction_trigger(effective_window).map(|configured| configured.min(ninety_percent).max(1))
+    conversation.auto_compaction_trigger(effective_window).map(|trigger| trigger.max(1))
 }
 
 fn header_positive_u64(header: &Header, key: &str) -> Option<u64> {
@@ -1750,14 +1749,10 @@ mod output_tracking_tests {
     }
 
     #[test]
-    fn effective_compaction_trigger_applies_ninety_percent_cap() {
-        // 256,000 window with full-window configured trigger compacts at 90% (230,400), before the window is full.
-        assert_eq!(effective_compaction_trigger(&TriggerConversation(Some(256_000)), 256_000), Some(230_400));
-        assert_eq!(effective_compaction_trigger(&TriggerConversation(Some(1_048_576)), 256_000), Some(230_400));
-        // A lower configured trigger is respected unchanged.
+    fn effective_compaction_trigger_respects_configured_trigger() {
+        assert_eq!(effective_compaction_trigger(&TriggerConversation(Some(256_000)), 256_000), Some(256_000));
         assert_eq!(effective_compaction_trigger(&TriggerConversation(Some(180_000)), 256_000), Some(180_000));
-        // Exact integer floor for arbitrary windows; zero window or disabled auto-compaction yields None.
-        assert_eq!(effective_compaction_trigger(&TriggerConversation(Some(1_000)), 1_000), Some(900));
+        assert_eq!(effective_compaction_trigger(&TriggerConversation(Some(0)), 1_000), Some(1));
         assert_eq!(effective_compaction_trigger(&TriggerConversation(Some(256_000)), 0), None);
         assert_eq!(effective_compaction_trigger(&TriggerConversation(None), 256_000), None);
     }

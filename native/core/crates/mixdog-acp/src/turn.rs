@@ -4382,11 +4382,8 @@ mod tests {
         let surface: Arc<dyn TurnSurface> = Arc::new(CloseProbeSurface::new(None, None));
         let (launched, _rx) = tokio::sync::mpsc::unbounded_channel();
         let mut ctx = test_context(CancellationToken::new());
-        ctx.mid_turn_compaction = Some(MidTurnCompaction {
-            trigger: Arc::new(|window| Some(((window as u128 * 9) / 10) as u64)),
-            after_rollover: true,
-            left_behind: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-        });
+        ctx.mid_turn_compaction =
+            Some(MidTurnCompaction { trigger: Arc::new(Some), after_rollover: true, left_behind: Arc::new(std::sync::atomic::AtomicBool::new(false)) });
 
         let mut reply = Reply {
             session: &gated.session,
@@ -4419,9 +4416,9 @@ mod tests {
             tools_digest: None,
             said: String::new(),
             differ: LineDiffer::new(),
-            seen_context: Some((1, ContextUse { used: 230_399, size: 256_000 })),
+            seen_context: Some((1, ContextUse { used: 255_999, size: 256_000 })),
             window: Some(256_000),
-            occupancy: Some(230_399),
+            occupancy: Some(255_999),
             appended: 0,
             mid_turn_compact: None,
             saw_live_usage: false,
@@ -4436,12 +4433,12 @@ mod tests {
         reply.next_request_due(500);
         assert!(reply.mid_turn_compact.is_none(), "next_request_due must wait for saw_live_usage after rollover");
 
-        // Once a live usage_update below the trigger arrives, a tool answer crossing 90% (230,400) triggers compaction.
-        reply.context_reported(&Value::Null, Some((2, ContextUse { used: 230_300, size: 256_000 })), true).await.expect("context_reported");
+        // Once a live usage_update below the trigger arrives, a tool answer crossing the trigger (256,000) triggers compaction.
+        reply.context_reported(&Value::Null, Some((2, ContextUse { used: 255_900, size: 256_000 })), true).await.expect("context_reported");
         assert!(reply.saw_live_usage && !reply.mid_turn_disabled);
         reply.next_request_due(500);
         assert!(
-            matches!(reply.mid_turn_compact, Some(MidTurnCompact::Trigger { due, effective_window: 256_000 }) if due.trigger == 230_400 && due.used == 230_800)
+            matches!(reply.mid_turn_compact, Some(MidTurnCompact::Trigger { due, effective_window: 256_000 }) if due.trigger == 256_000 && due.used == 256_400)
         );
     }
 }

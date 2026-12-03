@@ -9020,7 +9020,7 @@ async fn a_turn_whose_message_would_reach_the_trigger_compacts_before_it_is_sent
         let world = World::official(&[]);
         let surface = Surface::default();
         let turns =
-            Turns { summary: Some(Ok("EARLIER_SUMMARY")), auto_compact: true, last_context_tokens: Some(800), context_window: Some(1_000), ..Turns::default() };
+            Turns { summary: Some(Ok("EARLIER_SUMMARY")), auto_compact: true, last_context_tokens: Some(900), context_window: Some(1_000), ..Turns::default() };
         let input = json!({ "role": "user", "content": content });
         let end = within("the turn", world.serve_with(&surface, input, Some(held("sess-9")), Some("RULES"), "default", CancellationToken::new(), turns)).await;
         let said = completed_text(&end);
@@ -9167,7 +9167,7 @@ async fn mid_turn_compaction_waits_for_in_flight_tool_to_commit_before_rolling_o
 /// handed and nothing is compacted.
 #[tokio::test]
 async fn a_tool_answer_that_would_take_the_next_request_over_the_trigger_compacts_before_it_is_handed() {
-    for (used, compacts) in [(230_399_u64, 1), (1_000, 0)] {
+    for (used, compacts) in [(255_999_u64, 1), (1_000, 0)] {
         let (world, tools) = handing_in(World::official(&[]));
         let surface = Surface::default();
         let mid_compacts = Arc::new(AtomicUsize::new(0));
@@ -10685,7 +10685,7 @@ async fn mid_turn_compaction_saves_summary_before_replacing_per_session_server_t
         *observed_during_ref.lock().unwrap() = Some((running_id, trees.len(), old_alive));
     });
 
-    // 235,000 tokens crosses the 90% ACP trigger (230,400) for a 256,000 capped window without hitting 256,000.
+    // 260,000 tokens crosses the 256,000 capped window trigger.
     let surface = Surface::default();
     let turns = Turns {
         summary: Some(Ok("SAVED_FIRST_SUMMARY")),
@@ -10695,10 +10695,10 @@ async fn mid_turn_compaction_saves_summary_before_replacing_per_session_server_t
         ..Turns::default()
     };
     let end = within(
-        "mid-turn compaction at 90% trigger",
+        "mid-turn compaction at window trigger",
         world.serve_with(
             &surface,
-            json!({ "role": "user", "content": "midcompact 235000 1048576 read shell" }),
+            json!({ "role": "user", "content": "midcompact 260000 1048576 read shell" }),
             Some(before_stored),
             Some("RULES"),
             "default",
@@ -10737,13 +10737,13 @@ async fn mid_turn_compaction_saves_summary_before_replacing_per_session_server_t
 
 /// Regression: when mid-turn compaction fails on every route, the old `PerSessionServer` session and tree stay alive,
 /// the failure is visible, the turn continues on the old session without a repeat compaction storm despite further
-/// high `usage_update`s and tool calls, and the next turn compacts normally at the 90% trigger (230,400 / 256,000).
+/// high `usage_update`s and tool calls, and the next turn compacts normally at the configured trigger (256,000).
 #[tokio::test]
 async fn mid_turn_compaction_failure_keeps_per_session_server_tree_and_continues_without_storm() {
     let pid_dir = tempfile::tempdir().expect("pid dir");
     let pid_dir_str = pid_dir.path().to_string_lossy().into_owned();
     let (world, tools) = handing_in(World::official(&[
-        ("FAKE_AGENT_RECOMPACT", "235000 1048576"),
+        ("FAKE_AGENT_RECOMPACT", "260000 1048576"),
         ("FAKE_AGENT_CHILD_PID_DIR", &pid_dir_str),
         ("FAKE_AGENT_UNIQUE_SESSION_ID", "1"),
     ]));
@@ -10758,7 +10758,7 @@ async fn mid_turn_compaction_failure_keeps_per_session_server_tree_and_continues
     let stored = recorded(&init_surface);
     let tree1 = recorded_server_trees(pid_dir.path())[0];
 
-    // Turn 1: crosses 90% trigger (235,000 >= 230,400), every summary route fails; continuation emits 235,000 again
+    // Turn 1: crosses 256,000 trigger, every summary route fails; continuation emits 260,000 again
     // and runs `shell`, which must succeed on the same session with zero repeat compaction attempts.
     let surface1 = Surface::default();
     surface1.0.answers.lock().unwrap().push_back(decided(json!({ "approved": true })));
@@ -10774,7 +10774,7 @@ async fn mid_turn_compaction_failure_keeps_per_session_server_tree_and_continues
         "turn continuing after failed mid-turn compaction",
         world.serve_with(
             &surface1,
-            json!({ "role": "user", "content": "midcompact 235000 1048576 read shell" }),
+            json!({ "role": "user", "content": "midcompact 260000 1048576 read shell" }),
             Some(stored.clone()),
             Some("RULES"),
             "default",
@@ -10804,17 +10804,17 @@ async fn mid_turn_compaction_failure_keeps_per_session_server_tree_and_continues
     assert_eq!(recorded_server_trees(pid_dir.path()), vec![tree1], "no replacement tree started on compaction failure");
     assert!(process_alive(tree1.0) && process_alive(tree1.1), "original server tree stayed alive");
 
-    // Turn 2: next turn follows the normal pre-turn schedule at the 90% trigger (235,000 >= 230,400) and succeeds.
+    // Turn 2: next turn follows the normal pre-turn schedule at the 256,000 trigger and succeeds.
     let surface2 = Surface::default();
     let turns2 = Turns {
         summary: Some(Ok("NEXT_TURN_SUMMARY")),
         auto_compact: true,
-        last_context_tokens: Some(235_000),
+        last_context_tokens: Some(260_000),
         context_window: Some(1_048_576),
         ..Turns::default()
     };
     let end2 = within(
-        "next turn pre-turn compaction at 90% trigger",
+        "next turn pre-turn compaction at window trigger",
         world.serve_with(&surface2, json!({ "role": "user", "content": "whoami" }), Some(stored), Some("RULES"), "default", CancellationToken::new(), turns2),
     )
     .await;
@@ -10852,7 +10852,7 @@ async fn pre_turn_compaction_failure_does_not_immediately_storm_mid_turn() {
     assert!(completed_text(&init_end).starts_with(&format!("session={init_id} ")), "{init_end:?}");
     let stored = recorded(&init_surface);
 
-    // Pre-turn compaction fails at 235,000 >= 230,400; agent then reports 235,000 mid-turn and calls tools.
+    // Pre-turn compaction fails at 260,000 >= 256,000; agent then reports 260,000 mid-turn and calls tools.
     let surface = Surface::default();
     surface.0.answers.lock().unwrap().push_back(decided(json!({ "approved": true })));
     let mid_compacts = Arc::new(AtomicUsize::new(0));
@@ -10860,7 +10860,7 @@ async fn pre_turn_compaction_failure_does_not_immediately_storm_mid_turn() {
         summary: Some(Err("every route refused")),
         calls: Some(tools.calls(&surface)),
         auto_compact: true,
-        last_context_tokens: Some(235_000),
+        last_context_tokens: Some(260_000),
         context_window: Some(1_048_576),
         mid_turn_compacts: Some(mid_compacts.clone()),
         ..Turns::default()
@@ -10869,7 +10869,7 @@ async fn pre_turn_compaction_failure_does_not_immediately_storm_mid_turn() {
         "turn after failed pre-turn compaction",
         world.serve_with(
             &surface,
-            json!({ "role": "user", "content": "midcompact 235000 1048576 read shell" }),
+            json!({ "role": "user", "content": "midcompact 260000 1048576 read shell" }),
             Some(stored),
             Some("RULES"),
             "default",
@@ -10903,7 +10903,7 @@ async fn pre_turn_compaction_failure_does_not_immediately_storm_mid_turn() {
         summary: None,
         calls: Some(tools_none.calls(&surface_none)),
         auto_compact: true,
-        last_context_tokens: Some(235_000),
+        last_context_tokens: Some(260_000),
         context_window: Some(1_048_576),
         mid_turn_compacts: Some(mid_compacts_none.clone()),
         ..Turns::default()
@@ -10912,7 +10912,7 @@ async fn pre_turn_compaction_failure_does_not_immediately_storm_mid_turn() {
         "turn after pre-turn Ok(None) compaction",
         world_none.serve_with(
             &surface_none,
-            json!({ "role": "user", "content": "midcompact 235000 1048576 read shell" }),
+            json!({ "role": "user", "content": "midcompact 260000 1048576 read shell" }),
             Some(stored_none),
             Some("RULES"),
             "default",
@@ -10943,12 +10943,12 @@ async fn mid_turn_compaction_failure_delivers_withheld_tool_result_to_continuing
         ..Turns::default()
     };
 
-    // 230,399 is 1 token under the 90% trigger (230,400 / 256,000); `slow`'s answer crosses 230,400 and is withheld.
+    // 255,999 is 1 token under the 256,000 trigger; `slow`'s answer crosses 256,000 and is withheld.
     let release = async {
-        surface.until_context(230_399).await;
+        surface.until_context(255_999).await;
         tools.release.add_permits(1);
     };
-    let (end, ()) = tokio::join!(world.ask(&surface, "inflightcompact 230399 1048576 slow", turns), release);
+    let (end, ()) = tokio::join!(world.ask(&surface, "inflightcompact 255999 1048576 slow", turns), release);
 
     let text = completed_text(&end);
     assert!(text.contains("session=sess-1"), "turn must continue on the original session: {text}");
@@ -10978,7 +10978,7 @@ async fn pre_turn_rollover_sets_after_rollover_guard_on_first_live_usage() {
     let stored = recorded(&init_surface);
 
     // Pre-turn compaction rolls over to a fresh session; the fresh session's very first live usage_update is already
-    // 235,000 >= 230,400, so `after_rollover` must disable mid-turn rollover rather than rolling over again.
+    // 260,000 >= 256,000, so `after_rollover` must disable mid-turn rollover rather than rolling over again.
     let surface = Surface::default();
     surface.0.answers.lock().unwrap().push_back(decided(json!({ "approved": true })));
     let mid_compacts = Arc::new(AtomicUsize::new(0));
@@ -10986,7 +10986,7 @@ async fn pre_turn_rollover_sets_after_rollover_guard_on_first_live_usage() {
         summary: Some(Ok("PRE_TURN_ROLLOVER_SUMMARY")),
         calls: Some(tools.calls(&surface)),
         auto_compact: true,
-        last_context_tokens: Some(235_000),
+        last_context_tokens: Some(260_000),
         context_window: Some(1_048_576),
         mid_turn_compacts: Some(mid_compacts.clone()),
         ..Turns::default()
@@ -10995,7 +10995,7 @@ async fn pre_turn_rollover_sets_after_rollover_guard_on_first_live_usage() {
         "turn after pre-turn rollover with high first usage",
         world.serve_with(
             &surface,
-            json!({ "role": "user", "content": "midcompact 235000 1048576 read shell" }),
+            json!({ "role": "user", "content": "midcompact 260000 1048576 read shell" }),
             Some(stored),
             Some("RULES"),
             "default",
