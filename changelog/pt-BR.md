@@ -4,6 +4,50 @@ Principais mudanças, das mais recentes para as mais antigas. O pipeline de Depl
 
 ## Unreleased
 
+Esta versão adiciona o conector Dreamina, expande o Studio com edição de imagens e vídeos, adiciona citação de respostas com chat paralelo e sugestões para a próxima mensagem, além de reforçar o isolamento do Antigravity, a compactação e a confiabilidade de mídia.
+
+### Novos recursos
+
+- **Studio e ferramenta de mídia expandidos** — Adicionados edição de imagens e vídeos, visualizações divididas do Studio e quadros de galeria, progresso ao vivo mantido entre reinicializações e ações correspondentes na ferramenta `media`.
+- **Conector Dreamina** — Adicionado o Dreamina em Extensões › Conectores para gerar e editar imagens, vídeos e áudio no Studio e na ferramenta `media`.
+- **Citação e chat paralelo** — Adicionado um menu de seleção nas respostas para citar trechos como blocos removíveis ou fazer perguntas complementares em um chat paralelo `/btw` (#346).
+- **Sugestões para a próxima mensagem** — Adicionada uma sugestão opcional no campo de mensagem após respostas em Configurações › Exibição › Conversa, aceita com Tab ou a seta para a direita (#443).
+- **Webhooks do Telegram** — Adicionado um tipo de webhook `telegram` que verifica o próprio cabeçalho `X-Telegram-Bot-Api-Secret-Token` sem expor o segredo às execuções (#464).
+- **Colar imagens da área de transferência no Android** — Adicionado suporte para colar imagens da área de transferência pelo teclado do Android e pelo menu de adicionar do campo de mensagem.
+
+### Alterações
+
+- Alteradas as conversas retomadas para iniciar o primeiro turno sem esperar a conexão dos servidores MCP; chamadas para servidores que ainda estão conectando aguardam e tentam novamente sem falhas.
+- Alteradas as sessões do Antigravity para rodar em processos de servidor isolados e pré-aquecer um único servidor de reserva para novas tarefas, reduzindo esperas na inicialização e processos remanescentes.
+- Alterado o ditado por voz para usar a pasta, os arquivos e os termos recentes da sessão como contexto, filtrando ruídos que não são fala e loops repetidos.
+- Alterados os arquivos locais grandes demais para serem anexados por caminho, permitindo que a IA os leia diretamente do disco em vez de falhar com um erro de tamanho (#463).
+- Alterada a contagem de tokens GPT na visualização Contexto para usar o vocabulário publicado do tokenizador e exibi-la como uma única contagem combinada.
+- Adicionados os campos ativos `provider` e `model` da sessão aos payloads do hook `PreToolUse` (#332).
+- Ajustados os layouts para desktop e celular, Configurações, diálogos, o editor de rotas, as visualizações do Studio e as traduções em 11 idiomas para telas estreitas mais limpas e avisos mais claros.
+
+### Correções de bugs
+
+- Corrigido o problema em que as verificações de cota do Antigravity iniciavam processos de CLI em segundo plano enquanto ocioso; agora o uso consulta o servidor oficial em execução apenas quando há uma sessão ativa (#461).
+- Corrigido o problema em que a compactação ACP descartava sessões ou perdia resultados de ferramentas em caso de falha; agora os resumos são salvos de forma atômica, mantêm resultados de ferramentas mais completos e são acionados até 90% da capacidade.
+- Corrigido o problema em que a geração de imagens do Gemini e os downloads de mídia falhavam com erros HTTP/2 e mensagens pouco claras de `fetch failed`.
+- Corrigido o problema em que skills sem um gatilho `when_to_use` omitiam a própria descrição e removido o limite de 80 skills na listagem (#459).
+- Corrigido o problema em que a lista de modelos do ChatGPT ficava desatualizada em relação aos modelos recém-lançados.
+- Corrigido o problema em que a transcrição saltava ao arrastar a barra de rolagem ou selecionar texto, além de ser desenhada brevemente acima de um espaço vazio ao voltar para uma sessão.
+- Corrigido o problema em que rolar transcrições com tabelas aumentava continuamente o consumo de memória da página no desktop.
+- Corrigido o problema em que janelas que não respondem ou renderizadores encerrados pelo sistema ficavam em branco, passando a solicitar o recarregamento e adicionando uma ação para recarregar a interface na bandeja do sistema.
+- Corrigido o problema em que páginas de visualização permaneciam ocultas enquanto aguardavam sua entrada e imagens inseridas por script falhavam ao carregar no app do celular.
+- Corrigido o problema em que as Configurações no celular prendiam o foco do teclado em vez de voltar corretamente ao pressionar Escape.
+- Corrigido o problema em que a inicialização da memória no Windows travava por minutos quando o sistema operacional reservava portas na faixa de varredura.
+- Corrigido o problema em que tags `<br>` vindas da resposta de um modelo apareciam literalmente nos títulos de sessão gerados.
+- Corrigido o problema em que sessões em Precisa de você ou Trabalhando não podiam ser arrastadas para Favoritos ou pastas de projeto na barra lateral.
+- Corrigido o problema em que o seletor de modelos abria com o modelo selecionado fora da área visível e o clique com o botão do meio arrastava a lista.
+- Corrigido o problema em que pré-visualizações de arquivos editados por agentes fora da pasta do projeto não abriam, e movidos os avisos de arquivo ausente e falha na pré-visualização para ao lado do painel.
+- Corrigido o problema em que o indicador de digitação em chats de bot não acompanhava a última resposta do turno.
+- Corrigido o problema em que agentes em finalização exibiam brevemente um status `unknown` antes de se estabilizarem.
+- Corrigido o problema em que botões de ícone no celular mantinham o destaque de hover travado, o botão `+` da gaveta ficava cortado em celulares estreitos e linhas de Configurações não quebravam linha.
+- Corrigido o problema em que o estouro do limite de anexos removia anexos anteriores demais em vez de reduzi-los de forma organizada para referências.
+- Corrigido o problema em que uma lista vazia em Minhas skills repetia o botão de adicionar em vez de exibir uma mensagem de estado vazio.
+
 ## v1.5.2 - 2026-12-01
 
 Esta versão compartilha a ordem da barra lateral de Sessões entre o desktop e o celular e corrige a visualização de tela no celular, o login em um conector e uma lista de agentes vazia.

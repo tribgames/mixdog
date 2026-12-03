@@ -5,6 +5,50 @@ la sección Unreleased esté vacía, y la marca con la versión publicada.
 
 ## Unreleased
 
+Esta versión añade el conector de Dreamina, amplía Studio con edición de imágenes y vídeo, incorpora citas de respuestas con chat paralelo y sugerencias para el siguiente mensaje, y refuerza el aislamiento de Antigravity, la compactación y la fiabilidad multimedia.
+
+### Nuevas funciones
+
+- **Studio y herramienta de medios ampliados** — Se añadieron edición de imágenes y vídeo, vistas divididas de Studio y tableros de galería, progreso en directo tras reinicios y acciones equivalentes en la herramienta `media`.
+- **Conector de Dreamina** — Se añadió Dreamina en Extensiones › Conectores para generar y editar imágenes, vídeos y audio en Studio y en la herramienta `media`.
+- **Citas y chat paralelo** — Se añadió un menú de selección en las respuestas para citar fragmentos como bloques eliminables o hacer preguntas de seguimiento en un chat paralelo `/btw` (#346).
+- **Sugerencias para el siguiente mensaje** — Se añadió una sugerencia opcional en el editor de mensajes tras las respuestas, disponible en Configuración › Pantalla › Conversación, que se acepta con Tab o la flecha derecha (#443).
+- **Webhooks de Telegram** — Se añadió un tipo de webhook `telegram` que verifica su propia cabecera `X-Telegram-Bot-Api-Secret-Token` sin exponer el secreto a las ejecuciones (#464).
+- **Pegar imágenes desde el portapapeles en Android** — Se añadió la posibilidad de pegar imágenes desde el portapapeles mediante el teclado de Android y el menú de añadir del editor de mensajes.
+
+### Cambios
+
+- Se cambiaron las conversaciones reanudadas para que inicien su primer turno sin esperar a que se conecten los servidores MCP; las llamadas a servidores en proceso de conexión esperan y se reintentan limpiamente.
+- Se cambiaron las sesiones de Antigravity para ejecutarse en procesos de servidor aislados y precalentar un único servidor en espera para nuevas tareas, reduciendo los tiempos de arranque y los procesos residuales.
+- Se cambió el dictado por voz para usar la carpeta, los archivos y los términos recientes de la sesión como contexto, al tiempo que filtra el ruido que no es voz y los bucles repetidos.
+- Se cambiaron los archivos locales demasiado grandes para que se adjunten por ruta, de modo que la IA pueda leerlos directamente desde el disco en lugar de fallar con un error de tamaño (#463).
+- Se cambiaron los recuentos de tokens GPT en la vista Contexto para usar el vocabulario publicado del tokenizador y mostrarse como un único recuento combinado.
+- Se añadieron los campos activos `provider` y `model` de la sesión a las cargas útiles del hook `PreToolUse` (#332).
+- Se ajustaron los diseños de escritorio y móvil, Configuración, los cuadros de diálogo, el editor de rutas, las vistas de Studio y las traducciones a 11 idiomas para ofrecer pantallas estrechas más limpias y avisos más claros.
+
+### Correcciones de errores
+
+- Se corrigió que las comprobaciones de cuota de Antigravity lanzaran procesos CLI en segundo plano en estado inactivo; ahora el uso consulta el servidor oficial en ejecución solo mientras hay una sesión activa (#461).
+- Se corrigió que la compactación de ACP descartara sesiones o perdiera hallazgos de herramientas al fallar; ahora los resúmenes se guardan de forma atómica, conservan resultados de herramientas más completos y se activan antes del 90 % de capacidad.
+- Se corrigió que la generación de imágenes de Gemini y las descargas multimedia fallaran con errores HTTP/2 y mensajes poco claros de `fetch failed`.
+- Se corrigió que las habilidades sin un disparador `when_to_use` omitieran su descripción y se eliminó el límite de 80 habilidades en la lista (#459).
+- Se corrigió que la lista de modelos de ChatGPT se quedara atrás respecto a los modelos recién publicados.
+- Se corrigió que la transcripción saltara al arrastrar la barra de desplazamiento o seleccionar texto, y que se dibujara brevemente sobre un hueco vacío al volver a una sesión.
+- Se corrigió que desplazar transcripciones con tablas aumentara de forma constante el uso de memoria de la página en el escritorio.
+- Se corrigió que las ventanas sin respuesta o los renderizadores finalizados por el sistema permanecieran en blanco, mostrando ahora un aviso para recargar y añadiendo una acción de recarga de la interfaz en la bandeja del sistema.
+- Se corrigió que las páginas de visualización permanecieran ocultas mientras esperaban tu entrada y que las imágenes insertadas por scripts no se cargaran en la app del teléfono.
+- Se corrigió que Configuración en el teléfono atrapara el foco del teclado en lugar de retroceder limpiamente al pulsar Escape.
+- Se corrigió que el arranque de la memoria en Windows se detuviera durante minutos cuando el sistema operativo reserva puertos en el rango de escaneo.
+- Se corrigió que las etiquetas `<br>` de una respuesta del modelo acabaran literalmente en los títulos de sesión generados.
+- Se corrigió que las sesiones en Requiere tu atención o Trabajando no pudieran arrastrarse a Favoritos ni a carpetas de proyecto en la barra lateral.
+- Se corrigió que el selector de modelos se abriera con el modelo seleccionado fuera de la vista y que el clic central desplazara la lista.
+- Se corrigió que no se abrieran las vistas previas de archivos editados por agentes fuera de la carpeta del proyecto, y se movieron los avisos de archivo faltante y error de vista previa junto al panel.
+- Se corrigió que el indicador de escritura en los chats de bots no siguiera la última respuesta del turno.
+- Se corrigió que los agentes al finalizar mostraran brevemente un estado `unknown` antes de estabilizarse.
+- Se corrigió que los botones de icono móviles mantuvieran un resaltado al pasar el cursor bloqueado, que el botón `+` del panel lateral se recortara en teléfonos estrechos y que las filas de Configuración no ajustaran el texto en varias líneas.
+- Se corrigió que los excesos del límite de archivos adjuntos recortaran demasiados adjuntos anteriores en lugar de reducirlos limpiamente a referencias.
+- Se corrigió que una lista vacía en Mis habilidades repitiera el botón de añadir en lugar de mostrar un mensaje de estado vacío.
+
 ## v1.5.2 - 2026-12-01
 
 Esta versión comparte el orden de la barra lateral de Sesiones entre el escritorio y el teléfono, y corrige la vista de pantalla en el teléfono, el inicio de sesión en un conector y una lista de agentes vacía.

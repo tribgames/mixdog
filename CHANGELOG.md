@@ -5,6 +5,50 @@ the Unreleased section is empty, and stamps it with the released version.
 
 ## Unreleased
 
+This release adds the Dreamina connector, expands Studio with image and video editing, adds reply quoting with side chat and next-message suggestions, and hardens Antigravity isolation, compaction, and media reliability.
+
+### New features
+
+- **Expanded Studio and media tool** — Added image and video editing, split Studio views and gallery boards, live progress across restarts, and matching `media` tool actions.
+- **Dreamina connector** — Added Dreamina under Extensions › Connectors to generate and edit images, videos, and audio in Studio and the `media` tool.
+- **Quote and side chat** — Added a reply selection menu to quote passages as removable blocks or ask follow-up questions in a `/btw` side chat (#346).
+- **Next-message suggestions** — Added an optional composer suggestion after replies under Settings › Display › Conversation, accepted with Tab or the right arrow (#443).
+- **Telegram webhooks** — Added a `telegram` webhook type that verifies its own `X-Telegram-Bot-Api-Secret-Token` header without exposing the secret to runs (#464).
+- **Android clipboard image paste** — Added pasting images from the clipboard via the Android keyboard and the composer's add menu.
+
+### Changes
+
+- Changed resumed conversations to start their first turn without waiting for MCP servers to connect; calls to connecting servers wait and retry cleanly.
+- Changed Antigravity sessions to run in isolated server processes and prewarm a single standby server for new tasks, cutting startup waits and leftover processes.
+- Changed voice dictation to use the session's folder, files, and recent terms as context while filtering out non-speech noise and repeated loops.
+- Changed oversized local files to attach by path so the AI can read them directly from disk instead of failing with a size error (#463).
+- Changed GPT token counts in the Context view to use the published tokenizer vocabulary and display as a single combined count.
+- Added the session's live `provider` and `model` fields to `PreToolUse` hook payloads (#332).
+- Adjusted desktop and mobile layouts, Settings, dialogs, the route editor, Studio views, and 11-locale translations for cleaner narrow screens and clearer notices.
+
+### Bug fixes
+
+- Fixed Antigravity quota checks launching background CLI processes while idle; usage now queries the running official server only while a session is active (#461).
+- Fixed ACP compaction dropping sessions or losing tool findings on failure; summaries now save atomically, keep fuller tool results, and trigger by 90% capacity.
+- Fixed Gemini image generation and media downloads failing with HTTP/2 errors and unclear `fetch failed` messages.
+- Fixed skills without a `when_to_use` trigger omitting their description and removed the 80-skill listing cap (#459).
+- Fixed the ChatGPT model list falling behind newly released models.
+- Fixed the transcript jumping while dragging the scrollbar or selecting text, and briefly painting above an empty gap when switching back to a session.
+- Fixed scrolling transcripts with tables steadily growing page memory on desktop.
+- Fixed unresponsive windows or system-ended renderers staying blank by prompting to reload and adding an interface reload action to the system tray.
+- Fixed visualize pages staying hidden while waiting for your input and script-inserted images failing to load on the phone app.
+- Fixed phone Settings trapping keyboard focus instead of stepping back cleanly when pressing Escape.
+- Fixed Windows memory startup stalling for minutes when the OS reserves ports in the scan range.
+- Fixed `<br>` tags from a model reply ending up verbatim in generated session titles.
+- Fixed sessions under Needs you or Working not being draggable to Favorites or project folders in the sidebar.
+- Fixed the model picker opening with the selected model scrolled out of view and middle-clicking panning the list.
+- Fixed previews for agent-edited files outside the project folder failing to open, and moved missing-file and failed-preview notices beside the panel.
+- Fixed the typing indicator in bot chats not following the turn's last reply.
+- Fixed finishing agents briefly showing an `unknown` status before settling.
+- Fixed mobile icon buttons keeping a stuck hover highlight, the drawer `+` button clipping on narrow phones, and Settings rows failing to wrap.
+- Fixed attachment budget overruns trimming too many earlier attachments instead of referencing them down cleanly.
+- Fixed an empty My skills list repeating the add button instead of showing an empty-state message.
+
 ## v1.5.2 - 2026-12-01
 
 This release shares the Sessions sidebar order between the desktop and the phone and fixes the phone screen view, a connector sign-in and an empty agent list.

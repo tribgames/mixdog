@@ -4,6 +4,50 @@ Modifiche rilevanti, dalla più recente. La pipeline di deploy rifiuta di rilasc
 
 ## Unreleased
 
+Questa versione aggiunge il connettore Dreamina, amplia Studio con la modifica di immagini e video, aggiunge la citazione delle risposte con chat laterale e i suggerimenti per il messaggio successivo, e rafforza l'isolamento di Antigravity, la compattazione e l'affidabilità dei contenuti multimediali.
+
+### Nuove funzionalità
+
+- **Studio e strumento media ampliati** — Aggiunti modifica di immagini e video, viste Studio divise e bacheche galleria, avanzamento in tempo reale mantenuto tra i riavvii e azioni corrispondenti nello strumento `media`.
+- **Connettore Dreamina** — Aggiunto Dreamina in Estensioni › Connettori per generare e modificare immagini, video e audio in Studio e nello strumento `media`.
+- **Citazioni e chat laterale** — Aggiunto un menu di selezione delle risposte per citare passaggi come blocchi rimovibili o fare domande di approfondimento in una chat laterale `/btw` (#346).
+- **Suggerimenti per il messaggio successivo** — Aggiunto un suggerimento opzionale nella casella del messaggio dopo le risposte in Impostazioni › Schermo › Conversazione, da accettare con Tab o la freccia destra (#443).
+- **Webhook di Telegram** — Aggiunto un tipo di webhook `telegram` che verifica in autonomia la propria intestazione `X-Telegram-Bot-Api-Secret-Token` senza esporre il segreto alle esecuzioni (#464).
+- **Incolla immagini dagli appunti su Android** — Aggiunta la possibilità di incollare immagini dagli appunti tramite la tastiera Android e il menu di aggiunta della casella del messaggio.
+
+### Modifiche
+
+- Modificate le conversazioni riprese affinché avviino il primo turno senza attendere la connessione dei server MCP; le chiamate ai server in fase di connessione attendono e riprovano correttamente.
+- Modificate le sessioni di Antigravity affinché vengano eseguite in processi server isolati e preriscaldino un singolo server di riserva per le nuove attività, riducendo le attese all'avvio e i processi residui.
+- Modificata la dettatura vocale per usare la cartella, i file e i termini recenti della sessione come contesto, filtrando al contempo i rumori non vocali e i loop ripetuti.
+- Modificati i file locali troppo grandi affinché vengano allegati tramite percorso, così l'IA può leggerli direttamente dal disco invece di fallire con un errore di dimensione (#463).
+- Modificati i conteggi dei token GPT nella vista Contesto affinché usino il vocabolario pubblicato del tokenizer e vengano mostrati come un unico conteggio combinato.
+- Aggiunti i campi attivi `provider` e `model` della sessione ai payload dell'hook `PreToolUse` (#332).
+- Regolati i layout desktop e mobile, le Impostazioni, le finestre di dialogo, l'editor dei percorsi, le viste di Studio e le traduzioni in 11 lingue per schermi stretti più puliti e avvisi più chiari.
+
+### Correzioni di bug
+
+- Risolto il problema per cui i controlli di quota di Antigravity avviavano processi CLI in background quando inattivi; l'utilizzo ora interroga il server ufficiale in esecuzione solo mentre una sessione è attiva (#461).
+- Risolto il problema per cui la compattazione ACP scartava le sessioni o perdeva i risultati degli strumenti in caso di errore; i riepiloghi ora vengono salvati in modo atomico, mantengono risultati degli strumenti più completi e si attivano entro il 90% di capacità.
+- Risolto il problema per cui la generazione di immagini con Gemini e i download multimediali fallivano con errori HTTP/2 e messaggi `fetch failed` poco chiari.
+- Risolto il problema per cui le skill prive di un trigger `when_to_use` omettevano la propria descrizione e rimosso il limite di 80 skill nell'elenco (#459).
+- Risolto il problema per cui l'elenco dei modelli ChatGPT restava indietro rispetto ai modelli rilasciati di recente.
+- Risolto il problema per cui la trascrizione saltava durante il trascinamento della barra di scorrimento o la selezione del testo e veniva brevemente disegnata sopra uno spazio vuoto tornando a una sessione.
+- Risolto il problema per cui lo scorrimento di trascrizioni con tabelle faceva crescere costantemente la memoria della pagina su desktop.
+- Risolto il problema per cui le finestre che non rispondono o i renderer terminati dal sistema restavano vuoti, chiedendo ora di ricaricare e aggiungendo un'azione di ricarica dell'interfaccia nell'area di notifica di sistema.
+- Risolto il problema per cui le pagine di visualizzazione restavano nascoste in attesa del tuo input e le immagini inserite tramite script non si caricavano nell'app del telefono.
+- Risolto il problema per cui le Impostazioni sul telefono bloccavano il focus della tastiera invece di tornare indietro correttamente premendo Esc.
+- Risolto il problema per cui l'avvio della memoria su Windows si bloccava per minuti quando il sistema operativo riserva porte nell'intervallo di scansione.
+- Risolto il problema per cui i tag `<br>` provenienti dalla risposta di un modello finivano letteralmente nei titoli di sessione generati.
+- Risolto il problema per cui le sessioni in Azione richiesta o Al lavoro non potevano essere trascinate in Preferiti o nelle cartelle di progetto nella barra laterale.
+- Risolto il problema per cui il selettore dei modelli si apriva con il modello selezionato fuori dalla vista e il clic centrale faceva scorrere l'elenco.
+- Risolto il problema per cui le anteprime dei file modificati dagli agenti fuori dalla cartella del progetto non si aprivano, e spostati gli avvisi di file mancante e anteprima non riuscita accanto al pannello.
+- Risolto il problema per cui l'indicatore di digitazione nelle chat dei bot non seguiva l'ultima risposta del turno.
+- Risolto il problema per cui gli agenti in fase di completamento mostravano brevemente uno stato `unknown` prima di stabilizzarsi.
+- Risolto il problema per cui i pulsanti icona su mobile mantenevano bloccata l'evidenziazione al passaggio, il pulsante `+` del cassetto veniva tagliato sui telefoni stretti e le righe delle Impostazioni non andavano a capo.
+- Risolto il problema per cui il superamento del budget degli allegati tagliava troppi allegati precedenti invece di ridurli ordinatamente a riferimenti.
+- Risolto il problema per cui un elenco vuoto in Le mie skill ripeteva il pulsante di aggiunta invece di mostrare un messaggio di stato vuoto.
+
 ## v1.5.2 - 2026-12-01
 
 Questa versione condivide l'ordine della barra laterale Sessioni tra desktop e telefono e risolve i problemi della vista schermo sul telefono, dell'accesso a un connettore e di un elenco agenti vuoto.

@@ -4,6 +4,50 @@ Các thay đổi đáng chú ý, mới nhất ở trên cùng. Quy trình Deploy
 
 ## Unreleased
 
+Bản phát hành này bổ sung trình kết nối Dreamina, mở rộng Studio với tính năng chỉnh sửa hình ảnh và video, bổ sung tính năng trích dẫn câu trả lời kèm trò chuyện phụ và gợi ý tin nhắn tiếp theo, đồng thời củng cố khả năng cô lập Antigravity, nén ngữ cảnh và độ tin cậy của phương tiện.
+
+### Tính năng mới
+
+- **Mở rộng Studio và công cụ phương tiện** — Bổ sung tính năng chỉnh sửa hình ảnh và video, chế độ xem Studio chia đôi cùng bảng thư viện, tiến trình trực tiếp xuyên suốt các lần khởi động lại và các hành động công cụ `media` tương ứng.
+- **Trình kết nối Dreamina** — Bổ sung Dreamina trong Tiện ích mở rộng › Trình kết nối để tạo và chỉnh sửa hình ảnh, video và âm thanh trong Studio cũng như công cụ `media`.
+- **Trích dẫn và trò chuyện phụ** — Bổ sung menu chọn văn bản trong câu trả lời để trích dẫn các đoạn dưới dạng khối có thể xóa hoặc đặt câu hỏi tiếp theo trong cuộc trò chuyện phụ `/btw` (#346).
+- **Gợi ý tin nhắn tiếp theo** — Bổ sung tùy chọn gợi ý trong ô soạn tin sau mỗi câu trả lời tại Cài đặt › Hiển thị › Cuộc trò chuyện, có thể chấp nhận bằng phím Tab hoặc mũi tên phải (#443).
+- **Webhook Telegram** — Bổ sung loại webhook `telegram` tự xác minh tiêu đề `X-Telegram-Bot-Api-Secret-Token` mà không để lộ bí mật cho các lượt chạy (#464).
+- **Dán hình ảnh từ bảng nhớ tạm trên Android** — Bổ sung khả năng dán hình ảnh từ bảng nhớ tạm qua bàn phím Android và menu thêm của ô soạn tin.
+
+### Thay đổi
+
+- Thay đổi các cuộc trò chuyện được tiếp tục để bắt đầu lượt đầu tiên mà không cần chờ máy chủ MCP kết nối; các lệnh gọi tới máy chủ đang kết nối sẽ chờ và thử lại gọn gàng.
+- Thay đổi các phiên Antigravity sang chạy trong các tiến trình máy chủ tách biệt và làm ấm sẵn một máy chủ dự phòng cho các tác vụ mới, giúp giảm thời gian chờ khởi động và tiến trình còn sót lại.
+- Thay đổi tính năng đọc chính tả bằng giọng nói để sử dụng thư mục, tệp và các thuật ngữ gần đây của phiên làm ngữ cảnh, đồng thời lọc bỏ tiếng ồn không phải lời nói và các vòng lặp lặp lại.
+- Thay đổi các tệp cục bộ vượt quá kích thước sang đính kèm theo đường dẫn để AI có thể đọc trực tiếp từ ổ đĩa thay vì báo lỗi kích thước (#463).
+- Thay đổi cách đếm token GPT trong chế độ xem Ngữ cảnh sang sử dụng bộ từ vựng tokenizer đã công bố và hiển thị thành một tổng số duy nhất.
+- Bổ sung các trường `provider` và `model` hiện tại của phiên vào dữ liệu payload của hook `PreToolUse` (#332).
+- Điều chỉnh bố cục máy tính và di động, Cài đặt, hộp thoại, trình chỉnh sửa tuyến, các chế độ xem Studio và bản dịch 11 ngôn ngữ để màn hình hẹp gọn gàng hơn và thông báo rõ ràng hơn.
+
+### Sửa lỗi
+
+- Sửa lỗi kiểm tra hạn mức Antigravity khởi chạy các tiến trình CLI chạy nền khi đang rảnh; mức sử dụng giờ đây chỉ truy vấn máy chủ chính thức đang chạy khi có phiên hoạt động (#461).
+- Sửa lỗi nén ACP làm mất phiên hoặc mất kết quả tìm kiếm của công cụ khi gặp sự cố; bản tóm tắt giờ đây được lưu nguyên tử, giữ kết quả công cụ đầy đủ hơn và kích hoạt trước mức 90% dung lượng.
+- Sửa lỗi tạo hình ảnh Gemini và tải xuống phương tiện thất bại với lỗi HTTP/2 và thông báo `fetch failed` không rõ ràng.
+- Sửa lỗi các kỹ năng không có điều kiện kích hoạt `when_to_use` bị bỏ sót phần mô tả, đồng thời gỡ bỏ giới hạn hiển thị 80 kỹ năng (#459).
+- Sửa lỗi danh sách mô hình ChatGPT không theo kịp các mô hình mới phát hành.
+- Sửa lỗi bản ghi hội thoại bị nhảy khi kéo thanh cuộn hoặc chọn văn bản, và hiển thị chớp nhoáng phía trên một khoảng trống khi chuyển lại về một phiên.
+- Sửa lỗi cuộn bản ghi hội thoại có chứa bảng khiến bộ nhớ trang trên máy tính tăng đều đặn.
+- Sửa lỗi cửa sổ không phản hồi hoặc trình kết xuất bị hệ thống kết thúc vẫn giữ màn hình trắng bằng cách nhắc tải lại và thêm hành động tải lại giao diện vào khay hệ thống.
+- Sửa lỗi các trang trực quan hóa vẫn bị ẩn trong khi chờ bạn nhập liệu và hình ảnh được chèn bằng tập lệnh không tải được trên ứng dụng điện thoại.
+- Sửa lỗi Cài đặt trên điện thoại giữ kẹt tiêu điểm bàn phím thay vì lùi lại gọn gàng khi nhấn Escape.
+- Sửa lỗi khởi động bộ nhớ trên Windows bị treo nhiều phút khi hệ điều hành dành riêng các cổng trong phạm vi quét.
+- Sửa lỗi thẻ `<br>` từ câu trả lời của mô hình xuất hiện nguyên văn trong tiêu đề phiên được tạo tự động.
+- Sửa lỗi không thể kéo các phiên trong mục Cần bạn xử lý hoặc Đang làm việc vào mục Yêu thích hoặc thư mục dự án trên thanh bên.
+- Sửa lỗi bộ chọn mô hình mở ra khi mô hình đang chọn bị cuộn khuất khỏi tầm nhìn và nhấp chuột giữa làm trượt danh sách.
+- Sửa lỗi không mở được bản xem trước đối với tệp do agent chỉnh sửa bên ngoài thư mục dự án, đồng thời chuyển các thông báo thiếu tệp và lỗi xem trước sang bên cạnh bảng.
+- Sửa lỗi chỉ báo đang nhập trong cuộc trò chuyện với bot không đi theo câu trả lời cuối cùng của lượt.
+- Sửa lỗi các agent đang hoàn tất hiển thị thoáng qua trạng thái `unknown` trước khi ổn định.
+- Sửa lỗi các nút biểu tượng trên di động bị kẹt trạng thái tô sáng khi di chuột, nút `+` của ngăn kéo bị cắt trên điện thoại màn hình hẹp và các hàng trong Cài đặt không xuống dòng.
+- Sửa lỗi khi vượt quá ngân sách tệp đính kèm lại cắt bỏ quá nhiều tệp đính kèm trước đó thay vì thu gọn chúng thành tham chiếu một cách gọn gàng.
+- Sửa lỗi danh sách Kỹ năng của tôi khi trống lại lặp lại nút thêm thay vì hiển thị thông báo trạng thái trống.
+
 ## v1.5.2 - 2026-12-01
 
 Bản phát hành này chia sẻ thứ tự thanh bên Phiên giữa máy tính và điện thoại, đồng thời sửa lỗi xem màn hình trên điện thoại, lỗi đăng nhập trình kết nối và lỗi danh sách agent bị trống.
