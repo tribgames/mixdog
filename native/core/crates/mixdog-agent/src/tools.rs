@@ -1697,7 +1697,7 @@ pub(crate) async fn authorize(
     let (call_id, name) = call;
     let target = GateCall::new(name, arguments.clone()).at(cwd);
     let decision = gate.check_call(call_id, &target).await;
-    finish_authorize(name, target, decision, cwd, gate, approvals, observer, guards).await
+    finish_authorize(name, (target, decision), cwd, gate, approvals, observer, guards).await
 }
 
 pub(crate) async fn authorize_outside(
@@ -1712,13 +1712,12 @@ pub(crate) async fn authorize_outside(
     let (call_id, name) = call;
     let target = GateCall::new(name, arguments.clone()).at(cwd);
     let decision = gate.check_outside_call(call_id, &target).await?;
-    Some(finish_authorize(name, target, decision, cwd, gate, approvals, observer, guards).await)
+    Some(finish_authorize(name, (target, decision), cwd, gate, approvals, observer, guards).await)
 }
 
 async fn finish_authorize(
     name: &str,
-    mut target: GateCall,
-    decision: GateDecision,
+    (mut target, decision): (GateCall, GateDecision),
     cwd: &std::path::Path,
     gate: &dyn ToolGate,
     approvals: &dyn ApprovalGate,

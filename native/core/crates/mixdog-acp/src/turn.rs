@@ -524,6 +524,9 @@ impl Launch {
     }
 }
 
+/// The provisional result row of a call gone on in the background, and the signal that it is stored.
+type PendingRow = (ItemId, tokio::sync::oneshot::Receiver<()>);
+
 /// Lets `running`, a call of the Mixdog tool `tool` that the turn's `calls` let go of under its id, go on as a
 /// background task of the session on its table of tool calls, which its `task` tool reads: the task ends with the call
 /// and keeps its result whole, images included, its end is delivered to the session, and a cancel of the task stops
@@ -533,7 +536,7 @@ fn keep(
     handed: &Handover,
     cwd: &str,
     tool: &str,
-    (calls, id, pending): (Arc<HandedCalls>, String, Option<(ItemId, tokio::sync::oneshot::Receiver<()>)>),
+    (calls, id, pending): (Arc<HandedCalls>, String, Option<PendingRow>),
     (image_output, fit): (crate::mcp::ImageOutput<'_>, Arc<dyn mixdog_core_api::domain::ext::ToolImageFitter>),
     attachments: Option<Arc<dyn crate::runs::Attachments>>,
     artifacts: Option<Arc<dyn mixdog_agent::offload::ArtifactStore>>,

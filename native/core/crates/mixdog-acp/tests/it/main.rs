@@ -1082,7 +1082,8 @@ impl World {
 
     /// One turn as a run serves it: `input` is the turn's input row, `stored` what the conversation's header holds.
     async fn serve(&self, surface: &Surface, input: Value, stored: Option<&str>, model: &str, cancel: CancellationToken) -> TurnEnd {
-        self.serve_with(surface, input, stored.map(held), Some("RULES"), model, cancel, Turns::default()).await
+        // A test holds several turns at once; each is a turn's whole state, kept off the test thread's stack.
+        Box::pin(self.serve_with(surface, input, stored.map(held), Some("RULES"), model, cancel, Turns::default())).await
     }
 
     /// [`World::serve`] with the session's prompt `rules` and what `turns` gives the turn.
