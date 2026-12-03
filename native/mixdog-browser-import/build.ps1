@@ -16,7 +16,7 @@ trap {
 }
 
 $UpstreamUrl = 'https://github.com/bitwarden/clients.git'
-$UpstreamCommit = '6e2c2151f215df69b7cf75b43f189b2cba8b6b5e'
+$UpstreamCommit = 'a54cd1ceef6cf467c84ba94ce92ae8c63889656d'
 $isRelease = $Configuration -eq 'Release'
 $cargoTarget = switch ($TargetArchitecture) {
     'x64' { 'x86_64-pc-windows-msvc' }

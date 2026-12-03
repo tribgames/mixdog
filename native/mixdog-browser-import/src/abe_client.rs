@@ -41,7 +41,7 @@ use windows::{
 };
 use zeroize::Zeroizing;
 
-use crate::failure::{Classify, Failure};
+use crate::failure::Failure;
 
 /// `app_bound_encrypted_key` from Local State is a base64 of APPB-prefixed
 /// blobs (a few hundred bytes). Cap well under the Windows command-line limit.
@@ -110,7 +110,7 @@ async fn serve_helper(mut server: NamedPipeServer, helper_pid: oneshot::Receiver
 /// Create the pipe server, start the elevated process with `launch` (which
 /// returns its process id), and return the 32-byte key it writes back. The
 /// helper answers with `!<message>` on failure.
-async fn receive_key<F>(pipe_name: &str, wait: Duration, launch: F) -> Result<Vec<u8>>
+async fn receive_key<F>(pipe_name: &str, wait: Duration, launch: F) -> std::result::Result<Vec<u8>, Failure>
 where
     F: FnOnce() -> Result<u32>,
 {
@@ -121,34 +121,30 @@ where
     // instances and the default ACL lets the same user create one while the
     // UAC prompt is up, which the elevated helper could connect to instead of
     // ours); `reject_remote_clients` keeps it local.
-    let server = ServerOptions::new()
-        .first_pipe_instance(true)
-        .max_instances(1)
-        .reject_remote_clients(true)
-        .create(pipe_name)
-        .map_err(|e| anyhow!("failed to create named pipe server: {}", e))?;
+    let server =
+        ServerOptions::new().first_pipe_instance(true).max_instances(1).reject_remote_clients(true).create(pipe_name).map_err(|_| Failure::ElevationFailed)?;
 
     let (helper_pid_tx, helper_pid_rx) = oneshot::channel();
     let mut server_task = AbortOnDrop(tokio::spawn(serve_helper(server, helper_pid_rx)));
 
     // On failure `helper_pid_tx` is dropped, which also ends the server task.
-    let helper_pid = launch()?;
+    let helper_pid = launch().map_err(|_| Failure::ElevationFailed)?;
     let _ = helper_pid_tx.send(helper_pid);
 
     let reply = match timeout(wait, &mut server_task.0).await {
         Ok(Ok(Some(reply))) => reply,
-        Ok(_) => return Err(anyhow!("elevated helper closed without a reply")),
-        Err(_) => return Err(anyhow!("timed out waiting for the elevated helper")),
+        Ok(_) => return Err(Failure::ElevationInvalidReply),
+        Err(_) => return Err(Failure::ElevationTimedOut),
     };
 
-    if let Some(error) = reply.strip_prefix('!') {
-        return Err(anyhow!("elevated helper failed: {}", error));
+    if reply.starts_with('!') {
+        return Err(Failure::ElevationHelperFailed);
     }
 
     // The decode error is not reported: it can echo bytes of the key text.
-    let mut key = Zeroizing::new(BASE64_STANDARD.decode(reply.trim()).map_err(|_| anyhow!("elevated helper returned an invalid key"))?);
+    let mut key = Zeroizing::new(BASE64_STANDARD.decode(reply.trim()).map_err(|_| Failure::ElevationInvalidReply)?);
     if key.len() != 32 {
-        return Err(anyhow!("elevated helper returned a {}-byte key (expected 32)", key.len()));
+        return Err(Failure::ElevationInvalidReply);
     }
     Ok(std::mem::take(&mut *key))
 }
@@ -169,9 +165,7 @@ where
     if !is_base64(app_bound_encrypted_key) {
         return Err(Failure::DataUnreadable.into());
     }
-    // Detail text (a helper's own reply, an OS error) is dropped: only the
-    // fixed class is ever reported.
-    receive_key(pipe_name, wait, launch).await.classify(Failure::ElevationFailed)
+    Ok(receive_key(pipe_name, wait, launch).await?)
 }
 
 /// Launch the helper elevated and return its process id, which is the only
@@ -269,7 +263,7 @@ mod tests {
         })
         .await
         .expect_err("a key from another process must not be accepted");
-        assert!(error.to_string().contains("timed out"), "{error}");
+        assert_eq!(error, Failure::ElevationTimedOut);
         // The impostor was hung up on, never acknowledged.
         assert_eq!(impostor.unwrap().await.unwrap(), 0);
     }
@@ -277,9 +271,9 @@ mod tests {
     #[tokio::test]
     async fn surfaces_a_helper_failure_and_rejects_a_wrong_length_key() {
         for (reply, expected) in [
-            ("!boom".to_string(), "elevated helper failed: boom"),
-            (BASE64_STANDARD.encode([1_u8; 16]), "16-byte key"),
-            ("not base64!".to_string(), "invalid key"),
+            ("!SECRET-helper-boom".to_string(), Failure::ElevationHelperFailed),
+            (BASE64_STANDARD.encode([1_u8; 16]), Failure::ElevationInvalidReply),
+            ("SECRET-not-base64!".to_string(), Failure::ElevationInvalidReply),
         ] {
             let name = test_pipe_name();
             let error = receive_key(&name, Duration::from_secs(10), || {
@@ -288,7 +282,9 @@ mod tests {
             })
             .await
             .expect_err("bad replies must be errors");
-            assert!(error.to_string().contains(expected), "{error}");
+            assert_eq!(error, expected);
+            assert!(!format!("{error}").contains("SECRET"), "{error}");
+            assert!(!format!("{error:?}").contains("SECRET"), "{error:?}");
         }
     }
 
@@ -304,7 +300,7 @@ mod tests {
         .await
         .expect_err("a pre-existing server must be refused");
         assert!(!launched);
-        assert!(error.to_string().contains("named pipe server"), "{error}");
+        assert_eq!(error, Failure::ElevationFailed);
     }
 
     #[tokio::test]
@@ -322,7 +318,7 @@ mod tests {
         })
         .await
         .expect_err("nothing connects, so the call times out");
-        assert!(error.to_string().contains("timed out"), "{error}");
+        assert_eq!(error, Failure::ElevationTimedOut);
         assert_eq!(second_instance_refused, Some(true));
     }
 
@@ -330,12 +326,12 @@ mod tests {
     async fn elevation_errors_are_reported_only_as_a_fixed_class() {
         use crate::failure::user_message;
         const ENCRYPTED: &str = "QVBQQgEAAADQjJ3fARXREYx6AMBPwpfr";
-        const FIXED: &str = "Elevation was cancelled or failed.";
 
         // A launch failure whose OS text carries a path.
         let name = test_pipe_name();
         let error = unwrap_with(&name, Duration::from_secs(10), ENCRYPTED, || Err(anyhow!(r"failed to launch C:\Users\SECRET\helper.exe"))).await.unwrap_err();
-        assert_eq!(user_message(&error), FIXED);
+        assert_eq!(user_message(&error), "Elevation was cancelled or failed.");
+        assert!(!format!("{error}").contains("SECRET"), "{error}");
         assert!(!format!("{error:?}").contains("SECRET"), "{error:?}");
 
         // A helper that replies with its own error text.
@@ -346,13 +342,26 @@ mod tests {
         })
         .await
         .unwrap_err();
-        assert_eq!(user_message(&error), FIXED);
+        assert_eq!(user_message(&error), "Elevated helper failed to unlock Chrome key.");
+        assert!(!format!("{error}").contains("SECRET"), "{error}");
         assert!(!format!("{error:?}").contains("SECRET"), "{error:?}");
 
-        // Timeout and a wrong-length key are the same class.
+        // Timeout reports its own fixed class.
         let name = test_pipe_name();
         let error = unwrap_with(&name, Duration::from_millis(100), ENCRYPTED, || Ok(1)).await.unwrap_err();
-        assert_eq!(user_message(&error), FIXED);
+        assert_eq!(user_message(&error), "Elevated helper timed out.");
+
+        // An invalid key reply drops the payload and reports an invalid response.
+        let name = test_pipe_name();
+        let error = unwrap_with(&name, Duration::from_secs(10), ENCRYPTED, || {
+            tokio::spawn(fake_helper(name.clone(), "SECRET-not-base64!".to_string()));
+            Ok(std::process::id())
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(user_message(&error), "Elevated helper returned an invalid response.");
+        assert!(!format!("{error}").contains("SECRET"), "{error}");
+        assert!(!format!("{error:?}").contains("SECRET"), "{error:?}");
 
         // Bad Local State input is a data problem, and never launches anything.
         let name = test_pipe_name();
@@ -363,7 +372,11 @@ mod tests {
     #[tokio::test]
     async fn failed_launch_is_reported_without_waiting() {
         let name = test_pipe_name();
-        let error = receive_key(&name, Duration::from_secs(10), || Err(anyhow!("launch refused"))).await.expect_err("launch failure must propagate");
-        assert!(error.to_string().contains("launch refused"));
+        let error = receive_key(&name, Duration::from_secs(10), || Err(anyhow!(r"launch refused C:\Users\SECRET\helper.exe")))
+            .await
+            .expect_err("launch failure must propagate");
+        assert_eq!(error, Failure::ElevationFailed);
+        assert!(!format!("{error}").contains("SECRET"), "{error}");
+        assert!(!format!("{error:?}").contains("SECRET"), "{error:?}");
     }
 }

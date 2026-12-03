@@ -19,8 +19,14 @@ pub enum Failure {
     DataUnreadable,
     /// A key or value could not be decrypted.
     DecryptionFailed,
-    /// The elevated helper was unavailable, declined, or failed.
+    /// The elevated helper was unavailable, declined, or could not start.
     ElevationFailed,
+    /// The elevated helper did not reply before the wait expired.
+    ElevationTimedOut,
+    /// The elevated helper ran and reported a decryption failure.
+    ElevationHelperFailed,
+    /// The elevated helper closed without returning a valid key.
+    ElevationInvalidReply,
     /// A saved App-Bound key was supplied but decrypts nothing in this profile.
     SavedKeyRejected,
     /// The App-Bound key is needed, elevation is not allowed and none was saved.
@@ -35,6 +41,9 @@ impl Failure {
             Self::DataUnreadable => "Chrome data could not be read.",
             Self::DecryptionFailed => "Chrome data decryption failed.",
             Self::ElevationFailed => "Elevation was cancelled or failed.",
+            Self::ElevationTimedOut => "Elevated helper timed out.",
+            Self::ElevationHelperFailed => "Elevated helper failed to unlock Chrome key.",
+            Self::ElevationInvalidReply => "Elevated helper returned an invalid response.",
             Self::SavedKeyRejected => "The saved Chrome key was rejected.",
             Self::SavedKeyRequired => "A saved Chrome key is required.",
         }
@@ -103,6 +112,9 @@ mod tests {
             Failure::DataUnreadable,
             Failure::DecryptionFailed,
             Failure::ElevationFailed,
+            Failure::ElevationTimedOut,
+            Failure::ElevationHelperFailed,
+            Failure::ElevationInvalidReply,
             Failure::SavedKeyRejected,
             Failure::SavedKeyRequired,
         ];

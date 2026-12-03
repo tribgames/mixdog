@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 // Generate an isolated build workspace. Never clean or modify the prepared
 // dependency checkout, the user's browser profile, or the packaged importer.
 const source = fileURLToPath(new URL('.', import.meta.url));
-const revision = '6e2c2151f215df69b7cf75b43f189b2cba8b6b5e';
+const revision = 'a54cd1ceef6cf467c84ba94ce92ae8c63889656d';
 const nativeRoot = resolve(process.argv[2] || join(
   tmpdir(), `mixdog-browser-import-${revision}`, 'apps', 'desktop', 'desktop_native',
 ));

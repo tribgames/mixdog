@@ -5,7 +5,7 @@ passwords. It is a separate GPL-3.0-only process; Mixdog's MIT main process
 communicates with it through a bounded child-process protocol.
 
 The build is pinned to commit
-`6e2c2151f215df69b7cf75b43f189b2cba8b6b5e` of
+`a54cd1ceef6cf467c84ba94ce92ae8c63889656d` of
 https://github.com/bitwarden/clients. `build.ps1` checks out only the required
 native source, adds the Mixdog wrapper, builds both unsigned executables, and
 emits the complete GPL notice with the binaries.
