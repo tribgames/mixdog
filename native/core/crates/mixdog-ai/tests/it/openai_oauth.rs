@@ -584,24 +584,37 @@ async fn the_owner_of_a_successful_exchange_does_not_exchange_again_for_the_same
 /// exchange instead of being handed the rejected bearer again (`openai-oauth-tokens.mjs:369-386`).
 #[tokio::test]
 async fn a_forced_refresh_that_joins_a_coasting_one_runs_its_own_exchange() {
-    let dir = tempfile::tempdir().unwrap();
-    let tokens = mixdog_rt::testing::tokens();
-    let file = CredentialFile::new(dir.path().join("openai-oauth.json"), CredentialIo { read: tokens.interactive_io, write: tokens.durability_io });
-    file.save(&stored("a1", now_ms() + 3_600_000)).await.unwrap();
-    let endpoint = Arc::new(TokenEndpoint {
-        replies: Mutex::new(vec![(500, json!({})), (200, json!({"access_token": "a2", "refresh_token": "r2", "expires_in": 3600}))].into()),
-        delay: std::time::Duration::from_millis(200),
-        ..Default::default()
-    });
-    let oauth = OpenAiOAuth::new(file.clone(), endpoint.clone());
+    let (_dir, file, endpoint, oauth) = hooked(stored("a1", now_ms() + 3_600_000), vec![(500, json!({})), tokens_reply("a2", "r2")]).await;
+    let oauth = Arc::new(oauth);
     // The attempt that will be refused, served while the login was fresh; the same login then nears its expiry.
     let rejected = oauth.current().await.unwrap();
-    file.save(&stored("a1", now_ms() + 1_000)).await.unwrap();
-    let (preemptive, forced) = tokio::join!(oauth.current(), async {
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        oauth.after_rejection(&rejected).await
+    file.save(&stored("a1", now_ms() + 60_000)).await.unwrap();
+    let (in_flight_tx, in_flight_rx) = tokio::sync::oneshot::channel::<()>();
+    let (release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
+    endpoint.on_next_send(move || {
+        Box::pin(async move {
+            let _ = in_flight_tx.send(());
+            let _ = release_rx.await;
+        })
     });
-    assert_eq!(preemptive.unwrap().bearer, "a1");
-    assert_eq!(forced.unwrap().expect("a new credential").bearer, "a2");
-    assert_eq!(endpoint.seen.lock().unwrap().len(), 2);
+    let preemptive = tokio::spawn({
+        let oauth = oauth.clone();
+        async move { oauth.current().await }
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(20), in_flight_rx).await.expect("preemptive refresh reached the endpoint").unwrap();
+    let forced = tokio::spawn({
+        let oauth = oauth.clone();
+        async move { oauth.after_rejection(&rejected).await }
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(20), async {
+        while oauth.inflight_count() < 2 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("forced refresh queued behind the preemptive one");
+    let _ = release_tx.send(());
+    assert_eq!(preemptive.await.unwrap().unwrap().bearer, "a1");
+    assert_eq!(forced.await.unwrap().unwrap().expect("a new credential").bearer, "a2");
+    assert_eq!(endpoint.sent(), 2);
 }

@@ -250,6 +250,8 @@ pub struct NodeClient {
     /// What a test runs as each request has its connection ([`NodeClient::tap`]).
     #[cfg(any(test, feature = "test-support"))]
     tap: std::sync::Mutex<Option<Tap>>,
+    #[cfg(test)]
+    h2_reset_stream_max: Option<usize>,
     pool: Arc<Pool>,
     /// A change of the network proxy setting closes every idle connection (`http-agent.mjs` `onProxyRouteChange`).
     _retire: Option<Subscription>,
@@ -1088,9 +1090,13 @@ mod tests {
         goaway: Option<(u32, Vec<u8>)>,
     }
 
-    /// How many later requests a stream's closing frames wait behind: more than the reset streams h2 remembers (50), so a
-    /// stream the client resets at once is forgotten before they arrive.
-    const LAG: usize = 60;
+    /// How many locally reset streams the trailing-peer tests let h2 remember; h2 0.4.21's client default is 8,192, so
+    /// both tests cap it explicitly to stay within a 2,000-stream budget.
+    const RESET_MEMORY: usize = 50;
+
+    /// How many later requests a stream's closing frames wait behind: more than [`RESET_MEMORY`], so a stream the client
+    /// resets at once is forgotten before they arrive.
+    const LAG: usize = RESET_MEMORY + 10;
 
     /// A TLS h2 stand-in that answers each request without a body as a model's stream ends: its head and an event at once,
     /// then a closing event and END_STREAM once `LAG` later requests came, frames already on their way when the reader stopped.
@@ -1205,7 +1211,7 @@ mod tests {
     async fn thousands_of_finished_streams_reset_none_and_keep_their_connection() {
         let (lines, _capture) = mixdog_rt::node_log::capture();
         let (addr, tls, seen) = trailing_peer(false).await;
-        let client = NodeClient::pinned(KeepaliveSchedule::SPEC.tcp, Pinned { addr, tls });
+        let client = NodeClient::pinned(KeepaliveSchedule::SPEC.tcp, Pinned { addr, tls }).with_h2_reset_stream_max(RESET_MEMORY);
         let mut conn = None;
         for _ in 0..2_000 {
             let mut response = opened(&client, addr).await;
@@ -1235,7 +1241,7 @@ mod tests {
     async fn cancelled_streams_still_reset_and_a_local_goaway_logs_its_reason() {
         let (lines, _capture) = mixdog_rt::node_log::capture();
         let (addr, tls, seen) = trailing_peer(false).await;
-        let client = NodeClient::pinned(KeepaliveSchedule::SPEC.tcp, Pinned { addr, tls });
+        let client = NodeClient::pinned(KeepaliveSchedule::SPEC.tcp, Pinned { addr, tls }).with_h2_reset_stream_max(RESET_MEMORY);
         let mut streams = 0;
         while seen.lock().unwrap().goaway.is_none() {
             assert!(streams < 2_000, "the reset limit within the streams finished ones keep their connection through");
@@ -1350,6 +1356,8 @@ impl NodeClient {
             pinned: pin_from_env(),
             #[cfg(any(test, feature = "test-support"))]
             tap: std::sync::Mutex::new(None),
+            #[cfg(test)]
+            h2_reset_stream_max: None,
             pool,
             _retire: retire,
         }
@@ -1359,6 +1367,12 @@ impl NodeClient {
     #[cfg(any(test, feature = "test-support"))]
     pub fn pinned(tcp: TcpKeepalive, pinned: Pinned) -> Self {
         Self { pinned: Some(pinned), ..Self::new(tcp, None) }
+    }
+
+    #[cfg(test)]
+    fn with_h2_reset_stream_max(mut self, max: usize) -> Self {
+        self.h2_reset_stream_max = Some(max);
+        self
     }
 
     /// Runs `tap` with each request once it has its connection (`None`: no longer), as Node's recorder taps the
@@ -1492,7 +1506,17 @@ impl NodeClient {
     ) -> Result<(u64, h2::client::SendRequest<Bytes>, pool::H2Guard), ProviderError> {
         let id = self.pool.birth();
         let conn = goaway::ConnState::new(id);
-        let (send, connection) = h2::client::handshake(goaway::Tapped::new(io, conn.clone())).await.map_err(|e| {
+        #[cfg(test)]
+        let handshake = {
+            let mut builder = h2::client::Builder::new();
+            if let Some(max) = self.h2_reset_stream_max {
+                builder.max_concurrent_reset_streams(max);
+            }
+            builder.handshake(goaway::Tapped::new(io, conn.clone()))
+        };
+        #[cfg(not(test))]
+        let handshake = h2::client::handshake(goaway::Tapped::new(io, conn.clone()));
+        let (send, connection) = handshake.await.map_err(|e| {
             let mut error = ProviderError::transport(TransportFault::Tls, DeliveryState::NotSent);
             error.message = surface.text(|| e.to_string());
             error

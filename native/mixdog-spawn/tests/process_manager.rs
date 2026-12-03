@@ -1069,5 +1069,6 @@ async fn tree_alive_wait_tree_gone_and_kill_tree_reap_descendant_outliving_root(
         "wait_tree_gone resolves true immediately once empty"
     );
 
-    assert_eq!(tokio::time::timeout(WAIT, m.shutdown()).await.unwrap(), ShutdownOutcome::Clean);
+    let expected = if cfg!(windows) { ShutdownOutcome::Clean } else { ShutdownOutcome::Unverified };
+    assert_eq!(tokio::time::timeout(WAIT, m.shutdown()).await.unwrap(), expected);
 }

@@ -649,8 +649,43 @@ test('dock changes and delayed rich rows preserve real browser geometry', async 
       await holdChromePointer(page, true);
       await assertFollowedChange(page, 'approval closes under a held pointer', approval(false));
       await pause(page, 300);
-      await assertFollowedChange(page, 'approval reopens under a held pointer', approval(true));
+      // While the scrollbar pointer stays held, end-pinning stays paused so the
+      // viewport does not jump under the reader's hand; follow stays armed and
+      // re-pins once the pointer releases.
+      const heldReopen = await framesOf(page, approval(true));
+      assertDockHeight(
+        'approval reopens under a held pointer',
+        undefined,
+        heldReopen.before,
+        heldReopen.after,
+        heldReopen.frames
+      );
+      for (const frame of heldReopen.frames) {
+        assert.equal(frame.following, true, 'approval reopens under a held pointer: follow stays armed');
+        assert.ok(
+          Math.abs(frame.shownBottom - frame.dockTop) < 0.5,
+          'approval reopens under a held pointer: what shows of the viewport ends where the dock starts'
+        );
+        assert.ok(
+          Math.abs(frame.viewportHeight - heldReopen.before.viewportHeight) < 0.5,
+          'approval reopens under a held pointer: the dock never resizes the viewport'
+        );
+        assert.ok(
+          Math.abs(frame.top - heldReopen.before.top) < 0.5,
+          `approval reopens under a held pointer: scrollTop stays still under the held thumb (moved ${
+            frame.top - heldReopen.before.top
+          }px)`
+        );
+      }
+      assert.ok(heldReopen.after.gap < 0, 'approval reopens under a held pointer: dock grew over the held tail');
       await holdChromePointer(page, false);
+      await settle(page);
+      const afterRelease = await geometry(page);
+      assert.equal(afterRelease.following, true, 'releasing the held pointer keeps follow armed');
+      assert.ok(
+        Math.abs(afterRelease.gap - 24) < 0.5,
+        `releasing the held pointer restores the tail 24px above the dock (was ${afterRelease.gap?.toFixed(2)})`
+      );
       await assertFollowedChange(page, 'approval closes after release', approval(false));
 
       // Reduced motion: the same island changes land in one step, the tail

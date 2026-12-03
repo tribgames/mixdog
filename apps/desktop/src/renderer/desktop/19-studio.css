@@ -3576,9 +3576,13 @@ span.studio-detail-edit-engine {
   }
   .studio-detail-actions > button,
   .studio-detail-actions > .studio-detail-primary {
-    flex: 1 1 0;
+    /* Start from each label's longest word so single-word labels stay whole
+       when the row has room, while keeping every labeled slot wide enough for
+       its 28px icon and a wrapped two-line label without overflowing the row. */
+    flex: 1 1 min-content;
     flex-direction: column;
     gap: 2px;
+    min-width: 44px;
     min-height: 52px;
     padding: 4px 0;
     background: transparent;
@@ -3593,8 +3597,7 @@ span.studio-detail-edit-engine {
     -webkit-line-clamp: 2;
     max-width: 100%;
     overflow: hidden;
-    overflow-wrap: anywhere;
-    hyphens: auto;
+    overflow-wrap: break-word;
     text-align: center;
   }
   .studio-detail-actions > button:hover:not(:disabled) {
@@ -3629,6 +3632,7 @@ span.studio-detail-edit-engine {
   .studio-detail-actions:has(> .studio-detail-folder)
     > :is(.studio-detail-download, .studio-detail-open-app, .studio-detail-folder, .studio-detail-danger) {
     flex: 0 0 28px;
+    min-width: 0;
   }
   .studio-detail-film {
     padding: 2px 8px 8px;

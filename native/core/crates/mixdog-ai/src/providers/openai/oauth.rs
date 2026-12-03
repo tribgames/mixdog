@@ -322,6 +322,11 @@ impl OpenAiOAuth {
             }),
         }
     }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn inflight_count(&self) -> usize {
+        self.inner.inflight.lock().unwrap_or_else(PoisonError::into_inner).len()
+    }
 }
 
 impl Inner {

@@ -77,6 +77,7 @@ test('a phone Settings page lines its actions up: an icon action square, one hei
   });
   t.after(() => browser.close());
   const page = await browser.newPage();
+  await page.emulateMediaFeatures([{ name: 'prefers-reduced-motion', value: 'reduce' }]);
   await page.setUserAgent(ANDROID_UA);
   await page.setViewport({ width: 412, height: 915, deviceScaleFactor: 2, isMobile: true, hasTouch: true });
   await page.setContent(
@@ -94,6 +95,13 @@ test('a phone Settings page lines its actions up: an icon action square, one hei
   await page.waitForSelector('.worktree-list-actions .settings-action', { timeout: 5000 });
   const actions = await page.evaluate(async () => {
     await document.fonts.ready;
+    // Wait for Settings' entrance animation (mx-dialog-in scales from 0.98) to finish before reading boxes.
+    await Promise.allSettled(
+      document
+        .getAnimations()
+        .filter((animation) => animation.effect?.getComputedTiming().endTime !== Number.POSITIVE_INFINITY)
+        .map((animation) => animation.finished)
+    );
     const measure = (element) => {
       const box = element.getBoundingClientRect();
       const x = box.left + box.width / 2;
