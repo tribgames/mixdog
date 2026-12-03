@@ -1711,9 +1711,10 @@ test('a burst of control frames pins no ingress reservation', async () => {
   const relay = await startRelay({
     port: 0,
     dataDir: join(dir, 'data'),
-    // Tiny window: if control frames counted as message bytes at all, this
-    // many of them would reserve — and never give it back.
-    ingressWindowBytes: 4 * 1024,
+    // Smaller than a 125-byte control frame (yet above 'after-the-burst'): if
+    // control frames counted as message bytes at all, either a single frame or
+    // the burst total would reserve — and never give it back.
+    ingressWindowBytes: 64,
     ingressReservationBytes: 1024 * 1024,
     maxIngressBytes: 2 * 1024 * 1024,
   });
@@ -1733,9 +1734,16 @@ test('a burst of control frames pins no ingress reservation', async () => {
     await delay(100);
     resetRelayIngressStats();
 
-    for (let index = 0; index < 50_000; index += 1) phone.ping();
-    // The stream is ordered, so this frame landing means every ping ahead of
-    // it has been metered.
+    // Stay below ws's default maxPendingAutoPongs (60) so automatic pong
+    // flooding protection stays active, while pushing >12 KiB of control-frame
+    // payload (both pings and unsolicited pongs) ahead of the data frame.
+    const controlPayload = Buffer.alloc(125, 0x50);
+    for (let index = 0; index < 50; index += 1) {
+      phone.ping(controlPayload);
+      phone.pong(controlPayload);
+    }
+    // The stream is ordered, so this frame landing means every control frame
+    // ahead of it has been metered.
     phone.send('after-the-burst');
     await eventually(() => arrived.length >= 1, 10000);
     assert.deepEqual(arrived, ['after-the-burst']);
