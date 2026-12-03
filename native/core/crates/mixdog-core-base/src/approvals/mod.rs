@@ -202,6 +202,12 @@ fn card_field<'a>(ask: &'a ApprovalAsk, key: &str) -> Option<&'a Value> {
     ask.payload.as_object()?.get(key)
 }
 
+fn is_lasting_only_approval(ask: &ApprovalAsk) -> bool {
+    ask.kind == ApprovalKind::Tool
+        && card_field(ask, "kind").and_then(Value::as_str).unwrap_or("approval") == "approval"
+        && card_field(ask, "lastingOnly") == Some(&Value::Bool(true))
+}
+
 fn editable_edits(ask: &ApprovalAsk, decision: &ToolApprovalDecision) -> std::collections::BTreeMap<String, String> {
     let editable = card_field(ask, "outbound").and_then(|outbound| outbound.get("editable")).and_then(Value::as_array);
     editable
@@ -353,6 +359,37 @@ mod tests {
         let deny = json!({ "approved": false });
         assert!(book.validate(&ApprovalId(1).request_id(), &deny, device(), 2, Origin::Relay).unwrap().is_some());
         assert!(book.validate(&ApprovalId(2).request_id(), &deny, device(), 3, Origin::Local).unwrap().is_some());
+    }
+
+    #[test]
+    fn lasting_only_approval_requires_explicit_always_regardless_of_origin_or_queue_position() {
+        let thread = ThreadId::from("t");
+        let mut book = ApprovalBook::default();
+        let make_lasting = || {
+            let mut card = ask(vec![ApprovalRemember::Always]);
+            card.payload = json!({ "kind": "approval", "lastingOnly": true });
+            card
+        };
+        // Queue a normal tool request ahead of the lasting-only requests so aid 2 & 3 are not queue head.
+        book.insert(ApprovalBook::request(ApprovalId(1), &thread, &Lineage::top_level(&thread), ask(vec![]), 0), TurnId::from("r"), None);
+        book.insert(ApprovalBook::request(ApprovalId(2), &thread, &Lineage::top_level(&thread), make_lasting(), 0), TurnId::from("r"), None);
+        book.insert(ApprovalBook::request(ApprovalId(3), &thread, &Lineage::top_level(&thread), make_lasting(), 0), TurnId::from("r"), None);
+
+        for origin in [Origin::Local, Origin::Relay] {
+            for bad in [json!({ "approved": true }), json!({ "approved": true, "remember": "once" }), json!({ "approved": true, "remember": "session" })] {
+                assert!(
+                    book.validate(&ApprovalId(2).request_id(), &bad, device(), 1, origin).unwrap().is_none(),
+                    "lastingOnly must refuse {bad} from {origin:?}"
+                );
+            }
+        }
+        let accepted = book
+            .validate(&ApprovalId(2).request_id(), &json!({ "approved": true, "remember": "always" }), device(), 2, Origin::Local)
+            .unwrap()
+            .expect("explicit always accepted");
+        let ApprovalResolution::Decided { decision, .. } = accepted.resolution else { panic!("decided") };
+        assert_eq!(decision.remember, Some(ApprovalRemember::Always));
+        assert!(book.validate(&ApprovalId(3).request_id(), &json!({ "approved": false }), device(), 3, Origin::Relay).unwrap().is_some());
     }
 
     /// A person's answer without words reads as the person's (Node's session api: `'denied by user'` / `'approved by user'`); words they
@@ -641,6 +678,9 @@ impl ApprovalBook {
             return Ok(None);
         }
         let decision = normalize_decision(&open.request.ask, lenient_decision(result));
+        if is_lasting_only_approval(&open.request.ask) && decision.approved && decision.remember != Some(ApprovalRemember::Always) {
+            return Ok(None);
+        }
         open.resolving = true;
         Ok(Some(Accepted {
             aid,

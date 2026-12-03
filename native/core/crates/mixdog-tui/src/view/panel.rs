@@ -23,6 +23,7 @@ use crate::surface::layout::{PANEL_MAX_VISIBLE, ShellLayout};
 const SKILL_PALETTE_DESCRIPTION: &str = "Type to filter \u{b7} Enter or Tab inserts the highlighted skill.";
 const SKILL_PALETTE_HELP: &str = "\u{2191}/\u{2193} select \u{b7} Enter insert \u{b7} Esc cancel";
 const TOOL_APPROVAL_HELP: &str = "\u{2191}/\u{2193} Select \u{b7} Enter Choose \u{b7} a/y Approve \u{b7} d/n/Esc Deny";
+const LASTING_APPROVAL_HELP: &str = "\u{2191}/\u{2193} Select \u{b7} Enter Choose \u{b7} d/n/Esc Deny";
 
 /// The tool approval being asked, as the store holds it. A `question` approval is the question panel (its state is the
 /// panel's own, a fresh one when the owner has none yet); any other is the Deny / Approve once picker.
@@ -145,19 +146,21 @@ fn fill_height(layout: &ShellLayout) -> Option<u16> {
     layout.expanded_option_panel.then(|| u16::try_from(layout.floating_panel_rows).unwrap_or(u16::MAX))
 }
 
-/// The plain tool approval: Deny first (the safe default is highlighted), then Approve once.
+/// The plain tool approval: Deny first (the safe default is highlighted), then Approve once (or Always allow when lasting-only).
 fn approval_picker(request: &Value, frame_columns: usize, layout: &ShellLayout) -> PickerProps {
+    let lasting_only =
+        request.get("kind").and_then(Value::as_str).unwrap_or("approval") == "approval" && request.get("lastingOnly") == Some(&Value::Bool(true));
     let mut deny = PickerItem::new("deny", "Deny");
     deny.marker = "\u{d7}".to_owned();
     deny.marker_color = Some(theme_color(Key::Error));
     deny.description = "block this tool call".to_owned();
-    let mut approve = PickerItem::new("approve", "Approve once");
+    let mut approve = PickerItem::new("approve", if lasting_only { "Always allow" } else { "Approve once" });
     approve.marker = "\u{2713}".to_owned();
     approve.marker_color = Some(theme_color(Key::Success));
-    approve.description = "run this tool call".to_owned();
+    approve.description = if lasting_only { "always allow this tool" } else { "run this tool call" }.to_owned();
     let mut props = PickerProps::new(vec![deny, approve], "Tool approval");
     props.description = tool_approval_description(request);
-    props.help = Some(TOOL_APPROVAL_HELP.to_owned());
+    props.help = Some(if lasting_only { LASTING_APPROVAL_HELP } else { TOOL_APPROVAL_HELP }.to_owned());
     props.columns = frame_columns;
     props.label_width = Some(18);
     props.index_mode = IndexMode::Never;

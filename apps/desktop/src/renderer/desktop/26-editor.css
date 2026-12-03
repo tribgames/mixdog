@@ -1121,6 +1121,9 @@ html[data-mixdog-mobile-tabs] .side-file-header .editor-view-switch button::afte
 }
 .workbench-quick-access {
   width: min(600px, 62vw, calc(100vw - 32px));
+  max-height: 100%;
+  display: flex;
+  flex-direction: column;
   overflow: hidden;
   /* Outlined, unlike the frameless popup skin: a centered card over the
      conversation needs a visible edge. */
@@ -1134,6 +1137,7 @@ html[data-mixdog-mobile-tabs] .side-file-header .editor-view-switch button::afte
 }
 .workbench-quick-input {
   height: 42px;
+  flex: none;
   display: flex;
   align-items: center;
   gap: 9px;
@@ -1159,6 +1163,7 @@ html[data-mixdog-mobile-tabs] .side-file-header .editor-view-switch button::afte
   color: var(--mx-text-faint);
 }
 .workbench-quick-results {
+  min-height: 0;
   max-height: min(40vh, 420px, calc(100vh - 130px));
   overflow: auto;
   padding: 4px;
@@ -1262,7 +1267,7 @@ html[data-mixdog-mobile-tabs] .side-file-header .editor-view-switch button::afte
     padding-top: max(8px, calc(env(titlebar-area-height, 0px) + 8px));
   }
   .workbench-quick-results {
-    max-height: calc(100vh - 76px);
+    max-height: none;
   }
 }
 /* On a phone the palettes fill the screen: a back arrow takes the leading

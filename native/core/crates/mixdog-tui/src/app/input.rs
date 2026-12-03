@@ -368,9 +368,9 @@ impl AppState {
                 QuestionAction::None => {}
                 QuestionAction::Submit(answers) => {
                     let values: Vec<Value> = answers.iter().map(|answer| answer.as_ref().map_or(Value::Null, |answer| answer.to_value())).collect();
-                    self.finish_approval(&id, true, "answered by user", Some(Value::Array(values)));
+                    self.finish_approval(&id, true, "answered by user", Some(Value::Array(values)), None);
                 }
-                QuestionAction::Dismiss => self.finish_approval(&id, false, "dismissed by user", None),
+                QuestionAction::Dismiss => self.finish_approval(&id, false, "dismissed by user", None, None),
             }
             return true;
         }
@@ -378,19 +378,25 @@ impl AppState {
             self.approval_for = Some(id.clone());
             self.approval_selected = 0;
         }
+        let lasting_only =
+            approval.get("kind").and_then(Value::as_str).unwrap_or("approval") == "approval" && approval.get("lastingOnly") == Some(&Value::Bool(true));
         if key.up_arrow || key.down_arrow {
             self.approval_selected = 1 - self.approval_selected.min(1);
         } else if key.return_key {
             let approved = self.approval_selected == 1;
-            self.finish_approval(&id, approved, if approved { "approved by user" } else { "denied by user" }, None);
+            let remember = (approved && lasting_only).then_some("always");
+            self.finish_approval(&id, approved, if approved { "approved by user" } else { "denied by user" }, None, remember);
         }
         true
     }
 
-    fn finish_approval(&mut self, id: &str, approved: bool, reason: &str, answers: Option<Value>) {
+    fn finish_approval(&mut self, id: &str, approved: bool, reason: &str, answers: Option<Value>, remember: Option<&str>) {
         let mut decision = json!({ "approved": approved, "reason": reason });
         if let Some(answers) = answers {
             decision["answers"] = answers;
+        }
+        if let Some(remember) = remember {
+            decision["remember"] = json!(remember);
         }
         if let Err(error) = self.store.resolve_tool_approval(id, &decision) {
             self.notice(&format!("approval failed: {error}"), crate::slash::host::Tone::Error);
@@ -821,11 +827,13 @@ impl GlobalKeyHost for AppState {
 
     fn tool_approval(&self) -> Option<ToolApproval> {
         let approval = self.tool_approval_value()?;
-        Some(ToolApproval { id: approval.get("id").map(mixdog_js::value_to_string).unwrap_or_default(), kind: text_of(&approval, "kind") })
+        let kind = text_of(&approval, "kind");
+        let lasting_only = (kind.is_empty() || kind == "approval") && approval.get("lastingOnly") == Some(&Value::Bool(true));
+        Some(ToolApproval { id: approval.get("id").map(mixdog_js::value_to_string).unwrap_or_default(), kind, lasting_only })
     }
 
     fn resolve_tool_approval(&mut self, id: &str, decision: ApprovalDecision) {
-        self.finish_approval(id, decision.approved, decision.reason, None);
+        self.finish_approval(id, decision.approved, decision.reason, None, None);
     }
 
     fn picker_open(&self) -> bool {

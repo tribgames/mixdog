@@ -317,6 +317,8 @@ export function approvalCardModel(approval: Approval) {
     callName: String(approval.name || ''),
     /** The external agent whose call this is ('' for Mixdog's own tools): the card's service. */
     agentLabel,
+    /** The external agent offers no single-call option: approval is always lasting. */
+    lastingOnly: kind === 'approval' && approval.lastingOnly === true,
     detail: outbound || office || kind !== 'approval' ? '' : approvalDetail(approval.args, text),
     // A secret's site is its title; its target is never repeated under it.
     target: String(outbound?.target || ''),
@@ -500,7 +502,7 @@ export function approvalCardRows(
   const categoryName = grantCategory ? actionLabel(grantCategory) : '';
   const toolName = connectorToolLabel(grantTool);
   return [
-    { label: t('Allow just once'), decision: { approved: true }, edits: true },
+    ...(!model.lastingOnly ? [{ label: t('Allow just once'), decision: { approved: true }, edits: true }] : []),
     ...(model.rememberSession
       ? [
           {
@@ -525,7 +527,11 @@ export function approvalCardRows(
       ? [
           {
             label: t('Always allow'),
-            desc: categoryName ? sharedAllowCategoryScope(categoryName) : sharedAllowScope(toolName),
+            desc: categoryName
+              ? sharedAllowCategoryScope(categoryName)
+              : model.agentLabel
+                ? agentAllowToolScope(model.agentLabel, toolName)
+                : sharedAllowScope(toolName),
             decision: { approved: true, remember: 'always' as const },
             edits: true,
           },

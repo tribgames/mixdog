@@ -14,6 +14,7 @@ use mixdog_app_protocol::v2::thread::ThreadRoute;
 use mixdog_app_protocol::v2::thread::ThreadRuntime;
 use mixdog_app_protocol::v2::thread::ThreadState;
 use mixdog_app_protocol::v2::thread::ThreadWorkflow;
+use mixdog_core_api::domain::approval::ApprovalKind;
 use mixdog_core_api::ids::ItemId;
 use mixdog_core_api::ids::TurnId;
 use mixdog_core_ports::ports::threads::Section;
@@ -149,6 +150,7 @@ pub(crate) fn priority_rank(entry: &Value) -> u8 {
 #[derive(Clone, Debug)]
 pub(crate) struct PendingApprovalRow {
     pub rid: String,
+    pub browser: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -649,11 +651,16 @@ impl SessionState {
             Record::Run(run) => self.apply_run(run),
             Record::Approval(approval) => match approval.phase {
                 ApprovalPhase::Requested => {
-                    self.approvals.insert(approval.aid.as_str().to_owned(), PendingApprovalRow { rid: approval.rid.as_str().to_owned() });
+                    let browser = matches!(
+                        &approval.body,
+                        Some(Slot::Inline(body)) if body.get("method").and_then(Value::as_str) == Some(ApprovalKind::Browser.method().as_str())
+                    );
+                    self.approvals.insert(approval.aid.as_str().to_owned(), PendingApprovalRow { rid: approval.rid.as_str().to_owned(), browser });
                 }
                 ApprovalPhase::Decided | ApprovalPhase::Expired => {
-                    self.approvals.remove(approval.aid.as_str());
-                    if let Some(Slot::Inline(body)) = &approval.body
+                    let removed = self.approvals.remove(approval.aid.as_str());
+                    if !removed.is_some_and(|row| row.browser)
+                        && let Some(Slot::Inline(body)) = &approval.body
                         && let Ok(resolution) = serde_json::from_value::<ApprovalResolution>(body.clone())
                     {
                         let approvals = self.sections.approvals.get_or_insert_with(Default::default);

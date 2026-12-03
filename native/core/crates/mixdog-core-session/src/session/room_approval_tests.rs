@@ -5,6 +5,7 @@
 use std::sync::Arc;
 use std::sync::Mutex;
 
+use mixdog_core_api::RunControl;
 use mixdog_core_api::domain::approval::ApprovalAsk;
 use mixdog_core_api::domain::approval::ApprovalGate;
 use mixdog_core_api::domain::approval::ApprovalKind;
@@ -155,4 +156,167 @@ async fn a_room_reads_and_answers_the_members_approval() {
     let resolution = eventually_on!(&[&handle.cell.stepped], || resolved.lock().unwrap().clone()).await;
     assert!(matches!(resolution, ApprovalResolution::Decided { .. }), "{resolution:?}");
     eventually_on!(&[&handle.cell.stepped], || directory.member_approval(&handle.id).is_none().then_some(())).await;
+}
+
+/// Regression: browser approvals carry their own PC-only `params.request` card, never attach a synthetic
+/// tool-approval `params.card`, and never overwrite `tool_approval_result` when resolved.
+#[tokio::test(start_paused = true)]
+async fn a_browser_approval_publishes_no_tool_card() {
+    let rig = Rig::new();
+    rig.set_script(Arc::new(move |run| {
+        Box::pin(async move {
+            run.port.input_durable().await.expect("input durable");
+            let _ = run
+                .port
+                .request(ApprovalAsk {
+                    kind: ApprovalKind::Tool,
+                    call_id: None,
+                    tool: Some("shell".into()),
+                    action_kind: None,
+                    reason: Some("run shell".into()),
+                    payload: json!({ "name": "shell", "kind": "approval", "reason": "run shell", "args": { "command": "ls" } }),
+                    remember: Vec::new(),
+                    expires_after: None,
+                })
+                .await;
+            let _ = run
+                .port
+                .request(ApprovalAsk {
+                    kind: ApprovalKind::Browser,
+                    call_id: None,
+                    tool: Some("browser".into()),
+                    action_kind: None,
+                    reason: None,
+                    payload: json!({ "action": "submit", "request": { "action": "submit", "url": "https://example.com" } }),
+                    remember: Vec::new(),
+                    expires_after: None,
+                })
+                .await;
+            RunOutcome::Interrupted
+        })
+    }));
+    let directory = SessionDirectory::new(rig.deps());
+    let handle = start_thread(&directory).await;
+    turn(&handle, "submit form", "op-1").await;
+
+    let tool_req = eventually_on!(&[&handle.cell.stepped], || {
+        rig.sink.events().into_iter().find_map(|event| match event {
+            mixdog_core_api::mock::ServerRequestEvent::Published(request) if request.method == ApprovalKind::Tool.method() => Some(request),
+            _ => None,
+        })
+    })
+    .await;
+    handle
+        .decide(mixdog_core_api::thread::Decision {
+            request: tool_req.id.clone(),
+            connection: ConnectionId(1),
+            device: "desktop-1".into(),
+            connection_kind: ConnectionKind::Desktop,
+            origin: mixdog_protocol::Origin::Local,
+            result: json!({ "approved": true }),
+        })
+        .expect("routed");
+    let tool_card_id = card_id(tool_req.id.as_str());
+    eventually_on!(&[&handle.cell.stepped], || {
+        handle
+            .cell
+            .view
+            .load_full()
+            .state
+            .approvals
+            .as_ref()
+            .and_then(|approvals| approvals.tool_approval_result.as_ref())
+            .filter(|result| result.id == tool_card_id)
+            .map(|_| ())
+    })
+    .await;
+
+    let published = eventually_on!(&[&handle.cell.stepped], || {
+        rig.sink.events().into_iter().find_map(|event| match event {
+            mixdog_core_api::mock::ServerRequestEvent::Published(request) if request.method == ApprovalKind::Browser.method() => Some(request),
+            _ => None,
+        })
+    })
+    .await;
+    let frame: Value = serde_json::from_slice(&published.frame).expect("json frame");
+    assert!(frame["params"].get("card").is_none(), "browser approval frame must not include a synthetic tool card: {frame}");
+
+    handle
+        .decide(mixdog_core_api::thread::Decision {
+            request: published.id.clone(),
+            connection: ConnectionId(1),
+            device: "desktop-1".into(),
+            connection_kind: ConnectionKind::Desktop,
+            origin: mixdog_protocol::Origin::Local,
+            result: json!({ "approved": false }),
+        })
+        .expect("routed");
+    eventually_on!(&[&handle.cell.stepped], || {
+        rig.sink
+            .events()
+            .into_iter()
+            .any(|event| matches!(event, mixdog_core_api::mock::ServerRequestEvent::Resolved(id, _) if id == published.id))
+            .then_some(())
+    })
+    .await;
+    let result = handle.cell.view.load_full().state.approvals.clone().and_then(|approvals| approvals.tool_approval_result).expect("prior tool result survives");
+    assert_eq!(result.id, tool_card_id, "browser resolution must not overwrite tool_approval_result");
+    assert!(result.approved);
+}
+
+/// Regression: an untitled external ACP agent approval preserves its `agent`, `untitled`, `lastingOnly`, and
+/// `ApprovalAsk::remember` scopes, leaves `reason` empty instead of `"approval requested by hook"`, and
+/// omits `once` / bare notification-or-remote allows when `lastingOnly` is true.
+#[test]
+fn an_untitled_external_agent_approval_keeps_its_metadata_and_empty_reason() {
+    let make = |lasting_only: bool, remember: Vec<mixdog_protocol::ApprovalRemember>| mixdog_core_api::domain::approval::ApprovalRequest {
+        id: mixdog_core_api::domain::approval::ApprovalId(1),
+        thread_id: mixdog_protocol::ThreadId::from("t1"),
+        surface_thread_id: mixdog_protocol::ThreadId::from("t1"),
+        chain: Vec::new(),
+        ask: ApprovalAsk {
+            kind: ApprovalKind::Tool,
+            call_id: None,
+            tool: Some("antigravity_execute".into()),
+            action_kind: None,
+            reason: None,
+            payload: json!({
+                "name": "antigravity_execute",
+                "kind": "approval",
+                "args": { "command": "npm test" },
+                "reason": null,
+                "agent": { "id": "antigravity", "label": "Antigravity" },
+                "untitled": true,
+                "lastingOnly": lasting_only,
+            }),
+            remember,
+            expires_after: None,
+        },
+        requested_at: std::time::UNIX_EPOCH,
+        expires_at: None,
+        order: 1,
+    };
+
+    let regular = make(false, vec![mixdog_protocol::ApprovalRemember::Session, mixdog_protocol::ApprovalRemember::Always]);
+    let card = tool_approval(&regular);
+    assert_eq!(card["reason"], json!(""));
+    assert_eq!(card["agent"], json!({ "id": "antigravity", "label": "Antigravity" }));
+    assert_eq!(card["untitled"], json!(true));
+    assert_eq!(card.get("lastingOnly"), None);
+    assert_eq!(card["remember"], json!(["once", "session", "always"]));
+    assert!(crate::session::approval_notification::allow_once_decision(&card).is_some());
+
+    let lasting = make(true, vec![mixdog_protocol::ApprovalRemember::Always]);
+    let lasting_card = tool_approval(&lasting);
+    assert_eq!(lasting_card["lastingOnly"], json!(true));
+    assert_eq!(lasting_card["remember"], json!(["always"]));
+    assert_eq!(crate::session::approval_notification::allow_once_decision(&lasting_card), None);
+    let rid = mixdog_core_api::ids::ServerRequestId("1".into());
+    assert!(crate::session::approval_notification::refuses_remote_allow(mixdog_protocol::Origin::Relay, Some(&lasting), &rid, &json!({ "approved": true })));
+    assert!(!crate::session::approval_notification::refuses_remote_allow(
+        mixdog_protocol::Origin::Relay,
+        Some(&lasting),
+        &rid,
+        &json!({ "approved": true, "remember": "always" }),
+    ));
 }

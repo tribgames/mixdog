@@ -1153,6 +1153,8 @@ function recordsCall(items: readonly Obj[], callId: string): boolean {
 
 const requestKey = (id: RequestId): string => JSON.stringify(id);
 const NO_HELD: readonly HeldQuestion[] = [];
+/** Browser approvals render through their own PC-only card (`BrowserApprovalHost`), never `toolApproval`. */
+const BROWSER_APPROVAL_METHOD = 'item/browser/requestApproval';
 
 /** The session projection's `RequestBook`. Each `ask_user` question is kept by the thread that asks it and its call, with one
  *  end, shown in that thread's transcript, the one that has the call, until a fold of that thread holds the call's record, or
@@ -1181,6 +1183,7 @@ class QuestionBook implements RequestBook<SessionFold> {
   }
 
   ended(requestId: RequestId, request: ServerRequest | undefined, resolution: Json, own: boolean): void {
+    if (request?.method === BROWSER_APPROVAL_METHOD) return;
     const told = asObj(resolution);
     const key = this.requests.get(requestKey(requestId));
     const asked = (key === undefined ? undefined : this.asked.get(key)) ?? (request && this.ask(request));
@@ -1525,7 +1528,7 @@ function positionedFields(fold: SessionFold, held: HeldWindow): Obj {
 
 function nextApproval(requests: readonly ServerRequest[], sessionId: string): { card: Obj; waiting: number } | null {
   const pending = requests
-    .filter((r) => approvalSurface(r) === sessionId)
+    .filter((r) => r.method !== BROWSER_APPROVAL_METHOD && approvalSurface(r) === sessionId)
     .map((r, arrival) => ({ r, arrival, order: (r.params as { order: number }).order }))
     .sort((a, b) => a.order - b.order || a.arrival - b.arrival);
   const first = pending[0];

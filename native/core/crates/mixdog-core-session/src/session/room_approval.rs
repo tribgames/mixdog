@@ -105,11 +105,31 @@ fn flag(input: &Obj, name: &str) -> bool {
     input.get(name) == Some(&Value::Bool(true))
 }
 
+fn external_agent_label(input: &Obj) -> String {
+    input.get("agent").and_then(Value::as_object).map(|agent| text(agent.get("label"), TEXT_LIMIT)).unwrap_or_default()
+}
+
 /// The scopes the row offers: the policy's one rule ([`offered_scopes`]) on what the row itself
 /// says — the card it is, the action or tool its answer covers, the call's action category and who answers —
 /// whatever scopes it lists. A row that is no gate's card (a secret, a takeover, a connector widening,
-/// a permission request) is answered once.
+/// a permission request) is answered once. An external ACP agent's approval carries its own session/lasting
+/// scopes from `ApprovalAsk::remember`.
 fn row_scopes(input: &Obj) -> Vec<ApprovalRemember> {
+    if kind_of(input) == Some("approval") && !external_agent_label(input).is_empty() && grant_action_of(input).is_empty() {
+        let lasting_only = flag(input, "lastingOnly");
+        let mut scopes = if lasting_only { Vec::new() } else { vec![ApprovalRemember::Once] };
+        if let Some(listed) = input.get("remember").and_then(Value::as_array) {
+            for (name, scope) in [("session", ApprovalRemember::Session), ("always", ApprovalRemember::Always)] {
+                if lasting_only && scope != ApprovalRemember::Always {
+                    continue;
+                }
+                if listed.iter().any(|value| value.as_str() == Some(name)) {
+                    scopes.push(scope);
+                }
+            }
+        }
+        return scopes;
+    }
     let (card, category) = match kind_of(input) {
         Some("outbound") => (Card::Outbound, text(input.get("outbound").and_then(|outbound| outbound.get("category")), TEXT_LIMIT)),
         Some("approval") if flag(input, row_fields::CONNECTOR_POLICY) => (Card::ConnectorPolicy, String::new()),
@@ -138,6 +158,21 @@ fn human_request_fields(input: &Obj) -> Obj {
         let grant = grant_action_of(input);
         if !grant.is_empty() && rememberable(&grant) {
             fields.insert("grantAction".into(), json!(grant));
+        }
+    }
+    if kind == "approval" {
+        if let Some(external) = input.get("agent").and_then(Value::as_object) {
+            let id = text(external.get("id"), TEXT_LIMIT);
+            let label = text(external.get("label"), TEXT_LIMIT);
+            if !label.is_empty() {
+                fields.insert("agent".into(), json!({ "id": id, "label": label }));
+            }
+        }
+        if flag(input, "untitled") {
+            fields.insert("untitled".into(), json!(true));
+        }
+        if flag(input, "lastingOnly") {
+            fields.insert("lastingOnly".into(), json!(true));
         }
     }
     match kind {
@@ -320,7 +355,8 @@ pub fn normalize_tool_approval_request(input: &Obj, id: &str, now: i64) -> Value
         None => None,
     };
     let name = first(&["name", "tool_name"]).map_or_else(|| "tool".to_owned(), |v| mixdog_js::value_to_string(&v));
-    let reason = first(&["reason", "message"]).map_or_else(|| "approval requested by hook".to_owned(), |v| mixdog_js::value_to_string(&v));
+    let reason = first(&["reason", "message"])
+        .map_or_else(|| if flag(input, "untitled") { String::new() } else { "approval requested by hook".to_owned() }, |v| mixdog_js::value_to_string(&v));
     let args = input.get("args").filter(|v| !v.is_null()).or_else(|| input.get("tool_input").filter(|v| !v.is_null())).cloned().unwrap_or(Value::Null);
     let mut out = json!({
         "id": id,
@@ -399,7 +435,13 @@ pub fn hook_request(request: &ApprovalRequest) -> Obj {
             let args = json!({ "surface": takeover.get("surface").cloned().unwrap_or(Value::Null), "instructions": takeover.get("instructions").cloned().unwrap_or(Value::Null) });
             json!({ "name": "handoff_user", "kind": "takeover", "takeover": takeover, "args": args, "reason": "", "timeoutMs": null })
         }
-        Hook::Gate(_) => Value::Object(payload),
+        Hook::Gate(_) => {
+            let mut gate = payload;
+            if !ask.remember.is_empty() && !gate.contains_key("remember") {
+                gate.insert("remember".into(), json!(ask.remember));
+            }
+            Value::Object(gate)
+        }
     };
     if let Value::Object(map) = &mut input {
         map.insert("sessionId".into(), json!(request.thread_id.as_str()));

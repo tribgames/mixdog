@@ -217,7 +217,7 @@ pub fn desktop_session_state(fold: &SessionFold, requests: &[ServerRequest], hos
     let mut pending: Vec<(f64, Value)> = requests
         .iter()
         .map(request_value)
-        .filter(|request| surface_of(request) == Some(session_id))
+        .filter(|request| text(fld(Some(request), "method")) != "item/browser/requestApproval" && surface_of(request) == Some(session_id))
         .map(|request| (fld(fld(Some(&request), "params"), "order").and_then(Value::as_f64).unwrap_or(0.0), request))
         .collect();
     // Arrival breaks a tie: the sort is stable.
@@ -338,7 +338,16 @@ mod tests {
                 json!({ "threadId": thread, "requestedAt": 1, "order": order, "kind": "shell", "tool": "bash", "request": { "command": id } }),
             )
         };
-        let requests = [ask("r2", 2, "t"), ask("r1", 1, "t"), ask("other", 0, "elsewhere")];
+        let requests = [
+            ask("r2", 2, "t"),
+            ask("r1", 1, "t"),
+            ask("other", 0, "elsewhere"),
+            request(
+                "br1",
+                "item/browser/requestApproval",
+                json!({ "threadId": "t", "requestedAt": 1, "order": 0, "action": "submit", "request": { "action": "submit" } }),
+            ),
+        ];
         let state = desktop_session_state(&fold, &requests, None);
         assert_eq!(state["toolApprovalsWaiting"], 1);
         assert_eq!(

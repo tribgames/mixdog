@@ -120,6 +120,38 @@ test('session state joins thread updates, host shell jobs and pending approvals 
   assert.deepEqual(session().toolApproval, { id: 'first', tool: 'shell', command: 'npm run typecheck' });
   assert.equal(session().toolApprovalsWaiting, 1);
 
+  // Browser approvals have their own PC-only card and must never enter toolApproval, its queue count, or toolApprovalResult.
+  const browserOffered = new Promise<void>((done) => {
+    const off = client.on((event) => {
+      if (event.type === 'serverRequest' && event.request.id === 'br-1') {
+        off();
+        done();
+      }
+    });
+  });
+  conn.serverSend({
+    id: 'br-1',
+    method: 'item/browser/requestApproval',
+    params: { threadId: thread.id, requestedAt: 1, order: 0, action: 'submit', request: { action: 'submit', url: 'https://example.com' } },
+  });
+  await browserOffered;
+  assert.deepEqual(session().toolApproval, { id: 'first', tool: 'shell', command: 'npm run typecheck' });
+  assert.equal(session().toolApprovalsWaiting, 1);
+  const browserResolved = new Promise<void>((done) => {
+    const off = client.on((event) => {
+      if (event.type === 'serverRequestResolved' && event.params.requestId === 'br-1') {
+        off();
+        done();
+      }
+    });
+  });
+  conn.serverSend({
+    method: 'serverRequest/resolved',
+    params: { threadId: thread.id, requestId: 'br-1', resolution: { kind: 'cancelled', at: 2 } },
+  });
+  await browserResolved;
+  assert.equal(session().toolApprovalResult, undefined);
+
   const resolve = async (requestId: string, ownerThreadId: string) => {
     const leadRefreshed = nextThreadChange();
     conn.serverSend({

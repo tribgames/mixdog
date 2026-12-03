@@ -111,6 +111,9 @@ pub fn allow_once_decision(approval: &Value) -> Option<Value> {
     if kind != "approval" && kind != "outbound" {
         return None;
     }
+    if kind == "approval" && request.get("lastingOnly") == Some(&Value::Bool(true)) {
+        return None;
+    }
     let action = or_text(record(request.get("args")).and_then(|args| args.get("action")), "").to_lowercase();
     if or_text(request.get("name"), "").to_lowercase() == "office" && action == "commit" {
         return Some(json!({ "approved": true, "response": "approve" }));
@@ -129,9 +132,16 @@ fn bare_allow(result: &Value) -> bool {
 /// by. Remote is the transport the answer was admitted by (`Decision.origin`): the relay. This PC's connections and an SSH tunnel's
 /// (a TUI on this PC reached over SSH, which Node served through its local path) answer unchecked, as Node's IPC path does.
 pub(super) fn refuses_remote_allow(origin: Origin, shown: Option<&ApprovalRequest>, request: &ServerRequestId, result: &Value) -> bool {
-    origin == Origin::Relay
-        && bare_allow(result)
-        && shown.is_some_and(|shown| shown.id.0.to_string() == request.0 && record(Some(&tool_approval(shown))).is_some_and(pointer_only))
+    if origin != Origin::Relay || result.get("approved") != Some(&Value::Bool(true)) {
+        return false;
+    }
+    let Some(shown) = shown.filter(|shown| shown.id.0.to_string() == request.0) else { return false };
+    let card = tool_approval(shown);
+    let Some(card_obj) = record(Some(&card)) else { return false };
+    if card_obj.get("kind").and_then(Value::as_str) == Some("approval") && card_obj.get("lastingOnly") == Some(&Value::Bool(true)) {
+        return result.get("remember").and_then(Value::as_str) != Some("always");
+    }
+    bare_allow(result) && pointer_only(card_obj)
 }
 
 fn reply(outcome: ApprovalNotificationOutcome) -> Result<Reply, CoreError> {

@@ -172,7 +172,12 @@ function signInEnding(flow: RecordValue | null, error: string): string {
 /** The one account an agent is signed in with, as a provider's roster: its usage is read from the usage dashboard row
  *  of any of the group's providers (preferring the CLI preset that reports the shared quota), and a refresh asks the
  *  core to read them again. */
-function agentAccountSource(provider: string, usageProviders: string[], plan: string): ProviderAccountSource {
+function agentAccountSource(
+  provider: string,
+  usageProviders: string[],
+  plan: string,
+  onAfterRefresh?: () => void
+): ProviderAccountSource {
   const read = async (): Promise<ProviderAccountPool> => {
     const { dashboard, refreshedAt } = getUsageDashboardSnapshot();
     // Every row, not `usageRows`: the agent's own reading also when a provider's row lists it (`sameQuotaAs`).
@@ -209,6 +214,7 @@ function agentAccountSource(provider: string, usageProviders: string[], plan: st
     update: async (change) => {
       if (change.refreshUsage === true) {
         await refreshUsageDashboard(window.mixdogDesktop, { force: true, providers: usageProviders });
+        onAfterRefresh?.();
       }
       return read();
     },
@@ -220,20 +226,34 @@ function AgentAccountCard({
   agent,
   usageProviders,
   disabled,
+  onRefresh,
   onDisconnect,
   onSignIn,
 }: {
   agent: AcpAgentStatus;
   usageProviders: string[];
   disabled: boolean;
+  onRefresh(): void;
   onDisconnect(): void;
   /** Its sign-in again, which replaces the account across all usable steps. */
   onSignIn(): void;
 }) {
+  const mounted = useRef(true);
+  const afterRefresh = useRef(onRefresh);
+  afterRefresh.current = onRefresh;
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   const usageKey = usageProviders.join('|');
   // biome-ignore lint/correctness/useExhaustiveDependencies: `usageKey` is `usageProviders`'s identity.
   const accounts = useMemo(
-    () => agentAccountSource(agent.provider, usageProviders, agent.plan),
+    () =>
+      agentAccountSource(agent.provider, usageProviders, agent.plan, () => {
+        if (mounted.current) afterRefresh.current();
+      }),
     [agent.provider, usageKey, agent.plan]
   );
   const name = { name: agent.label };
@@ -532,6 +552,9 @@ function AcpAgentRow({
             agent={agent}
             usageProviders={usageProviders}
             disabled={blocked || signingIn}
+            onRefresh={() => {
+              if (!checkBlocked) onCheckAgain();
+            }}
             onDisconnect={() => disconnect(group.usable.filter((member) => member.canSignOut))}
             onSignIn={() => signIn(group.usable.filter((member) => member.canSignIn))}
           />
@@ -665,12 +688,10 @@ export function AcpProviders({
       (error: unknown) => setInstall({ running: false, error: on.current ? reason(error) : '' })
     );
   };
-  // Asking for the agents while they are on has the core look at every agent's programs again.
-  const onCheckAgain = () => void run('setBuiltinToolEnabled', ['acpAgents', true], 'acp-check-again');
   const groups = acpAgentGroups(value);
-  // As on a provider's card, the section's refresh is offered once an account is connected; before that each row
-  // carries its own way on. With no agent reported there is no row to carry it.
-  const refreshShown = !groups.length || groups.some(({ connected }) => connected);
+  // With no agent reported there is no row to carry Check again; once connected, the account card carries
+  // the single refresh button so the section header does not duplicate it.
+  const refreshShown = !groups.length;
   const checking = acpAgentsOf(value).some(running);
   // The core's answer to a failed install is the failure an agent's row or card already says.
   const said = groups.some(({ agent }) => Boolean(agent.lastError));
@@ -688,6 +709,13 @@ export function AcpProviders({
     []
   );
   const checkBlocked = busy || install.running || checking || signingIn.size > 0;
+  const canCheckAgain = useRef(false);
+  canCheckAgain.current = enabled && !checkBlocked;
+  // Asking for the agents while they are on has the core look at every agent's programs again.
+  const onCheckAgain = () => {
+    if (!canCheckAgain.current) return;
+    void run('setBuiltinToolEnabled', ['acpAgents', true], 'acp-check-again');
+  };
   // A host with no ACP agents reports none.
   if (value === undefined) return null;
   return (

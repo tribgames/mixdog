@@ -36,6 +36,7 @@ use mixdog_core_api::call::Caller;
 use mixdog_core_api::call::CoreRequest;
 use mixdog_core_api::domain::approval::ApprovalAsk;
 use mixdog_core_api::domain::approval::ApprovalId;
+use mixdog_core_api::domain::approval::ApprovalKind;
 use mixdog_core_api::feed::FeedFrame;
 use mixdog_core_api::ids::FeedEpoch;
 use mixdog_core_api::ids::FeedId;
@@ -3625,6 +3626,16 @@ impl SessionActor {
             notes.push(Note::new("item/completed", &told).of_record(self.acked.history_rev, &self.id, turn));
         }
         let header_before = self.acked.header.clone();
+        let browser_approval_resolved = matches!(
+            &entry.change,
+            Change::Record { record, .. }
+                if matches!(
+                    &**record,
+                    Record::Approval(approval)
+                        if approval.phase != ApprovalPhase::Requested
+                            && self.acked.approvals.get(approval.aid.as_str()).is_some_and(|row| row.browser)
+                )
+        );
         if let Change::Record { record, .. } = &entry.change
             && let Record::Rewind(rewind) = &**record
         {
@@ -3687,7 +3698,7 @@ impl SessionActor {
         if let Some(ordinal) = ordinal {
             self.stored(&entry.change, &entry.unit, ordinal);
         }
-        self.derived_notes(&entry.change, &title, &queue_rows, notes);
+        self.derived_notes(&entry.change, &title, &queue_rows, browser_approval_resolved, notes);
         // The list is replaced whole when an entry moves it: the same list is no change, with nothing compared.
         if !Arc::ptr_eq(&prompts, &self.acked.prompt_history)
             && let Some(change) = prompt_history::change(&prompts, &self.acked.prompt_history)
@@ -3753,7 +3764,7 @@ impl SessionActor {
         }
     }
 
-    fn derived_notes(&self, change: &Change, title_before: &Option<String>, queue_before: &[Value], notes: &mut Vec<Note>) {
+    fn derived_notes(&self, change: &Change, title_before: &Option<String>, queue_before: &[Value], browser_approval_resolved: bool, notes: &mut Vec<Note>) {
         let thread = &self.id;
         match change {
             Change::Record { record, .. } => match &**record {
@@ -3783,7 +3794,7 @@ impl SessionActor {
                 Record::Queue(queue) if queue.action != QueueAction::Update && self.acked.queued_rows() != queue_before => {
                     notes.push(Note::new("thread/queue/changed", &ThreadQueueChangedParams { thread_id: thread.clone(), queued: self.acked.queued_rows() }));
                 }
-                Record::Approval(approval) if approval.phase != ApprovalPhase::Requested => {
+                Record::Approval(approval) if approval.phase != ApprovalPhase::Requested && !browser_approval_resolved => {
                     notes.push(self.section_note(&Section::Approvals(self.acked.sections.approvals.clone().unwrap_or_default())));
                 }
                 Record::Meta(_) | Record::Session(_) => {
@@ -5447,12 +5458,15 @@ impl SessionActor {
         };
         let request = ApprovalBook::request(aid, &self.id, &lineage, ask, self.deps.clock.now_ms());
         let mut params = request_params(&request, &turn);
-        // Node's card of the request (`state.toolApproval`, `normalizeToolApprovalRequest` of the hook request:
-        // `room_approval.rs` `tool_approval`), which the phone shows as Node's did.
-        params["card"] = super::room_approval::tool_approval(&request);
-        params["card"]["id"] = json!(super::room_approval::card_id(&request.id.0.to_string()));
-        if let Some(surface) = &surface {
-            super::room_approval::delegate_card(&mut params["card"], surface);
+        // Browser approvals use their own PC-only card (`params.request`, `BrowserApprovalHost`) and carry no tool card.
+        if request.ask.kind != ApprovalKind::Browser {
+            // Node's card of the request (`state.toolApproval`, `normalizeToolApprovalRequest` of the hook request:
+            // `room_approval.rs` `tool_approval`), which the phone shows as Node's did.
+            params["card"] = super::room_approval::tool_approval(&request);
+            params["card"]["id"] = json!(super::room_approval::card_id(&request.id.0.to_string()));
+            if let Some(surface) = &surface {
+                super::room_approval::delegate_card(&mut params["card"], surface);
+            }
         }
         let method = request.ask.kind.method();
         let pending = PendingServerRequest {

@@ -292,14 +292,60 @@ test('Check again asks the core to look again while the agents stay on', async (
   assert.deepEqual(words(agentRow()), ['Checking…', 'Looking for agy…']);
   assert.equal(agentRow().querySelector('button'), null);
 
-  // Connected, the section's refresh looks again.
+  // Connected, the account card carries the single refresh button (no duplicate header button) and rechecks the agent.
   await render(acpAgents(true, agent('ready', { version: '1.5.15' })));
   assert.deepEqual(card(agentRow()), signedIn);
-  await act(async () => checkAgain().click());
+  assert.equal(checkAgain(), null);
+  const refresh = agentRow().querySelector('button[aria-label="Refresh usage"]');
+  assert.ok(refresh);
+  await act(async () => refresh.click());
   assert.deepEqual(calls, [
     ['setBuiltinToolEnabled', ['acpAgents', true]],
     ['setBuiltinToolEnabled', ['acpAgents', true]],
   ]);
+});
+
+test('a delayed usage refresh does not re-enable ACP after it is turned off or while signing in', async (t) => {
+  const calls = [];
+  const pendingDisable = Promise.withResolvers();
+  let nextRead = () => pendingDisable.promise;
+  window.mixdogDesktop.readCapabilities = async (requests) => {
+    await nextRead();
+    return requests.map(() => ({ ok: true, value: { rows: [] } }));
+  };
+  t.after(() => delete window.mixdogDesktop.readCapabilities);
+
+  const render = await mount(t, acpAgents(true, agent('ready', { version: '1.5.15', canSignIn: true })), {
+    run: async (capability, args) => {
+      calls.push([capability, args]);
+      if (capability === 'beginOAuthProviderLogin') {
+        return { flowId: 'f-race', provider: 'acp-antigravity', url: null, state: 'pending' };
+      }
+      return {};
+    },
+  });
+
+  // Start usage refresh, then disable ACP before it resolves: unmounted card must not re-enable ACP.
+  const refresh = agentRow().querySelector('button[aria-label="Refresh usage"]');
+  await act(async () => refresh.click());
+  await render(acpAgents(false, agent('off')));
+  await act(async () => {
+    pendingDisable.resolve();
+    await Promise.resolve();
+  });
+  assert.deepEqual(calls, []);
+
+  // Re-enable and start another refresh, then start signing in before it resolves: must not run Check again during sign-in.
+  const pendingSignIn = Promise.withResolvers();
+  nextRead = () => pendingSignIn.promise;
+  await render(acpAgents(true, agent('ready', { version: '1.5.15', canSignIn: true })));
+  await act(async () => agentRow().querySelector('button[aria-label="Refresh usage"]').click());
+  await act(async () => agentRow().querySelector('button[aria-label="Sign in with another account"]').click());
+  await act(async () => {
+    pendingSignIn.resolve();
+    await Promise.resolve();
+  });
+  assert.deepEqual(calls, [['beginOAuthProviderLogin', ['acp-antigravity']]]);
 });
 
 test('Install and Update run the core install, show its progress, and a failure beside a Retry', async (t) => {

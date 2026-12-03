@@ -456,3 +456,77 @@ fn switching_sessions_drops_row_index_and_height_caches_on_the_next_frame() {
     let after_page_up = render_text(&mut app);
     assert!(after_page_up.contains("chat4-only"), "stale high-water height must not make a 1-line chat scroll offscreen:\n{after_page_up}");
 }
+
+#[test]
+fn lasting_only_tool_approval_labels_always_allow_blocks_y_and_sends_always() {
+    struct ApprovalStore {
+        state: Arc<Value>,
+        resolved: Rc<RefCell<Vec<(String, Value)>>>,
+    }
+
+    impl AppStore for ApprovalStore {
+        fn call(&mut self, _action: &str, _args: &[Value]) -> Result<Value, String> {
+            Ok(Value::Null)
+        }
+        fn has_method(&self, _name: &str) -> bool {
+            true
+        }
+        fn state(&self) -> Arc<Value> {
+            Arc::clone(&self.state)
+        }
+        fn tick(&mut self) -> bool {
+            false
+        }
+        fn push_notice(&mut self, _text: &str, _level: &str) {}
+        fn submit(&mut self, _prompt: &Value, _options: &Value) -> Result<bool, String> {
+            Ok(true)
+        }
+        fn abort(&mut self, _options: &Value) -> Result<Value, String> {
+            Ok(Value::Null)
+        }
+        fn restore_queued(&mut self, _current_text: &str) -> Result<Value, String> {
+            Ok(Value::Null)
+        }
+        fn resolve_tool_approval(&mut self, id: &str, decision: &Value) -> Result<bool, String> {
+            self.resolved.borrow_mut().push((id.to_owned(), decision.clone()));
+            Ok(true)
+        }
+        fn onboarding_completed(&mut self) -> bool {
+            true
+        }
+        fn dispose(&mut self, _reason: &str) -> bool {
+            true
+        }
+    }
+
+    let resolved = Rc::new(RefCell::new(Vec::new()));
+    let state = Arc::new(json!({
+        "sessionId": "s-acp",
+        "items": [{ "id": "u1", "kind": "user", "text": "run shell" }],
+        "toolApproval": {
+            "id": "apr-1",
+            "kind": "approval",
+            "name": "shell",
+            "lastingOnly": true,
+            "remember": ["always"]
+        }
+    }));
+    let options = AppOptions { cwd: "C:/work".to_owned(), version: "1.2.3".to_owned(), force_onboarding: false, onboarding_completed: Some(true) };
+    let mut app = AppState::new(Box::new(ApprovalStore { state, resolved: Rc::clone(&resolved) }), Clock::new(1_000), options);
+    app.chrome.update(80, 30);
+    app.mount();
+    app.chrome.tick_after_mount();
+    let (grid, _) = app.render_frame(80, 30);
+    let screen = (0..grid.height).map(|y| grid.row_text(y)).collect::<Vec<_>>().join("\n");
+    assert!(screen.contains("Always allow"), "lastingOnly picker must show Always allow:\n{screen}");
+    assert!(!screen.contains("Approve once"), "lastingOnly picker must not show Approve once:\n{screen}");
+
+    // Quick `y` shortcut must not resolve a lasting-only approval.
+    app.on_key("y", &KeyFlags::default());
+    assert!(resolved.borrow().is_empty(), "y shortcut must not approve lastingOnly: {:?}", resolved.borrow());
+
+    // Explicitly moving to Always allow and pressing Enter sends remember: "always".
+    app.on_key("", &KeyFlags { down_arrow: true, ..KeyFlags::default() });
+    app.on_key("", &KeyFlags { return_key: true, ..KeyFlags::default() });
+    assert_eq!(*resolved.borrow(), vec![("apr-1".to_owned(), json!({ "approved": true, "reason": "approved by user", "remember": "always" }))]);
+}

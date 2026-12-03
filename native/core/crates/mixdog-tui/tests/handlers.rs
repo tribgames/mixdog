@@ -842,12 +842,12 @@ fn rect(x1: i64, y1: i64, x2: i64, y2: i64) -> SelectionRect {
 #[test]
 fn an_approval_key_resolves_the_approval_before_anything_else() {
     let mut host = H::new();
-    host.approval = Some(ToolApproval { id: "a1".into(), kind: "tool".into() });
+    host.approval = Some(ToolApproval { id: "a1".into(), kind: "tool".into(), lasting_only: false });
     assert_eq!(handle_global_key(&mut host, "y", &KeyFlags::default()), GlobalKeyOutcome::Consumed);
     assert_eq!(host.named("approval"), [json!(["approval", "a1", true, "approved by user"])]);
     handle_global_key(&mut host, "", &key(|k| k.escape = true));
     assert_eq!(host.named("approval").last(), Some(&json!(["approval", "a1", false, "denied by user"])));
-    host.approval = Some(ToolApproval { id: "q".into(), kind: "question".into() });
+    host.approval = Some(ToolApproval { id: "q".into(), kind: "question".into(), lasting_only: false });
     host.events.clear();
     assert_eq!(handle_global_key(&mut host, "y", &KeyFlags::default()), GlobalKeyOutcome::Pass);
     assert!(host.named("approval").is_empty(), "a question approval is answered only inside its panel");

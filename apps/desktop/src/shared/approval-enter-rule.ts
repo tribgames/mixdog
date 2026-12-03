@@ -53,6 +53,7 @@ export function approvalEnterAllowsOnce(approval: unknown): boolean {
   if (!request || approvalAllowIsPointerOnly(request)) return false;
   const kind = String(request.kind || 'approval');
   if (kind === 'permission') return permissionChoices(permissionScopesOf(request)).once !== null;
+  if (kind === 'approval' && request.lastingOnly === true) return false;
   return kind === 'approval' || kind === 'outbound';
 }
 

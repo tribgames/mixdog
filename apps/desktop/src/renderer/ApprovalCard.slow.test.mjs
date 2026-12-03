@@ -2287,6 +2287,31 @@ test("an external agent's untitled call is worded on the card, named by the agen
   }
 });
 
+test("an external agent's lasting-only call omits Allow just once, disables bare Enter, and scopes Always allow to that agent", async () => {
+  const { approvalEnterAllowsOnce } = await import('../shared/approval-enter-rule.ts');
+  const request = {
+    id: 'acp-lasting',
+    kind: 'approval',
+    name: 'antigravity_execute',
+    args: { command: 'npm test' },
+    reason: null,
+    agent: { id: 'antigravity', label: 'Antigravity' },
+    untitled: true,
+    lastingOnly: true,
+    remember: ['always'],
+  };
+  assert.equal(approvalEnterAllowsOnce(request), false);
+  const ui = await mount(card(request).element);
+  try {
+    assert.deepEqual(ui.rows(), ['Deny', 'Always allow']);
+    const desc = ui.button('Always allow').title;
+    assert.match(desc, /Antigravity/);
+    assert.doesNotMatch(desc, /any agent/);
+  } finally {
+    await ui.done();
+  }
+});
+
 const knownApprovalReasons = [
   'This sends or posts on your behalf; it needs your approval.',
   "This agent's permission blocks this action.",

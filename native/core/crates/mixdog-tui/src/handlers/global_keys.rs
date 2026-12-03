@@ -12,11 +12,12 @@ use crate::transcript::window::selection_shift::{SelectionRect, selection_rect_i
 
 use super::host::GlobalKeyHost;
 
-/// A pending tool approval: its id and kind (`question` approvals are answered only inside the question panel).
+/// A pending tool approval: its id, kind (`question` approvals are answered only inside the question panel), and whether only lasting approval exists.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ToolApproval {
     pub id: String,
     pub kind: String,
+    pub lasting_only: bool,
 }
 
 /// What a tool approval resolves with.
@@ -26,7 +27,7 @@ pub struct ApprovalDecision {
     pub reason: &'static str,
 }
 
-/// Esc/d/n deny, a/y approve; `None` for any other key and for a question approval or none pending.
+/// Esc/d/n deny, a/y approve (blocked when `lasting_only` so permanent consent requires explicit selection); `None` for any other key and for a question approval or none pending.
 pub fn approval_shortcut_decision(approval: Option<&ToolApproval>, input: &str, key: &KeyFlags) -> Option<ApprovalDecision> {
     let approval = approval?;
     if approval.kind == "question" {
@@ -36,7 +37,7 @@ pub fn approval_shortcut_decision(approval: Option<&ToolApproval>, input: &str, 
     if key.escape || value == "d" || value == "n" {
         return Some(ApprovalDecision { approved: false, reason: "denied by user" });
     }
-    if value == "a" || value == "y" {
+    if !approval.lasting_only && (value == "a" || value == "y") {
         return Some(ApprovalDecision { approved: true, reason: "approved by user" });
     }
     None
@@ -227,8 +228,9 @@ mod tests {
 
     #[test]
     fn approval_keys_decide_only_for_a_tool_approval_that_is_not_a_question() {
-        let tool = ToolApproval { id: "a1".into(), kind: "tool".into() };
-        let question = ToolApproval { id: "a2".into(), kind: "question".into() };
+        let tool = ToolApproval { id: "a1".into(), kind: "tool".into(), lasting_only: false };
+        let lasting = ToolApproval { id: "a3".into(), kind: "approval".into(), lasting_only: true };
+        let question = ToolApproval { id: "a2".into(), kind: "question".into(), lasting_only: false };
         let escape = KeyFlags { escape: true, ..KeyFlags::default() };
         let approved = |input: &str| approval_shortcut_decision(Some(&tool), input, &KeyFlags::default()).map(|d| d.approved);
         assert_eq!(approved(" Y "), Some(true));
@@ -237,6 +239,10 @@ mod tests {
         assert_eq!(approved("D"), Some(false));
         assert_eq!(approved("x"), None);
         assert_eq!(approval_shortcut_decision(Some(&tool), "", &escape).map(|d| d.reason), Some("denied by user"));
+        assert_eq!(approval_shortcut_decision(Some(&lasting), "y", &KeyFlags::default()), None);
+        assert_eq!(approval_shortcut_decision(Some(&lasting), "a", &KeyFlags::default()), None);
+        assert_eq!(approval_shortcut_decision(Some(&lasting), "n", &KeyFlags::default()).map(|d| d.approved), Some(false));
+        assert_eq!(approval_shortcut_decision(Some(&lasting), "", &escape).map(|d| d.approved), Some(false));
         assert_eq!(approval_shortcut_decision(Some(&question), "y", &KeyFlags::default()), None);
         assert_eq!(approval_shortcut_decision(None, "y", &KeyFlags::default()), None);
     }
