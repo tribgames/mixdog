@@ -51,6 +51,8 @@ Bản phát hành này bổ sung trình kết nối Dreamina, mở rộng Studio
 - Sửa lỗi bảng lệnh bị cắt ở phía dưới các cửa sổ máy tính hẹp và gỡ bỏ nút làm mới bị trùng phía trên các tài khoản Antigravity ACP đã kết nối.
 - Sửa lỗi khi vượt quá ngân sách tệp đính kèm lại cắt bỏ quá nhiều tệp đính kèm trước đó thay vì thu gọn chúng thành tham chiếu một cách gọn gàng.
 - Sửa lỗi danh sách Kỹ năng của tôi khi trống lại lặp lại nút thêm thay vì hiển thị thông báo trạng thái trống.
+- Sửa lỗi các câu hỏi và lượt bàn giao Antigravity kéo dài trông như đã được trả lời; thẻ giờ đây vẫn mở cho đến khi bạn trả lời.
+- Sửa lỗi các phiên lập trình thông thường yêu cầu phê duyệt cho mọi lệnh gọi công cụ Antigravity chưa được phân loại.
 
 ## v1.5.2 - 2026-12-01
 

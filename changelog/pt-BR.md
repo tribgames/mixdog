@@ -51,6 +51,8 @@ Esta versão adiciona o conector Dreamina, expande o Studio com edição de imag
 - Corrigido o problema em que a paleta de comandos ficava cortada abaixo de janelas estreitas no desktop e removido o botão de atualizar duplicado acima das contas Antigravity ACP conectadas.
 - Corrigido o problema em que o estouro do limite de anexos removia anexos anteriores demais em vez de reduzi-los de forma organizada para referências.
 - Corrigido o problema em que uma lista vazia em Minhas skills repetia o botão de adicionar em vez de exibir uma mensagem de estado vazio.
+- Corrigido o problema em que perguntas e handoffs longos do Antigravity pareciam já respondidos; agora o cartão permanece aberto até você responder.
+- Corrigido o problema em que sessões comuns de programação pediam aprovação para cada chamada de ferramenta não classificada do Antigravity.
 
 ## v1.5.2 - 2026-12-01
 

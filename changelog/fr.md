@@ -52,6 +52,8 @@ Cette version ajoute le connecteur Dreamina, enrichit Studio avec l'édition d'i
 - Correction de la palette de commandes tronquée sous les fenêtres de bureau étroites et suppression du bouton d'actualisation en double au-dessus des comptes Antigravity ACP connectés.
 - Correction des dépassements du budget de pièces jointes qui supprimaient trop de pièces jointes antérieures au lieu de les réduire proprement par référence.
 - Correction d'une liste Mes compétences vide qui répétait le bouton d'ajout au lieu d'afficher un message d'état vide.
+- Correction des questions et transferts Antigravity qui duraient longtemps et semblaient avoir déjà reçu une réponse ; la carte reste désormais ouverte jusqu'à ce que vous répondiez.
+- Correction des sessions de codage classiques qui demandaient une approbation pour chaque appel d'outil Antigravity non classifié.
 
 ## v1.5.2 - 2026-12-01
 

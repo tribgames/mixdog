@@ -51,6 +51,8 @@ Questa versione aggiunge il connettore Dreamina, amplia Studio con la modifica d
 - Risolto il problema per cui la palette dei comandi veniva tagliata sotto le finestre desktop strette e rimosso il pulsante di aggiornamento duplicato sopra gli account Antigravity ACP connessi.
 - Risolto il problema per cui il superamento del budget degli allegati tagliava troppi allegati precedenti invece di ridurli ordinatamente a riferimenti.
 - Risolto il problema per cui un elenco vuoto in Le mie skill ripeteva il pulsante di aggiunta invece di mostrare un messaggio di stato vuoto.
+- Risolto il problema per cui le domande e i passaggi di Antigravity che si protraevano a lungo sembravano aver già ricevuto una risposta; la scheda ora rimane aperta finché non rispondi.
+- Risolto il problema per cui le normali sessioni di programmazione richiedevano l'approvazione per ogni chiamata di strumento Antigravity non classificata.
 
 ## v1.5.2 - 2026-12-01
 

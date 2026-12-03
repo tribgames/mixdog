@@ -52,6 +52,8 @@ This release adds the Dreamina connector, expands Studio with image and video ed
 - Fixed the command palette clipping below narrow desktop windows and removed the duplicate refresh button above connected Antigravity ACP accounts.
 - Fixed attachment budget overruns trimming too many earlier attachments instead of referencing them down cleanly.
 - Fixed an empty My skills list repeating the add button instead of showing an empty-state message.
+- Fixed Antigravity questions and handoffs that ran long looking answered; the card now stays open until you answer.
+- Fixed regular coding sessions asking for approval on every unclassified Antigravity tool call.
 
 ## v1.5.2 - 2026-12-01
 

@@ -51,6 +51,8 @@ Diese Version fügt den Dreamina-Konnektor hinzu, erweitert Studio um Bild- und 
 - Behoben, dass die Befehlspalette unterhalb schmaler Desktop-Fenster abgeschnitten wurde, und die doppelte Aktualisieren-Schaltfläche über verbundenen Antigravity-ACP-Konten entfernt.
 - Behoben, dass Überschreitungen des Anhangsbudgets zu viele frühere Anhänge verwarfen, statt sie sauber über Verweise zu verkleinern.
 - Behoben, dass eine leere Liste unter „Meine Skills“ die Hinzufügen-Schaltfläche wiederholte, statt eine Meldung für den leeren Zustand anzuzeigen.
+- Behoben, dass lange laufende Antigravity-Fragen und -Übergaben wie beantwortet aussahen; die Karte bleibt nun offen, bis Sie antworten.
+- Behoben, dass reguläre Coding-Sitzungen bei jedem nicht klassifizierten Antigravity-Werkzeugaufruf um Genehmigung baten.
 
 ## v1.5.2 - 2026-12-01
 
