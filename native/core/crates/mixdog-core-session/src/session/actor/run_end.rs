@@ -372,6 +372,12 @@ impl SessionActor {
     /// a retry finds the failed turn's identity and provenance (`failedTurnMessage`, `cache-warm.mjs:508-527`).
     /// Not for a system message.
     fn amend_last_with(&mut self, last: &ItemRecord, completion: Value) {
+        if let Slot::Inline(body) = &last.body
+            && body.pointer("/meta/backgroundPending").and_then(Value::as_bool) == Some(true)
+            && let Some(call) = body.get("toolCallId").and_then(Value::as_str)
+        {
+            self.detached_failures.insert(call.to_owned(), (last.clone(), completion.clone()));
+        }
         if let Some((record, _)) = Self::amend_transcript(last, "completion", completion) {
             self.accept_record(record, Class::Normal, Display::None, Vec::new(), Vec::new());
         }

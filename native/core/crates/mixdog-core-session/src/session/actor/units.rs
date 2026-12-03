@@ -166,6 +166,7 @@ impl SessionActor {
                             if let Some(calls) = body.get(key).and_then(Value::as_array) {
                                 for call_id in calls.iter().filter_map(|call| call.get("id").and_then(Value::as_str)).filter(|id| !id.is_empty()) {
                                     self.committed_tool_calls.insert(call_id.to_owned(), ordinal);
+                                    self.committed_call_records.insert(call_id.to_owned(), row.iid.as_str().to_owned());
                                     self.provisional_tool_identities.remove(call_id);
                                 }
                             }
@@ -176,6 +177,7 @@ impl SessionActor {
                             && let Some(call_id) = run.call_id.as_deref().filter(|id| !id.is_empty())
                         {
                             self.committed_tool_calls.insert(call_id.to_owned(), ordinal);
+                            self.committed_call_records.insert(call_id.to_owned(), row.iid.as_str().to_owned());
                             self.provisional_tool_identities.remove(call_id);
                         }
                     }
@@ -215,7 +217,41 @@ impl SessionActor {
                     }
                 }
             }
-            Record::Amend(amend) => self.unit_job(UnitJob::Record(amend.iid.as_str().to_owned())),
+            Record::Amend(amend) => {
+                let mut re_read = Vec::new();
+                if let Display::Items(shown) = display {
+                    for shown in shown {
+                        let Shown::Update(ThreadItem::ToolCall { run, .. }) = shown else { continue };
+                        let Some(call_id) = run.call_id.as_deref() else { continue };
+                        let assistant_iid = self.committed_call_records.get(call_id).cloned().or_else(|| {
+                            self.acked
+                                .shown_for(match shown {
+                                    Shown::Item(item) | Shown::Update(item) => item,
+                                })
+                                .and_then(|item| match &*item {
+                                    ThreadItem::ToolCall { meta, .. } => meta
+                                        .ext
+                                        .get("historyPosition")
+                                        .and_then(Value::as_str)
+                                        .and_then(|pos| pos.rsplit_once(':').map(|(iid, _)| iid.to_owned())),
+                                    _ => None,
+                                })
+                        });
+                        if let Some(iid) = assistant_iid
+                            && !re_read.contains(&iid)
+                        {
+                            re_read.push(iid);
+                        }
+                    }
+                }
+                if re_read.is_empty() {
+                    self.unit_job(UnitJob::Record(amend.iid.as_str().to_owned()));
+                } else {
+                    for iid in re_read {
+                        self.unit_job(UnitJob::Record(iid));
+                    }
+                }
+            }
             Record::Compacted(compacted) => {
                 // The divider is an occurrence of its own at the compaction's record, sent before anything committed
                 // after it; a rewrite that lists none adds no occurrence.
@@ -243,7 +279,15 @@ impl SessionActor {
             Record::Rewind(rewind) => {
                 let cut = rewind.to_ordinal;
                 self.provisional_tool_identities.clear();
-                self.committed_tool_calls.retain(|_, ord| *ord < cut);
+                self.committed_tool_calls.retain(|call_id, ord| {
+                    if *ord < cut {
+                        true
+                    } else {
+                        self.detached.remove(call_id);
+                        false
+                    }
+                });
+                self.committed_call_records.retain(|call_id, _| self.committed_tool_calls.contains_key(call_id));
                 if !self.calls.is_empty() {
                     Arc::make_mut(&mut self.calls).reread();
                 }

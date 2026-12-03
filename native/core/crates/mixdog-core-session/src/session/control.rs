@@ -47,6 +47,13 @@ pub(crate) enum Ctl {
     Released {
         call_id: String,
     },
+    /// Replaces the provisional background-handoff tool row `result_iid` of detached call `call_id` with its final
+    /// stored tool-result body once the background call finishes.
+    SettleDetachedResult {
+        call_id: String,
+        result_iid: String,
+        body: Value,
+    },
     /// A Stop with no published run: the actor stops whatever the session's busy span holds (a start, a settlement, a
     /// compaction) through its owner and says what it found.
     StopBusy(tokio::sync::oneshot::Sender<BusyStop>),

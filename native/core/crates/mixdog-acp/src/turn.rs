@@ -383,6 +383,8 @@ struct LaunchedResult {
     row: ItemCommit,
     /// Loaded `<skill>` bodies returned by `Skill` / `skill_view` calls, committed as sourced `Source::Skill` rows.
     skill_bodies: Vec<String>,
+    /// Signaled once `row` is durably committed, so a detached background task amends it strictly after commit.
+    committed: Option<tokio::sync::oneshot::Sender<()>>,
     reply: Option<LaunchedAnswer>,
 }
 
@@ -450,6 +452,11 @@ fn image_output_for<'a>(session: &AgentSession, fit: &'a dyn mixdog_core_api::do
     }
 }
 
+fn is_user_input_tool(name: &str, arguments: &Value) -> bool {
+    let target = if name == "call_tool" { arguments.get("name").and_then(Value::as_str).map_or(name, mixdog_js::js_trim) } else { name };
+    matches!(target, "ask_user" | "handoff_user")
+}
+
 impl Launch {
     /// Runs the call until `due` where there is one, its tool's own hold ending by then, and hands the turn its result
     /// row and answer: its result; for a call not over by then, or one the turn ends without, the answer that it goes
@@ -470,7 +477,7 @@ impl Launch {
         };
         let image_output = image_output_for(&session, fit.as_ref());
         let artifacts = calls.artifacts();
-        let (row, skill_bodies, answer, handed_off, aborted) = match over {
+        let (row, skill_bodies, committed, answer, handed_off, aborted) = match over {
             Ok(outcome) => {
                 let skill_bodies = if is_skill_call(&ask.name, &ask.arguments) {
                     outcome.follow_ups.iter().filter(|text| text.trim_start().starts_with("<skill>")).cloned().collect()
@@ -480,21 +487,40 @@ impl Launch {
                 let fallback = crate::runs::NoAttachments;
                 let attachments: &dyn crate::runs::Attachments = attachments.as_deref().unwrap_or(&fallback);
                 let answer = crate::mcp::rendered(&outcome, &ask.name, image_output, attachments, artifacts.as_deref()).await;
-                (rows::tool_message(new_item_id(), &outcome.message), skill_bodies, answer, false, false)
+                (rows::tool_message(new_item_id(), &outcome.message), skill_bodies, None, answer, false, false)
             }
             Err(Some(text)) => {
                 drop(running);
-                (rows::tool_result(new_item_id(), &id, text.to_owned(), true, None), Vec::new(), crate::mcp::result_text(text.to_owned(), true), false, true)
+                (
+                    rows::tool_result(new_item_id(), &id, text.to_owned(), true, None),
+                    Vec::new(),
+                    None,
+                    crate::mcp::result_text(text.to_owned(), true),
+                    false,
+                    true,
+                )
             }
             Err(None) => {
                 calls.let_go(&id).await;
-                let task = keep(&handover, &cwd, &ask.name, (calls, id.clone()), (image_output, fit.clone()), attachments, artifacts, running);
+                let result_iid = new_item_id();
+                let (committed_tx, pending) = if is_user_input_tool(&ask.name, &ask.arguments) {
+                    let (tx, rx) = tokio::sync::oneshot::channel();
+                    (Some(tx), Some((result_iid.clone(), rx)))
+                } else {
+                    (None, None)
+                };
+                let task = keep(&handover, &cwd, &ask.name, (calls, id.clone(), pending), (image_output, fit.clone()), attachments, artifacts, running);
                 session.keep_call(ask.name.clone(), ask.arguments.clone(), task.clone());
                 let text = crate::mcp::kept(&ask.name, &task);
-                (rows::tool_result(new_item_id(), &id, text.clone(), false, None), Vec::new(), crate::mcp::result_text(text, false), true, false)
+                let row = if committed_tx.is_some() {
+                    rows::tool_result_pending(result_iid, &id, text.clone())
+                } else {
+                    rows::tool_result(result_iid, &id, text.clone(), false, None)
+                };
+                (row, Vec::new(), committed_tx, crate::mcp::result_text(text, false), true, false)
             }
         };
-        let _ = ended.send(LaunchedResult { row, skill_bodies, reply: Some(LaunchedAnswer { ask, answer, due, handed_off, aborted }) });
+        let _ = ended.send(LaunchedResult { row, skill_bodies, committed, reply: Some(LaunchedAnswer { ask, answer, due, handed_off, aborted }) });
     }
 }
 
@@ -507,7 +533,7 @@ fn keep(
     handed: &Handover,
     cwd: &str,
     tool: &str,
-    (calls, id): (Arc<HandedCalls>, String),
+    (calls, id, pending): (Arc<HandedCalls>, String, Option<(ItemId, tokio::sync::oneshot::Receiver<()>)>),
     (image_output, fit): (crate::mcp::ImageOutput<'_>, Arc<dyn mixdog_core_api::domain::ext::ToolImageFitter>),
     attachments: Option<Arc<dyn crate::runs::Attachments>>,
     artifacts: Option<Arc<dyn mixdog_agent::offload::ArtifactStore>>,
@@ -529,6 +555,15 @@ fn keep(
     };
     let started = handed.tools.tasks().start(job, move |_| async move {
         let ended = call.await;
+        if let Some((result_iid, committed_rx)) = pending
+            && committed_rx.await.is_ok()
+        {
+            let body = match &ended {
+                Ok(ended) => rows::tool_message(result_iid.clone(), &ended.message).body,
+                Err(_) => rows::tool_result(result_iid.clone(), &id, "Cancelled".to_owned(), true, None).body,
+            };
+            calls.settle_detached_result(&id, result_iid.as_str(), body).await;
+        }
         calls.released(&id).await;
         let image_output = crate::mcp::ImageOutput { supports_images, max_raw_bytes, max_inline_text_bytes, fit: fit.as_ref() };
         let fallback = crate::runs::NoAttachments;
@@ -1611,6 +1646,9 @@ impl Reply<'_> {
         self.context.mark(|progress, now| progress.tool_call(None, now));
         let mut stored = self.commit_result(finished.row).await;
         if stored.is_ok() {
+            if let Some(committed) = finished.committed {
+                let _ = committed.send(());
+            }
             for body in finished.skill_bodies {
                 if let Err(err) = self.commit_result(rows::skill_body(new_item_id(), body)).await {
                     stored = Err(err);
@@ -1693,7 +1731,11 @@ impl Reply<'_> {
         while let Ok(finished) = rows.try_recv() {
             self.running = self.running.saturating_sub(1);
             self.result_told(finished.row.body.get("uiDiff").and_then(Value::as_str).map(str::to_owned));
-            let _ = surface.commit(finished.row).await;
+            if surface.commit(finished.row).await.is_ok()
+                && let Some(committed) = finished.committed
+            {
+                let _ = committed.send(());
+            }
             for body in finished.skill_bodies {
                 let _ = surface.commit(rows::skill_body(new_item_id(), body)).await;
             }
@@ -1803,7 +1845,7 @@ impl Reply<'_> {
                             Some(written) => rows::tool_message(new_item_id(), &written.message),
                             None => rows::tool_result(new_item_id(), &id, text, false, None),
                         };
-                        let _ = ended.send(LaunchedResult { row, skill_bodies: Vec::new(), reply: None });
+                        let _ = ended.send(LaunchedResult { row, skill_bodies: Vec::new(), committed: None, reply: None });
                     }),
                 ));
                 Ok(())
@@ -2831,6 +2873,7 @@ mod tests {
         let finished = LaunchedResult {
             row: rows::tool_result(new_item_id(), "call-1", "read ran".to_owned(), false, None),
             skill_bodies: Vec::new(),
+            committed: None,
             reply: Some(LaunchedAnswer {
                 ask,
                 answer: crate::mcp::result_text("read ran".into(), false),
@@ -4453,5 +4496,16 @@ mod tests {
         assert!(
             matches!(reply.mid_turn_compact, Some(MidTurnCompact::Trigger { due, effective_window: 256_000 }) if due.trigger == 256_000 && due.used == 256_400)
         );
+    }
+
+    #[test]
+    fn user_input_tool_detection_covers_direct_and_bridged_calls() {
+        assert!(is_user_input_tool("ask_user", &json!({})));
+        assert!(is_user_input_tool("handoff_user", &json!({})));
+        assert!(is_user_input_tool("call_tool", &json!({ "name": "ask_user", "arguments": {} })));
+        assert!(is_user_input_tool("call_tool", &json!({ "name": "handoff_user", "arguments": {} })));
+        assert!(is_user_input_tool("call_tool", &json!({ "name": "handoff_user ", "arguments": {} })));
+        assert!(!is_user_input_tool("shell", &json!({})));
+        assert!(!is_user_input_tool("call_tool", &json!({ "name": "browser", "arguments": {} })));
     }
 }

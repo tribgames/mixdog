@@ -34,6 +34,7 @@ use super::user_text::user_display_text;
 mod transcript_boundary;
 #[path = "transcript_convert.rs"]
 mod transcript_convert;
+pub(super) use transcript_convert::tool_result_update;
 #[path = "transcript_divider.rs"]
 mod transcript_divider;
 #[path = "transcript_live.rs"]

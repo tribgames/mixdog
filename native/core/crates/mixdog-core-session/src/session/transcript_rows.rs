@@ -487,7 +487,10 @@ fn owner_session_id(id: &str) -> bool {
     (1..=128).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b':' | b'-'))
 }
 
-fn result_fact(message: &Value) -> Option<ResultFact> {
+pub(super) fn result_fact(message: &Value) -> Option<ResultFact> {
+    if message.pointer("/meta/backgroundPending").and_then(Value::as_bool) == Some(true) {
+        return None;
+    }
     let call_id = match message.get("tool_call_id") {
         Some(Value::String(id)) if !id.is_empty() => id.clone(),
         _ => message.get("toolCallId").and_then(Value::as_str).unwrap_or_default().to_owned(),

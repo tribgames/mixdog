@@ -145,6 +145,10 @@ impl ApprovalGate for JudgedAsks {
     async fn released(&self, call_id: &str) {
         self.inner.released(call_id).await;
     }
+
+    async fn settle_detached_result(&self, call_id: &str, result_iid: &str, body: serde_json::Value) {
+        self.inner.settle_detached_result(call_id, result_iid, body).await;
+    }
 }
 
 /// A call under judgement, for as long as it is judged.
@@ -581,6 +585,12 @@ impl HandedCalls {
     /// the person is closed.
     pub async fn released(&self, call_id: &str) {
         self.asks.released(call_id).await;
+    }
+
+    /// Replaces the provisional background-handoff tool row `result_iid` of detached call `call_id` with its final
+    /// stored tool-result body before the call is released.
+    pub async fn settle_detached_result(&self, call_id: &str, result_iid: &str, body: serde_json::Value) {
+        self.asks.settle_detached_result(call_id, result_iid, body).await;
     }
 
     /// The session's answer to a call of its tool `name` that is not run here (an outside agent runs the same kind of

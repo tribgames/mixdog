@@ -442,6 +442,17 @@ pub fn tool_result(iid: ItemId, call: &str, text: String, failed: bool, diff: Op
     commit(iid, "tool", row_of(&message))
 }
 
+/// Provisional tool row for a user-input call (`ask_user`, `handoff_user`) handed off to a background task: paired in
+/// model history, yet skipped by transcript result projection until the background call amends it with its real result.
+pub fn tool_result_pending(iid: ItemId, call: &str, text: String) -> ItemCommit {
+    let message = AgentMessage::tool_text(call, text, ToolKind::Normal);
+    let mut body = row_of(&message);
+    if let Some(obj) = body.as_object_mut() {
+        obj.insert("meta".into(), json!({ "backgroundPending": true }));
+    }
+    commit(iid, "tool", body)
+}
+
 /// The tool row of a call Mixdog's own pipeline ran: the loop's tool message as it is, with its card diff and timing.
 pub fn tool_message(iid: ItemId, message: &AgentMessage) -> ItemCommit {
     commit(iid, "tool", row_of(message))

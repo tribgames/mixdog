@@ -397,6 +397,13 @@ fn result_update(fact: ResultFact, ctx: &Ctx<'_>) -> ThreadItem {
     }
 }
 
+/// Projects a stored `role: "tool"` message body into the `ThreadItem::ToolCall` update that settles its call card.
+pub(in crate::session) fn tool_result_update(body: &Value) -> Option<ThreadItem> {
+    let fact = super::transcript_rows::result_fact(body)?;
+    let ctx = Ctx { turn: None, message: Some(body), counts_prompt: false, source: None };
+    Some(result_update(fact, &ctx))
+}
+
 /// `roomRowTargets`: a row's addressees as ids and names, from lists or the single strings
 /// older rows were stored with.
 fn room_targets(room: &Value) -> Vec<(String, String)> {

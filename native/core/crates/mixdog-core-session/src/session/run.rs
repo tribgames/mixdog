@@ -1419,4 +1419,8 @@ impl ApprovalGate for RunPort {
     async fn released(&self, call_id: &str) {
         let _ = self.ctl.send(Ctl::Released { call_id: call_id.to_owned() }).await;
     }
+
+    async fn settle_detached_result(&self, call_id: &str, result_iid: &str, body: Value) {
+        let _ = self.ctl.send(Ctl::SettleDetachedResult { call_id: call_id.to_owned(), result_iid: result_iid.to_owned(), body }).await;
+    }
 }

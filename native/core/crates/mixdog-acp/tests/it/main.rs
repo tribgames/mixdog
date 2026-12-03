@@ -335,6 +335,8 @@ struct Recorded {
     dropped_asks: std::sync::atomic::AtomicUsize,
     /// The calls gone on in the background that ended, by id, as the approvals heard of each.
     released: Mutex<Vec<String>>,
+    /// Detached user-input calls whose provisional tool row was settled with a final result body before release.
+    settled: Mutex<Vec<(String, String, Value)>>,
     /// The turn's own surface refuses a call's result row and stops the turn with this token; the closing one takes it.
     stops_at_result: Mutex<Option<CancellationToken>>,
     /// Queued mid-turn user messages and task notifications visible to `peek_steers`, removed only on `commit_steers`.
@@ -3085,13 +3087,14 @@ impl Tool for Slow {
     }
 
     async fn call(&self, ctx: &ToolContext, arguments: Value) -> ToolOutcome {
-        self.ran.lock().unwrap().push((ctx.thread_id.clone(), SLOW.to_owned(), arguments.clone()));
+        let name = self.spec.name.as_str();
+        self.ran.lock().unwrap().push((ctx.thread_id.clone(), name.to_owned(), arguments.clone()));
         if let Some(port) = arguments.get("readyPort").and_then(Value::as_u64).and_then(|port| u16::try_from(port).ok()) {
             let _ = tokio::net::TcpStream::connect(("127.0.0.1", port)).await;
         }
         self.release.acquire().await.expect("the test's release").forget();
         // A call that asks for silence ends with no output.
-        let mut parts = if arguments["silent"] == true { Vec::new() } else { vec![ToolPart::Text(format!("{SLOW} ended with {arguments}"))] };
+        let mut parts = if arguments["silent"] == true { Vec::new() } else { vec![ToolPart::Text(format!("{name} ended with {arguments}"))] };
         // A call that asks for a picture ends with one.
         if arguments["picture"] == true {
             parts.push(ToolPart::Image {
@@ -3220,6 +3223,12 @@ impl ApprovalGate for Cards {
 
     async fn released(&self, call_id: &str) {
         self.0.0.released.lock().unwrap().push(call_id.to_owned());
+        self.0.0.changed.notify_waiters();
+    }
+
+    async fn settle_detached_result(&self, call_id: &str, result_iid: &str, body: Value) {
+        self.0.0.settled.lock().unwrap().push((call_id.to_owned(), result_iid.to_owned(), body));
+        self.0.0.changed.notify_waiters();
     }
 }
 
@@ -3296,6 +3305,7 @@ impl Tools {
         let mut set: Vec<Arc<dyn Tool>> =
             DIRECT_TOOLS.iter().chain(&[DEFERRED_TOOL]).map(|name| Arc::new(Echo { spec: spec(name), ran: ran.clone() }) as Arc<dyn Tool>).collect();
         set.push(Arc::new(Slow { spec: spec(SLOW), ran: ran.clone(), release: release.clone() }));
+        set.push(Arc::new(Slow { spec: spec("ask_user"), ran: ran.clone(), release: release.clone() }));
         set.push(Arc::new(task_tool(logs.path(), &board)));
         set.push(Arc::new(LoadTool::new(pool.clone())));
         set.push(Arc::new(CallTool::new(pool.clone(), pool)));
@@ -3786,6 +3796,56 @@ async fn a_call_still_running_near_the_agents_deadline_goes_on_as_a_task_whose_e
     let got = completed_text(&end);
     assert!(got.starts_with(&format!("result:background task\ntask_id: {task}\nsurface: tool\ntool: {SLOW}\nstatus: completed\n")), "{got}");
     assert!(got.ends_with(r#"slow ended with {"step":1}"#), "{got}");
+}
+
+/// When `ask_user` hits `mcp_call_deadline` and hands off to a background task, its provisional tool row carries
+/// `meta.backgroundPending: true` so the transcript keeps the question card open; once the background call finishes,
+/// `settle_detached_result` amends that exact provisional row id with the real result before releasing the call.
+#[tokio::test]
+async fn backgrounded_ask_user_marks_pending_and_settles_provisional_row_on_completion() {
+    let (world, tools) = handing_in(World::build(&[], |preset, _| preset.quirks.mcp_call_deadline = Some(Duration::from_secs(2))));
+    let surface = Surface::default();
+    let end = tools.prompt(&world, &surface, r#"tool ask_user {"question":"Push now?"}"#).await;
+    let told = completed_text(&end).strip_prefix("result:").expect("an answer that is no error").to_owned();
+    let task = told.lines().find_map(|line| line.strip_prefix("task_id: ")).expect("the task").to_owned();
+    assert_eq!(told, mixdog_acp::mcp::kept("ask_user", &task));
+
+    let commits: Vec<ItemCommit> = surface
+        .events()
+        .into_iter()
+        .filter_map(|event| match event {
+            Event::Commit(item) => Some(item),
+            _ => None,
+        })
+        .collect();
+    let provisional =
+        commits.iter().find(|item| item.body["role"] == "tool" && item.body["content"] == json!(told)).expect("provisional ask_user tool row committed");
+    assert_eq!(provisional.body["meta"]["backgroundPending"], json!(true), "provisional ask_user row must mark backgroundPending");
+    assert!(surface.0.settled.lock().unwrap().is_empty(), "must not settle before background ask_user completes");
+
+    tools.release.add_permits(1);
+    within("ask_user background end", AgentTasks::settled(&tools.board, &task)).await;
+    within("ask_user settled and released", async {
+        loop {
+            let changed = surface.0.changed.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            if !surface.0.settled.lock().unwrap().is_empty() && !surface.0.released.lock().unwrap().is_empty() {
+                return;
+            }
+            changed.await;
+        }
+    })
+    .await;
+
+    let settled = surface.0.settled.lock().unwrap().clone();
+    assert_eq!(settled.len(), 1, "exactly one detached settlement expected: {settled:?}");
+    let (call_id, result_iid, body) = &settled[0];
+    assert_eq!(result_iid.as_str(), provisional.iid.as_str(), "settlement targets the exact provisional row iid");
+    assert_eq!(call_id.as_str(), provisional.body["toolCallId"].as_str().expect("toolCallId"));
+    assert_eq!(body["content"], json!(r#"ask_user ended with {"question":"Push now?"}"#));
+    assert!(body.get("meta").and_then(|meta| meta.get("backgroundPending")).is_none(), "settled body clears backgroundPending: {body}");
+    assert!(surface.0.released.lock().unwrap().contains(call_id), "call released after settlement");
 }
 
 /// A call gone on as a background task holds nothing the turn's later calls need: the calls the agent makes after it in

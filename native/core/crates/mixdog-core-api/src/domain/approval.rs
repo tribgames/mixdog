@@ -9,6 +9,7 @@ use async_trait::async_trait;
 use mixdog_protocol::ApprovalPayload;
 use mixdog_protocol::ApprovalRemember;
 use mixdog_protocol::ApprovalResolution;
+use mixdog_protocol::JsonValue;
 use mixdog_protocol::ThreadId;
 
 use crate::ids::Method;
@@ -145,4 +146,8 @@ pub trait ApprovalGate: Send + Sync {
     /// The call `call_id` the run let go of ([`Self::let_go`]) has ended, however it ended (a cancel of it included): what
     /// it still asks is closed for the person, and it asks nothing more. A gate of no run ignores it.
     async fn released(&self, _call_id: &str) {}
+
+    /// Replaces the provisional background-handoff tool row `result_iid` of detached call `call_id` with its final
+    /// stored tool-result body once the background call finishes. A gate of no run ignores it.
+    async fn settle_detached_result(&self, _call_id: &str, _result_iid: &str, _body: JsonValue) {}
 }
