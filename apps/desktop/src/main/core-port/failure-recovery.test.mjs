@@ -207,7 +207,15 @@ test('a block ends when the process it stood on has gone, before the core serves
   reports.attempt().failed(
     Object.assign(new Error('core is not ready: the data directory is held by an earlier process (pid 41)'), {
       coreDiscovery: null,
-      coreBlocked: { pid: 41, kind: 'waitExit', image: null, commandLine: null, releasable: false, legacy: true, retire: null },
+      coreBlocked: {
+        pid: 41,
+        kind: 'waitExit',
+        image: null,
+        commandLine: null,
+        releasable: false,
+        legacy: true,
+        retire: null,
+      },
       coreBlockedAccess: { core: null, legacy: null },
     })
   );

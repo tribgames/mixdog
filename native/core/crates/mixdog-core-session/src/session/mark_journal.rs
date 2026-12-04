@@ -327,9 +327,7 @@ impl MarksOnDisk {
         }
 
         let planned: Vec<(Vec<u64>, PendingMark)> = {
-            let any_settled = groups
-                .values()
-                .any(|ids| ids.iter().any(|id| state.marks.get(id).is_some_and(|record| !record.disk.settled.is_empty())));
+            let any_settled = groups.values().any(|ids| ids.iter().any(|id| state.marks.get(id).is_some_and(|record| !record.disk.settled.is_empty())));
             let adj = if any_settled { carry_adjacency(&state.carries) } else { HashMap::new() };
             let mut planned = Vec::with_capacity(groups.len());
             for (values, ids) in groups {
@@ -2489,16 +2487,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let pending_dir = dir.path().join("sensitive/pending");
         std::fs::create_dir_all(&pending_dir).unwrap();
-        std::fs::write(
-            pending_dir.join("0.json"),
-            serde_json::to_vec(&json!({ "origin": "s-a", "values": ["482913"], "sessions": { "s-a": 1 } })).unwrap(),
-        )
-        .unwrap();
-        std::fs::write(
-            pending_dir.join("1.json"),
-            serde_json::to_vec(&json!({ "origin": "s-a", "values": ["482913"], "sessions": { "s-a": 1 } })).unwrap(),
-        )
-        .unwrap();
+        std::fs::write(pending_dir.join("0.json"), serde_json::to_vec(&json!({ "origin": "s-a", "values": ["482913"], "sessions": { "s-a": 1 } })).unwrap())
+            .unwrap();
+        std::fs::write(pending_dir.join("1.json"), serde_json::to_vec(&json!({ "origin": "s-a", "values": ["482913"], "sessions": { "s-a": 1 } })).unwrap())
+            .unwrap();
 
         let journal = MarksOnDisk::new(dir.path());
         let _ = journal.load().unwrap();

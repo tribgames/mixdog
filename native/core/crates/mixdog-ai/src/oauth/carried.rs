@@ -1486,11 +1486,7 @@ pub struct Lease {
 
 impl Lease {
     fn of(registry: &Arc<Registry>, values: &[String]) -> Self {
-        let values = if values.iter().any(|value| value.trim().len() >= WHOLE_TOKEN_BELOW) {
-            registry.change(|book| book.lease(values))
-        } else {
-            Vec::new()
-        };
+        let values = if values.iter().any(|value| value.trim().len() >= WHOLE_TOKEN_BELOW) { registry.change(|book| book.lease(values)) } else { Vec::new() };
         Self { registry: registry.clone(), values }
     }
 }

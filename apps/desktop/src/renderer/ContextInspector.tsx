@@ -370,12 +370,7 @@ export function ContextInspector({
     }
     const row = rankedCategories.find((item) => item.key === key);
     if (!row) return '';
-    return [
-      t(row.label),
-      t('{{count}} items', { count: row.count }),
-      percentLabel(row.tokens),
-      shownTokens(row),
-    ]
+    return [t(row.label), t('{{count}} items', { count: row.count }), percentLabel(row.tokens), shownTokens(row)]
       .filter(Boolean)
       .join(' · ');
   };

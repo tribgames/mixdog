@@ -442,8 +442,7 @@ export function ContextBody({
     (inspection?.categories ?? categories).filter((category) => category.key !== 'host')
   );
   const measuredCategoryTotal = measuredCategories.reduce((sum, category) => sum + category.tokens, 0);
-  const unattributedTokens =
-    !agent && used != null && used > measuredCategoryTotal ? used - measuredCategoryTotal : 0;
+  const unattributedTokens = !agent && used != null && used > measuredCategoryTotal ? used - measuredCategoryTotal : 0;
   const barSegments =
     unattributedTokens > 0
       ? [...measuredCategories, { key: 'used', label: t('Unattributed'), tokens: unattributedTokens }]

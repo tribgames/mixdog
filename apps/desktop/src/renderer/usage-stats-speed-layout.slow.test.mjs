@@ -200,7 +200,8 @@ function buildSurface() {
       stdin: {
         resolveDir,
         loader: 'css',
-        contents: '@import "./font-faces.css"; @import "./ui/tokens.css"; @import "./styles.css"; @import "./desktop.css";',
+        contents:
+          '@import "./font-faces.css"; @import "./ui/tokens.css"; @import "./styles.css"; @import "./desktop.css";',
       },
       outfile: 'usage-stats-speed-layout.css',
       bundle: true,
@@ -472,7 +473,10 @@ const readTables = (page) =>
             name: first.textContent,
             plain: first.matches('.stats-model-cell:not([data-expanded])'),
             nameLines: new Set(textBoxes(first).map((r) => Math.round(r.top))).size,
-            nameWidth: first.clientWidth - Number.parseFloat(firstStyle.paddingLeft) - Number.parseFloat(firstStyle.paddingRight),
+            nameWidth:
+              first.clientWidth -
+              Number.parseFloat(firstStyle.paddingLeft) -
+              Number.parseFloat(firstStyle.paddingRight),
             words: words(first),
             cells: [...row.cells].map((cell) => ({
               text: visible(cell),
@@ -509,7 +513,8 @@ async function readCellNames(page, selector) {
 }
 
 const overlaps = (a, b) =>
-  Math.min(a.right, b.right) - Math.max(a.left, b.left) > 1 && Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 1;
+  Math.min(a.right, b.right) - Math.max(a.left, b.left) > 1 &&
+  Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 1;
 
 // A two-line row: its name or range on one line with the key figure, under
 // that figure's header, then every other figure on one second line, each behind
@@ -546,7 +551,10 @@ function assertTwoLineTable(table, names, label) {
     const shown = row.cells.filter((cell) => cell.width > 1);
     const second = row.cells.filter((cell, index) => cell.width > 1 && index !== 0 && index !== key);
     for (const cell of second) {
-      assert.ok(cell.top >= Math.max(name.bottom, keyCell.bottom) - 0.5, `${cell.text} sits under the first line: ${where}`);
+      assert.ok(
+        cell.top >= Math.max(name.bottom, keyCell.bottom) - 0.5,
+        `${cell.text} sits under the first line: ${where}`
+      );
       assert.notEqual(cell.mark, null, `${cell.text} has its column's mark: ${where}`);
     }
     const tops = second.map((cell) => cell.top);
@@ -601,7 +609,11 @@ test('on a phone each subscription row is exactly two lines, every figure named 
     for (const width of [320, 375, 390, 430, 681, 760]) {
       const label = `${language} at ${width}px`;
       await show(width);
-      assert.equal(await page.evaluate(() => document.documentElement.lang), language, `the catalog is loaded ${label}`);
+      assert.equal(
+        await page.evaluate(() => document.documentElement.lang),
+        language,
+        `the catalog is loaded ${label}`
+      );
       const tables = await readTables(page);
       const names = await cellNames(page);
       const [provider, history] = tables;

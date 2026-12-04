@@ -1037,11 +1037,7 @@ fn chat_and_responses_wires_send_model_max_output_tokens_and_prefer_recovery_ove
     assert_eq!(encode(chat.as_ref(), custom_only.clone())["max_tokens"], 12_000);
     assert_eq!(encode(responses.as_ref(), custom_only)["max_output_tokens"], 12_000);
 
-    let with_recovery = RequestOptions {
-        model_max_output_tokens: Some(12_000),
-        max_output_tokens_override: Some(32_000),
-        ..RequestOptions::default()
-    };
+    let with_recovery = RequestOptions { model_max_output_tokens: Some(12_000), max_output_tokens_override: Some(32_000), ..RequestOptions::default() };
     assert_eq!(encode(chat.as_ref(), with_recovery.clone())["max_tokens"], 32_000);
     assert_eq!(encode(responses.as_ref(), with_recovery)["max_output_tokens"], 32_000);
 

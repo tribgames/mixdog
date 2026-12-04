@@ -27,7 +27,10 @@ export interface EnsureCoreOptions {
   /** The ask of a core that still says it is starting once the ready time has passed (`pingCore` outside a test). */
   ping?(discovery: CoreState): Promise<CorePing>;
   /** Told each time what the core does before it serves changes (null when it ends or it does nothing), with the pid of the core boot the counts are of, while this waits for `serving`. */
-  onProgress?(progress: (RebuildProgress & { stage: 'migration' | 'rebuild' | 'legacy' }) | null, boot: number | null): void;
+  onProgress?(
+    progress: (RebuildProgress & { stage: 'migration' | 'rebuild' | 'legacy' }) | null,
+    boot: number | null
+  ): void;
   /** Asks the earlier version's daemon the file names to step aside (when no `retirement` is shared). */
   retireLegacy?(discovery: CoreState): Promise<LegacyAnswer | null>;
   /** What every attempt of one launcher knows of the earlier daemons it asked ([`legacyRetirement`]). */
@@ -48,7 +51,9 @@ export interface LegacyRetirement {
   ask(discovery: CoreState): Promise<LegacyRetirementRecord>;
   of(pid: number): Promise<LegacyRetirementRecord | null>;
 }
-export function legacyRetirement(retireLegacy?: (discovery: CoreState) => Promise<LegacyAnswer | null>): LegacyRetirement;
+export function legacyRetirement(
+  retireLegacy?: (discovery: CoreState) => Promise<LegacyAnswer | null>
+): LegacyRetirement;
 export function launchCore(options?: {
   bin?: string;
   env?: NodeJS.ProcessEnv;

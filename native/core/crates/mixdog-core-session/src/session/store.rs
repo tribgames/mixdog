@@ -5677,12 +5677,9 @@ mod cold_window_tests {
             };
             let h_content = format!("shared heir {CODE}");
             let c_title = format!("fork title {CODE}");
-            for (thread, title, content) in [
-                ("s-a", "a", "clean a"),
-                ("s-b", "b", "clean b"),
-                ("s-h", "h", h_content.as_str()),
-                ("s-c", c_title.as_str(), "child c"),
-            ] {
+            for (thread, title, content) in
+                [("s-a", "a", "clean a"), ("s-b", "b", "clean b"), ("s-h", "h", h_content.as_str()), ("s-c", c_title.as_str(), "child c")]
+            {
                 let session = commit(json!({"k":"session","v":2,"id":thread,"log_id":LOG_ID,"header":{"inline":{"title":title}}}));
                 let row = commit(json!({"k":"item","iid":"a","role":"user","form":"message","model":true,"visible":true,"refs":[],
                     "body":{"inline":{"role":"user","content":content}}}));

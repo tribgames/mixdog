@@ -471,9 +471,7 @@ function QuotaHistory({
                   </button>
                 </td>
                 <td aria-label={figureName(figures, t('Used'), used)}>{used}</td>
-                <td
-                  aria-label={figureName(figures, t('Maxed out'), estimated ? `${maxed} ${t('Estimated')}` : maxed)}
-                >
+                <td aria-label={figureName(figures, t('Maxed out'), estimated ? `${maxed} ${t('Estimated')}` : maxed)}>
                   {figures && <FigureMark mark={TimerOff} label={t('Maxed out')} />}
                   {/* A forecast reads as approximate: on a two-line row "≈" stands for the word. */}
                   {estimated && figures && (

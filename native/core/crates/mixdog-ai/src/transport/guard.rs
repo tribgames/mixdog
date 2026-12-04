@@ -461,7 +461,8 @@ mod tests {
         let _ = body_of(probe).await;
         assert!(!carried::registry().holds("x"));
 
-        let text_chunk: &'static [u8] = b"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"x\"}}\n\n";
+        let text_chunk: &'static [u8] =
+            b"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"x\"}}\n\n";
         let sig_chunk: &'static [u8] =
             b"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"signature_delta\",\"signature\":\"EqoBCgIYAhIM/x+abc123==\"}}\n\n";
         let stream = Guarded(Echo { chunks: vec![text_chunk, sig_chunk], location: "", fail_with: None, content_type: "text/event-stream", status: 200 });

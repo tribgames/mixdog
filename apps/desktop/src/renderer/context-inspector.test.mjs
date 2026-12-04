@@ -580,9 +580,7 @@ test('a measured usage above the category estimates fills the map to it and list
     measurement: { source: 'last_api_request', tokens: measured },
     inspection: { revision: 'gap', estimatedTokens: categorized, categories, entries: [] },
   };
-  await act(() =>
-    root.render(React.createElement(ContextBody, { status, snapshot: {}, request: async () => ({}) }))
-  );
+  await act(() => root.render(React.createElement(ContextBody, { status, snapshot: {}, request: async () => ({}) })));
   const cells = [...document.querySelectorAll('.context-block-map i')];
   const count = (key) => cells.filter((cell) => cell.dataset.contextKey === key).length;
   const occupied = cells.length - count('free');
