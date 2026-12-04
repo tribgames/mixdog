@@ -430,7 +430,7 @@ fn builder_over(dir: &tempfile::TempDir, env: Arc<dyn Environment>, http: Option
 async fn each_family_builds_under_its_own_id() {
     let dir = tempfile::tempdir().unwrap();
     let b = builder(&dir);
-    for name in ["anthropic", "openai", "gemini", "xai", "deepseek", "openrouter", "cursor-api"] {
+    for name in ["anthropic", "openai", "gemini", "xai", "deepseek", "openrouter", "stepfun", "cursor-api"] {
         assert_eq!(id_of(&b, name, json!({"enabled": true, "apiKey": "k"})).await, name);
     }
     let custom = json!({"type": "custom", "schemaVersion": 2, "name": "Custom", "protocol": "openai-chat", "baseURL": "http://localhost:1/v1/",

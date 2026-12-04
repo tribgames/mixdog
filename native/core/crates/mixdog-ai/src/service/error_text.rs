@@ -127,6 +127,7 @@ pub fn provider_display_name(provider: &str) -> String {
         "deepseek" | "deepseek-api" => "DeepSeek API",
         "opencode-go-oauth" | "opencode-go" => "OpenCode Go OAuth",
         "openrouter" => "OpenRouter",
+        "stepfun" => "StepFun",
         "mixdog-local" | "local-provider" => "Local Provider",
         "default" => "Default",
         _ => provider,

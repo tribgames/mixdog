@@ -5,12 +5,18 @@ export function usageNumber(value: unknown): number | null {
   return value === null || value === undefined || value === '' || !Number.isFinite(number) ? null : number;
 }
 
+export type UsageCurrency = 'USD' | 'CNY';
+
 // Keep cents for normal amounts and never round a positive micro-cost to zero.
 export function usageMoney(value: unknown): string {
+  return usageMoneyIn(value, 'USD');
+}
+
+export function usageMoneyIn(value: unknown, currency: UsageCurrency): string {
   const amount = usageNumber(value);
   if (amount === null) return '—';
-  if (amount > 0 && amount < 0.000001) return `<${uiCurrency(0.000001, 6)}`;
-  return uiCurrency(amount, moneyDigits(amount));
+  if (amount > 0 && amount < 0.000001) return `<${uiCurrency(0.000001, 6, currency)}`;
+  return uiCurrency(amount, moneyDigits(amount), currency);
 }
 
 function moneyDigits(amount: number): number {

@@ -405,12 +405,34 @@ fn idle_ttl(p: &Fields) -> Result<(), ErrorData> {
 /// The key of a provider and, for Vertex AI, its settings (`options`).
 fn save_provider_api_key(p: &Fields) -> Result<(), ErrorData> {
     let options = p.get("options");
-    // A Vertex AI gcloud login (ADC) save sends no secret at all.
+    let stepfun = p.get("providerId").and_then(Value::as_str) == Some("stepfun") && options.is_some();
+    // A Vertex AI gcloud login or a StepFun base-URL-only save sends no secret.
     let adc = options.and_then(|options| options.get("authMode")).and_then(Value::as_str) == Some("adc");
-    if !adc {
+    if !adc && !stepfun {
         secret(p.get("secret"), "provider secret")?;
     }
     let Some(options) = options else { return Ok(()) };
+    if stepfun {
+        let Value::Object(options) = options else { return Err(invalid("/options", "StepFun settings are invalid.")) };
+        if options.is_empty() {
+            return secret(p.get("secret"), "provider secret");
+        }
+        if options.len() != 1 || !options.contains_key("baseURL") {
+            return Err(invalid("/options", "StepFun settings only support baseURL."));
+        }
+        let base_url = options.get("baseURL").and_then(Value::as_str).map(|url| url.strip_suffix('/').unwrap_or(url)).unwrap_or_default();
+        if !matches!(
+            base_url,
+            "https://api.stepfun.ai/step_plan/v1" | "https://api.stepfun.ai/v1" | "https://api.stepfun.com/step_plan/v1" | "https://api.stepfun.com/v1"
+        ) {
+            return Err(invalid("/options/baseURL", "Unsupported StepFun base URL; use the exact global or China /v1 or /step_plan/v1 endpoint."));
+        }
+        match p.get("secret") {
+            Some(Value::String(text)) if js_trim(text).is_empty() || utf16_len(text) <= SECRET_MAX => {}
+            _ => return Err(invalid("/secret", "provider secret is invalid.")),
+        }
+        return Ok(());
+    }
     if p.get("providerId").and_then(Value::as_str) != Some("vertex-ai") {
         return Err(invalid("/options", "Provider settings are only supported for Vertex AI."));
     }

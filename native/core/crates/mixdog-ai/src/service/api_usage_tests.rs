@@ -148,6 +148,105 @@ impl Lookups {
 
 const KEY: [(&str, &str); 1] = [("DEEPSEEK_API_KEY", "deepseek-test-key")];
 
+const STEPFUN_PLAN: &str = r#"{"schema_version":1,"observed_at_ms":1796384207585,"scope":"personal_account","account":{"id":{"redacted":true}},"plan":{"state":"known","family":"token","name":"Token Plan Max Monthly","subscription":{"expires_at_ms":1798972983000}},"quota":{"state":"known","allowed":true,"reason":null,"windows":[],"credit_buckets":[{"type":"subscription","total":"20000000000","remaining":"19983340975","used_percent":0.083295125,"resets_at_ms":null,"expires_at_ms":1798972983000}]}}"#;
+
+fn stepfun_reply(url: &str, status: u16, text: &str) -> Reply {
+    Reply { url: url.to_owned(), status, text: text.to_owned(), fail: false, used: false }
+}
+
+async fn stepfun_lookups(base_url: &'static str, replies: Vec<Reply>) -> Lookups {
+    let mut lookups = lookups(replies, &[]);
+    lookups.vault.set("agent.stepfun.apiKey", "stepfun-test-key").await.unwrap();
+    let base_url = base_url.to_owned();
+    lookups.service = lookups.service.with_stepfun_base_url(Arc::new(move || Some(base_url.clone())));
+    lookups
+}
+
+#[tokio::test]
+async fn a_step_plan_lookup_reads_only_the_plan_endpoint() {
+    let l = stepfun_lookups("https://api.stepfun.ai/step_plan/v1", vec![stepfun_reply("https://api.stepfun.ai/step_plan/v1/usage", 200, STEPFUN_PLAN)]).await;
+    let snapshot = l.service.fetch("stepfun", false).await.unwrap().unwrap();
+    assert_eq!(snapshot["quotaWindows"][0]["usedPct"], 0.083295125);
+    assert_eq!(snapshot["quotaWindows"][0]["expiresAt"], 1798972983000i64);
+    assert!(snapshot["quotaWindows"][0].get("resetAt").is_none());
+    assert_eq!(l.asked(), 1);
+}
+
+#[tokio::test]
+async fn stepfun_balances_use_the_host_currency_and_never_probe_plan_on_payg() {
+    for (base, host, currency, field) in
+        [("https://api.stepfun.ai/v1", "api.stepfun.ai", "USD", "remainingUsd"), ("https://api.stepfun.com/v1", "api.stepfun.com", "CNY", "remainingAmount")]
+    {
+        let url = format!("https://{host}/v1/accounts");
+        let body = r#"{"object":"account","type":"prepaid","balance":12.34,"total_cash_balance":0,"total_voucher_balance":0}"#;
+        let l = stepfun_lookups(base, vec![stepfun_reply(&url, 200, body)]).await;
+        let snapshot = l.service.fetch("stepfun", false).await.unwrap().unwrap();
+        assert_eq!(snapshot["balance"][field], 12.34);
+        assert_eq!(snapshot["balance"]["currency"], currency);
+        if currency == "CNY" {
+            assert!(snapshot["balance"].get("remainingUsd").is_none());
+        }
+        assert_eq!(l.asked(), 1);
+    }
+}
+
+#[tokio::test]
+async fn stepfun_refusals_malformed_bodies_and_invalid_urls_are_unavailable_not_zero() {
+    for (base, url, status, body) in [
+        (
+            "https://api.stepfun.ai/step_plan/v1",
+            "https://api.stepfun.ai/step_plan/v1/usage",
+            401,
+            r#"{"error":{"message":"Incorrect API key provided","type":"invalid_api_key"}}"#,
+        ),
+        ("https://api.stepfun.ai/step_plan/v1", "https://api.stepfun.ai/step_plan/v1/usage", 404, "{}"),
+        ("https://api.stepfun.ai/step_plan/v1", "https://api.stepfun.ai/step_plan/v1/usage", 200, "{"),
+        ("https://api.stepfun.com/v1", "https://api.stepfun.com/v1/accounts", 403, "{}"),
+        ("https://example.com/v1", "https://example.com/v1", 200, "{}"),
+    ] {
+        let l = stepfun_lookups(base, vec![stepfun_reply(url, status, body)]).await;
+        let snapshot = l.service.fetch("stepfun", true).await.unwrap().unwrap();
+        assert!(snapshot["unavailable"]["message"].as_str().is_some_and(|m| !m.is_empty()), "{snapshot}");
+        assert!(snapshot.get("balance").is_none());
+        assert!(snapshot.get("quotaWindows").is_none());
+        assert!(l.service.cached("stepfun", true).await.is_none());
+        if base == "https://example.com/v1" {
+            assert_eq!(l.asked(), 0);
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_refused_stepfun_refresh_removes_the_previous_successful_reading() {
+    let l = stepfun_lookups(
+        "https://api.stepfun.ai/step_plan/v1",
+        vec![
+            stepfun_reply("https://api.stepfun.ai/step_plan/v1/usage", 200, STEPFUN_PLAN),
+            stepfun_reply("https://api.stepfun.ai/step_plan/v1/usage", 401, "{}"),
+            stepfun_reply("https://api.stepfun.ai/step_plan/v1/usage", 401, "{}"),
+        ],
+    )
+    .await;
+    l.service.fetch("stepfun", false).await.unwrap();
+    assert!(l.service.cached("stepfun", true).await.is_some());
+    let refused = l.service.fetch("stepfun", true).await.unwrap().unwrap();
+    assert!(refused.get("unavailable").is_some());
+    assert!(l.service.cached("stepfun", true).await.is_none());
+    let next = l.service.fetch("stepfun", false).await.unwrap().unwrap();
+    assert!(next.get("unavailable").is_some());
+    assert!(next.get("quotaWindows").is_none());
+}
+
+#[tokio::test]
+async fn changing_stepfun_base_url_invalidates_the_previous_reading() {
+    let mut l =
+        stepfun_lookups("https://api.stepfun.ai/step_plan/v1", vec![stepfun_reply("https://api.stepfun.ai/step_plan/v1/usage", 200, STEPFUN_PLAN)]).await;
+    l.service.fetch("stepfun", false).await.unwrap();
+    assert!(l.service.cached("stepfun", true).await.is_some());
+    l.service = l.service.with_stepfun_base_url(Arc::new(|| Some("https://api.stepfun.com/v1".to_owned())));
+    assert!(l.service.cached("stepfun", true).await.is_none());
+}
+
 #[tokio::test]
 async fn a_deepseek_lookup_sends_the_key_and_reports_the_dollar_balance_to_four_places() {
     let l = lookups(vec![reply(200, BALANCE)], &KEY);

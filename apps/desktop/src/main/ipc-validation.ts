@@ -1655,14 +1655,37 @@ function validateVertexSettings(settings: unknown, secret: unknown, adc: boolean
   }
 }
 
+const STEPFUN_BASE_URLS = new Set([
+  'https://api.stepfun.ai/step_plan/v1',
+  'https://api.stepfun.ai/v1',
+  'https://api.stepfun.com/step_plan/v1',
+  'https://api.stepfun.com/v1',
+]);
+
+function validateStepFunSettings(settings: unknown, secret: unknown): void {
+  const options = optionalPlainRecord(settings);
+  if (!options) throw new TypeError('StepFun settings are invalid.');
+  const keys = Object.keys(options);
+  if (keys.length === 0) { validateSecret(secret, 'provider secret'); return; }
+  if (keys.length !== 1 || keys[0] !== 'baseURL') throw new TypeError('StepFun settings only support baseURL.');
+  const value = options.baseURL;
+  if (typeof value !== 'string' || !STEPFUN_BASE_URLS.has(value.replace(/\/$/, ''))) {
+    throw new TypeError('Unsupported StepFun base URL; use the exact global or China /v1 or /step_plan/v1 endpoint.');
+  }
+  if (secret === '') return;
+  validateSecret(secret, 'provider secret');
+}
+
 function validateCredentialCapabilityArgs(capability: DesktopCapability, args: readonly unknown[]): void {
   // A Vertex AI gcloud login (ADC) save sends no secret at all.
   const vertexAdc = capability === 'saveProviderApiKey' && optionalPlainRecord(args[2])?.authMode === 'adc';
+  const stepFun = capability === 'saveProviderApiKey' && args[0] === 'stepfun' && args[2] !== undefined;
   if ((capability === 'saveProviderApiKey' || capability === 'authenticateProvider') && !vertexAdc) {
-    validateSecret(args[1], 'provider secret');
+    if (stepFun) validateStepFunSettings(args[2], args[1]);
+    else validateSecret(args[1], 'provider secret');
   }
-  if (capability === 'saveProviderApiKey' && args[2] !== undefined) {
-    if (args[0] !== 'vertex-ai') throw new TypeError('Provider settings are only supported for Vertex AI.');
+  if (capability === 'saveProviderApiKey' && args[2] !== undefined && !stepFun) {
+    if (args[0] !== 'vertex-ai') throw new TypeError('Provider settings are only supported for Vertex AI and StepFun.');
     validateVertexSettings(args[2], args[1], vertexAdc);
   }
   if (

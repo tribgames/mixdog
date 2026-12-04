@@ -17,6 +17,7 @@ use chrono::DateTime;
 use mixdog_js::slice_utf16;
 use serde_json::Map;
 use serde_json::Value;
+use serde_json::json;
 use sha2::Digest;
 use sha2::Sha256;
 
@@ -38,7 +39,7 @@ const LIVE_TTL_MS: i64 = 5 * 60_000;
 const STALE_TTL_MS: i64 = 60 * 60_000;
 /// Billing/usage reports cover the trailing 31 days.
 const USAGE_LOOKBACK_MS: i64 = 31 * 24 * 60 * 60_000;
-const FETCH_TIMEOUT: Duration = Duration::from_millis(6_500);
+pub(crate) const FETCH_TIMEOUT: Duration = Duration::from_millis(6_500);
 /// `JsonMemoryCache`'s default: the file is not read again inside a second.
 const MEMO_MS: i64 = 1_000;
 const OPENAI_USAGE_SESSION_KEY_ACCOUNT: &str = "agent.openai.usageSessionKey";
@@ -62,7 +63,7 @@ impl ApiError {
     }
 }
 
-type Lookup = Result<Option<Value>, ApiError>;
+pub(crate) type Lookup = Result<Option<Value>, ApiError>;
 
 pub struct ApiUsageService {
     http: Arc<dyn UsageHttp>,
@@ -73,13 +74,25 @@ pub struct ApiUsageService {
     data_dir: PathBuf,
     now: Arc<dyn Fn() -> i64 + Send + Sync>,
     memo: Mutex<Option<(i64, Value)>>,
+    stepfun_base_url: Arc<dyn Fn() -> Option<String> + Send + Sync>,
+}
+
+impl ApiUsageService {
+    pub fn with_stepfun_base_url(mut self, read: Arc<dyn Fn() -> Option<String> + Send + Sync>) -> Self {
+        self.stepfun_base_url = read;
+        self
+    }
+
+    fn stepfun_base_url(&self) -> String {
+        (self.stepfun_base_url)().unwrap_or_else(|| crate::providers::stepfun::DEFAULT_BASE_URL.to_owned())
+    }
 }
 
 fn cache_key(provider: &str) -> String {
     mixdog_js::js_trim(provider).to_lowercase()
 }
 
-fn object(pairs: Vec<(&str, Value)>) -> Value {
+pub(crate) fn object(pairs: Vec<(&str, Value)>) -> Value {
     Value::Object(pairs.into_iter().map(|(k, v)| (k.to_owned(), v)).collect())
 }
 
@@ -207,7 +220,17 @@ impl ApiUsageService {
         data_dir: PathBuf,
         now: Arc<dyn Fn() -> i64 + Send + Sync>,
     ) -> Self {
-        Self { http, keys, vault, env, io, data_dir, now, memo: Mutex::new(None) }
+        Self {
+            http,
+            keys,
+            vault,
+            env,
+            io,
+            data_dir,
+            now,
+            memo: Mutex::new(None),
+            stepfun_base_url: Arc::new(|| Some(crate::providers::stepfun::DEFAULT_BASE_URL.to_owned())),
+        }
     }
 
     fn now(&self) -> i64 {
@@ -279,6 +302,7 @@ impl ApiUsageService {
     async fn credential_digest(&self, id: &str) -> String {
         let parts: Vec<Option<String>> = match id {
             "deepseek" | "gemini" => vec![self.agent_key(id).await],
+            "stepfun" => vec![self.agent_key(id).await, Some(self.stepfun_base_url())],
             "openai" => vec![self.agent_key(id).await, self.usage_session_key().await],
             "anthropic" => vec![
                 self.env_text("ANTHROPIC_ADMIN_API_KEY"),
@@ -341,6 +365,33 @@ impl ApiUsageService {
         }
     }
 
+    async fn clear_cache(&self, provider: &str, digest: String) {
+        let (key, path, now) = (cache_key(provider), self.cache_path(), self.now());
+        let cleared: Arc<Mutex<Option<Value>>> = Arc::default();
+        let sink = cleared.clone();
+        let result = self
+            .io
+            .write_job(move |lane| {
+                update_json_atomic(lane, &path, |current| {
+                    let mut snapshots = current.as_ref().and_then(|c| c.get("snapshots")).and_then(Value::as_object).cloned().unwrap_or_default();
+                    let mut keys = current.as_ref().and_then(|c| c.get("keys")).and_then(Value::as_object).cloned().unwrap_or_default();
+                    if keys.get(&key).and_then(Value::as_str) == Some(digest.as_str()) {
+                        snapshots.remove(&key);
+                        keys.remove(&key);
+                    }
+                    let doc = json!({ "version": 1, "updatedAt": now, "snapshots": snapshots, "keys": keys });
+                    *sink.lock().unwrap_or_else(PoisonError::into_inner) = Some(doc.clone());
+                    doc
+                })
+            })
+            .await;
+        if result.is_ok()
+            && let Some(next) = cleared.lock().unwrap_or_else(PoisonError::into_inner).take()
+        {
+            *self.memo.lock().unwrap_or_else(PoisonError::into_inner) = Some((now, next));
+        }
+    }
+
     // one request
 
     /// `fetchJson`: the parsed body (null when empty or not JSON); a non-2xx answer is an error
@@ -358,7 +409,7 @@ impl ApiUsageService {
     fn unavailable(&self, provider: &str, error: &ApiError) -> Value {
         object(vec![
             ("provider", provider.into()),
-            ("source", "provider-api-unavailable".into()),
+            ("source", if provider == "stepfun" { "stepfun-unavailable" } else { "provider-api-unavailable" }.into()),
             ("unavailable", object(vec![("status", error.status.map_or(Value::Null, Value::from)), ("message", error_message(error).into())])),
             ("cachedAt", self.now().into()),
         ])
@@ -690,6 +741,15 @@ impl ApiUsageService {
         })
     }
 
+    async fn stepfun(&self) -> Lookup {
+        let Some(key) = self.agent_key("stepfun").await else { return Ok(None) };
+        let route = match crate::providers::stepfun::StepFunRoute::from_base_url(&self.stepfun_base_url()) {
+            Ok(route) => route,
+            Err(reason) => return Ok(Some(self.unavailable_message("stepfun", &reason))),
+        };
+        super::stepfun_usage::fetch_stepfun(self.http.as_ref(), &key, &route, self.now()).await
+    }
+
     // the entry point
 
     /// `fetchApiUsageSnapshot`.
@@ -701,6 +761,7 @@ impl ApiUsageService {
         let digest = self.credential_digest(&id).await;
         let looked_up = match id.as_str() {
             "deepseek" => self.deepseek().await,
+            "stepfun" => self.stepfun().await,
             "openai" => self.openai().await,
             "anthropic" => self.anthropic().await,
             "gemini" => self.gemini().await,
@@ -709,11 +770,18 @@ impl ApiUsageService {
         };
         let snapshot = match looked_up {
             Ok(snapshot) => snapshot,
-            Err(error) if error.refused() => return Ok(Some(self.unavailable(&id, &error))),
+            Err(error) if error.refused() => {
+                self.clear_cache(&id, digest).await;
+                return Ok(Some(self.unavailable(&id, &error)));
+            }
             Err(error) => return Err(error),
         };
         if let Some(snapshot) = &snapshot {
-            self.write_cache(&id, snapshot, digest).await;
+            if snapshot.get("unavailable").is_none() {
+                self.write_cache(&id, snapshot, digest).await;
+            } else {
+                self.clear_cache(&id, digest).await;
+            }
         }
         Ok(snapshot)
     }

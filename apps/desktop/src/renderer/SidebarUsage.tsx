@@ -21,6 +21,7 @@ import {
   type UsageRecord,
 } from './usage-dashboard-store';
 import { displayUsagePercent, usageToneClass } from './usage-percent';
+import { usageMoneyIn } from './usage-format';
 import { usageResetPresentation } from './usage-reset-time';
 import {
   usageResetSchedule as resetSchedule,
@@ -53,7 +54,21 @@ function quotaWindowKey(window: UsageRecord, index: number): string {
 }
 
 function subscriptionConnected(row: UsageRecord): boolean {
-  return row.authenticated === true || quotaWindows(row).length > 0;
+  return row.authenticated === true || quotaWindows(row).length > 0 || stepfunReading(row);
+}
+
+function stepfunUnavailable(row: UsageRecord): boolean {
+  return row.id === 'stepfun' && String(row.status || '').toLowerCase() === 'unavailable';
+}
+
+function stepfunBalance(row: UsageRecord): string | null {
+  if (row.id !== 'stepfun' || stepfunUnavailable(row)) return null;
+  if (row.currency === 'CNY') return number(row.remainingAmount) === null ? null : usageMoneyIn(row.remainingAmount, 'CNY');
+  return number(row.remainingUsd) === null ? null : usageMoneyIn(row.remainingUsd, 'USD');
+}
+
+function stepfunReading(row: UsageRecord): boolean {
+  return stepfunUnavailable(row) || stepfunBalance(row) !== null;
 }
 
 function resetExpiryText(value: unknown): string {
@@ -298,10 +313,9 @@ export function SidebarUsage({
   // never restarts the five-minute timer and never re-requests.
   useEffect(() => holdUsageDashboardCadence(api), [api]);
 
-  // A provider name or meter opens its own subscription usage: the name with
-  // that provider's first window, a meter with its window selected.
+  // A provider name or meter opens its own subscription usage, except StepFun's API quota, which has no history view.
   const quotaTrigger = (provider: string, window = '', account = '') => {
-    if (!onOpenStats) return {};
+    if (provider === 'stepfun' || !onOpenStats) return {};
     const open = () => {
       focusQuotaUsage({ provider, window, account });
       onOpenStats();
@@ -343,6 +357,7 @@ export function SidebarUsage({
     return windows.map((window, index) => {
       const percent = usedPercent(window);
       const resetAt = timestamp(window.resetAt);
+      const expiry = timestamp(window.expiresAt) === null ? '' : resetExpiryText(window.expiresAt);
       const windowKey = windowKeys[index];
       const resetPresentation = usageResetPresentation({
         percent,
@@ -355,6 +370,9 @@ export function SidebarUsage({
       const displayedPercent = displayUsagePercent(effectivePercent);
       const tone = usageToneClass(effectivePercent);
       const resetSentence = resetPresentation.resetTextOverride === null ? resetText(window.resetAt) : '';
+      const resetTiming = resetPresentation.resetTextOverride ?? resetText(window.resetAt);
+      const timing = [resetTiming, expiry].filter(Boolean).join(' · ');
+      const timingTitle = [resetSentence, expiry].filter(Boolean).join(' · ');
       return (
         <span
           className={`sidebar-usage-meter${tone}`}
@@ -362,7 +380,7 @@ export function SidebarUsage({
           {...quotaTrigger(provider, String(window.label || ''), account)}
         >
           <small title={windowLabel(window)}>{windowLabel(window)}</small>
-          <em title={resetSentence || undefined}>{resetPresentation.resetTextOverride ?? resetText(window.resetAt)}</em>
+          <em title={timingTitle || undefined}>{timing}</em>
           <b>{displayedPercent === null ? '—' : `${displayedPercent}%`}</b>
           <i>
             <i style={{ width: `${effectivePercent ?? 0}%` }} />
@@ -445,7 +463,11 @@ export function SidebarUsage({
               const checking = row.status === 'checking';
               const pool = accountPools.get(subscription.provider);
               const listedAccounts = expandableAccounts(pool);
-              const emptyUsageLabel = checking ? t('Loading usage…') : t('No usage limits to show');
+              const unavailable = subscription.provider === 'stepfun' && stepfunUnavailable(row);
+              const balance = subscription.provider === 'stepfun' ? stepfunBalance(row) : null;
+              let emptyUsageLabel = checking ? t('Loading usage…') : t('No usage limits to show');
+              if (!checking && unavailable) emptyUsageLabel = String(row.detail || '') || t('Unavailable');
+              else if (!checking && balance !== null) emptyUsageLabel = balance;
               // Only connected providers are listed, so a row here always
               // reads as connected and never as a first-load placeholder.
               if (!subscriptionConnected(row)) return null;
@@ -482,7 +504,7 @@ export function SidebarUsage({
                         }
                       />
                     )}
-                    {windows.length === 0 && !checking && <small>{t('Connected')}</small>}
+                    {windows.length === 0 && !checking && <small>{unavailable ? t('Unavailable') : t('Connected')}</small>}
                   </span>
                   {listedAccounts.length > 0 && accountsExpanded ? (
                     listedAccounts.map((account) => {

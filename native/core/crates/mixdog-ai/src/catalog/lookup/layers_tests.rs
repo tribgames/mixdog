@@ -27,7 +27,7 @@ impl Tables {
     }
 
     fn lookup(&self) -> Lookup<'_> {
-        Lookup { litellm: &self.litellm, models_dev: &self.models_dev, rosters: &self.rosters }
+        Lookup { litellm: &self.litellm, models_dev: &self.models_dev, rosters: &self.rosters, stepfun_base_url: None }
     }
 }
 
@@ -82,6 +82,38 @@ fn a_models_dev_row_gives_limits_prices_in_dollars_per_million_and_a_clean_displ
         (meta["supportsVision"].clone(), meta["supportsReasoning"].clone(), meta["supportsPromptCaching"].clone()),
         (json!(true), json!(true), json!(true))
     );
+}
+
+#[test]
+fn stepfun_metadata_and_prices_follow_the_saved_route() {
+    let tables = Tables::new(
+        json!({}),
+        json!({
+            "stepfun": { "models": { "step-5": { "id": "step-5", "cost": { "input": 1.0, "output": 2.0 } } } },
+            "stepfun-ai": { "models": { "step-5": { "id": "step-5", "cost": { "input": 3.0, "output": 4.0 } } } },
+            "stepfun-step-plan": { "models": { "step-5": { "id": "step-5", "limit": { "context": 1000 } } } },
+            "stepfun-ai-step-plan": { "models": { "step-5": { "id": "step-5", "limit": { "context": 2000 } } } }
+        }),
+        Vec::new(),
+    );
+    for (base, input, context) in [
+        ("https://api.stepfun.com/v1", Some(1.0), 0),
+        ("https://api.stepfun.ai/v1", Some(3.0), 0),
+        ("https://api.stepfun.com/step_plan/v1", None, 1000),
+        ("https://api.stepfun.ai/step_plan/v1", None, 2000),
+    ] {
+        let lookup = Lookup { litellm: &tables.litellm, models_dev: &tables.models_dev, rosters: &tables.rosters, stepfun_base_url: Some(base.to_owned()) };
+        let meta = lookup.lookup("step-5", "stepfun", None).unwrap();
+        match input {
+            Some(input) => assert!(close(&meta["inputCostPerM"], input)),
+            None => assert_eq!(meta["inputCostPerM"], Value::Null),
+        }
+        if context > 0 {
+            assert_eq!(meta["contextWindow"], context);
+        } else {
+            assert_eq!(meta["contextWindow"], Value::Null);
+        }
+    }
 }
 
 #[test]

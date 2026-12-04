@@ -77,7 +77,15 @@ fn api<'a>(snapshot: &'a Value, id: &str) -> &'a Value {
 fn the_api_rows_come_in_setup_order_and_an_empty_config_leaves_every_provider_off() {
     let snapshot = setup(&Fake::default(), json!({}));
     let ids: Vec<&str> = snapshot["api"].as_array().unwrap().iter().map(|row| row["id"].as_str().unwrap()).collect();
-    assert_eq!(ids, ["openrouter", "openai", "anthropic", "gemini", "vertex-ai", "deepseek", "xai"]);
+    assert_eq!(ids, ["openrouter", "openai", "anthropic", "gemini", "vertex-ai", "deepseek", "xai", "stepfun"]);
+    assert_eq!(
+        api(&snapshot, "stepfun"),
+        &json!({
+            "id": "stepfun", "name": "StepFun", "env": false, "url": "https://platform.stepfun.com", "group": "api", "type": "api-key",
+            "enabled": false, "authenticated": false, "stored": false, "envName": "STEPFUN_API_KEY", "status": "Off", "detail": "STEPFUN_API_KEY",
+            "baseURL": "https://api.stepfun.ai/step_plan/v1"
+        })
+    );
     assert_eq!(
         api(&snapshot, "openrouter"),
         &json!({

@@ -609,6 +609,23 @@ impl CompatProfile {
         }
     }
 
+    pub fn stepfun() -> Self {
+        Self {
+            id: "stepfun",
+            base_url: "https://api.stepfun.ai/step_plan/v1",
+            default_model: "step-5",
+            default_wire: Wire::Responses,
+            responses: ResponsesShape::Gateway,
+            wires: WireOffer { offered: &[Wire::Responses, Wire::Chat], preference: &[Wire::Responses, Wire::Chat], ..WireOffer::CHAT_ONLY },
+            headers: &[("Accept", "application/json")],
+            chat: ChatDialect::PLAIN,
+            credential: CredentialKind::StaticKey { reauth_on_401: true },
+            seed_models: &[],
+            listing: ListingRules::COMPAT,
+            retry: retry::unprofiled,
+        }
+    }
+
     pub fn opencode_go() -> Self {
         Self {
             id: "opencode-go-oauth",
