@@ -780,7 +780,8 @@ async fn a_signal_ends_the_run_with_its_code_and_the_records_nodes_exit_path_rea
 
 /// The folder of the run [`signalled_exec_child`] makes, set by the test that signals it.
 const SIGNALLED_EXEC_DIR: &str = "MIXDOG_TEST_SIGNALLED_EXEC_DIR";
-/// `close`: the child's turn ends and its session's close holds until the run has seen the signal; else its turn never ends.
+/// `close`: the child's turn ends and its session's close holds until the run has seen the signal; `close-held`: close stays
+/// held after the first signal and writes `signalled` once the run took it; else its turn never ends.
 const SIGNALLED_EXEC_HOLD: &str = "MIXDOG_TEST_SIGNALLED_EXEC_HOLD";
 
 /// Not a test of its own: a JSON exec with the process's signal handling, which the tests below signal. It does nothing in a
@@ -788,19 +789,31 @@ const SIGNALLED_EXEC_HOLD: &str = "MIXDOG_TEST_SIGNALLED_EXEC_HOLD";
 #[test]
 fn signalled_exec_child() {
     let Some(dir) = std::env::var_os(SIGNALLED_EXEC_DIR).map(PathBuf::from) else { return };
-    let held_close = std::env::var(SIGNALLED_EXEC_HOLD).as_deref() == Ok("close");
+    let hold = std::env::var(SIGNALLED_EXEC_HOLD).unwrap_or_default();
+    let held_close = matches!(hold.as_str(), "close" | "close-held");
     let turn = if held_close { Turn::Events(vec![assistant("done"), completed()]) } else { Turn::Hang };
     let launcher = FakeLauncher::new("sess_sigterm", vec![turn]);
     let mut signal = super::signals::install();
+    let mut keep_close_held = None;
     if held_close {
         let (seen, held) = oneshot::channel();
         *launcher.hold_close.lock().unwrap() = Some(CloseHold { closing: dir.join("closing"), seen: held });
         let first = signal.first;
-        signal.first = Box::pin(async move {
-            let arrived = first.await;
-            let _ = seen.send(());
-            arrived
-        });
+        if hold == "close" {
+            signal.first = Box::pin(async move {
+                let arrived = first.await;
+                let _ = seen.send(());
+                arrived
+            });
+        } else {
+            keep_close_held = Some(seen);
+            let signalled = dir.join("signalled");
+            signal.first = Box::pin(async move {
+                let arrived = first.await;
+                std::fs::write(signalled, b"").unwrap();
+                arrived
+            });
+        }
     }
     let host = Host {
         launcher: &launcher,
@@ -816,6 +829,7 @@ fn signalled_exec_child() {
     opts.json = true;
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
     let code = runtime.block_on(run_exec(opts, host, signal));
+    drop(keep_close_held);
     eprintln!("ORDER:{}", launcher.order.lock().unwrap().join(","));
     // The process ends with the run's code, as `mixdogd exec` does.
     std::process::exit(code);
@@ -845,14 +859,14 @@ impl Signalled {
 /// Runs [`signalled_exec_child`] with `hold`, sends it a SIGTERM once `ready` holds of its folder, and waits for its end,
 /// which the run's deadline and the forced exit a second after it bound.
 #[cfg(unix)]
-fn sigterm_exec(hold: &str, ready: impl Fn(&Path) -> bool) -> Signalled {
-    signal_exec(hold, ready, &[libc::SIGTERM])
+fn sigterm_exec(hold: &str, ready: fn(&Path) -> bool) -> Signalled {
+    signal_exec(hold, &[(ready, libc::SIGTERM)])
 }
 
-/// [`sigterm_exec`] with `signals`, sent one right after the other.
+/// [`sigterm_exec`] with `steps`, sending each signal once its readiness predicate holds.
 #[cfg(unix)]
 #[allow(clippy::disallowed_types, reason = "the test runs the exec in a process of its own to signal it")]
-fn signal_exec(hold: &str, ready: impl Fn(&Path) -> bool, signals: &[i32]) -> Signalled {
+fn signal_exec(hold: &str, steps: &[(fn(&Path) -> bool, i32)]) -> Signalled {
     use std::io::Read;
     use std::os::unix::process::ExitStatusExt;
     use std::process::Command;
@@ -871,18 +885,20 @@ fn signal_exec(hold: &str, ready: impl Fn(&Path) -> bool, signals: &[i32]) -> Si
         .spawn()
         .unwrap();
     let started_by = Instant::now() + Duration::from_secs(60);
-    while !ready(dir.path()) {
-        if let Some(status) = child.try_wait().unwrap() {
-            panic!("the exec ended before it was ready for the signal: {status}");
+    let mut root = None;
+    for &(ready, signal) in steps {
+        while !ready(dir.path()) {
+            if let Some(status) = child.try_wait().unwrap() {
+                panic!("the exec ended before it was ready for the signal: {status}");
+            }
+            assert!(Instant::now() < started_by, "the exec did not get ready for the signal");
+            std::thread::park_timeout(Duration::from_millis(10));
         }
-        assert!(Instant::now() < started_by, "the exec did not get ready for the signal");
-        std::thread::park_timeout(Duration::from_millis(10));
-    }
-    let root = std::fs::read_dir(dir.path().join("tmp")).unwrap().next().expect("the run's root").unwrap().path();
-    for &signal in signals {
+        root.get_or_insert_with(|| std::fs::read_dir(dir.path().join("tmp")).unwrap().next().expect("the run's root").unwrap().path());
         // SAFETY: signals the process this test started and has not reaped.
         assert_eq!(unsafe { libc::kill(libc::pid_t::try_from(child.id()).unwrap(), signal) }, 0);
     }
+    let root = root.expect("at least one signal step");
     let ended_by = Instant::now() + Duration::from_secs(30);
     let status = loop {
         if let Some(status) = child.try_wait().unwrap() {
@@ -932,9 +948,9 @@ fn a_sigterm_during_the_normal_shutdown_ends_the_run_with_143_after_its_one_clos
 #[cfg(unix)]
 #[test]
 fn a_second_signal_ends_the_exec_by_its_default_action() {
-    let ended = signal_exec("close", |dir| dir.join("closing").exists(), &[libc::SIGTERM, libc::SIGINT]);
+    let ended = signal_exec("close-held", &[(|dir| dir.join("closing").exists(), libc::SIGTERM), (|dir| dir.join("signalled").exists(), libc::SIGINT)]);
     assert_eq!(ended.code, None, "stderr: {}", ended.stderr);
-    assert!(matches!(ended.signal, Some(libc::SIGTERM | libc::SIGINT)), "{:?}", ended.signal);
+    assert_eq!(ended.signal, Some(libc::SIGINT), "stderr: {}", ended.stderr);
 }
 
 /// B-8 (a deliberate difference from Node): `--provider-config` defines the one custom provider, audited, its key read
