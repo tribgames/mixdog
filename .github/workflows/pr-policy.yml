@@ -10,7 +10,8 @@ on:
 
 permissions:
   issues: write
-  pull-requests: read
+  # A notice on a pull request is a pull-request comment: `issues: write` alone is refused.
+  pull-requests: write
 
 # One run per pull request at a time, so two events never post the same notice.
 concurrency:
