@@ -31,16 +31,17 @@ use mixdog_core_api::domain::provider::{ModelListing, WireRoute, WireRouteContex
 
 pub use crate::providers::key_source::ApiKeySource;
 
-/// Removes the request key, and any run of at least `min(8, len)` of its
-/// leading characters ("Incorrect API key provided: sk-abcd****"), from text
-/// a gateway echoed.
+/// Removes the request key, and any run of at least 8 of its leading characters
+/// ("Incorrect API key provided: sk-abcd****"), from text a gateway echoed. A key
+/// shorter than that is no credential, and removing it would rewrite ordinary words.
 pub fn redact_key(value: &str, key: &str) -> String {
-    if key.is_empty() {
+    const PREFIX: usize = 8;
+    if key.len() < crate::oauth::carried::WHOLE_TOKEN_BELOW {
         return value.to_owned();
     }
     let key: Vec<char> = key.chars().collect();
+    let min = key.len().min(PREFIX);
     let chars: Vec<char> = value.chars().collect();
-    let min = key.len().min(8);
     let mut out = String::with_capacity(value.len());
     let mut i = 0;
     while i < chars.len() {
@@ -345,6 +346,15 @@ mod site_tests {
     use crate::transport::site_probe::TimingOut;
     use crate::transport::site_probe::assert_thrown;
     use crate::transport::site_probe::assert_transport;
+
+    /// A placeholder key leaves a gateway's words alone; a real one, and its echoed prefix, is removed.
+    #[test]
+    fn a_short_key_is_not_removed_from_a_refusal() {
+        assert_eq!(redact_key("unexpected input", "x"), "unexpected input");
+        assert_eq!(redact_key("the test key was refused", "test"), "the test key was refused");
+        assert_eq!(redact_key("key é123456 refused", "é123456"), "key [redacted] refused");
+        assert_eq!(redact_key("Incorrect API key provided: sk-abcdefgh****", "sk-abcdefghijkl"), "Incorrect API key provided: [redacted]****");
+    }
 
     /// A model list whose endpoint never answers ends in a failure after its own timer, never hangs and never lists
     /// nothing.

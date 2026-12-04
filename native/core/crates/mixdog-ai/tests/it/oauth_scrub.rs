@@ -56,8 +56,10 @@ fn bearer_credentials_and_jwts_are_redacted_wherever_they_appear() {
 
 #[test]
 fn the_secret_values_the_caller_names_are_redacted_and_empty_ones_ignored() {
-    assert_eq!(scrub_oauth_secrets("the zzz value", &["zzz"]), "the [REDACTED] value");
-    assert_eq!(scrub_oauth_secrets("nothing here", &["", "zzz"]), "nothing here");
+    assert_eq!(scrub_oauth_secrets("the zzzz-zzzz value", &["zzzz-zzzz"]), "the [REDACTED] value");
+    assert_eq!(scrub_oauth_secrets("nothing here", &["", "zzzz-zzzz"]), "nothing here");
+    // A value too short to be a credential is left alone: redacting it would rewrite ordinary text.
+    assert_eq!(scrub_oauth_secrets("the zzz value", &["zzz"]), "the zzz value");
 }
 
 #[test]

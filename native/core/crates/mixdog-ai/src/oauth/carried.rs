@@ -21,9 +21,9 @@
 //! [`CARRIED_CAP`] such values.
 //!
 //! **What it costs.** Knowing a credential costs a handful of index entries per canonical form (below), never a structure
-//! rebuilt from all of them: a two-stage match. Each form is indexed by a fingerprint, its first eight bytes (a form shorter
-//! than that by itself, with its length); the scan of a text looks every eight-byte window of the view up in that index,
-//! and a hit is verified against the whole form, regenerated from the registry's value. The index is persistent ([`Trie`]):
+//! rebuilt from all of them: a two-stage match. Each form is indexed by a fingerprint, its first eight bytes; the scan of a
+//! text looks every eight-byte window of the view up in that index, and a hit is verified against the whole form,
+//! regenerated from the registry's value. The index is persistent ([`Trie`]):
 //! a scan takes the registry's current index in O(1) (one pointer, under a lock held for that copy alone) and scans it
 //! holding no lock, while a registration changes its own copy, paying the nodes on the paths of its own entries only, and
 //! publishes it the same way. Neither waits for the other: a registration never waits for a scan, and a scan of the next
@@ -38,9 +38,8 @@
 //! at the three byte alignments (padding optional). A credential holding a space is also looked for with `+` for the space,
 //! and one holding a `+` with a space for it (a form encoder's and decoder's reading of each other); the view itself keeps a
 //! `+` a `+`. A JWT credential's segments count one by one. A match redacts the whole
-//! source span it came from (`long%252Fkey%252Bvalue` becomes one `[REDACTED]`). A credential shorter than
-//! [`WHOLE_TOKEN_BELOW`] bytes counts only as a whole token (the bytes around it are not letters, digits, `_` or `-`): it is
-//! redacted after `Bearer ` or in a header without eating a part of an ordinary word. Text in which no credential is found
+//! source span it came from (`long%252Fkey%252Bvalue` becomes one `[REDACTED]`). Values shorter than
+//! [`WHOLE_TOKEN_BELOW`] bytes are not registered as credentials. Text in which no credential is found
 //! comes back byte for byte.
 
 use std::collections::HashMap;
@@ -59,7 +58,7 @@ use mixdog_core_api::domain::provider::WireRequest;
 
 pub const REDACTED: &str = "[REDACTED]";
 
-/// A credential shorter than this is matched only as a whole token.
+/// Values shorter than this (in bytes, after trimming) are not registered as credentials.
 pub const WHOLE_TOKEN_BELOW: usize = 8;
 /// Unescaping stops after this many rounds (three layers of encoding take three).
 const MAX_ROUNDS: usize = 8;
@@ -79,15 +78,16 @@ pub const RETIRED_CAP: usize = 4_096;
 /// recently carried going first. Every credential the product reads is read out of a source, so these are the stray ones.
 /// With [`RETIRED_CAP`], the most the registry holds besides what sources yield: 8,192 values.
 pub const CARRIED_CAP: usize = 4_096;
-/// The fingerprint of a form: its first this many bytes (a shorter form is indexed whole).
+/// The fingerprint of a form: its first this many bytes.
 const PRINT: usize = 8;
+const _: () = assert!(WHOLE_TOKEN_BELOW >= PRINT);
 
 // Provenance
 
 /// A credential an exchange carries, each once.
 fn add(out: &mut Vec<String>, value: &str) {
     let value = value.trim();
-    if !value.is_empty() && !out.iter().any(|known| known == value) {
+    if value.len() >= WHOLE_TOKEN_BELOW && !out.iter().any(|known| known == value) {
         out.push(value.to_owned());
     }
 }
@@ -222,11 +222,6 @@ fn hex(byte: u8) -> Option<u8> {
 
 pub(crate) fn is_base64(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'/' | b'-' | b'_')
-}
-
-/// A byte of a word: what a whole-token credential may not touch.
-fn is_word(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-') || byte >= 0x80
 }
 
 /// The ASCII characters HTML names (`&sol;`, `&plus;`, …).
@@ -493,8 +488,12 @@ fn canonical(source: &[u8], context: Context, last: bool) -> (Layer, Vec<usize>,
     let mut hold = source.len();
     let mut layer = Layer { bytes: source.to_vec(), spans: None };
     for _ in 0..MAX_ROUNDS {
+        let before = hold;
         match unescape(&layer, last, &mut hold) {
             Some(next) => layer = next,
+            // An unfinished inner escape lowered `hold` without decoding anything: re-scan before the new boundary so an
+            // outer escape whose body runs into it (`%u\u00`) is held too.
+            None if hold < before => {}
             None => break,
         }
     }
@@ -512,10 +511,6 @@ fn canonical(source: &[u8], context: Context, last: bool) -> (Layer, Vec<usize>,
 enum Kind {
     /// Found anywhere.
     Anywhere,
-    /// Found only with no word byte on either side.
-    Token,
-    /// A short credential's base64, a whole run: found as a [`Kind::Token`], its padding belonging to the match.
-    TokenBase64,
     /// The base64 characters wholly made of the credential's bits: the partial character on each side and the padding
     /// belong to the match too.
     Base64,
@@ -539,28 +534,15 @@ fn base64_core(secret: &[u8], align: usize, url: bool) -> Vec<u8> {
         .collect()
 }
 
-/// How many forms one text of a credential has: a short one whole and as a whole base64 run in both alphabets; a long one
-/// itself, its base64 cores at three alignments in both alphabets and, when it is not ASCII, its UTF-16 in both byte orders.
+/// How many forms one text of a credential has: itself, its base64 cores at three alignments in both alphabets and, when it
+/// is not ASCII, its UTF-16 in both byte orders.
 fn encodings(text: &str) -> usize {
-    if text.len() < WHOLE_TOKEN_BELOW {
-        3
-    } else if text.is_ascii() {
-        7
-    } else {
-        9
-    }
+    if text.is_ascii() { 7 } else { 9 }
 }
 
 /// Form `which` of one text of a credential (see [`encodings`]).
 fn encoded(text: &str, which: usize) -> (Vec<u8>, Kind) {
     let bytes = text.as_bytes();
-    if bytes.len() < WHOLE_TOKEN_BELOW {
-        return match which {
-            0 => (bytes.to_vec(), Kind::Token),
-            1 => (STANDARD_NO_PAD.encode(bytes).into_bytes(), Kind::TokenBase64),
-            _ => (URL_SAFE_NO_PAD.encode(bytes).into_bytes(), Kind::TokenBase64),
-        };
-    }
     match which {
         0 => (bytes.to_vec(), Kind::Anywhere),
         1..=6 => (base64_core(bytes, (which - 1) / 2, (which - 1) % 2 == 1), Kind::Base64),
@@ -610,7 +592,7 @@ fn plains_of(secret: &str) -> Vec<String> {
     }
     let mut distinct: Vec<String> = Vec::with_capacity(plain.len());
     for text in plain {
-        if !text.is_empty() && !distinct.contains(&text) {
+        if text.len() >= WHOLE_TOKEN_BELOW && !distinct.contains(&text) {
             distinct.push(text);
         }
     }
@@ -888,9 +870,9 @@ struct Entry {
     last: u64,
 }
 
-/// A form's first and last [`PRINT`] bytes (a shorter form's bytes and nothing).
+/// A form's first and last [`PRINT`] bytes.
 fn ends_of(bytes: &[u8]) -> (u64, u64) {
-    if bytes.len() >= PRINT { (pack(&bytes[..PRINT]), pack(&bytes[bytes.len() - PRINT..])) } else { (pack(bytes), 0) }
+    (pack(&bytes[..PRINT]), pack(&bytes[bytes.len() - PRINT..]))
 }
 
 /// The bucket of the forms with these ends and length: the high half of their entries' keys.
@@ -904,9 +886,7 @@ fn entry_key(bytes: &[u8], kind: Kind, cred: u32, form: usize) -> u64 {
     let (first, last) = ends_of(bytes);
     let rank: u64 = match kind {
         Kind::Anywhere => 0,
-        Kind::Token => 1,
-        Kind::TokenBase64 => 2,
-        Kind::Base64 => 3,
+        Kind::Base64 => 1,
     };
     debug_assert!(cred < MAX_CREDS && form < 64, "a place and a form fit their bits");
     bucket(first, last, bytes.len()) | rank << 30 | u64::from(cred) << 6 | form as u64
@@ -917,16 +897,14 @@ fn entry_key(bytes: &[u8], kind: Kind, cred: u32, form: usize) -> u64 {
 const MAX_CREDS: u32 = 1 << 24;
 
 /// Every canonical form of every credential held, by fingerprint: the first stage of a match finds a form's first eight
-/// bytes (a shorter form whole) in it, the second verifies the whole form. Persistent: a copy is a handful of pointers,
-/// and a change copies the trie nodes on its own entries' paths.
+/// bytes in it, the second verifies the whole form. Persistent: a copy is a handful of pointers, and a change copies the
+/// trie nodes on its own entries' paths.
 #[derive(Clone, Default)]
 struct Index {
     /// Each fingerprint (mixed) and the lengths of its forms, with how many entries have each.
     heads: Trie<Arc<[(u32, u32)]>>,
     /// Every form of every credential (see [`entry_key`]).
     forms: Trie<Arc<Entry>>,
-    /// How many entries each length below [`PRINT`] has.
-    short_lengths: [u32; PRINT],
     /// The first bytes of every form, left-aligned, and how many entries begin with them: whether a text ends inside one.
     starts: Trie<u32>,
     live: usize,
@@ -940,6 +918,9 @@ impl Index {
     /// Indexes every form of `secret` at its place `cred`, touching the entries of its own forms only.
     fn insert(&mut self, secret: &Arc<str>, cred: u32) {
         for (form, (bytes, kind)) in forms_of(secret).into_iter().enumerate() {
+            if bytes.len() < PRINT {
+                continue;
+            }
             let (first, last) = ends_of(&bytes);
             let entry = Entry { secret: secret.clone(), form: form as u8, kind, len: bytes.len() as u32, first, last };
             self.forms.insert(entry_key(&bytes, kind, cred, form), Arc::new(entry));
@@ -953,6 +934,9 @@ impl Index {
     /// Drops every form of `secret` at its place `cred`.
     fn remove(&mut self, secret: &str, cred: u32) {
         for (form, (bytes, kind)) in forms_of(secret).into_iter().enumerate() {
+            if bytes.len() < PRINT {
+                continue;
+            }
             if self.forms.remove(entry_key(&bytes, kind, cred, form)).is_some() {
                 self.count(&bytes, false);
             }
@@ -965,30 +949,26 @@ impl Index {
     /// One entry more (`up`) or less of a form of these bytes in the counts the scan reads.
     fn count(&mut self, bytes: &[u8], up: bool) {
         let step = |n: u32| if up { n + 1 } else { n.saturating_sub(1) };
-        if bytes.len() >= PRINT {
-            let key = mix(pack(&bytes[..PRINT]));
-            let mut lengths: Vec<(u32, u32)> = self.heads.get(key).map_or_else(Vec::new, |lengths| lengths.to_vec());
-            match lengths.iter().position(|(len, _)| *len == bytes.len() as u32) {
-                Some(at) => lengths[at].1 = step(lengths[at].1),
-                None if up => lengths.push((bytes.len() as u32, 1)),
-                None => {}
-            }
-            lengths.retain(|(_, entries)| *entries > 0);
-            if lengths.is_empty() {
-                self.heads.remove(key);
-            } else {
-                self.heads.insert(key, lengths.into());
-            }
-        } else {
-            self.short_lengths[bytes.len()] = step(self.short_lengths[bytes.len()]);
+        let head = pack(&bytes[..PRINT]);
+        let key = mix(head);
+        let mut lengths: Vec<(u32, u32)> = self.heads.get(key).map_or_else(Vec::new, |lengths| lengths.to_vec());
+        match lengths.iter().position(|(len, _)| *len == bytes.len() as u32) {
+            Some(at) => lengths[at].1 = step(lengths[at].1),
+            None if up => lengths.push((bytes.len() as u32, 1)),
+            None => {}
         }
-        let start = pack_left(&bytes[..bytes.len().min(PRINT)]);
-        match step(self.starts.get(start).copied().unwrap_or(0)) {
+        lengths.retain(|(_, entries)| *entries > 0);
+        if lengths.is_empty() {
+            self.heads.remove(key);
+        } else {
+            self.heads.insert(key, lengths.into());
+        }
+        match step(self.starts.get(head).copied().unwrap_or(0)) {
             0 => {
-                self.starts.remove(start);
+                self.starts.remove(head);
             }
             entries => {
-                self.starts.insert(start, entries);
+                self.starts.insert(head, entries);
             }
         }
     }
@@ -997,17 +977,10 @@ impl Index {
     fn scan(&self, bytes: &[u8]) -> (Vec<Found>, Vec<(usize, usize)>) {
         let mut found = Vec::new();
         let mut begun = Vec::new();
-        let short: Vec<usize> = (1..PRINT).filter(|len| self.short_lengths[*len] > 0).collect();
         let mut window = 0_u64;
         for (at, &byte) in bytes.iter().enumerate() {
             window = (window << 8) | u64::from(byte);
             let end = at + 1;
-            for &len in &short {
-                if end >= len {
-                    let part = window & ((1_u64 << (8 * len)) - 1);
-                    self.verify(bucket(part, 0, len), (part, 0), end - len, len, bytes, &mut found);
-                }
-            }
             if end < PRINT {
                 continue;
             }
@@ -1085,36 +1058,22 @@ impl Index {
         // Each match as the source span it redacts; one that needs a byte not yet read waits.
         let mut spans: Vec<Span> = Vec::new();
         for (mut start, mut end, kind) in found {
-            match kind {
-                Kind::Anywhere => {}
-                Kind::Token | Kind::TokenBase64 => {
-                    let before = if start > 0 { Some(bytes[start - 1]) } else { context.byte };
-                    if before.is_some_and(is_word) || bytes.get(end).is_some_and(|b| is_word(*b)) {
-                        continue;
-                    }
-                    let mut padding = 0;
-                    while kind == Kind::TokenBase64 && padding < 2 && bytes.get(end) == Some(&b'=') {
-                        end += 1;
-                        padding += 1;
-                    }
+            if kind == Kind::Base64 {
+                if start > 0 && is_base64(bytes[start - 1]) {
+                    start -= 1;
                 }
-                Kind::Base64 => {
-                    if start > 0 && is_base64(bytes[start - 1]) {
-                        start -= 1;
-                    }
-                    if end < bytes.len() && is_base64(bytes[end]) {
-                        end += 1;
-                    }
-                    let mut padding = 0;
-                    while padding < 2 && bytes.get(end) == Some(&b'=') {
-                        end += 1;
-                        padding += 1;
-                    }
+                if end < bytes.len() && is_base64(bytes[end]) {
+                    end += 1;
                 }
-            }
-            if !last && end == bytes.len() && kind != Kind::Anywhere {
-                hold = hold.min(view.span(start).0);
-                continue;
+                let mut padding = 0;
+                while padding < 2 && bytes.get(end) == Some(&b'=') {
+                    end += 1;
+                    padding += 1;
+                }
+                if !last && end == bytes.len() {
+                    hold = hold.min(view.span(start).0);
+                    continue;
+                }
             }
             spans.push((view.span(start).0, view.span(end - 1).1));
         }
@@ -1148,7 +1107,7 @@ impl Index {
         } else {
             let run = bytes[..first_held].iter().rev().take_while(|b| is_base64(**b)).take(WRAPPED_RUN).count();
             let run = if run == first_held { (run + context.run).min(WRAPPED_RUN) } else { run };
-            Context { byte: Some(bytes[first_held - 1]), run }
+            Context { run }
         };
         Redacted { out, consumed: hold, context: next_context, changed: !spans.is_empty() }
     }
@@ -1156,11 +1115,10 @@ impl Index {
 
 // The matcher
 
-/// What the text handed on before the text being read ended with, in the view: its last byte (the left side of a whole
-/// token) and the length of the base64 run it ended in (a wrapped line that continues).
+/// What the text handed on before the text being read ended with, in the view: the length of the base64 run it ended in
+/// (a wrapped line that continues).
 #[derive(Clone, Copy, Default, Debug)]
 pub struct Context {
-    byte: Option<u8>,
     run: usize,
 }
 
@@ -1195,10 +1153,10 @@ impl Matcher {
     pub fn new(credentials: &[String]) -> Self {
         let mut index = Index::default();
         let mut seen: Vec<&str> = Vec::new();
-        for credential in credentials.iter().filter(|c| !c.is_empty()) {
-            if !seen.contains(&credential.as_str()) {
+        for credential in credentials.iter().map(|c| c.trim()).filter(|c| c.len() >= WHOLE_TOKEN_BELOW) {
+            if !seen.contains(&credential) {
                 seen.push(credential);
-                index.insert(&Arc::from(credential.as_str()), seen.len() as u32 - 1);
+                index.insert(&Arc::from(credential), seen.len() as u32 - 1);
             }
         }
         Self(Source::Own(Box::new(index)))
@@ -1331,7 +1289,12 @@ impl Book {
     }
 
     /// The registry's copy of `value`, indexed (its own entries only) when new, out of its line when it waited in one.
-    fn take(&mut self, value: &str) -> Arc<str> {
+    /// Returns `None` when `value` is shorter than [`WHOLE_TOKEN_BELOW`] bytes.
+    fn take(&mut self, value: &str) -> Option<Arc<str>> {
+        let value = value.trim();
+        if value.len() < WHOLE_TOKEN_BELOW {
+            return None;
+        }
         if let Some((known, held)) = self.held.get_key_value(value) {
             let known = known.clone();
             if let Some((line, _)) = held.queued {
@@ -1341,7 +1304,7 @@ impl Book {
                 }
                 self.held.get_mut(value).expect("just found").queued = None;
             }
-            return known;
+            return Some(known);
         }
         let cred = self.free.pop().unwrap_or_else(|| {
             self.next += 1;
@@ -1351,7 +1314,7 @@ impl Book {
         self.index.insert(&value, cred);
         self.changed = true;
         self.held.insert(value.clone(), Held { cred, sources: 0, leases: 0, owned: false, queued: None });
-        value
+        Some(value)
     }
 
     /// Once nothing holds `value`, it waits in its line: retired when a source ever yielded it, else by its last carry.
@@ -1393,11 +1356,11 @@ impl Book {
 
     fn keep(&mut self, source: &str, values: &[&str]) {
         let mut now: Vec<Arc<str>> = Vec::new();
-        for value in values.iter().map(|value| value.trim()).filter(|value| !value.is_empty()) {
+        for value in values.iter().map(|value| value.trim()).filter(|value| value.len() >= WHOLE_TOKEN_BELOW) {
             if now.iter().any(|known| &**known == value) {
                 continue;
             }
-            let value = self.take(value);
+            let Some(value) = self.take(value) else { continue };
             let held = self.held.get_mut(&value).expect("just taken");
             held.sources += 1;
             held.owned = true;
@@ -1415,11 +1378,11 @@ impl Book {
 
     fn lease(&mut self, values: &[String]) -> Vec<Arc<str>> {
         let mut leased: Vec<Arc<str>> = Vec::with_capacity(values.len());
-        for value in values.iter().map(|value| value.trim()).filter(|value| !value.is_empty()) {
+        for value in values.iter().map(|value| value.trim()).filter(|value| value.len() >= WHOLE_TOKEN_BELOW) {
             if leased.iter().any(|known| &**known == value) {
                 continue;
             }
-            let value = self.take(value);
+            let Some(value) = self.take(value) else { continue };
             self.held.get_mut(&value).expect("just taken").leases += 1;
             leased.push(value);
         }
@@ -1523,7 +1486,11 @@ pub struct Lease {
 
 impl Lease {
     fn of(registry: &Arc<Registry>, values: &[String]) -> Self {
-        let values = if values.is_empty() { Vec::new() } else { registry.change(|book| book.lease(values)) };
+        let values = if values.iter().any(|value| value.trim().len() >= WHOLE_TOKEN_BELOW) {
+            registry.change(|book| book.lease(values))
+        } else {
+            Vec::new()
+        };
         Self { registry: registry.clone(), values }
     }
 }

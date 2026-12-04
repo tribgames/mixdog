@@ -96,16 +96,50 @@ fn an_encoded_credential_in_a_header_is_redacted() {
     assert_eq!(headers[1].1, "req_1");
 }
 
-/// A credential shorter than eight bytes (item 2) is a whole token: redacted after `Bearer`, at the end of a header and
-/// encoded in a query, never as a part of a longer word.
+/// Values shorter than [`WHOLE_TOKEN_BELOW`] bytes are not registered or redacted on any route; an exact-threshold value is.
 #[test]
-fn a_short_credential_is_redacted_as_a_whole_token() {
-    let scrub = matcher(&["abc1234"]);
-    assert_eq!(scrub.redact_str("Bearer abc1234"), "Bearer [REDACTED]");
-    assert_eq!(scrub.redact_str("token abc1234."), "token [REDACTED].");
-    assert_eq!(scrub.redact_str("https://example.test/?key=abc%31234&alt=sse"), "https://example.test/?key=[REDACTED]&alt=sse");
-    assert_eq!(scrub.redact_str(&format!("basic {}", URL_SAFE_NO_PAD.encode("abc1234"))), "basic [REDACTED]");
-    assert_eq!(scrub.redacted(b"abc12345 xabc1234 abc1234x my-abc1234"), None);
+fn a_short_credential_is_not_registered_or_redacted() {
+    let scrub = matcher(&["x", "abc1234", "  abc1234  "]);
+    assert!(scrub.is_empty());
+    assert_eq!(scrub.redacted(b"Bearer abc1234"), None);
+    assert_eq!(scrub.redacted(b"token abc1234."), None);
+    assert_eq!(scrub.redacted(b"https://example.test/?key=abc%31234&alt=sse"), None);
+    assert_eq!(scrub.redacted(format!("basic {}", URL_SAFE_NO_PAD.encode("abc1234")).as_bytes()), None);
+    assert_eq!(scrub.redacted(b"\"x\" and /x+"), None);
+
+    let reg = registry(4, 4);
+    reg.keep("config custom", &["x", "abc1234"]);
+    let lease = Lease::of(&reg, &["x".to_owned(), "abc1234".to_owned()]);
+    drop(lease);
+    assert!(!reg.holds("x"));
+    assert!(!reg.holds("abc1234"));
+    assert_eq!(reg.counts(), Counts { held: 0, retired: 0, carried: 0 });
+
+    let mut book = Book::new(4, 4);
+    assert!(book.take("x").is_none());
+    assert!(book.take("abc1234").is_none());
+    assert!(book.take("  abc1234  ").is_none());
+    assert!(book.take("abcd1234").is_some());
+
+    let request = WireRequest {
+        transport: TransportKind::Http1,
+        method: "POST".into(),
+        url: "https://example.test/v1?key=x".into(),
+        headers: vec![("x-api-key".into(), "x".into()), ("authorization".into(), "Bearer abc1234".into())],
+        body: Vec::new(),
+    };
+    assert!(of_request(&request).is_empty());
+
+    // Exact threshold (8 bytes) is registered and redacted, including encoded and base64 forms.
+    let exact = matcher(&["abcd1234"]);
+    assert_eq!(exact.redact_str("Bearer abcd1234"), "Bearer [REDACTED]");
+    assert_eq!(exact.redact_str("https://example.test/?key=abc%641234&alt=sse"), "https://example.test/?key=[REDACTED]&alt=sse");
+    assert_eq!(exact.redact_str(&format!("basic {}", URL_SAFE_NO_PAD.encode("abcd1234"))), "basic [REDACTED]");
+
+    // Derived forms shorter than the threshold (decoded escapes, short JWT segments, NUL-stripped UTF-16) are never indexed.
+    let derived = matcher(&["%41%42%43", "eyJ123.a.b", "\u{00e9}\u{00e9}\u{00e9}\u{00e9}"]);
+    assert_eq!(derived.redacted(b"ABC a b"), None);
+    assert_eq!(derived.redact_str("echo \u{00e9}\u{00e9}\u{00e9}\u{00e9} end"), "echo [REDACTED] end");
 }
 
 /// What a request carries by provenance: its credential headers, the userinfo and key of its URL. A field named `code` (or
@@ -155,12 +189,14 @@ fn a_credential_split_across_chunks_is_redacted() {
         "data: the key long&#47;key&#x2B;value was refused\n\n".to_owned(),
         // An escape inside an escape that a cut leaves unfinished: `&#92;u0&#x3` is a `\u0` the next chunk finishes.
         "data: the key long&#92;u0&#x30;2fkey+value was refused\n\n".to_owned(),
+        // An unencoded outer escape whose inner escape is cut mid-chunk (`%u\u00`): round 1 lowers `hold` without decoding anything.
+        "data: the key long%u\\u003002fkey+value was refused\n\n".to_owned(),
         // A wrapped base64 line whose break is percent-encoded: a cut inside `%0d%0a` leaves the line open.
         format!("data: the key {}%0d%0a{} was refused\n\n", &base64[..16], &base64[16..]),
         format!("data: the key {}\n{} was refused\n\n", &base64[..16], &base64[16..]),
-        "data: Bearer abc1234\n\n".to_owned(),
+        "data: Bearer abcd1234\n\n".to_owned(),
     ];
-    let scrub = Arc::new(matcher(&[KEY, "abc1234"]));
+    let scrub = Arc::new(matcher(&[KEY, "abcd1234"]));
     for text in &texts {
         let whole = scrub.redact_str(text);
         assert!(whole.contains(REDACTED), "{text}");
@@ -206,13 +242,18 @@ impl Rng {
     }
 }
 
-/// A credential: printable ASCII with no escape introducer (`%`, `\`, `&`), blanks inside it only (a credential is trimmed).
+/// A credential: printable ASCII with no escape introducer (`%`, `\`, `&`), blanks inside it only (a credential is trimmed),
+/// at least [`WHOLE_TOKEN_BELOW`] bytes long.
 fn credential(rng: &mut Rng) -> String {
     const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_./+=:~!*'()<>\"#$,;?@[]^`{|} ";
-    let len = 1 + rng.below(40);
-    let drawn: String = (0..len).map(|_| char::from(ALPHABET[rng.below(ALPHABET.len())])).collect();
-    let trimmed = drawn.trim();
-    if trimmed.is_empty() { "k".to_owned() } else { trimmed.to_owned() }
+    loop {
+        let len = WHOLE_TOKEN_BELOW + rng.below(33);
+        let drawn: String = (0..len).map(|_| char::from(ALPHABET[rng.below(ALPHABET.len())])).collect();
+        let trimmed = drawn.trim();
+        if trimmed.len() >= WHOLE_TOKEN_BELOW {
+            return trimmed.to_owned();
+        }
+    }
 }
 
 /// `%u00XX`, the escape of JavaScript's `escape()`.
@@ -396,21 +437,12 @@ fn holds(text: &[u8], secret: &str) -> bool {
 
 fn holds_form(text: &[u8], secret: &str) -> bool {
     let plain = decoded(text);
-    let n = secret.len();
-    let whole = n < WHOLE_TOKEN_BELOW;
-    let contains = |hay: &[u8]| {
-        hay.windows(n)
-            .enumerate()
-            .any(|(at, w)| w == secret.as_bytes() && (!whole || ((at == 0 || !is_word(hay[at - 1])) && hay.get(at + n).is_none_or(|b| !is_word(*b)))))
-    };
+    let contains = |hay: &[u8]| hay.windows(secret.len()).any(|w| w == secret.as_bytes());
     if contains(&plain) {
         return true;
     }
     let joined: Vec<u8> = plain.iter().copied().filter(|b| *b != b'\r' && *b != b'\n').collect();
     joined.split(|b| !is_base64(*b)).any(|run| {
-        if whole {
-            return [STANDARD_NO_PAD, URL_SAFE_NO_PAD].iter().any(|engine| engine.decode(run).is_ok_and(|bytes| bytes == secret.as_bytes()));
-        }
         (0..4.min(run.len())).any(|skip| {
             let run: Vec<u8> = run[skip..]
                 .iter()
@@ -507,21 +539,21 @@ fn a_value_seen_only_on_requests_retires_nothing_and_is_kept_by_recency_of_use()
     registry.keep("config xai", &["configured-key-of-a"]);
     let carry = |value: &str| drop(Lease::of(&registry, &[value.to_owned()]));
     carry("configured-key-of-a");
-    carry("stray-1");
-    carry("stray-2");
-    carry("stray-3");
+    carry("stray-01");
+    carry("stray-02");
+    carry("stray-03");
     // In flight, a value is held whatever the cap.
     let in_flight = Lease::of(&registry, &["stray-in-flight".to_owned()]);
-    carry("stray-1");
-    carry("stray-4");
+    carry("stray-01");
+    carry("stray-04");
     // Carried in turn (newest last): 2, 3, 1, 4. The cap keeps three.
     assert_eq!(registry.counts(), Counts { held: 2, retired: 0, carried: 3 });
-    assert!(!registry.holds("stray-2"));
-    for kept in ["configured-key-of-a", "stray-in-flight", "stray-3", "stray-1", "stray-4"] {
+    assert!(!registry.holds("stray-02"));
+    for kept in ["configured-key-of-a", "stray-in-flight", "stray-03", "stray-01", "stray-04"] {
         assert!(registry.holds(kept), "{kept}");
     }
     drop(in_flight);
-    assert!(!registry.holds("stray-3"), "the exchange ended: its value is the newest, the oldest goes");
+    assert!(!registry.holds("stray-03"), "the exchange ended: its value is the newest, the oldest goes");
     assert_eq!(registry.counts(), Counts { held: 1, retired: 0, carried: 3 });
 }
 
