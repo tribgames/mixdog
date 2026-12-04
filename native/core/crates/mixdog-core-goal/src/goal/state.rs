@@ -337,6 +337,7 @@ pub fn public_goal(goal: Option<&Goal>, now: f64) -> Option<Goal> {
     put_num(&mut out, "warningRevision", count(goal, "warningRevision"));
     copy(&mut out, goal, "sessionId");
     copy(&mut out, goal, "objective");
+    copy(&mut out, goal, "objectiveRevision");
     let title =
         if truthy(goal.get("title")) { goal.get("title").cloned() } else { Some(json!(compact_session_title(&clean_for_string(goal.get("objective"))))) };
     out.insert("title".into(), title.unwrap_or(Value::Null));

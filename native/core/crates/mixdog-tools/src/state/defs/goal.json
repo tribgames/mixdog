@@ -1,7 +1,7 @@
 {
   "name": "goal",
   "title": "Goal",
-  "description": "A durable objective the runtime keeps working on across turns until you complete or block it, with an optional time cap (an upper bound, never a minimum). Create one only for an explicit Goal request or approved multi-turn work (staged refactors, migrations, open-ended objectives); never for single-turn tasks, plans, estimates or unaccepted proposals. One Goal at a time; its steps live in todo, not here. complete only after auditing every user condition against current evidence — never because time is low, the cap was reached or the turn is ending, and never for a smaller objective than the one stated. block only for an impasse only the user or external state can clear, after re-checking it against current state; never because the work is hard, slow, uncertain, unfinished or is a choice you can make. extend adds minutes to an active or paused Goal’s time cap, only when the user explicitly asks in this conversation; never on your own initiative. Pause, resume, stop and other edits are the user’s controls.",
+  "description": "A durable objective the runtime keeps working on across turns until you complete or block it, with an optional time cap (an upper bound, never a minimum). Create one only for an explicit Goal request or approved multi-turn work (staged refactors, migrations, open-ended objectives); never for single-turn tasks, plans, estimates or unaccepted proposals. One Goal at a time; its steps live in todo, not here. complete only after auditing every user condition against current evidence — never because time is low, the cap was reached or the turn is ending, and never for a smaller objective than the one stated. block only for an impasse only the user or external state can clear, after re-checking it against current state; never because the work is hard, slow, uncertain, unfinished or is a choice you can make. revise changes the Goal wording or conditions only when the user explicitly asks in this conversation; never on your own initiative and never to shrink the objective to fit the work. extend adds minutes to an active or paused Goal’s time cap, only when the user explicitly asks in this conversation; never on your own initiative. Pause, resume, stop and time changes are the user’s controls.",
   "annotations": {
     "title": "Goal",
     "readOnlyHint": false,
@@ -18,17 +18,18 @@
         "enum": [
           "status",
           "create",
+          "revise",
           "complete",
           "block",
           "extend"
         ],
-        "description": "status returns the full visible Goal, or goal:null when none is visible. create is unavailable on a heartbeat. complete refuses while there are open todo steps. block requires blocker. extend requires extend_minutes and an existing time cap; its receipt returns the new cap. Mutations return remaining_ms (null if uncapped)."
+        "description": "status returns the full visible Goal, or goal:null when none is visible. create is unavailable on a heartbeat. revise requires objective and changes only the existing Goal's wording or conditions. complete refuses while there are open todo steps. block requires blocker. extend requires extend_minutes and an existing time cap; its receipt returns the new cap. Mutations return remaining_ms (null if uncapped)."
       },
       "objective": {
         "type": "string",
         "minLength": 1,
         "maxLength": 4000,
-        "description": "Required for create: the requested outcome, as the user stated it."
+        "description": "Required for create and revise: the requested outcome, as the user stated it."
       },
       "time_limit_minutes": {
         "type": "number",

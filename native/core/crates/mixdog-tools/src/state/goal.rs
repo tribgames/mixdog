@@ -27,7 +27,7 @@ use crate::orch::util::text;
 
 pub const MAX_GOAL_TIME_LIMIT_MS: u64 = 7 * 24 * 60 * 60 * 1000;
 const MAX_TOOL_MINUTES: f64 = 10_080.0;
-const ACTIONS: [&str; 5] = ["status", "create", "complete", "block", "extend"];
+const ACTIONS: [&str; 6] = ["status", "create", "revise", "complete", "block", "extend"];
 /// Fields of the retired task/revision schema a restored provider may still fill from a frozen
 /// tool list; they carry nothing now and are ignored.
 const RETIRED_FIELDS: [&str; 4] = ["tasks", "updates", "revision", "time_mode"];
@@ -35,6 +35,7 @@ const RETIRED_FIELDS: [&str; 4] = ["tasks", "updates", "revision", "time_mode"];
 fn action_fields(action: &str) -> &'static [&'static str] {
     match action {
         "create" => &["action", "objective", "time_limit_minutes"],
+        "revise" => &["action", "objective"],
         "block" => &["action", "blocker"],
         "extend" => &["action", "extend_minutes"],
         _ => &["action"],
@@ -62,6 +63,7 @@ pub enum GoalSettlement {
 pub trait GoalPort: Send + Sync {
     async fn status(&self, thread: &ThreadId) -> Result<GoalSnapshot, PortError>;
     async fn create(&self, thread: &ThreadId, objective: String, time_limit_ms: Option<u64>) -> Result<GoalSnapshot, PortError>;
+    async fn revise(&self, thread: &ThreadId, objective: String) -> Result<GoalSnapshot, PortError>;
     async fn settle(&self, thread: &ThreadId, settlement: GoalSettlement) -> Result<GoalSnapshot, PortError>;
     /// Adds `added_ms` to the time cap of an active or paused Goal that has one.
     async fn extend(&self, thread: &ThreadId, added_ms: u64) -> Result<GoalSnapshot, PortError>;
@@ -195,6 +197,7 @@ impl Tool for GoalTool {
                 let objective = objective_arg(&args);
                 reply(&self.goals.create(thread, objective, limit).await?, true)
             }
+            "revise" => reply(&self.goals.revise(thread, objective_arg(&args)).await?, true),
             // The user's explicit ask for more time (the description restricts it to that).
             "extend" => {
                 let added = minutes_ms(args.get("extend_minutes").unwrap_or(&Value::Null), "extend_minutes").map_err(|m| invalid("extend_minutes", m))?;
@@ -272,10 +275,11 @@ mod tests {
         assert_eq!(validate(&json!({"action":"status","bogus":1})).unwrap_err(), "goal arguments contain unknown fields: bogus. Allowed for status: action");
         assert_eq!(validate(&json!({"action":"Status","tasks":[]})), Ok("status".to_owned()));
         assert_eq!(validate(&json!({})).unwrap_err(), "goal action is required");
-        assert_eq!(validate(&json!({"action":"stop"})).unwrap_err(), "goal action must be one of: status, create, complete, block, extend");
+        assert_eq!(validate(&json!({"action":"stop"})).unwrap_err(), "goal action must be one of: status, create, revise, complete, block, extend");
         // `extend_minutes` is a tool field (`TOOL_FIELDS`), so it is no unknown field on another action either.
         assert_eq!(validate(&json!({"action":"extend","extend_minutes":5})), Ok("extend".to_owned()));
         assert_eq!(validate(&json!({"action":"create","extend_minutes":5})), Ok("create".to_owned()));
+        assert_eq!(validate(&json!({"action":"revise","objective":"new words"})), Ok("revise".to_owned()));
         assert_eq!(
             validate(&json!({"action":"extend","bogus":1})).unwrap_err(),
             "goal arguments contain unknown fields: bogus. Allowed for extend: action, extend_minutes"
@@ -300,13 +304,19 @@ mod tests {
         assert_eq!(time_limit_ms(&json!({})), Ok(None));
     }
 
-    /// The tool definition is Node's own (`goal-tool-defs.mjs`): five actions, `extend` with its minutes.
+    /// The tool definition is Node's own (`goal-tool-defs.mjs`): six actions, `revise` with its objective.
     #[test]
-    fn the_definition_has_nodes_five_actions() {
+    fn the_definition_has_nodes_six_actions() {
         let def: Value = serde_json::from_str(include_str!("defs/goal.json")).expect("goal.json");
-        assert!(def["description"].as_str().expect("description").contains("extend adds minutes"));
+        let description = def["description"].as_str().expect("description");
+        assert!(description.contains("extend adds minutes"));
+        assert!(description.contains("only when the user explicitly asks in this conversation"));
+        assert!(description.contains("never to shrink the objective to fit the work"));
+        assert!(description.contains("Pause, resume, stop and time changes are the user’s controls"));
         let props = &def["inputSchema"]["properties"];
         assert_eq!(props["action"]["enum"], json!(ACTIONS));
+        assert_eq!(props["objective"]["minLength"], json!(1));
+        assert_eq!(props["objective"]["maxLength"], json!(4000));
         assert_eq!(props["extend_minutes"]["maximum"], json!(10080));
     }
 
@@ -339,6 +349,9 @@ mod tests {
                 unreachable!()
             }
             async fn create(&self, _: &ThreadId, _: String, _: Option<u64>) -> Result<GoalSnapshot, PortError> {
+                unreachable!()
+            }
+            async fn revise(&self, _: &ThreadId, _: String) -> Result<GoalSnapshot, PortError> {
                 unreachable!()
             }
             async fn settle(&self, _: &ThreadId, _: GoalSettlement) -> Result<GoalSnapshot, PortError> {
