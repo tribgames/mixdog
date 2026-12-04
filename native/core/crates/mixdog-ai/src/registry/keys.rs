@@ -230,7 +230,8 @@ impl ApiKeyStore {
 
     /// A configured key: its source is the provider's config entry in this store.
     fn configured(&self, provider: &str, key: &str) -> String {
-        crate::oauth::carried::keep(&self.config_source(provider), &[key]);
+        let values: &[&str] = if key.trim().len() >= crate::oauth::carried::WHOLE_TOKEN_BELOW { &[key] } else { &[] };
+        crate::oauth::carried::keep(&self.config_source(provider), values);
         key.to_owned()
     }
 
@@ -533,6 +534,29 @@ mod tests {
         }
         let counts = crate::oauth::carried::registry().counts();
         assert_eq!((counts.held, counts.retired), (2, 0), "both keys pinned, neither retired");
+    }
+
+    #[tokio::test]
+    async fn short_keys_are_not_registered_in_the_credential_registry() {
+        crate::oauth::carried::reset_registry();
+        let (s, vault) = store(&[("SHORT_ENV_KEY", "abc1234")], false);
+        vault.set("agent.short-vault-provider.apiKey", "x").await.unwrap();
+        let short_cfg = KeyConfig { api_key: Some("x".into()), api_key_env: None };
+        let short_env_cfg = KeyConfig { api_key: None, api_key_env: Some("SHORT_ENV_KEY".into()) };
+        assert_eq!(s.resolve("custom-short", &short_cfg).await.unwrap(), "x");
+        assert_eq!(s.resolve("custom-env", &short_env_cfg).await.unwrap(), "abc1234");
+        assert_eq!(s.get("short-vault-provider").await.unwrap().as_deref(), Some("x"));
+        let registry = crate::oauth::carried::registry();
+        assert!(!registry.holds("x"));
+        assert!(!registry.holds("abc1234"));
+        assert_eq!(registry.counts(), crate::oauth::carried::Counts { held: 0, retired: 0, carried: 0 });
+        // A real-length configured key is registered, and replacing it with a short one retires the old without registering the new.
+        let long_cfg = KeyConfig { api_key: Some("real-configured-key-1a2b".into()), api_key_env: None };
+        assert_eq!(s.resolve("custom-short", &long_cfg).await.unwrap(), "real-configured-key-1a2b");
+        assert!(registry.holds("real-configured-key-1a2b"));
+        assert_eq!(s.resolve("custom-short", &short_cfg).await.unwrap(), "x");
+        assert!(!registry.holds("x"));
+        assert_eq!(registry.counts(), crate::oauth::carried::Counts { held: 0, retired: 1, carried: 0 });
     }
 
     #[tokio::test]

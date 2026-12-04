@@ -428,9 +428,9 @@ mod tests {
         assert_eq!(response.body().as_deref(), Some(b"the credential [REDACTED] was refused".as_slice()));
     }
 
-    /// A bearer shorter than eight bytes is redacted from an echoed header (item 2).
+    /// A bearer shorter than eight bytes is not registered and passes through untouched.
     #[tokio::test]
-    async fn a_short_bearer_is_redacted_from_an_echoed_header() {
+    async fn a_short_bearer_is_not_registered_or_redacted() {
         let link = Guarded(Echo {
             chunks: vec![b"bad Bearer abc1234"],
             location: "https://example.test/?token=abc1234",
@@ -439,8 +439,49 @@ mod tests {
             status: 401,
         });
         let response = link.send(request("https://example.test/v1", &[("authorization", "Bearer abc1234")]), TOKEN_EXCHANGE).await.expect("answered");
-        assert_eq!(response.headers[0].1, "https://example.test/?token=[REDACTED]");
-        assert_eq!(body_of(response).await, "bad Bearer [REDACTED]");
+        assert_eq!(response.headers[0].1, "https://example.test/?token=abc1234");
+        assert_eq!(body_of(response).await, "bad Bearer abc1234");
+        assert!(!carried::registry().holds("abc1234"));
+    }
+
+    /// Regression for issue #479: a refused guarded send carrying a one-letter `x-api-key: x` does not register `x`, so an
+    /// unrelated 200 `text/event-stream` carrying a `"x"` fragment and a signature-like `/x+` run arrives byte for byte,
+    /// while a real-length key is still redacted.
+    #[tokio::test]
+    async fn a_refused_single_char_api_key_does_not_redact_later_event_streams() {
+        let refused = Guarded(Echo {
+            chunks: vec![br#"{"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}}"#],
+            location: "",
+            fail_with: None,
+            content_type: "application/json",
+            status: 401,
+        });
+        let probe = refused.send(request("https://api.anthropic.com/v1/models", &[("x-api-key", "x")]), TOKEN_EXCHANGE).await.expect("answered");
+        assert_eq!(probe.status, 401);
+        let _ = body_of(probe).await;
+        assert!(!carried::registry().holds("x"));
+
+        let text_chunk: &'static [u8] = b"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"x\"}}\n\n";
+        let sig_chunk: &'static [u8] =
+            b"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"signature_delta\",\"signature\":\"EqoBCgIYAhIM/x+abc123==\"}}\n\n";
+        let stream = Guarded(Echo { chunks: vec![text_chunk, sig_chunk], location: "", fail_with: None, content_type: "text/event-stream", status: 200 });
+        let response = stream
+            .send(request("https://api.anthropic.com/v1/messages", &[("authorization", "Bearer real-session-token-9f3c1a2b")]), TOKEN_EXCHANGE)
+            .await
+            .expect("answered");
+        assert_eq!(response.status, 200);
+        let expected = [text_chunk, sig_chunk].concat();
+        assert_eq!(response.read_all().await.expect("the body").body, expected);
+
+        let leaked = Guarded(Echo {
+            chunks: vec![b"event: content_block_delta\ndata: {\"delta\":{\"text\":\"leaked real-session-token-9f3c1a2b here\"}}\n\n"],
+            location: "",
+            fail_with: None,
+            content_type: "text/event-stream",
+            status: 200,
+        });
+        let response = leaked.send(request("https://api.anthropic.com/v1/messages", &[]), TOKEN_EXCHANGE).await.expect("answered");
+        assert_eq!(body_of(response).await, "event: content_block_delta\ndata: {\"delta\":{\"text\":\"leaked [REDACTED] here\"}}\n\n");
     }
 
     /// A field named `code` in an ordinary request body is no credential, and what one exchange carried is nothing to
