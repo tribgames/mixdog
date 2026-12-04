@@ -82,7 +82,7 @@ interface ComposerKeyboardOptions {
     setIndex: Dispatch<SetStateAction<number>>;
     messages: Array<{ id: string; text: string }>;
     openSelector(): void;
-    rewindToMessage(messageId: string): Promise<void>;
+    rewindToMessage(messageId: string): Promise<boolean>;
   };
   history: {
     entries: ComposerHistoryEntry[];

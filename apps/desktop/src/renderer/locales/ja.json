@@ -6297,6 +6297,7 @@
   "Undo is unavailable for this review": "このレビューでは元に戻せません",
   "Undo the changes from this turn": "このターンの変更を元に戻す",
   "Undo this commit and keep all of its changes staged?": "このコミットを取り消して、すべての変更をステージング済みの状態で保持しますか？",
+  "Undo to this point": "この時点まで元に戻す",
   "Undoing a commit": "コミットの取り消し",
   "Undulating": "ゆらゆら波打ち中",
   "Unfavorite model": "お気に入りを解除",

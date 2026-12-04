@@ -6297,6 +6297,7 @@
   "Undo is unavailable for this review": "此审阅不支持撤销",
   "Undo the changes from this turn": "撤销本轮的更改",
   "Undo this commit and keep all of its changes staged?": "撤销此提交，并将其中的所有更改保留在暂存区？",
+  "Undo to this point": "撤销到此位置",
   "Undoing a commit": "撤销提交",
   "Undulating": "思绪起伏中",
   "Unfavorite model": "取消收藏",

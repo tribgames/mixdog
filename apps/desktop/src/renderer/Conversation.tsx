@@ -17,6 +17,7 @@ import { runningTurnKeyOf } from './turn-preview-model';
 import { useConversationApprovals } from './use-conversation-approvals';
 import { useConversationReleaseHold } from './conversation-release';
 import { ConversationComposerDock } from './conversation-pane-composer-dock';
+import { ConversationMessageActionsProvider } from './conversation-message-actions';
 import { useConversationIsland } from './use-conversation-island';
 import { useConversationRowRenderer } from './use-conversation-row-renderer';
 import { useConversationSubmission } from './use-conversation-submission';
@@ -196,53 +197,61 @@ export function Conversation(props: ConversationProps) {
           })
         }
       >
-        <HandoffQuestionsContext.Provider value={handoffQuestionsContext}>
-          <ConversationTranscript
-            view={view}
-            source={source}
-            timeline={timeline}
-            links={links}
-            sessionKey={transcriptSessionKey}
-            busy={Boolean(snapshot.busy || snapshot.commandBusy)}
-            draftMode={draftMode}
-            routeSessionId={routeSessionId}
-            activeProjectPath={activeProjectPath}
-            transitioning={transitioning}
-            pendingPromptCount={pendingItems.length}
-            visibleWarmPaintHandoff={visibleWarmPaintHandoff}
-            project={routeProject}
-            multiDevice={approvals.multiDevice}
-            viewerDevice={approvals.viewerDevice}
-            renderRow={renderTranscriptRow}
-            itemCount={itemCount}
-            cover={props.transcriptCover}
-            intro={agentMode ? <AgentChatIntro sessionId={routeSessionId} /> : undefined}
-            agentMode={agentMode}
-          />
-        </HandoffQuestionsContext.Provider>
-        {/* The dock is the column's in-flow sibling below the transcript's shell;
-          the scroller runs on under it, so its height changes move the
-          timeline's bottom inset (transcript-list-dock-inset.ts), never the
-          viewport's size. */}
-        {!readOnly && (
-          <ConversationComposerDock
-            {...props}
-            snapshot={paneComposerRouteView(snapshot)}
-            routeSnapshot={paneComposerRouteView(routeSnapshot)}
-            draftMode={draftMode}
-            draftId={draftId}
-            agentMode={agentMode}
-            reviewActive={reviewActive}
-            dropTargetRef={view.conversation}
-            routeProject={routeProject}
-            island={island}
-            submission={submission}
-            settledItems={settledItems}
-            openFile={links.openFile}
-            recoveryScope={source.transcriptIdentity.current}
-            hasConversation={itemCount > 0 || (Array.isArray(snapshot.queued) && snapshot.queued.length > 0)}
-          />
-        )}
+        <ConversationMessageActionsProvider
+          sessionId={routeSessionId}
+          busy={Boolean(snapshot.busy || snapshot.commandBusy)}
+          transitioning={transitioning}
+          readOnly={readOnly}
+          agentMode={agentMode}
+        >
+          <HandoffQuestionsContext.Provider value={handoffQuestionsContext}>
+            <ConversationTranscript
+              view={view}
+              source={source}
+              timeline={timeline}
+              links={links}
+              sessionKey={transcriptSessionKey}
+              busy={Boolean(snapshot.busy || snapshot.commandBusy)}
+              draftMode={draftMode}
+              routeSessionId={routeSessionId}
+              activeProjectPath={activeProjectPath}
+              transitioning={transitioning}
+              pendingPromptCount={pendingItems.length}
+              visibleWarmPaintHandoff={visibleWarmPaintHandoff}
+              project={routeProject}
+              multiDevice={approvals.multiDevice}
+              viewerDevice={approvals.viewerDevice}
+              renderRow={renderTranscriptRow}
+              itemCount={itemCount}
+              cover={props.transcriptCover}
+              intro={agentMode ? <AgentChatIntro sessionId={routeSessionId} /> : undefined}
+              agentMode={agentMode}
+            />
+          </HandoffQuestionsContext.Provider>
+          {/* The dock is the column's in-flow sibling below the transcript's shell;
+            the scroller runs on under it, so its height changes move the
+            timeline's bottom inset (transcript-list-dock-inset.ts), never the
+            viewport's size. */}
+          {!readOnly && (
+            <ConversationComposerDock
+              {...props}
+              snapshot={paneComposerRouteView(snapshot)}
+              routeSnapshot={paneComposerRouteView(routeSnapshot)}
+              draftMode={draftMode}
+              draftId={draftId}
+              agentMode={agentMode}
+              reviewActive={reviewActive}
+              dropTargetRef={view.conversation}
+              routeProject={routeProject}
+              island={island}
+              submission={submission}
+              settledItems={settledItems}
+              openFile={links.openFile}
+              recoveryScope={source.transcriptIdentity.current}
+              hasConversation={itemCount > 0 || (Array.isArray(snapshot.queued) && snapshot.queued.length > 0)}
+            />
+          )}
+        </ConversationMessageActionsProvider>
         {botDeleted && (
           <p className="conversation-deleted-notice" role="status">
             {t('This bot was deleted.')}

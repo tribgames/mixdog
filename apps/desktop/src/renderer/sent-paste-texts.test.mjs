@@ -145,6 +145,37 @@ test('a literal marker with an unrelated id next to real pastes shows verbatim; 
   await unmount();
 });
 
+test('Copy expands an inline paste and removes attachment markers', async () => {
+  const { registerSentAttachments } = await import('./attachment-menu.ts');
+  const token = '[Pasted text #1 +2 lines]';
+  registerSentAttachments('m9', [
+    { token, kind: 'text', name: 'Pasted text · 2 lines', mimeType: 'text/plain', data: 'one\ntwo', paste: true },
+  ]);
+  const { host, unmount } = await renderRow({
+    kind: 'user',
+    id: 'm9',
+    text: `before\n${token}\n[Image #1]\nafter`,
+  });
+  const writes = [];
+  Object.defineProperty(navigator, 'clipboard', {
+    configurable: true,
+    value: {
+      writeText: async (value) => {
+        writes.push(value);
+      },
+    },
+  });
+  try {
+    await act(async () => host.querySelector('.message-copy').click());
+    assert.ok(
+      writes.length === 1 && writes[0] === 'before\none\ntwo\nafter',
+      `unexpected clipboard value: ${JSON.stringify(writes)}`
+    );
+  } finally {
+    await unmount();
+  }
+});
+
 test('a file chip whose name holds a marker character shows its real name and keeps its attachment', async () => {
   const { registerSentAttachments } = await import('./attachment-menu.ts');
   const name = 'a\uE000b.txt';

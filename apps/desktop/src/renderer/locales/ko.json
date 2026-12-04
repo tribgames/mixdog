@@ -6298,6 +6298,7 @@
   "Undo is unavailable for this review": "이 리뷰는 되돌릴 수 없습니다",
   "Undo the changes from this turn": "이번 턴의 변경 사항 실행 취소",
   "Undo this commit and keep all of its changes staged?": "이 커밋을 취소하고 변경 사항은 모두 스테이징 상태로 유지할까요?",
+  "Undo to this point": "이 시점까지 실행 취소",
   "Undoing a commit": "커밋 실행 취소",
   "Undulating": "일렁이는 중",
   "Unfavorite model": "즐겨찾기 해제",

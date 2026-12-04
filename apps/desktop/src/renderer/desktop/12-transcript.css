@@ -626,6 +626,29 @@ html:is([data-mixdog-skin], [data-mixdog-user-theme]) .welcome-logo {
 .message-actions.copied {
   color: var(--mx-text);
 }
+.message-actionbar {
+  position: absolute;
+  z-index: 2;
+  top: -4px;
+  right: 0;
+  display: flex;
+  gap: 2px;
+}
+.message-actionbar .message-actions {
+  position: static;
+  flex: 0 0 24px;
+}
+@media (hover: none) {
+  .message-actionbar {
+    position: static;
+    align-self: flex-end;
+    margin-top: 4px;
+  }
+  .message-actionbar .message-actions {
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
 /* A user prompt carries NO footer (see TranscriptView): the clock + copy row
    below the bubble is gone, so no .message-meta-line grammar lives here. */
 .response-footer {

@@ -6355,6 +6355,7 @@
   "Undo is unavailable for this review": "Annullamento non disponibile per questa revisione",
   "Undo the changes from this turn": "Annulla le modifiche di questo turno",
   "Undo this commit and keep all of its changes staged?": "Annullare questo commit e mantenere tutte le modifiche in stage?",
+  "Undo to this point": "Annulla fino a questo punto",
   "Undoing a commit": "Annullamento di un commit",
   "Undulating": "Ondulato",
   "Unfavorite model": "Rimuovi dai preferiti",

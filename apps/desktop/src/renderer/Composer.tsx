@@ -67,6 +67,7 @@ import { useRemoteSendBlocked } from './RemoteConnectionBanner';
 import { useComposerHistory } from './use-composer-history';
 import { type ComposerImeNewline, useComposerIme } from './use-composer-ime';
 import { useComposerMessageSelector } from './use-composer-message-selector';
+import { useComposerRewindRegistration } from './conversation-message-actions';
 import { useComposerNotice } from './use-composer-notice';
 import { useComposerPalettes } from './use-composer-palettes';
 import { createSlashExecutor } from './composer-slash-executor';
@@ -665,6 +666,7 @@ export const Composer = memo(function Composer(props: ComposerProps) {
     historyNavigation: history.navigation,
     showNotice: showComposerNotice,
   });
+  useComposerRewindRegistration(sessionId || '', selector.rewindToMessage);
   const skillCatalog = useSkillCatalog(sessionId, projectScope);
   const isEnabledSkill = useCallback((name: string) => skillCatalog.enabled.has(name), [skillCatalog]);
   // A group room's members: /ask and the + menu address one of them.

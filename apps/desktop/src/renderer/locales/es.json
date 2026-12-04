@@ -6355,6 +6355,7 @@
   "Undo is unavailable for this review": "Deshacer no está disponible para esta revisión",
   "Undo the changes from this turn": "Deshacer los cambios de este turno",
   "Undo this commit and keep all of its changes staged?": "¿Deshacer este commit y mantener todos sus cambios preparados?",
+  "Undo to this point": "Deshacer hasta este punto",
   "Undoing a commit": "Deshaciendo un commit",
   "Undulating": "Ondulando",
   "Unfavorite model": "Quitar de favoritos",

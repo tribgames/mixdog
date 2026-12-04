@@ -263,6 +263,113 @@ test('Esc Esc asks the stored history even when the rows held show no prompt, an
   assert.match(document.querySelector('.message-selector')?.textContent ?? '', /an earlier prompt/);
 });
 
+test('a rewind reply does not replace the draft after the composer switches sessions', async (t) => {
+  const originalInvoke = window.mixdogDesktop.invokeCapability;
+  const rewind = Promise.withResolvers();
+  const calls = [];
+  window.mixdogDesktop.listRewindTargets = async () => ({ data: [{ position: 'p1', text: 'A prompt' }] });
+  window.mixdogDesktop.invokeCapability = async (request) => {
+    if (request.capability === 'rewindToItem') {
+      calls.push(request);
+      return rewind.promise;
+    }
+    return originalInvoke(request);
+  };
+  t.after(() => {
+    window.mixdogDesktop.invokeCapability = originalInvoke;
+    delete window.mixdogDesktop.listRewindTargets;
+  });
+  const render = mount(t, (id) =>
+    React.createElement(Composer, { ...baseProps, ...scopeProps(id), userMessages: [] })
+  );
+  await render('rewind-scope-a');
+  await act(async () => {
+    for (let count = 0; count < 2; count += 1) {
+      input().dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    }
+  });
+  const option = document.querySelector('.message-selector [role="option"]');
+  assert.ok(option);
+  await act(async () => option.click());
+  assert.equal(calls.length, 1);
+  await render('rewind-scope-b');
+  await typeText('B draft');
+  await act(async () => {
+    rewind.resolve({ value: { text: 'A prompt' } });
+    await rewind.promise;
+  });
+  assert.ok(input().value === 'B draft', `expected B draft, received ${input().value}`);
+});
+
+test('a refused rewind keeps the current draft and attachments', async (t) => {
+  const { useComposerMessageSelector } = await import('./use-composer-message-selector.ts');
+  for (const reply of [undefined, null]) {
+    const draftRef = { current: 'keep this draft' };
+    const attachmentsRef = { current: [{ id: 1, token: '[Image #1]', kind: 'image' }] };
+    const notices = [];
+    const calls = [];
+    let restoreCalls = 0;
+    let setDraftCalls = 0;
+    let rewind;
+    const handoff = {
+      scope: () => 'rewind-refused',
+      recoveryScope: () => 'rewind-refused',
+      restore() {
+        restoreCalls += 1;
+        draftRef.current = '';
+        attachmentsRef.current = [];
+        return true;
+      },
+    };
+    function Harness() {
+      const selector = useComposerMessageSelector({
+        sessionId: 'rewind-refused',
+        userMessages: [],
+        restoring: false,
+        setRestoring() {},
+        invokeCapability: async (capability, args) => {
+          calls.push([capability, args]);
+          return reply;
+        },
+        setDraft(value) {
+          setDraftCalls += 1;
+          draftRef.current = value;
+        },
+        textarea: { current: null },
+        historyNavigation: { current: { index: 0, seed: '' } },
+        showNotice: (notice) => notices.push(notice),
+      });
+      rewind = selector.rewindToMessage;
+      return null;
+    }
+    const render = mount(t, () =>
+      React.createElement(
+        SteerContext.Provider,
+        {
+          value: {
+            draft: { current: handoff },
+            actions: { sendNow() {}, cancel() {}, retry() {} },
+            canSendNow: false,
+          },
+        },
+        React.createElement(Harness)
+      )
+    );
+    await render();
+    let result;
+    await act(async () => {
+      result = await rewind('u1', { revertChanges: true });
+    });
+    assert.equal(result, false);
+    assert.equal(restoreCalls, 0);
+    assert.equal(setDraftCalls, 0);
+    assert.equal(draftRef.current, 'keep this draft');
+    assert.deepEqual(attachmentsRef.current, [{ id: 1, token: '[Image #1]', kind: 'image' }]);
+    assert.deepEqual(calls, [['rewindToItem', ['u1', { revertChanges: true }]]]);
+    assert.ok(notices.includes('Could not restore that message.'));
+  }
+});
+
 test('an Enter the IME takes (Windows: key Process, code Enter) commits without a line break', async (t) => {
   const sent = [];
   const render = mount(t, () =>

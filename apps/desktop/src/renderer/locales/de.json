@@ -6326,6 +6326,7 @@
   "Undo is unavailable for this review": "Rückgängig ist für dieses Review nicht verfügbar",
   "Undo the changes from this turn": "Änderungen aus diesem Durchgang rückgängig machen",
   "Undo this commit and keep all of its changes staged?": "Diesen Commit rückgängig machen und alle Änderungen vorgemerkt lassen?",
+  "Undo to this point": "Bis zu diesem Punkt rückgängig",
   "Undoing a commit": "Commit wird rückgängig gemacht",
   "Undulating": "Wellig",
   "Unfavorite model": "Favorit entfernen",

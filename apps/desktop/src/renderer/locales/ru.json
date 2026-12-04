@@ -6384,6 +6384,7 @@
   "Undo is unavailable for this review": "Откат недоступен для этого обзора",
   "Undo the changes from this turn": "Отменить изменения из этого хода",
   "Undo this commit and keep all of its changes staged?": "Отменить этот коммит и оставить все его изменения в индексе?",
+  "Undo to this point": "Отменить до этого момента",
   "Undoing a commit": "Отмена коммита",
   "Undulating": "Волнистый",
   "Unfavorite model": "Убрать из избранного",

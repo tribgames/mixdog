@@ -8,6 +8,7 @@ import { t } from './i18n';
 import { useMobileBack } from './mobile-back';
 import { asRecord } from './text-format';
 import { scrollSelectedOptionIntoView } from './use-composer-palettes';
+import type { RewindOptions } from './conversation-message-actions';
 
 /** The selector lists at most this many prompts (TUI parity). */
 const REWIND_TARGETS = 20;
@@ -47,6 +48,8 @@ export function useComposerMessageSelector({
   showNotice: (message: string, tone?: 'info' | 'error') => void;
 }) {
   const steer = useContext(SteerContext);
+  const currentSessionId = useRef(sessionId);
+  currentSessionId.current = sessionId;
   const [open, setOpen] = useState(false);
   const [index, setIndex] = useState(0);
   const palette = useRef<HTMLDivElement>(null);
@@ -89,35 +92,47 @@ export function useComposerMessageSelector({
   };
   // Selecting a row drops the conversation from that prompt onward (engine
   // side) and returns its text for editing — the "restore conversation".
-  const rewindToMessage = async (messageId: string) => {
-    if (!messageId || restoring) return;
+  const rewindToMessage = async (messageId: string, options?: RewindOptions): Promise<boolean> => {
+    if (!messageId || restoring) return false;
+    const targetSessionId = sessionId;
     setOpen(false);
     setRestoring(true);
     try {
       let value: RecordValue | null;
       try {
-        value = asRecord(await invokeCapability<RecordValue>('rewindToItem', [messageId]));
+        value = asRecord(
+          await invokeCapability<RecordValue>('rewindToItem', options ? [messageId, options] : [messageId])
+        );
       } catch (error) {
+        if (currentSessionId.current !== targetSessionId) return false;
         showNotice(
           error instanceof Error && error.message ? error.message : t('Could not restore that message.'),
           'error'
         );
-        return;
+        return false;
       }
-      const text = String(value?.text || '');
-      if (!text) {
+      if (currentSessionId.current !== targetSessionId) return false;
+      if (!value) {
         showNotice(t('Could not restore that message.'), 'error');
-        return;
+        return false;
       }
-      historyNavigation.current = { index: -1, seed: '' };
       const handoff = steer?.draft.current;
-      if (!handoff?.restore(value as RecordValue, { replace: true })) setDraft(text);
-      if (typeof value?.notice === 'string' && value.notice) showNotice(value.notice, 'error');
+      if (handoff && handoff.scope() !== targetSessionId) return false;
+      const text = String(value.text || '');
+      historyNavigation.current = { index: -1, seed: '' };
+      const restored = handoff?.restore(value, { replace: true }) === true;
+      if (!text && !restored) {
+        showNotice(t('Could not restore that message.'), 'error');
+        return false;
+      }
+      if (!restored) setDraft(text);
+      if (typeof value.notice === 'string' && value.notice) showNotice(value.notice, 'error');
       window.setTimeout(() => {
         const field = textarea.current;
         field?.focus();
         field?.setSelectionRange(field.value.length, field.value.length);
       }, 0);
+      return true;
     } finally {
       setRestoring(false);
     }

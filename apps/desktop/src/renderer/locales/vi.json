@@ -6297,6 +6297,7 @@
   "Undo is unavailable for this review": "Không thể hoàn tác cho lần xem xét này",
   "Undo the changes from this turn": "Hoàn tác thay đổi của lượt này",
   "Undo this commit and keep all of its changes staged?": "Hoàn tác commit này và giữ mọi thay đổi trong vùng chờ?",
+  "Undo to this point": "Hoàn tác đến thời điểm này",
   "Undoing a commit": "Đang hoàn tác commit",
   "Undulating": "Nhấp nhô",
   "Unfavorite model": "Bỏ yêu thích",

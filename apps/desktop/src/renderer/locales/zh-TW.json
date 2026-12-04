@@ -6297,6 +6297,7 @@
   "Undo is unavailable for this review": "此審閱不支援復原",
   "Undo the changes from this turn": "復原本輪的變更",
   "Undo this commit and keep all of its changes staged?": "復原此提交，並將所有變更保留在暫存區嗎？",
+  "Undo to this point": "復原至此位置",
   "Undoing a commit": "復原提交",
   "Undulating": "起伏的",
   "Unfavorite model": "從我的最愛移除",

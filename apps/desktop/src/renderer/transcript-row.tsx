@@ -1,4 +1,4 @@
-import { ChevronDown, GitCommitHorizontal, GitPullRequest, SlidersHorizontal, Upload } from 'lucide-react';
+import { ChevronDown, GitCommitHorizontal, GitPullRequest, SlidersHorizontal, Undo2, Upload } from 'lucide-react';
 import { parseIslandGitRequestText } from './island-git-request';
 import {
   createContext,
@@ -41,6 +41,7 @@ import {
   syncMarkdownParserLoad,
 } from './markdown-worker-client';
 import { CopyControl } from './transcript-primitives';
+import { useConversationMessageActions } from './conversation-message-actions';
 import { REVEAL_JOIN_CHARS, useTranscriptTextReveal } from './use-transcript-text-reveal';
 import { type BackgroundWorkCounts, CompletionStatus, ModelSwitchDivider } from './transcript-status';
 import { ToolCard } from './transcript-tool-ui';
@@ -494,6 +495,17 @@ function useRowStreaming(item: TranscriptItem, revealKey: string, paced: boolean
   return { streaming, revealed, finalRoot, fade, live, announceSettled };
 }
 
+function displayedUserCopyText(
+  sent: ReturnType<typeof splitLeadingQuotes>,
+  tweaksLines: readonly string[],
+  pastedTexts: readonly (string | undefined)[]
+): string {
+  const rest = splitInlinePastes(sent.rest)
+    .map((part) => ('paste' in part ? pastedTexts[part.paste] ?? '' : part.text.trim()))
+    .join('\n');
+  return [...sent.quotes, rest, ...tweaksLines].filter(Boolean).join('\n\n').trim();
+}
+
 function foldUserContent(item: TranscriptItem, text: string, pastedTexts: readonly (string | undefined)[]) {
   const attachedImages = Array.isArray(item.images) ? item.images : [];
   const imageMarkers = extractImageMarkers(text);
@@ -547,6 +559,7 @@ export const TranscriptRow = memo(
     const multiDevice = useContext(TranscriptDevicesContext);
     const viewerDevice = useContext(TranscriptViewerDeviceContext);
     const sessionScope = useContext(MarkdownSessionContext);
+    const messageActions = useConversationMessageActions();
     const { texts: pastedTexts, records: pastedTokenRecords } = useSentPastedTexts(item, sessionScope);
     const rowRef = useRef<HTMLElement>(null);
     const { streaming, revealed, finalRoot, fade, live, announceSettled } = useRowStreaming(
@@ -575,6 +588,33 @@ export const TranscriptRow = memo(
       );
     }
     if (!isVisibleTranscriptItem(item)) return null;
+    const showFooter = !user && !streaming && Boolean(completion);
+    const { attachedImages, markerChips, pastedFold, fileFold, tweaksFold } = user
+      ? foldUserContent(item, text, pastedTexts)
+      : NO_USER_FOLD;
+    // The passages a message quotes from a reply lead it as `> ` blocks.
+    const sent = splitLeadingQuotes(tweaksFold.text);
+    const copyText = user ? displayedUserCopyText(sent, tweaksFold.lines, pastedTexts) : text;
+    const undo = user ? messageActions?.undoState(item) : undefined;
+    const actionbar =
+      user || (!user && messageActions?.agentMode && !completion) ? (
+        <div className="message-actionbar" role="group">
+          <CopyControl value={copyText} label="Copy message" className="message-actions message-copy" />
+          {undo?.visible && (
+            <button
+              type="button"
+              className="message-actions message-undo"
+              aria-label={undo.reason}
+              data-tooltip={undo.reason}
+              disabled={undo.disabled}
+              aria-busy={undo.busy || undefined}
+              onClick={() => void messageActions?.undoToMessage(item)}
+            >
+              <Undo2 size={14} aria-hidden="true" />
+            </button>
+          )}
+        </div>
+      ) : null;
     const gitRequest = user ? parseIslandGitRequestText(text) : null;
     if (gitRequest) {
       const RequestIcon = gitRequestIcon(gitRequest.action);
@@ -585,15 +625,10 @@ export const TranscriptRow = memo(
             <b>{gitRequest.label}</b>
             {gitRequest.meta ? <span className="island-git-request-meta">{gitRequest.meta}</span> : null}
           </div>
+          {actionbar}
         </article>
       );
     }
-    const showFooter = !user && !streaming && Boolean(completion);
-    const { attachedImages, markerChips, pastedFold, fileFold, tweaksFold } = user
-      ? foldUserContent(item, text, pastedTexts)
-      : NO_USER_FOLD;
-    // The passages a message quotes from a reply lead it as `> ` blocks.
-    const sent = splitLeadingQuotes(tweaksFold.text);
     const appliedSkills = user ? appliedSkillsOf(item) : [];
     const reactions = user ? messageReactionsOf(item) : [];
     const originalMissingNote = user ? originalImagesMissingText(item.originalImagesMissing) : null;
@@ -679,6 +714,7 @@ export const TranscriptRow = memo(
               {originalMissingNote}
             </small>
           ) : null}
+          {actionbar}
           {showFooter && completion && !footerAfterCards && (
             <TranscriptResponseFooter
               item={item}
