@@ -146,3 +146,7 @@ updates:
       - dependency-name: "*"
         update-types:
           - version-update:semver-major
+      # Actions of the voice runtime workflow change only with a deliberate runtime version bump.
+      - dependency-name: "msys2/setup-msys2"
+      - dependency-name: "humbletim/install-vulkan-sdk"
+      - dependency-name: "softprops/action-gh-release"
