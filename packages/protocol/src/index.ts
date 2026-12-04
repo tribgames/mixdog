@@ -6977,7 +6977,7 @@ export type ThreadRevertTurnReviewFileParams = { opId: OpId, threadId?: ThreadId
  */
 export type ThreadRevertTurnReviewParams = { opId: OpId, threadId?: ThreadId, checkpointId?: string, };
 
-export type ThreadRewindParams = { threadId: ThreadId, opId: OpId, itemId: ItemId, restoreFiles?: boolean, };
+export type ThreadRewindParams = { threadId: ThreadId, opId: OpId, itemId: ItemId, restoreFiles?: boolean, revertChanges?: boolean, };
 
 /**
  * `thread/rewindTargets/list`.

@@ -3042,6 +3042,7 @@ impl StoreThreads {
         want: usize,
         ctl: &super::read_trace::ReadCtl,
         mut boundaries: Option<&mut Vec<Divider>>,
+        include_invisible: bool,
     ) -> Result<Option<StoredHistoryPage>, CoreError> {
         let mut rows = Vec::new();
         let mut marks = Vec::new();
@@ -3050,7 +3051,12 @@ impl StoreThreads {
             ctl.check()?;
             let room = want - read;
             let limit = WINDOW_ROWS.min(room.saturating_add(1));
-            let (page, next) = match self.index.unit_page_after_on_lane(lane, lineage, cut, cursor, limit, boundaries.is_some()) {
+            let page = if include_invisible {
+                self.index.unit_page_after_all_on_lane(lane, lineage, cut, cursor, limit, boundaries.is_some())
+            } else {
+                self.index.unit_page_after_on_lane(lane, lineage, cut, cursor, limit, boundaries.is_some())
+            };
+            let (page, next) = match page {
                 Ok(page) => page,
                 Err(DbError::CursorStale) => return Ok(None),
                 Err(e) => return Err(internal("history", &e)),
@@ -3404,7 +3410,7 @@ impl StoreThreads {
         let boundaries = occurrences.then_some(&mut found);
         let (read, named) = match &ask.at {
             PageAt::Newest => (self.read_rows_marked(lane, id, lineage, cut, Some(newest), ask.records, Some(ctl), boundaries)?, 1),
-            PageAt::Oldest => (self.read_rows_after(lane, id, lineage, cut, Some(oldest), ask.records, ctl, boundaries)?, 1),
+            PageAt::Oldest => (self.read_rows_after(lane, id, lineage, cut, Some(oldest), ask.records, ctl, boundaries, false)?, 1),
             PageAt::Before(shown) | PageAt::After(shown) => {
                 let Some(named) = anchor(shown)? else { return Ok(PageRead::Unplaced) };
                 if named.cursor.history_rev != rev {
@@ -3414,7 +3420,7 @@ impl StoreThreads {
                     self.read_rows_marked(lane, id, lineage, cut, Some(named.cursor), beside, Some(ctl), boundaries)?
                 } else {
                     let from = mixdog_store::sqlite::AfterCursor { history_rev: rev, level: named.cursor.level, from: named.cursor.before - 1 };
-                    self.read_rows_after(lane, id, lineage, cut, Some(from), beside, ctl, boundaries)?
+                    self.read_rows_after(lane, id, lineage, cut, Some(from), beside, ctl, boundaries, false)?
                 };
                 (read, named.named)
             }
@@ -3647,6 +3653,19 @@ impl ThreadStore for StoreThreads {
     fn history_rows(&self, lane: &InLane<InteractiveIo>, id: &ThreadId) -> Result<(u64, Vec<ItemRecord>), CoreError> {
         let (rev, rows, _) = self.history_tail(lane, id, usize::MAX)?;
         Ok((rev, rows))
+    }
+
+    fn history_rows_including_hidden(&self, lane: &InLane<InteractiveIo>, id: &ThreadId) -> Result<(u64, Vec<ItemRecord>), CoreError> {
+        self.wait(lane, self.projector.caught_up_of(id.as_str()))?;
+        let _gate = self.read_gate(id)?;
+        loop {
+            let shape = self.shape(lane, id)?;
+            let ctl = super::read_trace::ReadCtl::untraced(mixdog_rt::CancellationToken::new());
+            let Some((rows, _, _)) = self.read_rows_after(lane, id, &shape.lineage, shape.base_cut, None, usize::MAX, &ctl, None, true)? else {
+                continue;
+            };
+            return Ok((shape.history_rev, rows));
+        }
     }
 
     fn history_tail(&self, lane: &InLane<InteractiveIo>, id: &ThreadId, want: usize) -> Result<(u64, Vec<ItemRecord>, bool), CoreError> {

@@ -93,6 +93,7 @@ mod replay_settled;
 mod restore_hydrate;
 #[cfg(test)]
 mod resumed_tools_tests;
+mod rewind_changes;
 pub mod room_log;
 #[cfg(test)]
 mod room_questions_tests;

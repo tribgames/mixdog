@@ -1034,6 +1034,9 @@ pub(crate) enum Inbox {
     RewindRevision {
         tx: oneshot::Sender<Result<HistoryRevision, CoreError>>,
     },
+    RewindChangesHold {
+        tx: oneshot::Sender<super::rewind_changes::RewindChangesHold>,
+    },
     /// The handle finished the outside reads/writes; decide against that same history.
     CheckedHistory {
         req: CoreRequest,
@@ -1160,6 +1163,7 @@ pub(crate) type RecoveredRun = (String, super::seams::CrashedRows, Option<serde_
 pub(crate) enum JobDone {
     /// A clear whose plan the gate held has ended ([`ClearHold`]): turns may start again.
     ClearSettled,
+    RewindChangesSettled,
     /// The carry of a Project move the actor began ended ([`project_move`]).
     ProjectMoved(Result<(), CoreError>),
     /// What the runs the process died in leave, by run id ([`SessionActor::recover`]).
@@ -1669,12 +1673,14 @@ pub(crate) struct SessionActor {
     /// A turn asked while records are unsaved (`awaitPreviousTurnDurable`): it starts once they land, and is refused
     /// if their retry fails.
     deferred_start: Option<DeferredStart>,
+    deferred_input: Option<(InputStart, Option<Goal>)>,
     /// The idle auto-clear works on the start in `deferred_start`: its meter check or its compaction is under way, and no
     /// turn starts meanwhile ([`Self::starts_gated`]).
     idle_clearing: bool,
     /// Clears the gate released whose copy-and-clear is under way ([`Waiting::Plan`]): no turn starts meanwhile, so a prompt
     /// queued behind the clear runs after it ([`Inbox::ClearSettled`]).
     pub(super) clear_holds: usize,
+    rewind_holds: usize,
     /// The Project move being carried out ([`project_move`]): it holds the session as a running turn does.
     carry: Option<project_move::Carry>,
     /// The registered Projects' identities as the last Project move request named them: what the session's own Project is
@@ -2181,10 +2187,11 @@ impl SessionActor {
         state: SessionState,
         surface: watch::Sender<Arc<SessionSurface>>,
         ch: ActorChannels,
+        jobs_tx: mpsc::UnboundedSender<JobDone>,
+        jobs_rx: mpsc::UnboundedReceiver<JobDone>,
     ) -> Self {
         // The owner's start is stamped by the first session of the process (`PENDING_PROCESS_START_MS`).
         pending::owner_started_ms(deps.clock.now_ms());
-        let (jobs_tx, jobs_rx) = mpsc::unbounded_channel();
         let goal_watch = super::goal_lane::GoalWatch::new(state.sections.goal.as_ref());
         let stats = super::stats::SessionStats::opened(state.header.get("usageReadout"));
         #[cfg(any(test, feature = "test-support"))]
@@ -2242,8 +2249,10 @@ impl SessionActor {
             rebase_cut: None,
             save_failure: Arc::from(""),
             deferred_start: None,
+            deferred_input: None,
             idle_clearing: false,
             clear_holds: 0,
+            rewind_holds: 0,
             carry: None,
             projects: None,
             move_base: None,
@@ -3239,6 +3248,12 @@ impl SessionActor {
                     self.start_next_queued();
                 }
             }
+            JobDone::RewindChangesSettled => {
+                self.rewind_holds = self.rewind_holds.saturating_sub(1);
+                if self.rewind_holds == 0 && !self.deleting {
+                    self.start_next_queued();
+                }
+            }
             JobDone::IdleClearChecked(due) => self.idle_clear_checked(due),
             JobDone::IdleClearEnded(skipped) => self.idle_clear_ended(skipped),
             JobDone::SetupUiExpired(id) => self.setup_ui_settled(&id),
@@ -3431,7 +3446,9 @@ impl SessionActor {
         self.begin_due_move();
         self.follow_move_hold();
         if !self.starts_gated() {
-            if let Some(start) = self.deferred_start.take() {
+            if let Some((start, shown)) = self.deferred_input.take() {
+                self.start_run_read(start, shown);
+            } else if let Some(start) = self.deferred_start.take() {
                 self.start_run_with(start);
             } else if !self.drain_gated() && std::mem::take(&mut self.drain_held) {
                 self.start_next_queued();
@@ -4693,7 +4710,13 @@ impl SessionActor {
     /// A Project move being carried out holds an admitted start; one only recorded does not: the move waits for the start
     /// ([`Self::begin_due_move`]), and a prompt sent while it is recorded queues ([`Self::drain_gated`]).
     fn starts_gated(&self) -> bool {
-        self.turn_unsettled() || self.compaction_held() || self.idle_clearing || self.clear_holds > 0 || self.carrying() || self.prune_holds()
+        self.turn_unsettled()
+            || self.compaction_held()
+            || self.idle_clearing
+            || self.clear_holds > 0
+            || self.rewind_holds > 0
+            || self.carrying()
+            || self.prune_holds()
     }
 
     fn sync_resumed_tools(&mut self) -> bool {
@@ -5576,6 +5599,11 @@ impl SessionActor {
             Inbox::RewindRevision { tx } => {
                 let _ = tx.send(self.history_revision(true));
             }
+            Inbox::RewindChangesHold { tx } => {
+                self.rewind_holds = self.rewind_holds.saturating_add(1);
+                let hold = super::rewind_changes::RewindChangesHold::new(self.jobs_tx.downgrade());
+                let _ = tx.send(hold);
+            }
             Inbox::CheckedHistory { req, revision, tx } => {
                 let checked = self.history_revision(true).and_then(|actual| if actual == revision { Ok(()) } else { Err(history_conflict()) });
                 match checked {
@@ -6178,6 +6206,10 @@ impl SessionActor {
 
     /// [`Self::start_run_with`] once the input row's facts are read.
     fn start_run_read(&mut self, start: InputStart, shown: Option<Goal>) {
+        if self.rewind_holds > 0 {
+            self.deferred_input = Some((start, shown));
+            return;
+        }
         self.starting = false;
         // The turn takes what completions are queued at its boundaries; one left when it ends is handed on again.
         self.cell.wake_handoff.store(0, SeqCst);

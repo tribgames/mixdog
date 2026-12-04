@@ -12732,6 +12732,12 @@
             "null"
           ]
         },
+        "revertChanges": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "threadId": {
           "type": "string"
         }

@@ -232,7 +232,7 @@ impl SessionHandle {
         self.cell.recovered.load(std::sync::atomic::Ordering::SeqCst)
     }
 
-    fn closing(&self) -> CoreError {
+    pub(super) fn closing(&self) -> CoreError {
         CoreError::ThreadClosing { thread_id: self.id.clone() }
     }
 
@@ -1494,6 +1494,15 @@ impl SessionHandle {
         if let Some(params) = req.params.as_object_mut() {
             params.shift_remove("target");
         }
+        let _rewind_guards = if params.revert_changes == Some(true) {
+            let directory = self.directory.upgrade().ok_or_else(|| self.closing())?;
+            let fenced =
+                directory.gate().fence(&self.id).ok_or_else(|| mixdog_core_base::support::failed("session", "A turn is starting; wait for it to finish."))?;
+            let held = self.hold_rewind_changes().await?;
+            Some((fenced, held))
+        } else {
+            None
+        };
         // Idle is asked first, as it always was: a running thread answers that, whatever the id names.
         let (tx, rx) = oneshot::channel();
         self.inbox.send(Inbox::RewindRevision { tx }).await.map_err(|_| self.closing())?;
@@ -1510,7 +1519,7 @@ impl SessionHandle {
             "messages": stored.cut.messages,
             "previous": previous,
         });
-        let preview = RewindPreview { revision, item: mixdog_core_api::ids::ItemId::from(stored.target.iid), text: stored.target.text };
+        let preview = RewindPreview { revision, item: mixdog_core_api::ids::ItemId::from(stored.target.iid.clone()), text: stored.target.text.clone() };
         // Nothing is committed yet: a cancelled request leaves the restore's reads where they wait.
         let restore = mixdog_rt::Scope::new()
             .cancel(&req.ctx.cancel)
@@ -1518,7 +1527,22 @@ impl SessionHandle {
             .await
             .done()
             .ok_or_else(super::seams::turn_read_cancelled)??;
-        let (reply, restore) = match (self.commit_history(req, preview.revision).await?, restore) {
+        let mut completed = Vec::new();
+        if params.revert_changes == Some(true) {
+            let plan = self.prepare_rewind_changes(&stored, &req.ctx.cancel).await?;
+            if let Err(error) = self.revert_rewind_changes(&plan, &mut completed).await {
+                let compensation = self.compensate_rewind_changes(&completed).await;
+                return Err(super::rewind_changes::rewind_failure(error, compensation));
+            }
+        }
+        let committed = match self.commit_history(req, preview.revision).await {
+            Ok(reply) => reply,
+            Err(error) => {
+                let compensation = if params.revert_changes == Some(true) { self.compensate_rewind_changes(&completed).await } else { Ok(()) };
+                return Err(super::rewind_changes::rewind_failure(error, compensation));
+            }
+        };
+        let (reply, restore) = match (committed, restore) {
             (Reply::Value(value), Some(restore)) => (value, restore),
             (reply, _) => return Ok(reply),
         };
@@ -1853,8 +1877,12 @@ impl SessionHandle {
 mod recovery_history_tests {
     use super::*;
     use crate::session::SessionDirectory;
+    use crate::session::seams::RunOutcome;
     use crate::session::testing::{Rig, lock};
-    use crate::session::tests::{request, start_thread, turn};
+    use crate::session::tests::{idle, request, runs_started, start_thread, turn};
+    use mixdog_core_api::turn_review::ChangesRead;
+    use mixdog_core_api::turn_review::ReviewContent;
+    use mixdog_core_api::turn_review::TurnReviewApi;
     use mixdog_store::schema::blob::Slot;
     use mixdog_store::schema::record::Record;
     use std::sync::atomic::Ordering::SeqCst;
@@ -1878,6 +1906,334 @@ mod recovery_history_tests {
             ),
             false,
         ));
+    }
+
+    async fn sealed_changes(review: &dyn TurnReviewApi, session: &str, checkpoint: &str) -> Value {
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            loop {
+                let read = ChangesRead { checkpoint_id: checkpoint.to_owned(), patch: false, file: None };
+                let reply = Value::Object(review.turn_changes(session, read).await.expect("turn changes"));
+                if !matches!(reply["status"].as_str(), Some("pending" | "missing")) {
+                    return reply;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("turn changes sealed")
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    enum Editing {
+        Revertable,
+        NonRevertable,
+        Outside,
+        BlockedWake,
+    }
+
+    async fn editing_session(editing: Editing, wake: bool) -> (Rig, SessionDirectory, Arc<SessionHandle>, Arc<dyn TurnReviewApi>, tempfile::TempDir) {
+        let rig = Rig::new();
+        let workspace = tempfile::tempdir().unwrap();
+        let repo = workspace.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let root = repo.canonicalize().unwrap().to_string_lossy().trim_start_matches(r"\\?\").to_owned();
+        assert!(std::process::Command::new("git").args(["init", "-q"]).current_dir(&root).status().unwrap().success());
+        std::fs::write(repo.join("a.txt"), "one\n").unwrap();
+        let outside = workspace.path().join("outside.txt");
+        let cwd = root.clone();
+        let deps = rig.deps_parts(rig.store.clone());
+        let review: Arc<dyn TurnReviewApi> = deps.turn_review.clone();
+        let tool = review.clone();
+        let turn_index = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        rig.set_script(Arc::new(move |run| {
+            let (cwd, tool, turn_index, outside) = (cwd.clone(), tool.clone(), turn_index.clone(), outside.clone());
+            Box::pin(async move {
+                use mixdog_core_api::turn_review::CallChange;
+                run.port.input_durable().await.expect("input durable");
+                let index = turn_index.fetch_add(1, SeqCst);
+                if index == 2 && matches!(editing, Editing::BlockedWake) {
+                    return RunOutcome::Failed(mixdog_protocol::TurnError {
+                        message: "prompt hook blocked wake".into(),
+                        data: json!({}),
+                        provider_error: None,
+                    });
+                }
+                run.review.start(&cwd);
+                assert!(run.review.ready().await.is_some(), "a review baseline");
+                if index == 3 {
+                    return RunOutcome::Completed(Default::default());
+                }
+                if index == 2 {
+                    std::fs::write(std::path::Path::new(&cwd).join("a.txt"), "four\n").unwrap();
+                    let change = CallChange {
+                        path: std::path::Path::new(&cwd).join("a.txt").to_string_lossy().into_owned(),
+                        new_path: None,
+                        before: ReviewContent::bytes(b"three\n".as_slice()),
+                        after: ReviewContent::bytes(b"four\n".as_slice()),
+                    };
+                    tool.record_call("call-2", run.thread.as_str(), &cwd, vec![change]).await;
+                    return RunOutcome::Completed(Default::default());
+                }
+                let before = if index == 0 { "one\n" } else { "two\n" };
+                let after = if index == 0 { "two\n" } else { "three\n" };
+                let (path, before, after) = if index == 1 && matches!(editing, Editing::Outside) {
+                    std::fs::write(&outside, "outside\n").unwrap();
+                    (outside.to_string_lossy().into_owned(), ReviewContent::Absent, ReviewContent::bytes(b"outside\n".as_slice()))
+                } else {
+                    std::fs::write(std::path::Path::new(&cwd).join("a.txt"), after).unwrap();
+                    let after = if index == 1 && matches!(editing, Editing::NonRevertable) {
+                        ReviewContent::Omitted { size: after.len() as u64, reason: Some("oversized".into()) }
+                    } else {
+                        ReviewContent::bytes(after.as_bytes())
+                    };
+                    (std::path::Path::new(&cwd).join("a.txt").to_string_lossy().into_owned(), ReviewContent::bytes(before.as_bytes()), after)
+                };
+                let change = CallChange { path, new_path: None, before, after };
+                tool.record_call(&format!("call-{index}"), run.thread.as_str(), &cwd, vec![change]).await;
+                RunOutcome::Completed(Default::default())
+            })
+        }));
+        let directory = SessionDirectory::new(Arc::new(deps));
+        let source = start_thread(&directory).await;
+        append(&source, json!([{ "role": "user", "content": "prefix" }])).await;
+        let first = json!({ "prompt": "first", "options": { "clientSubmissionId": "cp1" } });
+        source.request(request("turn/start", json!({ "threadId": source.id, "opId": "op-1", "input": first }), "op-1")).await.expect("first turn");
+        sealed_changes(review.as_ref(), source.id.as_str(), "cp1").await;
+        let second = json!({ "prompt": "second", "options": { "clientSubmissionId": "cp2" } });
+        source.request(request("turn/start", json!({ "threadId": source.id, "opId": "op-2", "input": second }), "op-2")).await.expect("second turn");
+        sealed_changes(review.as_ref(), source.id.as_str(), "cp2").await;
+        if wake {
+            use mixdog_tools::exec::TaskNotifier;
+            directory.finished(&source.id, "shell", "job-wake", "completed", "wake".into()).await;
+            crate::eventually_on!(&[&rig.store.committed, &source.cell.stepped], || { (runs_started(&rig, &source.id) == 3 && idle(&source)).then_some(()) })
+                .await;
+        }
+        (rig, directory, source, review, workspace)
+    }
+
+    fn user_item(handle: &SessionHandle, text: &str) -> mixdog_core_api::ids::ItemId {
+        handle
+            .view_items()
+            .iter()
+            .find_map(|item| match item.as_ref() {
+                mixdog_protocol::ThreadItem::UserMessage { content, .. } => {
+                    let value = serde_json::to_value(content).unwrap();
+                    (value[0]["text"].as_str() == Some(text)).then(|| item.id().clone())
+                }
+                _ => None,
+            })
+            .expect("user item")
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "test setup: a git workspace and file edits")]
+    async fn rewind_with_changes_restores_the_file_and_cuts_history() {
+        let (_rig, directory, source, _review, workspace) = editing_session(Editing::Revertable, false).await;
+        let first = user_item(&source, "first");
+        let reply = source
+            .request(request("thread/rewind", json!({ "threadId": source.id, "opId": "rewind", "itemId": first, "revertChanges": true }), "rewind"))
+            .await
+            .expect("rewind");
+        let Reply::Value(reply) = reply else { panic!("rewind reply") };
+        assert_eq!(reply["text"], "first");
+        assert_eq!(std::fs::read(workspace.path().join("repo/a.txt")).unwrap(), b"one\n");
+        assert_eq!(source.view_items().len(), 1);
+        let history = directory.model_context(&source.id).read().await.unwrap();
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].1["content"], "prefix");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "test setup: a git workspace and file edits")]
+    async fn rewind_with_changes_refuses_a_nonrevertable_turn_before_mutating() {
+        let (_rig, directory, source, _review, workspace) = editing_session(Editing::NonRevertable, false).await;
+        let first = user_item(&source, "first");
+        let items = source.view_items().len();
+        let history = directory.model_context(&source.id).read().await.unwrap().len();
+        let refused = source
+            .request(request("thread/rewind", json!({ "threadId": source.id, "opId": "rewind", "itemId": first, "revertChanges": true }), "rewind"))
+            .await;
+        assert!(refused.is_err());
+        assert_eq!(std::fs::read(workspace.path().join("repo/a.txt")).unwrap(), b"three\n");
+        assert_eq!(source.view_items().len(), items);
+        assert_eq!(directory.model_context(&source.id).read().await.unwrap().len(), history);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "test setup: a git workspace and file edits")]
+    async fn rewind_with_changes_refuses_an_outside_root_change_before_mutating() {
+        let (_rig, directory, source, _review, workspace) = editing_session(Editing::Outside, false).await;
+        let first = user_item(&source, "first");
+        let items = source.view_items().len();
+        let history = directory.model_context(&source.id).read().await.unwrap().len();
+        let refused = source
+            .request(request("thread/rewind", json!({ "threadId": source.id, "opId": "rewind", "itemId": first, "revertChanges": true }), "rewind"))
+            .await;
+        assert!(refused.is_err(), "{refused:?}");
+        assert_eq!(std::fs::read(workspace.path().join("repo/a.txt")).unwrap(), b"two\n");
+        assert_eq!(std::fs::read(workspace.path().join("outside.txt")).unwrap(), b"outside\n");
+        assert_eq!(source.view_items().len(), items);
+        assert_eq!(directory.model_context(&source.id).read().await.unwrap().len(), history);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "test setup: a git workspace and file edits")]
+    async fn rewind_with_changes_includes_an_invisible_no_op_wake() {
+        let (rig, directory, source, review, workspace) = editing_session(Editing::Revertable, true).await;
+        let wake = rig
+            .store
+            .records(&source.id)
+            .into_iter()
+            .filter_map(|(_, record)| match record {
+                Record::Item(row)
+                    if row.role.as_ref().is_some_and(|role| role.as_str() == "user")
+                        && row.turn.is_some()
+                        && matches!(&row.body, Slot::Inline(body) if body.pointer("/meta/source").and_then(Value::as_str) == Some("task-notification")) =>
+                {
+                    Some(row)
+                }
+                _ => None,
+            })
+            .last()
+            .expect("wake input");
+        let checkpoint = wake.iid.as_str().to_owned();
+        rig.store.hide_item(&source.id, &checkpoint);
+        assert!(
+            rig.store.records(&source.id).into_iter().all(|(_, record)| !matches!(record, Record::Item(row) if row.iid.as_str() == checkpoint && row.visible))
+        );
+        sealed_changes(review.as_ref(), source.id.as_str(), &checkpoint).await;
+        let first = user_item(&source, "first");
+        source
+            .request(request("thread/rewind", json!({ "threadId": source.id, "opId": "rewind", "itemId": first, "revertChanges": true }), "rewind"))
+            .await
+            .expect("rewind");
+        assert_eq!(std::fs::read(workspace.path().join("repo/a.txt")).unwrap(), b"one\n");
+        assert_eq!(source.view_items().len(), 1);
+        let history = directory.model_context(&source.id).read().await.unwrap();
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].1["content"], "prefix");
+        let changes = review.turn_changes(source.id.as_str(), ChangesRead { checkpoint_id: checkpoint, patch: false, file: None }).await.expect("wake changes");
+        let files = changes["files"].as_array().expect("wake files");
+        assert_eq!(files.len(), 1, "{changes:?}");
+        assert_eq!(files[0]["state"], "reverted", "{changes:?}");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "test setup: a git workspace and file edits")]
+    async fn rewind_with_changes_skips_a_wake_blocked_before_its_review() {
+        let (_rig, directory, source, review, workspace) = editing_session(Editing::BlockedWake, true).await;
+        let later = json!({ "prompt": "later", "options": { "clientSubmissionId": "cp4" } });
+        source.request(request("turn/start", json!({ "threadId": source.id, "opId": "op-4", "input": later }), "op-4")).await.expect("later turn");
+        sealed_changes(review.as_ref(), source.id.as_str(), "cp4").await;
+        let first = user_item(&source, "first");
+        source
+            .request(request("thread/rewind", json!({ "threadId": source.id, "opId": "rewind", "itemId": first, "revertChanges": true }), "rewind"))
+            .await
+            .expect("a wake that never opened a review does not block the rewind");
+        assert_eq!(std::fs::read(workspace.path().join("repo/a.txt")).unwrap(), b"one\n");
+        assert_eq!(source.view_items().len(), 1);
+        assert_eq!(directory.model_context(&source.id).read().await.unwrap().len(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn rewind_hold_blocks_a_completion_wake_until_released() {
+        use mixdog_tools::exec::TaskNotifier;
+        let rig = Rig::new();
+        let directory = SessionDirectory::new(rig.deps());
+        let source = start_thread(&directory).await;
+        let started = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let seen = started.clone();
+        *lock(&source.cell.start_fences) = Some(Arc::new(move |at| {
+            if at == "read" {
+                seen.store(true, SeqCst);
+            }
+        }));
+        let hold = source.hold_rewind_changes().await.expect("hold");
+        let passes = source.cell.drain_passes.load(SeqCst);
+        directory.finished(&source.id, "shell", "job-held", "completed", "held wake".into()).await;
+        crate::eventually_on!(&[&source.cell.stepped], || (source.cell.drain_passes.load(SeqCst) > passes).then_some(())).await;
+        assert!(!started.load(SeqCst), "a completion wake started under the rewind hold");
+        drop(hold);
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            crate::eventually_on!(&[&source.cell.stepped], || started.load(SeqCst).then_some(())).await;
+        })
+        .await
+        .expect("the released hold starts the completion wake");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn rewind_hold_blocks_a_queued_prompt_until_released() {
+        let rig = Rig::new();
+        let gate = Arc::new(tokio::sync::Notify::new());
+        let first = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let script_gate = gate.clone();
+        let script_first = first.clone();
+        rig.set_script(Arc::new(move |_run| {
+            let (gate, first) = (script_gate.clone(), script_first.clone());
+            Box::pin(async move {
+                if first.swap(false, SeqCst) {
+                    gate.notified().await;
+                }
+                RunOutcome::Completed(Default::default())
+            })
+        }));
+        let directory = SessionDirectory::new(rig.deps());
+        let source = start_thread(&directory).await;
+        let running = source.clone();
+        let first_reply = tokio::spawn(async move {
+            running.request(request("turn/start", json!({ "threadId": running.id, "opId": "op-1", "input": { "prompt": "first" } }), "op-1")).await
+        });
+        crate::eventually_on!(&[&source.cell.stepped], || source.active_turn().is_some().then_some(())).await;
+        source
+            .request(request("turn/start", json!({ "threadId": source.id, "opId": "op-2", "input": { "prompt": "second" } }), "op-2"))
+            .await
+            .expect("queued prompt");
+        let hold = source.hold_rewind_changes().await.expect("hold");
+        let started = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let seen = started.clone();
+        *lock(&source.cell.start_fences) = Some(Arc::new(move |at| {
+            if at == "read" {
+                seen.store(true, SeqCst);
+            }
+        }));
+        let passes = source.cell.drain_passes.load(SeqCst);
+        gate.notify_one();
+        first_reply.await.expect("first reply").expect("first turn");
+        crate::eventually_on!(&[&source.cell.stepped], || (idle(&source) && source.cell.drain_passes.load(SeqCst) > passes).then_some(())).await;
+        assert!(!started.load(SeqCst), "a queued prompt started under the rewind hold");
+        drop(hold);
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            crate::eventually_on!(&[&source.cell.stepped], || started.load(SeqCst).then_some(())).await;
+        })
+        .await
+        .expect("the released hold starts the queued prompt");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn cancelled_rewind_hold_acquisition_releases_the_gate() {
+        use mixdog_tools::exec::TaskNotifier;
+        let rig = Rig::new();
+        let directory = SessionDirectory::new(rig.deps());
+        let source = start_thread(&directory).await;
+        let started = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let seen = started.clone();
+        *lock(&source.cell.start_fences) = Some(Arc::new(move |at| {
+            if at == "read" {
+                seen.store(true, SeqCst);
+            }
+        }));
+        let mut acquiring = Box::pin(source.hold_rewind_changes());
+        assert!(futures::poll!(&mut acquiring).is_pending());
+        drop(acquiring);
+        let (tx, rx) = oneshot::channel();
+        source.inbox.send(Inbox::RewindRevision { tx }).await.expect("barrier");
+        rx.await.expect("history revision").expect("history");
+        directory.finished(&source.id, "shell", "job-after-cancel", "completed", "after cancel".into()).await;
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            crate::eventually_on!(&[&source.cell.stepped], || started.load(SeqCst).then_some(())).await;
+        })
+        .await
+        .expect("the cancelled hold released the start gate");
     }
 
     #[tokio::test(start_paused = true)]

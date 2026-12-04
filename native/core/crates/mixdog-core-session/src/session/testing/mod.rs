@@ -456,6 +456,19 @@ impl MemStore {
         log.push((next, record));
     }
 
+    pub fn hide_item(&self, id: &ThreadId, iid: &str) {
+        let log = self.log(id);
+        let mut log = lock(&log);
+        let row = log
+            .iter_mut()
+            .find_map(|(_, record)| match record {
+                Record::Item(row) if row.iid.as_str() == iid => Some(row),
+                _ => None,
+            })
+            .expect("item to hide");
+        row.visible = false;
+    }
+
     /// The draft files of thread `id`: run id and bodies.
     pub fn draft_files(&self, id: &ThreadId) -> Vec<(String, Vec<Value>)> {
         lock(&self.drafts).iter().filter(|((thread, _), _)| thread == id.as_str()).map(|((_, rid), bodies)| (rid.clone(), bodies.clone())).collect()
@@ -1064,7 +1077,12 @@ impl ThreadStore for MemStore {
         Ok((rev, records, decor, complete))
     }
 
-    fn history_rows(&self, _lane: &InLane<InteractiveIo>, id: &ThreadId) -> Result<(u64, Vec<ItemRecord>), CoreError> {
+    fn history_rows(&self, lane: &InLane<InteractiveIo>, id: &ThreadId) -> Result<(u64, Vec<ItemRecord>), CoreError> {
+        let (rev, rows) = self.history_rows_including_hidden(lane, id)?;
+        Ok((rev, rows.into_iter().filter(|row| row.visible).collect()))
+    }
+
+    fn history_rows_including_hidden(&self, _lane: &InLane<InteractiveIo>, id: &ThreadId) -> Result<(u64, Vec<ItemRecord>), CoreError> {
         let records = self.records(id);
         if records.is_empty() {
             return Err(CoreError::ThreadNotFound { thread_id: id.clone() });
@@ -1260,6 +1278,7 @@ impl ThreadStore for CallCounted {
         fn decode(&self, lane: &InLane<CpuInteractive>, id: &ThreadId, head: HeadRead, window: WindowRead) -> Result<OpenedLog, CoreError>;
         fn user_rows(&self, lane: &InLane<InteractiveIo>, id: &ThreadId) -> Result<Vec<ItemRecord>, CoreError>;
         fn history_rows(&self, lane: &InLane<InteractiveIo>, id: &ThreadId) -> Result<(u64, Vec<ItemRecord>), CoreError>;
+        fn history_rows_including_hidden(&self, lane: &InLane<InteractiveIo>, id: &ThreadId) -> Result<(u64, Vec<ItemRecord>), CoreError>;
         fn thread_op(&self, lane: &InLane<InteractiveIo>, id: &ThreadId, op: &str) -> Result<Option<super::seams::StoredOp>, CoreError>;
         fn submission(&self, lane: &InLane<InteractiveIo>, id: &ThreadId, submission: &str) -> Result<Option<Value>, CoreError>;
         fn fenced_ops(&self, lane: &InLane<InteractiveIo>, id: &ThreadId) -> Result<Vec<String>, CoreError>;

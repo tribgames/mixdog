@@ -4443,6 +4443,19 @@ impl SqliteStore {
         self.with_of(&levels(lineage), |c| counted(c, lineage, |c| page_after_on(c, lineage, cut, cursor, limit)))
     }
 
+    /// [`Self::unit_page_after_on_lane`] including rows the transcript hides.
+    pub fn unit_page_after_all_on_lane(
+        &self,
+        _lane: &InLane<InteractiveIo>,
+        lineage: &[LineageLevel],
+        cut: Option<u64>,
+        cursor: Option<AfterCursor>,
+        limit: usize,
+        boundaries: bool,
+    ) -> Result<(Vec<UnitRow>, Option<AfterCursor>), DbError> {
+        self.with_of(&levels(lineage), |c| counted(c, lineage, |c| unit_page_after_on(c, lineage, cut, cursor, limit, boundaries, true)))
+    }
+
     /// One page of occurrences, newest first: the rows of [`Self::history_page_on_lane`] and, with `boundaries`, the
     /// boundary of each compaction that lists a divider, at the compaction's own ordinal among them (as first or last
     /// occurrence of the lineage, and one directly after another, alike). A boundary counts for `limit` as a row does.
@@ -4469,7 +4482,7 @@ impl SqliteStore {
         limit: usize,
         boundaries: bool,
     ) -> Result<(Vec<UnitRow>, Option<AfterCursor>), DbError> {
-        self.with_of(&levels(lineage), |c| counted(c, lineage, |c| unit_page_after_on(c, lineage, cut, cursor, limit, boundaries)))
+        self.with_of(&levels(lineage), |c| counted(c, lineage, |c| unit_page_after_on(c, lineage, cut, cursor, limit, boundaries, false)))
     }
 
     /// Where the occurrence a position names is: the row `ids` or `alias` name ([`Self::history_anchor_on_lane`]),
@@ -4506,7 +4519,7 @@ impl SqliteStore {
         cursor: Option<AfterCursor>,
         limit: usize,
     ) -> Result<(Vec<UnitRow>, Option<AfterCursor>), DbError> {
-        self.read_lineage(lineage, move |c, lineage| unit_page_after_on(c, lineage, cut, cursor, limit, true)).await
+        self.read_lineage(lineage, move |c, lineage| unit_page_after_on(c, lineage, cut, cursor, limit, true, false)).await
     }
 
     /// [`Self::unit_anchor_on_lane`], as a job of the read pool.
@@ -6085,7 +6098,7 @@ fn page_after_on(
     cursor: Option<AfterCursor>,
     limit: usize,
 ) -> Result<(Vec<HistoryRow>, Option<AfterCursor>), DbError> {
-    let (units, next) = unit_page_after_on(c, lineage, cut, cursor, limit, false)?;
+    let (units, next) = unit_page_after_on(c, lineage, cut, cursor, limit, false, false)?;
     Ok((items_of(units), next))
 }
 
@@ -6097,6 +6110,7 @@ fn unit_page_after_on(
     cursor: Option<AfterCursor>,
     limit: usize,
     boundaries: bool,
+    include_invisible: bool,
 ) -> Result<(Vec<UnitRow>, Option<AfterCursor>), DbError> {
     let rev = history_rev_on(c, lineage)?;
     let mut cur = match cursor {
@@ -6115,7 +6129,8 @@ fn unit_page_after_on(
         let marks = if boundaries { boundaries_on(c, lineage, cur.level, (clamp_i64(cur.from), clamp_i64(before)), floor, want, false)? } else { Vec::new() };
         let marks_full = marks.len() as i64 == want;
         let mut marks = marks.into_iter().peekable();
-        let mut stmt = c.prepare_cached(PAGE_AFTER_SQL)?;
+        let sql = if include_invisible { PAGE_AFTER_ALL_SQL } else { PAGE_AFTER_SQL };
+        let mut stmt = c.prepare_cached(sql)?;
         let mut rows = stmt.query(params![level.session, clamp_i64(before), floor, want, clamp_i64(cur.from), amend_bound(lineage, cut, cur.level)])?;
         let mut got = 0;
         let mut stopped = false;
@@ -6210,6 +6225,15 @@ pub(crate) const PAGE_AFTER_SQL: &str = "SELECT h.ordinal, h.iid, h.turn, h.form
      FROM history h LEFT JOIN amends a ON a.session = h.session AND a.ordinal = (SELECT max(x.ordinal) FROM amends x WHERE x.session = h.session
        AND x.target_ordinal = h.ordinal AND x.ordinal < ?6 AND (x.superseded_rev IS NULL OR x.superseded_rev >= ?6))
      WHERE h.session = ?1 AND h.ordinal < ?2 AND h.ordinal >= ?5 AND h.visible = 1
+       AND (h.superseded_rev IS NULL OR h.superseded_rev >= ?3)
+     ORDER BY h.ordinal ASC LIMIT ?4";
+
+pub(crate) const PAGE_AFTER_ALL_SQL: &str = "SELECT h.ordinal, h.iid, h.turn, h.form, h.model, h.file_no, h.frame_offset, h.frame_len,
+       a.ordinal, a.file_no, a.frame_offset, a.frame_len,
+       h.facets, h.end_form
+     FROM history h LEFT JOIN amends a ON a.session = h.session AND a.ordinal = (SELECT max(x.ordinal) FROM amends x WHERE x.session = h.session
+       AND x.target_ordinal = h.ordinal AND x.ordinal < ?6 AND (x.superseded_rev IS NULL OR x.superseded_rev >= ?6))
+     WHERE h.session = ?1 AND h.ordinal < ?2 AND h.ordinal >= ?5
        AND (h.superseded_rev IS NULL OR h.superseded_rev >= ?3)
      ORDER BY h.ordinal ASC LIMIT ?4";
 

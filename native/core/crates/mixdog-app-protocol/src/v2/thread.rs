@@ -645,6 +645,8 @@ pub struct ThreadRewindParams {
     pub item_id: ItemId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub restore_files: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revert_changes: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

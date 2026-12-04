@@ -1535,6 +1535,7 @@ impl DirInner {
         let (ctl_tx, ctl_rx) = mpsc::channel(limits.control_lane);
         let (inbox_tx, inbox_rx) = mpsc::channel(limits.inbox);
         let (prod_tx, prod_rx) = mpsc::channel(limits.producer_lane);
+        let (jobs_tx, jobs_rx) = mpsc::unbounded_channel();
         let (dur_tx, dur_in) = mpsc::channel(limits.window_records + limits.reserve_records + limits.control_lane + 1);
         let (dur_out, dur_rx) = mpsc::channel(8);
         #[cfg(feature = "replay-settled")]
@@ -1595,6 +1596,8 @@ impl DirInner {
                 #[cfg(feature = "replay-settled")]
                 settled,
             },
+            jobs_tx,
+            jobs_rx,
         );
         let mut actor = actor;
         if let Some(seed) = seeded_tail {

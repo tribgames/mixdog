@@ -530,6 +530,11 @@ pub trait ThreadStore: Send + Sync + 'static {
     /// history revision it is read at (it moves on every rewind and clear).
     fn history_rows(&self, lane: &InLane<InteractiveIo>, id: &ThreadId) -> Result<(u64, Vec<ItemRecord>), CoreError>;
 
+    /// [`Self::history_rows`] including rows hidden from the transcript.
+    fn history_rows_including_hidden(&self, lane: &InLane<InteractiveIo>, id: &ThreadId) -> Result<(u64, Vec<ItemRecord>), CoreError> {
+        self.history_rows(lane, id)
+    }
+
     /// A bounded scan of the same records as [`Self::history_rows`], newest first. `None` means the store cannot
     /// provide one consistent scan; the caller discards any partial result and uses the whole-history read.
     fn turn_history_chunk(

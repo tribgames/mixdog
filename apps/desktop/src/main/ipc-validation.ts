@@ -377,6 +377,7 @@ const SUBMIT_OPTION_KEYS = new Set([
   'kickoff',
 ]);
 const ABORT_OPTION_KEYS = new Set(['restorePrompt', 'submissionId']);
+const REWIND_OPTION_KEYS = new Set(['restoreFiles', 'revertChanges']);
 const TURN_TAKEOVER_KEYS = new Set(['opId', 'turnId', 'queuedId']);
 const NEW_TASK_DRAFT_KEYS = new Set(['projectPath', 'route', 'workflowId', 'orchestrationMode', 'worktree']);
 const MODEL_SELECTION_KEYS = new Set([
@@ -440,7 +441,7 @@ const orList = (names: ReadonlySet<string>): string => {
 
 export const CAPABILITY_ARITY = {
   restoreQueued: [0, 2],
-  rewindToItem: [1, 1],
+  rewindToItem: [1, 2],
   retryFailedTurn: [2, 2],
   setEffort: [1, 1],
   setToolMode: [1, 1],
@@ -1360,6 +1361,19 @@ function validateCapabilityArgs(
     const target = requiredSessionId(args[0]);
     requiredString(args[1], 'turn key', 512);
     if (input.sessionId !== target) throw new TypeError('retry session must match the addressed session.');
+  }
+  if (capability === 'rewindToItem') {
+    requiredString(args[0], 'itemId', 512);
+    if (args[1] !== undefined) {
+      const options = optionalPlainRecord(args[1]);
+      if (!options) throw new TypeError('rewind options are invalid.');
+      requireAllowedKeys(options, REWIND_OPTION_KEYS, 'rewind options');
+      for (const key of REWIND_OPTION_KEYS) {
+        if (options[key] !== undefined && typeof options[key] !== 'boolean') {
+          throw new TypeError(`rewind option ${key} must be a boolean.`);
+        }
+      }
+    }
   }
   if (isWorktreeCapability(capability)) validateWorktreeCapabilityArgs(capability, args);
   if (isImportCapability(capability)) validateImportCapabilityArgs(capability, args);

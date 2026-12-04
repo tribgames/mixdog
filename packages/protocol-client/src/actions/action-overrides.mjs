@@ -13,7 +13,12 @@ export const ACTION_OVERRIDES = Object.freeze({
   }),
   rewindToItem: ([itemId, options], { threadId }) => ({
     method: 'thread/rewind',
-    params: { threadId, itemId, restoreFiles: object(options).restoreFiles ?? true },
+    params: withDefined({
+      threadId,
+      itemId,
+      restoreFiles: object(options).restoreFiles ?? true,
+      revertChanges: object(options).revertChanges,
+    }),
   }),
   renameSessionTitle: ([sessionId, title]) => ({
     method: 'thread/name/set',
