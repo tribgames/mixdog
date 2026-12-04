@@ -4,11 +4,20 @@
 
 use std::sync::{Arc, Mutex};
 
+use async_trait::async_trait;
+use mixdog_core_api::domain::common::AbsPath;
+use mixdog_core_api::domain::mock::{MockApprovalGate, MockFileService, MockProcessManager, MockProgress};
+use mixdog_core_api::domain::tool::{SurfaceKind, Tool, ToolContext, ToolError, ToolIo, ToolPart};
 use mixdog_core_goal::goal::session_title::{compact_session_title, model_session_title};
 use mixdog_core_goal::goal::state::{parse_goal_duration, parse_user_command};
 use mixdog_core_goal::goal::text::duration_label;
 use mixdog_core_goal::goal::{ContinuationInput, GoalClock, GoalConfig, GoalEnv, GoalRuntime, GoalTimers, Timer, TimerKind};
+use mixdog_protocol::{ThreadId, ToolCallId, TurnId};
+use mixdog_tools::orch::ports::CallerFacts;
+use mixdog_tools::state::goal::GoalTool;
+use mixdog_tools::state::todo::{TodoEdit, TodoList, TodoStore};
 use serde_json::{Value, json};
+use tokio_util::sync::CancellationToken;
 
 const MINUTE: f64 = 60_000.0;
 const HOUR: f64 = 60.0 * MINUTE;
@@ -146,6 +155,77 @@ impl Rig {
     }
 }
 
+struct EmptyTodos;
+
+#[async_trait]
+impl TodoStore for EmptyTodos {
+    async fn read(&self, _: &ThreadId) -> TodoList {
+        TodoList::default()
+    }
+
+    async fn update(&self, _: &ThreadId, _: &mut TodoEdit<'_>) -> Result<(), String> {
+        unreachable!()
+    }
+
+    fn note_user_wait(&self, _: &ThreadId) {}
+
+    fn user_waiting(&self, _: &ThreadId) -> bool {
+        false
+    }
+
+    fn turn_started(&self, _: &ThreadId) {}
+}
+
+struct Facts;
+
+#[async_trait]
+impl CallerFacts for Facts {
+    async fn is_heartbeat(&self, _: &ThreadId) -> bool {
+        false
+    }
+
+    async fn is_unattended(&self, _: &ThreadId) -> bool {
+        false
+    }
+
+    async fn user_available(&self, _: &ThreadId) -> bool {
+        true
+    }
+}
+
+fn goal_tool(runtime: &GoalRuntime) -> GoalTool {
+    GoalTool::new(Arc::new(runtime.clone()), Arc::new(EmptyTodos), Arc::new(Facts))
+}
+
+fn tool_context() -> ToolContext {
+    let tokens = mixdog_rt::testing::tokens();
+    ToolContext {
+        call_id: ToolCallId::from("goal-call"),
+        thread_id: ThreadId::from("s1"),
+        turn_id: TurnId::from("goal-turn"),
+        tool: "goal".into(),
+        cwd: AbsPath::new(std::env::temp_dir()).unwrap(),
+        surface: SurfaceKind::Lead,
+        cancel: CancellationToken::new(),
+        deadline: None,
+        progress: Arc::new(MockProgress::default()),
+        io: ToolIo { interactive: tokens.interactive_io, durability: tokens.durability_io, maintenance: tokens.maintenance_io },
+        approvals: Arc::new(MockApprovalGate::default()),
+        files: Arc::new(MockFileService::default()),
+        processes: Arc::new(MockProcessManager::default()),
+        options: Default::default(),
+        review: None,
+    }
+}
+
+async fn call_goal(tool: &GoalTool, args: Value) -> Result<Value, ToolError> {
+    let output = tool.call(&tool_context(), args).await?;
+    let Some(ToolPart::Text(text)) = output.parts.into_iter().next() else {
+        panic!("goal tool returned no text");
+    };
+    Ok(serde_json::from_str(&text).expect("goal tool returned JSON"))
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn creating_a_goal_makes_it_active_with_its_cap_and_reports_the_remaining_time() {
     let rig = Rig::new();
@@ -157,6 +237,96 @@ async fn creating_a_goal_makes_it_active_with_its_cap_and_reports_the_remaining_
     assert_eq!(answer["goal"]["timeLimitMs"], json!((2.0 * HOUR) as i64));
     let open_ended = Rig::new().say("tidy up").await;
     assert_eq!(open_ended["message"], json!("Goal active · tidy up · 0m elapsed"));
+    rig.runtime.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn revising_through_the_goal_tool_updates_status_and_the_next_reminder() {
+    let rig = Rig::new();
+    let created = rig.say("ship the release without legacy support --time 2h").await;
+    let tool = goal_tool(&rig.runtime);
+
+    let revised = call_goal(&tool, json!({ "action": "revise", "objective": "ship the release" })).await.unwrap();
+    assert_eq!(revised["goal"]["objective"], json!("ship the release"));
+    assert_eq!(revised["goal"]["objectiveRevision"], json!(1));
+    assert_eq!(revised["goal"]["title"], json!(compact_session_title("ship the release")));
+    assert_eq!(revised["goal"]["status"], json!("active"));
+    assert_eq!(revised["goal"]["timeLimitMs"], created["goal"]["timeLimitMs"]);
+
+    let status = call_goal(&tool, json!({ "action": "status" })).await.unwrap();
+    assert_eq!(status["goal"]["objective"], json!("ship the release"));
+    assert_eq!(status["goal"]["objectiveRevision"], json!(1));
+
+    let continuation = rig.runtime.continuation("s1", ContinuationInput::default()).await.unwrap();
+    assert!(continuation.run);
+    let prompt = continuation.prompt.unwrap();
+    assert!(prompt.contains("<objective>\nship the release\n</objective>"), "{prompt}");
+    assert!(!prompt.contains("without legacy support"), "{prompt}");
+    drop(tool);
+    rig.runtime.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn revising_refuses_a_stopped_goal_and_a_missing_goal() {
+    let missing = Rig::new();
+    let missing_tool = goal_tool(&missing.runtime);
+    let missing_error = call_goal(&missing_tool, json!({ "action": "revise", "objective": "new words" })).await.unwrap_err();
+    assert_eq!(missing_error.message_for_model, "no Goal exists for this session");
+    drop(missing_tool);
+    missing.runtime.close().await;
+
+    let rig = Rig::new();
+    rig.say("ship it").await;
+    rig.say("stop").await;
+    let tool = goal_tool(&rig.runtime);
+    let stopped_error = call_goal(&tool, json!({ "action": "revise", "objective": "new words" })).await.unwrap_err();
+    assert_eq!(stopped_error.message_for_model, "a stopped Goal cannot be changed; create a new Goal");
+    drop(tool);
+    rig.runtime.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn revising_uses_the_shared_objective_validation() {
+    let rig = Rig::new();
+    rig.say("ship it").await;
+    let tool = goal_tool(&rig.runtime);
+
+    for args in [json!({ "action": "revise" }), json!({ "action": "revise", "objective": "   " })] {
+        let error = call_goal(&tool, args).await.unwrap_err();
+        assert_eq!(error.message_for_model, "goal objective is required");
+    }
+    let too_long = "x".repeat(4_001);
+    let error = call_goal(&tool, json!({ "action": "revise", "objective": too_long })).await.unwrap_err();
+    assert_eq!(error.message_for_model, "goal objective exceeds 4000 characters");
+
+    let maximum = "x".repeat(4_000);
+    let accepted = call_goal(&tool, json!({ "action": "revise", "objective": maximum })).await.unwrap();
+    assert_eq!(accepted["goal"]["objective"], json!(maximum));
+    assert_eq!(accepted["goal"]["objectiveRevision"], json!(1));
+    drop(tool);
+    rig.runtime.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn extending_and_completing_still_work_after_revising() {
+    let rig = Rig::new();
+    rig.say("ship it --time 1h").await;
+    let tool = goal_tool(&rig.runtime);
+    call_goal(&tool, json!({ "action": "revise", "objective": "ship it safely" })).await.unwrap();
+
+    let extended = call_goal(&tool, json!({ "action": "extend", "extend_minutes": 30 })).await.unwrap();
+    assert_eq!(extended["goal"]["status"], json!("active"));
+    assert_eq!(extended["goal"]["timeLimitMs"], json!((90.0 * MINUTE) as i64));
+    let status = call_goal(&tool, json!({ "action": "status" })).await.unwrap();
+    assert_eq!(status["goal"]["objective"], json!("ship it safely"));
+    assert_eq!(status["goal"]["objectiveRevision"], json!(1));
+
+    let completed = call_goal(&tool, json!({ "action": "complete" })).await.unwrap();
+    assert_eq!(completed["goal"]["status"], json!("complete"));
+    let status = call_goal(&tool, json!({ "action": "status" })).await.unwrap();
+    assert_eq!(status["goal"]["objective"], json!("ship it safely"));
+    assert_eq!(status["goal"]["objectiveRevision"], json!(1));
+    drop(tool);
     rig.runtime.close().await;
 }
 
