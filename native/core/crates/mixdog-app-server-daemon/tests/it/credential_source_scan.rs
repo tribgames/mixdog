@@ -264,6 +264,7 @@ const ALLOWED: &[(&str, &str, &str)] = &[
     ("mixdog-ai/src/providers/google/codec.rs", "env_location(|name| env.var(name), claude_id)", "the Vertex region variables: a location"),
     ("mixdog-ai/src/providers/openai/adapter.rs", "MIXDOG_OPENAI_HTTP_FALLBACK", "the WebSocket-to-HTTP fallback switch"),
     ("mixdog-ai/src/registry/builder.rs", "MIXDOG_OAI_STORE", "the Responses store switch"),
+    ("mixdog-ai/src/registry/builder.rs", "MIXDOG_ANTHROPIC_MAX_OUTPUT_TOKENS", "the output token ceiling: a tuning knob"),
 ];
 #[test]
 fn every_direct_credential_read_in_the_credential_modules_is_listed_with_its_reason() {
