@@ -97,6 +97,19 @@ fn provider_exact_match(row: &ModelRow, wanted: &str) -> bool {
     if is_acp_row(row) { acp_row_matches(row, wanted) } else { norm(&row.provider) == wanted }
 }
 
+/// The rows of the provider the user named by the name they gave it: a provider they added has the id `custom-<uuid>`.
+/// The name as written wins over one that only reads alike (`Lab-A` beside `Lab A`).
+fn rows_named(rows: &[ModelRow], provider: &str) -> Vec<ModelRow> {
+    let name_of = |row: &ModelRow| row.row.get("providerName").and_then(Value::as_str).map(str::trim).unwrap_or_default().to_owned();
+    let written = provider.trim().to_lowercase();
+    let literal: Vec<ModelRow> = rows.iter().filter(|r| !is_acp_row(r) && name_of(r).to_lowercase() == written).cloned().collect();
+    if !literal.is_empty() {
+        return literal;
+    }
+    let wanted = norm(provider);
+    rows.iter().filter(|r| !is_acp_row(r) && !wanted.is_empty() && norm(&name_of(r)) == wanted).cloned().collect()
+}
+
 /// ACP rows participate only when the request names that ACP preset/provider or the spawning
 /// agent's own route is that ACP provider; non-ACP selection is unchanged.
 fn eligible_rows(rows: Vec<ModelRow>, provider: &str, own_provider: Option<&str>) -> Vec<ModelRow> {
@@ -116,6 +129,13 @@ fn provider_rows(rows: Vec<ModelRow>, provider: &str) -> Vec<ModelRow> {
     let exact: Vec<ModelRow> = rows.iter().filter(|r| provider_exact_match(r, &wanted)).cloned().collect();
     if !exact.is_empty() {
         return exact;
+    }
+    // A provider id always wins over a name; a request that names an ACP agent never falls through to a name.
+    if !provider.trim().to_ascii_lowercase().starts_with("acp") {
+        let named = rows_named(&rows, provider);
+        if !named.is_empty() {
+            return named;
+        }
     }
     rows.into_iter().filter(|r| !is_acp_row(r) && norm(&r.provider).contains(&wanted)).collect()
 }
@@ -374,6 +394,41 @@ mod tests {
         async fn provider_state(&self, provider: &str) -> Option<String> {
             self.down.iter().find(|(p, _)| *p == provider).map(|(_, s)| (*s).into())
         }
+    }
+
+    #[tokio::test]
+    async fn a_provider_the_user_added_is_found_by_the_name_they_gave_it() {
+        let catalog = RowsCatalog {
+            rows: vec![ModelRow {
+                provider: "custom-11111111-2222-3333-4444-555555555555".into(),
+                id: "glm-5".into(),
+                display: "GLM 5".into(),
+                catalog_complete: true,
+                row: json!({ "providerName": "My GLM" }),
+            }],
+            own: None,
+            down: vec![],
+        };
+        let (routed, _) = resolve_requested_model(&json!({ "provider": "My GLM", "model": "glm-5" }), Some(&catalog)).await.unwrap();
+        assert_eq!(routed["provider"], "custom-11111111-2222-3333-4444-555555555555");
+
+        // A provider id wins over another provider's name, and the name as written over one that only reads alike.
+        let row = |provider: &str, id: &str, name: &str| ModelRow {
+            provider: provider.into(),
+            id: id.into(),
+            display: id.into(),
+            catalog_complete: true,
+            row: json!({ "providerName": name }),
+        };
+        let clash = RowsCatalog {
+            rows: vec![row("xai", "grok-5", "xAI"), row("custom-a", "glm-5", "xai"), row("custom-b", "glm-5", "Lab-A"), row("custom-c", "qwen-4", "Lab A")],
+            own: None,
+            down: vec![],
+        };
+        assert!(resolve_requested_model(&json!({ "provider": "xai", "model": "glm-5" }), Some(&clash)).await.is_err());
+        let (routed, _) = resolve_requested_model(&json!({ "provider": "Lab-A", "model": "glm-5" }), Some(&clash)).await.unwrap();
+        assert_eq!(routed["provider"], "custom-b");
+        assert!(resolve_requested_model(&json!({ "provider": "Lab-A", "model": "qwen-4" }), Some(&clash)).await.is_err());
     }
 
     #[tokio::test]
