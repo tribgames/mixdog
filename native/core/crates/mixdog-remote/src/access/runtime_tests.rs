@@ -64,6 +64,8 @@ impl Dialer for IdleCore {
 /// A frame the desktop sent, with the device its leg authenticated as.
 type Seen = (String, Value);
 type Legs = Arc<Mutex<HashMap<String, mpsc::UnboundedSender<Value>>>>;
+type Clients = Arc<Mutex<Vec<Value>>>;
+type Claims = Arc<Mutex<HashMap<String, Value>>>;
 
 /// The device id of a leg's Basic credential.
 fn device_of(request: &Request) -> String {
@@ -73,9 +75,9 @@ fn device_of(request: &Request) -> String {
 }
 
 /// What the relay answers itself: the listing of `clients`, `revoke_ok` to an unpair, and every device revocation confirmed.
-fn answer(frame: &Value, revoke_ok: bool, clients: &Value) -> Option<Value> {
+fn answer(frame: &Value, revoke_ok: bool, clients: &Clients) -> Option<Value> {
     match frame["type"].as_str()? {
-        "list-clients" => Some(json!({ "type": "clients-list", "requestId": frame["requestId"], "clients": clients })),
+        "list-clients" => Some(json!({ "type": "clients-list", "requestId": frame["requestId"], "clients": *lock(clients) })),
         "revoke-client" => Some(json!({ "type": "client-revoked", "requestId": frame["requestId"], "ok": revoke_ok })),
         "revoke-device" => Some(json!({ "type": "device-revoked", "ok": true })),
         _ => None,
@@ -88,7 +90,8 @@ async fn serve(
     stream: tokio::net::TcpStream,
     revoke_ok: bool,
     ice: bool,
-    clients: Value,
+    clients: Clients,
+    claims: Claims,
     seen: mpsc::UnboundedSender<Seen>,
     legs: Legs,
     stalls: Arc<AtomicUsize>,
@@ -124,6 +127,16 @@ async fn serve(
                 let Some(Ok(message)) = message else { return };
                 let Message::Text(text) = message else { continue };
                 let Ok(frame) = serde_json::from_str::<Value>(text.as_str()) else { continue };
+                if frame["type"] == "claim-approve"
+                    && let Some(claim_id) = frame["claimId"].as_str()
+                    && let Some(client) = lock(&claims).remove(claim_id)
+                {
+                    lock(&clients).push(client);
+                } else if frame["type"] == "claim-deny"
+                    && let Some(claim_id) = frame["claimId"].as_str()
+                {
+                    lock(&claims).remove(claim_id);
+                }
                 let stalled = frame["type"] == "revoke-device" && stalls.try_update(Ordering::SeqCst, Ordering::SeqCst, |left| left.checked_sub(1)).is_ok();
                 if !stalled
                     && let Some(reply) = answer(&frame, revoke_ok, &clients)
@@ -143,6 +156,8 @@ struct Relay {
     backlog: Vec<Seen>,
     /// The writer of each device's latest leg.
     legs: Legs,
+    /// Pending claims, moved into `clients` when the relay reads their approval.
+    claims: Claims,
     /// Device revocations still to read and leave unanswered, their legs held open and silent.
     stalls: Arc<AtomicUsize>,
 }
@@ -168,15 +183,17 @@ impl Relay {
         let (seen_tx, seen) = mpsc::unbounded_channel();
         let legs = Legs::default();
         let held = legs.clone();
+        let claims = Claims::default();
+        let pending = claims.clone();
         let stalls = Arc::new(AtomicUsize::new(0));
         let left = stalls.clone();
-        let clients: Value = clients.iter().map(|id| json!({ "id": id })).collect();
+        let clients: Clients = Arc::new(Mutex::new(clients.iter().map(|id| json!({ "id": id })).collect()));
         tokio::spawn(async move {
             while let Ok((stream, _)) = listener.accept().await {
-                tokio::spawn(serve(stream, revoke_ok, ice, clients.clone(), seen_tx.clone(), held.clone(), left.clone()));
+                tokio::spawn(serve(stream, revoke_ok, ice, clients.clone(), pending.clone(), seen_tx.clone(), held.clone(), left.clone()));
             }
         });
-        Self { port, seen, backlog: Vec::new(), legs, stalls }
+        Self { port, seen, backlog: Vec::new(), legs, claims, stalls }
     }
 
     /// The next `count` device revocations are read and never answered: each exchange stalls past its upgrade.
@@ -218,6 +235,19 @@ impl Relay {
 
     /// Writes `frame` to the latest leg of `device`.
     fn send(&self, device: &str, frame: Value) {
+        if frame["type"] == "client-claim"
+            && let (Some(claim_id), Some(client_id)) = (frame["claimId"].as_str(), frame["clientId"].as_str())
+        {
+            lock(&self.claims).insert(
+                claim_id.to_owned(),
+                json!({
+                    "id": client_id,
+                    "name": frame["name"].as_str().unwrap_or_default(),
+                    "platform": frame["platform"].as_str().unwrap_or_default(),
+                    "browser": frame["browser"].as_str().unwrap_or_default(),
+                }),
+            );
+        }
         lock(&self.legs)[device].send(frame).unwrap();
     }
 
@@ -461,6 +491,49 @@ async fn a_pairing_prompt_ends_with_its_leg() {
     runtime.stop().await.unwrap();
     assert!(runtime.section_value().claims.is_empty(), "the prompt went with its leg");
     assert!(!runtime.resolve_claim("claim-1", true).await.unwrap(), "no prompt is left to approve");
+    runtime.close().await;
+}
+
+/// Approving a pairing while connected fetches the updated device list from the relay so settings reads show the newly paired
+/// client without a reconnect; rejecting a claim leaves the list untouched and asks the relay for nothing new.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_approved_pairing_appears_in_the_client_list_without_a_reconnect() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut relay = Relay::start(true).await;
+    let runtime = runtime(dir.path(), relay.port).await;
+    let device = relay.leg().await;
+    // Wait for `on_open`'s initial listing so no background `list-clients` lands later.
+    relay.frame(|_, frame| frame["type"] == "list-clients").await;
+    let claim = |claim_id: &str, client_id: &str, name: &str| {
+        json!({
+            "type": "client-claim", "claimId": claim_id, "clientId": client_id, "name": name,
+            "publicKey": generate_claim_key_pair().public_key, "expiresAt": now_ms() + 60_000,
+        })
+    };
+    relay.send(&device, claim("claim-reject", "rejected-phone", "Ignored"));
+    relay.send(&device, claim("claim-approve", CRED, "Pixel 9"));
+    // The relay wrote both claims before its answer to this listing, and the leg is read in order.
+    runtime.list_clients().await.unwrap();
+    relay.frame(|_, frame| frame["type"] == "list-clients").await;
+    assert_eq!(runtime.section_value().claims.len(), 2);
+    assert!(runtime.section_value().clients.is_empty());
+
+    assert!(runtime.resolve_claim("claim-reject", false).await.unwrap());
+    relay.frame(|_, frame| frame["type"] == "claim-deny" && frame["claimId"] == "claim-reject").await;
+    runtime.list_if_unanswered().await;
+    assert!(runtime.section_value().clients.is_empty(), "a rejected claim adds no device");
+    assert!(relay.arrived(|_, frame| frame["type"] == "list-clients").is_empty(), "a rejected claim lists nothing new");
+
+    assert!(runtime.resolve_claim("claim-approve", true).await.unwrap());
+    runtime.list_if_unanswered().await;
+    let section = runtime.section_value();
+    assert_eq!(section.info["connected"], json!(true));
+    assert!(section.claims.is_empty());
+    assert_eq!(section.clients.len(), 1);
+    assert_eq!(section.clients[0]["id"], json!(CRED));
+    assert_eq!(section.clients[0]["name"], json!("Pixel 9"));
+    assert_eq!(section.info["relay"]["clients"][0]["id"], json!(CRED));
+    assert!(relay.arrived(|_, frame| frame["type"] == "set-client-token").is_empty(), "no reconnect occurred");
     runtime.close().await;
 }
 

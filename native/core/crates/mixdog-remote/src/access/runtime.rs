@@ -1442,8 +1442,13 @@ impl RemoteRuntime {
             // the device's first connection is not refused as unpaired.
             let _ = self.inner.with_roster(move |roster, lane| roster.repaired(lane, &client)).await;
         }
-        self.inner.cfg.link.send(&answer);
+        let sent = self.inner.cfg.link.send(&answer);
         self.inner.refresh();
+        if approving && sent && self.list_clients().await.is_err() {
+            // Leave the roster unmarked so the next state read retries the listing.
+            self.inner.state().listed = false;
+            self.inner.refresh();
+        }
         Ok(true)
     }
 
