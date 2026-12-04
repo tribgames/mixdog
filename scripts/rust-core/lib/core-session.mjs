@@ -322,6 +322,20 @@ export async function startCore({
       spawnedAt,
       tail: () => tail.join('\n') || '(no output)',
       call: (method, params) => client.call(method, params),
+      /** Ends this core's owned process tree without a stop RPC, for crash/recovery checks. */
+      async crash() {
+        try {
+          await endChild(child, exited);
+        } finally {
+          if (client) {
+            const closing = client;
+            client = null;
+            await within(closing.close(), 15_000, 'closing the crashed core connection');
+          }
+        }
+        // A requested tree kill reports the helper's completion, not the program's own wait status.
+        return { helperExit: await exited, tree: process.platform === 'win32' ? null : child.treeOutcome() };
+      },
       /**
        * `POST /mgmt/stop` (the core's own stop, as `mixdogd ctl stop --when-idle --reason quit`), then the exit.
        * Every step has a deadline (`timeoutMs`); on any failure the child this call started is ended by its own

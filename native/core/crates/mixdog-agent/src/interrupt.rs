@@ -1,6 +1,6 @@
 //! The transcript an aborted or failed turn leaves behind: what the
 //! interrupted response produced but the transcript does not hold yet, every
-//! unanswered tool call closed as cancelled, and the interruption marker.
+//! unanswered tool call closed, and the interruption marker.
 
 use crate::message::AgentMessage;
 use crate::message::ToolKind;
@@ -12,8 +12,9 @@ const INTERRUPT_MESSAGE: &str = "[Request interrupted by user]";
 const INTERRUPT_MESSAGE_FOR_TOOL_USE: &str = "[Request interrupted by user for tool use]";
 pub const PROCESS_RESTART_INTERRUPT_MESSAGE: &str = "[Request interrupted by process restart]";
 const SESSION_INTERRUPT_MESSAGE: &str = "[Request interrupted]";
-/// Short result body for any unfinished call closed by cancel or crash.
 const INTERRUPTED_TOOL_RESULT: &str = "Cancelled";
+// A tool can change the workspace before its result reaches the crash checkpoint.
+const RESTART_TOOL_RESULT: &str = "[status: cancel-unconfirmed]\nNo result was saved before the restart. Changes may already have taken effect.";
 
 /// Why the turn stopped. Only explicit user cancellations rewind a
 /// not-yet-answered user turn out of history: nothing restores the prompt
@@ -143,7 +144,8 @@ pub fn finalize_interrupted_turn(input: Interrupted) -> Finalized {
         return Finalized { transcript: messages, response_preserved: false, user_turn_preserved: false, sent_request_tail: None };
     }
     let sent_tail = messages.last().filter(|last| phase == Phase::Streaming && matches!(last.role(), Role::Tool | Role::User)).cloned();
-    append_observed_output(&mut messages, &partial_assistant, &partial_reasoning, observed_tool_calls, &observed_tool_results);
+    let unanswered = if reason == AbortReason::ProcessCrash { RESTART_TOOL_RESULT } else { INTERRUPTED_TOOL_RESULT };
+    append_observed_output(&mut messages, &partial_assistant, &partial_reasoning, observed_tool_calls, &observed_tool_results, unanswered);
     let mut paired = sanitize_tool_pairs(&messages);
     // The marker is omitted when a queued user submission interrupted the
     // request: that message is the boundary.
@@ -196,12 +198,12 @@ pub fn mark_sent_request_tail(body: &mut serde_json::Value) {
 pub enum RecoveredRow {
     /// The stored row at `index`, as stored (with `meta.sentRequestTail` when the request ended with it).
     Kept { index: usize, body: serde_json::Value },
-    /// A row the recovery adds: a call closed as cancelled, or the restart line.
+    /// A row the recovery adds: an unconfirmed tool result, or the restart line.
     New { role: &'static str, body: serde_json::Value },
 }
 
 /// Node's restart recovery of a turn the process died in (`recoverTurnCheckpoint`, `finalizeInterruptedTurn` with
-/// `process-crash`): every unanswered call closed as cancelled, the restart line, and `sentRequestTail` on the row
+/// `process-crash`): an unconfirmed result for each unanswered call, the restart line, and `sentRequestTail` on the row
 /// the request ended with. `rows` are the stored model rows of the context. The core keeps no partial stream, so the
 /// cut turn is what its committed rows show: it had started a response when a row follows its prompt, and was in its
 /// tool phase when the last row is a call batch.
@@ -256,6 +258,7 @@ fn append_observed_output(
     partial_reasoning: &str,
     observed_calls: Vec<ToolCall>,
     observed_results: &[AgentMessage],
+    unanswered: &str,
 ) {
     let represented: Vec<String> = messages.iter().flat_map(AgentMessage::assistant_call_ids).collect();
     let unrepresented: Vec<ToolCall> = observed_calls.into_iter().filter(|call| !call.id.is_empty() && !represented.contains(&call.id)).collect();
@@ -287,7 +290,7 @@ fn append_observed_output(
         if answered.contains(&id) {
             continue;
         }
-        messages.push(AgentMessage::tool_text(id.clone(), INTERRUPTED_TOOL_RESULT, ToolKind::Error));
+        messages.push(AgentMessage::tool_text(id.clone(), unanswered, ToolKind::Error));
         answered.push(id);
     }
 }
@@ -489,7 +492,7 @@ mod tests {
         assert_eq!(shapes, 5 * 2 * 5 * 2);
     }
 
-    /// The same for a call batch the kill left unanswered: the recovery's own results (text `Cancelled`, whatever the kind) are
+    /// The same for a call batch the kill left unanswered: the recovery's own results are
     /// derived again, and a real result of another call in the batch is kept.
     #[test]
     fn a_batch_cut_in_the_tool_phase_recovers_to_the_same_rows_from_every_cut() {
@@ -501,6 +504,9 @@ mod tests {
         ];
         let first = recover_after_restart(&stored).unwrap();
         let done = bodies(&first);
+        assert_eq!(done[2]["content"], "Cancelled", "the first tool returned a real result");
+        assert_eq!(done[3]["toolCallId"], "c2");
+        assert_eq!(done[3]["content"], RESTART_TOOL_RESULT);
         let added: Vec<serde_json::Value> =
             first.iter().filter_map(|row| if let RecoveredRow::New { body, .. } = row { Some(body.clone()) } else { None }).collect();
         assert!(added.len() >= 2, "{first:?}");

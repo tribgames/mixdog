@@ -179,7 +179,7 @@ pub(super) async fn close_stalled(port: &RunPort, sink: &PortSink, rows: &Stored
 
 /// `recoverTurnCheckpoint` of a run the process died in. A sealed turn (its answer committed, stamped with the turn's
 /// completion) stays as it is. Otherwise its draft is finalized as `finalizeTurnInterruptionSnapshot(.., 'process-crash')`
-/// finalizes the checkpoint: the partial reply, every unanswered call closed as cancelled and the restart line are
+/// finalizes the checkpoint: the partial reply, every unanswered call closed with an unconfirmed result and the restart line are
 /// committed, and the model context restarts on the finalized transcript, with `sentRequestTail` on the message the
 /// request ended with (as [`close_cancelled`] leaves a stopped turn).
 pub(super) fn crashed_rows(run: mixdog_core_session::session::CrashedRun) -> mixdog_core_session::session::CrashedRows {

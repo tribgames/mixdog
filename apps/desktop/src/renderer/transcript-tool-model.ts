@@ -27,6 +27,8 @@ import {
   toolItemDone,
   toolOutputBasicsOf,
   uiDiffDigest,
+  restartToolResultText,
+  type ToolCallOutcome,
   type ToolOutputBasics,
 } from './transcript-tool-core';
 import {
@@ -369,7 +371,7 @@ export function outputFactsOf(wireItem: TranscriptItem, nowMs = Date.now()): Too
 type PresentationBackgroundTask = ReturnType<typeof toolActivityBackgroundTask>;
 
 function toolActivityFailureOutcome(input: {
-  stopped: boolean;
+  state: ToolCallOutcome['state'];
   backgroundTask: PresentationBackgroundTask;
   foregroundShellFailure: boolean;
   rawResult: string;
@@ -378,10 +380,13 @@ function toolActivityFailureOutcome(input: {
   /** The whole output's exit code and reason (`ToolOutputFacts.shellFailure`). */
   shellFailure: ToolOutputFacts['shellFailure'];
 }): { resultLabel: string; outputText: string; reason: string } {
-  const { stopped, backgroundTask, foregroundShellFailure, rawResult } = input;
+  const { state, backgroundTask, foregroundShellFailure, rawResult } = input;
   let { outputText, resultLabel } = input;
   let reason = '';
-  if (stopped) {
+  if (state === 'unknown') {
+    resultLabel = t('Outcome unknown');
+    outputText = restartToolResultText(outputText) ?? outputText;
+  } else if (state === 'stopped') {
     resultLabel = t('Stopped');
     // The runtime's own stop note ("cancelled") is not something the call said.
     if (resultTerminalStatus(outputText) === 'cancelled') outputText = '';
@@ -655,9 +660,8 @@ function presentationTone(
   model: PresentationCardModel,
   normalizedName: string,
   backgroundTask: PresentationBackgroundTask
-): { tone: string; stopped: boolean; foregroundShellFailure: boolean } {
+): { tone: string; state: ToolCallOutcome['state']; foregroundShellFailure: boolean } {
   const call = toolCallOutcome(item);
-  const stopped = call.state === 'stopped';
   let tone: string = call.tone;
   const reportedFailure =
     /fail|error|timeout|denied/i.test(String(model.terminalStatus || '')) || Boolean(backgroundTask?.failed);
@@ -666,14 +670,15 @@ function presentationTone(
   // (A non-zero exit is a "warning" tone: the call itself did not fail.)
   const foregroundShellFailure =
     tone !== 'neutral' &&
-    !stopped &&
+    call.state !== 'stopped' &&
+    call.state !== 'unknown' &&
     !model.pending &&
     !backgroundTask &&
     /^(?:shell|bash|bash_session|shell_command|job_wait)$/.test(normalizedName);
   // A failed command looks like every other failure to the reader; "warning"
   // stays the internal tone (a non-zero exit is not a failed call).
   if (foregroundShellFailure) tone = 'error';
-  return { tone, stopped, foregroundShellFailure };
+  return { tone, state: call.state, foregroundShellFailure };
 }
 
 /** The output body without its task/background envelope, and the quiet note
@@ -840,7 +845,7 @@ function presentationOutcome(input: {
   subject: string;
   command: string;
   tone: string;
-  stopped: boolean;
+  state: ToolCallOutcome['state'];
   foregroundShellFailure: boolean;
   backgroundTask: PresentationBackgroundTask;
   restoredNotice: boolean;
@@ -851,7 +856,7 @@ function presentationOutcome(input: {
   shown: ShownOutputFacts;
   shellFailure: ToolOutputFacts['shellFailure'];
 }): { resultLabel: string; outputText: string; reason: string; patchSummary: RegExpExecArray | null } {
-  const { model, normalizedName, args, category, subject, command, tone, stopped, shown } = input;
+  const { model, normalizedName, args, category, subject, command, tone, state, shown } = input;
   const { foregroundShellFailure, backgroundTask, restoredNotice, structuredRows, rawResult, outputText } = input;
   const base = presentationBaseResultLabel({ model, tone, normalizedName, args, shown, structuredRows });
   const deduped = dedupeOneLineOutcome({
@@ -874,7 +879,7 @@ function presentationOutcome(input: {
     restoredNotice,
   });
   const failure = toolActivityFailureOutcome({
-    stopped,
+    state,
     backgroundTask,
     foregroundShellFailure,
     rawResult: typeof rawResult === 'string' ? rawResult : '',
@@ -1125,7 +1130,7 @@ export function desktopToolActivityItemPresentation(
     normalizedName,
     args
   );
-  const { tone, stopped, foregroundShellFailure } = presentationTone(item, model, normalizedName, backgroundTask);
+  const { tone, state, foregroundShellFailure } = presentationTone(item, model, normalizedName, backgroundTask);
   const body = presentationOutputBody({
     normalizedName,
     outputText: rawOutputText,
@@ -1149,7 +1154,7 @@ export function desktopToolActivityItemPresentation(
     subject,
     command,
     tone,
-    stopped,
+    state,
     foregroundShellFailure,
     backgroundTask,
     restoredNotice,
