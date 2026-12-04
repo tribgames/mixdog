@@ -56,14 +56,15 @@ struct MarkRecord {
     disk: PendingMark,
     digests: Vec<ValueDigest>,
     recovered: bool,
+    durable: bool,
     owed: BTreeMap<String, Obligation>,
 }
 
 impl MarkRecord {
     fn from_recovered(disk: PendingMark) -> Self {
-        let digests = disk.values.iter().map(|v| value_digest(v)).collect();
+        let digests = canonical_digests(&disk.values);
         let owed = recovery_roots(&disk).into_iter().filter(|root| !disk.settled.contains(root)).map(|root| (root, Obligation::Boot)).collect();
-        Self { disk, digests, recovered: true, owed }
+        Self { disk, digests, recovered: true, durable: true, owed }
     }
 }
 
@@ -223,6 +224,20 @@ impl MarksOnDisk {
     }
 
     #[allow(clippy::disallowed_methods, reason = "runs inside a lane job")]
+    fn unlink_pending_unsynced(&self, state: &mut State, path: &Path) -> Result<bool, String> {
+        #[cfg(test)]
+        if let Some(hook) = self.test_hooks.pending_io.lock().unwrap_or_else(PoisonError::into_inner).as_mut() {
+            hook(path)?;
+        }
+        state.pending_dir_sync_needed = true;
+        match std::fs::remove_file(path) {
+            Ok(()) => Ok(true),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(format!("{}: {error}", path.display())),
+        }
+    }
+
+    #[allow(clippy::disallowed_methods, reason = "runs inside a lane job")]
     fn remove_checked(&self, path: &Path) -> Result<(), String> {
         let existed = match std::fs::remove_file(path) {
             Ok(()) => true,
@@ -294,6 +309,111 @@ impl MarksOnDisk {
             carries: state.carries.iter().cloned().collect(),
             pending: state.marks.iter().filter(|(_, record)| record.recovered).map(|(n, record)| (*n, record.disk.clone())).collect(),
         }
+    }
+
+    /// Coalesces duplicate recovered marks sharing the same value set into one durable replacement per value set
+    /// before per-session settlement runs. Originals are retired only after their replacement is durable on disk.
+    pub(crate) fn coalesce_recovered(&self) -> bool {
+        let mut state = self.lock();
+        let mut groups: BTreeMap<Vec<String>, Vec<u64>> = BTreeMap::new();
+        for (&n, record) in &state.marks {
+            if record.recovered {
+                groups.entry(canonical_values(&record.disk.values)).or_default().push(n);
+            }
+        }
+        groups.retain(|_, ids| ids.len() > 1);
+        if groups.is_empty() {
+            return false;
+        }
+
+        let planned: Vec<(Vec<u64>, PendingMark)> = {
+            let any_settled = groups
+                .values()
+                .any(|ids| ids.iter().any(|id| state.marks.get(id).is_some_and(|record| !record.disk.settled.is_empty())));
+            let adj = if any_settled { carry_adjacency(&state.carries) } else { HashMap::new() };
+            let mut planned = Vec::with_capacity(groups.len());
+            for (values, ids) in groups {
+                let mut sessions: BTreeMap<String, u64> = BTreeMap::new();
+                let mut candidate_settled: BTreeSet<String> = BTreeSet::new();
+                for &id in &ids {
+                    let Some(record) = state.marks.get(&id) else { continue };
+                    for (session, &version) in &record.disk.sessions {
+                        if !session.is_empty() {
+                            let entry = sessions.entry(session.clone()).or_insert(version);
+                            *entry = (*entry).max(version);
+                        }
+                    }
+                    if !record.disk.origin.is_empty() {
+                        sessions.entry(record.disk.origin.clone()).or_insert(1);
+                    }
+                    candidate_settled.extend(record.disk.settled.iter().cloned());
+                }
+
+                if !candidate_settled.is_empty() {
+                    let all_reach = reachable_from(sessions.keys().map(String::as_str), &adj);
+                    candidate_settled.retain(|session| all_reach.contains(session));
+                    for &id in &ids {
+                        if candidate_settled.is_empty() {
+                            break;
+                        }
+                        let Some(record) = state.marks.get(&id) else { continue };
+                        if candidate_settled.is_subset(&record.disk.settled) {
+                            continue;
+                        }
+                        let roots = recovery_roots(&record.disk);
+                        let reach = reachable_from(roots.iter().map(String::as_str), &adj);
+                        candidate_settled.retain(|session| !reach.contains(session) || record.disk.settled.contains(session));
+                    }
+                }
+                planned.push((ids, PendingMark { origin: String::new(), values, sessions, settled: candidate_settled }));
+            }
+            planned
+        };
+
+        let mut any_changed = false;
+        let mut unlinked_any = false;
+
+        for (ids, replacement) in planned {
+            let Some(next_id) = state.next.checked_add(1) else {
+                tracing::warn!(count = ids.len(), "sensitive mark journal number space is full; skipping coalescing");
+                break;
+            };
+            let new_n = state.next;
+            let new_path = self.pending_path(new_n);
+            if let Err(error) = self.publish_pending(&mut state, &new_path, &pending_mark_json(&replacement)) {
+                tracing::warn!(path = %new_path.display(), count = ids.len(), "could not publish coalesced sensitive mark; keeping originals: {error}");
+                continue;
+            }
+            state.next = next_id;
+            state.marks.insert(new_n, MarkRecord::from_recovered(replacement));
+            any_changed = true;
+
+            for old_n in ids {
+                let old_path = self.pending_path(old_n);
+                match self.unlink_pending_unsynced(&mut state, &old_path) {
+                    Ok(_) => {
+                        state.marks.remove(&old_n);
+                        unlinked_any = true;
+                    }
+                    Err(error) => {
+                        tracing::warn!(path = %old_path.display(), "could not retire coalesced duplicate sensitive mark: {error}");
+                    }
+                }
+            }
+        }
+
+        if unlinked_any {
+            let pending_dir = self.dir.join("pending");
+            if let Err(error) = self.sync_dir(&pending_dir) {
+                tracing::warn!(path = %pending_dir.display(), "could not sync pending mark dir after coalescing duplicates: {error}");
+            } else {
+                state.pending_dir_sync_needed = false;
+            }
+        }
+        if any_changed {
+            prune_applied_values(&mut state);
+        }
+        any_changed
     }
 
     /// Seeds in-memory applied watermarks for sessions already settled at boot so later carries of those values
@@ -376,6 +496,7 @@ impl MarksOnDisk {
             self.publish_pending(&mut state, &path, &pending_mark_json(&next_disk))?;
             let digests = if let Some(record) = state.marks.get_mut(n) {
                 record.disk = next_disk;
+                record.durable = true;
                 record.owed.remove(session);
                 record.digests.clone()
             } else {
@@ -418,7 +539,12 @@ impl MarksOnDisk {
         for record in state.marks.values_mut() {
             let settled = &record.disk.settled;
             let digests = &record.digests;
-            record.owed.retain(|session, _| !is_confirmed_done(session, settled, &state.applied_values, digests));
+            record.owed.retain(|session, req| match req {
+                // Concrete live version obligations are cleared only by `state.applied[session] >= version` above
+                // (never prematurely by `applied_values` from an earlier version's settlement).
+                Obligation::Version(_) => !settled.contains(session) && !digests.is_empty(),
+                Obligation::Boot | Obligation::Transferred => !is_confirmed_done(session, settled, &state.applied_values, digests),
+            });
         }
         let done: Vec<u64> = state.marks.iter().filter(|(_, record)| !is_live(record, &state.carries, &state.applied_values)).map(|(n, _)| *n).collect();
         for n in done {
@@ -561,11 +687,12 @@ impl MarksOnDisk {
                         }
                     }
                 }
-                MarkDisposition::Update(next) => {
+                MarkDisposition::Update(mut next) => {
                     let path = self.pending_path(n);
                     match self.publish_pending(state, &path, &pending_mark_json(&next.disk)) {
                         Ok(()) => {
                             synced_pending_dir = true;
+                            next.durable = true;
                             state.marks.insert(n, next);
                             *mutated = true;
                         }
@@ -997,6 +1124,73 @@ fn prune_applied_values(state: &mut State) {
     });
 }
 
+fn canonical_values(values: &[String]) -> Vec<String> {
+    let unique: BTreeSet<&str> = values.iter().map(String::as_str).collect();
+    unique.into_iter().map(str::to_owned).collect()
+}
+
+fn canonical_digests(values: &[String]) -> Vec<ValueDigest> {
+    let mut digests: Vec<ValueDigest> = values.iter().map(|v| value_digest(v)).collect();
+    digests.sort_unstable();
+    digests.dedup();
+    digests
+}
+
+fn same_value_set(existing: &[String], incoming: &BTreeSet<&str>) -> bool {
+    let mut matched = 0usize;
+    let mut seen: BTreeSet<&str> = BTreeSet::new();
+    for value in existing {
+        let s = value.as_str();
+        if !incoming.contains(s) {
+            return false;
+        }
+        if seen.insert(s) {
+            matched += 1;
+        }
+    }
+    matched == incoming.len()
+}
+
+fn live_record_covers_session(record: &MarkRecord, session: &str, version: u64) -> bool {
+    record.disk.settled.is_empty()
+        && record.disk.sessions.contains_key(session)
+        && matches!(record.owed.get(session), Some(&Obligation::Version(ev)) if ev >= version)
+}
+
+fn live_record_has_root(record: &MarkRecord, origin: &str) -> bool {
+    origin.is_empty() || record.disk.origin == origin || record.disk.sessions.contains_key(origin)
+}
+
+fn carry_adjacency(carries: &BTreeSet<(String, String)>) -> HashMap<&str, Vec<&str>> {
+    let mut adj: HashMap<&str, Vec<&str>> = HashMap::new();
+    for (from, to) in carries {
+        if !from.is_empty() && !to.is_empty() && from != to {
+            adj.entry(from.as_str()).or_default().push(to.as_str());
+        }
+    }
+    adj
+}
+
+fn reachable_from<'a>(seeds: impl IntoIterator<Item = &'a str>, adj: &HashMap<&str, Vec<&str>>) -> BTreeSet<String> {
+    let mut visited: BTreeSet<String> = BTreeSet::new();
+    let mut queue = std::collections::VecDeque::new();
+    for seed in seeds {
+        if !seed.is_empty() && visited.insert(seed.to_owned()) {
+            queue.push_back(seed);
+        }
+    }
+    while let Some(node) = queue.pop_front() {
+        if let Some(nexts) = adj.get(node) {
+            for &to in nexts {
+                if visited.insert(to.to_owned()) {
+                    queue.push_back(to);
+                }
+            }
+        }
+    }
+    visited
+}
+
 impl mixdog_services::memory::sensitive::MarkJournal for MarksOnDisk {
     fn carried(&self, from: &str, to: &str) {
         let mut state = self.lock();
@@ -1008,27 +1202,78 @@ impl mixdog_services::memory::sensitive::MarkJournal for MarksOnDisk {
 
     fn marked(&self, origin: &str, values: &[String], sessions: &[(String, u64)]) {
         let mut state = self.lock();
-        let digests: Vec<ValueDigest> = values.iter().map(|v| value_digest(v)).collect();
+        let digests = canonical_digests(values);
+        let incoming_values: BTreeSet<&str> = values.iter().map(String::as_str).collect();
         // A session rewritten for this version already (its barrier ran before this call) owes nothing.
-        let mut disk_sessions = BTreeMap::new();
-        let mut owed = BTreeMap::new();
+        let mut disk_sessions: BTreeMap<String, u64> = BTreeMap::new();
         for (session, version) in sessions {
             if state.applied.get(session).is_none_or(|seen| seen < version) {
-                disk_sessions.insert(session.clone(), *version);
-                owed.insert(session.clone(), Obligation::Version(*version));
+                let entry = disk_sessions.entry(session.clone()).or_insert(*version);
+                *entry = (*entry).max(*version);
             } else if !digests.is_empty() {
                 state.applied_values.entry(session.clone()).or_default().extend(digests.iter().copied());
             }
         }
-        if !disk_sessions.is_empty() {
-            let n = state.next;
-            state.next += 1;
-            let disk = PendingMark { origin: origin.to_owned(), values: values.to_vec(), sessions: disk_sessions, settled: BTreeSet::new() };
-            let path = self.pending_path(n);
-            if let Err(error) = self.publish_pending(&mut state, &path, &pending_mark_json(&disk)) {
-                tracing::error!(path = %path.display(), "a sensitive mark could not be journaled; a restart before its rewrites ends would keep its copies: {error}");
+        // Drop only when a single durable live (non-recovered, unsettled) record with the exact same value set
+        // already covers every owed session at the same or higher version AND already carries `origin` as a
+        // durable recovery root. If it covers all owed sessions but lacks `origin`, add `origin` durably in place
+        // so later carries from `origin` remain reachable across a crash before their own mark is published.
+        let mut exact_cover = false;
+        let mut sessions_cover: Option<u64> = None;
+        if !disk_sessions.is_empty() && !incoming_values.is_empty() {
+            for (&id, record) in &state.marks {
+                if !record.durable
+                    || record.recovered
+                    || !record.disk.settled.is_empty()
+                    || record.digests != digests
+                    || !same_value_set(&record.disk.values, &incoming_values)
+                {
+                    continue;
+                }
+                if !disk_sessions.iter().all(|(session, version)| live_record_covers_session(record, session, *version)) {
+                    continue;
+                }
+                if live_record_has_root(record, origin) {
+                    exact_cover = true;
+                    break;
+                }
+                sessions_cover.get_or_insert(id);
             }
-            state.marks.insert(n, MarkRecord { disk, digests, recovered: false, owed });
+        }
+        if !disk_sessions.is_empty() && !exact_cover {
+            let mut rooted = false;
+            if let Some(cover_id) = sessions_cover {
+                let mut next_disk = state.marks[&cover_id].disk.clone();
+                next_disk.sessions.entry(origin.to_owned()).or_insert(0);
+                let path = self.pending_path(cover_id);
+                match self.publish_pending(&mut state, &path, &pending_mark_json(&next_disk)) {
+                    Ok(()) => {
+                        if let Some(record) = state.marks.get_mut(&cover_id) {
+                            record.disk = next_disk;
+                            record.durable = true;
+                        }
+                        rooted = true;
+                    }
+                    // The covering file could not be replaced (a reader holds it): the mark gets a record of its own below.
+                    Err(error) => tracing::warn!(path = %path.display(), "a sensitive mark root could not be added to its covering record: {error}"),
+                }
+            }
+            if !rooted {
+                let owed: BTreeMap<String, Obligation> =
+                    disk_sessions.iter().map(|(session, version)| (session.clone(), Obligation::Version(*version))).collect();
+                let n = state.next;
+                state.next += 1;
+                let disk = PendingMark { origin: origin.to_owned(), values: values.to_vec(), sessions: disk_sessions, settled: BTreeSet::new() };
+                let path = self.pending_path(n);
+                let durable = match self.publish_pending(&mut state, &path, &pending_mark_json(&disk)) {
+                    Ok(()) => true,
+                    Err(error) => {
+                        tracing::error!(path = %path.display(), "a sensitive mark could not be journaled; a restart before its rewrites ends would keep its copies: {error}");
+                        false
+                    }
+                };
+                state.marks.insert(n, MarkRecord { disk, digests, recovered: false, durable, owed });
+            }
         }
         self.reconcile_and_prune(&mut state);
     }
@@ -2117,5 +2362,230 @@ mod tests {
         assert!(batch_journal.lock().marks.is_empty(), "mark must retire once s-t is confirmed");
         assert!(batch_journal.lock().applied_values.is_empty());
         assert!(MarksOnDisk::new(batch_dir.path()).load().unwrap().pending.is_empty());
+    }
+
+    #[test]
+    fn two_identical_marks_leave_one_pending_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let journal = MarksOnDisk::new(dir.path());
+        journal.take_published_paths();
+
+        journal.marked("s-a", &["482913".into()], &[("s-a".into(), 1), ("s-b".into(), 1)]);
+        journal.marked("s-a", &["482913".into()], &[("s-a".into(), 1), ("s-b".into(), 1)]);
+        // A narrower mark with the same value covered by the live mark also writes no new file.
+        journal.marked("s-b", &["482913".into()], &[("s-b".into(), 1)]);
+
+        assert_eq!(journal.take_published_paths().len(), 1, "identical and narrower covered marks must publish once");
+        let reloaded = MarksOnDisk::new(dir.path()).load().unwrap();
+        assert_eq!(reloaded.pending.len(), 1, "two identical marks must leave one pending file");
+        let mark = reloaded.pending.values().next().unwrap();
+        assert_eq!(mark.values, vec!["482913".to_owned()]);
+        assert_eq!(mark.sessions.keys().cloned().collect::<Vec<_>>(), vec!["s-a".to_owned(), "s-b".to_owned()]);
+
+        // Repeated multi-value marks in different order also dedup to one file.
+        journal.marked("s-c", &["secret-x".into(), "secret-y".into()], &[("s-c".into(), 1)]);
+        journal.marked("s-c", &["secret-y".into(), "secret-x".into()], &[("s-c".into(), 1)]);
+        assert_eq!(journal.take_published_paths().len(), 1);
+        assert_eq!(MarksOnDisk::new(dir.path()).load().unwrap().pending.len(), 2);
+
+        // End-to-end with SensitiveStore: repeated carries over an already-covered graph write no new pending files.
+        let dir2 = tempfile::tempdir().unwrap();
+        let journal2 = std::sync::Arc::new(MarksOnDisk::new(dir2.path()));
+        let store = mixdog_services::memory::sensitive::SensitiveStore::default();
+        assert!(store.journal_with(journal2.clone()));
+        let fill = json!({ "name": "browser", "arguments": { "action": "fill", "sensitive": true, "text": "482913" } });
+        store.carry("s-a", "s-b");
+        assert!(store.remember("s-a", &[fill]));
+        store.carry("s-b", "s-a");
+        store.carry("s-a", "s-b");
+        assert_eq!(MarksOnDisk::new(dir2.path()).load().unwrap().pending.len(), 1, "repeated carries over covered sessions must leave one pending file");
+    }
+
+    #[test]
+    #[allow(clippy::disallowed_methods, reason = "test stages duplicate pending files directly on disk")]
+    fn coalesce_recovered_publishes_replacement_before_unlinking_and_survives_mid_coalesce_crash() {
+        let dir = tempfile::tempdir().unwrap();
+        let sensitive_dir = dir.path().join("sensitive");
+        let pending_dir = sensitive_dir.join("pending");
+        std::fs::create_dir_all(&pending_dir).unwrap();
+        std::fs::write(sensitive_dir.join("carries.json"), serde_json::to_vec(&json!([["s-a", "s-d"]])).unwrap()).unwrap();
+        // 0.json settles s-a and s-f (still owes s-b and carry s-d); 1.json owes s-b, s-c, and s-f (so s-f stays owed);
+        // 2.json settles s-e (not reached by 0/1, so s-e stays settled).
+        std::fs::write(
+            pending_dir.join("0.json"),
+            serde_json::to_vec(&json!({ "origin": "s-a", "values": ["482913"], "sessions": { "s-a": 1, "s-b": 1, "s-f": 1 }, "settled": ["s-a", "s-f"] }))
+                .unwrap(),
+        )
+        .unwrap();
+        std::fs::write(
+            pending_dir.join("1.json"),
+            serde_json::to_vec(&json!({ "origin": "s-b", "values": ["482913"], "sessions": { "s-b": 1, "s-c": 1, "s-f": 1 } })).unwrap(),
+        )
+        .unwrap();
+        std::fs::write(
+            pending_dir.join("2.json"),
+            serde_json::to_vec(&json!({ "origin": "s-e", "values": ["482913"], "sessions": { "s-e": 1 }, "settled": ["s-e"] })).unwrap(),
+        )
+        .unwrap();
+
+        // Phase 1: failure while publishing replacement must leave all originals untouched on disk.
+        let j1 = MarksOnDisk::new(dir.path());
+        let _ = j1.load().unwrap();
+        j1.set_pending_io_hook(Some(Box::new(|path| {
+            if path.file_name().and_then(|n| n.to_str()) == Some("3.json") {
+                return Err("simulated replacement publish failure".to_owned());
+            }
+            Ok(())
+        })));
+        assert!(!j1.coalesce_recovered());
+        let after_pub_fail = MarksOnDisk::new(dir.path()).load().unwrap();
+        assert_eq!(after_pub_fail.pending.keys().copied().collect::<Vec<_>>(), vec![0, 1, 2], "originals stay when replacement publish fails");
+
+        // Phase 2: crash after replacement 3.json is durable and 0.json is unlinked, before 1.json is unlinked.
+        let j2 = MarksOnDisk::new(dir.path());
+        let _ = j2.load().unwrap();
+        let events: std::sync::Arc<Mutex<Vec<String>>> = std::sync::Arc::default();
+        let events_hook = events.clone();
+        j2.set_pending_io_hook(Some(Box::new(move |path| {
+            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("").to_owned();
+            events_hook.lock().unwrap_or_else(PoisonError::into_inner).push(name.clone());
+            if name == "1.json" {
+                return Err("simulated crash after replacement publish and first unlink".to_owned());
+            }
+            Ok(())
+        })));
+        assert!(j2.coalesce_recovered());
+        let recorded = events.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        assert_eq!(recorded.first().map(String::as_str), Some("3.json"), "replacement must be published before any original is unlinked: {recorded:?}");
+
+        let mid = MarksOnDisk::new(dir.path()).load().unwrap();
+        assert!(mid.pending.contains_key(&3), "replacement 3.json must be durable on disk");
+        assert!(!mid.pending.contains_key(&0), "0.json was unlinked after replacement became durable");
+        assert!(mid.pending.contains_key(&1), "1.json remained after simulated crash");
+        assert_eq!(
+            mid.pending[&3].sessions.keys().cloned().collect::<BTreeSet<_>>(),
+            BTreeSet::from(["s-a".to_owned(), "s-b".to_owned(), "s-c".to_owned(), "s-e".to_owned(), "s-f".to_owned()])
+        );
+        // Only sessions settled across every duplicate that reached them remain settled; s-f stays owed.
+        assert_eq!(mid.pending[&3].settled, BTreeSet::from(["s-a".to_owned(), "s-e".to_owned()]));
+
+        // Phase 3: fresh restart finishes coalescing {1, 3} into one file without losing any owed session (including carry s-d and s-f).
+        let j3 = MarksOnDisk::new(dir.path());
+        let _ = j3.load().unwrap();
+        assert!(j3.coalesce_recovered());
+        let final_disk = MarksOnDisk::new(dir.path()).load().unwrap();
+        assert_eq!(final_disk.pending.len(), 1);
+        let merged = final_disk.pending.values().next().unwrap();
+        let store = mixdog_services::memory::sensitive::SensitiveStore::default();
+        store.restore_carries(final_disk.carries);
+        let restored = store.restore(merged.origin.clone(), merged.sessions.keys().cloned().collect(), merged.values.clone());
+        let still_owed: BTreeSet<String> = restored.into_iter().filter(|s| !merged.settled.contains(s)).collect();
+        assert_eq!(still_owed, BTreeSet::from(["s-b".to_owned(), "s-c".to_owned(), "s-d".to_owned(), "s-f".to_owned()]));
+    }
+
+    #[test]
+    #[allow(clippy::disallowed_methods, reason = "test stages recovered mark file directly on disk")]
+    fn mark_arriving_for_session_being_rewritten_is_not_treated_as_settled() {
+        let dir = tempfile::tempdir().unwrap();
+        let pending_dir = dir.path().join("sensitive/pending");
+        std::fs::create_dir_all(&pending_dir).unwrap();
+        std::fs::write(
+            pending_dir.join("0.json"),
+            serde_json::to_vec(&json!({ "origin": "s-a", "values": ["482913"], "sessions": { "s-a": 1 } })).unwrap(),
+        )
+        .unwrap();
+        std::fs::write(
+            pending_dir.join("1.json"),
+            serde_json::to_vec(&json!({ "origin": "s-a", "values": ["482913"], "sessions": { "s-a": 1 } })).unwrap(),
+        )
+        .unwrap();
+
+        let journal = MarksOnDisk::new(dir.path());
+        let _ = journal.load().unwrap();
+        assert!(journal.coalesce_recovered());
+        let coalesced_id = *journal.snapshot_recovered().pending.keys().next().unwrap();
+
+        // While s-a is mid-rewrite at version 1 for the coalesced boot mark, a newer mark arrives for s-a at version 2.
+        journal.marked("s-x", &["482913".into()], &[("s-a".into(), 2)]);
+        assert_eq!(journal.lock().marks.len(), 2, "live mark must not be swallowed by recovered coalesced mark");
+
+        // The in-flight rewrite finishes for version 1 and settles the coalesced boot mark.
+        journal.settled("s-a", &[coalesced_id]).unwrap();
+        journal.applied("s-a", 1);
+
+        // Coalesced mark retired, while the newly arrived version-2 live mark MUST stay durable and unsettled.
+        let remaining = MarksOnDisk::new(dir.path()).load().unwrap();
+        assert_eq!(remaining.pending.len(), 1, "mark arriving mid-rewrite must not be treated as settled");
+        let live = remaining.pending.values().next().unwrap();
+        assert!(!live.settled.contains("s-a"));
+        assert_eq!(live.sessions.get("s-a"), Some(&2));
+
+        // Once the follow-up rewrite for version 2 completes, the live mark retires cleanly.
+        journal.applied("s-a", 2);
+        assert!(MarksOnDisk::new(dir.path()).load().unwrap().pending.is_empty());
+    }
+
+    #[test]
+    fn dedup_preserves_distinct_origin_as_durable_recovery_root_for_later_carry_crash() {
+        let dir = tempfile::tempdir().unwrap();
+        let journal = MarksOnDisk::new(dir.path());
+
+        // Sessions A and B both held the secret and were already scrubbed.
+        journal.marked("s-a", &["482913".into()], &[("s-a".into(), 1)]);
+        journal.applied("s-a", 1);
+        journal.marked("s-b", &["482913".into()], &[("s-b".into(), 1)]);
+        journal.applied("s-b", 1);
+        assert!(MarksOnDisk::new(dir.path()).load().unwrap().pending.is_empty());
+
+        // A -> H publishes a record rooted at A; B -> H covers the same recipient H with distinct origin B.
+        journal.carried("s-a", "s-h");
+        journal.marked("s-a", &["482913".into()], &[("s-h".into(), 1)]);
+        journal.carried("s-b", "s-h");
+        journal.marked("s-b", &["482913".into()], &[("s-h".into(), 1)]);
+
+        // Still one pending file, and a repeat from B does zero publishes once B is a durable root.
+        journal.take_published_paths();
+        journal.marked("s-b", &["482913".into()], &[("s-h".into(), 1)]);
+        assert!(journal.take_published_paths().is_empty(), "repeat carry from already-recorded root B must write nothing");
+
+        // B now forks into C: carry edge B -> C becomes durable, then crash occurs before C's mark is published.
+        journal.carried("s-b", "s-c");
+
+        let reloaded = MarksOnDisk::new(dir.path()).load().unwrap();
+        assert_eq!(reloaded.pending.len(), 1, "distinct root B must be preserved without duplicating files");
+        let store = mixdog_services::memory::sensitive::SensitiveStore::default();
+        store.restore_carries(reloaded.carries);
+        let mut reachable = BTreeSet::new();
+        for mark in reloaded.pending.values() {
+            reachable.extend(store.restore(mark.origin.clone(), mark.sessions.keys().cloned().collect(), mark.values.clone()));
+        }
+        assert!(reachable.contains("s-c"), "crash after durable B -> C must still reach C from durable root B: {reachable:?}");
+        assert!(reachable.contains("s-h"), "H must also remain reachable: {reachable:?}");
+
+        // While C is still unsettled, settling H must keep the mark live because root B reaches unsettled C.
+        journal.applied("s-h", 1);
+        assert_eq!(MarksOnDisk::new(dir.path()).load().unwrap().pending.len(), 1, "mark must stay live for unsettled carry recipient C");
+        journal.marked("s-b", &["482913".into()], &[("s-c".into(), 1)]);
+        journal.applied("s-c", 1);
+        assert!(MarksOnDisk::new(dir.path()).load().unwrap().pending.is_empty(), "mark retires once C settles");
+    }
+
+    /// The covering record cannot be replaced (on Windows, a reader holds it open): the mark is journaled on its own.
+    #[test]
+    fn a_root_that_cannot_join_its_covering_record_gets_a_record_of_its_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let journal = MarksOnDisk::new(dir.path());
+        journal.carried("s-a", "s-h");
+        journal.marked("s-a", &["482913".into()], &[("s-h".into(), 1)]);
+        let covering = journal.take_published_paths().pop().expect("the A -> H record");
+
+        let held = covering.clone();
+        journal.set_pending_io_hook(Some(Box::new(move |path| if path == held { Err("held by a reader".into()) } else { Ok(()) })));
+        journal.carried("s-b", "s-h");
+        journal.marked("s-b", &["482913".into()], &[("s-h".into(), 1)]);
+        journal.set_pending_io_hook(None);
+
+        let origins: BTreeSet<String> = MarksOnDisk::new(dir.path()).load().unwrap().pending.values().map(|mark| mark.origin.clone()).collect();
+        assert_eq!(origins, BTreeSet::from(["s-a".to_owned(), "s-b".to_owned()]));
     }
 }

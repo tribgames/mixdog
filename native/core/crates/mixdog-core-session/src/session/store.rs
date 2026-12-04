@@ -2403,6 +2403,7 @@ impl StoreThreads {
                         missing.push(id);
                     }
                 }
+                let mut changed = journal.coalesce_recovered();
                 let mut failed_missing = std::collections::BTreeSet::new();
                 if !missing.is_empty() {
                     let outcome = journal.forget_sessions(&missing);
@@ -2413,9 +2414,10 @@ impl StoreThreads {
                     if !failed_missing.is_empty() {
                         unforgotten.lock().unwrap_or_else(std::sync::PoisonError::into_inner).extend(failed_missing.iter().cloned());
                     }
-                    if outcome.any_changed {
-                        loaded = journal.snapshot_recovered();
-                    }
+                    changed |= outcome.any_changed;
+                }
+                if changed {
+                    loaded = journal.snapshot_recovered();
                 }
                 Ok((loaded, failed_missing))
             })
@@ -5389,5 +5391,348 @@ mod cold_window_tests {
         assert_eq!(large_publishes, 1, "pruning 41 missing sessions must still publish carries.json once");
         assert_eq!(small_reads, 1, "pruning 3 missing sessions must scan pending/ once");
         assert_eq!(large_reads, 1, "pruning 41 missing sessions must still scan pending/ once");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[allow(clippy::disallowed_methods, reason = "test seeds duplicate pending files and inspects scrubbed logs")]
+    async fn seeded_duplicate_marks_settle_one_session_with_one_publish() {
+        const CODE: &str = "482913";
+        const LOG_ID: &str = "4f1c2a9e0b7d3c5a6e8f9012";
+        const DUPLICATES: usize = 25;
+
+        let tokens = mixdog_rt::testing::tokens();
+        let data = tempfile::tempdir().expect("data dir");
+        let root = data.path().to_path_buf();
+        let index = mixdog_rt::LaneToken::submit(tokens.maintenance_io, &mixdog_rt::CancellationToken::new(), move |lane| {
+            SqliteStore::open(lane, tokens.sqlite_writer_thread, tokens.interactive_io, &root)
+        })
+        .expect("lane")
+        .await
+        .expect("job ran")
+        .expect("index");
+
+        // Create one real session log holding CODE without marking it yet.
+        {
+            let store = Arc::new(
+                StoreThreads::over_data_dir(
+                    data.path(),
+                    index.clone(),
+                    Arc::new(mixdog_core_api::domain::mock::MockOwnership::default()),
+                    tokens.maintenance_io,
+                )
+                .await
+                .expect("store"),
+            );
+            let commit = |value: Value| {
+                let record: Record = serde_json::from_value(value).expect("record");
+                let encoded = EncodedRecord(mixdog_store::encode::encode_record(record.clone()).expect("encode"));
+                CommitRecord { record: Arc::new(record), encoded }
+            };
+            let session = commit(json!({"k":"session","v":2,"id":"s-dup","log_id":LOG_ID,"header":{"inline":{"title":"t"}}}));
+            let row = commit(json!({"k":"item","iid":"a","role":"user","form":"message","model":true,"visible":true,"refs":[],
+                "body":{"inline":{"role":"user","content":format!("the code is {CODE}")}}}));
+            let store_log = store.clone();
+            mixdog_rt::LaneToken::submit(tokens.durability_io, &mixdog_rt::CancellationToken::new(), move |lane| {
+                let (mut log, _) = store_log.create_log(lane, &ThreadId::from("s-dup"), &session).expect("create log");
+                log.commit(lane, &[row]).expect("commit row");
+            })
+            .expect("lane")
+            .await
+            .expect("job ran");
+            store.projected().await;
+        }
+
+        // Seed N duplicate pending files for the same value and session on disk.
+        let pending_dir = data.path().join("sensitive/pending");
+        std::fs::create_dir_all(&pending_dir).expect("pending dir");
+        for i in 0..DUPLICATES {
+            std::fs::write(
+                pending_dir.join(format!("{i}.json")),
+                serde_json::to_vec(&json!({ "origin": "s-dup", "values": [CODE], "sessions": { "s-dup": 1 } })).expect("json"),
+            )
+            .expect("write duplicate");
+        }
+
+        let store = Arc::new(
+            StoreThreads::over_data_dir(data.path(), index, Arc::new(mixdog_core_api::domain::mock::MockOwnership::default()), tokens.maintenance_io)
+                .await
+                .expect("recovery store"),
+        );
+        let sensitive = Arc::new(mixdog_services::memory::sensitive::SensitiveStore::default());
+        store.redact_with(Arc::new(SensitiveMarksOf::new(sensitive))).ok().expect("bind marks");
+        let journal = store.journal.get().expect("journal").clone();
+
+        let owed = store.owe_marks(tokens.durability_io, None).await.expect("owe_marks");
+        assert_eq!(owed.owed(), 1);
+        let after_coalesce = super::super::mark_journal::MarksOnDisk::new(data.path()).load().expect("reload after coalesce");
+        assert_eq!(after_coalesce.pending.len(), 1, "N duplicates must coalesce to one pending file before settlement");
+
+        // Measure publishes during per-session settlement only.
+        journal.take_published_paths();
+        owed.run(&mixdog_rt::CancellationToken::new()).await.expect("settle");
+        let settlement_publishes: Vec<_> = journal
+            .take_published_paths()
+            .into_iter()
+            .filter(|path| path.parent().and_then(|p| p.file_name()).and_then(|n| n.to_str()) == Some("pending"))
+            .collect();
+        assert_eq!(settlement_publishes.len(), 1, "settling one session must publish one pending record, not {DUPLICATES}: {settlement_publishes:?}");
+
+        let log_bytes = std::fs::read(data.path().join("sessions/s-dup/log.000000")).expect("read rewritten log");
+        assert!(!log_bytes.windows(CODE.len()).any(|w| w == CODE.as_bytes()), "session log must be scrubbed");
+        assert!(super::super::mark_journal::MarksOnDisk::new(data.path()).load().expect("final reload").pending.is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[allow(clippy::disallowed_methods, reason = "test seeds overlapping duplicate pending files and inspects scrubbed logs")]
+    async fn overlapping_duplicate_marks_interrupted_recovery_then_restart_scrubs_every_owed_session() {
+        const CODE: &str = "482913";
+        const LOG_ID: &str = "4f1c2a9e0b7d3c5a6e8f9012";
+
+        let tokens = mixdog_rt::testing::tokens();
+        let data = tempfile::tempdir().expect("data dir");
+        let root = data.path().to_path_buf();
+        let index = mixdog_rt::LaneToken::submit(tokens.maintenance_io, &mixdog_rt::CancellationToken::new(), move |lane| {
+            SqliteStore::open(lane, tokens.sqlite_writer_thread, tokens.interactive_io, &root)
+        })
+        .expect("lane")
+        .await
+        .expect("job ran")
+        .expect("index");
+
+        // Create three real sessions, each holding CODE in its log.
+        {
+            let store = Arc::new(
+                StoreThreads::over_data_dir(
+                    data.path(),
+                    index.clone(),
+                    Arc::new(mixdog_core_api::domain::mock::MockOwnership::default()),
+                    tokens.maintenance_io,
+                )
+                .await
+                .expect("store"),
+            );
+            let commit = |value: Value| {
+                let record: Record = serde_json::from_value(value).expect("record");
+                let encoded = EncodedRecord(mixdog_store::encode::encode_record(record.clone()).expect("encode"));
+                CommitRecord { record: Arc::new(record), encoded }
+            };
+            for thread in ["s-a", "s-b", "s-c"] {
+                let session = commit(json!({"k":"session","v":2,"id":thread,"log_id":LOG_ID,"header":{"inline":{"title":"t"}}}));
+                let row = commit(json!({"k":"item","iid":"a","role":"user","form":"message","model":true,"visible":true,"refs":[],
+                    "body":{"inline":{"role":"user","content":format!("the code is {CODE}")}}}));
+                let store_log = store.clone();
+                let id = ThreadId::from(thread);
+                mixdog_rt::LaneToken::submit(tokens.durability_io, &mixdog_rt::CancellationToken::new(), move |lane| {
+                    let (mut log, _) = store_log.create_log(lane, &id, &session).expect("create log");
+                    log.commit(lane, &[row]).expect("commit row");
+                })
+                .expect("lane")
+                .await
+                .expect("job ran");
+            }
+            store.projected().await;
+        }
+
+        // Seed duplicates covering overlapping but different sessions: {s-a, s-b} and {s-b, s-c}.
+        let pending_dir = data.path().join("sensitive/pending");
+        std::fs::create_dir_all(&pending_dir).expect("pending dir");
+        std::fs::write(
+            pending_dir.join("0.json"),
+            serde_json::to_vec(&json!({ "origin": "s-a", "values": [CODE], "sessions": { "s-a": 1, "s-b": 1 } })).expect("json"),
+        )
+        .expect("write 0.json");
+        std::fs::write(
+            pending_dir.join("1.json"),
+            serde_json::to_vec(&json!({ "origin": "s-b", "values": [CODE], "sessions": { "s-b": 1, "s-c": 1 } })).expect("json"),
+        )
+        .expect("write 1.json");
+        std::fs::write(
+            pending_dir.join("2.json"),
+            serde_json::to_vec(&json!({ "origin": "s-a", "values": [CODE], "sessions": { "s-a": 1, "s-b": 1 } })).expect("json"),
+        )
+        .expect("write 2.json");
+
+        // Boot 1: interrupted mid-coalesce after publishing replacement 3.json and unlinking 0.json (before 1.json).
+        {
+            let store = Arc::new(
+                StoreThreads::over_data_dir(
+                    data.path(),
+                    index.clone(),
+                    Arc::new(mixdog_core_api::domain::mock::MockOwnership::default()),
+                    tokens.maintenance_io,
+                )
+                .await
+                .expect("boot 1 store"),
+            );
+            let sensitive = Arc::new(mixdog_services::memory::sensitive::SensitiveStore::default());
+            store.redact_with(Arc::new(SensitiveMarksOf::new(sensitive))).ok().expect("bind marks");
+            store.journal.get().expect("journal").set_pending_io_hook(Some(Box::new(|path| {
+                if path.file_name().and_then(|n| n.to_str()) == Some("1.json") {
+                    return Err("simulated crash mid-coalesce".to_owned());
+                }
+                Ok(())
+            })));
+            let _owed = store.owe_marks(tokens.durability_io, None).await.expect("boot 1 owe_marks");
+            // Drop `owed` unrun to simulate crash before any session settles.
+        }
+
+        // Boot 2: coalesces remaining files into one record, settles only the first session, then stops.
+        {
+            let store = Arc::new(
+                StoreThreads::over_data_dir(
+                    data.path(),
+                    index.clone(),
+                    Arc::new(mixdog_core_api::domain::mock::MockOwnership::default()),
+                    tokens.maintenance_io,
+                )
+                .await
+                .expect("boot 2 store"),
+            );
+            let sensitive = Arc::new(mixdog_services::memory::sensitive::SensitiveStore::default());
+            store.redact_with(Arc::new(SensitiveMarksOf::new(sensitive))).ok().expect("bind marks");
+
+            let progress = Arc::new(mixdog_store::sqlite::RebuildProgress::default());
+            let stop = mixdog_rt::CancellationToken::new();
+            let changes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            progress.on_change(Box::new({
+                let (changes, stop) = (changes.clone(), stop.clone());
+                move || {
+                    if changes.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 1 {
+                        stop.cancel();
+                    }
+                }
+            }));
+
+            let owed = store.owe_marks(tokens.durability_io, Some(&progress)).await.expect("boot 2 owe_marks");
+            assert_eq!(owed.owed(), 3, "every overlapping session must still be owed after mid-coalesce crash");
+            assert_eq!(
+                super::super::mark_journal::MarksOnDisk::new(data.path()).load().expect("reload boot 2").pending.len(),
+                1,
+                "remaining duplicates must coalesce into one record"
+            );
+            owed.run(&stop).await.expect("interrupted settlement returns Ok");
+            assert_eq!(progress.snapshot(), Some((1, 3)));
+        }
+
+        // Boot 3: resumes with only the remaining two sessions and scrubs them both.
+        {
+            let store = Arc::new(
+                StoreThreads::over_data_dir(data.path(), index, Arc::new(mixdog_core_api::domain::mock::MockOwnership::default()), tokens.maintenance_io)
+                    .await
+                    .expect("boot 3 store"),
+            );
+            let sensitive = Arc::new(mixdog_services::memory::sensitive::SensitiveStore::default());
+            store.redact_with(Arc::new(SensitiveMarksOf::new(sensitive))).ok().expect("bind marks");
+
+            let owed = store.owe_marks(tokens.durability_io, None).await.expect("boot 3 owe_marks");
+            assert_eq!(owed.owed(), 2, "already settled session must not be rewritten again on restart");
+            owed.run(&mixdog_rt::CancellationToken::new()).await.expect("boot 3 settle");
+        }
+
+        for thread in ["s-a", "s-b", "s-c"] {
+            let log_bytes = std::fs::read(data.path().join("sessions").join(thread).join("log.000000")).expect("read log");
+            assert!(!log_bytes.windows(CODE.len()).any(|w| w == CODE.as_bytes()), "session {thread} must be scrubbed");
+        }
+        assert!(super::super::mark_journal::MarksOnDisk::new(data.path()).load().expect("final reload").pending.is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[allow(clippy::disallowed_methods, reason = "test inspects scrubbed session logs on disk")]
+    async fn covered_carry_from_distinct_origin_preserves_root_for_crash_before_later_fork_mark() {
+        use mixdog_services::memory::sensitive::MarkJournal as _;
+
+        const CODE: &str = "482913";
+        const LOG_ID: &str = "4f1c2a9e0b7d3c5a6e8f9012";
+
+        let tokens = mixdog_rt::testing::tokens();
+        let data = tempfile::tempdir().expect("data dir");
+        let root = data.path().to_path_buf();
+        let index = mixdog_rt::LaneToken::submit(tokens.maintenance_io, &mixdog_rt::CancellationToken::new(), move |lane| {
+            SqliteStore::open(lane, tokens.sqlite_writer_thread, tokens.interactive_io, &root)
+        })
+        .expect("lane")
+        .await
+        .expect("job ran")
+        .expect("index");
+
+        {
+            let store = Arc::new(
+                StoreThreads::over_data_dir(
+                    data.path(),
+                    index.clone(),
+                    Arc::new(mixdog_core_api::domain::mock::MockOwnership::default()),
+                    tokens.maintenance_io,
+                )
+                .await
+                .expect("store"),
+            );
+            let sensitive = Arc::new(mixdog_services::memory::sensitive::SensitiveStore::default());
+            store.redact_with(Arc::new(SensitiveMarksOf::new(sensitive.clone()))).ok().expect("bind marks");
+            let journal = store.journal.get().expect("journal").clone();
+
+            let commit = |value: Value| {
+                let record: Record = serde_json::from_value(value).expect("record");
+                let encoded = EncodedRecord(mixdog_store::encode::encode_record(record.clone()).expect("encode"));
+                CommitRecord { record: Arc::new(record), encoded }
+            };
+            let h_content = format!("shared heir {CODE}");
+            let c_title = format!("fork title {CODE}");
+            for (thread, title, content) in [
+                ("s-a", "a", "clean a"),
+                ("s-b", "b", "clean b"),
+                ("s-h", "h", h_content.as_str()),
+                ("s-c", c_title.as_str(), "child c"),
+            ] {
+                let session = commit(json!({"k":"session","v":2,"id":thread,"log_id":LOG_ID,"header":{"inline":{"title":title}}}));
+                let row = commit(json!({"k":"item","iid":"a","role":"user","form":"message","model":true,"visible":true,"refs":[],
+                    "body":{"inline":{"role":"user","content":content}}}));
+                let store_log = store.clone();
+                let id = ThreadId::from(thread);
+                mixdog_rt::LaneToken::submit(tokens.durability_io, &mixdog_rt::CancellationToken::new(), move |lane| {
+                    let (mut log, _) = store_log.create_log(lane, &id, &session).expect("create log");
+                    log.commit(lane, &[row]).expect("commit row");
+                })
+                .expect("lane")
+                .await
+                .expect("job ran");
+            }
+            store.projected().await;
+
+            // Both s-a and s-b held CODE and finished scrubbing.
+            let fill = json!({ "name": "browser", "arguments": { "action": "fill", "sensitive": true, "text": CODE } });
+            assert!(sensitive.remember("s-a", &[fill.clone()]));
+            journal.applied("s-a", sensitive.version("s-a"));
+            assert!(sensitive.remember("s-b", &[fill]));
+            journal.applied("s-b", sensitive.version("s-b"));
+            assert!(super::super::mark_journal::MarksOnDisk::new(data.path()).load().expect("reload").pending.is_empty());
+
+            // Both fork/carry into s-h (s-b -> s-h hits the recording dedup path).
+            sensitive.carry("s-a", "s-h");
+            sensitive.carry("s-b", "s-h");
+            assert_eq!(super::super::mark_journal::MarksOnDisk::new(data.path()).load().expect("reload").pending.len(), 1);
+
+            // Simulate crash after durable carry edge s-b -> s-c and before s-c's mark is published.
+            journal.carried("s-b", "s-c");
+        }
+
+        // Restart recovery must reach s-c via durable root s-b -> s-c and scrub both s-h and s-c.
+        let store = Arc::new(
+            StoreThreads::over_data_dir(data.path(), index.clone(), Arc::new(mixdog_core_api::domain::mock::MockOwnership::default()), tokens.maintenance_io)
+                .await
+                .expect("restart store"),
+        );
+        let sensitive = Arc::new(mixdog_services::memory::sensitive::SensitiveStore::default());
+        store.redact_with(Arc::new(SensitiveMarksOf::new(sensitive))).ok().expect("bind marks");
+
+        let owed = store.owe_marks(tokens.durability_io, None).await.expect("owe_marks");
+        assert!(index.is_withheld("s-c").await.expect("withheld s-c"), "s-c must be withheld on restart");
+        assert!(index.is_withheld("s-h").await.expect("withheld s-h"), "s-h must be withheld on restart");
+        owed.run(&mixdog_rt::CancellationToken::new()).await.expect("settle");
+
+        for thread in ["s-h", "s-c"] {
+            let log_bytes = std::fs::read(data.path().join("sessions").join(thread).join("log.000000")).expect("read log");
+            assert!(!log_bytes.windows(CODE.len()).any(|w| w == CODE.as_bytes()), "session {thread} must be scrubbed on restart");
+        }
+        assert!(super::super::mark_journal::MarksOnDisk::new(data.path()).load().expect("final reload").pending.is_empty());
     }
 }
