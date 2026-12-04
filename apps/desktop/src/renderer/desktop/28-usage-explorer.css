@@ -1540,6 +1540,15 @@ button.quota-chart-slot[aria-expanded="true"] {
     display: block;
     margin-inline-start: 0;
   }
+  /* Whole header words wider than the shell (useTightColumns): a header breaks
+     inside a word and the first column hugs its content, so nothing scrolls
+     sideways. */
+  .usage-table-shell[data-tight] > .usage-table:not(.usage-two-line) th:not(:first-child) {
+    overflow-wrap: anywhere;
+  }
+  .usage-table-shell[data-tight] > .usage-table:not(.usage-two-line) :is(th, td):first-child {
+    width: 1%;
+  }
 }
 @media (max-width: 680px) {
   .command-surface[data-surface="stats"] .mixdog-settings__body {

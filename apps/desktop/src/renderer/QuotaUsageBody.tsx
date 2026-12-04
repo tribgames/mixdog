@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ChartPie,
   ChevronDown,
@@ -209,6 +209,42 @@ function ShareCell({ value, figures }: { value: unknown; figures: boolean }) {
   );
 }
 
+/** Marks a subscription table's shell `data-tight` while its columns, every
+ *  header word whole, are wider than the shell; its CSS then lets a header break
+ *  inside a word and the first column hug its content. Auto table layout cannot
+ *  rank that itself: a header allowed to break hands the width it frees to the
+ *  first column's share before its own words, at every width. */
+function useTightColumns<T extends HTMLElement>() {
+  const ref = useRef<T>(null);
+  useLayoutEffect(() => {
+    const shell = ref.current;
+    if (!shell) return undefined;
+    const fit = () => {
+      shell.removeAttribute('data-tight');
+      shell.toggleAttribute('data-tight', shell.scrollWidth > shell.clientWidth);
+    };
+    fit();
+    document.fonts?.addEventListener('loadingdone', fit);
+    // A resize refits a frame later: refitting changes the shell's height, which
+    // inside the observer's own delivery is a resize loop.
+    let frame = 0;
+    const observer =
+      typeof ResizeObserver === 'undefined'
+        ? null
+        : new ResizeObserver(() => {
+            cancelAnimationFrame(frame);
+            frame = requestAnimationFrame(fit);
+          });
+    observer?.observe(shell);
+    return () => {
+      cancelAnimationFrame(frame);
+      observer?.disconnect();
+      document.fonts?.removeEventListener('loadingdone', fit);
+    };
+  });
+  return ref;
+}
+
 /** Laid out like token usage: the subscription's own row with its totals,
  *  its models beneath it, each with the share of the limit it used. */
 function QuotaTable({
@@ -238,8 +274,9 @@ function QuotaTable({
   // marks, and each figure names itself to assistive technology.
   const figures = useMediaBand(PHONE_TABLE_QUERY);
   const outsideValue = summary.outsideCostUsd == null ? '—' : usageMoney(summary.outsideCostUsd);
+  const shell = useTightColumns<HTMLDivElement>();
   return (
-    <div className="usage-table-shell">
+    <div className="usage-table-shell" ref={shell}>
       <table
         className={`usage-table stats-table quota-table${figures ? ' usage-two-line' : ''}`}
         aria-label={t('OAuth usage')}
@@ -400,13 +437,14 @@ function QuotaHistory({
   // are spelled in numbers so six columns fit.
   const figures = useMediaBand(PHONE_TABLE_QUERY);
   const compact = useMediaBand(COMPACT_HISTORY_QUERY);
+  const shell = useTightColumns<HTMLElement>();
   if (!windows.length) return null;
   const perMark = quotaPercent(1);
   const fullMark = quotaPercent(100);
   return (
     // Headed by its column labels like the model table above; past one page a
     // pager sits below the rows.
-    <section className="usage-table-shell quota-history" aria-busy={turning ? 'true' : undefined}>
+    <section className="usage-table-shell quota-history" aria-busy={turning ? 'true' : undefined} ref={shell}>
       <table
         className={`usage-table stats-table quota-history-table${figures ? ' usage-two-line' : ''}`}
         aria-label={t('Window history')}
