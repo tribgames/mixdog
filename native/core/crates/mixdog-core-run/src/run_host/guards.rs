@@ -180,6 +180,9 @@ mod tests {
         async fn create(&self, _: &ThreadId, _: String, _: Option<u64>) -> Result<GoalSnapshot, PortError> {
             unreachable!()
         }
+        async fn revise(&self, _: &ThreadId, _: String) -> Result<GoalSnapshot, PortError> {
+            unreachable!()
+        }
         async fn settle(&self, _: &ThreadId, _: GoalSettlement) -> Result<GoalSnapshot, PortError> {
             unreachable!()
         }

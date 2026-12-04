@@ -1,5 +1,5 @@
-//! `goal-tool-exec.mjs`: the model-facing `goal` tool's runtime half (status, create, extend and
-//! the model's two settlements), as the [`GoalPort`] the tool front end calls.
+//! `goal-tool-exec.mjs`: the model-facing `goal` tool's runtime half (status, create, revise,
+//! extend and the model's two settlements), as the [`GoalPort`] the tool front end calls.
 
 use async_trait::async_trait;
 use mixdog_protocol::ThreadId;
@@ -49,6 +49,14 @@ impl GoalRuntime {
                 })
             })
             .await
+    }
+
+    /// `revise` uses the user's edit control so objective validation, revision, title refresh and
+    /// stopped-Goal guards stay shared with `/goal edit`.
+    pub async fn tool_revise(&self, session_id: &str, objective: String) -> GoalResult<Option<Goal>> {
+        let request = serde_json::json!({ "action": "edit", "objective": objective });
+        let answer = self.inner.with_mutation(session_id, move |tx| tx.control(&request)).await?;
+        Ok(answer.get("goal").and_then(Value::as_object).cloned())
     }
 
     /// `extend`: the user's explicit ask for more time. The cap grows by `added_ms` and re-earns its
@@ -111,6 +119,10 @@ impl GoalPort for GoalRuntime {
 
     async fn create(&self, thread: &ThreadId, objective: String, time_limit_ms: Option<u64>) -> Result<GoalSnapshot, PortError> {
         self.tool_create(thread.as_str(), objective, time_limit_ms.map(|ms| ms as f64)).await.map(snapshot_of).map_err(port_error)
+    }
+
+    async fn revise(&self, thread: &ThreadId, objective: String) -> Result<GoalSnapshot, PortError> {
+        self.tool_revise(thread.as_str(), objective).await.map(snapshot_of).map_err(port_error)
     }
 
     async fn settle(&self, thread: &ThreadId, settlement: GoalSettlement) -> Result<GoalSnapshot, PortError> {
