@@ -30,12 +30,21 @@ use mixdog_protocol::ProviderId;
 use super::stream::DecodedStream;
 use crate::transport::http::HttpSend;
 
-/// Edits the request an inner codec encoded: endpoint, headers, body.
+/// Edits the request an inner codec encodes and the wire request it produces: options, endpoint, headers, body.
 pub trait Rewriter: Send + Sync {
+    /// Adjusts the request before the inner codec encodes it.
+    fn prepare<'a>(&self, request: &'a ModelRequest) -> std::borrow::Cow<'a, ModelRequest> {
+        std::borrow::Cow::Borrowed(request)
+    }
+
     fn rewrite(&self, wire: WireRequest, request: &ModelRequest) -> Result<WireRequest, ProviderError>;
 }
 
 impl Rewriter for Arc<dyn Rewriter> {
+    fn prepare<'a>(&self, request: &'a ModelRequest) -> std::borrow::Cow<'a, ModelRequest> {
+        (**self).prepare(request)
+    }
+
     fn rewrite(&self, wire: WireRequest, request: &ModelRequest) -> Result<WireRequest, ProviderError> {
         (**self).rewrite(wire, request)
     }
@@ -64,7 +73,8 @@ impl<R: Rewriter> WireCodec for RewriteCodec<R> {
     }
 
     fn encode(&self, request: &ModelRequest) -> Result<WireRequest, ProviderError> {
-        self.rewriter.rewrite(self.inner.encode(request)?, request)
+        let request = self.rewriter.prepare(request);
+        self.rewriter.rewrite(self.inner.encode(&request)?, &request)
     }
 
     fn decoder(&self, request: &ModelRequest) -> Box<dyn WireDecoder> {

@@ -534,6 +534,151 @@ async fn public_openai_store_respects_either_opt_out_without_affecting_oauth() {
 }
 
 #[tokio::test]
+async fn anthropic_max_output_tokens_env_sets_max_tokens_for_api_key_and_oauth_only() {
+    use mixdog_core_api::domain::provider::RequestOptions;
+
+    struct MaxEnv(Option<&'static str>);
+    impl Environment for MaxEnv {
+        fn var(&self, name: &str) -> Option<String> {
+            (name == "MIXDOG_ANTHROPIC_MAX_OUTPUT_TOKENS").then(|| self.0.map(str::to_owned)).flatten()
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let seed_builder = builder_with(&dir, Arc::new(MaxEnv(None)));
+    seed_builder
+        .file("anthropic-oauth")
+        .unwrap()
+        .save(&json!({"claudeAiOauth": {
+            "accessToken": "fixture-token", "refreshToken": "fixture-refresh", "expiresAt": 4_000_000_000_000u64
+        }}))
+        .await
+        .unwrap();
+
+    let encode_max = |adapter: &dyn ProviderAdapter, options: RequestOptions| -> Value {
+        let wire = adapter.codec().encode(&custom_turn("claude-sonnet-4-6", options)).unwrap();
+        serde_json::from_slice::<Value>(&wire.body).unwrap()["max_tokens"].clone()
+    };
+
+    for (env, expected) in [(Some("12345"), 12_345), (Some("0"), 16_384), (Some("bad"), 16_384), (None, 16_384)] {
+        let b = builder_with(&dir, Arc::new(MaxEnv(env)));
+        for provider in ["anthropic", "anthropic-oauth"] {
+            let adapter = b.build(provider, &json!({ "enabled": true, "apiKey": "k" })).await.unwrap();
+            assert_eq!(encode_max(adapter.as_ref(), RequestOptions::default()), expected, "{provider} env={env:?}");
+            assert_eq!(
+                encode_max(adapter.as_ref(), RequestOptions { max_output_tokens_override: Some(500), ..RequestOptions::default() }),
+                500,
+                "{provider} recovery override wins"
+            );
+        }
+    }
+
+    // Custom Anthropic endpoints ignore MIXDOG_ANTHROPIC_MAX_OUTPUT_TOKENS, honor model_max_output_tokens
+    // (capped at the 65536 safety cap), and let recovery override win.
+    let b = builder_with(&dir, Arc::new(MaxEnv(Some("12345"))));
+    let custom = b.build_custom_parts("custom-anth", &custom_config("anthropic", json!({}))).unwrap().adapter;
+    assert_eq!(encode_max(custom.as_ref(), RequestOptions::default()), 16_384);
+    assert_eq!(encode_max(custom.as_ref(), RequestOptions { model_max_output_tokens: Some(4_096), ..RequestOptions::default() }), 4_096);
+    assert_eq!(encode_max(custom.as_ref(), RequestOptions { model_max_output_tokens: Some(100_000), ..RequestOptions::default() }), 65_536);
+    assert_eq!(
+        encode_max(
+            custom.as_ref(),
+            RequestOptions { model_max_output_tokens: Some(4_096), max_output_tokens_override: Some(8_192), ..RequestOptions::default() }
+        ),
+        8_192
+    );
+}
+
+#[tokio::test]
+async fn custom_provider_sends_saved_max_output_tokens_on_all_three_wires_without_caller_ceiling() {
+    use crate::transport::{Exchange, HttpResponse};
+    use mixdog_core_api::domain::provider::{DeliveryState, ErrorKind, ProviderError, RequestOptions, WireRequest};
+
+    struct EmptyEnv;
+    impl Environment for EmptyEnv {
+        fn var(&self, _: &str) -> Option<String> {
+            None
+        }
+    }
+
+    #[derive(Default)]
+    struct Capture(std::sync::Mutex<Vec<WireRequest>>);
+    #[async_trait]
+    impl HttpSend for Capture {
+        async fn send(&self, request: WireRequest, _: Exchange) -> Result<HttpResponse, ProviderError> {
+            self.0.lock().unwrap().push(request);
+            Err(ProviderError::new(ErrorKind::Unknown, DeliveryState::NotSent))
+        }
+    }
+
+    async fn send_body(protocol: &str, model: &str, overrides: Value, options: RequestOptions) -> Value {
+        let dir = tempfile::tempdir().unwrap();
+        let http = Arc::new(Capture::default());
+        let builder = builder_over(&dir, Arc::new(EmptyEnv), Some(http.clone()), Arc::new(SessionContext::new()));
+        let cfg = custom_config(protocol, overrides);
+        let adapter = builder.build("custom-limit", &cfg).await.unwrap();
+        let _ = adapter.attempt(Arc::new(custom_turn(model, options))).await;
+        let sent = http.0.lock().unwrap();
+        assert_eq!(sent.len(), 1, "{protocol} {model}");
+        serde_json::from_slice::<Value>(&sent[0].body).unwrap()
+    }
+
+    let overrides = json!({
+        "capped": { "maxOutputTokens": 12_000 },
+        "high": { "maxOutputTokens": 100_000 },
+        "plain": {}
+    });
+
+    for (protocol, field) in [("openai-chat", "max_tokens"), ("openai-responses", "max_output_tokens"), ("anthropic", "max_tokens")] {
+        // Request arrives with model_max_output_tokens: None (local turn or model proxy).
+        let body = send_body(protocol, "capped", overrides.clone(), RequestOptions::default()).await;
+        assert_eq!(body[field], 12_000, "{protocol} saved limit");
+
+        // Recovery override still wins over the saved model override.
+        let body =
+            send_body(protocol, "capped", overrides.clone(), RequestOptions { max_output_tokens_override: Some(32_000), ..RequestOptions::default() }).await;
+        assert_eq!(body[field], 32_000, "{protocol} recovery override wins");
+
+        // A model with no entered limit keeps existing behavior.
+        let body = send_body(protocol, "plain", overrides.clone(), RequestOptions::default()).await;
+        if protocol == "anthropic" {
+            assert_eq!(body[field], 8_192, "anthropic fallback floor");
+        } else {
+            assert!(body.get(field).is_none(), "{protocol} omits {field} when unset");
+        }
+
+        // Above Anthropic's 65536 safety cap: Chat/Responses send the value, Anthropic clamps to 65536.
+        let body = send_body(protocol, "high", overrides.clone(), RequestOptions::default()).await;
+        let expected = if protocol == "anthropic" { 65_536 } else { 100_000 };
+        assert_eq!(body[field], expected, "{protocol} high limit");
+    }
+
+    // Multi-wire custom provider routes each model onto its wire and still applies the saved limit.
+    let dir = tempfile::tempdir().unwrap();
+    let http = Arc::new(Capture::default());
+    let builder = builder_over(&dir, Arc::new(EmptyEnv), Some(http.clone()), Arc::new(SessionContext::new()));
+    let mut cfg = custom_config(
+        "openai-chat",
+        json!({
+            "on-chat": { "maxOutputTokens": 4_000 },
+            "on-responses": { "maxOutputTokens": 5_000 },
+            "on-messages": { "maxOutputTokens": 6_000 }
+        }),
+    );
+    cfg["wires"] = json!(["chat", "responses", "messages"]);
+    cfg["modelWires"] = json!({ "on-responses": "responses", "on-messages": "messages" });
+    let adapter = builder.build("custom-multi", &cfg).await.unwrap();
+    for (model, field, expected) in [("on-chat", "max_tokens", 4_000), ("on-responses", "max_output_tokens", 5_000), ("on-messages", "max_tokens", 6_000)] {
+        http.0.lock().unwrap().clear();
+        let _ = adapter.attempt(Arc::new(custom_turn(model, RequestOptions::default()))).await;
+        let sent = http.0.lock().unwrap();
+        assert_eq!(sent.len(), 1, "multi-wire {model}");
+        let body: Value = serde_json::from_slice(&sent[0].body).unwrap();
+        assert_eq!(body[field], expected, "multi-wire {model}");
+    }
+}
+
+#[tokio::test]
 async fn mimo_region_discovery_errors_only_when_mimo_is_used() {
     use crate::transport::{Exchange, HttpResponse};
     use mixdog_core_api::domain::provider::WireRequest;

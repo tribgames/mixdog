@@ -1019,3 +1019,32 @@ fn a_tool_call_streamed_in_two_argument_deltas_reaches_the_tool_whole() {
         assert_eq!(stop_of(&events), StopReason::ToolUse);
     }
 }
+
+#[test]
+fn chat_and_responses_wires_send_model_max_output_tokens_and_prefer_recovery_override() {
+    use std::sync::Arc;
+
+    let replay = super::chat::CustomReplay(Arc::new(|_: &ModelRequest| false));
+    let chat = crate::providers::custom::chat_codec("custom-box", "https://example.invalid/v1", replay);
+    let responses = crate::providers::custom::responses_codec("custom-box", "https://example.invalid/v1");
+    let encode = |codec: &dyn WireCodec, options: RequestOptions| -> JsonValue {
+        let mut request = base_request("m");
+        request.options = options;
+        serde_json::from_slice(&codec.encode(&request).unwrap().body).unwrap()
+    };
+
+    let custom_only = RequestOptions { model_max_output_tokens: Some(12_000), ..RequestOptions::default() };
+    assert_eq!(encode(chat.as_ref(), custom_only.clone())["max_tokens"], 12_000);
+    assert_eq!(encode(responses.as_ref(), custom_only)["max_output_tokens"], 12_000);
+
+    let with_recovery = RequestOptions {
+        model_max_output_tokens: Some(12_000),
+        max_output_tokens_override: Some(32_000),
+        ..RequestOptions::default()
+    };
+    assert_eq!(encode(chat.as_ref(), with_recovery.clone())["max_tokens"], 32_000);
+    assert_eq!(encode(responses.as_ref(), with_recovery)["max_output_tokens"], 32_000);
+
+    assert!(encode(chat.as_ref(), RequestOptions::default()).get("max_tokens").is_none());
+    assert!(encode(responses.as_ref(), RequestOptions::default()).get("max_output_tokens").is_none());
+}

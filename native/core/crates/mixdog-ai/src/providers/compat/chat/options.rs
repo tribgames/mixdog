@@ -175,7 +175,8 @@ fn apply_sampling(dialect: &ChatDialect, request: &ModelRequest, body: &mut Json
 /// tools in the body.
 pub fn apply_max_tokens(dialect: &ChatDialect, request: &ModelRequest, body: &mut JsonObject) {
     if dialect.output_limit == OutputLimit::MaxTokens
-        && let Some(n) = request.options.max_output_tokens_override.filter(|n| *n > 0)
+        && let Some(n) =
+            request.options.max_output_tokens_override.filter(|n| *n > 0).or_else(|| request.options.model_max_output_tokens.filter(|n| *n > 0))
     {
         body.insert("max_tokens".into(), n.into());
     }

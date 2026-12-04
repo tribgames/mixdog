@@ -28,6 +28,7 @@ use crate::providers::compat::responses::CompatResponsesCodec;
 use crate::providers::compat::responses::session_cache_key;
 use crate::providers::connect::rewrite::Rewriter;
 use mixdog_core_api::domain::keepalive::TransportKind;
+use std::collections::HashMap;
 use std::collections::HashSet;
 use std::sync::Mutex;
 use std::sync::PoisonError;
@@ -81,9 +82,10 @@ pub struct CustomRequestConfig {
     pub headers: Vec<(String, String)>,
     pub request_body: Map<String, Value>,
     pub responses_prompt_cache_key: Option<bool>,
-    /// Per model: extra body fields and headers over the provider's.
+    /// Per model: extra body fields, headers, and output ceiling over the provider's.
     pub model_body: Map<String, Value>,
     pub model_headers: Vec<(String, Vec<(String, String)>)>,
+    pub model_max_output_tokens: HashMap<String, u32>,
 }
 
 fn invalid(message: String) -> ProviderError {
@@ -230,6 +232,18 @@ pub struct CustomRewriter {
 }
 
 impl Rewriter for CustomRewriter {
+    fn prepare<'a>(&self, request: &'a ModelRequest) -> std::borrow::Cow<'a, ModelRequest> {
+        if request.options.model_max_output_tokens.is_none()
+            && let Some(&limit) = self.config.model_max_output_tokens.get(&request.model)
+            && limit > 0
+        {
+            let mut owned = request.clone();
+            owned.options.model_max_output_tokens = Some(limit);
+            return std::borrow::Cow::Owned(owned);
+        }
+        std::borrow::Cow::Borrowed(request)
+    }
+
     fn rewrite(&self, mut wire: WireRequest, request: &ModelRequest) -> Result<WireRequest, ProviderError> {
         let model = request.model.as_str();
         // `applyCompatProviderChatOptions` / `resolveReasoning`. The Messages codec places its own

@@ -409,6 +409,17 @@ fn flag(cfg: &Value, key: &str) -> Option<bool> {
     cfg.get(key).and_then(Value::as_bool)
 }
 
+/// `MIXDOG_ANTHROPIC_MAX_OUTPUT_TOKENS` when it is a positive number (invalid reads as unset).
+fn anthropic_max_output_tokens(env: &dyn super::keys::Environment) -> Option<u32> {
+    let raw = env.var("MIXDOG_ANTHROPIC_MAX_OUTPUT_TOKENS")?;
+    let trimmed = mixdog_js::js_trim(&raw);
+    if trimmed.is_empty() {
+        return None;
+    }
+    let n = mixdog_js::string_to_number(trimmed);
+    (n.is_finite() && n >= 1.0).then(|| n.floor().min(f64::from(u32::MAX)) as u32)
+}
+
 /// The Anthropic SDK appends `/v1/messages` to the base (`messagesBaseFromOpenAIBase`).
 fn messages_base(base: &str) -> String {
     let base = base.trim_end_matches('/');
@@ -451,7 +462,11 @@ fn custom_request_config(cfg: &Value, entry: &Value, base_url: &str) -> Result<C
     let request_body = custom::normalize_request_body(&object("requestBody"), "requestBody").map_err(|e| e.into_message())?;
     let mut model_body = Map::new();
     let mut model_headers = Vec::new();
+    let mut model_max_output_tokens = HashMap::new();
     for (model, over) in entry.get("modelOverrides").and_then(Value::as_object).cloned().unwrap_or_default() {
+        if let Some(tokens) = over.get("maxOutputTokens").and_then(Value::as_u64).filter(|n| *n > 0) {
+            model_max_output_tokens.insert(model.clone(), u32::try_from(tokens).unwrap_or(u32::MAX));
+        }
         if let Some(body) = over.get("requestBody").and_then(Value::as_object).filter(|b| !b.is_empty()) {
             let label = format!("modelOverrides[{model}].requestBody");
             model_body.insert(model.clone(), Value::Object(custom::normalize_request_body(body, &label).map_err(|e| e.into_message())?));
@@ -467,6 +482,7 @@ fn custom_request_config(cfg: &Value, entry: &Value, base_url: &str) -> Result<C
         request_body,
         model_body,
         model_headers,
+        model_max_output_tokens,
         responses_prompt_cache_key: flag(entry, "responsesPromptCacheKey"),
     })
 }
@@ -915,6 +931,7 @@ impl DefaultProviderBuilder {
         if let Some(url) = text(cfg, "baseURL") {
             config.base_url = url.trim_end_matches('/').to_owned();
         }
+        config.max_output_tokens = anthropic_max_output_tokens(self.env.env.as_ref());
         config.disable_beta_headers = flag(cfg, "disableBetaHeaders").unwrap_or(false);
         config.extra_headers = string_pairs(cfg, "extraHeaders");
         config.listing = self.env.listing.clone();
@@ -928,6 +945,7 @@ impl DefaultProviderBuilder {
     async fn build_anthropic_oauth(&self, cfg: &Value) -> Result<Arc<dyn ProviderAdapter>, String> {
         // The subscription bearer is for Anthropic's own Messages endpoint, not configurable API-key endpoints.
         let mut config = AnthropicConfig::new(self.env.anthropic_caps.clone()).with_message_threads(flag(cfg, "messageThreads"));
+        config.max_output_tokens = anthropic_max_output_tokens(self.env.env.as_ref());
         config.disable_beta_headers = flag(cfg, "disableBetaHeaders").unwrap_or(false);
         config.listing = self.env.listing.clone();
         let http = self.env.http.clone();

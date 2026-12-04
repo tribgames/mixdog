@@ -1636,13 +1636,21 @@ impl AnthropicAdapter {
         self
     }
 
+    fn prepare<'a>(&self, request: &'a ModelRequest) -> std::borrow::Cow<'a, ModelRequest> {
+        match self.engine.as_ref().and_then(|e| e.rewriter.as_ref()) {
+            Some(rewriter) => rewriter.prepare(request),
+            None => std::borrow::Cow::Borrowed(request),
+        }
+    }
+
     /// The request as `prepareAnthropicImages` leaves it: the lowered body with its images fitted.
     #[allow(clippy::result_large_err, reason = "Keep the canonical structured failure by value and preserve this contract without an extra boxing allocation")]
     async fn plain(&self, request: &ModelRequest) -> Result<Plain, ProviderError> {
-        let mut plain = self.codec.encode_plain(request)?;
+        let request = self.prepare(request);
+        let mut plain = self.codec.encode_plain(&request)?;
         if let Some(engine) = &self.engine {
             if let Some(rewriter) = &engine.rewriter {
-                plain.wire = rewriter.rewrite(plain.wire, request)?;
+                plain.wire = rewriter.rewrite(plain.wire, &request)?;
             }
             // No cache owner judges an engine's writes: its body's layout is not read.
             plain.layout = None;
@@ -1650,7 +1658,7 @@ impl AnthropicAdapter {
         let mut refitted = false;
         if let Some(fitter) = &self.images {
             let before = plain.wire.body.len();
-            plain.wire = fitter.fit_wire(request, plain.wire).await?;
+            plain.wire = fitter.fit_wire(&request, plain.wire).await?;
             refitted = before != plain.wire.body.len();
         }
         // The cache layout of what goes out: a body whose images were refitted is described again from its bytes.
@@ -1889,6 +1897,7 @@ impl AnthropicAdapter {
         options.effort_projection = None;
         let probe =
             ModelRequest { model: request.model.clone(), messages: vec![Message::new(Role::User, Content::Text("x".into()))], tools: Vec::new(), options };
+        let probe = self.prepare(&probe);
         let body: Value = serde_json::from_slice(&self.codec.encode_plain(&probe).ok()?.wire.body).ok()?;
         body.get("thinking").cloned()
     }

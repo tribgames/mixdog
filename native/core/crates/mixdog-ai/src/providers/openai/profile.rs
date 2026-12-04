@@ -194,7 +194,7 @@ pub struct ResponsesProfile {
     /// omits `text`.
     pub text_verbosity: Option<String>,
     pub access_programs: Option<Value>,
-    /// Sends the request's `max_output_tokens_override`.
+    /// Sends the request's `max_output_tokens_override` or `model_max_output_tokens`.
     pub max_output_tokens: bool,
     pub cache_lifetime: PromptCacheLifetime,
     /// Prefixes the report of a tool left out for an invalid schema, e.g.
@@ -567,9 +567,15 @@ pub fn build_body(profile: &ResponsesProfile, inputs: &BuildInputs<'_>) -> Built
                 }),
             ),
             BodyField::AccessPrograms => ("access_programs", profile.access_programs.clone()),
-            BodyField::MaxOutputTokens => {
-                ("max_output_tokens", options.max_output_tokens_override.filter(|n| *n > 0).filter(|_| profile.max_output_tokens).map(|n| json!(n)))
-            }
+            BodyField::MaxOutputTokens => (
+                "max_output_tokens",
+                options
+                    .max_output_tokens_override
+                    .filter(|n| *n > 0)
+                    .or_else(|| options.model_max_output_tokens.filter(|n| *n > 0))
+                    .filter(|_| profile.max_output_tokens)
+                    .map(|n| json!(n)),
+            ),
             BodyField::PromptCacheLifetime => {
                 match profile.cache_lifetime {
                     PromptCacheLifetime::Options30m => {
