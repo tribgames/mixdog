@@ -463,22 +463,12 @@ function historyReports(historyRoot, fingerprint, currentJobsDir, contract) {
       const aggregate = tryReadJson(join(runDir, 'result.json'));
       const trials = collectTrials(runDir);
       const stats = aggregate?.stats ?? {};
-      const total = finite(aggregate?.n_total_trials, trials.length);
-      const completed = finite(stats.n_completed_trials, trials.filter((trial) => trial.settled).length);
-      const passed = trials.filter((trial) => trial.passed).length;
+      const { passed, total, clean } = runCounts(aggregate, trials, []);
       const tokens = tokenTotals(trials);
       reports.push({
         preset: { fingerprint },
         paths: { jobsDir: runDir, runDir },
-        result: {
-          passed,
-          total,
-          clean: total > 0
-            && completed === total
-            && finite(stats.n_errored_trials) === 0
-            && finite(stats.n_retries) === 0
-            && finite(stats.n_cancelled_trials) === 0,
-        },
+        result: { passed, total, clean },
         timing: {
           finishedAt: aggregate?.finished_at ?? null,
           wallSeconds: seconds(aggregate?.started_at, aggregate?.finished_at),
@@ -773,10 +763,15 @@ function effortJudgeLine(effortJudge) {
   return `effort-judge ${effortJudge.mode}: ${effortJudge.judged} judged, ${skippedTotal} skipped${skipped.length ? ` (${skipped.map((reason) => `${reason} ${effortJudge.skipped[reason]}`).join(', ')})` : ''}, ${effortJudge.trialsWithoutJudgment}/${effortJudge.trials} trials without judgment`;
 }
 
+function countVerifiedTrials(trials) {
+  return trials.filter((trial) => Number.isFinite(trial.reward) && trial.error == null).length;
+}
+
 function runCounts(aggregate, trials, configuredTasks) {
   const stats = aggregate?.stats ?? {};
   const total = finite(aggregate?.n_total_trials, configuredTasks.length || trials.length);
   const completed = finite(stats.n_completed_trials, trials.filter((trial) => trial.settled).length);
+  const verified = countVerifiedTrials(trials);
   const passed = trials.filter((trial) => trial.passed).length;
   const errors = finite(stats.n_errored_trials, trials.filter((trial) => trial.error).length);
   const retries = finite(stats.n_retries);
@@ -785,12 +780,13 @@ function runCounts(aggregate, trials, configuredTasks) {
   const running = finite(stats.n_running_trials);
   const clean = total > 0
     && completed === total
+    && verified === total
     && errors === 0
     && retries === 0
     && cancelled === 0
     && pending === 0
     && running === 0;
-  return { passed, total, completed, errors, retries, cancelled, pending, running, clean };
+  return { passed, total, completed, verified, errors, retries, cancelled, pending, running, clean };
 }
 
 // Rank the current run against clean same-contract history and record the
@@ -804,7 +800,9 @@ function attachHistoryComparison(current, manifest, historyRoot, absoluteJobsDir
     manifest.contract ?? null,
   );
   const priorClean = historical
-    .filter((report) => report?.result?.clean && report.result.total === total)
+    .filter((report) => report?.result?.clean
+      && report.result.total === total
+      && countVerifiedTrials(report.tasks ?? []) === total)
     .sort((a, b) => String(a?.timing?.finishedAt).localeCompare(String(b?.timing?.finishedAt)));
   const comparable = priorClean.filter((report) => report.result.passed === passed);
   if (clean) {
@@ -853,10 +851,13 @@ export function generateRunReport({ jobsDir, historyRoot }) {
   const stats = aggregate?.stats ?? {};
   const counts = runCounts(aggregate, trials, manifest?.definition?.tasks ?? []);
   const {
-    passed, total, completed, errors, retries, cancelled, pending, running,
+    passed, total, completed, verified, errors, retries, cancelled, pending, running,
   } = counts;
   const effortJudge = effortJudgeSummary(runDir, manifest);
   const notCleanReasons = [];
+  if (verified !== total) {
+    notCleanReasons.push(`${verified}/${total} trials have verifier scores`);
+  }
   if (effortJudgeNotApplied(effortJudge)) {
     notCleanReasons.push(`effort judge mode ${effortJudge.mode} judged 0 decisions (${Object.keys(effortJudge.skipped).join(', ') || 'no decisions recorded'})`);
   }
