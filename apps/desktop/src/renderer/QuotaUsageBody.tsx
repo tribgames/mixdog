@@ -209,11 +209,12 @@ function ShareCell({ value, figures }: { value: unknown; figures: boolean }) {
   );
 }
 
-/** Marks a subscription table's shell `data-tight` while its columns, every
- *  header word whole, are wider than the shell; its CSS then lets a header break
- *  inside a word and the first column hug its content. Auto table layout cannot
- *  rank that itself: a header allowed to break hands the width it frees to the
- *  first column's share before its own words, at every width. */
+/** Marks a subscription table's shell `data-tight` with the first step whose
+ *  columns fit, none while they fit as they are: "wrap" lets headers and a
+ *  window's range wrap between words and the first column hug its content,
+ *  "break" also lets a header break inside a word. Auto table layout cannot rank
+ *  that itself: a header allowed to break hands the width it frees to the first
+ *  column's share before its own words, at every width. */
 function useTightColumns<T extends HTMLElement>() {
   const ref = useRef<T>(null);
   useLayoutEffect(() => {
@@ -221,7 +222,10 @@ function useTightColumns<T extends HTMLElement>() {
     if (!shell) return undefined;
     const fit = () => {
       shell.removeAttribute('data-tight');
-      shell.toggleAttribute('data-tight', shell.scrollWidth > shell.clientWidth);
+      for (const step of ['wrap', 'break']) {
+        if (shell.scrollWidth <= shell.clientWidth) return;
+        shell.setAttribute('data-tight', step);
+      }
     };
     fit();
     document.fonts?.addEventListener('loadingdone', fit);

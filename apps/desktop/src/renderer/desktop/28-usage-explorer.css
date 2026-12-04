@@ -1540,15 +1540,37 @@ button.quota-chart-slot[aria-expanded="true"] {
     display: block;
     margin-inline-start: 0;
   }
-  /* Whole header words wider than the shell (useTightColumns): a header breaks
-     inside a word and the first column hugs its content, so nothing scrolls
-     sideways. */
-  .usage-table-shell[data-tight] > .usage-table:not(.usage-two-line) th:not(:first-child) {
-    overflow-wrap: anywhere;
-  }
-  .usage-table-shell[data-tight] > .usage-table:not(.usage-two-line) :is(th, td):first-child {
-    width: 1%;
-  }
+}
+/* Columns wider than their shell at any width (useTightColumns) take the split
+   window's rules: narrower gutters, smaller headers and a window's range that
+   wrap between words, a forecast's label under its time; the first column hugs
+   its content. If that is still too wide, a header also breaks inside a word.
+   Nothing scrolls sideways. */
+.usage-table-shell[data-tight] > .usage-table:not(.usage-two-line) :is(th, td) {
+  padding-inline: 8px;
+}
+.usage-table-shell[data-tight] > .usage-table:not(.usage-two-line) th:not(:first-child) {
+  font-size: var(--mx-font-micro);
+  letter-spacing: 0;
+  white-space: normal;
+}
+.usage-table-shell[data-tight] > .usage-table:not(.usage-two-line) :is(th, td):first-child {
+  width: 1%;
+}
+.usage-table-shell[data-tight] > .usage-table:not(.usage-two-line) .quota-history-open {
+  flex-wrap: wrap;
+  white-space: normal;
+  word-break: keep-all;
+}
+.usage-table-shell[data-tight] > .usage-table:not(.usage-two-line) .quota-history-open .usage-plan {
+  white-space: nowrap;
+}
+.usage-table-shell[data-tight] > .usage-table:not(.usage-two-line) .quota-history-estimate {
+  display: block;
+  margin-inline-start: 0;
+}
+.usage-table-shell[data-tight="break"] > .usage-table:not(.usage-two-line) th:not(:first-child) {
+  overflow-wrap: anywhere;
 }
 @media (max-width: 680px) {
   .command-surface[data-surface="stats"] .mixdog-settings__body {

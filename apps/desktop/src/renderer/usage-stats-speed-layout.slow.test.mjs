@@ -606,7 +606,7 @@ test('on a phone each subscription row is exactly two lines, every figure named 
   };
   for (const [language, catalog] of CATALOGS) {
     await page.evaluate((code, strings) => window.useLanguage(code, strings), language, catalog);
-    for (const width of [320, 375, 390, 430, 681, 760]) {
+    for (const width of [320, 375, 390, 430, 681, 760, 901, 960, 1000, 1100]) {
       const label = `${language} at ${width}px`;
       await show(width);
       assert.equal(
@@ -624,8 +624,8 @@ test('on a phone each subscription row is exactly two lines, every figure named 
         for (const [index, table] of tables.entries()) assertTwoLineTable(table, names[index], label);
         continue;
       }
-      // A split window keeps both tables as columns that fit: each shown cell
-      // under its own header, nothing scrolling sideways.
+      // A split window, and every wider one, keeps both tables as columns that
+      // fit: each shown cell under its own header, nothing scrolling sideways.
       for (const table of tables) {
         assert.ok(!table.twoLine, `the ${table.kind} table keeps its columns ${label}`);
         const headers = table.headers.filter((header) => header.width > 0);
