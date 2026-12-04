@@ -112,10 +112,10 @@
   },
   "overrides": {
     "onnxruntime-node": {
-      ".": "1.30.0",
+      ".": "$onnxruntime-node",
       "global-agent": "^4.1.3"
     },
-    "sharp": "^0.35.5",
+    "sharp": "$sharp",
     "pptxgenjs": {
       "image-size": "2.0.3"
     }
