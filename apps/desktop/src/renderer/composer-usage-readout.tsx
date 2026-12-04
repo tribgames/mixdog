@@ -142,7 +142,7 @@ export function formatHitPercent(share: number): string {
 }
 
 /** One coin, face on: tokens. */
-const Coin = createLucideIcon('coin', [
+export const Coin = createLucideIcon('coin', [
   ['circle', { cx: '12', cy: '12', r: '9', key: 'rim' }],
   ['path', { d: 'M10.5 9H12v6', key: 'one' }],
   ['path', { d: 'M10.5 15h3', key: 'foot' }],

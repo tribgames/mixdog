@@ -802,7 +802,7 @@ test('points the readings cannot assign show as an unpriced Unattributed share',
   assert.equal(row.cells[1].textContent, '2%');
   assert.deepEqual(
     [...row.cells].slice(2, -1).map((cell) => cell.textContent),
-    [''],
+    ['', '', '', '', '', '', ''],
     'no requests, speed or tokens'
   );
   assert.equal(row.lastElementChild.textContent, '—', 'never priced');

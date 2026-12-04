@@ -1517,6 +1517,29 @@ button.quota-chart-slot[aria-expanded="true"] {
   .stats-table td:first-child {
     width: 34%;
   }
+  /* The subscription tables fit a split window: narrower gutters, smaller
+     headers that wrap between words, a window's range (in numbers by then)
+     that breaks between its two ends, and a forecast's label under its time. */
+  .usage-table:is(.quota-table, .quota-history-table) :is(th, td) {
+    padding-inline: 8px;
+  }
+  :is(.quota-table, .quota-history-table) th:not(:first-child) {
+    font-size: var(--mx-font-micro);
+    letter-spacing: 0;
+    white-space: normal;
+  }
+  .quota-history-open {
+    flex-wrap: wrap;
+    white-space: normal;
+    word-break: keep-all;
+  }
+  .quota-history-open .usage-plan {
+    white-space: nowrap;
+  }
+  .quota-history-table .quota-history-estimate {
+    display: block;
+    margin-inline-start: 0;
+  }
 }
 @media (max-width: 680px) {
   .command-surface[data-surface="stats"] .mixdog-settings__body {
@@ -1545,7 +1568,8 @@ button.quota-chart-slot[aria-expanded="true"] {
     width: 100%;
     max-width: 0;
   }
-  .stats-model-cell {
+  /* Only a model name truncates; a plain label (Outside Mixdog) wraps. */
+  .stats-model-cell[data-expanded] {
     white-space: nowrap;
   }
   .stats-model-cell .usage-model-toggle {
@@ -1609,6 +1633,144 @@ button.quota-chart-slot[aria-expanded="true"] {
   .stats-provider-toggle {
     flex-wrap: wrap;
   }
+}
+
+/* A table its component marks two-line (both subscription tables on a phone)
+   reads as rows of exactly two lines: the name or range with its key figure, then the other figures in
+   column order, each behind its column's mark. The header band names the
+   first and key columns and keys the marks once. */
+.usage-table.usage-two-line {
+  display: block;
+  min-width: 0;
+}
+.usage-two-line > :is(thead, tbody) {
+  display: block;
+}
+.usage-two-line > thead {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+}
+.usage-table.usage-two-line tr {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: 6px;
+  padding: 8px 10px;
+}
+.usage-table.usage-two-line thead tr {
+  row-gap: 2px;
+  border-bottom: var(--mx-hairline) solid var(--mx-border);
+  background: var(--mx-bg-layer-1);
+}
+.usage-table.usage-two-line tbody tr + tr {
+  border-top: var(--mx-hairline) solid var(--mx-border);
+}
+.usage-table.usage-two-line :is(th, td) {
+  position: static;
+  width: auto;
+  max-width: none;
+  padding: 0;
+  border: 0;
+  background: none;
+  text-align: left;
+  letter-spacing: 0;
+  white-space: nowrap;
+}
+.usage-table.usage-two-line :is(th, td):first-child {
+  flex: 1 1 0;
+  min-width: 0;
+}
+.usage-table.usage-two-line :is(th, td):not(:first-child) {
+  order: 3;
+  font-size: var(--mx-font-micro);
+}
+.usage-table.usage-two-line td:not(:first-child) {
+  margin-top: 2px;
+}
+.usage-table.usage-two-line td:empty {
+  display: none;
+}
+.usage-two-line tr::after {
+  content: "";
+  order: 2;
+  flex-basis: 100%;
+}
+.usage-table.usage-two-line.quota-table :is(th, td).stats-cost-cell,
+.usage-table.usage-two-line.quota-history-table :is(th, td):nth-child(2) {
+  order: 1;
+  flex: none;
+  margin-top: 0;
+  text-align: right;
+}
+.usage-table.usage-two-line.quota-table td.stats-cost-cell,
+.usage-table.usage-two-line.quota-history-table td:nth-child(2) {
+  font-size: var(--mx-font-minor);
+}
+.usage-table.usage-two-line td[colspan] {
+  flex: 1 1 100%;
+}
+.usage-two-line.quota-table .stats-provider-row,
+.usage-two-line.quota-history-table tr[data-active="true"] {
+  background: var(--mx-bg-layer-1);
+}
+/* A plain label or a window's range never breaks inside a word: its cell is at
+   least its longest word wide, and it wraps only between words. */
+.usage-table.usage-two-line.quota-table .stats-model-cell:not([data-expanded]),
+.usage-table.usage-two-line.quota-history-table td:first-child {
+  min-width: auto;
+  overflow-wrap: normal;
+  word-break: keep-all;
+  white-space: normal;
+}
+.usage-two-line .quota-history-open,
+.usage-table.usage-two-line .stats-model-cell[data-expanded="true"] {
+  white-space: normal;
+}
+/* The numeric range sits one step smaller so a long one keeps to its line. */
+.usage-two-line .quota-history-open {
+  gap: 4px;
+  font-size: var(--mx-font-meta);
+}
+/* Four figures with a dated maxed-out time need about 400px. Narrower, At 100%
+   (Per 1% times one hundred) leaves the line but stays for assistive
+   technology, so the row keeps to two lines. */
+@container (max-width: 399.98px) {
+  .usage-two-line.quota-history-table th:nth-child(6) {
+    display: none;
+  }
+  .usage-table.usage-two-line.quota-history-table td:nth-child(6) {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+}
+/* A 12px mark, as in the composer readout, 2px before its value. */
+.usage-figure-mark {
+  display: inline-flex;
+  align-items: center;
+  margin-inline-end: 2px;
+  color: var(--mx-text-muted);
+  vertical-align: -1px;
+}
+.usage-figure-mark svg {
+  width: 12px;
+  height: 12px;
+}
+.quota-history-approx {
+  margin-inline-end: 2px;
+  color: var(--mx-text-muted);
+}
+.quota-history-live {
+  display: inline-flex;
+  align-self: center;
+  color: var(--stats-provider-color);
+}
+.quota-history-live svg {
+  width: 12px;
+  height: 12px;
 }
 
 /* Markdown supplement (append-only): GFM leftovers the base sheet never

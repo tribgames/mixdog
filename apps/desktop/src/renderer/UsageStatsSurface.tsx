@@ -1,5 +1,6 @@
 import { useMemo, useRef, useState } from 'react';
-import { ChevronDown } from 'lucide-react';
+import { ChevronDown, Gauge, Hash, type LucideIcon } from 'lucide-react';
+import { Coin } from './composer-usage-readout';
 import { ErrorNotice } from './ErrorNotice';
 import { t } from './i18n';
 import { customProviderDisplayNames, resolveProviderDisplayName } from './model-catalog';
@@ -133,7 +134,7 @@ export function UsageModelName({ row, provider }: ModelNameProps) {
 }
 
 /** The width below which the usage tables narrow (the stylesheet's 680px block); keep both in step. */
-const PHONE_TABLE_QUERY = '(max-width: 680px)';
+export const PHONE_TABLE_QUERY = '(max-width: 680px)';
 
 /** A model row's name cell. On a phone the name truncates, so a tap (or Enter/Space) unclips it in place. */
 export function ModelNameCell({ row, provider }: ModelNameProps) {
@@ -164,27 +165,90 @@ export function usageModelTitle(row: Row, provider: string) {
   return badge ? `${name} · ${badge.label}` : name;
 }
 
-export function RouteCells({ route, costValue, speed }: { route: Row; costValue?: string; speed?: boolean }) {
+/** A figure's mark in a two-line row: an icon, or a short string where no icon reads clearly. */
+export type FigureMarkKind = LucideIcon | string;
+
+/** The mark standing in for a figure's column label; the label itself is its title. */
+export function FigureMark({ mark: Mark, label }: { mark: FigureMarkKind; label: string }) {
+  return (
+    <span className="usage-figure-mark" title={label} aria-hidden="true">
+      {typeof Mark === 'string' ? Mark : <Mark />}
+    </span>
+  );
+}
+
+/** What assistive technology reads for a two-line figure: its column, then its value. */
+export function figureName(figures: boolean | undefined, label: string, value: string): string | undefined {
+  return figures ? `${label} ${value}` : undefined;
+}
+
+export function RouteCells({
+  route,
+  costValue,
+  speed,
+  figures,
+}: {
+  route: Row;
+  costValue?: string;
+  speed?: boolean;
+  /** The row reads as two lines: each figure carries its mark and names itself. */
+  figures?: boolean;
+}) {
   const incomplete = statsNumber(route.unmeasuredTurns) > 0;
   const priceMissing = unpricedTurns(route);
   const priceUnavailable = priceMissing > 0 && priceMissing >= statsNumber(route.turns);
   let priceTitle: string | undefined;
   if (priceUnavailable) priceTitle = t('Price unavailable');
   else if (priceMissing > 0) priceTitle = t('Partial cost');
+  const requests = statsCount(route.turns);
+  const tokensValue = statsTokens(route.tokens, incomplete);
+  const speedValue = statsSpeed(route.outputTokensPerSecond);
+  const cost = costValue ?? statsMoney(route);
   return (
     <>
-      <td>{statsCount(route.turns)}</td>
-      {speed && <td className="stats-optional">{statsSpeed(route.outputTokensPerSecond)}</td>}
+      <td aria-label={figureName(figures, t('Requests'), requests)}>
+        {figures && <FigureMark mark={Hash} label={t('Requests')} />}
+        {requests}
+      </td>
+      {speed && (
+        <td className="stats-optional" aria-label={figureName(figures, 'tok/s', speedValue)}>
+          {figures && <FigureMark mark={Gauge} label="tok/s" />}
+          {speedValue}
+        </td>
+      )}
       <td className="stats-breakdown" title={promptDetail(route, incomplete)}>
         {statsTokens(promptTokens(route), incomplete)}
       </td>
       <td className="stats-breakdown">{statsTokens(route.output)}</td>
       <td className="stats-breakdown">{statsTokens(route.cacheRead, incomplete)}</td>
       <td className="stats-optional">{statsPercent(route.cacheHitRate)}</td>
-      <td className="stats-total-cell">{statsTokens(route.tokens, incomplete)}</td>
-      <td className="stats-cost-cell" data-price={priceUnavailable ? 'unavailable' : undefined} title={priceTitle}>
-        {costValue ?? statsMoney(route)}
+      <td className="stats-total-cell" aria-label={figureName(figures, t('Tokens'), tokensValue)}>
+        {figures && <FigureMark mark={Coin} label={t('Tokens')} />}
+        {tokensValue}
       </td>
+      <td
+        className="stats-cost-cell"
+        data-price={priceUnavailable ? 'unavailable' : undefined}
+        title={priceTitle}
+        aria-label={figureName(figures, t('Est. value'), cost)}
+      >
+        {cost}
+      </td>
+    </>
+  );
+}
+
+/** RouteCells' columns between Share and the value, left empty: each folds with its header. */
+export function BlankRouteCells() {
+  return (
+    <>
+      <td />
+      <td className="stats-optional" />
+      <td className="stats-breakdown" />
+      <td className="stats-breakdown" />
+      <td className="stats-breakdown" />
+      <td className="stats-optional" />
+      <td className="stats-total-cell" />
     </>
   );
 }

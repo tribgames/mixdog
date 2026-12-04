@@ -37,15 +37,15 @@ export function quotaPercent(value: unknown): string {
   return `${roundUsagePercent(amount).toLocaleString(uiFormatLocale())}%`;
 }
 
-/** A clock time, dated once it is not today. */
-export function quotaClock(time: number, now: number): string {
+/** A clock time, dated once it is not today; compact spells the date in numbers and drops the hour's leading zero. */
+export function quotaClock(time: number, now: number, compact = false): string {
   const options: Intl.DateTimeFormatOptions = {
-    hour: '2-digit',
+    hour: compact ? 'numeric' : '2-digit',
     minute: '2-digit',
     ...timeFormatOptions(),
   };
   if (localDayKey(time) !== localDayKey(now)) {
-    options.month = 'short';
+    options.month = compact ? 'numeric' : 'short';
     options.day = 'numeric';
   }
   return new Intl.DateTimeFormat(uiFormatLocale(), options).format(new Date(time));

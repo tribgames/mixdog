@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readdirSync, readFileSync } from 'node:fs';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
@@ -75,10 +76,49 @@ function quotaAnswer() {
     slots: [],
   };
 }
-test('TOK/S, Share and every kept column fit 375px and 390px in both usage tables; a Fast row keeps its marker', async (t) => {
-  const quota = quotaAnswer();
+// The same subscription with use from outside Mixdog, use nothing could assign,
+// and two history pages: its current week, forecast to max out tomorrow, and a
+// maxed-out week across New Year, then an older maxed-out one, all at large
+// values.
+function phoneQuotaAnswer() {
+  const answer = quotaAnswer();
+  const startMs = new Date(2026, 8, 30, 13).getTime();
+  const endMs = new Date(2026, 9, 7, 13).getTime();
+  const tomorrow = new Date(2026, 9, 1, 21, 40).getTime();
+  const newYear = new Date(2025, 11, 28, 8).getTime();
+  const week = (key, from, extra) => ({
+    key,
+    startMs: from,
+    endMs: from + 7 * 24 * 60 * 60_000,
+    peak: 100,
+    exhaustedAt: from + 90 * 60_000,
+    costUsd: 12345.67,
+    costPerPercent: 124.71,
+    ...extra,
+  });
+  const large = { turns: 123456, tokens: 3.5e9, costUsd: 12345.67, outputTokensPerSecond: 1234, consumed: 39.5 };
+  return {
+    ...answer,
+    models: answer.models.map((model) => ({ ...model, ...large })),
+    totals: { ...answer.totals, ...large },
+    outside: 4,
+    unattributed: 0.3,
+    summary: { ...answer.summary, consumed: 99.5, costUsd: 12345.67, outsideCostUsd: 12345.67 },
+    forecast: { exhaustAt: tomorrow },
+    windows: [
+      week('week', startMs, { endMs, current: true, peak: 80, exhaustedAt: null }),
+      week('new-year', newYear, { exhaustedAt: new Date(2025, 11, 31, 14, 20).getTime() }),
+    ],
+    page: 0,
+    pageCount: 2,
+    olderPage: { windows: [week('older', new Date(2026, 8, 23, 12, 50).getTime())], page: 1, pageCount: 2 },
+  };
+}
+
+let built;
+function buildSurface() {
   const resolveDir = fileURLToPath(new URL('.', import.meta.url));
-  const [bundle, styles] = await Promise.all([
+  built ??= Promise.all([
     build({
       stdin: {
         resolveDir,
@@ -90,6 +130,7 @@ test('TOK/S, Share and every kept column fit 375px and 390px in both usage table
           import { createRoot } from "react-dom/client";
           import { CommandSurface } from "./CommandSurface";
           import { focusQuotaUsage } from "./usage-surface-mode";
+          import { initUiLanguage } from "./i18n";
           // The shipped UI font, so every OS measures the same column widths.
           import "pretendard/dist/web/variable/pretendardvariable-dynamic-subset.css";
 
@@ -97,12 +138,24 @@ test('TOK/S, Share and every kept column fit 375px and 390px in both usage table
           // width's rows (a name tapped open there) still satisfy the row wait
           // and get measured in place of the new render.
           let generation = 0;
+          // A history question names its page and no view; the second page is
+          // the answer's olderPage.
           window.renderQuota = (value) => {
             focusQuotaUsage("anthropic-oauth");
-            const api = { invokeCapability: () => Promise.resolve({ value }) };
+            const api = {
+              invokeCapability: ({ args: [question = {}] = [] }) =>
+                Promise.resolve({
+                  value: question.page === 1 && !question.view ? { ...value, ...value.olderPage } : value,
+                }),
+            };
             flushSync(() =>
               root.render(<CommandSurface key={"quota" + generation++} surface="stats" open onClose={() => {}} api={api} />)
             );
+          };
+          // The page has no storage, so the language arrives as the test override.
+          window.useLanguage = (language, catalog) => {
+            globalThis.process.env.MIXDOG_UI_LANGUAGE = language;
+            return initUiLanguage(async () => ({ default: catalog }));
           };
           const root = createRoot(document.getElementById("root"));
           const period = ${JSON.stringify(usageSnapshot('hour').period)};
@@ -147,7 +200,7 @@ test('TOK/S, Share and every kept column fit 375px and 390px in both usage table
       stdin: {
         resolveDir,
         loader: 'css',
-        contents: '@import "./font-faces.css"; @import "./ui/tokens.css"; @import "./desktop.css";',
+        contents: '@import "./font-faces.css"; @import "./ui/tokens.css"; @import "./styles.css"; @import "./desktop.css";',
       },
       outfile: 'usage-stats-speed-layout.css',
       bundle: true,
@@ -155,6 +208,11 @@ test('TOK/S, Share and every kept column fit 375px and 390px in both usage table
       loader: { '.woff': 'dataurl', '.woff2': 'dataurl', '.ttf': 'dataurl', '.svg': 'dataurl' },
     }),
   ]);
+  return built;
+}
+
+async function openSurface(t) {
+  const [bundle, styles] = await buildSurface();
   const browser = await puppeteer.launch({
     ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : { channel: 'chrome' }),
     headless: true,
@@ -169,6 +227,12 @@ test('TOK/S, Share and every kept column fit 375px and 390px in both usage table
     await page.addStyleTag({ content: file.text });
   }
   await page.addScriptTag({ content: bundle.outputFiles.find((file) => file.path.endsWith('.js')).text });
+  return { page, errors };
+}
+
+test('TOK/S, Share and every kept column fit 375px and 390px in both usage tables; a Fast row keeps its marker', async (t) => {
+  const quota = quotaAnswer();
+  const { page, errors } = await openSurface(t);
 
   const measure = () =>
     page.evaluate(async () => {
@@ -333,5 +397,258 @@ test('TOK/S, Share and every kept column fit 375px and 390px in both usage table
     }
   }
   console.log('measured widths', JSON.stringify(widths));
+  assert.deepEqual(errors, [], 'no renderer errors');
+});
+
+const LOCALES = new URL('./locales/', import.meta.url);
+const CATALOGS = [
+  ['en', {}],
+  ...readdirSync(LOCALES)
+    .filter((file) => file.endsWith('.json'))
+    .map((file) => [file.slice(0, -5), JSON.parse(readFileSync(new URL(file, LOCALES), 'utf8'))]),
+];
+
+// Both subscription tables as drawn: per row each cell's box, its text boxes,
+// its visible value and whether a mark stands before it, and how the first
+// cell's words wrap.
+const readTables = (page) =>
+  page.evaluate(async () => {
+    const tables = [...document.querySelectorAll('.quota-table, .quota-history-table')];
+    await document.fonts.load('14px "Pretendard Variable"', tables.map((table) => table.textContent).join(''));
+    await document.fonts.ready;
+    const plain = ({ left, right, top, bottom, width }) => ({ left, right, top, bottom, width });
+    const box = (node) => plain(node.getBoundingClientRect());
+    // Text drawn on screen: what is clipped away for assistive technology alone is not.
+    const shownTexts = (node) => {
+      const texts = [];
+      const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+      for (let text = walker.nextNode(); text; text = walker.nextNode()) {
+        if (!text.parentElement.closest('.sr-only')) texts.push(text);
+      }
+      return texts;
+    };
+    const textBoxes = (node) =>
+      shownTexts(node).flatMap((text) => {
+        const range = document.createRange();
+        range.selectNodeContents(text);
+        return [...range.getClientRects()].filter((r) => r.width > 0.5 && r.height > 0.5).map(plain);
+      });
+    const words = (node) => {
+      const found = [];
+      for (const text of shownTexts(node)) {
+        for (const match of text.data.matchAll(/\S+/g)) {
+          const range = document.createRange();
+          range.setStart(text, match.index);
+          range.setEnd(text, match.index + match[0].length);
+          const parts = [...range.getClientRects()].filter((r) => r.width > 0.5);
+          found.push({
+            word: match[0],
+            lines: new Set(parts.map((r) => Math.round(r.top))).size,
+            width: parts.reduce((sum, r) => sum + r.width, 0),
+          });
+        }
+      }
+      return found;
+    };
+    // A cell's words, marks drawn only for the eye (aria-hidden) left out.
+    const visible = (node) =>
+      [...node.childNodes]
+        .filter((child) => !(child instanceof Element && child.matches('.usage-figure-mark, [aria-hidden="true"]')))
+        .map((child) => child.textContent.trim())
+        .filter(Boolean)
+        .join(' ');
+    return tables.map((table) => {
+      const shell = table.closest('.usage-table-shell');
+      return {
+        kind: table.classList.contains('quota-table') ? 'provider' : 'period',
+        twoLine: table.classList.contains('usage-two-line'),
+        sideways: shell.scrollWidth - shell.clientWidth,
+        pager: shell.querySelector('.quota-history-pager span')?.textContent ?? null,
+        headers: [...table.querySelectorAll('thead th')].map((th) => ({ text: visible(th), ...box(th) })),
+        rows: [...table.querySelectorAll('tbody tr')].map((row) => {
+          const first = row.cells[0];
+          const firstStyle = getComputedStyle(first);
+          return {
+            name: first.textContent,
+            plain: first.matches('.stats-model-cell:not([data-expanded])'),
+            nameLines: new Set(textBoxes(first).map((r) => Math.round(r.top))).size,
+            nameWidth: first.clientWidth - Number.parseFloat(firstStyle.paddingLeft) - Number.parseFloat(firstStyle.paddingRight),
+            words: words(first),
+            cells: [...row.cells].map((cell) => ({
+              text: visible(cell),
+              rendered: getComputedStyle(cell).display !== 'none',
+              mark: cell.querySelector(':scope > .usage-figure-mark[aria-hidden="true"]')?.textContent ?? null,
+              // A long model name truncates inside its cell by design.
+              truncates: cell.matches('[data-expanded]'),
+              ...box(cell),
+              inks: textBoxes(cell),
+            })),
+          };
+        }),
+      };
+    });
+  });
+
+// What assistive technology is given for a table: per body row its cells'
+// accessible names, and how many column headers it can pair them with.
+async function readCellNames(page, selector) {
+  const tree = await page.accessibility.snapshot({ root: await page.$(selector), interestingOnly: false });
+  const rows = [];
+  let headers = 0;
+  const walk = (node) => {
+    if (node.role === 'columnheader') headers += 1;
+    if (node.role === 'row') {
+      const cells = (node.children ?? []).filter((child) => child.role === 'cell' || child.role === 'gridcell');
+      if (cells.length) rows.push(cells.map((cell) => cell.name ?? ''));
+      return;
+    }
+    for (const child of node.children ?? []) walk(child);
+  };
+  walk(tree);
+  return { rows, headers };
+}
+
+const overlaps = (a, b) =>
+  Math.min(a.right, b.right) - Math.max(a.left, b.left) > 1 && Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 1;
+
+// A two-line row: its name or range on one line with the key figure, under
+// that figure's header, then every other figure on one second line, each behind
+// its column's mark. Each cell names itself to assistive technology as its
+// column and value, with no column headers left to mispair them. Nothing
+// scrolls sideways or overlaps.
+function assertTwoLineTable(table, names, label) {
+  const key = table.kind === 'provider' ? table.headers.length - 1 : 1;
+  const keyHeader = table.headers[key];
+  assert.ok(table.twoLine, `the ${table.kind} table reads as two-line rows ${label}`);
+  assert.ok(table.sideways <= 1, `the ${table.kind} table does not scroll sideways ${label}: ${table.sideways}`);
+  assert.equal(names.headers, 0, `no column headers are exposed beside self-named cells ${label}`);
+  assert.equal(names.rows.length, table.rows.length, `every ${table.kind} row reaches assistive technology ${label}`);
+  for (const [rowIndex, row] of table.rows.entries()) {
+    const where = `${table.kind} row ${row.name} ${label}`;
+    const [name] = row.cells;
+    const keyCell = row.cells[key];
+    assert.ok(
+      Math.abs(keyCell.right - keyHeader.right) <= 0.5,
+      `the key figure ends under ${keyHeader.text}: ${where}: ${keyCell.right} vs ${keyHeader.right}`
+    );
+    assert.ok(keyCell.top < name.top + 4, `the key figure shares the first line: ${where}`);
+    assert.equal(
+      row.nameLines,
+      1,
+      `the name or range keeps to one line: ${where}: ${Math.round(name.width)}px beside ${keyCell.text} (${Math.round(keyCell.width)}px)`
+    );
+    const rendered = row.cells.map((cell, index) => ({ ...cell, index })).filter((cell) => cell.rendered);
+    assert.deepEqual(
+      names.rows[rowIndex].slice(1),
+      rendered.slice(1).map((cell) => `${table.headers[cell.index].text} ${cell.text}`),
+      `each figure is named by its own column, then its value: ${where}`
+    );
+    const shown = row.cells.filter((cell) => cell.width > 1);
+    const second = row.cells.filter((cell, index) => cell.width > 1 && index !== 0 && index !== key);
+    for (const cell of second) {
+      assert.ok(cell.top >= Math.max(name.bottom, keyCell.bottom) - 0.5, `${cell.text} sits under the first line: ${where}`);
+      assert.notEqual(cell.mark, null, `${cell.text} has its column's mark: ${where}`);
+    }
+    const tops = second.map((cell) => cell.top);
+    assert.ok(
+      Math.max(...tops) - Math.min(...tops) < 4,
+      `the other figures keep to one second line: ${where}: ${second.map((cell) => `${cell.text} ${Math.round(cell.width)}px@${Math.round(cell.top)}`)} in ${Math.round(name.width + keyCell.width + 8)}px`
+    );
+    for (const [i, cell] of shown.entries()) {
+      if (!cell.truncates) {
+        for (const text of cell.inks) {
+          assert.ok(
+            text.left >= cell.left - 0.5 && text.right <= cell.right + 0.5,
+            `${cell.text} stays inside its own cell: ${where}`
+          );
+        }
+      }
+      for (const other of shown.slice(i + 1)) {
+        assert.ok(!overlaps(cell, other), `${cell.text} and ${other.text} do not overlap: ${where}`);
+      }
+    }
+    if (row.plain || table.kind === 'period') {
+      const split = row.words.filter((word) => word.lines > 1).map((word) => word.word);
+      assert.deepEqual(split, [], `no word breaks inside itself: ${where}`);
+      const widest = Math.max(...row.words.map((word) => word.width));
+      assert.ok(row.nameWidth >= widest - 0.5, `the first cell is as wide as its longest word: ${where}`);
+    }
+  }
+}
+
+const cellNames = (page) =>
+  Promise.all(['.quota-table', '.quota-history-table'].map((selector) => readCellNames(page, selector)));
+
+test('on a phone each subscription row is exactly two lines, every figure named by its column; a split window keeps both tables as fitted columns', async (t) => {
+  const quota = phoneQuotaAnswer();
+  const { page, errors } = await openSurface(t);
+  assert.ok(CATALOGS.length > 1, 'the catalogs are found');
+  const show = async (width) => {
+    await page.setViewport({ width, height: 844 });
+    await page.evaluate((mobile) => {
+      document.documentElement.toggleAttribute('data-mixdog-mobile-tabs', mobile);
+    }, width < 681);
+    await page.evaluate((value) => window.renderQuota(value), quota);
+    await page.waitForFunction(
+      () =>
+        document.querySelectorAll('.quota-table .stats-model-row').length >= 5 &&
+        document.querySelector('.quota-history-table tbody tr'),
+      { timeout: 5000 }
+    );
+  };
+  for (const [language, catalog] of CATALOGS) {
+    await page.evaluate((code, strings) => window.useLanguage(code, strings), language, catalog);
+    for (const width of [320, 375, 390, 430, 681, 760]) {
+      const label = `${language} at ${width}px`;
+      await show(width);
+      assert.equal(await page.evaluate(() => document.documentElement.lang), language, `the catalog is loaded ${label}`);
+      const tables = await readTables(page);
+      const names = await cellNames(page);
+      const [provider, history] = tables;
+      assert.equal(provider.rows.length, 6, `the provider, its models, outside and unattributed rows ${label}`);
+      assert.ok(provider.rows.filter((row) => row.plain).length === 2, `outside and unattributed rows ${label}`);
+      assert.equal(history.rows.length, 2, `the forecast and New Year windows ${label}`);
+      if (width < 681) {
+        for (const [index, table] of tables.entries()) assertTwoLineTable(table, names[index], label);
+        continue;
+      }
+      // A split window keeps both tables as columns that fit: each shown cell
+      // under its own header, nothing scrolling sideways.
+      for (const table of tables) {
+        assert.ok(!table.twoLine, `the ${table.kind} table keeps its columns ${label}`);
+        const headers = table.headers.filter((header) => header.width > 0);
+        assert.ok(
+          table.sideways <= 1,
+          `the ${table.kind} table does not scroll sideways ${label}: ${table.sideways}px over, columns ${headers.map((header) => `${header.text} ${Math.round(header.width)}`)}`
+        );
+        for (const row of table.rows) {
+          const cells = row.cells.filter((cell) => cell.width > 0);
+          assert.equal(cells.length, headers.length, `${row.name} has a cell per shown column ${label}`);
+          for (const [index, cell] of cells.entries()) {
+            assert.ok(
+              Math.abs(cell.right - headers[index].right) <= 0.5,
+              `${row.name} column ${headers[index].text} lines up ${label}: ${cell.right} vs ${headers[index].right}`
+            );
+          }
+        }
+      }
+    }
+  }
+  // The pager turns to the second page and that page keeps the same layout.
+  const [language, catalog] = CATALOGS.find(([code]) => code === 'de');
+  await page.evaluate((code, strings) => window.useLanguage(code, strings), language, catalog);
+  await show(320);
+  const [, firstPage] = await readTables(page);
+  assert.equal(firstPage.pager, '1 / 2');
+  await page.click('.quota-history-pager button:last-of-type');
+  await page.waitForFunction(
+    () =>
+      document.querySelector('.quota-history-pager span')?.textContent === '2 / 2' &&
+      !document.querySelector('.quota-history[aria-busy="true"]'),
+    { timeout: 5000 }
+  );
+  const [, secondPage] = await readTables(page);
+  assert.notEqual(secondPage.rows[0].name, firstPage.rows[0].name, 'the second page shows its own window');
+  assertTwoLineTable(secondPage, (await cellNames(page))[1], 'de at 320px, page 2');
   assert.deepEqual(errors, [], 'no renderer errors');
 });
