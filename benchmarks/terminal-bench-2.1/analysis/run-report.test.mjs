@@ -208,6 +208,22 @@ test('ranks only clean equal-score runs with the same preset fingerprint', () =>
   }
 });
 
+test('keeps completed runs with missing verifier scores out of clean comparisons', () => {
+  const root = mkdtempSync(join(tmpdir(), 'mixdog-tb-missing-score-'));
+  try {
+    const jobsDir = fixture(root, 'jobs-current', 'sha256:missing-score', '2026-08-15T00:00:00.000Z', [10, 20], {
+      rewards: [null, 1],
+    });
+    const report = generateRunReport({ jobsDir, historyRoot: root });
+
+    assert.equal(report.result.clean, false);
+    assert.equal(report.comparison.eligible, false);
+    assert.match(formatReport(report), /1\/2 trials have verifier scores/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('diagnoses dirty runs and compares them provisionally with the latest clean run', () => {
   const root = mkdtempSync(join(tmpdir(), 'mixdog-tb-dirty-report-'));
   try {
