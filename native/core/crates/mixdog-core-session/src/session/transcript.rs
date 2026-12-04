@@ -412,6 +412,37 @@ mod tests {
         assert!(matches!(content, mixdog_protocol::PromptContent::Parts(_)));
     }
 
+    /// A pasted image travels as an unnamed part; its record carries the file name the prompt's caption shows the model.
+    #[test]
+    fn a_pasted_image_is_recorded_under_the_name_its_caption_shows() {
+        let image = "b".repeat(64);
+        let input: TurnInput = serde_json::from_value(json!({
+            "prompt": [
+                { "type": "text", "text": "[Image: source: image.png, 651x647, displayed at 651x647]" },
+                { "type": "image", "attachmentRef": image, "sizeBytes": 7, "mimeType": "image/png" },
+            ],
+            "options": {
+                "pastedImages": { "1": { "id": 1, "type": "image", "attachmentRef": format!("sha256:{image}"), "sizeBytes": 7, "mediaType": "image/png", "filename": "image.png" } },
+            },
+        }))
+        .expect("turn input");
+        let message = RecordTranscript.user_message(&input, 0);
+        let attachments = message["meta"]["transcript"]["attachments"].as_array().expect("attachments");
+        assert_eq!(attachments.len(), 1);
+        assert_eq!(attachments[0]["id"], json!(image));
+        assert_eq!(attachments[0]["name"], json!("image.png"));
+
+        // A part that names itself keeps its name when a pasted entry holds the same bytes.
+        let named: TurnInput = serde_json::from_value(json!({
+            "prompt": [{ "type": "image", "attachmentRef": image, "sizeBytes": 7, "mimeType": "image/png", "filename": "scan.png" }],
+            "options": {
+                "pastedImages": { "1": { "id": 1, "type": "image", "attachmentRef": format!("sha256:{image}"), "sizeBytes": 7, "mediaType": "image/png", "filename": "image.png" } },
+            },
+        }))
+        .expect("turn input");
+        assert_eq!(RecordTranscript.user_message(&named, 0)["meta"]["transcript"]["attachments"][0]["name"], json!("scan.png"));
+    }
+
     #[test]
     fn a_user_message_records_the_stored_attachments_of_its_parts_and_pasted_buffers() {
         let part_ref = "a".repeat(64);
@@ -443,10 +474,14 @@ fn stored_attachments(input: &TurnInput) -> Vec<Value> {
     let options = input.options.as_ref();
     let bare = |reference: &str| reference.trim_start_matches("sha256:").to_owned();
     let mut stored: Vec<Value> = Vec::new();
+    let mut unnamed: Vec<Value> = Vec::new();
     if let PromptContent::Parts(parts) = &input.prompt {
         for part in parts {
             if let Some(entry) = part_attachment(part, options.and_then(|o| o.attachment_sizes.as_ref())).filter(|e| !stored.iter().any(|s| s["id"] == e["id"]))
             {
+                if matches!(part, PromptPart::Image { filename: None, .. }) {
+                    unnamed.push(entry["id"].clone());
+                }
                 stored.push(entry);
             }
         }
@@ -455,8 +490,16 @@ fn stored_attachments(input: &TurnInput) -> Vec<Value> {
         let Some(reference) = image.attachment_ref.as_deref() else {
             continue;
         };
+        let id = bare(reference);
+        // The prompt names a pasted image only in its caption: the unnamed part of the same bytes takes that name.
+        if let Some(part) = stored.iter_mut().find(|s| s["id"] == id.as_str()) {
+            if unnamed.iter().any(|u| u == id.as_str()) && image.filename.as_deref().is_some_and(|name| !name.is_empty()) {
+                part["name"] = json!(image.filename);
+            }
+            continue;
+        }
         let mut entry = json!({
-            "id": bare(reference), "kind": "image", "name": image.filename,
+            "id": id, "kind": "image", "name": image.filename,
             "mimeType": image.media_type, "size": image.size_bytes.unwrap_or(0),
         });
         if let Some(original) = image.original_ref.as_deref() {
