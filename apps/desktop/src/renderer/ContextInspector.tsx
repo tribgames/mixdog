@@ -313,10 +313,13 @@ export function rankContextCategories<T extends { tokens: number }>(categories: 
 export function ContextInspector({
   inspection,
   windowTokens,
+  measuredUsage = null,
   request,
 }: {
   inspection: ContextInspection;
   windowTokens: number;
+  /** The provider-measured usage the header shows; what exceeds the categories is listed as unattributed. */
+  measuredUsage?: number | null;
   request?: ContextRequest;
 }) {
   const [category, setCategory] = useState('');
@@ -327,7 +330,8 @@ export function ContextInspector({
   const rankedCategories = rankContextCategories(inspection.categories.filter((row) => row.key !== 'host'));
   if (category && !rankedCategories.some((row) => row.key === category)) setCategory('');
   const categorizedTokens = sumTokens(rankedCategories);
-  const measuredTokens = Math.max(categorizedTokens, inspection.estimatedTokens);
+  const unattributed = measuredUsage != null && measuredUsage > categorizedTokens;
+  const measuredTokens = unattributed ? measuredUsage : Math.max(categorizedTokens, inspection.estimatedTokens);
   const uncategorizedTokens = Math.max(0, measuredTokens - categorizedTokens);
   const mapCategories =
     uncategorizedTokens > 0 ? [...rankedCategories, { key: 'used', tokens: uncategorizedTokens }] : rankedCategories;
@@ -356,7 +360,11 @@ export function ContextInspector({
       return [t('Free space'), percentLabel(freeTokens), `≈${uiNumber(freeTokens)}`].filter(Boolean).join(' · ');
     }
     if (key === 'used') {
-      return [t('Used'), percentLabel(uncategorizedTokens), `≈${uiNumber(uncategorizedTokens)}`]
+      return [
+        t(unattributed ? 'Unattributed' : 'Used'),
+        percentLabel(uncategorizedTokens),
+        `≈${uiNumber(uncategorizedTokens)}`,
+      ]
         .filter(Boolean)
         .join(' · ');
     }
@@ -495,6 +503,14 @@ export function ContextInspector({
               <strong title={tokenTitle(row)}>{shownTokens(row)}</strong>
             </button>
           ))}
+          {unattributed && uncategorizedTokens > 0 && (
+            <div className="context-mix-row" data-context-key="used" data-hot={hovered === 'used' ? 'true' : undefined}>
+              <i aria-hidden="true" />
+              <span>{t('Unattributed')}</span>
+              <em>{percentLabel(uncategorizedTokens)}</em>
+              <strong>{`≈${uiNumber(uncategorizedTokens)}`}</strong>
+            </div>
+          )}
         </div>
       </aside>
       <div className="context-inspector-detail">{detail}</div>

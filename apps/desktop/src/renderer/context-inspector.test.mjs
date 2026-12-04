@@ -560,3 +560,59 @@ test('ACP block map paints measured uncategorized usage as occupied rather than 
     'no Free space or host list row'
   );
 });
+
+test('a measured usage above the category estimates fills the map to it and lists the rest as unattributed', async (context) => {
+  const root = installContextDom(context);
+  const windowTokens = 500_000;
+  const measured = 388_000;
+  const categories = [
+    { key: 'system', label: 'System prompt', tokens: 20_000, count: 1 },
+    { key: 'tools', label: 'System tools', tokens: 30_000, count: 2 },
+    { key: 'messages', label: 'Messages', tokens: 73_537, count: 4 },
+  ];
+  const categorized = categories.reduce((sum, category) => sum + category.tokens, 0);
+  const unattributed = measured - categorized;
+  const free = windowTokens - measured;
+  assert.deepEqual([categorized, unattributed, free], [123_537, 264_463, 112_000]);
+  const status = {
+    sessionId: 'measured-above-estimate',
+    contextWindow: windowTokens,
+    measurement: { source: 'last_api_request', tokens: measured },
+    inspection: { revision: 'gap', estimatedTokens: categorized, categories, entries: [] },
+  };
+  await act(() =>
+    root.render(React.createElement(ContextBody, { status, snapshot: {}, request: async () => ({}) }))
+  );
+  const cells = [...document.querySelectorAll('.context-block-map i')];
+  const count = (key) => cells.filter((cell) => cell.dataset.contextKey === key).length;
+  const occupied = cells.length - count('free');
+  assert.ok(
+    Math.abs(occupied - (cells.length * measured) / windowTokens) < 1,
+    `${measured} of ${windowTokens} occupies ${occupied} of ${cells.length} cells`
+  );
+  assert.ok(Math.abs(count('used') - (cells.length * unattributed) / windowTokens) < 1);
+  assert.equal(document.querySelector('button[data-context-key="messages"] strong').textContent, '≈73,537');
+  const row = document.querySelector('.context-mix-list .context-mix-row[data-context-key="used"]');
+  assert.equal(row.tagName, 'DIV', 'the unattributed row is not selectable');
+  assert.equal(row.querySelector('span').textContent, t('Unattributed'));
+  assert.equal(row.querySelector('strong').textContent, `≈${unattributed.toLocaleString('en-US')}`);
+  assert.equal(row.querySelector('em').textContent, `${Math.round((unattributed / windowTokens) * 1000) / 10}%`);
+  assert.equal(document.querySelectorAll('.context-mix-list .context-mix-row').length, categories.length + 1);
+  const bar = document.querySelector('.context-main-bar > span');
+  assert.ok(Math.abs(Number.parseFloat(bar.style.width) - (measured / windowTokens) * 100) < 1e-6);
+  const segments = [...bar.querySelectorAll('b')];
+  assert.deepEqual(
+    segments.map((segment) => segment.dataset.contextKey),
+    ['messages', 'tools', 'system', 'used']
+  );
+  for (const [key, tokens, label] of [
+    ['messages', 73_537, 'Messages'],
+    ['used', unattributed, 'Unattributed'],
+  ]) {
+    const segment = bar.querySelector(`b[data-context-key="${key}"]`);
+    assert.ok(Math.abs(Number.parseFloat(segment.style.width) - (tokens / measured) * 100) < 1e-6, key);
+    const share = `${Math.round((tokens / windowTokens) * 1000) / 10}%`;
+    assert.equal(segment.title, `${t(label)} · ${t('Estimated share: {{percent}}%', { percent: share.slice(0, -1) })}`);
+    assert.equal(document.querySelector(`.context-mix-list [data-context-key="${key}"] em`).textContent, share);
+  }
+});

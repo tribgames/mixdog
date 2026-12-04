@@ -442,6 +442,16 @@ export function ContextBody({
     (inspection?.categories ?? categories).filter((category) => category.key !== 'host')
   );
   const measuredCategoryTotal = measuredCategories.reduce((sum, category) => sum + category.tokens, 0);
+  const unattributedTokens =
+    !agent && used != null && used > measuredCategoryTotal ? used - measuredCategoryTotal : 0;
+  const barSegments =
+    unattributedTokens > 0
+      ? [...measuredCategories, { key: 'used', label: t('Unattributed'), tokens: unattributedTokens }]
+      : measuredCategories;
+  const barTotal = measuredCategoryTotal + unattributedTokens;
+  // With an unattributed part the list's percentages are of the window, so the bar's say the same.
+  const barShare = (tokens: number) =>
+    unattributedTokens > 0 && windowTokens > 0 ? tokens / windowTokens : tokens / barTotal;
   const measuredBarDescription =
     used != null && measuredCategoryTotal > 0
       ? t('Measured total; category colors show estimated proportions.')
@@ -453,7 +463,14 @@ export function ContextBody({
 
   let breakdown: ReactNode;
   if (inspection) {
-    breakdown = <ContextInspector inspection={inspection} windowTokens={windowTokens} request={inspectRequest} />;
+    breakdown = (
+      <ContextInspector
+        inspection={inspection}
+        windowTokens={windowTokens}
+        measuredUsage={agent ? null : used}
+        request={inspectRequest}
+      />
+    );
   } else if (measuring) {
     breakdown = (
       <section className="context-mix" aria-labelledby="context-mix-title">
@@ -497,13 +514,13 @@ export function ContextBody({
             <span style={{ width: `${usedPercent}%` }}>
               {used != null &&
                 measuredCategoryTotal > 0 &&
-                measuredCategories.map((category) => (
+                barSegments.map((category) => (
                   <b
                     key={category.key}
                     data-context-key={category.key}
-                    style={{ width: `${(category.tokens / measuredCategoryTotal) * 100}%` }}
+                    style={{ width: `${(category.tokens / barTotal) * 100}%` }}
                     title={`${category.label} · ${t('Estimated share: {{percent}}%', {
-                      percent: Math.round((category.tokens / measuredCategoryTotal) * 1000) / 10,
+                      percent: Math.round(barShare(category.tokens) * 1000) / 10,
                     })}`}
                   />
                 ))}
