@@ -15,6 +15,7 @@ export const SUBSCRIPTIONS = [
   // shows the same quota (`sameQuotaAs`).
   { key: 'antigravity-acp', label: 'Antigravity ACP', provider: 'acp-antigravity-cli' },
   { key: 'opencode-go-oauth', label: 'OpenCode Go OAuth', provider: 'opencode-go-oauth' },
+  { key: 'stepfun', label: 'StepFun', provider: 'stepfun' },
 ] as const;
 
 export type Subscription = (typeof SUBSCRIPTIONS)[number];

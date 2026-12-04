@@ -4,7 +4,7 @@ import React, { act } from 'react';
 import { press } from './test-support/pointer-press.mjs';
 import { installTestDom } from './test-support/test-dom.mjs';
 import { SidebarUsage, usagePinEntries } from './SidebarUsage.tsx';
-import { usagePinAccountEntries } from './usage-pin-entries.ts';
+import { usagePinAccountEntries, usagePinEntriesWithRoster, usagePinRosterFromSetup } from './usage-pin-entries.ts';
 import { publishUsageDashboard } from './usage-dashboard-store.ts';
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
@@ -211,6 +211,76 @@ test("a slot's spoken text names every window its tooltip names, including the u
     assert.equal(entry.name, 'Claude · 5-hour 20% · monthly 30% · weekly 95%');
     assert.equal(entry.tooltip.replace(/ \(resets in [^)]*\)/g, ''), entry.name);
   }
+});
+
+test('StepFun positive: a PLAN window pins its sub-1% usage and expiry in tooltip and accessible name', () => {
+  const now = Date.now;
+  Date.now = () => NOW;
+  try {
+    const row = {
+      id: 'stepfun',
+      group: 'api',
+      authenticated: true,
+      windows: [{ label: 'PLAN', source: 'stepfun-plan-usage', usedPct: 0.083295125, expiresAt: NOW + 3 * DAY }],
+    };
+    const [entry] = usagePinEntries(dashboardOf(row));
+    assert.equal(entry.label, 'StepFun');
+    assert.equal(entry.percent, 0.083295125);
+    assert.deepEqual(
+      entry.bars.map((bar) => [bar.label, bar.percent]),
+      [['PLAN', 0.083295125]]
+    );
+    assert.equal(entry.tooltip, 'StepFun · PLAN 0.1% (Expires in 3d)');
+    assert.equal(entry.name, 'StepFun · PLAN 0.1% (Expires in 3d)');
+    assert.doesNotMatch(entry.tooltip, /resets/i);
+  } finally {
+    Date.now = now;
+  }
+});
+
+test('StepFun positive: a PLAN window with reset and expiry names both in tooltip and accessible name', () => {
+  const now = Date.now;
+  Date.now = () => NOW;
+  try {
+    const [entry] = usagePinEntries(
+      dashboardOf({
+        id: 'stepfun',
+        group: 'api',
+        authenticated: true,
+        windows: [
+          { label: 'PLAN', source: 'stepfun-plan-usage', usedPct: 40, resetAt: NOW + HOUR, expiresAt: NOW + 3 * DAY },
+        ],
+      })
+    );
+    assert.equal(entry.tooltip, 'StepFun · PLAN 40% (resets in 1h 0m · Expires in 3d)');
+    assert.equal(entry.name, 'StepFun · PLAN 40% (resets in 1h 0m · Expires in 3d)');
+  } finally {
+    Date.now = now;
+  }
+});
+
+test('StepFun negative: balance, unavailable and loading rosters never create a pin or pending ring', () => {
+  const setup = {
+    oauth: [{ id: 'openai-oauth', authenticated: true }],
+    api: [{ id: 'stepfun', authenticated: true, baseURL: 'https://api.stepfun.ai/step_plan/v1' }],
+  };
+  const roster = usagePinRosterFromSetup(setup);
+  assert.deepEqual(
+    roster.map((entry) => entry.key),
+    ['codex', 'stepfun']
+  );
+  for (const row of [
+    { id: 'stepfun', group: 'api', authenticated: true, currency: 'USD', remainingUsd: 12.34, windows: [] },
+    { id: 'stepfun', group: 'api', authenticated: true, status: 'unavailable', detail: 'Key rejected', windows: [] },
+    { id: 'stepfun', group: 'api', authenticated: true, windows: [{ label: 'OTHER', usedPct: 50 }] },
+  ]) {
+    assert.deepEqual(usagePinEntries(dashboardOf(row)), []);
+  }
+  const entries = usagePinEntriesWithRoster([], roster, 'long');
+  assert.deepEqual(
+    entries.map((entry) => [entry.key, entry.pending, entry.percent]),
+    [['codex', true, 0]]
+  );
 });
 
 function mount(

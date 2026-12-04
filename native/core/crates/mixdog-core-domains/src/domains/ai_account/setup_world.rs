@@ -22,7 +22,7 @@ use super::provider_setup::{KeychainStatus, SetupOptions, SetupWorld, model_prox
 use super::setup_cache::{KeychainLive, SetupBuilder};
 
 /// The API providers whose keys the rows read, in setup order.
-const API_IDS: [&str; 7] = ["openrouter", "openai", "anthropic", "gemini", "vertex-ai", "deepseek", "xai"];
+const API_IDS: [&str; 8] = ["openrouter", "openai", "anthropic", "gemini", "vertex-ai", "deepseek", "xai", "stepfun"];
 
 /// `getLocalProviderStatus || localProviderStatus`: the local runtime's status, `None` when it throws.
 #[async_trait]

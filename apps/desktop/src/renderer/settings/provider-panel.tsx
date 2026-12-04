@@ -51,9 +51,15 @@ const VERTEX_DEFAULT_LOCATION = 'global';
 const VERTEX_SERVICE_ACCOUNT = 'service-account';
 const VERTEX_ADC = 'adc';
 const VERTEX_API_KEY = 'api-key';
+const STEPFUN_DEFAULT_BASE_URL = 'https://api.stepfun.ai/step_plan/v1';
 
 /** Keep the draft in the uncontrolled form, not in settings data or in an error message. */
-function useProviderKeySave(run: PanelContext['run'], providerId: unknown, onClose: () => void) {
+function useProviderKeySave(
+  run: PanelContext['run'],
+  providerId: unknown,
+  onClose: () => void,
+  onSaved?: (options?: Record<string, string>) => void
+) {
   const formRef = useRef<HTMLFormElement>(null);
   const [error, setError] = useState('');
   const save = async (secret: string, options?: Record<string, string>) => {
@@ -67,11 +73,12 @@ function useProviderKeySave(run: PanelContext['run'], providerId: unknown, onClo
       false,
       'throw'
     ).catch(() => undefined);
-    if (!formRef.current) return;
     if (!saved) {
-      setError(t('Could not save the provider credentials. Try again.'));
+      if (formRef.current) setError(t('Could not save the provider credentials. Try again.'));
       return;
     }
+    onSaved?.(options);
+    if (!formRef.current) return;
     formRef.current.reset();
     onClose();
   };
@@ -80,16 +87,21 @@ function useProviderKeySave(run: PanelContext['run'], providerId: unknown, onClo
 
 function ApiKeyForm({
   provider,
+  savedBaseURL,
   busy,
   run,
+  onSaved,
   onClose,
 }: {
   provider: RecordValue;
+  savedBaseURL?: string;
   busy: boolean;
   run: PanelContext['run'];
+  onSaved?(options?: Record<string, string>): void;
   onClose(): void;
 }) {
-  const { formRef, error, save } = useProviderKeySave(run, provider.id, onClose);
+  const { formRef, error, save } = useProviderKeySave(run, provider.id, onClose, onSaved);
+  const stepfun = provider.id === 'stepfun';
   return (
     <>
       <form
@@ -97,9 +109,27 @@ function ApiKeyForm({
         className="settings-provider-secret"
         onSubmit={(event) => {
           event.preventDefault();
-          if (!busy) void save(String(new FormData(event.currentTarget).get('secret') ?? ''));
+          if (busy) return;
+          const fields = new FormData(event.currentTarget);
+          const secret = String(fields.get('secret') ?? '');
+          if (stepfun) {
+            void save(secret.trim(), { baseURL: String(fields.get('baseURL') ?? '').trim() });
+            return;
+          }
+          void save(secret);
         }}
       >
+        {stepfun && (
+          <input
+            name="baseURL"
+            data-provider-base-url={String(provider.id)}
+            type="url"
+            defaultValue={savedBaseURL || String(provider.baseURL || STEPFUN_DEFAULT_BASE_URL)}
+            aria-label={t('Base URL')}
+            required
+            disabled={busy}
+          />
+        )}
         <input
           name="secret"
           data-provider-key={String(provider.id)}
@@ -107,7 +137,7 @@ function ApiKeyForm({
           autoComplete="off"
           placeholder={t('API key')}
           aria-label={`${providerLabel(provider)} ${t('API key')}`}
-          required
+          required={!stepfun || provider.authenticated !== true}
           disabled={busy}
         />
         <button type="submit" disabled={busy}>
@@ -460,6 +490,15 @@ export function ProvidersPanel({ api, data, pending, run, confirm }: PanelContex
   const busy = Boolean(pending);
   // The one API-key row whose key form is open.
   const [openKeyId, setOpenKeyId] = useState<string | null>(null);
+  const [savedStepFunBaseURL, setSavedStepFunBaseURL] = useState<{ url: string; previous: string | null } | null>(null);
+  const stepfunProvider = otherApiProviders.find((provider) => provider.id === 'stepfun');
+  const stepfunBaseURL = typeof stepfunProvider?.baseURL === 'string' ? stepfunProvider.baseURL : null;
+  useEffect(() => {
+    setSavedStepFunBaseURL((current) => {
+      if (!current) return null;
+      return stepfunBaseURL === current.url || stepfunBaseURL !== current.previous ? null : current;
+    });
+  }, [stepfunBaseURL]);
   // The open Vertex AI form's authentication mode; null follows the saved one.
   const [vertexMode, setVertexMode] = useState<string | null>(null);
   // Where focus goes once the row has re-rendered: the revealed key input, or
@@ -526,6 +565,11 @@ export function ProvidersPanel({ api, data, pending, run, confirm }: PanelContex
               {t('Connect')}
             </button>
           )}
+          {provider.authenticated && provider.id === 'stepfun' && openKeyId !== String(provider.id) && (
+            <ActionButton disabled={busy} onClick={() => openKeyForm(String(provider.id))}>
+              {t('Edit')}
+            </ActionButton>
+          )}
           {typeof provider.url === 'string' &&
             /^https:\/\//.test(provider.url) &&
             (provider.authenticated || openKeyId === String(provider.id)) && (
@@ -533,6 +577,23 @@ export function ProvidersPanel({ api, data, pending, run, confirm }: PanelContex
                 {provider.authenticated ? `${t('API keys')} ↗` : t('Get API key ↗')}
               </ActionButton>
             )}
+          {openKeyId === String(provider.id) && provider.id === 'stepfun' && (
+            <ApiKeyForm
+              provider={provider}
+              savedBaseURL={savedStepFunBaseURL?.url}
+              busy={busy}
+              run={run}
+              onSaved={(options) => {
+                if (options?.baseURL) {
+                  setSavedStepFunBaseURL({
+                    url: options.baseURL,
+                    previous: typeof provider.baseURL === 'string' ? provider.baseURL : null,
+                  });
+                }
+              }}
+              onClose={() => closeKeyForm(String(provider.id))}
+            />
+          )}
           {!provider.authenticated && openKeyId === String(provider.id) && provider.id === 'vertex-ai' && (
             <VertexKeyForm
               provider={provider}
@@ -543,9 +604,12 @@ export function ProvidersPanel({ api, data, pending, run, confirm }: PanelContex
               onClose={() => closeKeyForm(String(provider.id))}
             />
           )}
-          {!provider.authenticated && openKeyId === String(provider.id) && provider.id !== 'vertex-ai' && (
-            <ApiKeyForm provider={provider} busy={busy} run={run} onClose={() => closeKeyForm(String(provider.id))} />
-          )}
+          {!provider.authenticated &&
+            openKeyId === String(provider.id) &&
+            provider.id !== 'vertex-ai' &&
+            provider.id !== 'stepfun' && (
+              <ApiKeyForm provider={provider} busy={busy} run={run} onClose={() => closeKeyForm(String(provider.id))} />
+            )}
           {/* A gcloud login that stopped working can still be switched off. */}
           {Boolean(
             provider.stored ||

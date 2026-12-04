@@ -36,6 +36,7 @@ const PROVIDER_LABELS: Readonly<Record<string, string>> = {
   'openai-oauth': 'OpenAI OAuth',
   'opencode-go-oauth': 'OpenCode Go OAuth',
   openrouter: 'OpenRouter',
+  stepfun: 'StepFun',
   xai: 'xAI API',
   'xai-api': 'xAI API',
 };
@@ -52,6 +53,7 @@ const PROVIDER_RANKS: Readonly<Record<string, number>> = {
   'cursor-oauth': 32,
   'devin-oauth': 32.5,
   'opencode-go-oauth': 34.5,
+  stepfun: 35,
   openai: 40,
   'openai-api': 40,
   anthropic: 50,

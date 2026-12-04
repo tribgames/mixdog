@@ -1057,6 +1057,11 @@ impl DefaultProviderBuilder {
             "xai" => (CompatProfile::xai(), self.key_source(name, cfg), None),
             "deepseek" => (CompatProfile::deepseek(), self.key_source(name, cfg), None),
             "openrouter" => (CompatProfile::openrouter(), self.key_source(name, cfg), None),
+            "stepfun" => {
+                let route =
+                    crate::providers::stepfun::StepFunRoute::from_base_url(text(cfg, "baseURL").unwrap_or(crate::providers::stepfun::DEFAULT_BASE_URL))?;
+                (CompatProfile::stepfun(), self.key_source(name, cfg), Some(route.base_url))
+            }
             "mimo-oauth" => (CompatProfile::mimo_oauth(), Arc::new(MimoKey { file: self.file(name)?, http: self.env.http.clone() }), None),
             "command-code-oauth" => (CompatProfile::command_code_oauth(), Arc::new(FileKey { file: self.file(name)?, provider: "command-code-oauth" }), None),
             "muse-code-oauth" => (CompatProfile::muse_code_oauth(), Arc::new(FileKey { file: self.file(name)?, provider: "muse-code-oauth" }), None),
@@ -1634,7 +1639,7 @@ impl DefaultProviderBuilder {
             "gemini" => self.build_gemini(name, cfg).await,
             "vertex-ai" => self.build_vertex(name, cfg).await,
             "antigravity-oauth" => self.build_antigravity(name).await,
-            "xai" | "deepseek" | "openrouter" | "mimo-oauth" | "command-code-oauth" | "muse-code-oauth" | "opencode-go-oauth" => {
+            "xai" | "deepseek" | "openrouter" | "stepfun" | "mimo-oauth" | "command-code-oauth" | "muse-code-oauth" | "opencode-go-oauth" => {
                 self.build_compat(name, cfg).await
             }
             "grok-oauth" => {
@@ -1824,6 +1829,10 @@ impl DefaultProviderBuilder {
 impl ProviderBuilder for DefaultProviderBuilder {
     /// The adapter, and for a dialect that gates on a client version, a wrapper that warms the
     /// version before each send and learns a Grok minimum from a 426.
+    async fn has_provider_api_key(&self, name: &str) -> Result<bool, String> {
+        self.env.keys.has(name).await.map_err(|error| error.to_string())
+    }
+
     async fn build(&self, name: &str, cfg: &Value) -> Result<Arc<dyn ProviderAdapter>, String> {
         self.capabilities.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(name);
         self.account_models.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(name);
@@ -1920,6 +1929,7 @@ pub fn buildable_names() -> HashSet<&'static str> {
         "xai",
         "deepseek",
         "openrouter",
+        "stepfun",
         "mimo-oauth",
         "command-code-oauth",
         "muse-code-oauth",

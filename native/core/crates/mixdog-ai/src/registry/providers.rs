@@ -117,6 +117,11 @@ pub trait ProviderBuilder: Send + Sync {
     /// build: an empty list would rebuild the provider without its additional keys.
     async fn custom_key_ids(&self, name: &str) -> Result<Vec<String>, String>;
 
+    /// Whether an API-key provider has a resolved environment or stored key.
+    async fn has_provider_api_key(&self, _name: &str) -> Result<bool, String> {
+        Ok(false)
+    }
+
     /// Whether a dev-gated provider is on (`providerAvailable`).
     fn available(&self, name: &str) -> bool;
 

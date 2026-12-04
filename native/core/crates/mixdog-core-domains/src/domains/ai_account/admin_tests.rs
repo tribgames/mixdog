@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::AtomicBool;
@@ -343,6 +344,60 @@ async fn a_gcloud_login_that_cannot_be_used_changes_nothing() {
     unread.world.vault.unrun_reads.store(true, Ordering::SeqCst);
     assert!(unread.admin.save_provider_api_key("vertex-ai", "", &json!({ "authMode": "adc" })).await.is_err());
     assert_eq!(stored(&unread, "vertex-ai"), Value::Null);
+}
+
+#[tokio::test]
+async fn a_blank_stepfun_key_preserves_the_secret_while_changing_region_and_channel() {
+    let rig = rig(true, Ok(None)).await;
+    rig.world.vault.secrets.lock().unwrap().insert("agent.stepfun.apiKey".into(), "stored".into());
+    let answer = rig.admin.save_provider_api_key("stepfun", "", &json!({ "baseURL": "https://api.stepfun.com/v1/" })).await.unwrap();
+    assert_eq!(answer["authenticated"], true);
+    assert_eq!(secret(&rig, "agent.stepfun.apiKey").as_deref(), Some("stored"));
+    let entry = stored(&rig, "stepfun");
+    assert_eq!((entry["baseURL"].clone(), entry["enabled"].clone()), (json!("https://api.stepfun.com/v1"), json!(true)));
+    let failure = rig.admin.save_provider_api_key("stepfun", "other", &json!({ "baseURL": "https://example.com/v1" })).await.unwrap_err();
+    assert!(failure.message().contains("Unsupported StepFun base URL"));
+    assert_eq!(secret(&rig, "agent.stepfun.apiKey").as_deref(), Some("stored"));
+    rig.admin.save_provider_api_key("stepfun", "replacement", &Value::Null).await.unwrap();
+    assert_eq!(stored(&rig, "stepfun")["baseURL"], "https://api.stepfun.com/v1");
+    assert_eq!(secret(&rig, "agent.stepfun.apiKey").as_deref(), Some("replacement"));
+    let fresh = self::rig(true, Ok(None)).await;
+    fresh.admin.save_provider_api_key("stepfun", "first", &Value::Null).await.unwrap();
+    assert_eq!(stored(&fresh, "stepfun")["baseURL"], "https://api.stepfun.ai/step_plan/v1");
+}
+
+#[tokio::test]
+async fn a_stepfun_url_only_save_accepts_an_environment_key() {
+    let world = world(HashMap::from([("STEPFUN_API_KEY".to_owned(), "env-key".to_owned())])).await;
+    let tokens = mixdog_rt::testing::tokens();
+    let io = || CredentialIo { read: tokens.interactive_io, write: tokens.durability_io };
+    let usage = OAuthUsage::new(UsageDeps {
+        http: Arc::new(Offline),
+        source: Arc::new(Offline),
+        grok: Arc::new(Offline),
+        history: Arc::new(Offline),
+        store: world.accounts.clone(),
+        io: io(),
+        log: Arc::new(|_: &str| {}),
+        data_dir: world._dir.path().to_path_buf(),
+    });
+    let admin = ProviderAdmin::new(
+        Vec::new(),
+        world.builder.clone(),
+        world.accounts.clone(),
+        world.vault.clone(),
+        world.config.clone(),
+        world.refresh.clone(),
+        Arc::new(FakeAdc(Ok(None))),
+        Arc::new(ProviderRegistry::new(world.builder.clone())),
+        usage,
+        io(),
+    );
+    world.vault.unrun_reads.store(true, std::sync::atomic::Ordering::SeqCst);
+    let answer = admin.save_provider_api_key("stepfun", "", &json!({ "baseURL": "https://api.stepfun.com/v1" })).await.unwrap();
+    assert_eq!(answer["authenticated"], true);
+    assert_eq!(world.config.agent()["providers"]["stepfun"]["baseURL"], "https://api.stepfun.com/v1");
+    assert!(world.vault.secrets.lock().unwrap().is_empty());
 }
 
 #[tokio::test]

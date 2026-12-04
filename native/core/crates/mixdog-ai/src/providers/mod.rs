@@ -29,6 +29,7 @@ pub(crate) mod own_call_ids;
 pub(crate) mod rejections;
 #[cfg(test)]
 mod served_model_wire_tests;
+pub mod stepfun;
 #[cfg(test)]
 mod timing_wire_tests;
 mod tool_result_copies;

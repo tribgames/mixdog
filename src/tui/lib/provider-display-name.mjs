@@ -21,6 +21,7 @@ const PROVIDER_DISPLAY_NAMES = new Map([
   ['deepseek-api', 'DeepSeek API'],
   ['opencode-go-oauth', 'OpenCode Go OAuth'],
   ['openrouter', 'OpenRouter'],
+  ['stepfun', 'StepFun'],
   ['mixdog-local', 'Local Provider'],
   ['default', 'Default'],
 ]);

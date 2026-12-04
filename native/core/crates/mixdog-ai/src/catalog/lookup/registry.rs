@@ -55,6 +55,7 @@ fn row_of(provider: &str) -> Option<Row> {
         "command-code-oauth" => Row { relay: true, limits_authoritative: true, ..BASE },
         "cursor-oauth" | "devin-oauth" | "cursor-api" | "opencode-go" => Row { relay: true, ..BASE },
         "opencode-go-oauth" => Row { models_dev: Some("opencode-go"), relay: true, limits_authoritative: true, ..BASE },
+        "stepfun" => Row { models_dev: Some("stepfun-ai-step-plan"), ..BASE },
         _ => return None,
     };
     Some(row)
@@ -62,11 +63,20 @@ fn row_of(provider: &str) -> Option<Row> {
 
 /// `providerCatalogEntry`: an unlisted provider is its own models.dev id and endpoint.
 pub fn provider_catalog_entry(provider: &str) -> Option<Entry> {
+    provider_catalog_entry_for_stepfun(provider, None)
+}
+
+pub fn provider_catalog_entry_for_stepfun(provider: &str, stepfun_base_url: Option<&str>) -> Option<Entry> {
     let key = mixdog_js::js_trim(provider).to_lowercase();
     if key.is_empty() {
         return None;
     }
-    let row = row_of(&key).unwrap_or(BASE);
+    let mut row = row_of(&key).unwrap_or(BASE);
+    if key == "stepfun" {
+        row.models_dev = Some(
+            crate::providers::stepfun::StepFunRoute::from_base_url(stepfun_base_url.unwrap_or(crate::providers::stepfun::DEFAULT_BASE_URL)).ok()?.catalog_id(),
+        );
+    }
     Some(Entry {
         models_dev: row.models_dev.map_or_else(|| key.clone(), str::to_owned),
         provider: key,
@@ -343,4 +353,22 @@ pub const ANTIGRAVITY_FALLBACK: [(&str, Option<&str>, &[&str]); 7] = [
 /// `ANTIGRAVITY_PRICING_ALIASES`.
 pub fn antigravity_pricing_alias(id: &str) -> &str {
     if id == "claude-opus-4-6-thinking" { "claude-opus-4-6" } else { id }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stepfun_catalog_row_follows_each_saved_route() {
+        for (base, id) in [
+            ("https://api.stepfun.com/v1", "stepfun"),
+            ("https://api.stepfun.ai/v1", "stepfun-ai"),
+            ("https://api.stepfun.com/step_plan/v1", "stepfun-step-plan"),
+            ("https://api.stepfun.ai/step_plan/v1", "stepfun-ai-step-plan"),
+        ] {
+            assert_eq!(provider_catalog_entry_for_stepfun("stepfun", Some(base)).unwrap().models_dev, id);
+        }
+        assert_eq!(provider_catalog_entry("stepfun").unwrap().models_dev, "stepfun-ai-step-plan");
+    }
 }

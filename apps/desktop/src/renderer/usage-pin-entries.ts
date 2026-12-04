@@ -22,6 +22,7 @@ export { usageNumber };
 /** Subscriptions matched by row id or label whatever the row's group. */
 const ROW_MATCHERS: Record<string, (id: string, label: string) => boolean> = {
   'opencode-go-oauth': (id) => id === 'opencode-go-oauth',
+  stepfun: (id) => id === 'stepfun',
   cursor: (id, label) => id === 'cursor-oauth' || label.includes('cursor oauth'),
   // An external agent's row (`acp-…`) is its own entry, whatever its label says.
   antigravity: (id, label) => id === 'antigravity-oauth' || (!id.startsWith('acp-') && label.includes('antigravity')),
@@ -69,6 +70,7 @@ interface UsagePinWindow {
   label: string;
   percent: number;
   resetAt: number | null;
+  expiresAt: number | null;
 }
 
 interface UsagePinEntry {
@@ -137,12 +139,13 @@ export function usagePinEntriesWithRoster(
     const entry = real.find((candidate) => candidate.key === subscription.key);
     if (entry) return [entry];
     const known = roster.find((candidate) => candidate.key === subscription.key);
-    if (!known) return [];
+    if (!known || subscription.provider === 'stepfun') return [];
     const count = mode === 'short-long' && known.bars > 1 ? 2 : 1;
     const bars = Array.from({ length: count }, (_, index) => ({
       label: String(index),
       percent: 0,
       resetAt: null,
+      expiresAt: null,
     }));
     return [
       {
@@ -187,7 +190,14 @@ function pinWindows(
     const percent = usedPercent(window);
     return percent === null
       ? []
-      : [{ label: String(window.label || '').trim(), percent, resetAt: timestamp(window.resetAt) }];
+      : [
+          {
+            label: String(window.label || '').trim(),
+            percent,
+            resetAt: timestamp(window.resetAt),
+            expiresAt: timestamp(window.expiresAt),
+          },
+        ];
   });
   if (!candidates.length) return null;
   let long: UsagePinWindow | undefined;
@@ -238,7 +248,12 @@ function pinPercent(picked: NonNullable<ReturnType<typeof pinWindows>>, mode: Us
  *  the slot's usage follows the highest window. */
 export function usagePinEntries(dashboard: unknown, mode: UsageRailBars = 'long'): UsagePinEntry[] {
   return SUBSCRIPTIONS.flatMap((subscription) => {
-    const picked = pinWindows(quotaWindows(subscriptionRow(dashboard, subscription)), subscription.provider);
+    const rowWindows = quotaWindows(subscriptionRow(dashboard, subscription));
+    const eligibleWindows =
+      subscription.provider === 'stepfun'
+        ? rowWindows.filter((window) => String(window.label || '').trim().toUpperCase() === 'PLAN')
+        : rowWindows;
+    const picked = pinWindows(eligibleWindows, subscription.provider);
     if (!picked) return [];
     const windows = picked.pair;
     const listed = pinTooltipWindows(picked);
@@ -278,7 +293,7 @@ export function usagePinAccountEntries(
       const picked = pinWindows(account.windows, entry.provider);
       const windows = picked ? picked.pair : [];
       let bars: typeof windows;
-      if (!picked) bars = [{ label: '0', percent: 0, resetAt: null }];
+      if (!picked) bars = [{ label: '0', percent: 0, resetAt: null, expiresAt: null }];
       else if (mode === 'short-long') bars = windows;
       else bars = [picked.long];
       const title = `${entry.label} · ${index + 1} ${usageAccountName(account)}`;
@@ -315,18 +330,38 @@ function pinWindowUsage(window: UsagePinWindow): string {
   return `${pinWindowName(window.label)} ${displayUsagePercent(window.percent)}%`;
 }
 
-/** Rail hover text: the provider plus every window's usage and reset time. */
+function pinWindowTiming(window: UsagePinWindow): string {
+  const parts: string[] = [];
+  const reset = resetSchedule(window.resetAt);
+  if (reset.state === 'in') parts.push(t('resets in {{time}}', { time: reset.time }));
+  if (window.expiresAt !== null) {
+    const expiry = resetSchedule(window.expiresAt);
+    if (expiry.state === 'due') parts.push(t('Expiry due'));
+    if (expiry.state === 'in') parts.push(t('Expires in {{time}}', { time: expiry.time }));
+    if (expiry.state === 'soon') parts.push(t('Expires soon'));
+  }
+  return parts.join(' · ');
+}
+
+/** Rail hover text: the provider plus every window's usage and reset or expiry time. */
 function usagePinTooltip(label: string, windows: UsagePinWindow[]): string {
   const parts = windows.map((window) => {
-    const schedule = resetSchedule(window.resetAt);
-    const reset = schedule.state === 'in' ? ` (${t('resets in {{time}}', { time: schedule.time })})` : '';
-    return `${pinWindowUsage(window)}${reset}`;
+    const timing = pinWindowTiming(window);
+    return `${pinWindowUsage(window)}${timing ? ` (${timing})` : ''}`;
   });
   return [label, ...parts].join(' · ');
 }
 
 /** A slot's spoken text: the provider plus every window its tooltip names,
- *  without the reset times. */
+ *  without reset-only times but with any expiry. */
 function usagePinName(label: string, windows: readonly UsagePinWindow[]): string {
-  return [label, ...windows.map(pinWindowUsage)].join(' · ');
+  return [
+    label,
+    ...windows.map((window) => {
+      const usage = pinWindowUsage(window);
+      if (window.expiresAt === null) return usage;
+      const timing = pinWindowTiming(window);
+      return timing ? `${usage} (${timing})` : usage;
+    }),
+  ].join(' · ');
 }

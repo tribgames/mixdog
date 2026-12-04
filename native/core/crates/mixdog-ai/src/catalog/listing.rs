@@ -24,7 +24,7 @@ use super::ModelsDev;
 use super::ModelsDevSource;
 use super::lookup::Lookup;
 use super::lookup::enrich_model_stating;
-use super::lookup::models_dev_provider_id;
+use super::lookup::provider_catalog_entry_for_stepfun;
 use super::rosters::Rosters;
 use super::sanitize::Context;
 use super::sanitize::sanitize_model_list;
@@ -44,7 +44,7 @@ struct Layers {
 /// publishes the tables into it; before it does (a cold start) the steps see
 /// empty tables, as Node's do before its catalogs load.
 #[derive(Clone, Default)]
-pub struct ListingLookup(Arc<ArcSwap<Layers>>, RosterRefresh);
+pub struct ListingLookup(Arc<ArcSwap<Layers>>, RosterRefresh, Arc<std::sync::OnceLock<Arc<dyn Fn() -> Option<String> + Send + Sync>>>);
 
 /// What a provider's roster refresh runs (`_refreshModelCache`): the forced listing of that provider, which ignores the
 /// roster's TTL and rewrites its file. Bound once by the process composition, read by every adapter that replays an
@@ -266,6 +266,14 @@ impl ListingLookup {
         Self::default()
     }
 
+    pub fn bind_stepfun_base_url(&self, read: Arc<dyn Fn() -> Option<String> + Send + Sync>) {
+        let _ = self.2.set(read);
+    }
+
+    fn stepfun_base_url(&self) -> Option<String> {
+        self.2.get().and_then(|read| read())
+    }
+
     /// Binds the refresh every adapter sharing this handle asks for (the first binding stands).
     pub fn bind_roster_refresh(&self, refresh: RefreshRoster) {
         let _ = (self.1).0.set(refresh);
@@ -320,6 +328,7 @@ impl ListingLookup {
                 litellm: layers.litellm.as_deref().map_or(super::Overlay::empty(), ModelsDev::projected),
                 models_dev: models_dev.unwrap_or(super::Overlay::empty()),
                 rosters: rosters.unwrap_or(&layers.rosters),
+                stepfun_base_url: self.stepfun_base_url(),
             },
             models_dev,
         )
@@ -345,14 +354,14 @@ impl ListingLookup {
     /// rows of the provider's models.dev id (`modelsDevProviderId`, so `openai-oauth` reads `openai`),
     /// id → row; `None` before the catalog has loaded or when the provider has no entry.
     pub fn models_dev_models(&self, provider: &str) -> Option<serde_json::Map<String, Value>> {
-        let id = models_dev_provider_id(provider)?;
+        let id = provider_catalog_entry_for_stepfun(provider, self.stepfun_base_url().as_deref())?.models_dev;
         self.with(|_, models_dev| models_dev?.provider_models(&id))
     }
 
     /// The SDK package (`npm`) the resident models.dev table states for the provider itself; `None` before the table has
     /// loaded or when it states none.
     pub fn models_dev_package(&self, provider: &str) -> Option<String> {
-        let id = models_dev_provider_id(provider)?;
+        let id = provider_catalog_entry_for_stepfun(provider, self.stepfun_base_url().as_deref())?.models_dev;
         self.0.load().models_dev.as_ref()?.provider_package(&mixdog_protocol::ProviderId::from(id.as_str())).map(str::to_owned)
     }
 

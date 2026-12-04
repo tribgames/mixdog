@@ -59,13 +59,13 @@ async function mountPanel(t, setup = SETUP, saveKey = async () => true) {
     root = null;
     await act(async () => current.unmount());
   };
-  const mount = async () => {
-    root = createRoot(document.querySelector('main'));
+  const mount = async (nextSetup = setup) => {
+    root ||= createRoot(document.querySelector('main'));
     await act(async () =>
       root.render(
         React.createElement(ProvidersPanel, {
           api,
-          data: { providerSetup: setup, __loadedSections: ['providerSetup'] },
+          data: { providerSetup: nextSetup, __loadedSections: ['providerSetup'] },
           pending: '',
           run: async (capability, args, key) => {
             runs.push([capability, args, key]);
@@ -455,4 +455,130 @@ test('the custom provider add action sits in the header and an empty list says s
   assert.equal(add.textContent, '');
   assert.equal(add.dataset.tooltip, 'Add custom provider');
   assert.equal(section.querySelector('.settings-empty').textContent, 'No custom providers yet.');
+});
+
+test('StepFun positive: settings defaults the base URL and saves it with a new key', async (t) => {
+  const { runs } = await mountPanel(t, {
+    oauth: [],
+    api: [{ id: 'stepfun', name: 'StepFun', authenticated: false }],
+  });
+  const connect = document.querySelector('[data-provider-connect="stepfun"]');
+  const row = connect.closest('.settings-resource');
+  await click(connect);
+  const baseURL = row.querySelector('input[aria-label="Base URL"]');
+  const key = row.querySelector('input[type="password"]');
+  assert.equal(baseURL.value, 'https://api.stepfun.ai/step_plan/v1', 'StepFun defaults to the global Step Plan URL');
+  assert.equal(key.required, true, 'a first StepFun key is required');
+  key.value = 'sk-stepfun';
+  await act(async () => key.form.dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true })));
+  assert.deepEqual(
+    runs.filter(([capability]) => capability === 'saveProviderApiKey'),
+    [
+      [
+        'saveProviderApiKey',
+        ['stepfun', 'sk-stepfun', { baseURL: 'https://api.stepfun.ai/step_plan/v1' }],
+        'provider-key-stepfun',
+      ],
+    ],
+    'StepFun saves the key and base URL through the provider capability'
+  );
+});
+
+test('StepFun positive: a blank key keeps the stored key while saving a new base URL', async (t) => {
+  const { runs } = await mountPanel(t, {
+    oauth: [],
+    api: [
+      {
+        id: 'stepfun',
+        name: 'StepFun',
+        authenticated: true,
+        baseURL: 'https://api.stepfun.ai/step_plan/v1',
+      },
+    ],
+  });
+  const edit = [...document.querySelectorAll('.settings-resource button')].find((button) => button.textContent === 'Edit');
+  assert.ok(edit);
+  const row = edit.closest('.settings-resource');
+  await click(edit);
+  const baseURL = row.querySelector('input[aria-label="Base URL"]');
+  const key = row.querySelector('input[type="password"]');
+  assert.equal(baseURL.value, 'https://api.stepfun.ai/step_plan/v1');
+  assert.equal(key.required, false);
+  baseURL.value = 'https://api.stepfun.com/v1';
+  await act(async () => key.form.dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true })));
+  assert.deepEqual(
+    runs.filter(([capability]) => capability === 'saveProviderApiKey'),
+    [
+      [
+        'saveProviderApiKey',
+        ['stepfun', '', { baseURL: 'https://api.stepfun.com/v1' }],
+        'provider-key-stepfun',
+      ],
+    ]
+  );
+
+  await click(buttonIn(row, 'Edit'));
+  const reopenedBaseURL = row.querySelector('input[aria-label="Base URL"]');
+  assert.equal(
+    reopenedBaseURL.value,
+    'https://api.stepfun.com/v1',
+    'reopening before the settings refresh shows the URL that was just saved'
+  );
+  await act(async () =>
+    reopenedBaseURL.form.dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }))
+  );
+  assert.deepEqual(
+    runs.filter(([capability]) => capability === 'saveProviderApiKey').map(([, args]) => args),
+    [
+      ['stepfun', '', { baseURL: 'https://api.stepfun.com/v1' }],
+      ['stepfun', '', { baseURL: 'https://api.stepfun.com/v1' }],
+    ],
+    'a second blank-key save cannot revert the route from a stale default'
+  );
+});
+
+test('StepFun negative: refreshed provider data replaces a bridged base URL', async (t) => {
+  const initialSetup = {
+    oauth: [],
+    api: [
+      {
+        id: 'stepfun',
+        name: 'StepFun',
+        authenticated: true,
+        baseURL: 'https://api.stepfun.ai/step_plan/v1',
+      },
+    ],
+  };
+  const { runs, mount } = await mountPanel(t, initialSetup);
+  const edit = [...document.querySelectorAll('.settings-resource button')].find((button) => button.textContent === 'Edit');
+  const row = edit.closest('.settings-resource');
+  await click(edit);
+  const baseURL = row.querySelector('input[aria-label="Base URL"]');
+  baseURL.value = 'https://api.stepfun.com/v1';
+  await act(async () => baseURL.form.dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true })));
+
+  const externalURL = 'https://api.stepfun.ai/v1';
+  await mount({
+    ...initialSetup,
+    api: [{ ...initialSetup.api[0], baseURL: externalURL }],
+  });
+  const externalEdit = [...document.querySelectorAll('.settings-resource button')].find(
+    (button) => button.textContent === 'Edit'
+  );
+  const externalRow = externalEdit.closest('.settings-resource');
+  await click(externalEdit);
+  const reopenedBaseURL = externalRow.querySelector('input[aria-label="Base URL"]');
+  assert.equal(
+    reopenedBaseURL.value,
+    externalURL,
+    'provider data from another client wins over the temporary saved-URL bridge'
+  );
+  await act(async () =>
+    reopenedBaseURL.form.dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }))
+  );
+  assert.deepEqual(
+    runs.filter(([capability]) => capability === 'saveProviderApiKey').at(-1)[1],
+    ['stepfun', '', { baseURL: externalURL }],
+    'saving after an external route change writes the current provider route'
+  );
 });

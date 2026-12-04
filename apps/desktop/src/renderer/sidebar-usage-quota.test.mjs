@@ -189,6 +189,10 @@ test('other providers retain their existing quota-window selection', () => {
 });
 
 async function renderUsage(t, windows, props = {}) {
+  return renderRows(t, dashboard(windows).rows, props);
+}
+
+async function renderRows(t, rows, props = {}) {
   const now = Date.now;
   Date.now = () => NOW;
   const { dom } = installTestDom(null, {
@@ -207,7 +211,7 @@ async function renderUsage(t, windows, props = {}) {
     await act(async () => root.unmount());
     dom.window.close();
   });
-  publishUsageDashboard(dashboard(windows));
+  publishUsageDashboard({ rows });
   const api = {
     async invokeCapability() {
       return { value: { selectedId: 'a', auto: true, accounts: [] } };
@@ -282,6 +286,83 @@ test('a connected provider still checking its quota shows only the usage loader'
   // An account switch with no recorded usage keeps the provider and marks it checking.
   await act(async () => applyAccountUsageWindows('antigravity-oauth', []));
   assert.deepEqual(connectedRowText(), { state: null, meters: ['Loading usage…'] });
+});
+
+test('StepFun positive: PLAN shows sub-1% usage and expiry, never reset wording', async (t) => {
+  await renderRows(t, [
+    {
+      id: 'stepfun',
+      group: 'api',
+      authenticated: true,
+      windows: [{ label: 'PLAN', source: 'stepfun-plan-usage', usedPct: 0.083295125, expiresAt: NOW + 3 * DAY }],
+    },
+  ]);
+  const row = document.querySelector('[data-usage-provider="stepfun"]');
+  assert.deepEqual(
+    [...row.querySelectorAll('.sidebar-usage-meter')].map((meter) => [
+      meter.querySelector('small').textContent,
+      meter.querySelector('b').textContent,
+      meter.querySelector('em').textContent,
+    ]),
+    [['PLAN', '0.1%', 'Expires in 3d']]
+  );
+  assert.doesNotMatch(row.textContent, /resets/i);
+});
+
+test('StepFun positive: a window with reset and expiry shows both without suppressing reset presentation', async (t) => {
+  await renderRows(t, [
+    {
+      id: 'stepfun',
+      group: 'api',
+      authenticated: true,
+      windows: [
+        { label: 'PLAN', source: 'stepfun-plan-usage', usedPct: 40, resetAt: NOW + HOUR, expiresAt: NOW + 3 * DAY },
+      ],
+    },
+  ]);
+  const row = document.querySelector('[data-usage-provider="stepfun"]');
+  assert.deepEqual(
+    [...row.querySelectorAll('.sidebar-usage-meter')].map((meter) => [
+      meter.querySelector('small').textContent,
+      meter.querySelector('b').textContent,
+      meter.querySelector('em').textContent,
+    ]),
+    [['PLAN', '40%', 'Resets in 1h 0m · Expires in 3d']]
+  );
+});
+
+test('StepFun positive: a USD balance row shows dollars in the flyout', async (t) => {
+  await renderRows(t, [
+    { id: 'stepfun', group: 'api', authenticated: true, currency: 'USD', remainingUsd: 12.34, windows: [] },
+  ]);
+  const row = document.querySelector('[data-usage-provider="stepfun"]');
+  assert.equal(row.querySelector('.sidebar-usage-meter-empty small').textContent, '$12.34');
+  assert.doesNotMatch(row.textContent, /¥/);
+});
+
+test('StepFun positive: remainingUsd defaults to dollars when currency is absent', async (t) => {
+  await renderRows(t, [{ id: 'stepfun', group: 'api', authenticated: true, remainingUsd: 12.34, windows: [] }]);
+  const row = document.querySelector('[data-usage-provider="stepfun"]');
+  assert.equal(row.querySelector('.sidebar-usage-meter-empty small').textContent, '$12.34');
+  assert.doesNotMatch(row.textContent, /¥/);
+});
+
+test('StepFun positive: a CNY balance row shows yuan and never a dollar sign', async (t) => {
+  await renderRows(t, [
+    { id: 'stepfun', group: 'api', authenticated: true, currency: 'CNY', remainingAmount: 12.34, windows: [] },
+  ]);
+  const row = document.querySelector('[data-usage-provider="stepfun"]');
+  assert.equal(row.querySelector('.sidebar-usage-meter-empty small').textContent, '¥12.34');
+  assert.doesNotMatch(row.textContent, /\$/);
+});
+
+test('StepFun negative: an unavailable row shows its reason without a zero reading', async (t) => {
+  const detail = 'StepFun key rejected for the configured host; check the key and base URL.';
+  await renderRows(t, [{ id: 'stepfun', group: 'api', authenticated: true, status: 'unavailable', detail, windows: [] }]);
+  const row = document.querySelector('[data-usage-provider="stepfun"]');
+  assert.equal(row.querySelector('.sidebar-usage-line small').textContent, 'Unavailable');
+  assert.equal(row.querySelector('.sidebar-usage-meter-empty small').textContent, detail);
+  assert.doesNotMatch(row.textContent, /0%|\$0\.00|¥0\.00/);
 });
 
 test('Antigravity meters keep reset presentation and never invent a weekly percentage', async (t) => {

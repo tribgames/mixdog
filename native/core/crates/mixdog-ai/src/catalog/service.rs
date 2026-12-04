@@ -49,6 +49,7 @@ pub struct CatalogService {
     litellm: Option<Arc<ModelsDevSource>>,
     /// The tables adapters run their listing steps against.
     listing: ListingLookup,
+    stepfun_base_url: Arc<std::sync::OnceLock<Arc<dyn Fn() -> Option<String> + Send + Sync>>>,
     /// The revision the price audit last judged (lastAuditedRevision).
     pub(super) audited: std::sync::Mutex<Option<String>>,
     /// Told when the startup catalog refresh the readiness observed has settled, failed or not
@@ -96,6 +97,7 @@ impl CatalogService {
             roster_accounts: Default::default(),
             litellm: None,
             listing: ListingLookup::new(),
+            stepfun_base_url: Default::default(),
             audited: std::sync::Mutex::new(None),
             settled: std::sync::Mutex::new(Vec::new()),
             startup_pending: std::sync::atomic::AtomicU64::new(0),
@@ -197,6 +199,15 @@ impl CatalogService {
         self.listing.clone()
     }
 
+    pub fn bind_stepfun_base_url(&self, read: Arc<dyn Fn() -> Option<String> + Send + Sync>) {
+        let _ = self.stepfun_base_url.set(read.clone());
+        self.listing.bind_stepfun_base_url(read);
+    }
+
+    fn stepfun_base_url(&self) -> Option<String> {
+        self.stepfun_base_url.get().and_then(|read| read())
+    }
+
     fn publish_listing(&self) {
         self.listing.publish(self.litellm.as_ref().and_then(|s| s.current()), self.metadata.current(), self.rosters.load_full(), Some(self.metadata.clone()));
     }
@@ -225,6 +236,7 @@ impl CatalogService {
             litellm: litellm.as_deref().map_or(super::Overlay::empty(), ModelsDev::projected),
             models_dev: models_dev.as_deref().map_or(super::Overlay::empty(), ModelsDev::projected),
             rosters: &rosters,
+            stepfun_base_url: self.stepfun_base_url(),
         })
     }
 
