@@ -1699,11 +1699,78 @@ test('the group line says when a command failed, and a stop is not a failure', a
     desktopToolActivitySummary([shell('a', 'ok'), shell('b', 'cancelled', { isError: true })]),
     'Run 1 command, 1 stopped'
   );
+  const unconfirmed = '[status: cancel-unconfirmed]\nNo result was saved before the restart. Changes may already have taken effect.';
+  assert.equal(
+    desktopToolActivitySummary([shell('a', 'ok'), shell('b', unconfirmed, { isError: true })], true),
+    'Ran 1 command, Outcome unknown'
+  );
+  assert.equal(
+    desktopToolActivitySummary([
+      shell('a', unconfirmed, { isError: true }),
+      shell('b', unconfirmed, { isError: true }),
+      shell('c', 'cancelled', { isError: true }),
+    ], true),
+    'Run 3 commands: 1 stopped, Outcome unknown ×2'
+  );
   // Still running: nothing has failed yet.
   assert.equal(
     desktopToolActivitySummary([{ kind: 'tool', id: 'r', name: 'shell', args: { command: 'r' }, startedAt: 1 }]),
     'Run 1 command'
   );
+});
+
+test('a recovered unconfirmed call is identified before its collapsed group is opened, in English and Korean', async () => {
+  const { initUiLanguage, setUiLanguagePreference } = await import('./i18n.ts');
+  const { setToolActivityExpansion } = await import('./tool-activity-expansion.ts');
+  const missing = 'No result was saved before the restart. Changes may already have taken effect.';
+  for (const [language, title, outcome] of [
+    ['en', 'Run 1 command: Outcome unknown', 'Outcome unknown'],
+    ['ko', '커맨드 1회 실행: 결과 확인 불가', '결과 확인 불가'],
+  ]) {
+    const dom = installToolActivityDom('Mozilla/5.0 Electron/41.0.0');
+    try {
+      setToolActivityExpansion('collapsed');
+      setUiLanguagePreference(language);
+      await initUiLanguage();
+      await act(async () => {
+        dom.root.render(
+          React.createElement(ToolActivityGroup, {
+            disclosureScope: `recovered-${language}`,
+            items: [
+              {
+                kind: 'tool',
+                id: 'recovered',
+                name: 'shell',
+                args: { command: 'echo once >> a.txt' },
+                result: '[status: cancel-unconfirmed]\n' + missing,
+                completedAt: 1,
+                isError: true,
+              },
+            ],
+          })
+        );
+      });
+      const header = document.querySelector('.tool-activity-header');
+      assert.equal(header?.getAttribute('aria-expanded'), 'false');
+      assert.equal(document.querySelector('.tool-activity-title')?.textContent, title);
+      assert.equal(document.querySelector('.tool-activity-item'), null);
+      await act(async () => header.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true })));
+      assert.equal(document.querySelector('.tool-activity-item-result')?.textContent, outcome);
+      assert.ok(document.querySelector('.tool-activity-item')?.classList.contains('warning'));
+      await act(async () => {
+        document
+          .querySelector('.tool-activity-item-toggle')
+          ?.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
+      });
+      assert.ok(document.querySelector('.tool-activity-item')?.textContent.includes(missing));
+      assert.ok(!document.querySelector('.tool-activity-item')?.textContent.includes('[status: cancel-unconfirmed]'));
+    } finally {
+      await act(async () => dom.root.unmount());
+      setUiLanguagePreference('en');
+      await initUiLanguage();
+      dom.close();
+    }
+  }
 });
 
 test('running, failed, stopped and other rows keep their states; read, search, web and agent rows stay one-liners', () => {
@@ -1723,6 +1790,15 @@ test('running, failed, stopped and other rows keep their states; read, search, w
   assert.equal(stopped.tone, 'warning');
   assert.equal(stopped.resultLabel, 'Stopped');
   assert.equal(stopped.outputText, '');
+  const missing = 'No result was saved before the restart. Changes may already have taken effect.';
+  const recovered = row('shell', { command: 'echo once >> a.txt' }, {
+    result: '[status: cancel-unconfirmed]\n' + missing,
+    completedAt: 1,
+    isError: true,
+  });
+  assert.equal(recovered.resultLabel, 'Outcome unknown');
+  assert.equal(recovered.outputText, missing);
+  assert.equal(recovered.tone, 'warning');
   for (const [name, args, verb] of [
     ['read', { file_path: 'src/a.ts' }, 'Read file'],
     ['grep', { pattern: 'TODO' }, 'Search code'],

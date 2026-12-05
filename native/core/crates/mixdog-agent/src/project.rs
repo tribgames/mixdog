@@ -24,7 +24,9 @@ pub const SUMMARY_PREFIX_ANCHOR: &str = "A previous model worked on this task an
 pub const ACTIVE_TURN_CONTINUATION_ANCHOR: &str = "<active-turn-continuation>";
 const TAG: &str = "mixdog-runtime";
 const PROCESS_RESTART_MARKER: &str = "[Request interrupted by process restart]";
-const PROCESS_RESTART_WIRE_TEXT: &str = "[mixdog-runtime] The app restarted mid-turn. Continue from where you left off.";
+const PROCESS_RESTART_WIRE_TEXT: &str = "[mixdog-runtime] The app restarted mid-turn. Continue from where you left off. \
+    For an unconfirmed tool result, check the current state. Skip work already applied. \
+    Retry only if you can confirm the action was not applied and is no longer running. If you cannot tell, ask the user.";
 
 fn re(pattern: &str) -> Regex {
     Regex::new(pattern).expect("static pattern")
@@ -475,5 +477,8 @@ mod tests {
     fn restart_marker_names_the_restart_on_the_wire() {
         let text = wrapped(&AgentMessage::user(PROCESS_RESTART_MARKER));
         assert!(text.contains("The app restarted mid-turn. Continue from where you left off."));
+        assert!(text.contains("check the current state. Skip work already applied."));
+        assert!(text.contains("Retry only if you can confirm the action was not applied and is no longer running."));
+        assert!(text.contains("If you cannot tell, ask the user."));
     }
 }

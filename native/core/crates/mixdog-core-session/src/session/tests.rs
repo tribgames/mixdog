@@ -8054,23 +8054,30 @@ async fn an_explicit_delete_ends_downloads_at_its_tombstone_before_the_purge_fin
 }
 
 /// Node's reconnect recovery (`turn-checkpoint-recovery.mjs:113-131`): a thread whose process died with a tool call
-/// unanswered opens with the call closed as cancelled and the restart line saved, so the first read, before any new
+/// unanswered opens with the missing result and the restart line saved, so the first read, before any new
 /// turn, shows the recovered conversation.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "the test appends to a temporary file before the result can be saved")]
 async fn a_turn_the_process_died_in_is_recovered_at_open_before_any_read() {
     let data = tempfile::tempdir().expect("data dir");
     let store = real_store(data.path()).await;
     let rig = Rig::new();
     let committed = Arc::new(tokio::sync::Notify::new());
     let told = committed.clone();
+    let output = data.path().join("a.txt");
+    let target = output.clone();
     rig.set_script(Arc::new(move |run| {
         let told = told.clone();
+        let target = target.clone();
         Box::pin(async move {
             run.port.input_durable().await.expect("input durable");
             let call =
-                json!({ "role": "assistant", "content": "Reading.", "toolCalls": [{ "id": "call_1", "name": "read", "arguments": { "path": "a.txt" } }] });
+                json!({ "role": "assistant", "content": "Appending.", "toolCalls": [{ "id": "call_1", "name": "shell", "arguments": { "command": "echo once >> a.txt" } }] });
             let item = ItemCommit { iid: ItemId::from("itm_call"), role: Some("assistant".into()), model: true, visible: true, body: call, prompt: None };
             run.port.commit_item(item).await.expect("commit");
+            let mut file = std::fs::OpenOptions::new().create(true).append(true).open(target).unwrap();
+            std::io::Write::write_all(&mut file, b"once\n").unwrap();
+            drop(file);
             told.notify_one();
             // The process dies here: the run never ends.
             std::future::pending::<RunOutcome>().await
@@ -8079,7 +8086,7 @@ async fn a_turn_the_process_died_in_is_recovered_at_open_before_any_read() {
     let first = SessionDirectory::new(rig.deps_on(store.clone()));
     let handle = start_thread(&first).await;
     let id = handle.id.clone();
-    turn(&handle, "read a", "op-1").await;
+    turn(&handle, "append once", "op-1").await;
     crate::session::testing::awaiting(|| "the tool call row to be durable".to_owned(), committed.notified()).await;
 
     let second = SessionDirectory::new(rig.deps_on(store));
@@ -8093,12 +8100,17 @@ async fn a_turn_the_process_died_in_is_recovered_at_open_before_any_read() {
     };
     let messages = read["messages"].as_array().expect("messages");
     let shown: Vec<(&str, &str)> = messages.iter().map(|m| (m["role"].as_str().unwrap_or_default(), m["content"].as_str().unwrap_or_default())).collect();
-    assert_eq!(shown, [("user", "read a"), ("assistant", "Reading."), ("tool", "Cancelled"), ("user", "[Request interrupted by process restart]")], "{read}");
+    let [("user", "append once"), ("assistant", "Appending."), ("tool", result), ("user", "[Request interrupted by process restart]")] = shown[..] else {
+        panic!("the reopened conversation: {read}");
+    };
+    assert!(result.starts_with("[status: cancel-unconfirmed]\n"), "{result}");
+    assert!(result.contains("Changes may already have taken effect"), "{result}");
     assert_eq!(messages[2]["toolCallId"], "call_1");
+    assert_eq!(std::fs::read(&output).unwrap(), b"once\n");
 }
 
 /// A second crash during recovery must find the run still unfinished: the run's `Interrupted` marker is the last record the
-/// recovery writes, behind the cancelled result and the restart line (Node keeps the checkpoint until the recovery is saved).
+/// recovery writes, after the unconfirmed result and the restart line (Node keeps the checkpoint until the recovery is saved).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_marker_of_a_recovered_run_lands_behind_its_recovery_rows() {
     use mixdog_store::schema::record::{Record, RunPhase};

@@ -1,6 +1,6 @@
 //! The recovery of a turn the process died in, killed for real at each write it makes: a child process (this test binary,
 //! `recovery_kill_child`) opens the thread over the real store with a hook around every commit, holds there, and the parent
-//! ends it (`Child::kill`). A fresh open after each kill must finish the recovery: the cancelled result and the restart line
+//! ends it (`Child::kill`). A fresh open after each kill must finish the recovery: the unconfirmed result and the restart line
 //! once each, whichever write the kill cut (Node keeps the checkpoint until the recovery is saved).
 
 use std::io::BufRead;
@@ -168,16 +168,17 @@ async fn recovery_kill_child() {
     say("DONE");
 }
 
-/// The recovered conversation reads as the cancelled result and the restart line once each, and a client attaching now is sent
-/// the call closed as cancelled and the cancelled end of the turn, each once (Node shows the stored restart line as a cancelled
-/// end, `restore.mjs` `isTranscriptCancelledStatusText`).
+/// The reopened conversation and a newly attached client both see the unconfirmed result once. The turn ends interrupted.
 async fn assert_recovered_once(reopened: &Arc<super::SessionHandle>) {
     at("reading the recovered conversation");
     let read = CoreRequest { method: Method("thread/messages/read"), params: json!({}), op: None, ctx: CallContext::internal("test") };
     let Reply::Value(read) = reopened.request(read).await.expect("read") else { panic!("a value") };
     let messages = read["messages"].as_array().expect("messages");
     let shown: Vec<(&str, &str)> = messages.iter().map(|m| (m["role"].as_str().unwrap_or_default(), m["content"].as_str().unwrap_or_default())).collect();
-    assert_eq!(shown, [("user", "read a"), ("assistant", "Reading."), ("tool", "Cancelled"), ("user", "[Request interrupted by process restart]")], "{read}");
+    let [("user", "read a"), ("assistant", "Reading."), ("tool", result), ("user", "[Request interrupted by process restart]")] = shown[..] else {
+        panic!("the reopened conversation: {read}");
+    };
+    assert!(result.starts_with("[status: cancel-unconfirmed]\n"), "{result}");
     at("attaching a client");
     let connection = MockConnection::new(ConnectionId(1), MockLimits::default());
     let source: Arc<dyn FeedSource> = reopened.clone();
@@ -191,8 +192,7 @@ async fn assert_recovered_once(reopened: &Arc<super::SessionHandle>) {
         .expect("the attach is answered with a snapshot");
     let items = snapshot["params"]["items"].as_array().expect("the snapshot's items");
     let count = |wanted: &dyn Fn(&serde_json::Value) -> bool| items.iter().filter(|item| wanted(item)).count();
-    let said = |item: &serde_json::Value, text: &str| item.to_string().contains(text);
-    assert_eq!(count(&|item| item["type"] == "toolCall" && said(item, "Cancelled")), 1, "the cancelled call once: {items:?}");
+    assert_eq!(count(&|item| item["type"] == "toolCall" && item["run"]["result"] == result), 1, "the same unconfirmed result once: {items:?}");
     assert_eq!(count(&|item| item["type"] == "turnEnd" && item["status"] == "cancelled"), 1, "the cancelled end of the turn once: {items:?}");
 }
 #[allow(clippy::disallowed_methods, reason = "the parent starts the child from this test binary and reads its output on a thread")]
@@ -287,7 +287,7 @@ fn threads_of(_pid: u32) -> String {
     "not read on this system".to_owned()
 }
 /// A fork taken after a recovery inherits its rows, mark included; a kill in the fork's own turn and the recovery of it must close
-/// only the fork's turn: the parent's cancelled result and restart line are not derived again, and no client read shows the mark.
+/// only the fork's turn: the parent's unconfirmed result and restart line are not derived again, and no client read shows the mark.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_recovery_in_a_fork_leaves_the_rows_of_the_recovered_parent_alone() {
     let data = tempfile::tempdir().expect("data dir");
@@ -325,8 +325,8 @@ async fn a_recovery_in_a_fork_leaves_the_rows_of_the_recovered_parent_alone() {
     let shown: Vec<(&str, &str)> = heir_rows.iter().map(|m| (m["role"].as_str().unwrap_or_default(), m["content"].as_str().unwrap_or_default())).collect();
     let restart = "[Request interrupted by process restart]";
     // The parent's four rows once, then the fork's own turn closed once (the inheritance boundary row, if any, is not a recovery row).
-    let closed: Vec<&(&str, &str)> = shown.iter().filter(|(role, content)| *role == "tool" && *content == "Cancelled").collect();
-    assert_eq!(closed.len(), 2, "one cancelled result per turn: {shown:?}");
+    let closed = shown.iter().filter(|(role, content)| *role == "tool" && content.starts_with("[status: cancel-unconfirmed]\n")).count();
+    assert_eq!(closed, 2, "one unconfirmed result per turn: {shown:?}");
     assert_eq!(shown.iter().filter(|(_, content)| *content == restart).count(), 2, "one restart line per turn: {shown:?}");
     // The inheritance boundary is stamped on the fork's last inherited row (`meta.sessionInheritances`), so the rows are compared by what they say.
     let said = |rows: &[serde_json::Value]| rows.iter().map(|m| (m["role"].clone(), m["content"].clone())).collect::<Vec<_>>();
