@@ -95,13 +95,14 @@ fn bound_api_key(provider: &str) -> Option<String> {
 pub struct ProcessEnv;
 
 /// `AGENT_PROVIDER_ENV`: the standard variable per provider.
-const AGENT_PROVIDER_ENV: [(&str, &str); 6] = [
+const AGENT_PROVIDER_ENV: [(&str, &str); 7] = [
     ("openai", "OPENAI_API_KEY"),
     ("anthropic", "ANTHROPIC_API_KEY"),
     ("gemini", "GEMINI_API_KEY"),
     ("deepseek", "DEEPSEEK_API_KEY"),
     ("xai", "XAI_API_KEY"),
     ("openrouter", "OPENROUTER_API_KEY"),
+    ("stepfun", "STEPFUN_API_KEY"),
 ];
 /// `AGENT_PROVIDER_ENV_ALIASES`.
 const AGENT_PROVIDER_ENV_ALIASES: [(&str, &[&str]); 1] = [("xai", &["GROK_API_KEY"])];

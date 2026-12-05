@@ -81,6 +81,7 @@ pub fn check(method: &str, params: Option<&Value>) -> Option<Result<(), ErrorDat
         "localProvider/deleteLocalProviderModel" => text(&p, "confirmationToken", "confirmationToken", 128),
         "localProvider/setLocalProviderIdleTtl" => idle_ttl(&p),
         "account/saveProviderApiKey" => save_provider_api_key(&p),
+        "account/setStepFunPeakPolicy" => set_stepfun_peak_policy(&p),
         "account/authenticateProvider" => secret(p.get("secret"), "provider secret"),
         "account/checkCustomProviderKeyEnv" => text(&p, "name", "environment variable name", 128),
         "account/removeCustomProvider" => text(&p, "providerId", "custom provider id", 128),
@@ -402,15 +403,78 @@ fn idle_ttl(p: &Fields) -> Result<(), ErrorData> {
     }
 }
 
+fn set_stepfun_peak_policy(p: &Fields) -> Result<(), ErrorData> {
+    let Some(policy) = p.get("policy").and_then(Value::as_object) else {
+        return Err(invalid("/policy", "StepFun peak policy is invalid."));
+    };
+    if policy.keys().any(|key| key != "mode" && key != "alternate") {
+        return Err(invalid("/policy", "StepFun peak policy is invalid."));
+    }
+    let mode = policy.get("mode").and_then(Value::as_str);
+    if !matches!(mode, Some("off" | "pause" | "switch")) {
+        return Err(invalid("/policy/mode", "StepFun peak policy mode must be off, pause, or switch."));
+    }
+    let Some(alternate) = policy.get("alternate") else {
+        return if mode == Some("switch") { Err(invalid("/policy/alternate", "StepFun peak policy switch mode requires an alternate.")) } else { Ok(()) };
+    };
+    if mode != Some("switch") {
+        return Err(invalid("/policy/alternate", "StepFun peak policy alternate is only valid in switch mode."));
+    }
+    let Some(alternate) = alternate.as_object() else {
+        return Err(invalid("/policy/alternate", "StepFun peak policy alternate is invalid."));
+    };
+    if alternate.keys().any(|key| !matches!(key.as_str(), "provider" | "model" | "effort")) {
+        return Err(invalid("/policy/alternate", "StepFun peak policy alternate is invalid."));
+    }
+    let valid_text = |value: Option<&Value>, max: usize| {
+        value.and_then(Value::as_str).map(js_trim).filter(|text| !text.is_empty() && utf16_len(text) <= max).map(str::to_owned)
+    };
+    let Some(provider) = valid_text(alternate.get("provider"), 128) else {
+        return Err(invalid("/policy/alternate/provider", "StepFun peak policy alternate provider and model are required."));
+    };
+    let Some(model) = valid_text(alternate.get("model"), 300) else {
+        return Err(invalid("/policy/alternate/model", "StepFun peak policy alternate provider and model are required."));
+    };
+    if alternate.get("effort").is_some_and(|effort| valid_text(Some(effort), 64).is_none()) {
+        return Err(invalid("/policy/alternate/effort", "StepFun peak policy alternate effort is invalid."));
+    }
+    if provider == "stepfun" && matches!(model.as_str(), "step-5" | "step-5-preview") {
+        return Err(invalid("/policy/alternate", "StepFun peak policy alternate must not be a StepFun peak model."));
+    }
+    Ok(())
+}
+
 /// The key of a provider and, for Vertex AI, its settings (`options`).
 fn save_provider_api_key(p: &Fields) -> Result<(), ErrorData> {
     let options = p.get("options");
-    // A Vertex AI gcloud login (ADC) save sends no secret at all.
+    let stepfun = p.get("providerId").and_then(Value::as_str) == Some("stepfun") && options.is_some();
+    // A Vertex AI gcloud login or a StepFun base-URL-only save sends no secret.
     let adc = options.and_then(|options| options.get("authMode")).and_then(Value::as_str) == Some("adc");
-    if !adc {
+    if !adc && !stepfun {
         secret(p.get("secret"), "provider secret")?;
     }
     let Some(options) = options else { return Ok(()) };
+    if stepfun {
+        let Value::Object(options) = options else { return Err(invalid("/options", "StepFun settings are invalid.")) };
+        if options.is_empty() {
+            return secret(p.get("secret"), "provider secret");
+        }
+        if options.len() != 1 || !options.contains_key("baseURL") {
+            return Err(invalid("/options", "StepFun settings only support baseURL."));
+        }
+        let base_url = options.get("baseURL").and_then(Value::as_str).map(|url| url.strip_suffix('/').unwrap_or(url)).unwrap_or_default();
+        if !matches!(
+            base_url,
+            "https://api.stepfun.ai/step_plan/v1" | "https://api.stepfun.ai/v1" | "https://api.stepfun.com/step_plan/v1" | "https://api.stepfun.com/v1"
+        ) {
+            return Err(invalid("/options/baseURL", "Unsupported StepFun base URL; use the exact global or China /v1 or /step_plan/v1 endpoint."));
+        }
+        match p.get("secret") {
+            Some(Value::String(text)) if js_trim(text).is_empty() || utf16_len(text) <= SECRET_MAX => {}
+            _ => return Err(invalid("/secret", "provider secret is invalid.")),
+        }
+        return Ok(());
+    }
     if p.get("providerId").and_then(Value::as_str) != Some("vertex-ai") {
         return Err(invalid("/options", "Provider settings are only supported for Vertex AI."));
     }
@@ -470,6 +534,7 @@ mod validate_capability_settings {
     use super::check;
     use crate::error::ErrorData;
     use crate::methods::CLIENT_METHODS;
+    use serde_json::json;
 
     const FIXTURE: &str = include_str!("fixtures/capability_settings.json");
     const CLIENTS_ACCEPTED: &str = include_str!("fixtures/clients-accepted.json");
@@ -520,6 +585,18 @@ mod validate_capability_settings {
                 }
             }
         }
+    }
+
+    #[test]
+    fn stepfun_peak_policy_validation_matches_desktop_errors() {
+        assert_eq!(check("account/setStepFunPeakPolicy", Some(&json!({"policy":{"mode":"pause"}}))), Some(Ok(())));
+        let error = check("account/setStepFunPeakPolicy", Some(&json!({"policy":{"mode":"switch","alternate":{"provider":"stepfun","model":"step-5"}}})))
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(
+            error,
+            ErrorData::InvalidParams { path: "/policy/alternate".into(), expected: "StepFun peak policy alternate must not be a StepFun peak model.".into() }
+        );
     }
 
     /// Every method this group owns has an accept row and a refuse row.

@@ -191,6 +191,7 @@ export function localizeToolSurfaceError(details: string): { summary: string; re
 
 const ROUTE_FALLBACK_REASONS = new Map<string, () => string>([
   ['usage limit reached', () => t('usage limit reached')],
+  ['peak 2x hours', () => t('peak 2x hours')],
   ['not included in the plan', () => t('not included in the plan')],
   ['out of credits', () => t('out of credits')],
   ['rate-limited', () => t('rate-limited')],

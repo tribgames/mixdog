@@ -122,6 +122,7 @@ export function useConversationQuotaCard({
     const resettable = stopped.kind === 'quota_exhausted';
     quotaCard = {
       kind: stopped.kind,
+      ...(stopped.peakReason ? { peakReason: stopped.peakReason } : {}),
       resetAt: resettable ? resetAt : null,
       otherAccount: otherAccount.provider === stopped.quota.provider && otherAccount.offered,
       reserved: waiting,
@@ -151,6 +152,7 @@ export function useConversationQuotaCard({
     quotaResume = {
       model: modelDisplayName(waitingResume.model, waitingResume.provider),
       resetAt: waitingResume.resetAt,
+      ...(stopped?.peakReason ? { peakReason: stopped.peakReason } : {}),
       // Cancelling only drops the reservation: the turn stays stopped and
       // the banner does not reopen.
       onCancel: () => {

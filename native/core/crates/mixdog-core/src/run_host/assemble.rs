@@ -351,14 +351,22 @@ fn refuse(message: impl Into<String>) -> TurnError {
 
 fn preflight_failure_error(failure: PreflightFailure) -> TurnError {
     let message = match &failure.reason {
-        PreflightReason::QuotaExhausted { refusal } | PreflightReason::Unauthenticated { refusal } | PreflightReason::Unavailable { refusal } => {
-            refusal.clone()
-        }
+        PreflightReason::QuotaExhausted { refusal }
+        | PreflightReason::StepFunPeakPause { refusal, .. }
+        | PreflightReason::StepFunPeakSwitch { refusal }
+        | PreflightReason::Unauthenticated { refusal }
+        | PreflightReason::Unavailable { refusal } => refusal.clone(),
     };
     let data = mixdog_core_session::session::failure_record::with_skipped_fallbacks(json!({}), failure.skipped);
     match failure.reason {
         PreflightReason::QuotaExhausted { .. } => {
-            mixdog_core_session::session::failure_record::quota_turn_error(message, &failure.provider, &failure.model, None, data)
+            mixdog_core_session::session::failure_record::quota_turn_error(message, &failure.provider, &failure.model, failure.reset_at, data)
+        }
+        PreflightReason::StepFunPeakPause { reset_at, .. } => {
+            mixdog_core_session::session::failure_record::peak_pause_turn_error(message, &failure.provider, &failure.model, reset_at)
+        }
+        PreflightReason::StepFunPeakSwitch { .. } => {
+            mixdog_core_session::session::failure_record::quota_turn_error(message, &failure.provider, &failure.model, failure.reset_at, data)
         }
         PreflightReason::Unauthenticated { .. } => mixdog_core_session::session::failure_record::auth_turn_error(message, &failure.provider, data),
         PreflightReason::Unavailable { .. } => TurnError { message, data, provider_error: None },

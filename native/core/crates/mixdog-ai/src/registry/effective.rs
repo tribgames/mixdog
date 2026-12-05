@@ -18,13 +18,14 @@ use super::providers::ProviderBuilder;
 use crate::accounts::CredentialState;
 
 /// `AGENT_PROVIDER_ENV`, in Node's key order: the provider and the variable that enables it.
-const KEY_PROVIDERS: [(&str, &str); 6] = [
+const KEY_PROVIDERS: [(&str, &str); 7] = [
     ("openai", "OPENAI_API_KEY"),
     ("anthropic", "ANTHROPIC_API_KEY"),
     ("gemini", "GEMINI_API_KEY"),
     ("deepseek", "DEEPSEEK_API_KEY"),
     ("xai", "XAI_API_KEY"),
     ("openrouter", "OPENROUTER_API_KEY"),
+    ("stepfun", "STEPFUN_API_KEY"),
 ];
 
 /// The OAuth entries of `buildDefaultConfig`, in order. The first six always exist; the rest only
@@ -255,6 +256,7 @@ mod tests {
                 "deepseek",
                 "xai",
                 "openrouter",
+                "stepfun",
                 "vertex-ai",
                 "openai-oauth",
                 "anthropic-oauth",

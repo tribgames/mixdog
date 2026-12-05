@@ -537,6 +537,7 @@ export interface DesktopApi {
     replayToken?: string;
   } | null>;
   setQuotaAutoResume(enabled: boolean): Promise<boolean>;
+  setStepFunPeakPolicy(policy: import('./stepfun-peak').StepFunPeakPolicy): Promise<{ peakPolicy: import('./stepfun-peak').StepFunPeakPolicy }>;
   setSessionArchived?(sessionId: string, archived: boolean): Promise<void>;
   /** The agent contact's one home thread, resolved by the host from the agent
    *  id and created on its first open; the same id on every device. */

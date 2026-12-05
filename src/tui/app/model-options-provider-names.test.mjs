@@ -18,6 +18,11 @@ const models = [
   { provider: CUSTOM_ID, id: 'my-model', display: 'My Model' },
 ];
 
+test('StepFun has a built-in display name without changing custom ids', () => {
+  assert.equal(providerDisplayName('stepfun'), 'StepFun');
+  assert.equal(providerDisplayName(CUSTOM_ID), CUSTOM_ID);
+});
+
 test('provider list falls back to the raw id without setup names', () => {
   const items = buildModelProviderItems(models, null);
   assert.equal(items.find((item) => item._provider === CUSTOM_ID).label, CUSTOM_ID);

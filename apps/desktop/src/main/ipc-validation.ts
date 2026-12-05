@@ -621,6 +621,7 @@ export const CAPABILITY_ARITY = {
   completeOAuthProviderLogin: [2, 2],
   cancelOAuthProviderLogin: [1, 1],
   saveProviderApiKey: [2, 3],
+  setStepFunPeakPolicy: [1, 1],
   saveCustomProvider: [1, 1],
   saveCustomProviderKey: [2, 2],
   removeCustomProvider: [1, 1],
@@ -1369,6 +1370,7 @@ function validateCapabilityArgs(
   validateSettingCapabilityArgs(capability, args);
   validateLocalProviderCapabilityArgs(capability, args);
   validateCredentialCapabilityArgs(capability, args);
+  if (capability === 'setStepFunPeakPolicy') validateStepFunPeakPolicyArgs(args[0]);
   validateTurnCapabilityArgs(capability, args);
   validateMediaBoardCapabilityArgs(capability, args);
   if (capability === 'getProviderSetup' && args[0] !== undefined) {
@@ -1655,14 +1657,71 @@ function validateVertexSettings(settings: unknown, secret: unknown, adc: boolean
   }
 }
 
+export function validateStepFunPeakPolicyArgs(value: unknown): void {
+  const policy = optionalPlainRecord(value);
+  const fail = (message: string): never => {
+    throw new TypeError(message);
+  };
+  if (!policy || Object.keys(policy).some((key) => key !== 'mode' && key !== 'alternate')) {
+    fail('StepFun peak policy is invalid.');
+  }
+  if (policy.mode !== 'off' && policy.mode !== 'pause' && policy.mode !== 'switch') {
+    fail('StepFun peak policy mode must be off, pause, or switch.');
+  }
+  if (policy.mode !== 'switch') {
+    if (policy.alternate !== undefined) fail('StepFun peak policy alternate is only valid in switch mode.');
+    return;
+  }
+  if (policy.alternate === undefined) fail('StepFun peak policy switch mode requires an alternate.');
+  const alternate = optionalPlainRecord(policy.alternate);
+  if (!alternate || Object.keys(alternate).some((key) => !['provider', 'model', 'effort'].includes(key))) {
+    fail('StepFun peak policy alternate is invalid.');
+  }
+  const provider = typeof alternate.provider === 'string' ? alternate.provider.trim() : '';
+  const model = typeof alternate.model === 'string' ? alternate.model.trim() : '';
+  if (!provider || provider.length > 128 || !model || model.length > 300) {
+    fail('StepFun peak policy alternate provider and model are required.');
+  }
+  if (alternate.effort !== undefined) {
+    const effort = typeof alternate.effort === 'string' ? alternate.effort.trim() : '';
+    if (!effort || effort.length > 64) fail('StepFun peak policy alternate effort is invalid.');
+  }
+  if (provider === 'stepfun' && ['step-5', 'step-5-preview'].includes(model)) {
+    fail('StepFun peak policy alternate must not be a StepFun peak model.');
+  }
+}
+
+const STEPFUN_BASE_URLS = new Set([
+  'https://api.stepfun.ai/step_plan/v1',
+  'https://api.stepfun.ai/v1',
+  'https://api.stepfun.com/step_plan/v1',
+  'https://api.stepfun.com/v1',
+]);
+
+function validateStepFunSettings(settings: unknown, secret: unknown): void {
+  const options = optionalPlainRecord(settings);
+  if (!options) throw new TypeError('StepFun settings are invalid.');
+  const keys = Object.keys(options);
+  if (keys.length === 0) { validateSecret(secret, 'provider secret'); return; }
+  if (keys.length !== 1 || keys[0] !== 'baseURL') throw new TypeError('StepFun settings only support baseURL.');
+  const value = options.baseURL;
+  if (typeof value !== 'string' || !STEPFUN_BASE_URLS.has(value.replace(/\/$/, ''))) {
+    throw new TypeError('Unsupported StepFun base URL; use the exact global or China /v1 or /step_plan/v1 endpoint.');
+  }
+  if (secret === '') return;
+  validateSecret(secret, 'provider secret');
+}
+
 function validateCredentialCapabilityArgs(capability: DesktopCapability, args: readonly unknown[]): void {
   // A Vertex AI gcloud login (ADC) save sends no secret at all.
   const vertexAdc = capability === 'saveProviderApiKey' && optionalPlainRecord(args[2])?.authMode === 'adc';
+  const stepFun = capability === 'saveProviderApiKey' && args[0] === 'stepfun' && args[2] !== undefined;
   if ((capability === 'saveProviderApiKey' || capability === 'authenticateProvider') && !vertexAdc) {
-    validateSecret(args[1], 'provider secret');
+    if (stepFun) validateStepFunSettings(args[2], args[1]);
+    else validateSecret(args[1], 'provider secret');
   }
-  if (capability === 'saveProviderApiKey' && args[2] !== undefined) {
-    if (args[0] !== 'vertex-ai') throw new TypeError('Provider settings are only supported for Vertex AI.');
+  if (capability === 'saveProviderApiKey' && args[2] !== undefined && !stepFun) {
+    if (args[0] !== 'vertex-ai') throw new TypeError('Provider settings are only supported for Vertex AI and StepFun.');
     validateVertexSettings(args[2], args[1], vertexAdc);
   }
   if (

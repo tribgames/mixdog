@@ -232,13 +232,66 @@ pub async fn session_chain_source(session: &Value, config: &Obj, bots: &dyn BotR
     Ok(None)
 }
 
+pub fn recorded_peak_switch(primary: &Value, session: &Value) -> bool {
+    session.get("routeFallbackFailures").and_then(Value::as_array).is_some_and(|failures| {
+        failures.iter().rev().any(|failure| {
+            same_route_model(Some(failure), Some(primary))
+                && failure.get("kind").and_then(Value::as_str) == Some("quota_exhausted")
+                && failure.get("error").and_then(Value::as_str) == Some(mixdog_ai::providers::stepfun_peak::STEPFUN_PEAK_SWITCH_REFUSAL)
+        })
+    })
+}
+
+pub fn peak_switch_recovered(config: &Obj, primary: &Value, session: &Value, now_ms: u64) -> bool {
+    let Some(provider) = primary.get("provider").and_then(Value::as_str) else { return false };
+    let Some(model) = primary.get("model").and_then(Value::as_str) else { return false };
+    let base_url = config.get("providers").and_then(|providers| providers.get("stepfun")).and_then(|entry| entry.get("baseURL")).and_then(Value::as_str);
+    recorded_peak_switch(primary, session)
+        && mixdog_ai::providers::stepfun_peak::stepfun_peak_status_at(provider, model, base_url, now_ms).is_some_and(|status| !status.active)
+}
+
+pub fn peak_switch_alternate(config: &Obj, primary: &Value, now_ms: u64) -> Option<Value> {
+    let provider = primary.get("provider").and_then(Value::as_str)?;
+    let model = primary.get("model").and_then(Value::as_str)?;
+    let base_url = config.get("providers").and_then(|providers| providers.get("stepfun")).and_then(|entry| entry.get("baseURL")).and_then(Value::as_str);
+    let status = mixdog_ai::providers::stepfun_peak::stepfun_peak_status_at(provider, model, base_url, now_ms)?;
+    if !status.active {
+        return None;
+    }
+    let policy = mixdog_ai::providers::stepfun_peak::StepFunPeakPolicy::from_config(config);
+    if policy.mode != mixdog_ai::providers::stepfun_peak::StepFunPeakPolicyMode::Switch {
+        return None;
+    }
+    policy.alternate.map(|alternate| alternate.to_value())
+}
+
 /// `liveRouteFallbacks`: `(chain, fromSettings)`, the fallback routes the session follows now.
 pub async fn live_route_fallbacks(session: &Value, config: &Obj, bots: &dyn BotRoutes) -> Result<(Vec<Value>, bool), RouteReadUnavailable> {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |elapsed| u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX));
+    live_route_fallbacks_at(session, config, bots, now).await
+}
+
+pub async fn live_route_fallbacks_at(session: &Value, config: &Obj, bots: &dyn BotRoutes, now_ms: u64) -> Result<(Vec<Value>, bool), RouteReadUnavailable> {
+    let primary = session_route_primary(session);
+    let peak = peak_switch_alternate(config, &primary, now_ms);
+    let retained_peak = (peak.is_none() && !same_route_model(Some(&primary), Some(session)) && recorded_peak_switch(&primary, session))
+        .then(|| Value::Object(route_leaf(Some(session))));
+    let peak = peak.or(retained_peak);
     let Some(source) = session_chain_source(session, config, bots).await? else {
-        return Ok((session.get("routeFallbacks").and_then(Value::as_array).cloned().unwrap_or_default(), false));
+        let mut chain = session.get("routeFallbacks").and_then(Value::as_array).cloned().unwrap_or_default();
+        if let Some(peak) = peak {
+            chain.retain(|route| !same_route_model(Some(route), Some(&peak)));
+            chain.insert(0, peak);
+        }
+        return Ok((chain, false));
     };
-    let on_source_primary = same_route_model(Some(&source), Some(&session_route_primary(session)));
-    Ok((if on_source_primary { execution_fallbacks(&source).unwrap_or_default() } else { Vec::new() }, true))
+    let on_source_primary = same_route_model(Some(&source), Some(&primary));
+    let mut chain = if on_source_primary { execution_fallbacks(&source).unwrap_or_default() } else { Vec::new() };
+    if let Some(peak) = peak {
+        chain.retain(|route| !same_route_model(Some(route), Some(&peak)));
+        chain.insert(0, peak);
+    }
+    Ok((chain, true))
 }
 
 /// `nextRouteFallbackIndex`: the index in `chain` of the next route to try — the first after the

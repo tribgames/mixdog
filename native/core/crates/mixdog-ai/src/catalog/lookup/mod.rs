@@ -16,6 +16,7 @@ pub use rates::RATE_KEYS;
 pub use registry::ANTIGRAVITY_FALLBACK;
 pub use registry::guess_context_window;
 pub use registry::models_dev_provider_id;
+pub use registry::provider_catalog_entry_for_stepfun;
 pub use registry::seed_display_name;
 pub use registry::seed_roster;
 pub use resolve::Lookup;

@@ -70,6 +70,59 @@ fn quota_windows_are_labelled_by_their_key_or_position_and_carry_the_figures_the
     assert!(normalise_windows(None, "src").is_empty());
 }
 
+#[tokio::test]
+async fn stepfun_plan_expiry_and_currency_reach_dashboard_rows() {
+    use super::dashboard::{DashboardOptions, apply_known_remaining, base_row, create_usage_dashboard, normalise_windows, snapshot_remaining};
+    let windows = normalise_windows(
+        Some(&json!([{ "label": "PLAN", "source": "stepfun-plan-usage", "usedPct": 0.083295125, "expiresAt": 1798972983000i64 }])),
+        "stepfun-plan-usage",
+    );
+    assert_eq!(windows[0]["usedPct"], 0.083295125);
+    assert_eq!(windows[0]["expiresAt"], 1798972983000i64);
+    assert!(windows[0].get("resetAt").is_none());
+    let usd = snapshot_remaining(Some(&json!({ "balance": { "remainingUsd": 12.34, "currency": "USD", "source": "stepfun-balance" } }))).unwrap();
+    let mut row = base_row(&json!({ "id": "stepfun" }), "api", &json!({}));
+    apply_known_remaining(&mut row, &usd, false);
+    assert_eq!((row["remainingUsd"].clone(), row["includeInTotal"].clone(), row["primary"].clone()), (json!(12.34), json!(true), json!("$12")));
+    let usd_row = row.clone();
+    let cny = snapshot_remaining(Some(&json!({ "balance": { "remainingAmount": 12.34, "currency": "CNY", "source": "stepfun-balance" } }))).unwrap();
+    let mut row = base_row(&json!({ "id": "stepfun" }), "api", &json!({ "limitUsd": 5 }));
+    apply_known_remaining(&mut row, &cny, false);
+    assert_eq!(
+        (
+            row["remainingAmount"].clone(),
+            row["currency"].clone(),
+            row["remainingUsd"].clone(),
+            row["includeInTotal"].clone(),
+            row["totalBucket"].clone(),
+            row["primary"].clone()
+        ),
+        (json!(12.34), json!("CNY"), Value::Null, json!(false), Value::Null, json!("¥12.34"))
+    );
+    assert_eq!(super::dashboard::row_tone(&row), "ok");
+    let low_cny = snapshot_remaining(Some(&json!({ "balance": { "remainingAmount": 0.50, "currency": "CNY", "source": "stepfun-balance" } }))).unwrap();
+    let mut low_row = base_row(&json!({ "id": "stepfun" }), "api", &json!({}));
+    apply_known_remaining(&mut low_row, &low_cny, false);
+    assert_eq!(super::dashboard::row_tone(&low_row), "ok");
+    assert_eq!(low_row["primary"], "¥0.50");
+    let total = super::dashboard::usage_dashboard_snapshot(&[usd_row, row], 1, false, false);
+    assert_eq!(total["total"]["knownRemainingUsd"], 12.34);
+    assert_eq!(total["total"]["apiVerifiedRemainingUsd"], 12.34);
+    let dir = tempfile::tempdir().unwrap();
+    let tokens = mixdog_rt::testing::tokens();
+    let accounts = mixdog_ai::accounts::AccountStore::new(
+        dir.path().to_path_buf(),
+        mixdog_ai::oauth::CredentialIo { read: tokens.interactive_io, write: tokens.durability_io },
+    );
+    let setup = json!({ "api": [{ "id": "stepfun", "authenticated": true }], "oauth": [] });
+    let dashboard =
+        create_usage_dashboard(&json!({ "providers": { "stepfun": { "limitUsd": 5 } } }), &setup, &DashboardOptions::default(), 1, &Quotas, &accounts).await;
+    let row = &dashboard["rows"][0];
+    assert_eq!((row["status"].clone(), row["primary"].clone()), (json!("unavailable"), json!("-")));
+    assert_eq!(row["source"], "stepfun-unavailable");
+    assert_eq!(row["detail"], "StepFun account balance is unavailable.");
+}
+
 #[test]
 fn only_a_subscription_account_that_has_the_feature_shows_credits() {
     use super::dashboard::credits_from_snapshot;
@@ -107,9 +160,91 @@ impl super::dashboard::UsageSources for Quotas {
     async fn cached_api(&self, _: &str) -> Option<Value> {
         None
     }
-    async fn fetch_api(&self, _: &str, _: bool) -> Result<Option<Value>, String> {
+    async fn fetch_api(&self, provider: &str, _: bool) -> Result<Option<Value>, String> {
+        Ok((provider == "stepfun").then(|| {
+            json!({
+                "source": "stepfun-unavailable",
+                "unavailable": { "message": "StepFun account balance is unavailable." }
+            })
+        }))
+    }
+}
+
+struct FailingStepFun;
+
+#[async_trait::async_trait]
+impl super::dashboard::UsageSources for FailingStepFun {
+    async fn cached_oauth(&self, _: &str, _: bool) -> Option<Value> {
+        None
+    }
+    fn oauth_provider_ready(&self, _: &str) -> bool {
+        false
+    }
+    async fn fetch_oauth(&self, _: &str, _: bool) -> Result<Option<Value>, String> {
         Ok(None)
     }
+    async fn cached_api(&self, provider: &str) -> Option<Value> {
+        (provider == "stepfun").then(|| json!({ "balance": { "remainingUsd": 12.34, "currency": "USD" } }))
+    }
+    async fn fetch_api(&self, _: &str, _: bool) -> Result<Option<Value>, String> {
+        Err("StepFun usage fetch failed (500)".to_owned())
+    }
+}
+
+#[tokio::test]
+async fn a_stepfun_fetch_error_is_unavailable_instead_of_hidden_or_stale() {
+    use super::dashboard::{DashboardOptions, create_usage_dashboard};
+    let dir = tempfile::tempdir().unwrap();
+    let tokens = mixdog_rt::testing::tokens();
+    let accounts = mixdog_ai::accounts::AccountStore::new(
+        dir.path().to_path_buf(),
+        mixdog_ai::oauth::CredentialIo { read: tokens.interactive_io, write: tokens.durability_io },
+    );
+    let dashboard = create_usage_dashboard(
+        &json!({ "providers": { "stepfun": { "limitUsd": 5 } } }),
+        &json!({ "api": [{ "id": "stepfun", "authenticated": true }], "oauth": [] }),
+        &DashboardOptions { refresh: true, ..DashboardOptions::default() },
+        1,
+        &FailingStepFun,
+        &accounts,
+    )
+    .await;
+    let row = &dashboard["rows"][0];
+    assert_eq!((row["status"].clone(), row["source"].clone()), (json!("unavailable"), json!("stepfun-unavailable")));
+    assert_eq!(row["detail"], "StepFun usage fetch failed (500)");
+    assert_eq!((row["remainingUsd"].clone(), row["primary"].clone()), (Value::Null, json!("-")));
+}
+
+#[tokio::test]
+async fn stepfun_dashboard_peak_status_follows_the_saved_channel_and_clock() {
+    use super::dashboard::{DashboardOptions, create_usage_dashboard};
+    let dir = tempfile::tempdir().unwrap();
+    let tokens = mixdog_rt::testing::tokens();
+    let accounts = mixdog_ai::accounts::AccountStore::new(
+        dir.path().to_path_buf(),
+        mixdog_ai::oauth::CredentialIo { read: tokens.interactive_io, write: tokens.durability_io },
+    );
+    let setup = json!({"api":[{"id":"stepfun","authenticated":true}],"oauth":[]});
+    let plan = create_usage_dashboard(
+        &json!({"providers":{"stepfun":{"baseURL":"https://api.stepfun.ai/step_plan/v1"}}}),
+        &setup,
+        &DashboardOptions { preview: true, ..DashboardOptions::default() },
+        1_796_605_200_000,
+        &Quotas,
+        &accounts,
+    )
+    .await;
+    assert_eq!(plan["rows"][0]["peak"], json!({"eligible":true,"active":true,"endsAt":1_796_616_000_000_u64,"nextStartAt":1_796_623_200_000_u64}));
+    let payg = create_usage_dashboard(
+        &json!({"providers":{"stepfun":{"baseURL":"https://api.stepfun.ai/v1"}}}),
+        &setup,
+        &DashboardOptions { preview: true, ..DashboardOptions::default() },
+        1_796_605_200_000,
+        &Quotas,
+        &accounts,
+    )
+    .await;
+    assert!(payg["rows"][0].get("peak").is_none());
 }
 
 #[tokio::test]

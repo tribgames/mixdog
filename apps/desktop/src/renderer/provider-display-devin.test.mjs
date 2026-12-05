@@ -8,3 +8,10 @@ test('Devin has a display name, ranks after Cursor and is a listed subscription'
   assert.ok(providerDisplayRank('devin-oauth') > providerDisplayRank('cursor-oauth'));
   assert.ok(SUBSCRIPTIONS.some((row) => row.provider === 'devin-oauth' && row.label === 'Devin'));
 });
+
+test('StepFun has a display name, an explicit rank and a listed subscription', () => {
+  assert.equal(providerDisplayName('stepfun'), 'StepFun');
+  assert.ok(providerDisplayRank('stepfun') > providerDisplayRank('opencode-go-oauth'));
+  assert.ok(providerDisplayRank('stepfun') < providerDisplayRank('unknown-provider'));
+  assert.ok(SUBSCRIPTIONS.some((row) => row.provider === 'stepfun' && row.label === 'StepFun'));
+});

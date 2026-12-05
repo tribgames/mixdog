@@ -23,8 +23,9 @@ use serde_json::{Value, json};
 use std::sync::LazyLock;
 
 use super::route_chain::BotRoutes;
-use super::route_chain::live_route_fallbacks;
+use super::route_chain::live_route_fallbacks_at;
 use super::route_chain::next_route_fallback_index;
+use super::route_chain::peak_switch_recovered;
 use super::route_chain::route_fallback_hopped;
 use super::route_chain::route_leaf;
 use super::route_chain::same_route_model;
@@ -259,6 +260,8 @@ pub enum PreflightReason {
     Unavailable { refusal: String },
     Unauthenticated { refusal: String },
     QuotaExhausted { refusal: String },
+    StepFunPeakPause { refusal: String, reset_at: u64 },
+    StepFunPeakSwitch { refusal: String },
 }
 
 /// Where pre-flight route selection landed.
@@ -276,6 +279,7 @@ pub struct PreflightFailure {
     pub provider: String,
     pub model: String,
     pub skipped: Vec<mixdog_protocol::SkippedFallback>,
+    pub reset_at: Option<u64>,
 }
 
 /// Cancellation handle passed from the turn host so cold ACP probes abort immediately when the turn is stopped.
@@ -437,6 +441,10 @@ pub trait HopHost: Send + Sync {
     /// is what a step throws (the update, the pin, the surface rebuild): its message escapes the
     /// hop as it is.
     async fn apply_hop(&self, route: Obj, write: HopWrite) -> Result<Option<Value>, String>;
+    /// A peak switch supersedes any pause reservation for this session.
+    async fn cancel_quota_resume(&self) -> Result<(), String> {
+        Ok(())
+    }
     /// The new route's effort projection and text-only input handling.
     fn wiring(&self, updated: &Value, provider: &Arc<dyn ProviderAdapter>) -> (Option<EffortWiring>, Option<TextOnlyInput>);
 }
@@ -709,7 +717,7 @@ impl RouteHop {
         }
         let Some(session) = self.host.session().filter(has_agent) else { return Ok(false) };
         let config = self.host.config();
-        let Ok((chain, _)) = self.run_cancellable(live_route_fallbacks(&session, &config, self.host.bots())).await? else {
+        let Ok((chain, _)) = self.run_cancellable(live_route_fallbacks_at(&session, &config, self.host.bots(), self.host.now_ms())).await? else {
             return if self.is_cancelled() { Err(()) } else { Ok(false) };
         };
         if chain.is_empty() {
@@ -914,7 +922,10 @@ impl RouteHop {
                     Ok(Some(Runner::Loop(_))) | Ok(None) => self.run_cancellable(self.auth_credentials_changed(failure, &provider)).await?,
                     Err(_) => false,
                 },
-                Some("quota_exhausted") => self.run_cancellable(self.host.route_eligibility(failure)).await? == RouteEligibility::Eligible,
+                Some("quota_exhausted") => {
+                    peak_switch_recovered(&self.host.config(), failure, session, now)
+                        || self.run_cancellable(self.host.route_eligibility(failure)).await? == RouteEligibility::Eligible
+                }
                 k if is_transient_failure_kind(k) => transient_cooldown_expired(failure, session, now) && self.present_cancellable(&provider, &model).await?,
                 _ => false,
             };
@@ -1067,7 +1078,7 @@ impl RouteHop {
         let config = self.host.config();
         // A bot route read that never ran is not "no chain" and not the config's route: the hop
         // fails with that, rather than switching to a model the user did not choose.
-        let (chain, _) = match live_route_fallbacks(&session, &config, self.host.bots()).await {
+        let (chain, _) = match live_route_fallbacks_at(&session, &config, self.host.bots(), self.host.now_ms()).await {
             Ok(live) => live,
             Err(error) => return RouteDecision::Fail(error.to_string()),
         };
@@ -1189,6 +1200,50 @@ impl RouteHop {
         };
         let provider = text(session.get("provider"));
         let model = text(session.get("model"));
+        let config = self.host.config();
+        let base_url = config.get("providers").and_then(|providers| providers.get("stepfun")).and_then(|entry| entry.get("baseURL")).and_then(Value::as_str);
+        let peak = mixdog_ai::providers::stepfun_peak::stepfun_peak_status_at(&provider, &model, base_url, self.host.now_ms());
+        let policy = mixdog_ai::providers::stepfun_peak::StepFunPeakPolicy::from_config(&config);
+        if let Some(status) = peak.filter(|status| status.active) {
+            use mixdog_ai::providers::stepfun_peak::{STEPFUN_PEAK_SWITCH_REASON, StepFunPeakPolicyMode};
+            match policy.mode {
+                StepFunPeakPolicyMode::Pause => {
+                    return Ok(PreflightDecision::Failed(PreflightFailure {
+                        reason: PreflightReason::StepFunPeakPause {
+                            refusal: format!("StepFun {STEPFUN_PEAK_SWITCH_REASON} are active."),
+                            reset_at: status.ends_at.expect("active peak has an end"),
+                        },
+                        provider,
+                        model,
+                        skipped: Vec::new(),
+                        reset_at: status.ends_at,
+                    }));
+                }
+                StepFunPeakPolicyMode::Switch if policy.alternate.is_some() => {
+                    return Ok(
+                        match self
+                            .preflight_select_detailed(
+                                PreflightReason::StepFunPeakSwitch { refusal: mixdog_ai::providers::stepfun_peak::STEPFUN_PEAK_SWITCH_REFUSAL.into() },
+                                true,
+                            )
+                            .await?
+                        {
+                            PreflightSelectOutcome::Landed(PreflightLanding::Loop(adapter)) => PreflightDecision::SwitchLoop(adapter),
+                            PreflightSelectOutcome::Landed(PreflightLanding::Outside(outside)) => PreflightDecision::SwitchOutside(outside),
+                            PreflightSelectOutcome::Cancelled => PreflightDecision::Cancelled,
+                            PreflightSelectOutcome::None(skipped) => PreflightDecision::Failed(PreflightFailure {
+                                reason: PreflightReason::StepFunPeakSwitch { refusal: "StepFun peak alternate is unavailable.".into() },
+                                provider,
+                                model,
+                                skipped,
+                                reset_at: None,
+                            }),
+                        },
+                    );
+                }
+                _ => {}
+            }
+        }
         let failure_reason = if let Some(refusal) = agent_refusal {
             if outside_signed_out || refusal_is_auth(refusal) {
                 PreflightReason::Unauthenticated { refusal: refusal.to_owned() }
@@ -1260,7 +1315,9 @@ impl RouteHop {
             PreflightSelectOutcome::Landed(PreflightLanding::Loop(adapter)) => PreflightDecision::SwitchLoop(adapter),
             PreflightSelectOutcome::Landed(PreflightLanding::Outside(outside)) => PreflightDecision::SwitchOutside(outside),
             PreflightSelectOutcome::Cancelled => PreflightDecision::Cancelled,
-            PreflightSelectOutcome::None(skipped) => PreflightDecision::Failed(PreflightFailure { reason: failure_reason, provider, model, skipped }),
+            PreflightSelectOutcome::None(skipped) => {
+                PreflightDecision::Failed(PreflightFailure { reason: failure_reason, provider, model, skipped, reset_at: None })
+            }
         })
     }
 
@@ -1276,7 +1333,7 @@ impl RouteHop {
     async fn preflight_select_detailed(&self, reason: PreflightReason, allow_outside: bool) -> Result<PreflightSelectOutcome, String> {
         let Some(session) = self.host.session().filter(has_agent) else { return Ok(PreflightSelectOutcome::None(Vec::new())) };
         let config = self.host.config();
-        let Ok(live) = self.run_cancellable(live_route_fallbacks(&session, &config, self.host.bots())).await else {
+        let Ok(live) = self.run_cancellable(live_route_fallbacks_at(&session, &config, self.host.bots(), self.host.now_ms())).await else {
             return Ok(PreflightSelectOutcome::Cancelled);
         };
         let (chain, _) = live.map_err(|error| error.to_string())?;
@@ -1307,10 +1364,12 @@ impl RouteHop {
             };
             match runner {
                 Ok(Some(Runner::Loop(adapter))) => {
+                    let primary = session_route_primary(&session);
+                    let peak_recovered = index == 0 && peak_switch_recovered(&config, route, &session, self.host.now_ms());
                     let Ok(eligibility) = self.run_cancellable(self.host.route_eligibility(route)).await else {
                         return Ok(PreflightSelectOutcome::Cancelled);
                     };
-                    if eligibility == RouteEligibility::Exhausted {
+                    if eligibility == RouteEligibility::Exhausted && !(peak_recovered && same_route_model(Some(route), Some(&primary))) {
                         skipped.push(self.skipped_fallback(route, Some("usage limit reached".to_owned())).await);
                         continue;
                     }
@@ -1333,10 +1392,13 @@ impl RouteHop {
         }
         let Some((index, runner)) = landing else { return Ok(PreflightSelectOutcome::None(skipped)) };
         let next = &order[index];
+        let peak_switch = matches!(reason, PreflightReason::StepFunPeakSwitch { .. });
         let (failure_kind, refusal, notice_kind) = match reason {
             PreflightReason::Unavailable { refusal } => (PROVIDER_UNAVAILABLE, refusal, ErrorKind::Transient),
             PreflightReason::Unauthenticated { refusal } => (kind_name(ErrorKind::Auth), refusal, ErrorKind::Auth),
             PreflightReason::QuotaExhausted { refusal } => ("quota_exhausted", refusal, ErrorKind::QuotaExhausted),
+            PreflightReason::StepFunPeakPause { refusal, .. } => ("quota_exhausted", refusal, ErrorKind::QuotaExhausted),
+            PreflightReason::StepFunPeakSwitch { refusal } => ("quota_exhausted", refusal, ErrorKind::QuotaExhausted),
         };
         // The route left is the reason of this diversion: its entry is the newest, and the one it lands on leaves the list
         // unless it is the primary, as on any reconsidered route.
@@ -1361,19 +1423,34 @@ impl RouteHop {
             checkpoint_route_changed: has_checkpoint(&session),
         };
         let (from, to) = self.pair_labels(&session, next);
-        let notice =
-            if notice_kind == ErrorKind::Auth { format!("{from} sign-in required — switched to {to}.") } else { notice_text(&from, &to, notice_kind) };
+        let notice = if peak_switch {
+            format!("{from} {} — switched to {to}.", mixdog_ai::providers::stepfun_peak::STEPFUN_PEAK_SWITCH_REASON)
+        } else if notice_kind == ErrorKind::Auth {
+            format!("{from} sign-in required — switched to {to}.")
+        } else {
+            notice_text(&from, &to, notice_kind)
+        };
         let outcome = match runner {
             Runner::Loop(provider) => {
                 let switch = match self.seat(next, provider, write, notice.clone()).await {
                     Ok(switch) => switch,
                     Err(err) => return Err(self.rollback_if_diverged(&session, err).await),
                 };
+                if peak_switch && let Err(error) = self.host.cancel_quota_resume().await {
+                    return Err(self.rollback_if_diverged(&session, error).await);
+                }
                 self.book_usage(&session, None);
                 self.failed_here.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(session.clone());
                 let provider = switch.provider.clone();
                 *self.pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(switch);
-                self.emit_route_switch(&session, next, "preflight", failure_kind, "loop", &notice);
+                self.emit_route_switch(
+                    &session,
+                    next,
+                    "preflight",
+                    if peak_switch { mixdog_ai::providers::stepfun_peak::STEPFUN_PEAK_SWITCH_KIND } else { failure_kind },
+                    "loop",
+                    &notice,
+                );
                 PreflightLanding::Loop(provider)
             }
             Runner::Agent => {
@@ -1381,9 +1458,19 @@ impl RouteHop {
                     Ok(outside) => outside,
                     Err(err) => return Err(self.rollback_if_diverged(&session, err).await),
                 };
+                if peak_switch && let Err(error) = self.host.cancel_quota_resume().await {
+                    return Err(self.rollback_if_diverged(&session, error).await);
+                }
                 self.book_usage(&session, None);
                 self.failed_here.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(session.clone());
-                self.emit_route_switch(&session, next, "preflight", failure_kind, "acp", &notice);
+                self.emit_route_switch(
+                    &session,
+                    next,
+                    "preflight",
+                    if peak_switch { mixdog_ai::providers::stepfun_peak::STEPFUN_PEAK_SWITCH_KIND } else { failure_kind },
+                    "acp",
+                    &notice,
+                );
                 PreflightLanding::Outside(outside)
             }
         };
@@ -1521,6 +1608,7 @@ impl RouteHop {
         only_intermediate_auth: bool,
         allow_outside: bool,
     ) -> Result<(Option<(usize, Runner)>, bool), ()> {
+        let session = self.host.session().ok_or(())?;
         let usable = |route: &Value| !failed_here.iter().any(|failed| same_route_model(Some(failed), Some(route)));
         // Any failure that survived `standing_failures_cancellable` (auth, quota_exhausted, unexpired transient
         // cooldown, provider_unavailable, context_overflow, etc.) still holds and blocks recovery.
@@ -1545,7 +1633,9 @@ impl RouteHop {
             let Ok(Some(runner)) = self.run_cancellable(self.runner(&provider)).await? else { continue };
             match runner {
                 Runner::Loop(adapter) => {
-                    let eligibility = self.run_cancellable(self.host.route_eligibility(route)).await?;
+                    let peak_recovered = index == 0 && peak_switch_recovered(&self.host.config(), route, &session, self.host.now_ms());
+                    let eligibility =
+                        if peak_recovered { RouteEligibility::Eligible } else { self.run_cancellable(self.host.route_eligibility(route)).await? };
                     let eligible = if index == 0 {
                         match primary_recovery {
                             PrimaryRecovery::Blocked | PrimaryRecovery::Auth { credentials_changed: false } => false,
@@ -1627,7 +1717,7 @@ impl RouteHop {
             return Ok(ReconsiderOutcome::None);
         }
         let config = self.host.config();
-        let Ok(live) = self.run_cancellable(live_route_fallbacks(&session, &config, self.host.bots())).await else {
+        let Ok(live) = self.run_cancellable(live_route_fallbacks_at(&session, &config, self.host.bots(), self.host.now_ms())).await else {
             return Ok(ReconsiderOutcome::Cancelled);
         };
         let Ok((chain, _)) = live else { return Ok(ReconsiderOutcome::None) };
@@ -1850,6 +1940,7 @@ mod reconsider_tests {
         /// What the next writes fail with in a step after the session write (the wire pin, the tool surface), in order;
         /// the writes after them succeed.
         failing: Mutex<std::collections::VecDeque<&'static str>>,
+        quota_cancellations: std::sync::atomic::AtomicU64,
     }
 
     #[async_trait]
@@ -1924,6 +2015,10 @@ mod reconsider_tests {
                 None => Ok(Some(Value::Object(route))),
             }
         }
+        async fn cancel_quota_resume(&self) -> Result<(), String> {
+            self.quota_cancellations.fetch_add(1, Ordering::Relaxed);
+            Ok(())
+        }
         fn wiring(&self, _: &Value, _: &Arc<dyn ProviderAdapter>) -> (Option<EffortWiring>, Option<TextOnlyInput>) {
             (None, None)
         }
@@ -1977,6 +2072,7 @@ mod reconsider_tests {
             model_labels: HashMap::new(),
             provider_labels: HashMap::new(),
             failing: Mutex::new(failing.iter().copied().collect()),
+            quota_cancellations: std::sync::atomic::AtomicU64::new(0),
         }
     }
 
@@ -1987,6 +2083,157 @@ mod reconsider_tests {
 
     fn fresh() -> Value {
         json!({ "id": "sess_x", "agent": "mixy", "provider": "anthropic-oauth", "model": "fable" })
+    }
+
+    fn peak_config(mode: &str) -> Obj {
+        let mut config = config();
+        let policy = if mode == "switch" { json!({"mode":mode,"alternate":{"provider":"openai","model":"gpt-5"}}) } else { json!({"mode":mode}) };
+        config.insert("providers".into(), json!({"stepfun":{"baseURL":"https://api.stepfun.ai/step_plan/v1","peakPolicy":policy}}));
+        config
+            .insert("presets".into(), json!([{"id":"workflow-lead","provider":"stepfun","model":"step-5","fallbacks":[{"provider":"google","model":"gem"}]}]));
+        config
+    }
+
+    fn peak_session() -> Value {
+        json!({"id":"sess_peak","agent":"mixy","provider":"stepfun","model":"step-5"})
+    }
+
+    #[tokio::test]
+    async fn peak_pause_refuses_the_unsent_turn_with_the_window_end() {
+        let mut host = stub(peak_session(), &[], &[]);
+        host.config = peak_config("pause");
+        host.clock_ms.store(1_796_605_200_000, Ordering::Relaxed);
+        let (route, host) = hop_over(host);
+        let PreflightDecision::Failed(failure) = route.preflight(None, false, false).await.unwrap() else { panic!("peak pause must fail preflight") };
+        assert_eq!(failure.reset_at, Some(1_796_616_000_000));
+        assert!(matches!(failure.reason, PreflightReason::StepFunPeakPause { reset_at: 1_796_616_000_000, .. }));
+        assert!(host.writes.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn peak_switch_uses_only_the_effective_chain_and_recovers_after_peak() {
+        let mut host = stub(peak_session(), &[], &[]);
+        host.config = peak_config("switch");
+        host.clock_ms.store(1_796_605_200_000, Ordering::Relaxed);
+        host.mutate_session_on_hop = true;
+        let (route, host) = hop_over(host);
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let shown = events.clone();
+        let route = route.with_on_route_switch(move |event| shown.lock().unwrap().push(event));
+        let PreflightDecision::SwitchLoop(_) = route.preflight(None, false, false).await.unwrap() else { panic!("peak switch must land on its alternate") };
+        assert_eq!(events.lock().unwrap()[0].kind, "stepfun_peak_switch");
+        assert_eq!(events.lock().unwrap()[0].notice, "step-5 peak 2x hours — switched to gpt-5.");
+        {
+            let writes = host.writes.lock().unwrap();
+            assert_eq!(writes[0].0["model"], "gpt-5");
+            assert_eq!(writes[0].1.chain, vec![json!({"provider":"openai","model":"gpt-5"}), json!({"provider":"google","model":"gem"})]);
+            assert_eq!(writes[0].1.failures[0]["kind"], "quota_exhausted");
+            assert_eq!(writes[0].1.failures[0]["error"], mixdog_ai::providers::stepfun_peak::STEPFUN_PEAK_SWITCH_REFUSAL);
+        }
+        assert_eq!(host.quota_cancellations.load(Ordering::Relaxed), 1);
+        assert_eq!(host.config().get("presets").unwrap()[0]["fallbacks"], json!([{"provider":"google","model":"gem"}]));
+
+        host.clock_ms.store(1_796_616_000_000, Ordering::Relaxed);
+        let mut next = stub(host.session().unwrap(), &[], &[]);
+        next.config = host.config();
+        next.evidence.insert("step-5", Exhausted);
+        next.clock_ms.store(1_796_616_000_000, Ordering::Relaxed);
+        next.mutate_session_on_hop = true;
+        let (route, next) = hop_over(next);
+        let PreflightDecision::SwitchLoop(_) = route.preflight(None, false, false).await.unwrap() else {
+            panic!("the first send after peak must recover the primary")
+        };
+        assert_eq!(next.writes.lock().unwrap()[0].0["model"], "step-5");
+    }
+
+    #[tokio::test]
+    async fn peak_switch_recovers_after_the_policy_is_disabled_while_on_the_alternate() {
+        let mut host = stub(peak_session(), &[], &[]);
+        host.config = peak_config("switch");
+        host.clock_ms.store(1_796_605_200_000, Ordering::Relaxed);
+        host.mutate_session_on_hop = true;
+        let (route, host) = hop_over(host);
+        assert!(matches!(route.preflight(None, false, false).await.unwrap(), PreflightDecision::SwitchLoop(_)));
+        drop(route);
+        let mut host = Arc::try_unwrap(host).ok().expect("the first hop is dropped");
+        host.config = peak_config("off");
+        host.clock_ms.store(1_796_616_000_000, Ordering::Relaxed);
+        host.writes.lock().unwrap().clear();
+        let (route, host) = hop_over(host);
+        let PreflightDecision::SwitchLoop(_) = route.preflight(None, false, false).await.unwrap() else {
+            panic!("a recorded peak switch recovers after the policy is disabled")
+        };
+        assert_eq!(host.writes.lock().unwrap()[0].0["model"], "step-5");
+    }
+
+    #[tokio::test]
+    async fn peak_switch_recovers_after_landing_on_a_general_fallback() {
+        let mut host = stub(peak_session(), &[], &[]);
+        host.config = peak_config("switch");
+        host.gone.push("openai");
+        host.clock_ms.store(1_796_605_200_000, Ordering::Relaxed);
+        host.mutate_session_on_hop = true;
+        let (route, host) = hop_over(host);
+        assert!(matches!(route.preflight(None, false, false).await.unwrap(), PreflightDecision::SwitchLoop(_)));
+        assert_eq!(host.session().unwrap()["model"], "gem");
+        drop(route);
+        let mut host = Arc::try_unwrap(host).ok().expect("the first hop is dropped");
+        host.config = peak_config("off");
+        host.clock_ms.store(1_796_616_000_000, Ordering::Relaxed);
+        host.writes.lock().unwrap().clear();
+        host.evidence.insert("step-5", Exhausted);
+        let (route, host) = hop_over(host);
+        let PreflightDecision::SwitchLoop(_) = route.preflight(None, false, false).await.unwrap() else {
+            panic!("a recorded peak switch recovers from a general fallback after peak")
+        };
+        assert_eq!(host.writes.lock().unwrap()[0].0["model"], "step-5");
+    }
+
+    #[tokio::test]
+    async fn peak_switch_does_not_bypass_an_ordinary_quota_failure_after_peak() {
+        let mut host = stub(peak_session(), &[], &[]);
+        host.config = peak_config("switch");
+        host.clock_ms.store(1_796_616_000_000, Ordering::Relaxed);
+        host.evidence.insert("step-5", Exhausted);
+        host.evidence.insert("gpt-5", Eligible);
+        let session = session("stepfun", "step-5", "quota_exhausted");
+        host.session = Mutex::new(json!({
+            "id":"sess_peak", "agent":"mixy", "provider":"openai", "model":"gpt-5",
+            "routeFallbackPrimary":{"provider":"stepfun","model":"step-5"},
+            "routeFallbackIndex":1,
+            "routeFallbackFailures":session["routeFallbackFailures"].clone(),
+        }));
+        let (route, host) = hop_over(host);
+        assert!(matches!(route.preflight(None, false, false).await.unwrap(), PreflightDecision::StayLoop(_)));
+        assert!(host.writes.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn peak_policy_ignores_pay_as_you_go_other_models_and_custom_providers() {
+        for (session, base_url) in [
+            (peak_session(), "https://api.stepfun.ai/v1"),
+            (json!({"id":"sess_other","agent":"mixy","provider":"stepfun","model":"step-4"}), "https://api.stepfun.ai/step_plan/v1"),
+            (json!({"id":"sess_custom","agent":"mixy","provider":"custom-stepfun","model":"step-5"}), "https://api.stepfun.ai/step_plan/v1"),
+        ] {
+            let mut host = stub(session, &[], &[]);
+            host.config = peak_config("pause");
+            host.config.get_mut("providers").unwrap()["stepfun"]["baseURL"] = json!(base_url);
+            host.clock_ms.store(1_796_605_200_000, Ordering::Relaxed);
+            let (route, host) = hop_over(host);
+            assert!(matches!(route.preflight(None, false, false).await.unwrap(), PreflightDecision::StayLoop(_)));
+            assert!(host.writes.lock().unwrap().is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn peak_policy_off_leaves_the_normal_route_untouched() {
+        let mut host = stub(peak_session(), &[], &[]);
+        host.config = peak_config("off");
+        host.clock_ms.store(1_796_605_200_000, Ordering::Relaxed);
+        let (route, host) = hop_over(host);
+        assert!(matches!(route.preflight(None, false, false).await.unwrap(), PreflightDecision::StayLoop(_)));
+        assert!(host.writes.lock().unwrap().is_empty());
+        assert_eq!(host.quota_cancellations.load(Ordering::Relaxed), 0);
     }
 
     use RouteEligibility::{Eligible, Exhausted, Unknown};

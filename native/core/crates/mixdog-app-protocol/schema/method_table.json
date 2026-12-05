@@ -6194,6 +6194,30 @@
     },
     {
       "class": "C2",
+      "method": "account/setStepFunPeakPolicy",
+      "mutation": {
+        "domain": "account",
+        "kind": "op"
+      },
+      "opScope": {
+        "domain": "account",
+        "field": "threadId",
+        "kind": "threadOrDomain"
+      },
+      "origins": [
+        "local",
+        "ssh",
+        "relay"
+      ],
+      "params": "AccountSetStepFunPeakPolicyParams",
+      "result": "JsonValue",
+      "scope": {
+        "field": "threadId",
+        "kind": "threadOrNone"
+      }
+    },
+    {
+      "class": "C2",
       "method": "account/saveCustomProvider",
       "mutation": {
         "domain": "account",

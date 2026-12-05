@@ -44,7 +44,7 @@ use mixdog_core_base::support::on_lane;
 use mixdog_core_config::config::Config;
 
 /// `API_PROVIDERS` ids, in setup order.
-const API_PROVIDER_IDS: [&str; 7] = ["openrouter", "openai", "anthropic", "gemini", "vertex-ai", "deepseek", "xai"];
+const API_PROVIDER_IDS: [&str; 8] = ["openrouter", "openai", "anthropic", "gemini", "vertex-ai", "deepseek", "xai", "stepfun"];
 const OPENAI_USAGE_SESSION_KEY_ACCOUNT: &str = "agent.openai.usageSessionKey";
 const VERTEX_ADC_MODE: &str = "adc";
 const VERTEX_API_KEY_MODE: &str = "api-key";
@@ -791,6 +791,15 @@ impl ProviderAdmin {
         Ok(result)
     }
 
+    pub async fn set_stepfun_peak_policy(&self, value: &Value) -> Result<Value, Failure> {
+        let policy = mixdog_ai::providers::stepfun_peak::StepFunPeakPolicy::parse(value).map_err(|error| Failure::type_error(error.expected))?;
+        mixdog_core_config::config::ConfigStepFunPeakPolicy::new(self.config.clone())
+            .write(&policy)
+            .await
+            .map_err(|error| Failure::error(error.to_string()))?;
+        Ok(json!({ "peakPolicy": policy.to_value() }))
+    }
+
     pub async fn save_provider_api_key(&self, provider: &str, secret: &str, options: &Value) -> Result<Value, Failure> {
         let result = self.save_provider_api_key_inner(provider, secret, options).await?;
         self.refresh.after_credential_change();
@@ -807,10 +816,30 @@ impl ProviderAdmin {
         let auth_mode = options.get("authMode").and_then(Value::as_str);
         let adc = id == "vertex-ai" && auth_mode == Some(VERTEX_ADC_MODE);
         let express = id == "vertex-ai" && auth_mode == Some(VERTEX_API_KEY_MODE);
-        if value.is_empty() && !adc {
+        let mut entries = patch([("enabled", json!(true))]);
+        if id == "stepfun" {
+            let base_url = text(options.get("baseURL"));
+            let saved_base_url =
+                self.config.agent().get("providers").and_then(|p| p.get(&id)).and_then(|p| p.get("baseURL")).and_then(Value::as_str).map(str::to_owned);
+            let route = mixdog_ai::providers::stepfun::StepFunRoute::from_base_url(if base_url.is_empty() {
+                saved_base_url.as_deref().unwrap_or(mixdog_ai::providers::stepfun::DEFAULT_BASE_URL)
+            } else {
+                &base_url
+            })
+            .map_err(Failure::type_error)?;
+            entries.insert("baseURL".into(), json!(route.base_url));
+            if value.is_empty() {
+                let available = matches!(self.builder.has_provider_api_key(&id).await, Ok(true))
+                    || self.vault.get(&api_key_account(&id)).await.map_err(vault_failure)?.is_some_and(|key| !key.is_empty());
+                if !available {
+                    return Err(Failure::error(format!("API key is required for {id}")));
+                }
+                self.update_provider(&id, entries).await?;
+                return Ok(json!({ "provider": id, "type": "api-key", "authenticated": true }));
+            }
+        } else if value.is_empty() && !adc {
             return Err(Failure::error(format!("API key is required for {id}")));
         }
-        let mut entries = patch([("enabled", json!(true))]);
         if id == "vertex-ai" {
             let vertex = VertexOptions::read(options, &value, adc, express)?;
             if adc {

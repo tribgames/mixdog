@@ -182,6 +182,7 @@ export const DIRECT_KEYS = {
   secrets: ['provideSecretInput', 'takeoverReady'] as const,
   settings: [
     'readSettings',
+    'setStepFunPeakPolicy',
     'updateSetting',
     'subscribeSettingsChanged',
     'readActivityRailPins',

@@ -14,6 +14,7 @@ pub mod network_proxy;
 pub mod oauth_usage;
 pub mod quota_usable;
 pub mod routes;
+pub mod stepfun_usage;
 pub mod usage_antigravity;
 pub mod usage_command_code;
 pub mod usage_cursor;

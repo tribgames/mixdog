@@ -53,6 +53,7 @@ pub mod seams;
 pub mod secret_changes;
 mod service;
 pub(crate) mod settings;
+mod stepfun_peak;
 mod storage;
 mod watch;
 
@@ -67,6 +68,7 @@ pub use secret_changes::AnnouncingStore;
 pub use secret_changes::SecretChanges;
 pub use service::set_worktree_settings;
 pub use service::{ConfigService, DESKTOP_CONFIRMATION_CALLER};
+pub use stepfun_peak::ConfigStepFunPeakPolicy;
 pub use storage::migrate_codex_route;
 pub use storage::migrate_codex_route_over;
 pub use watch::ConfigWatcher;

@@ -14,6 +14,7 @@ const VALID: &[(&str, &str, &str)] = &[
     ("config/setNetworkProxy", "", r#"{"patch":{"mode":"system"}}"#),
     ("media/setMediaAssetBoard", "", r#"{"ids":["x"],"boardId":"x"}"#),
     ("account/saveCustomProviderKey", "", r#"{"providerId":"custom-00000000-0000-0000-0000-000000000000","secret":"x"}"#),
+    ("account/setStepFunPeakPolicy", "", r#"{"policy":{"mode":"off"}}"#),
     ("account/consumeCodexRateLimitResetCredit", "", r#"{"options":{}}"#),
     ("localProvider/startLocalProviderInstallation", "", r#"{"phase":"runtime"}"#),
     ("localProvider/discardLocalProviderInstallation", "", r#"{"phase":"runtime"}"#),

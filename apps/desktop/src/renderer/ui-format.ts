@@ -4,14 +4,14 @@ const currencies = new Map<string, Intl.NumberFormat>();
 const timeUnits = new Map<string, Intl.NumberFormat>();
 
 /** Display-only formatting: never use these helpers for protocol fields/input values. */
-export function uiCurrency(value: number, fractionDigits: number): string {
+export function uiCurrency(value: number, fractionDigits: number, currency: 'USD' | 'CNY' = 'USD'): string {
   const locale = uiFormatLocale();
-  const key = `${locale}:${fractionDigits}`;
+  const key = `${locale}:${fractionDigits}:${currency}`;
   let formatter = currencies.get(key);
   if (!formatter) {
     formatter = new Intl.NumberFormat(locale, {
       style: 'currency',
-      currency: 'USD',
+      currency,
       currencyDisplay: 'narrowSymbol',
       minimumFractionDigits: fractionDigits,
       maximumFractionDigits: fractionDigits,

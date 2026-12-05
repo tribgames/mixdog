@@ -445,6 +445,7 @@ pub struct Lookup<'a> {
     pub litellm: &'a crate::catalog::Overlay,
     pub models_dev: &'a crate::catalog::Overlay,
     pub rosters: &'a Rosters,
+    pub stepfun_base_url: Option<String>,
 }
 
 fn is_custom(provider: &str) -> bool {
@@ -631,7 +632,8 @@ impl Lookup<'_> {
     fn lookup_marked(&self, original_id: &str, provider: &str, listed: Option<(&Value, bool)>) -> Option<Obj> {
         let custom = is_custom(provider);
         let id = self.pricing_model(provider, original_id);
-        let source: Option<Entry> = if provider.is_empty() { None } else { registry::provider_catalog_entry(provider) };
+        let source: Option<Entry> =
+            if provider.is_empty() { None } else { registry::provider_catalog_entry_for_stepfun(provider, self.stepfun_base_url.as_deref()) };
         let mapped_provider = source.as_ref().map(|s| s.models_dev.clone());
         let mapped = self.catalog_metadata(&id, mapped_provider.as_deref());
         let mut meta = if source.as_ref().is_some_and(|s| !s.same_endpoint) { pricing_only(mapped.as_ref()) } else { mapped.clone() };

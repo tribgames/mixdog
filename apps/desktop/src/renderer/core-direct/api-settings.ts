@@ -75,6 +75,12 @@ export function createSettingsApi(ctx: DirectContext): SettingsApi {
 
   return {
     readSettings: () => op('readSettings'),
+    setStepFunPeakPolicy: (policy) =>
+      withDirectErrors(
+        ctx.call('account/setStepFunPeakPolicy', { opId: crypto.randomUUID(), policy }) as Promise<{
+          peakPolicy: typeof policy;
+        }>
+      ),
     // The arguments are checked as the window's handler checked them before anything is written (the route would otherwise turn a
     // non-boolean into false and write any key under desktop).
     updateSetting: async (key, enabled) => {

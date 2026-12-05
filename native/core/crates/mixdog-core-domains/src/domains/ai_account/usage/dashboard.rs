@@ -22,6 +22,11 @@ use super::super::js::truthy;
 
 type Row = Map<String, Value>;
 
+// StepFun's live probe reports percentage precision to nine decimal places.
+const STEPFUN_PERCENT_DIGITS: i32 = 9;
+// StepFun account balances are currency amounts with two decimal places.
+const STEPFUN_AMOUNT_DIGITS: usize = 2;
+
 pub fn money(value: f64) -> String {
     if !value.is_finite() {
         return "N/A".into();
@@ -110,6 +115,7 @@ fn normalise_window(key: &str, entry: &Value, source: &str) -> Value {
     let limit_credits = nn(first(entry, &["limitCredits", "limit_credits"]));
     let used_credits = nn(first(entry, &["usedCredits", "used_credits"]));
     let reset_at = nn(first(entry, &["resetAt", "reset_at", "resetsAt", "resets_at"]));
+    let expires_at = nn(first(entry, &["expiresAt", "expires_at"]));
     let label = match clean(entry.get("label")) {
         l if !l.is_empty() => l,
         _ => {
@@ -140,12 +146,15 @@ fn normalise_window(key: &str, entry: &Value, source: &str) -> Value {
     put("remainingUsd", remaining_usd, 4);
     put("limitUsd", limit_usd, 4);
     put("usedUsd", used_usd, 4);
-    put("usedPct", used_pct, 2);
+    put("usedPct", used_pct, if source_text == "stepfun-plan-usage" { STEPFUN_PERCENT_DIGITS } else { 2 });
     put("remainingCredits", remaining_credits, 4);
     put("limitCredits", limit_credits, 4);
     put("usedCredits", used_credits, 4);
     if let Some(reset) = reset_at.filter(|v| *v != 0.0) {
         out.insert("resetAt".into(), n(reset));
+    }
+    if let Some(expires) = expires_at.filter(|v| *v > 0.0) {
+        out.insert("expiresAt".into(), n(expires));
     }
     if !out.contains_key("usedPct") && out.get("limitUsd").and_then(Value::as_f64).is_some_and(|l| l > 0.0) && out.contains_key("usedUsd") {
         let used = out["usedUsd"].as_f64().unwrap_or(0.0);
@@ -194,13 +203,21 @@ pub fn normalise_reset_credits(value: Option<&Value>) -> Option<Value> {
     Some(Value::Object(out))
 }
 
-/// A budget or balance figure: `remainingUsd` always, the others when stated.
+/// A balance in its reported currency. USD aggregation reads only `remaining_usd`.
 #[derive(Clone, Debug, Default)]
 pub struct Known {
     pub remaining_usd: Option<f64>,
+    pub remaining_amount: Option<f64>,
+    pub currency: Option<&'static str>,
     pub used_usd: Option<f64>,
     pub limit_usd: Option<f64>,
     pub source: String,
+}
+
+impl Known {
+    pub fn usd(remaining: f64, used: Option<f64>, limit: Option<f64>, source: String) -> Self {
+        Self { remaining_usd: Some(remaining), remaining_amount: None, currency: Some("USD"), used_usd: used, limit_usd: limit, source }
+    }
 }
 
 pub fn local_budget(provider: &Value) -> Option<Known> {
@@ -208,20 +225,10 @@ pub fn local_budget(provider: &Value) -> Option<Known> {
     let used = nn(first(provider, &["usedUsd", "used_usd", "spendUsd", "spend_usd", "costUsd", "cost_usd"]));
     let remaining = nn(first(provider, &["remainingUsd", "remaining_usd", "leftUsd", "left_usd"]));
     if let Some(remaining) = remaining {
-        return Some(Known {
-            remaining_usd: Some(r(remaining, 4)),
-            used_usd: used.map(|v| r(v, 4)),
-            limit_usd: limit.map(|v| r(v, 4)),
-            source: "local-budget".into(),
-        });
+        return Some(Known { currency: Some("USD"), ..Known::usd(r(remaining, 4), used.map(|v| r(v, 4)), limit.map(|v| r(v, 4)), "local-budget".into()) });
     }
     if let (Some(limit), Some(used)) = (limit, used) {
-        return Some(Known {
-            remaining_usd: Some(r((limit - used).max(0.0), 4)),
-            used_usd: Some(r(used, 4)),
-            limit_usd: Some(r(limit, 4)),
-            source: "local-budget".into(),
-        });
+        return Some(Known { currency: Some("USD"), ..Known::usd(r((limit - used).max(0.0), 4), Some(r(used, 4)), Some(r(limit, 4)), "local-budget".into()) });
     }
     let balance = provider.get("balance").filter(|b| truthy(Some(b)) && b.is_object())?;
     let remaining = nn(first(balance, &["remainingUsd", "remaining_usd", "balanceUsd", "balance_usd"]))?;
@@ -229,7 +236,7 @@ pub fn local_budget(provider: &Value) -> Option<Known> {
         s if !s.is_empty() => s,
         _ => "configured-balance".into(),
     };
-    Some(Known { remaining_usd: Some(r(remaining, 4)), used_usd: None, limit_usd: None, source })
+    Some(Known { currency: Some("USD"), ..Known::usd(r(remaining, 4), None, None, source) })
 }
 
 fn snapshot_source(snapshot: Option<&Value>, own: Option<&Value>) -> String {
@@ -243,16 +250,25 @@ fn snapshot_source(snapshot: Option<&Value>, own: Option<&Value>) -> String {
 
 pub fn snapshot_remaining(snapshot: Option<&Value>) -> Option<Known> {
     let balance = snapshot.and_then(|s| s.get("balance"));
-    let remaining = balance.and_then(|b| nn(first(b, &["remainingUsd", "remaining_usd"])));
-    if let (Some(remaining), Some(balance)) = (remaining, balance) {
-        let used = nn(first(balance, &["usedUsd", "used_usd"]));
-        let limit = nn(first(balance, &["limitUsd", "limit_usd"]));
-        return Some(Known {
-            remaining_usd: Some(r(remaining, 4)),
-            used_usd: used.map(|v| r(v, 4)),
-            limit_usd: limit.map(|v| r(v, 4)),
-            source: snapshot_source(snapshot, balance.get("source")),
-        });
+    if let Some(balance) = balance {
+        let source = snapshot_source(snapshot, balance.get("source"));
+        if let Some(remaining) = nn(first(balance, &["remainingUsd", "remaining_usd"])) {
+            let used = nn(first(balance, &["usedUsd", "used_usd"]));
+            let limit = nn(first(balance, &["limitUsd", "limit_usd"]));
+            return Some(Known { currency: Some("USD"), ..Known::usd(r(remaining, 4), used.map(|v| r(v, 4)), limit.map(|v| r(v, 4)), source) });
+        }
+        if balance.get("currency").and_then(Value::as_str) == Some("CNY")
+            && let Some(remaining) = nn(balance.get("remainingAmount"))
+        {
+            return Some(Known {
+                remaining_usd: None,
+                remaining_amount: Some(r(remaining, 4)),
+                currency: Some("CNY"),
+                used_usd: None,
+                limit_usd: None,
+                source,
+            });
+        }
     }
     let source = snapshot_source(snapshot, None);
     let windows = normalise_windows(snapshot.and_then(|s| s.get("quotaWindows")), &source);
@@ -260,10 +276,8 @@ pub fn snapshot_remaining(snapshot: Option<&Value>) -> Option<Known> {
     if usd.len() == 1 {
         let own = clean(usd[0].get("source"));
         return Some(Known {
-            remaining_usd: usd[0].get("remainingUsd").and_then(Value::as_f64),
-            used_usd: None,
-            limit_usd: None,
-            source: if own.is_empty() { source } else { own },
+            currency: Some("USD"),
+            ..Known::usd(usd[0].get("remainingUsd").and_then(Value::as_f64).unwrap_or(0.0), None, None, if own.is_empty() { source } else { own })
         });
     }
     None
@@ -273,7 +287,17 @@ pub fn snapshot_usage(snapshot: Option<&Value>) -> Option<Known> {
     let balance = snapshot.and_then(|s| s.get("balance"))?;
     let used = nn(first(balance, &["usedUsd", "used_usd"]))?;
     let limit = nn(first(balance, &["limitUsd", "limit_usd"]));
-    Some(Known { remaining_usd: None, used_usd: Some(r(used, 4)), limit_usd: limit.map(|v| r(v, 4)), source: snapshot_source(snapshot, balance.get("source")) })
+    Some(Known {
+        currency: Some("USD"),
+        ..Known {
+            remaining_usd: None,
+            remaining_amount: None,
+            currency: None,
+            used_usd: Some(r(used, 4)),
+            limit_usd: limit.map(|v| r(v, 4)),
+            source: snapshot_source(snapshot, balance.get("source")),
+        }
+    })
 }
 
 pub struct TokenUsage {
@@ -341,6 +365,7 @@ fn provider_description(id: &str, group: &str) -> &'static str {
         "deepseek" => "DeepSeek API billing",
         "gemini" => "Gemini API billing",
         "xai" => "xAI API billing",
+        "stepfun" => "StepFun API billing",
         "mixdog-local" => "Mixdog Local Provider",
         _ if group == "local" => "Local provider",
         _ if group == "oauth" => "Subscription quota",
@@ -374,6 +399,8 @@ fn api_unavailable_detail(id: &str, snapshot: Option<&Value>) -> String {
         "xai" => "xAI balance needs XAI_MANAGEMENT_API_KEY and XAI_TEAM_ID".into(),
         "deepseek" if !message.is_empty() => format!("DeepSeek balance unavailable: {message}"),
         "deepseek" => "DeepSeek balance unavailable".into(),
+        "stepfun" if !message.is_empty() => message,
+        "stepfun" => "StepFun account balance is unavailable.".into(),
         _ if !message.is_empty() => message,
         _ => "Usage not exposed".into(),
     }
@@ -388,8 +415,9 @@ fn text_of(row: &Row, key: &str) -> String {
 }
 
 pub fn apply_api_unavailable(row: &mut Row, id: &str, snapshot: Option<&Value>) {
-    set(row, "status", "hidden");
-    set(row, "source", if snapshot_unavailable(snapshot).is_some() { "provider-api-unavailable" } else { "provider-hidden" });
+    let unavailable = id == "stepfun" || snapshot_unavailable(snapshot).is_some();
+    set(row, "status", if id == "stepfun" { "unavailable" } else { "hidden" });
+    set(row, "source", if unavailable { if id == "stepfun" { "stepfun-unavailable" } else { "provider-api-unavailable" } } else { "provider-hidden" });
     set(row, "sourceLabel", "unavailable");
     set(row, "primary", "-");
     set(row, "detail", api_unavailable_detail(id, snapshot));
@@ -482,13 +510,46 @@ fn provider_rank(row: &Row) -> f64 {
         "deepseek" => 70.0,
         "gemini" => 80.0,
         "xai" => 90.0,
+        "stepfun" => 95.0,
         "mixdog-local" => 100.0,
         _ => 900.0,
     }
 }
 
+fn money_in(value: f64, currency: &str) -> String {
+    let symbol = if currency == "CNY" { "¥" } else { "$" };
+    let formatted = if currency == "CNY" {
+        to_fixed(value, STEPFUN_AMOUNT_DIGITS)
+    } else if value == 0.0 {
+        "0".to_owned()
+    } else if value >= 10.0 {
+        to_fixed(value, 0)
+    } else if value >= 1.0 {
+        to_fixed(value, 2)
+    } else if value >= 0.01 {
+        to_fixed(value, 3)
+    } else {
+        to_fixed(value, 4)
+    };
+    format!("{symbol}{formatted}")
+}
+
 pub fn apply_known_remaining(row: &mut Row, known: &Known, estimated: bool) {
+    if let Some(remaining) = known.remaining_amount.filter(|_| known.currency == Some("CNY")) {
+        set(row, "remainingUsd", Value::Null);
+        set(row, "remainingAmount", n(remaining));
+        set(row, "currency", json!("CNY"));
+        set(row, "status", if estimated { "estimated" } else { "ok" });
+        set(row, "source", if known.source.is_empty() { "provider-api".to_owned() } else { known.source.clone() });
+        set(row, "sourceLabel", if estimated { "local budget" } else { "API" });
+        set(row, "primary", money_in(remaining, "CNY"));
+        set(row, "detail", known.source.clone());
+        set(row, "includeInTotal", false);
+        set(row, "totalBucket", Value::Null);
+        return;
+    }
     let Some(remaining) = known.remaining_usd else { return };
+    set(row, "currency", json!("USD"));
     set(row, "remainingUsd", n(remaining));
     if let Some(used) = known.used_usd {
         set(row, "usedUsd", n(used));
@@ -500,7 +561,7 @@ pub fn apply_known_remaining(row: &mut Row, known: &Known, estimated: bool) {
     let source = if known.source.is_empty() { if estimated { "local-budget" } else { "provider-api" }.to_owned() } else { known.source.clone() };
     set(row, "source", source.clone());
     set(row, "sourceLabel", if estimated { "local budget" } else { "API" });
-    set(row, "primary", money(remaining));
+    set(row, "primary", money_in(remaining, "USD"));
     let detail = match (nn(row.get("limitUsd")), nn(row.get("usedUsd"))) {
         (Some(limit), Some(used)) if !row["limitUsd"].is_null() && !row["usedUsd"].is_null() => {
             format!("{} / {} used", money(used), money(limit))
@@ -713,7 +774,14 @@ async fn api_snapshot(sources: &dyn UsageSources, provider: &str, refresh: bool)
     if !refresh && cached.is_some() {
         return cached;
     }
-    sources.fetch_api(provider, refresh).await.unwrap_or(cached)
+    match sources.fetch_api(provider, refresh).await {
+        Ok(fresh) => fresh,
+        Err(message) if provider == "stepfun" => Some(json!({
+            "source": "stepfun-unavailable",
+            "unavailable": { "message": message }
+        })),
+        Err(_) => cached,
+    }
 }
 
 /// A dashboard request: what `createUsageDashboard` reads of its options.
@@ -730,10 +798,20 @@ fn refresh_scope(options: &DashboardOptions) -> Option<HashSet<String>> {
     (!ids.is_empty()).then_some(ids)
 }
 
-async fn api_provider_row(item: &Value, providers: &Value, preview: bool, refresh: bool, sources: &dyn UsageSources) -> Row {
+async fn api_provider_row(item: &Value, providers: &Value, preview: bool, refresh: bool, sources: &dyn UsageSources, now_ms: i64) -> Row {
     let id = item.get("id").and_then(Value::as_str).unwrap_or("");
     let provider_cfg = providers.get(id).cloned().unwrap_or_else(|| json!({}));
     let mut row = base_row(item, "api", &provider_cfg);
+    if id == "stepfun"
+        && let Some(status) = mixdog_ai::providers::stepfun_peak::stepfun_peak_status_at(
+            "stepfun",
+            "step-5",
+            provider_cfg.get("baseURL").and_then(Value::as_str),
+            u64::try_from(now_ms).unwrap_or_default(),
+        )
+    {
+        set(&mut row, "peak", status.to_value());
+    }
     let authenticated = row["authenticated"] == Value::Bool(true);
     set(&mut row, "status", if authenticated { "checking" } else { "missing" });
     set(&mut row, "source", if authenticated { "checking" } else { "not-configured" });
@@ -766,7 +844,7 @@ async fn apply_api_snapshot(row: &mut Row, id: &str, provider_cfg: &Value, refre
     let source = snapshot_source(snapshot, None);
     let windows = snapshot.and_then(|s| s.get("quotaWindows")).filter(|w| !w.is_null());
     let normalised = normalise_windows(windows, &source);
-    let estimated = local_budget(provider_cfg);
+    let estimated = (id != "stepfun").then(|| local_budget(provider_cfg)).flatten();
     set(row, "updatedAt", num_or(snapshot.and_then(|s| s.get("cachedAt")), None).map_or(Value::Null, n));
     set_credential_stamp(row, snapshot);
     if let Some(known) = &known {
@@ -787,6 +865,7 @@ async fn apply_api_snapshot(row: &mut Row, id: &str, provider_cfg: &Value, refre
     }
     if row["includeInTotal"] != Value::Bool(true)
         && !has_quota
+        && id != "stepfun"
         && let Some(estimated) = local_budget(provider_cfg)
     {
         apply_known_remaining(row, &estimated, true);
@@ -880,7 +959,7 @@ pub async fn create_usage_dashboard(
     let (api, oauth) = (list("api"), list("oauth"));
     let api_rows = futures::future::join_all(api.iter().map(|item| {
         let id = item.get("id").and_then(Value::as_str).unwrap_or("");
-        api_provider_row(item, &providers, options.preview, refresh_for(id), sources)
+        api_provider_row(item, &providers, options.preview, refresh_for(id), sources, checked_at)
     }));
     let oauth_rows = futures::future::join_all(oauth.iter().map(|item| {
         let id = item.get("id").and_then(Value::as_str).unwrap_or("");

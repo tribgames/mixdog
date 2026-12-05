@@ -12,7 +12,7 @@ struct ApiProvider {
     url: Option<&'static str>,
 }
 
-const API_PROVIDERS: [ApiProvider; 7] = [
+const API_PROVIDERS: [ApiProvider; 8] = [
     ApiProvider { id: "openrouter", name: "OpenRouter", env: Some("OPENROUTER_API_KEY"), url: Some("https://openrouter.ai/keys") },
     ApiProvider { id: "openai", name: "OpenAI API", env: Some("OPENAI_API_KEY"), url: Some("https://platform.openai.com/api-keys") },
     ApiProvider { id: "anthropic", name: "Anthropic API", env: Some("ANTHROPIC_API_KEY"), url: Some("https://console.anthropic.com/settings/keys") },
@@ -20,6 +20,7 @@ const API_PROVIDERS: [ApiProvider; 7] = [
     ApiProvider { id: "vertex-ai", name: "Vertex AI", env: None, url: None },
     ApiProvider { id: "deepseek", name: "DeepSeek API", env: Some("DEEPSEEK_API_KEY"), url: Some("https://platform.deepseek.com/api_keys") },
     ApiProvider { id: "xai", name: "xAI API", env: Some("XAI_API_KEY"), url: Some("https://console.x.ai") },
+    ApiProvider { id: "stepfun", name: "StepFun", env: Some("STEPFUN_API_KEY"), url: Some("https://platform.stepfun.com") },
 ];
 
 /// `AGENT_PROVIDER_ENV` (`shared/provider-api-key.mjs`): the variable each key-based provider
@@ -32,6 +33,7 @@ fn declared_env(id: &str) -> Option<&'static str> {
         "deepseek" => Some("DEEPSEEK_API_KEY"),
         "xai" => Some("XAI_API_KEY"),
         "openrouter" => Some("OPENROUTER_API_KEY"),
+        "stepfun" => Some("STEPFUN_API_KEY"),
         _ => None,
     }
 }
@@ -325,6 +327,12 @@ fn api_provider_setup(world: &dyn SetupWorld, p: &ApiProvider, providers: &Value
         ("status", json!(credential.status)),
         ("detail", row_issue.map_or(credential.detail, |issue| issue["message"].clone())),
     ]);
+    if p.id == "stepfun" {
+        fields.push(("baseURL", json!(text(configured.get("baseURL")).unwrap_or_else(|| mixdog_ai::providers::stepfun::DEFAULT_BASE_URL.to_owned()))));
+        let policy =
+            configured.get("peakPolicy").and_then(|value| mixdog_ai::providers::stepfun_peak::StepFunPeakPolicy::parse(value).ok()).unwrap_or_default();
+        fields.push(("peakPolicy", policy.to_value()));
+    }
     push_source(&mut fields, credential.source);
     api_row(p, fields)
 }

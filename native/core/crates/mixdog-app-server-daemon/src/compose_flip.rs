@@ -4614,13 +4614,26 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
         .map_err(|_| ComposeError::AlreadyBound("session facts"))?;
     // The quota resume timer, plain build order after the directory. `start()` is Node's `startQuotaResume` boot step (daemon.mjs:1132); `stop()` runs on the
     // session-service stop path, before the store's token is cancelled. Kept in `Real`: a block-local one was dropped at the end of its block.
-    let quota_usage: Arc<dyn mixdog_core_session::session::quota_resume_host::QuotaUsage> =
-        Arc::new(mixdog_core::run_host::quota_usage::ProviderQuotaUsable::new(
+    let quota_config = config.clone();
+    let quota_peak_config = config.clone();
+    let quota_usage: Arc<dyn mixdog_core_session::session::quota_resume_host::QuotaUsage> = Arc::new(
+        mixdog_core::run_host::quota_usage::ProviderQuotaUsable::new(
             process.env.clone(),
             Arc::new(mixdog_core::run_host::quota_channel::HostQuotaChannel::new(b.host.clone())),
             Arc::new(mixdog_core::run_host::quota_usage::UsageReadings { store: account_store.clone(), usage: oauth_usage.clone() }),
             now_ms.clone(),
-        ));
+        )
+        .with_stepfun_base_url(Arc::new(move || {
+            quota_config
+                .agent()
+                .get("providers")
+                .and_then(|providers| providers.get("stepfun"))
+                .and_then(|entry| entry.get("baseURL"))
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned)
+        }))
+        .with_stepfun_peak_mode(Arc::new(move || mixdog_ai::providers::stepfun_peak::StepFunPeakPolicy::from_config(&quota_peak_config.agent()).mode)),
+    );
     let resume_timer = Arc::new(mixdog_core_session::session::quota_resume_scheduler::QuotaResumeScheduler::new(
         quota_store.clone(),
         Arc::new(mixdog_core_session::session::quota_resume_host::SessionResumeHost::new(directory.clone(), quota_usage)),
@@ -5672,20 +5685,44 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
     }))?;
     // wp-ai-admin `RouteService` (EffortTuning): the route cell, the adapter the cell's writer applies through (the one bound `late_route_session`), the live route writer
     // and the follow-the-thread route. `usage` is `ProviderUsageSources` (`StatuslineUsage`), whose api-key lookups need the api-key store and `ApiUsageService`.
+    let usage_config = config.clone();
     let usage_sources = mixdog_core_domains::domains::ai_account::usage::sources::ProviderUsageSources::new(
         oauth_usage.clone(),
         registry.clone(),
         account_store.clone(),
-        Arc::new(mixdog_ai::service::api_usage::ApiUsageService::new(
-            Arc::new(mixdog_ai::service::usage_ports::RoutedUsageHttp::following(http_send.clone())), // bare `fetch` follows redirects
-            media_keys.clone(), // the registry's one `ApiKeyStore` (builder_env.keys), never a second one
-            process.vault.clone(),
-            process.env.clone(),
-            credential_io,
-            b.data_dir.clone(),
-            now_ms.clone(),
-        )),
+        Arc::new(
+            mixdog_ai::service::api_usage::ApiUsageService::new(
+                Arc::new(mixdog_ai::service::usage_ports::RoutedUsageHttp::following(http_send.clone())), // bare `fetch` follows redirects
+                media_keys.clone(), // the registry's one `ApiKeyStore` (builder_env.keys), never a second one
+                process.vault.clone(),
+                process.env.clone(),
+                credential_io,
+                b.data_dir.clone(),
+                now_ms.clone(),
+            )
+            .with_stepfun_base_url(Arc::new(move || {
+                usage_config
+                    .agent()
+                    .get("providers")
+                    .and_then(|p| p.get("stepfun"))
+                    .and_then(|p| p.get("baseURL"))
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_owned)
+            })),
+        ),
     );
+    b.catalog.bind_stepfun_base_url(Arc::new({
+        let usage_config = config.clone();
+        move || {
+            usage_config
+                .agent()
+                .get("providers")
+                .and_then(|p| p.get("stepfun"))
+                .and_then(|p| p.get("baseURL"))
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned)
+        }
+    }));
     // The boot's scheduleStatuslineUsageWarmup() (session.mjs:125): it prepares the live Main route's OAuth provider and refreshes its usage reading.
     statusline_warmup
         .bind(

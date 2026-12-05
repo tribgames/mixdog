@@ -2494,6 +2494,15 @@ crate::client_request_definitions! {
         mutation: op(Account),
         origins: [Local, Ssh, Relay],
     },
+    /// Today's session configure action `setStepFunPeakPolicy`.
+    AccountSetStepFunPeakPolicy => "account/setStepFunPeakPolicy" {
+        params: AccountSetStepFunPeakPolicyParams,
+        result: JsonValue,
+        scope: thread_or_none(thread_id),
+        class: C2,
+        mutation: op(Account),
+        origins: [Local, Ssh, Relay],
+    },
     /// Today's session configure action `saveCustomProvider`.
     AccountSaveCustomProvider => "account/saveCustomProvider" {
         params: AccountSaveCustomProviderParams,

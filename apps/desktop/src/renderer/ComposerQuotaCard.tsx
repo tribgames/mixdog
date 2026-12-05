@@ -3,11 +3,11 @@ import { useQuotaRemaining } from './ComposerIsland';
 import { t } from './i18n';
 import { MxIcon } from './MxIcon';
 import { quotaResetLabel } from './quota-continue';
-
 /** The provider's quota ran out and stopped the latest turn. */
 export type ComposerQuotaCardModel = {
   /** What stopped the turn; absent means an exhausted quota. */
   kind?: 'quota_exhausted' | 'entitlement' | 'billing';
+  peakReason?: 'stepfun_peak_paused';
   /** Epoch ms the quota resets; null when unknown. */
   resetAt: number | null;
   /** The exhausted provider sends from a manually picked account and has
@@ -22,7 +22,7 @@ export type ComposerQuotaCardModel = {
   onResume?(): void;
 };
 
-function stopCopy(card: ComposerQuotaCardModel): { title: string; guidance: string } {
+function stopCopy(card: ComposerQuotaCardModel, time: string): { title: string; guidance: string } {
   if (card.kind === 'entitlement') {
     return {
       title: t('Not included in your plan'),
@@ -33,6 +33,12 @@ function stopCopy(card: ComposerQuotaCardModel): { title: string; guidance: stri
     return {
       title: t('Out of credits or at spend limit'),
       guidance: t('Check your billing with the provider, then try again.'),
+    };
+  }
+  if (card.peakReason === 'stepfun_peak_paused') {
+    return {
+      title: t('Paused for peak hours — resumes at {{time}}', { time }),
+      guidance: t("Switch to another provider's model to continue now"),
     };
   }
   return {
@@ -89,7 +95,7 @@ export function ComposerQuotaCard({ card }: { card: ComposerQuotaCardModel }) {
   const remaining = useQuotaRemaining(card.resetAt);
   const time = card.resetAt === null ? '' : quotaResetLabel(card.resetAt);
   const resumeNow = Boolean(card.onResume && !card.reserved);
-  const { title, guidance: stopGuidance } = stopCopy(card);
+  const { title, guidance: stopGuidance } = stopCopy(card, time);
   const { guidance, buttonLabel, buttonIcon, buttonAction } = resumeCopy(card, time, stopGuidance);
   const guidanceId = useId();
   const guideRef = useRef<HTMLSpanElement>(null);

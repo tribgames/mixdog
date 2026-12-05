@@ -1,5 +1,6 @@
 import type { DesktopApi, DesktopModelOption } from '../shared/contract';
 import { agentRouteFields, normalizedProviderModels } from '../shared/desktop-transcript-limits';
+import { normalizedStepFunPeakStatus } from '../shared/stepfun-peak';
 import { catalogStorageKey, catalogStorageScope } from './catalog-storage-scope';
 import { isSshConnectionWindow } from './desktop-connection';
 import { requireDesktopProviders } from './desktop-provider-retry';
@@ -72,10 +73,12 @@ function modelOption(value: unknown): DesktopModelOption | null {
   const provider = String(option.provider || '').trim();
   const model = String(option.model || '').trim();
   if (!provider || !model) return null;
+  const peak = normalizedStepFunPeakStatus(option.peak);
   return {
     provider,
     model,
     display: String(option.display || model).trim() || model,
+    ...(peak ? { peak } : {}),
     ...(typeof option.created === 'number' && Number.isFinite(option.created) ? { created: option.created } : {}),
     ...(typeof option.releaseDate === 'string' ? { releaseDate: option.releaseDate } : {}),
     ...(typeof option.contextWindow === 'number' && Number.isFinite(option.contextWindow)
@@ -120,6 +123,9 @@ export function readCachedModelCatalog(): CachedModelCatalog {
     const models = Array.isArray(cached.models)
       ? cached.models
           .map(modelOption)
+          .map((entry) =>
+            entry?.peak?.active && entry.peak ? { ...entry, peak: { ...entry.peak, active: false, endsAt: null } } : entry
+          )
           .filter((entry): entry is DesktopModelOption => entry !== null)
           .slice(0, MODEL_CATALOG_LIMIT)
       : [];
@@ -357,7 +363,12 @@ export function fetchProviderModels(
     resolve(api.listProviderModels!({ quick, ...(force ? { force: true } : {}) }))
   );
   const request = issued.then((value) => {
-    const models: DesktopModelOption[] = Array.isArray(value) ? value : [];
+    const models: DesktopModelOption[] = Array.isArray(value)
+      ? value.map((entry) => {
+          const peak = normalizedStepFunPeakStatus(record(entry).peak);
+          return peak ? { ...entry, peak } : entry;
+        })
+      : [];
     if (
       PROVIDER_MODEL_FETCHES.get(api) === state &&
       state.requestId === requestId &&

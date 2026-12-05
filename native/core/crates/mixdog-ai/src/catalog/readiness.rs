@@ -193,7 +193,7 @@ fn asked_providers(requested: &Map<String, Value>) -> Vec<(String, Value)> {
     asked
 }
 
-const API_PROVIDER_IDS: [&str; 8] = ["openrouter", "openai", "anthropic", "gemini", "vertex-ai", "deepseek", "xai", "mixdog-local"];
+const API_PROVIDER_IDS: [&str; 9] = ["openrouter", "openai", "anthropic", "gemini", "vertex-ai", "deepseek", "xai", "stepfun", "mixdog-local"];
 
 const OAUTH_PROVIDER_IDS: [&str; 10] = [
     "openai-oauth",
@@ -426,7 +426,7 @@ mod tests {
         }});
         let on = |_: &str| true;
         let off = |_: &str| false;
-        for id in ["openai", "xai", "vertex-ai", "mixdog-local", " anthropic ", "anthropic-oauth", "cursor-oauth", uuid] {
+        for id in ["openai", "xai", "vertex-ai", "stepfun", "mixdog-local", " anthropic ", "anthropic-oauth", "cursor-oauth", uuid] {
             assert!(is_known_provider(id, &config, &on), "{id}");
         }
         assert!(!is_known_provider("cursor-oauth", &config, &off));

@@ -750,6 +750,7 @@ pub static INVENTORY: &[(InventoryList, &str, Target)] = &[
     (InventoryList::Actions, "setLeadAppearance", Target::Method("agent/setLeadAppearance")),
     (InventoryList::Actions, "setBotOrder", Target::Method("config/setBotOrder")),
     (InventoryList::Actions, "setRoute", Target::Method("route/set")),
+    (InventoryList::Actions, "setStepFunPeakPolicy", Target::Method("account/setStepFunPeakPolicy")),
     (InventoryList::Actions, "setScheduleEnabled", Target::Method("channel/setScheduleEnabled")),
     (InventoryList::Actions, "setWebSearchRoute", Target::Method("config/setWebSearchRoute")),
     (InventoryList::Actions, "setSystemShell", Target::Method("config/setSystemShell")),

@@ -37,6 +37,7 @@ const CAPABILITIES: &[(&str, &str, &[&str])] = &[
     ("account/saveCustomProviderKey", "saveCustomProviderKey", &["providerId", "secret"]),
     ("account/saveOpenAIUsageSessionKey", "saveOpenAIUsageSessionKey", &["secret"]),
     ("account/saveProviderApiKey", "saveProviderApiKey", &["providerId", "secret"]),
+    ("account/setStepFunPeakPolicy", "setStepFunPeakPolicy", &["policy"]),
     ("account/testCustomProvider", "testCustomProvider", &["input"]),
     ("account/updateCustomProviderModel", "updateCustomProviderModel", &["providerId", "modelId", "patch"]),
     ("account/updateProviderAccounts", "updateProviderAccounts", &["providerId", "change"]),

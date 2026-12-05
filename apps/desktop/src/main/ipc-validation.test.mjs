@@ -708,6 +708,16 @@ test('prompt content validates image and file parts and keeps their canonical fo
   );
 });
 
+test('StepFun accepts a base URL update without replacing the key', () => {
+  const save = (args) => requiredDesktopCapabilityRequest({ capability: 'saveProviderApiKey', args });
+  assert.deepEqual(save(['stepfun', '', { baseURL: 'https://api.stepfun.com/v1/' }]).args, ['stepfun', '', { baseURL: 'https://api.stepfun.com/v1/' }]);
+  assert.deepEqual(save(['stepfun', 'key', { baseURL: 'https://api.stepfun.ai/step_plan/v1' }]).args, ['stepfun', 'key', { baseURL: 'https://api.stepfun.ai/step_plan/v1' }]);
+  assert.throws(() => save(['stepfun', '', { baseURL: 'https://example.com/v1' }]), /Unsupported StepFun base URL/);
+  assert.throws(() => save(['stepfun', '', { baseURL: 'https://api.stepfun.ai/v1//' }]), /Unsupported StepFun base URL/);
+  assert.deepEqual(save(['stepfun', 'key', {}]).args, ['stepfun', 'key', {}]);
+  assert.throws(() => save(['stepfun', '', {}]), /provider secret is invalid/);
+});
+
 test('Vertex AI provider settings are checked at the capability boundary', () => {
   const save = (args) => requiredDesktopCapabilityRequest({ capability: 'saveProviderApiKey', args });
   assert.deepEqual(save(['vertex-ai', '', { authMode: 'adc' }]).args, ['vertex-ai', '', { authMode: 'adc' }]);

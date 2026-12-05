@@ -319,6 +319,16 @@ impl HopSession for SessionHop {
         RouteSession::rebuild_tool_surface(&*self.adapter, &self.handle.id, provider).await
     }
 
+    async fn cancel_quota_resume(&self) -> Result<(), PortError> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        self.handle
+            .inbox
+            .send(crate::session::actor::Inbox::QuotaCancelled { tx })
+            .await
+            .map_err(|_| PortError::Failed { capability: "route".into(), message: "the session closed".into() })?;
+        rx.await.map_err(|_| PortError::Failed { capability: "route".into(), message: "the session closed".into() })
+    }
+
     async fn restore_header(&self, previous: Header) -> Result<(), PortError> {
         self.adapter.restore_header(&self.handle.id, previous).await
     }

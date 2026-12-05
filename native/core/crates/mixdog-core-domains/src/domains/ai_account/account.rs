@@ -309,6 +309,7 @@ impl AccountService {
                 admin.save_provider_api_key(provider, str_param(params, "secret"), &options_of(params)).await.map_err(into)?;
                 ok
             }
+            "account/setStepFunPeakPolicy" => admin.set_stepfun_peak_policy(params.get("policy").unwrap_or(&Value::Null)).await.map_err(into)?,
             "account/saveCustomProvider" => self.custom.save(params["input"].clone(), body_lone_units).await.map_err(into)?,
             "account/saveCustomProviderKey" => self.custom.save_key(provider, &params["secret"]).await.map_err(into)?,
             "account/removeCustomProvider" => self.custom.remove(provider).await.map_err(into)?,
@@ -397,6 +398,7 @@ impl DomainService for AccountService {
             "account/forgetProviderAuth",
             "account/updateProviderAccounts",
             "account/saveProviderApiKey",
+            "account/setStepFunPeakPolicy",
             "account/saveCustomProvider",
             "account/saveCustomProviderKey",
             "account/removeCustomProvider",
