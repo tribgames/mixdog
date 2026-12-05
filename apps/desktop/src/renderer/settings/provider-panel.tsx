@@ -1,5 +1,5 @@
 import { ExternalLink, Plus } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { Fragment, useEffect, useRef, useState } from 'react';
 
 import { isSshConnectionWindow } from '../desktop-connection';
 import { t } from '../i18n';
@@ -489,8 +489,8 @@ export function ProvidersPanel({ api, data, pending, run, confirm }: PanelContex
   const setup = record(data.providerSetup);
   const { custom: customProviders, otherApi: otherApiProviders, oauth: oauthProviders } = providerPageGroups(setup);
   const busy = Boolean(pending);
-  // The one API-key row whose key form is open.
-  const [openKeyId, setOpenKeyId] = useState<string | null>(null);
+  const [openProvider, setOpenProvider] = useState<{ id: string; view: 'key' | 'settings' } | null>(null);
+  const openKeyId = openProvider?.view === 'key' ? openProvider.id : null;
   const [savedStepFunBaseURL, setSavedStepFunBaseURL] = useState<{ url: string; previous: string | null } | null>(null);
   const stepfunProvider = otherApiProviders.find((provider) => provider.id === 'stepfun');
   const stepfunBaseURL = typeof stepfunProvider?.baseURL === 'string' ? stepfunProvider.baseURL : null;
@@ -508,7 +508,7 @@ export function ProvidersPanel({ api, data, pending, run, confirm }: PanelContex
   const openKeyForm = (id: string) => {
     pendingFocus.current = { id, target: 'key' };
     setVertexMode(null);
-    setOpenKeyId(id);
+    setOpenProvider({ id, view: 'key' });
   };
   // Vertex AI's authentication mode: the open form's chosen one, else the saved one.
   const vertexModeFor = (provider: RecordValue) => {
@@ -527,7 +527,7 @@ export function ProvidersPanel({ api, data, pending, run, confirm }: PanelContex
   const closeKeyForm = (id: string) => {
     if (openKeyId !== id) return;
     pendingFocus.current = { id, target: 'connect' };
-    setOpenKeyId(null);
+    setOpenProvider(null);
   };
   useEffect(() => {
     const next = pendingFocus.current;
@@ -546,96 +546,117 @@ export function ProvidersPanel({ api, data, pending, run, confirm }: PanelContex
     return status || (provider.authenticated ? 'Connected' : 'Not connected');
   };
   const renderApiProvider = (provider: RecordValue) => (
-    <ResourceRow
-      key={String(provider.id)}
-      title={providerLabel(provider)}
-      // Where the effective key comes from (a private file when there is no OS
-      // keychain, or an environment variable) is shown as the row's secondary text.
-      meta={rowMeta(provider)}
-      status={providerStatus(provider)}
-      actions={
-        <>
-          {!provider.authenticated && openKeyId !== String(provider.id) && (
-            <button
-              type="button"
-              className="settings-action"
-              data-provider-connect={String(provider.id)}
-              disabled={busy}
-              onClick={() => openKeyForm(String(provider.id))}
-            >
-              {t('Connect')}
-            </button>
-          )}
-          {provider.authenticated && provider.id === 'stepfun' && openKeyId !== String(provider.id) && (
-            <ActionButton disabled={busy} onClick={() => openKeyForm(String(provider.id))}>
-              {t('Edit')}
-            </ActionButton>
-          )}
-          {typeof provider.url === 'string' &&
-            /^https:\/\//.test(provider.url) &&
-            (provider.authenticated || openKeyId === String(provider.id)) && (
-              <ActionButton disabled={busy} onClick={() => openKeyConsole(String(provider.url))}>
-                {provider.authenticated ? `${t('API keys')} ↗` : t('Get API key ↗')}
+    <Fragment key={String(provider.id)}>
+      <ResourceRow
+        title={providerLabel(provider)}
+        // Where the effective key comes from (a private file when there is no OS
+        // keychain, or an environment variable) is shown as the row's secondary text.
+        meta={rowMeta(provider)}
+        status={providerStatus(provider)}
+        actions={
+          <>
+            {!provider.authenticated && openKeyId !== String(provider.id) && (
+              <button
+                type="button"
+                className="settings-action"
+                data-provider-connect={String(provider.id)}
+                disabled={busy}
+                onClick={() => openKeyForm(String(provider.id))}
+              >
+                {t('Connect')}
+              </button>
+            )}
+            {provider.authenticated && provider.id === 'stepfun' && openKeyId !== String(provider.id) && (
+              <ActionButton disabled={busy} onClick={() => openKeyForm(String(provider.id))}>
+                {t('Edit')}
               </ActionButton>
             )}
-          {openKeyId === String(provider.id) && provider.id === 'stepfun' && (
-            <ApiKeyForm
-              provider={provider}
-              savedBaseURL={savedStepFunBaseURL?.url}
-              busy={busy}
-              run={run}
-              onSaved={(options) => {
-                if (options?.baseURL) {
-                  setSavedStepFunBaseURL({
-                    url: options.baseURL,
-                    previous: typeof provider.baseURL === 'string' ? provider.baseURL : null,
-                  });
+            {provider.authenticated && provider.id === 'stepfun' && (
+              <button
+                type="button"
+                className="settings-action"
+                disabled={busy}
+                aria-expanded={openProvider?.id === provider.id && openProvider.view === 'settings'}
+                onClick={() =>
+                  setOpenProvider((current) =>
+                    current && current.id === provider.id && current.view === 'settings'
+                      ? null
+                      : { id: String(provider.id), view: 'settings' }
+                  )
                 }
-              }}
-              onClose={() => closeKeyForm(String(provider.id))}
-            />
-          )}
-          {!provider.authenticated && openKeyId === String(provider.id) && provider.id === 'vertex-ai' && (
-            <VertexKeyForm
-              provider={provider}
-              mode={vertexModeFor(provider)}
-              busy={busy}
-              run={run}
-              onMode={setVertexMode}
-              onClose={() => closeKeyForm(String(provider.id))}
-            />
-          )}
-          {!provider.authenticated &&
-            openKeyId === String(provider.id) &&
-            provider.id !== 'vertex-ai' &&
-            provider.id !== 'stepfun' && (
-              <ApiKeyForm provider={provider} busy={busy} run={run} onClose={() => closeKeyForm(String(provider.id))} />
+              >
+                {t('Settings')}
+              </button>
             )}
-          {/* A gcloud login that stopped working can still be switched off. */}
-          {Boolean(
-            provider.stored ||
-              (!provider.env && provider.authenticated) ||
-              (provider.authMode === VERTEX_ADC && provider.enabled === true)
-          ) && (
-            <ActionButton
-              danger
-              disabled={busy}
-              onClick={() => {
-                confirm({
-                  title: t('Forget provider authentication?'),
-                  description: t('Remove the saved authentication for {{name}}.', { name: providerLabel(provider) }),
-                  confirmLabel: t('Forget'),
-                  danger: true,
-                  onConfirm: () => void run('forgetProviderAuth', [provider.id]),
-                });
-              }}
-            >
-              {t('Forget')}
-            </ActionButton>
-          )}
-        </>
-      }
-    />
+            {typeof provider.url === 'string' &&
+              /^https:\/\//.test(provider.url) &&
+              (provider.authenticated || openKeyId === String(provider.id)) && (
+                <ActionButton disabled={busy} onClick={() => openKeyConsole(String(provider.url))}>
+                  {provider.authenticated ? `${t('API keys')} ↗` : t('Get API key ↗')}
+                </ActionButton>
+              )}
+            {openKeyId === String(provider.id) && provider.id === 'stepfun' && (
+              <ApiKeyForm
+                provider={provider}
+                savedBaseURL={savedStepFunBaseURL?.url}
+                busy={busy}
+                run={run}
+                onSaved={(options) => {
+                  if (options?.baseURL) {
+                    setSavedStepFunBaseURL({
+                      url: options.baseURL,
+                      previous: typeof provider.baseURL === 'string' ? provider.baseURL : null,
+                    });
+                  }
+                }}
+                onClose={() => closeKeyForm(String(provider.id))}
+              />
+            )}
+            {!provider.authenticated && openKeyId === String(provider.id) && provider.id === 'vertex-ai' && (
+              <VertexKeyForm
+                provider={provider}
+                mode={vertexModeFor(provider)}
+                busy={busy}
+                run={run}
+                onMode={setVertexMode}
+                onClose={() => closeKeyForm(String(provider.id))}
+              />
+            )}
+            {!provider.authenticated &&
+              openKeyId === String(provider.id) &&
+              provider.id !== 'vertex-ai' &&
+              provider.id !== 'stepfun' && (
+                <ApiKeyForm provider={provider} busy={busy} run={run} onClose={() => closeKeyForm(String(provider.id))} />
+              )}
+            {/* A gcloud login that stopped working can still be switched off. */}
+            {Boolean(
+              provider.stored ||
+                (!provider.env && provider.authenticated) ||
+                (provider.authMode === VERTEX_ADC && provider.enabled === true)
+            ) && (
+              <ActionButton
+                danger
+                disabled={busy}
+                onClick={() => {
+                  confirm({
+                    title: t('Forget provider authentication?'),
+                    description: t('Remove the saved authentication for {{name}}.', { name: providerLabel(provider) }),
+                    confirmLabel: t('Forget'),
+                    danger: true,
+                    onConfirm: () => void run('forgetProviderAuth', [provider.id]),
+                  });
+                }}
+              >
+                {t('Forget')}
+              </ActionButton>
+            )}
+          </>
+        }
+      />
+      {provider.id === 'stepfun' && provider.authenticated === true && openProvider?.id === provider.id && openProvider.view === 'settings' && (
+        <StepFunPeakSettings api={api} provider={provider} providerSetup={setup} />
+      )}
+    </Fragment>
   );
   const keychainIssue = record(setup.keychain);
   const keychainBlocked = typeof keychainIssue.message === 'string' && keychainIssue.message !== '';
@@ -676,7 +697,6 @@ export function ProvidersPanel({ api, data, pending, run, confirm }: PanelContex
         {otherApiProviders.map(renderApiProvider)}
         {otherApiProviders.length === 0 && <ListEmpty text={t('No API-key providers available.')} />}
       </Group>
-      {stepfunProvider && <StepFunPeakSettings api={api} provider={stepfunProvider} providerSetup={setup} />}
       <CustomProvidersSection providers={customProviders} loading={loading} run={run} confirm={confirm} busy={busy} />
       <QuotaAutoResumeToggle />
     </>
