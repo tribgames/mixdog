@@ -516,6 +516,7 @@ export interface DesktopModelParameterOption {
 
 export interface DesktopModelOption {
   provider: string;
+  peak?: import('./stepfun-peak').StepFunPeakStatus;
   model: string;
   display: string;
   created?: number;

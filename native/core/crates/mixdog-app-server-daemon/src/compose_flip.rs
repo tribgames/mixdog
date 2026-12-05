@@ -4614,13 +4614,26 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
         .map_err(|_| ComposeError::AlreadyBound("session facts"))?;
     // The quota resume timer, plain build order after the directory. `start()` is Node's `startQuotaResume` boot step (daemon.mjs:1132); `stop()` runs on the
     // session-service stop path, before the store's token is cancelled. Kept in `Real`: a block-local one was dropped at the end of its block.
-    let quota_usage: Arc<dyn mixdog_core_session::session::quota_resume_host::QuotaUsage> =
-        Arc::new(mixdog_core::run_host::quota_usage::ProviderQuotaUsable::new(
+    let quota_config = config.clone();
+    let quota_peak_config = config.clone();
+    let quota_usage: Arc<dyn mixdog_core_session::session::quota_resume_host::QuotaUsage> = Arc::new(
+        mixdog_core::run_host::quota_usage::ProviderQuotaUsable::new(
             process.env.clone(),
             Arc::new(mixdog_core::run_host::quota_channel::HostQuotaChannel::new(b.host.clone())),
             Arc::new(mixdog_core::run_host::quota_usage::UsageReadings { store: account_store.clone(), usage: oauth_usage.clone() }),
             now_ms.clone(),
-        ));
+        )
+        .with_stepfun_base_url(Arc::new(move || {
+            quota_config
+                .agent()
+                .get("providers")
+                .and_then(|providers| providers.get("stepfun"))
+                .and_then(|entry| entry.get("baseURL"))
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned)
+        }))
+        .with_stepfun_peak_mode(Arc::new(move || mixdog_ai::providers::stepfun_peak::StepFunPeakPolicy::from_config(&quota_peak_config.agent()).mode)),
+    );
     let resume_timer = Arc::new(mixdog_core_session::session::quota_resume_scheduler::QuotaResumeScheduler::new(
         quota_store.clone(),
         Arc::new(mixdog_core_session::session::quota_resume_host::SessionResumeHost::new(directory.clone(), quota_usage)),

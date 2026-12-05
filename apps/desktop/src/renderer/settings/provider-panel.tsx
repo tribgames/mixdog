@@ -32,6 +32,7 @@ import {
 } from './capability-data';
 import { desktopBridge, openExternalOn, openExternalUrl } from './desktop-bridge';
 import { emptyStateHost } from '../empty-state-host';
+import { StepFunPeakSettings } from './stepfun-peak-settings';
 
 export function preloadProviderPanel(api: PanelContext['api']): Promise<unknown> {
   return preloadCapabilitySettings(api).then((next) =>
@@ -675,6 +676,7 @@ export function ProvidersPanel({ api, data, pending, run, confirm }: PanelContex
         {otherApiProviders.map(renderApiProvider)}
         {otherApiProviders.length === 0 && <ListEmpty text={t('No API-key providers available.')} />}
       </Group>
+      {stepfunProvider && <StepFunPeakSettings api={api} provider={stepfunProvider} providerSetup={setup} />}
       <CustomProvidersSection providers={customProviders} loading={loading} run={run} confirm={confirm} busy={busy} />
       <QuotaAutoResumeToggle />
     </>

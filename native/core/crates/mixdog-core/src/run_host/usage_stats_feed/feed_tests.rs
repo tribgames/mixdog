@@ -312,6 +312,59 @@ async fn dashboard_feed_wakes_and_republishes_when_window_reset_elapses_without_
     awaiting(|| "the feed to exit cleanly when the writer drops".to_owned(), feed).await.unwrap();
 }
 
+#[test]
+fn dashboard_peak_boundary_is_the_exact_end_or_next_start() {
+    let now = Instant::now();
+    let active = json!({"rows":[{"id":"stepfun","peak":{"eligible":true,"active":true,"endsAt":1_796_616_000_000_i64,"nextStartAt":1_796_623_200_000_i64}}]});
+    let mut schedule = ResetSchedule::default();
+    assert_eq!(dashboard_peak_boundary(&active), Some(1_796_616_000_000));
+    assert_eq!(1_796_616_000_000_i64 - 1_796_605_200_000, 10_800_000);
+    let deadline = schedule.next_deadline(&active, 1_796_605_200_000, 1_796_605_200_000, now);
+    assert_eq!(schedule.known_peak_boundary, Some(1_796_616_000_000));
+    assert_eq!(deadline.expect("peak deadline").duration_since(now), Duration::from_secs(10_800));
+    let inactive = json!({"rows":[{"id":"stepfun","peak":{"eligible":true,"active":false,"endsAt":null,"nextStartAt":1_796_623_200_000_i64}}]});
+    let deadline = schedule.next_deadline(&inactive, 1_796_616_000_000, 1_796_616_000_000, now);
+    assert_eq!(schedule.known_peak_boundary, Some(1_796_623_200_000));
+    assert_eq!(deadline.expect("next peak deadline").duration_since(now), Duration::from_secs(7_200));
+}
+
+#[tokio::test(start_paused = true)]
+async fn dashboard_feed_refreshes_at_active_peak_end_and_the_next_peak_start() {
+    let _held = HeldClock::hold();
+    let started = Instant::now();
+    let base_ms: i64 = 1_796_605_200_000;
+    let clock: Clock = Arc::new(move || base_ms + i64::try_from((Instant::now() - started).as_millis()).unwrap());
+    let dashboard_at = |active: bool, ends_at: i64, next_start_at: i64| {
+        Ok(json!({"rows":[{"id":"stepfun","peak":{
+            "eligible":true,"active":active,"endsAt":if active {Some(ends_at)} else {None},"nextStartAt":next_start_at
+        }}]}))
+    };
+    let (source, mut reads) = scripted(vec![
+        dashboard_at(true, base_ms + 10_000, base_ms + 20_000),
+        dashboard_at(false, base_ms + 10_000, base_ms + 20_000),
+        dashboard_at(true, base_ms + 30_000, base_ms + 40_000),
+    ]);
+    let (publisher, mut published) = seen();
+    let (changed, changes) = super::changes();
+    let mut feed = tokio::spawn(run(Arc::downgrade(&source), DASHBOARD_KEY, changes, None, UsagePush::new(publisher, clock), DASHBOARD_INTERVAL));
+    inline_of(DASHBOARD_KEY, next("startup dashboard publication", &mut published, &mut feed).await);
+    assert_eq!(began(&mut reads), 1);
+    tokio::time::advance(Duration::from_secs(9)).await;
+    assert_eq!(began(&mut reads), 0, "no read before peak end");
+    tokio::time::advance(Duration::from_secs(1)).await;
+    let ended = inline_of(DASHBOARD_KEY, next("peak end publication", &mut published, &mut feed).await);
+    assert_eq!(ended["at"], 10_000);
+    assert_eq!(ended["rows"][0]["peak"]["active"], false);
+    assert_eq!(began(&mut reads), 1);
+    through(Duration::from_secs(10), &mut reads).await;
+    let started = inline_of(DASHBOARD_KEY, next("next peak start publication", &mut published, &mut feed).await);
+    assert_eq!(started["at"], 20_000);
+    assert_eq!(started["rows"][0]["peak"]["active"], true);
+    assert_eq!(began(&mut reads), 1);
+    drop(changed);
+    awaiting(|| "the feed to exit cleanly when the writer drops".to_owned(), feed).await.unwrap();
+}
+
 #[tokio::test(start_paused = true)]
 async fn dashboard_feed_bounds_followups_when_upstream_never_clears_elapsed_reset() {
     let _held = HeldClock::hold();

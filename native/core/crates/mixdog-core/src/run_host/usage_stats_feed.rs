@@ -186,6 +186,14 @@ fn dashboard_reset_windows(value: &Value) -> Vec<DashboardResetWindow> {
     out
 }
 
+fn dashboard_peak_boundary(value: &Value) -> Option<i64> {
+    value.get("rows").and_then(Value::as_array)?.iter().find(|row| row.get("id").and_then(Value::as_str) == Some("stepfun")).and_then(|row| {
+        let peak = row.get("peak")?;
+        let at = if peak.get("active").and_then(Value::as_bool) == Some(true) { peak.get("endsAt") } else { peak.get("nextStartAt") };
+        at.and_then(Value::as_f64).filter(|at| at.is_finite() && *at > 0.0).map(|at| at.round() as i64)
+    })
+}
+
 struct ElapsedWindowState {
     attempts: usize,
     next_due_at: Option<i64>,
@@ -211,6 +219,7 @@ impl ElapsedWindowState {
 struct ResetSchedule {
     elapsed: HashMap<String, ElapsedWindowState>,
     known_future_resets: Vec<DashboardResetWindow>,
+    known_peak_boundary: Option<i64>,
 }
 
 impl ResetSchedule {
@@ -225,6 +234,11 @@ impl ResetSchedule {
         let mut consider = |delay: Duration| {
             soonest_delay = Some(soonest_delay.map_or(delay, |current| current.min(delay)));
         };
+
+        self.known_peak_boundary = dashboard_peak_boundary(value).filter(|at| *at > now_ms && at.saturating_sub(now_ms) <= MAX_RESET_HORIZON_MS);
+        if let Some(at) = self.known_peak_boundary {
+            consider(Duration::from_millis((at - now_ms) as u64));
+        }
 
         for window in &windows {
             if window.reset_at > now_ms {
@@ -268,6 +282,14 @@ impl ResetSchedule {
         let mut consider = |delay: Duration| {
             soonest_delay = Some(soonest_delay.map_or(delay, |current| current.min(delay)));
         };
+        if let Some(at) = self.known_peak_boundary.filter(|at| *at > read_started_ms) {
+            let remaining_ms = at.saturating_sub(now_ms).max(0);
+            if remaining_ms <= MAX_RESET_HORIZON_MS {
+                consider(Duration::from_millis(remaining_ms as u64));
+            }
+        } else {
+            self.known_peak_boundary = None;
+        }
         let mut remaining_future = Vec::with_capacity(self.known_future_resets.len());
         for window in self.known_future_resets.drain(..) {
             let settle_at = window.reset_at.saturating_add(settle_ms);

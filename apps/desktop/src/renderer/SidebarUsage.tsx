@@ -46,6 +46,8 @@ import {
 } from './usage-pin-entries';
 import { expandableAccounts, useUsageAccountPools, type UsageAccount } from './usage-account-pools';
 import { useCodexResetCredit } from './use-codex-reset-credit';
+import { PeakBadge } from './PeakBadge';
+import type { StepFunPeakStatus } from '../shared/stepfun-peak';
 
 export { usagePinEntries, type UsageRailBars, type UsageRailSlots } from './usage-pin-entries';
 
@@ -483,6 +485,13 @@ export function SidebarUsage({
                       <ProviderIcon provider={subscription.provider} />
                     </span>
                     <b {...quotaTrigger(subscription.provider)}>{subscription.label}</b>
+                    {Boolean(row.peak) && (
+                      <PeakBadge
+                        status={row.peak as StepFunPeakStatus}
+                        className="sidebar-usage-peak-badge"
+                        activeOnly
+                      />
+                    )}
                     {listedAccounts.length > 0 && accountsExpanded && (
                       <small className="sidebar-usage-account-count">
                         {t('{{n}} accounts', { n: listedAccounts.length })}

@@ -5592,6 +5592,14 @@
     },
     {
       "list": "actions",
+      "name": "setStepFunPeakPolicy",
+      "target": {
+        "kind": "method",
+        "target": "account/setStepFunPeakPolicy"
+      }
+    },
+    {
+      "list": "actions",
       "name": "setScheduleEnabled",
       "target": {
         "kind": "method",

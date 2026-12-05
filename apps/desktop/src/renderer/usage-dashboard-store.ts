@@ -4,6 +4,7 @@ import { readGlobalCapabilities } from './global-capability-reads';
 import { currentRemoteConnectionState, subscribeRemoteConnectionState } from './remote-connection-state';
 import { sectionStoreFor } from './section-store';
 import { usageTimestamp } from './usage-window-text';
+import { normalizedStepFunPeakStatus } from '../shared/stepfun-peak';
 
 export type UsageApi = Partial<
   Pick<DesktopApi, 'invokeCapability' | 'readCapabilities' | 'subscribeState' | 'subscribeSessionState' | 'sections'>
@@ -222,6 +223,8 @@ function sanitizeRow(value: unknown): UsageRecord | null {
   if (resetCredits) row.resetCredits = resetCredits;
   const credits = scalarRecord(source.credits, MAX_CREDIT_KEYS);
   if (credits) row.credits = credits;
+  const peak = normalizedStepFunPeakStatus(source.peak);
+  if (peak) row.peak = peak;
   return row;
 }
 

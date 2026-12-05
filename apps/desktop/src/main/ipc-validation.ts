@@ -621,6 +621,7 @@ export const CAPABILITY_ARITY = {
   completeOAuthProviderLogin: [2, 2],
   cancelOAuthProviderLogin: [1, 1],
   saveProviderApiKey: [2, 3],
+  setStepFunPeakPolicy: [1, 1],
   saveCustomProvider: [1, 1],
   saveCustomProviderKey: [2, 2],
   removeCustomProvider: [1, 1],
@@ -1369,6 +1370,7 @@ function validateCapabilityArgs(
   validateSettingCapabilityArgs(capability, args);
   validateLocalProviderCapabilityArgs(capability, args);
   validateCredentialCapabilityArgs(capability, args);
+  if (capability === 'setStepFunPeakPolicy') validateStepFunPeakPolicyArgs(args[0]);
   validateTurnCapabilityArgs(capability, args);
   validateMediaBoardCapabilityArgs(capability, args);
   if (capability === 'getProviderSetup' && args[0] !== undefined) {
@@ -1652,6 +1654,40 @@ function validateVertexSettings(settings: unknown, secret: unknown, adc: boolean
   if (options.projectId !== undefined && options.projectId !== '') {
     requiredString(options.projectId, 'Vertex AI project ID', 128);
     if (!/^[a-zA-Z0-9._:-]+$/.test(String(options.projectId))) throw new TypeError('Vertex AI project ID is invalid.');
+  }
+}
+
+export function validateStepFunPeakPolicyArgs(value: unknown): void {
+  const policy = optionalPlainRecord(value);
+  const fail = (message: string): never => {
+    throw new TypeError(message);
+  };
+  if (!policy || Object.keys(policy).some((key) => key !== 'mode' && key !== 'alternate')) {
+    fail('StepFun peak policy is invalid.');
+  }
+  if (policy.mode !== 'off' && policy.mode !== 'pause' && policy.mode !== 'switch') {
+    fail('StepFun peak policy mode must be off, pause, or switch.');
+  }
+  if (policy.mode !== 'switch') {
+    if (policy.alternate !== undefined) fail('StepFun peak policy alternate is only valid in switch mode.');
+    return;
+  }
+  if (policy.alternate === undefined) fail('StepFun peak policy switch mode requires an alternate.');
+  const alternate = optionalPlainRecord(policy.alternate);
+  if (!alternate || Object.keys(alternate).some((key) => !['provider', 'model', 'effort'].includes(key))) {
+    fail('StepFun peak policy alternate is invalid.');
+  }
+  const provider = typeof alternate.provider === 'string' ? alternate.provider.trim() : '';
+  const model = typeof alternate.model === 'string' ? alternate.model.trim() : '';
+  if (!provider || provider.length > 128 || !model || model.length > 300) {
+    fail('StepFun peak policy alternate provider and model are required.');
+  }
+  if (alternate.effort !== undefined) {
+    const effort = typeof alternate.effort === 'string' ? alternate.effort.trim() : '';
+    if (!effort || effort.length > 64) fail('StepFun peak policy alternate effort is invalid.');
+  }
+  if (provider === 'stepfun' && ['step-5', 'step-5-preview'].includes(model)) {
+    fail('StepFun peak policy alternate must not be a StepFun peak model.');
   }
 }
 

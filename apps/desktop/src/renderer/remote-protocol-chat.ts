@@ -41,6 +41,7 @@ import { summariesOfThreadRows } from '../main/protocol/thread-rows';
 import { findToolRecord, remoteToolOutput, remoteTranscriptSnapshot } from '../main/remote-transcript';
 import { approvalAllowIsPointerOnly } from '../shared/approval-enter-rule';
 import { normalizedProviderModels } from '../shared/desktop-transcript-limits';
+import type { StepFunPeakPolicy } from '../shared/stepfun-peak';
 import { outputCutByCore, readWholeToolOutput, type WholeOutputReader } from './remote-item-output';
 import { record } from './record-utils';
 import { createRosterFeed, type RosterTimers, type ThreadRow } from './remote-roster-feed';
@@ -229,6 +230,11 @@ export function createChatApi(client: ChatClient, shared: ChatShared) {
     releaseShellJob: (sessionId: string, taskId: string) => lane.releaseShellJob(sessionId, taskId),
     getQuotaAutoResume: (): Promise<boolean> => lane.getQuotaAutoResume(),
     setQuotaAutoResume: (enabled: boolean): Promise<boolean> => lane.setQuotaAutoResume(enabled),
+    setStepFunPeakPolicy: async (policy: StepFunPeakPolicy): Promise<{ peakPolicy: StepFunPeakPolicy }> =>
+      (await send({
+        method: 'account/setStepFunPeakPolicy',
+        params: { opId: crypto.randomUUID(), policy },
+      })) as { peakPolicy: StepFunPeakPolicy },
     getTaskWorkspace: async (): Promise<string> => String(record(await service('getTaskWorkspace', [])).path),
     readTranscriptItem: async (sessionId: string, itemId: string, replayToken?: string) => {
       const state = shared.sessionStateOf(sessionId);
@@ -443,6 +449,7 @@ const CHAT_CALLS = [
   'searchSessionContent',
   'setModelRoute',
   'setQuotaAutoResume',
+  'setStepFunPeakPolicy',
   'setSessionArchived',
   'setSessionFavorite',
   'setSessionProject',

@@ -1,5 +1,6 @@
 // Pieces of desktop-support.ts the phone's web bundle needs: the main module imports node:path/node:url, which a web build refuses.
 import type { DesktopModelOption } from './contract';
+import { normalizedStepFunPeakStatus } from './stepfun-peak';
 
 /** First-open transcript tail for paging views: the virtual list paints about
  *  28 rows at first (a ~1080px pane at the 60px row estimate plus 10 overscan
@@ -30,7 +31,8 @@ export function normalizedProviderModels(value: unknown): DesktopModelOption[] {
     if (!entry || typeof entry !== 'object') return [];
     const row = entry as Record<string, unknown>;
     const provider = typeof row.provider === 'string' ? row.provider.trim() : '';
-    const model = typeof row.id === 'string' ? row.id.trim() : '';
+    const modelId = typeof row.id === 'string' ? row.id : row.model;
+    const model = typeof modelId === 'string' ? modelId.trim() : '';
     const display = [row.display, row.name, model].find(
       (candidate) => typeof candidate === 'string' && candidate.trim()
     ) as string | undefined;
@@ -73,11 +75,13 @@ export function normalizedProviderModels(value: unknown): DesktopModelOption[] {
       row.savedModelParameters && typeof row.savedModelParameters === 'object'
         ? (row.savedModelParameters as Record<string, string>)
         : {};
+    const peak = normalizedStepFunPeakStatus(row.peak);
     return [
       {
         provider,
         model,
         display: display?.trim() || model,
+        ...(peak ? { peak } : {}),
         ...(Number.isFinite(created) && created > 0 ? { created } : {}),
         ...(releaseDate ? { releaseDate } : {}),
         ...(Number.isFinite(contextWindow) && contextWindow > 0 ? { contextWindow } : {}),

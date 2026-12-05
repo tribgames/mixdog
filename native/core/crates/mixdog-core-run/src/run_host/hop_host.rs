@@ -68,6 +68,10 @@ pub trait HopSession: Send + Sync {
     /// `rebuildToolSurfaceForProviderWithMigration(session, provider, liveMessages)`: the
     /// session re-derives its deferred tool surface from its header, which names the new provider.
     async fn rebuild_tool_surface(&self, provider: &str) -> Result<(), PortError>;
+    /// Supersedes a queued quota resume after a peak switch changes the route.
+    async fn cancel_quota_resume(&self) -> Result<(), PortError> {
+        Ok(())
+    }
     /// Restores the session header to `previous` when a post-write hop step (wire pin or tool surface rebuild) fails,
     /// so an uncommitted destination is never left advertised on the session.
     async fn restore_header(&self, _previous: Header) -> Result<(), PortError> {
@@ -981,6 +985,10 @@ impl HopHost for RegistryHopHost {
     /// session closed during model fallback" for it). If wire-pin persistence or tool-surface
     /// rebuild fails or the future is cancelled/dropped mid-flight after the header write, rolls
     /// back the hop-owned header fields so the session never advertises an uncommitted destination.
+    async fn cancel_quota_resume(&self) -> Result<(), String> {
+        self.session.cancel_quota_resume().await.map_err(|error| port_message(&error))
+    }
+
     async fn apply_hop(&self, route: Obj, write: HopWrite) -> Result<Option<Value>, String> {
         static NEXT_HOP_TOKEN: AtomicU64 = AtomicU64::new(1);
 

@@ -30,6 +30,7 @@ pub(crate) mod rejections;
 #[cfg(test)]
 mod served_model_wire_tests;
 pub mod stepfun;
+pub mod stepfun_peak;
 #[cfg(test)]
 mod timing_wire_tests;
 mod tool_result_copies;

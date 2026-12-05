@@ -280,6 +280,7 @@ export const createRemoteApi = (ctx: RemoteShimContext): DesktopApi => {
     readTranscriptItem: (sessionId, itemId, replayToken) =>
       call('readTranscriptItem', replayToken === undefined ? [sessionId, itemId] : [sessionId, itemId, replayToken]),
     setQuotaAutoResume: (enabled) => call('setQuotaAutoResume', [enabled]),
+    setStepFunPeakPolicy: (policy) => call('setStepFunPeakPolicy', [policy]),
     setSessionArchived: (sessionId: string, archived: boolean) => call('setSessionArchived', [sessionId, archived]),
     openAgentHome: (agentId: string) => call('openAgentHome', [agentId]),
     resetAgentHome: (agentId: string) => call('resetAgentHome', [agentId]),

@@ -798,10 +798,20 @@ fn refresh_scope(options: &DashboardOptions) -> Option<HashSet<String>> {
     (!ids.is_empty()).then_some(ids)
 }
 
-async fn api_provider_row(item: &Value, providers: &Value, preview: bool, refresh: bool, sources: &dyn UsageSources) -> Row {
+async fn api_provider_row(item: &Value, providers: &Value, preview: bool, refresh: bool, sources: &dyn UsageSources, now_ms: i64) -> Row {
     let id = item.get("id").and_then(Value::as_str).unwrap_or("");
     let provider_cfg = providers.get(id).cloned().unwrap_or_else(|| json!({}));
     let mut row = base_row(item, "api", &provider_cfg);
+    if id == "stepfun"
+        && let Some(status) = mixdog_ai::providers::stepfun_peak::stepfun_peak_status_at(
+            "stepfun",
+            "step-5",
+            provider_cfg.get("baseURL").and_then(Value::as_str),
+            u64::try_from(now_ms).unwrap_or_default(),
+        )
+    {
+        set(&mut row, "peak", status.to_value());
+    }
     let authenticated = row["authenticated"] == Value::Bool(true);
     set(&mut row, "status", if authenticated { "checking" } else { "missing" });
     set(&mut row, "source", if authenticated { "checking" } else { "not-configured" });
@@ -949,7 +959,7 @@ pub async fn create_usage_dashboard(
     let (api, oauth) = (list("api"), list("oauth"));
     let api_rows = futures::future::join_all(api.iter().map(|item| {
         let id = item.get("id").and_then(Value::as_str).unwrap_or("");
-        api_provider_row(item, &providers, options.preview, refresh_for(id), sources)
+        api_provider_row(item, &providers, options.preview, refresh_for(id), sources, checked_at)
     }));
     let oauth_rows = futures::future::join_all(oauth.iter().map(|item| {
         let id = item.get("id").and_then(Value::as_str).unwrap_or("");

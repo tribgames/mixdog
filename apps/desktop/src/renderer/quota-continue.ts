@@ -10,6 +10,7 @@ type QuotaFailure = {
   turnKey: string;
   kind: QuotaFailureKind;
   quota: { provider: string; model: string; resetAt: number | null };
+  peakReason?: 'stepfun_peak_paused';
 };
 
 /** Where a transcript's last prompt or turn's end is, carried on from the list a frame made it from. */
@@ -33,12 +34,13 @@ export function latestQuotaFailure(items: readonly TranscriptItem[], turnKeys: r
   if (!turnKey) return null;
   // The persisted provider-kind descriptor decides; items without one
   // (older transcripts) are quota stops by their quota metadata alone.
-  const descriptor = item.errorKind as { kind?: unknown; resetAt?: unknown } | null | undefined;
+  const descriptor = item.errorKind as { kind?: unknown; resetAt?: unknown; peakReason?: unknown } | null | undefined;
   const kind = descriptor && typeof descriptor.kind === 'string' ? descriptor.kind : 'quota_exhausted';
   if (kind !== 'quota_exhausted' && kind !== 'entitlement' && kind !== 'billing') return null;
   return {
     turnKey,
     kind,
+    ...(descriptor?.peakReason === 'stepfun_peak_paused' ? { peakReason: 'stepfun_peak_paused' as const } : {}),
     quota: {
       provider: quota.provider,
       model: typeof quota.model === 'string' ? quota.model : '',

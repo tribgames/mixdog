@@ -3514,6 +3514,24 @@ impl crate::common::HasOpId for AccountSaveProviderApiKeyParams {
     }
 }
 
+/// Params of `account/setStepFunPeakPolicy`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "codegen", derive(schemars::JsonSchema, ts_rs::TS))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(feature = "codegen", ts(optional_fields))]
+pub struct AccountSetStepFunPeakPolicyParams {
+    pub op_id: OpId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_id: Option<ThreadId>,
+    pub policy: JsonValue,
+}
+
+impl crate::common::HasOpId for AccountSetStepFunPeakPolicyParams {
+    fn op_id(&self) -> &OpId {
+        &self.op_id
+    }
+}
+
 /// Params of `account/saveCustomProvider`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "codegen", derive(schemars::JsonSchema, ts_rs::TS))]

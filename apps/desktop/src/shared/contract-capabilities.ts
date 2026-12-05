@@ -230,6 +230,7 @@ export const DESKTOP_CAPABILITIES = [
   'completeOAuthProviderLogin',
   'cancelOAuthProviderLogin',
   'saveProviderApiKey',
+  'setStepFunPeakPolicy',
   'saveCustomProvider',
   'saveCustomProviderKey',
   'removeCustomProvider',

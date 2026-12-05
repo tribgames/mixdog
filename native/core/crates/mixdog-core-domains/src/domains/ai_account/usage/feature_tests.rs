@@ -216,6 +216,38 @@ async fn a_stepfun_fetch_error_is_unavailable_instead_of_hidden_or_stale() {
 }
 
 #[tokio::test]
+async fn stepfun_dashboard_peak_status_follows_the_saved_channel_and_clock() {
+    use super::dashboard::{DashboardOptions, create_usage_dashboard};
+    let dir = tempfile::tempdir().unwrap();
+    let tokens = mixdog_rt::testing::tokens();
+    let accounts = mixdog_ai::accounts::AccountStore::new(
+        dir.path().to_path_buf(),
+        mixdog_ai::oauth::CredentialIo { read: tokens.interactive_io, write: tokens.durability_io },
+    );
+    let setup = json!({"api":[{"id":"stepfun","authenticated":true}],"oauth":[]});
+    let plan = create_usage_dashboard(
+        &json!({"providers":{"stepfun":{"baseURL":"https://api.stepfun.ai/step_plan/v1"}}}),
+        &setup,
+        &DashboardOptions { preview: true, ..DashboardOptions::default() },
+        1_796_605_200_000,
+        &Quotas,
+        &accounts,
+    )
+    .await;
+    assert_eq!(plan["rows"][0]["peak"], json!({"eligible":true,"active":true,"endsAt":1_796_616_000_000_u64,"nextStartAt":1_796_623_200_000_u64}));
+    let payg = create_usage_dashboard(
+        &json!({"providers":{"stepfun":{"baseURL":"https://api.stepfun.ai/v1"}}}),
+        &setup,
+        &DashboardOptions { preview: true, ..DashboardOptions::default() },
+        1_796_605_200_000,
+        &Quotas,
+        &accounts,
+    )
+    .await;
+    assert!(payg["rows"][0].get("peak").is_none());
+}
+
+#[tokio::test]
 async fn a_dashboard_row_says_what_its_provider_could_be_asked() {
     use super::dashboard::{DashboardOptions, create_usage_dashboard};
     let dir = tempfile::tempdir().unwrap();

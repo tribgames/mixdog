@@ -421,6 +421,26 @@
       ],
       "type": "object"
     },
+    "AccountSetStepFunPeakPolicyParams": {
+      "description": "Params of `account/setStepFunPeakPolicy`.",
+      "properties": {
+        "opId": {
+          "type": "string"
+        },
+        "policy": true,
+        "threadId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "opId",
+        "policy"
+      ],
+      "type": "object"
+    },
     "AccountTestCustomProviderParams": {
       "description": "Params of `account/testCustomProvider`.",
       "properties": {
@@ -24412,6 +24432,12 @@
     "account/saveProviderApiKey": {
       "params": {
         "$ref": "#/definitions/AccountSaveProviderApiKeyParams"
+      },
+      "result": true
+    },
+    "account/setStepFunPeakPolicy": {
+      "params": {
+        "$ref": "#/definitions/AccountSetStepFunPeakPolicyParams"
       },
       "result": true
     },

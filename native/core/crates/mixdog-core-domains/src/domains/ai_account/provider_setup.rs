@@ -329,6 +329,9 @@ fn api_provider_setup(world: &dyn SetupWorld, p: &ApiProvider, providers: &Value
     ]);
     if p.id == "stepfun" {
         fields.push(("baseURL", json!(text(configured.get("baseURL")).unwrap_or_else(|| mixdog_ai::providers::stepfun::DEFAULT_BASE_URL.to_owned()))));
+        let policy =
+            configured.get("peakPolicy").and_then(|value| mixdog_ai::providers::stepfun_peak::StepFunPeakPolicy::parse(value).ok()).unwrap_or_default();
+        fields.push(("peakPolicy", policy.to_value()));
     }
     push_source(&mut fields, credential.source);
     api_row(p, fields)

@@ -151,6 +151,33 @@ async fn schedule(store: &QuotaResumeStore, id: &str, reset_at: f64) {
         .unwrap();
 }
 
+#[tokio::test(start_paused = true)]
+async fn a_peak_pause_reservation_fires_at_the_window_end() {
+    let start = 1_796_605_200_000.0;
+    let end = 1_796_616_000_000.0;
+    let dir = tempfile::tempdir().unwrap();
+    let store = open_store(dir.path()).await;
+    store
+        .schedule(&json!({
+            "sessionId":"sess_peak","turnKey":"attempt:peak","provider":"stepfun","model":"step-5",
+            "resetAt":end,"routeProvider":"stepfun","routeModel":"step-5"
+        }))
+        .await
+        .unwrap();
+    let host = Arc::new(Host { spec: json!({"routes":[{"provider":"stepfun","model":"step-5"}],"usable":true}), calls: Mutex::default() });
+    let clock = Arc::new(ManualClock::new(start));
+    let log: Arc<Mutex<Vec<String>>> = Arc::default();
+    let scheduler = scheduler_over(&store, host.clone(), &clock, &log);
+    assert_eq!(scheduler.armed_ms(), Some(10_800_000));
+    scheduler.start();
+    wait_until!(&[&clock.changed], clock.armed() == Some(10_800_000)).await;
+    clock.advance(10_800_000.0);
+    wait_until!(&[&clock.changed], log.lock().unwrap().iter().any(|line| line == "quota resume session=sess_peak outcome=fired")).await;
+    assert_eq!(host.calls.lock().unwrap().fire, vec![json!({"sessionId":"sess_peak","generation":1})]);
+    assert!(store.list().is_empty());
+    scheduler.stop().await;
+}
+
 #[derive(Default)]
 struct Calls {
     reads: HashMap<String, usize>,

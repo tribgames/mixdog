@@ -89,6 +89,7 @@ export type ComposerIslandQuotaResume = {
   model: string;
   /** Epoch ms of the resume. */
   resetAt: number;
+  peakReason?: 'stepfun_peak_paused';
   /** Drop the reservation; the session stays stopped. */
   onCancel(): void;
 };
@@ -892,7 +893,9 @@ function ResumeSegment({
   onClick(): void;
 }) {
   const time = quotaResetLabel(resume.resetAt);
-  const text = t('Resumes in {{model}} at {{time}}', { model: resume.model, time });
+  const text = resume.peakReason === 'stepfun_peak_paused'
+    ? t('Paused for peak hours — resumes at {{time}}', { time })
+    : t('Resumes in {{model}} at {{time}}', { model: resume.model, time });
   const remaining = useQuotaRemaining(resume.resetAt);
   return (
     <button
@@ -917,7 +920,9 @@ function ResumePanel({ resume }: { resume: ComposerIslandQuotaResume }) {
     <QuotaPanelFrame
       label={t('Waiting to resume')}
       icon="clock"
-      title={t('Resumes automatically at {{time}} in {{model}}', { time, model: resume.model })}
+      title={resume.peakReason === 'stepfun_peak_paused'
+        ? t('Paused for peak hours — resumes at {{time}}', { time })
+        : t('Resumes automatically at {{time}} in {{model}}', { time, model: resume.model })}
       note={t('{{remaining}} left. The reservation is kept even if you close and reopen the app.', {
         remaining: quotaRemainingLabel(resume.resetAt),
       })}

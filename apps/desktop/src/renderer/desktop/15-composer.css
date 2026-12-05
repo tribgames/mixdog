@@ -3192,6 +3192,20 @@ html:not([data-mixdog-mobile-tabs]) form.composer.composer[data-card] .composer-
   align-items: center;
   gap: 8px;
 }
+.model-peak-badge {
+  flex: 0 0 auto;
+  padding: 0 6px;
+  border-radius: var(--mx-radius-pill);
+  color: var(--mx-warning);
+  background: var(--mx-hover);
+  font-size: var(--mx-font-micro);
+  font-style: normal;
+  line-height: var(--mx-line-micro);
+  white-space: nowrap;
+}
+.sidebar-usage-peak-badge {
+  margin-left: auto;
+}
 .model-row-source {
   margin-left: 2px;
   color: var(--mx-text-muted);

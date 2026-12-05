@@ -24,6 +24,7 @@ import {
 } from './provider-display';
 import type { RecordValue } from './desktop-types';
 import { emptyStateHost } from './empty-state-host';
+import { PeakBadge } from './PeakBadge';
 
 const RECENT_MODELS_KEY = 'mixdog.desktop-recent-models';
 const RECENT_MODELS_LIMIT = 7;
@@ -555,6 +556,7 @@ export function ModelCatalog({
                 <span className="model-row-source">{` (${resolveProviderLabel(option.provider)})`}</span>
               )}
             </strong>
+            {option.peak && <PeakBadge status={option.peak} />}
           </span>
         </span>
         {selected && (

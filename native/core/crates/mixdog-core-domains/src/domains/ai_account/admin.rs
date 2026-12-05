@@ -791,6 +791,15 @@ impl ProviderAdmin {
         Ok(result)
     }
 
+    pub async fn set_stepfun_peak_policy(&self, value: &Value) -> Result<Value, Failure> {
+        let policy = mixdog_ai::providers::stepfun_peak::StepFunPeakPolicy::parse(value).map_err(|error| Failure::type_error(error.expected))?;
+        mixdog_core_config::config::ConfigStepFunPeakPolicy::new(self.config.clone())
+            .write(&policy)
+            .await
+            .map_err(|error| Failure::error(error.to_string()))?;
+        Ok(json!({ "peakPolicy": policy.to_value() }))
+    }
+
     pub async fn save_provider_api_key(&self, provider: &str, secret: &str, options: &Value) -> Result<Value, Failure> {
         let result = self.save_provider_api_key_inner(provider, secret, options).await?;
         self.refresh.after_credential_change();

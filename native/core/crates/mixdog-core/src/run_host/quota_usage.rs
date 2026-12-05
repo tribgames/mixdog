@@ -118,17 +118,40 @@ pub struct ProviderQuotaUsable {
     channel: Arc<dyn QuotaChannel>,
     readings: Arc<dyn QuotaReadings>,
     now: Arc<dyn Fn() -> i64 + Send + Sync>,
+    stepfun_base_url: Option<Arc<dyn Fn() -> Option<String> + Send + Sync>>,
+    stepfun_peak_mode: Option<Arc<dyn Fn() -> mixdog_ai::providers::stepfun_peak::StepFunPeakPolicyMode + Send + Sync>>,
 }
 
 impl ProviderQuotaUsable {
     pub fn new(env: Arc<dyn Environment>, channel: Arc<dyn QuotaChannel>, readings: Arc<dyn QuotaReadings>, now: Arc<dyn Fn() -> i64 + Send + Sync>) -> Self {
-        Self { env, channel, readings, now }
+        Self { env, channel, readings, now, stepfun_base_url: None, stepfun_peak_mode: None }
+    }
+
+    pub fn with_stepfun_base_url(mut self, read: Arc<dyn Fn() -> Option<String> + Send + Sync>) -> Self {
+        self.stepfun_base_url = Some(read);
+        self
+    }
+
+    pub fn with_stepfun_peak_mode(mut self, read: Arc<dyn Fn() -> mixdog_ai::providers::stepfun_peak::StepFunPeakPolicyMode + Send + Sync>) -> Self {
+        self.stepfun_peak_mode = Some(read);
+        self
     }
 }
 
 #[async_trait]
 impl QuotaUsage for ProviderQuotaUsable {
     async fn usable(&self, provider: &str, model: &str) -> Result<bool, UsageError> {
+        let stepfun_base_url = self.stepfun_base_url.as_ref().and_then(|read| read());
+        if self.stepfun_peak_mode.as_ref().is_some_and(|read| read() != mixdog_ai::providers::stepfun_peak::StepFunPeakPolicyMode::Off)
+            && let Some(status) = mixdog_ai::providers::stepfun_peak::stepfun_peak_status_at(
+                provider,
+                model,
+                stepfun_base_url.as_deref(),
+                u64::try_from((self.now)()).unwrap_or_default(),
+            )
+        {
+            return Ok(!status.active);
+        }
         // The PC owns the accounts in proxy mode; no server provider is resolved.
         if model_proxy_client_mode(&|name| self.env.var(name)) {
             return match self.channel.quota_usable(provider, model).await {
@@ -143,4 +166,52 @@ impl QuotaUsage for ProviderQuotaUsable {
 }
 
 #[cfg(test)]
-mod tests {}
+mod tests {
+    use super::*;
+
+    struct NoReadings;
+    #[async_trait]
+    impl QuotaReadings for NoReadings {
+        async fn pool(&self, _: &str) -> Result<Pool, String> {
+            panic!("peak time policy must not consult measured quota")
+        }
+        async fn forced(&self, _: &RouteInfo) -> Option<Value> {
+            panic!("peak time policy must not consult measured quota")
+        }
+    }
+
+    struct NoChannel;
+    #[async_trait]
+    impl QuotaChannel for NoChannel {
+        async fn quota_usable(&self, _: &str, _: &str) -> Result<Value, ChannelError> {
+            panic!("peak time policy must not consult the proxy")
+        }
+    }
+
+    #[tokio::test]
+    async fn peak_policy_off_does_not_change_quota_usability() {
+        let usage = ProviderQuotaUsable::new(
+            Arc::new(mixdog_ai::registry::keys::ProcessEnv),
+            Arc::new(NoChannel),
+            Arc::new(NoReadings),
+            Arc::new(|| 1_796_605_200_000),
+        );
+        assert!(usage.usable("stepfun", "step-5").await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn peak_end_is_usable_without_a_measured_quota_reading() {
+        let now = Arc::new(std::sync::atomic::AtomicI64::new(1_796_605_200_000));
+        let clock = now.clone();
+        let usage = ProviderQuotaUsable::new(
+            Arc::new(mixdog_ai::registry::keys::ProcessEnv),
+            Arc::new(NoChannel),
+            Arc::new(NoReadings),
+            Arc::new(move || clock.load(std::sync::atomic::Ordering::Relaxed)),
+        )
+        .with_stepfun_peak_mode(Arc::new(|| mixdog_ai::providers::stepfun_peak::StepFunPeakPolicyMode::Pause));
+        assert!(!usage.usable("stepfun", "step-5").await.unwrap());
+        now.store(1_796_616_000_000, std::sync::atomic::Ordering::Relaxed);
+        assert!(usage.usable("stepfun", "step-5").await.unwrap());
+    }
+}

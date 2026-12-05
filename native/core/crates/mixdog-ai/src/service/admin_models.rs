@@ -471,6 +471,20 @@ pub trait HydrationFacts {
     fn custom_auto_effort_capable(&self, provider: &str, protocol: Option<&Value>, row: &Value) -> bool;
     /// `getProvider(provider)?.config`.
     fn provider_config(&self, provider: &str) -> Obj;
+    /// The listing clock. Tests inject a fixed value.
+    fn now_ms(&self) -> u64 {
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |elapsed| u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX))
+    }
+    /// Peak status follows the saved StepFun channel, never a renderer-side schedule.
+    fn stepfun_peak_status(&self, provider: &str, model: &str, config: &Obj) -> Option<Value> {
+        let base_url = self
+            .provider_config(provider)
+            .get("baseURL")
+            .or_else(|| config.get("providers").and_then(|providers| providers.get(provider)).and_then(|entry| entry.get("baseURL")))
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        crate::providers::stepfun_peak::stepfun_peak_status_at(provider, model, base_url.as_deref(), self.now_ms()).map(|status| status.to_value())
+    }
 }
 
 pub fn daybreak_option() -> Value {
@@ -534,6 +548,9 @@ pub fn hydrate_provider_model_row(cfg: &Obj, row: &Value, facts: &dyn HydrationF
         String::new()
     };
     let mut out = row.as_object().cloned().unwrap_or_default();
+    if let Some(status) = facts.stepfun_peak_status(&provider_raw, &id, cfg) {
+        out.insert("peak".into(), status);
+    }
     if is_custom {
         out.shift_remove("providerName");
     }
@@ -593,6 +610,49 @@ pub fn hydrate_provider_model_row(cfg: &Obj, row: &Value, facts: &dyn HydrationF
         out.insert("favorite".into(), Value::Bool(true));
     }
     Value::Object(out)
+}
+
+#[cfg(test)]
+mod peak_tests {
+    use super::*;
+
+    struct Facts;
+    impl HydrationFacts for Facts {
+        fn fast_capable(&self, _: &str, _: &Value) -> bool {
+            false
+        }
+        fn ultrafast_capable(&self, _: &str, _: &Value) -> bool {
+            false
+        }
+        fn effort_items(&self, _: &str, _: &Value) -> Value {
+            json!([])
+        }
+        fn effort_configuration_mode(&self, _: &str, _: &str, _: &Value) -> bool {
+            false
+        }
+        fn custom_auto_effort_capable(&self, _: &str, _: Option<&Value>, _: &Value) -> bool {
+            false
+        }
+        fn provider_config(&self, _: &str) -> Obj {
+            Obj::new()
+        }
+        fn now_ms(&self) -> u64 {
+            1_796_605_200_000
+        }
+    }
+
+    #[test]
+    fn model_rows_emit_peak_status_only_for_the_step_plan_peak_models() {
+        let config = json!({"providers":{"stepfun":{"baseURL":"https://api.stepfun.ai/step_plan/v1"}}}).as_object().unwrap().clone();
+        let peak = hydrate_provider_model_row(&config, &json!({"provider":"stepfun","id":"step-5"}), &Facts);
+        assert_eq!(peak["peak"], json!({"eligible":true,"active":true,"endsAt":1_796_616_000_000_u64,"nextStartAt":1_796_623_200_000_u64}));
+        let other = hydrate_provider_model_row(&config, &json!({"provider":"stepfun","id":"step-4"}), &Facts);
+        assert!(other.get("peak").is_none());
+        let custom = hydrate_provider_model_row(&config, &json!({"provider":"custom-stepfun","id":"step-5"}), &Facts);
+        assert!(custom.get("peak").is_none());
+        let payg = json!({"providers":{"stepfun":{"baseURL":"https://api.stepfun.ai/v1"}}}).as_object().unwrap().clone();
+        assert!(hydrate_provider_model_row(&payg, &json!({"provider":"stepfun","id":"step-5"}), &Facts).get("peak").is_none());
+    }
 }
 
 /// `withCatalogState(models, partial)`: rows of a partial answer say so.

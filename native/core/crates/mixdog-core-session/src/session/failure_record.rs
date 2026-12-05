@@ -203,6 +203,8 @@ pub struct ProviderFacts {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quota_exhausted: Option<QuotaProof>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peak_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout: Option<TimeoutFacts>,
     /// `error.transport`: what ended the link or stream.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -284,6 +286,7 @@ pub fn provider_turn_error(error: &ProviderError, provider: &str, data: Value) -
         retry_after_ms: descriptor.retry_after_ms,
         reset_at: descriptor.reset_at,
         quota_exhausted: None,
+        peak_reason: None,
         timeout: error.timeout_phase.map(|phase| TimeoutFacts {
             phase: match phase {
                 StreamTimeoutPhase::Headers => TimeoutKind::Headers,
@@ -335,6 +338,17 @@ pub fn quota_turn_error(message: String, provider: &str, model: &str, reset_at: 
     let facts = ProviderFacts { quota_exhausted: Some(proof), ..ProviderFacts::default() };
     let detail = ProviderErrorDetail { provider: provider.to_owned(), status: None, kind: "quota_exhausted".to_owned(), delivery: None };
     TurnError { message, data: facts.into_data(data), provider_error: Some(detail) }
+}
+
+pub fn peak_pause_turn_error(message: String, provider: &str, model: &str, reset_at: u64) -> TurnError {
+    let proof = QuotaProof { provider: Some(provider.to_owned()), model: Some(model.to_owned()), reset_at: Some(reset_at) };
+    let facts = ProviderFacts {
+        quota_exhausted: Some(proof),
+        peak_reason: Some(mixdog_ai::providers::stepfun_peak::STEPFUN_PEAK_PAUSE_REASON.to_owned()),
+        ..ProviderFacts::default()
+    };
+    let detail = ProviderErrorDetail { provider: provider.to_owned(), status: None, kind: "quota_exhausted".to_owned(), delivery: None };
+    TurnError { message, data: facts.into_data(Value::Null), provider_error: Some(detail) }
 }
 
 /// `toolErrorDisplay`'s no-prefix cases (`tool-result-text.mjs:121-128`).
@@ -424,6 +438,9 @@ pub(crate) fn failure_record(error: &TurnError, route: &Route<'_>) -> Result<Map
     }
     if let Some(refusal) = error.data.get(IMAGE_REFUSAL_KEY) {
         error_kind[IMAGE_REFUSAL_KEY] = refusal.clone();
+    }
+    if let Some(reason) = &facts.peak_reason {
+        error_kind["peakReason"] = json!(reason);
     }
     out.insert("errorKind".into(), error_kind);
     if let Some(skipped) = error.data.get(SKIPPED_FALLBACKS_KEY).filter(|v| v.as_array().is_some_and(|a| !a.is_empty())) {
@@ -640,6 +657,29 @@ mod tests {
         assert_eq!(unscheduled["errorKind"]["kind"], json!("quota_exhausted"));
         assert_eq!(unscheduled["errorKind"]["resetAt"], Value::Null);
         assert_eq!(unscheduled["quota"], json!({ "provider": "acp-antigravity", "model": "gemini-3-pro", "resetAt": null }));
+    }
+
+    #[tokio::test]
+    async fn a_peak_pause_emits_the_quota_shape_the_resume_queue_consumes() {
+        let route = Route { provider: "stepfun", model: "step-5" };
+        let error = peak_pause_turn_error("paused".into(), "stepfun", "step-5", 1_796_616_000_000);
+        let record = failure_record(&error, &route).unwrap();
+        assert_eq!(record["quota"], json!({"provider":"stepfun","model":"step-5","resetAt":1_796_616_000_000_u64}));
+        assert_eq!(record["errorKind"]["kind"], "quota_exhausted");
+        assert_eq!(record["errorKind"]["resetAt"], 1_796_616_000_000_u64);
+        assert_eq!(record["errorKind"]["peakReason"], "stepfun_peak_paused");
+        let failure = mixdog_core_goal::quota_settlement::latest_quota_failure(&[
+            json!({"kind":"turndone","status":"failed","quota":record["quota"],"errorKind":record["errorKind"]}),
+        ])
+        .unwrap();
+        assert_eq!(failure.reset_at, Some(1_796_616_000_000.0));
+        let dir = tempfile::tempdir().unwrap();
+        let tokens = mixdog_rt::testing::tokens();
+        let store =
+            mixdog_core_base::quota_resume::QuotaResumeStore::open(dir.path(), tokens.durability_io, mixdog_rt::CancellationToken::new()).await.unwrap();
+        let entry = store.schedule(&failure.schedule_request("sess_peak", "stepfun", "step-5")).await.unwrap();
+        assert_eq!(entry.reset_at.as_u64(), Some(1_796_616_000_000));
+        assert_eq!(store.list()[0].turn_key, failure.turn_key);
     }
 
     #[test]
