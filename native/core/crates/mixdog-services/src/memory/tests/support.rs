@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
+#[cfg(windows)]
 use std::time::Duration;
 
 use tempfile::TempDir;
@@ -149,6 +150,7 @@ impl Drop for TestPg {
     }
 }
 
+#[cfg(windows)]
 const POSTMASTER_EXIT: Duration = Duration::from_secs(30);
 
 /// Waits on the process's handle for its exit, failing (unless the test already fails) when it has not exited by `limit`.

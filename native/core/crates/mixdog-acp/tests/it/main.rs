@@ -9230,7 +9230,7 @@ async fn mid_turn_compaction_failure_and_cancellation_stop_cleanly() {
     )
     .await;
     assert!(matches!(end2, TurnEnd::Interrupted), "expected TurnEnd::Interrupted, got {end2:?}");
-    assert!(world2.agents.running(&thread()).is_none(), "old agent session must be ended when cancelled mid-compaction");
+    assert!(world2.agents.running(&thread()).is_none(), "old agent session must be ended when cancelled mid-compaction: {:?}", world2.log());
     assert_eq!(watched2.borrow().stage().as_deref(), Some("done"), "progress must settle to done on cancel during compaction");
 }
 
@@ -9536,6 +9536,7 @@ async fn mid_turn_compaction_resends_turn_image_and_file_attachments_to_fresh_se
         embedded_world.serve_with(&embedded_surface, input(), None, Some("RULES"), "default", CancellationToken::new(), embedded_turns),
     )
     .await;
+    assert!(matches!(embedded_end, TurnEnd::Completed { .. }), "the embedded turn did not complete: {embedded_end:?} {:?}", embedded_world.log());
     let embedded_text = completed_text(&embedded_end);
     assert!(embedded_text.contains("resumed=false"), "fresh session answered: {embedded_text}");
     assert_eq!(embedded_world.logged("start acp"), 2, "rollover retires old !closes server: {:?}", embedded_world.log());

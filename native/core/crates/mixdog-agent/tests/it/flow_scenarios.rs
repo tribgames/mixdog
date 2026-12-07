@@ -2179,7 +2179,7 @@ async fn same_tag_respawn_and_integrate_serialize_admission_and_reservation() {
         }
     }
 
-    struct RaceTurnSessions(Arc<RaceState>);
+    struct RaceTurnSessions;
     #[async_trait]
     impl TurnSessions for RaceTurnSessions {
         async fn message_count(&self, _: &str) -> usize {
@@ -2439,7 +2439,7 @@ async fn same_tag_respawn_and_integrate_serialize_admission_and_reservation() {
         clock,
         registry: Arc::new(RaceReg(state.clone())),
         sessions: Arc::new(RaceSessions(state.clone())),
-        turn_sessions: Arc::new(RaceTurnSessions(state.clone())),
+        turn_sessions: Arc::new(RaceTurnSessions),
         turns: Arc::new(NoopOwner),
         reviews: Arc::new(NoopReviews),
         events: Arc::new(NoopEvents),

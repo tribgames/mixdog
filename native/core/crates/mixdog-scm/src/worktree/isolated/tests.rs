@@ -339,9 +339,9 @@ async fn worktreeinclude_links_copies_and_dependency_setup() {
     // Removing the worker must abort without deleting Lead's linked target if unlinking the
     // junction/symlink fails, and once unblocked integrate removes the copy with Lead's target intact.
     {
-        let link_path = wt1.join("node_modules");
         #[cfg(windows)]
         let _blocker = {
+            let link_path = wt1.join("node_modules");
             use std::os::windows::fs::OpenOptionsExt;
             const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
             const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;

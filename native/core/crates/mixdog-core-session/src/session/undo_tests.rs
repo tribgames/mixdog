@@ -1066,7 +1066,8 @@ async fn undo_crash_at_each_phase_boundary_recovers_consistently_on_restart() {
         assert!(!super::undo::is_blocking(reopened.cell.view.load_full().state.pending_undo.as_ref().unwrap()));
         assert_eq!(env.read_ws("a.txt").as_deref(), Some("v2\n"));
         assert_eq!(rows(&reopened).len(), 4);
-        assert_eq!(env.undo_ops_entries(), 0, "reclaimed prepared manifest on abandon");
+        // The receipt is stored before the directory is reclaimed, so the reclaim lands after it.
+        wait_until(|| env.undo_ops_entries() == 0).await;
     }
 
     // 6c. Crash after Installing persisted (before files applied) -> restart resumes forward to Committed.

@@ -3,6 +3,7 @@
 #![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "tests build their fixture repositories and run git on the test thread")]
 
 use std::path::Path;
+#[cfg(windows)]
 use std::process::Command;
 
 use serde_json::Value;

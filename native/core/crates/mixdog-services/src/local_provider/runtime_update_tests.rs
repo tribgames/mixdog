@@ -1476,9 +1476,11 @@ async fn disabled_provider_skips_pin_migration_and_restart_preserves_wanted_part
     // Enabling the provider later triggers the one-time pin migration and resumes from byte 6.
     provider.set_enabled(true);
     let mut ticks = provider.subscribe();
+    // The applied pin is the migration's last write: while its folders are swapped, a status read
+    // finds no installed runtime and names the manifest's version.
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         loop {
-            if provider.status().await.unwrap()["runtime"]["version"] == "b12977" {
+            if provider.status().await.unwrap()["runtime"]["appliedPin"] == "b12977" {
                 break;
             }
             if ticks.changed().await.is_err() {

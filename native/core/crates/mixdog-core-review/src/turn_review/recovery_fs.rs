@@ -103,6 +103,7 @@ pub(super) enum GuardedOpError {
     ChangedAfterTurn(String),
     SharingViolation(String),
     Unsafe(String),
+    #[cfg_attr(not(windows), allow(dead_code, reason = "only a case-insensitive Windows folder has a case alias"))]
     CaseAliasConflict(String),
     Io(String),
     #[cfg(test)]
@@ -195,16 +196,6 @@ fn exact_case_entry_name(parent_dir: &Path, expected_name: &str) -> Result<Optio
         }
     }
     Ok(None)
-}
-
-#[cfg(not(windows))]
-fn exact_case_entry_name(parent_dir: &Path, expected_name: &str) -> Result<Option<String>, io::Error> {
-    let target = parent_dir.join(expected_name);
-    match std::fs::symlink_metadata(&target) {
-        Ok(_) => Ok(Some(expected_name.to_owned())),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e),
-    }
 }
 
 /// Walk from verified `root` through every parent component of `components` (excluding leaf),
@@ -627,15 +618,13 @@ pub(super) fn stage_file_for_intent(
     created_dirs_out: &mut Vec<String>,
 ) -> Result<Option<OsFileId>, GuardedOpError> {
     let comps = validate_native_rel_path(rel_path).map_err(|_| GuardedOpError::Unsafe(format!("unsafe path {rel_path}")))?;
-    let (parents, leaf) = (&comps[..comps.len() - 1], &comps[comps.len() - 1]);
+    let parents = &comps[..comps.len() - 1];
     let Some(parent_dir) = walk_parents_checked(root, parents, create_parents, created_dirs_out)? else {
         return Err(GuardedOpError::ChangedAfterTurn(format!("parent directory for {rel_path} is missing")));
     };
-    if create_parents {
-        #[cfg(windows)]
-        if let Ok(Some(_)) = exact_case_entry_name(&parent_dir, leaf) {
-            return Err(GuardedOpError::AlreadyExists);
-        }
+    #[cfg(windows)]
+    if create_parents && let Ok(Some(_)) = exact_case_entry_name(&parent_dir, &comps[comps.len() - 1]) {
+        return Err(GuardedOpError::AlreadyExists);
     }
     let long_stage = to_long_path(&parent_dir.join(stage_name));
     write_stage_file(&long_stage, bytes, mode)
@@ -984,7 +973,6 @@ fn remove_verified_temp_file(parent_dir: &Path, name: &str, expected_file_id: Op
 #[cfg(unix)]
 fn remove_verified_temp_file(parent_dir: &Path, name: &str, expected_file_id: Option<OsFileId>, expected_sha256: &str, expected_size: u64) -> io::Result<()> {
     use std::ffi::CString;
-    use std::os::unix::fs::MetadataExt;
     use std::os::unix::io::AsRawFd;
 
     let dir_fd = open_unix_dir_nofollow(parent_dir)?;
@@ -1404,7 +1392,7 @@ fn rename_exchange_in_dir(parent_dir: &Path, a_name: &str, b_name: &str) -> io::
         if matches!(err.raw_os_error(), Some(libc::ENOSYS | libc::EINVAL | libc::EOPNOTSUPP)) {
             return Ok(false);
         }
-        return Err(err);
+        Err(err)
     }
     #[cfg(target_os = "macos")]
     {
@@ -1421,7 +1409,7 @@ fn rename_exchange_in_dir(parent_dir: &Path, a_name: &str, b_name: &str) -> io::
         if matches!(err.raw_os_error(), Some(libc::ENOSYS | libc::ENOTSUP | libc::EINVAL)) {
             return Ok(false);
         }
-        return Err(err);
+        Err(err)
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {

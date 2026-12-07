@@ -936,6 +936,7 @@ fn leaf_name_of(rel_path: &str) -> &str {
     }
 }
 
+#[cfg(any(windows, test))]
 fn is_missing_err(e: &io::Error) -> bool {
     matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory)
 }

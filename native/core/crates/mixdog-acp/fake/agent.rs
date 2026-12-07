@@ -44,6 +44,7 @@ enum Asked {
     MidCompactCall { tool: String },
     RecompactCall,
     CancelErrorCall,
+    SelfCompactFastRound3,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -696,18 +697,9 @@ impl Agent {
                     };
                     log(if refused { "round2-refused" } else { "round2-ok" });
                     self.update(json!({ "sessionUpdate": "usage_update", "used": low_used, "size": size }));
-                    let resp3 = mcp_try(
-                        &server,
-                        &json!({ "jsonrpc": "2.0", "id": 32, "method": "tools/call", "params": { "name": "read", "arguments": { "step": "round3" } } }),
-                    );
-                    let refused3 = match &resp3 {
-                        Err(_) => true,
-                        Ok(resp) => resp.get("error").is_some() || resp["result"]["isError"] == true,
-                    };
-                    log(if refused3 { "round3-refused" } else { "round3-ok" });
-                    let session = self.held().id.clone();
-                    self.say(&format!("session={session} self-compacted-fast"));
-                    self.end(&id);
+                    // As in `midcompact`: the client's answer tells that it has read the low usage before round 3 is called.
+                    self.request("fs/read_text_file", json!({ "path": "" }), Asked::SelfCompactFastRound3, true);
+                    self.session().asked = Some(id);
                 } else {
                     let server = self.held().servers[0].clone();
                     let ready = std::net::TcpListener::bind("127.0.0.1:0").expect("bind ready listener");
@@ -1647,6 +1639,7 @@ impl Agent {
                 };
                 if refused {
                     log("round2-refused");
+                    log(&format!("round2-refusal={resp:?}"));
                     // As the official server answers a cancel: in the agent's own voice, before the prompt closes.
                     self.say("The request was cancelled by the client.");
                     answer(&prompt, json!({ "stopReason": "cancelled" }));
@@ -1655,6 +1648,19 @@ impl Agent {
                 log("self-compact");
                 self.update(json!({ "sessionUpdate": "tool_call_update", "toolCallId": "m2", "status": "completed" }));
                 self.say("self-compacted");
+            }
+            Asked::SelfCompactFastRound3 => {
+                let resp3 = mcp_try(
+                    &self.held().servers[0],
+                    &json!({ "jsonrpc": "2.0", "id": 32, "method": "tools/call", "params": { "name": "read", "arguments": { "step": "round3" } } }),
+                );
+                let refused3 = match &resp3 {
+                    Err(_) => true,
+                    Ok(resp) => resp.get("error").is_some() || resp["result"]["isError"] == true,
+                };
+                log(if refused3 { "round3-refused" } else { "round3-ok" });
+                let session = self.held().id.clone();
+                self.say(&format!("session={session} self-compacted-fast"));
             }
             Asked::CancelErrorCall => {
                 let resp = mcp_try(
