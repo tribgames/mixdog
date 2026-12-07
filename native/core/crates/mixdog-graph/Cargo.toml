@@ -5,7 +5,7 @@
 # (`native/mixdog-graph/build_rules.rs`); the original's other work is the version resource of its executable.
 [package]
 name = "mixdog-graph"
-version = "0.1.37"
+version = "0.1.38"
 edition = "2021"
 publish = false
 build = "build.rs"
