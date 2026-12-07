@@ -5,6 +5,55 @@ the Unreleased section is empty, and stamps it with the released version.
 
 ## Unreleased
 
+This release adds Undo to roll a conversation and its file changes back to a message, adds the StepFun provider, and fixes a daemon crash on Korean text and a jumping transcript.
+
+### New features
+
+- **Undo** — Added Undo to a sent message's menu to roll the conversation back to that point and restore files changed after it (#485).
+- **Force restore for hand-edited files** — Added an option to restore hand-edited files during Undo, with Reapply to bring those edits back.
+- **StepFun provider** — Added StepFun as an API-key provider, with Step Plan usage shown for both the global and China regions (#497, thanks @moooohung).
+
+### Changes
+
+- Changed the Compact button to always summarize regardless of conversation size, with each compaction sending a single model request.
+- Changed notices, toasts, and error messages to appear in your language instead of raw English, with the original text available in the details.
+- Changed browser approvals to appear only when a button confirms a payment or order, applying the same rule on phone and PC.
+- Changed tool calls that lost their result in a crash to show as Interrupted instead of running forever (#484, thanks @22nsuk).
+- Changed the session panel to give way in narrow windows instead of covering the conversation.
+- Removed the tidy button from the session rail, since the list now tidies itself.
+- Adjusted the buttons on a sent message to sit on one line, and improved app startup time.
+
+### Bug fixes
+
+- Fixed the daemon crashing and dropping every open session's work when the explore agent handled Korean text (#516, #517).
+- Fixed the transcript jumping while a reply generated, when a turn ended, or when expanding a tool row at the end of the conversation.
+- Fixed a project folder staying locked after archiving its sessions and removing the project, requiring a restart to rename it (#518).
+- Fixed the `@` and `/` palettes not opening after the first message of a new conversation until the composer was clicked again.
+- Fixed Copy response copying only the last block of a multi-block reply (#501).
+- Fixed some conversations in bot rooms showing as a blank screen.
+- Fixed the side panel height not being adjustable when docked at the bottom (#514).
+- Fixed the agent list showing Ultrafast after selecting Fast following an OpenAI account switch (#515).
+- Fixed `setup` returning `effortAuto: true` for models without Auto reasoning, such as Grok 4.7 and Gemini 4 Carbon (#504).
+- Fixed `setup` failing to create, save, or delete a workflow with `operation id is required` (#520).
+- Fixed creating a `worktree` mode session with the `session` tool failing with `InvalidParams` (#509).
+- Fixed a subagent's `visualize open` reporting success without a tab appearing in the side panel (#498).
+- Fixed the preview under Settings › Display › Composer not matching the current layout (#507).
+- Fixed saving a model for Explore while it was off storing nothing, and a custom provider's failed test showing its error twice.
+- Fixed adding an unreachable connector address closing the dialog silently; the reason now shows before anything is added.
+- Fixed the connected devices list staying at 0 after approving a device until a reconnect (#490).
+- Fixed the subscription usage tables breaking or scrolling sideways on phones and narrow windows (#492).
+- Fixed the Context detail view's total not matching measured usage (#488).
+- Fixed the context figure rising right after a compaction even though the conversation got shorter.
+- Fixed a pasted image being recorded under a different file name than its caption (#487).
+- Fixed a short API key or secret masking ordinary words in provider error messages (#479).
+- Fixed a custom provider's max output tokens setting not reaching the request, and agents not finding a provider by the name you gave it.
+- Fixed the app failing to start a core when a stale run record remained (#478).
+
+### Other
+
+- Updated the bundled llama.cpp runtime to support Qwen4-35B-A3B (#491).
+- Updated dependencies with security advisories, including `dompurify`, `ws`, `electron`, and `vite` (#470, #471, #472, #473, #474).
+
 ## v1.5.3 - 2026-12-03
 
 This release adds the Dreamina connector, expands Studio with image and video editing, adds reply quoting with side chat and next-message suggestions, and refreshes mobile UI alongside Antigravity isolation, compaction, and media reliability.
