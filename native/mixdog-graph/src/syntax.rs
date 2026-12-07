@@ -28,7 +28,7 @@ pub const MAX_SYNTAX_CHECK_BYTES: usize = 512 * 1024;
 /// Grammars verified by the corpus test (`corpus_enabled_languages_parse_cleanly`) to parse every
 /// real file in this repository and modern constructs with zero `ERROR`/`MISSING` nodes.
 ///
-/// Excluded grammars (17 of 31 in `ScanLang`):
+/// Excluded grammars (18 of 31 in `ScanLang`):
 /// - `rust`: fails Rust 2024 `unsafe extern` and 4 real `.rs` files in this repo (`#[cfg(...)]` in
 ///   struct destructuring, `if let x @ Some(_)`).
 /// - `json`: fails JSONC comments and trailing commas common in `.json` config files.
@@ -40,6 +40,10 @@ pub const MAX_SYNTAX_CHECK_BYTES: usize = 512 * 1024;
 ///   `Q_OBJECT`).
 /// - `javascript`: fails valid ES2018 `String.raw` tagged templates containing `\x` in this repo.
 /// - `typescript`, `tsx`: fail `import('...').Type` inline import types in 7 real repo files.
+/// - `kotlin`: fails valid single-line class/interface/object bodies without a semicolon before
+///   `}` (`sealed interface S { data object Empty : S }`): `_class_member_declarations` requires
+///   `_semi` after every member and its external scanner suppresses automatic semicolons before
+///   `}` on the same line.
 /// - `swift`: fails `as? [String: String] ?? [:]` / `as? Bool ?? false` in 2 real repo files.
 /// - `csharp`: fails C# 11 list patterns (`[1, .. var rest]`).
 /// - `php`: bundled `php_only` grammar fails valid mixed HTML+PHP templates (`<?php ... ?>`).
@@ -51,7 +55,6 @@ pub const ENABLED_LANGS: &[ScanLang] = &[
     ScanLang::Builtin(SupportLang::Python),
     ScanLang::Builtin(SupportLang::Go),
     ScanLang::Builtin(SupportLang::Java),
-    ScanLang::Builtin(SupportLang::Kotlin),
     ScanLang::Builtin(SupportLang::Ruby),
     ScanLang::Builtin(SupportLang::Scala),
     ScanLang::Builtin(SupportLang::Lua),
@@ -288,11 +291,6 @@ mod tests {
                 "class C {\n    void f( { }\n}\n",
             ),
             (
-                "Sample.kt",
-                "@JvmInline value class Id(val v: String)\nsealed interface S { data object Empty : S }\nsuspend fun f(s: S) = when (s) { S.Empty -> 0 }\n",
-                "fun f(x: Int {\n    return x\n}\n",
-            ),
-            (
                 "sample.rb",
                 "class S\n  def f(x) = x * 2\n  def g(a:)\n    case { a: }\n    in { a: Integer => n }\n      n\n    end\n  end\nend\n",
                 "def f(x\n  x + 1\nend\n",
@@ -353,6 +351,7 @@ mod tests {
             ("app.mjs", "const s = String.raw`C:\\Users\\me\\x.py`;\n"),
             ("types.ts", "interface T { ranges: import('monaco-editor').Range[]; }\n"),
             ("comp.tsx", "interface P { key: import('monaco-editor').Range[]; }\n"),
+            ("Sample.kt", "sealed interface S { data object Empty : S }\n"),
             ("bridge.swift", "func f(_ d: [String: Any]) -> [String: String] { return d[\"k\"] as? [String: String] ?? [:] }\n"),
             ("pat.cs", "class C { int F(int[] a) => a switch { [1, .. var rest] => rest.Length, _ => 0 }; }\n"),
             ("tmpl.php", "<?php if ($ok): ?><div><?= $x ?></div><?php endif; ?>\n"),
