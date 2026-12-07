@@ -12,13 +12,14 @@ import { fileURLToPath } from 'node:url';
 const here = fileURLToPath(new URL('.', import.meta.url));
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-async function stubbedCheckout(t) {
+async function stubbedCheckout(t, { desktopScripts = {} } = {}) {
   const root = await mkdtemp(join(tmpdir(), 'mixdog-gate-local-test-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   await mkdir(join(root, 'scripts', 'lib'), { recursive: true });
   await mkdir(join(root, 'apps', 'desktop'), { recursive: true });
   await copyFile(join(here, 'gate-local.mjs'), join(root, 'scripts', 'gate-local.mjs'));
   for (const name of [
+    'gate-pass-record.mjs',
     'gate-scheduler.mjs',
     'gate-timing-reporter.mjs',
     'run-node-tests.mjs',
@@ -53,16 +54,18 @@ async function stubbedCheckout(t) {
     join(root, 'apps', 'desktop', 'package.json'),
     JSON.stringify({
       scripts: {
-        build: noop,
+        typecheck: noop,
+        'build:fast': noop,
         test: 'node ../../scripts/test.mjs',
         'test:slow': 'node ../../scripts/test.mjs --lane slow',
+        ...desktopScripts,
       },
     })
   );
   return root;
 }
 
-function runGate(root, tempRoot) {
+function runGate(root, tempRoot, extraArgs = []) {
   // The stub checkout is no git work tree, and no enclosing one may stand in
   // for it: the gate then keeps no timing history anywhere.
   const env = {
@@ -75,7 +78,7 @@ function runGate(root, tempRoot) {
   delete env.MIXDOG_TEST_CONCURRENCY;
   delete env.NODE_TEST_CONTEXT;
   return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [join(root, 'scripts', 'gate-local.mjs')], {
+    const child = spawn(process.execPath, [join(root, 'scripts', 'gate-local.mjs'), ...extraArgs], {
       cwd: root,
       env,
       windowsHide: true,
@@ -125,4 +128,45 @@ test('concurrent gate runs keep separate log dirs, and a start sweeps only stale
     (await readdir(tempRoot)).filter((name) => name.startsWith('mixdog-gate-')).sort(),
     ['mixdog-gate-local-fresh', ...logDirs.map((dir) => dir.split(/[\\/]/).at(-1))].sort()
   );
+});
+
+test('desktop typecheck and build:fast run concurrently as two pool units and either failure fails desktop', async (t) => {
+  const rendezvousDir = await mkdtemp(join(tmpdir(), 'mixdog-gate-rendezvous-'));
+  const tempRoot = await mkdtemp(join(tmpdir(), 'mixdog-gate-local-par-'));
+  t.after(() => rm(rendezvousDir, { recursive: true, force: true }));
+  t.after(() => rm(tempRoot, { recursive: true, force: true }));
+
+  const barrier = join(rendezvousDir, 'barrier.mjs');
+  await writeFile(
+    barrier,
+    [
+      "import { existsSync, writeFileSync } from 'node:fs';",
+      "import { join } from 'node:path';",
+      'const [dir, self, peer] = process.argv.slice(2);',
+      'writeFileSync(join(dir, self), "ready");',
+      'const deadline = Date.now() + 5_000;',
+      'while (!existsSync(join(dir, peer))) {',
+      '  if (Date.now() > deadline) { console.error(`peer ${peer} never started concurrently`); process.exit(2); }',
+      '  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);',
+      '}',
+    ].join('\n')
+  );
+  const parallelRoot = await stubbedCheckout(t, {
+    desktopScripts: {
+      typecheck: `node "${barrier}" "${rendezvousDir}" typecheck build`,
+      'build:fast': `node "${barrier}" "${rendezvousDir}" build typecheck`,
+    },
+  });
+  const okRun = await runGate(parallelRoot, tempRoot, ['--test-concurrency=4']);
+  assert.equal(okRun.code, 0, okRun.stdout);
+  assert.match(okRun.stdout, /^PASS {2}desktop {2}\S+ \(.+?, 2\/2 units\)/m);
+
+  for (const failing of ['typecheck', 'build:fast']) {
+    const failRoot = await stubbedCheckout(t, {
+      desktopScripts: { [failing]: 'node -e "process.exit(1)"' },
+    });
+    const failRun = await runGate(failRoot, tempRoot, ['--test-concurrency=4']);
+    assert.equal(failRun.code, 1, `${failing} failure must fail gate:local:\n${failRun.stdout}`);
+    assert.match(failRun.stdout, /^FAIL {2}desktop {2}/m, failRun.stdout);
+  }
 });

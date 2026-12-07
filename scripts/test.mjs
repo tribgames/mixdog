@@ -10,15 +10,28 @@ const LANES = [...FILE_LANES, 'all'];
 
 export const USAGE = `Usage: node scripts/test.mjs [--lane ${LANES.join('|')}] [--exclude-lane <lane>]...
                              [--exclude-path <path>]...
-                             [--rerun-failed <n>] [--list] [--coverage] [--changed]
+                             [--rerun-failed <n>] [--list] [--coverage]
+                             [--changed | --changed-since <ref> | --changed-paths <path[,path...]|@file> | --changed-paths-file <file>]
                              [--import <spec>]... [--test-*]... [filter...]
   filter          substring of a file path; only matching files run.
   --changed       only the selected files whose relative imports, file URLs or
-                  // @test-input declarations reach a repository change (edits,
-                  deletions and untracked files). An input declaration is relative
-                  to its source file; a trailing slash covers a directory.
-                  Unreached changes in this package are listed. Run their tests
-                  with a path filter instead of --changed.
+                  // @test-input declarations reach a repository change against
+                  HEAD (edits, deletions and untracked files). An input
+                  declaration is relative to its source file; a trailing slash
+                  covers a directory. A changed --import preload selects every
+                  test of the lane. Every changed path not accounted for by the
+                  selection is listed with why; the exit code reflects only
+                  test results.
+  --changed-since <ref>
+                  same selection against <ref> instead of HEAD (a commit range
+                  like A..B compares those commits without untracked files).
+  --changed-paths <path[,path...]|@file>
+                  same selection for explicit changed path(s) instead of git
+                  diff (repeatable; comma-separated or @file with one path per
+                  line; paths may be cwd-relative, repo-relative or absolute).
+  --changed-paths-file <file>
+                  read explicit changed paths from <file> (one per line or
+                  NUL-separated; "-" reads stdin), repeatable.
   --lane          fast is the default; electron needs a real desktop and only
                   runs with --lane electron or --lane all.
   --exclude-lane  drop one lane from the selection, repeatable. Electron and
@@ -83,6 +96,8 @@ const inExcludedDir = (path) =>
 const PATHS_NEEDING_BUILT_CORE = ['scripts/rust-core'];
 const matchesPath = (file, paths) => paths.some((path) => file === path || file.startsWith(`${path}/`));
 const underExcludedPath = (file) => matchesPath(file, PATHS_NEEDING_BUILT_CORE);
+const inPackageRoots = (file) =>
+  ROOTS.some((root) => (root === '.' ? !file.includes('/') : file.startsWith(`${root}/`)));
 
 export function laneOf(file) {
   if (/\.live\.test\.mjs$/.test(file)) return 'live';
@@ -105,6 +120,23 @@ export function defaultRerunFailed(env = process.env) {
   return /^\d+$/.test(String(env.MIXDOG_TEST_RERUN_FAILED ?? '')) ? Number(env.MIXDOG_TEST_RERUN_FAILED) : 0;
 }
 
+function appendChangedPaths(options, value) {
+  if (!value || value.startsWith('--')) {
+    throw new Error('--changed-paths requires a path, comma-separated paths, or @file');
+  }
+  if (value.startsWith('@')) {
+    const file = value.slice(1);
+    if (!file) throw new Error('--changed-paths @file requires a file path');
+    options.changedPathsFiles = [...(options.changedPathsFiles ?? []), file];
+    return;
+  }
+  const entries = value.split(',').filter(Boolean);
+  if (!entries.length) {
+    throw new Error('--changed-paths requires a path, comma-separated paths, or @file');
+  }
+  options.changedPaths = [...(options.changedPaths ?? []), ...entries];
+}
+
 export function parseArgs(argv) {
   const options = { lane: 'fast', list: false, nodeArgs: [], filters: [] };
   for (let index = 0; index < argv.length; index++) {
@@ -119,7 +151,29 @@ export function parseArgs(argv) {
     // Two session-lane suites measure retention with `globalThis.gc` and skip without it; a lane that must run them passes this.
     else if (arg === '--expose-gc') options.nodeArgs.push(arg);
     else if (arg === '--changed') options.changed = true;
-    else if (arg === '--help' || arg === '-h') options.help = true;
+    else if (arg === '--changed-since') {
+      const ref = argv[++index];
+      if (!ref || ref.startsWith('-')) throw new Error('--changed-since requires a git ref');
+      options.changedSince = ref;
+    } else if (arg.startsWith('--changed-since=')) {
+      const ref = arg.slice('--changed-since='.length);
+      if (!ref || ref.startsWith('-')) throw new Error('--changed-since requires a git ref');
+      options.changedSince = ref;
+    } else if (arg === '--changed-paths') appendChangedPaths(options, argv[++index]);
+    else if (arg.startsWith('--changed-paths=')) appendChangedPaths(options, arg.slice('--changed-paths='.length));
+    else if (arg === '--changed-paths-file') {
+      const file = argv[++index];
+      if (!file || (file !== '-' && file.startsWith('--'))) {
+        throw new Error('--changed-paths-file requires a file path');
+      }
+      options.changedPathsFiles = [...(options.changedPathsFiles ?? []), file];
+    } else if (arg.startsWith('--changed-paths-file=')) {
+      const file = arg.slice('--changed-paths-file='.length);
+      if (!file || (file !== '-' && file.startsWith('--'))) {
+        throw new Error('--changed-paths-file requires a file path');
+      }
+      options.changedPathsFiles = [...(options.changedPathsFiles ?? []), file];
+    } else if (arg === '--help' || arg === '-h') options.help = true;
     else if (arg === '--exclude-lane') options.excludeLanes = [...(options.excludeLanes ?? []), argv[++index]];
     else if (arg.startsWith('--exclude-lane='))
       options.excludeLanes = [...(options.excludeLanes ?? []), arg.slice('--exclude-lane='.length)];
@@ -150,6 +204,16 @@ export function parseArgs(argv) {
     if (!FILE_LANES.includes(lane)) {
       throw new Error(`unknown excluded lane "${lane}" (${FILE_LANES.join('|')})`);
     }
+  }
+  const changeModes = [
+    options.changed ? '--changed' : null,
+    options.changedSince !== undefined ? '--changed-since' : null,
+    options.changedPaths !== undefined || options.changedPathsFiles !== undefined
+      ? '--changed-paths/--changed-paths-file'
+      : null,
+  ].filter(Boolean);
+  if (changeModes.length > 1) {
+    throw new Error(`cannot combine ${changeModes.join(' and ')}`);
   }
   return options;
 }
@@ -219,32 +283,78 @@ async function main() {
   }
 }
 
-// Returns the selected files that a change reaches, or null once it has reported that none do.
-function narrowToChanged(changes, changed, discovered, files, options) {
-  // The graph spans every discovered test, so "no test imports it" means none
-  // in this package; the lane and filters then narrow what actually runs.
-  const { selected, unreached: everywhere } = changes.selectChangedTests(discovered, changed);
-  const reaching = new Set(selected);
-  const reached = files.filter((file) => reaching.has(file));
-  // A referenced input can be outside this package. Diagnostics for paths
-  // with no test edge stay local and leave out separately run suites.
-  const unreached = everywhere.filter(
-    (file) =>
-      !inExcludedDir(file) &&
-      !underExcludedPath(file) &&
-      !matchesPath(file, options.excludePaths ?? []) &&
-      ROOTS.some((root) => (root === '.' ? !file.includes('/') : file.startsWith(`${root}/`))) &&
-      (options.filters.length === 0 || options.filters.some((filter) => file.includes(filter)))
+function hasChangeSelection(options) {
+  return Boolean(
+    options.changed ||
+      options.changedSince !== undefined ||
+      options.changedPaths !== undefined ||
+      options.changedPathsFiles !== undefined
   );
-  if (unreached.length) {
-    console.error(
-      `--changed: no discovered test reaches ${unreached.length} changed file(s); run their tests with a path filter and without --changed:`
+}
+
+function resolveChangedFiles(changes, options, cwd = process.cwd()) {
+  if (options.changed) return changes.changedFiles(cwd);
+  if (options.changedSince !== undefined) return changes.changedFiles(cwd, options.changedSince);
+  const raw = [
+    ...(options.changedPaths ?? []),
+    ...(options.changedPathsFiles ?? []).flatMap((file) => changes.readChangedPathsFile(file, cwd)),
+  ];
+  return changes.normalizeChangedPaths(raw, cwd);
+}
+
+function explainUnaccounted(file, reachingOtherTests, options) {
+  if (reachingOtherTests.length) {
+    const excludedLanes = new Set(options.excludeLanes ?? []);
+    const inSelectedLane = reachingOtherTests.filter(
+      (testFile) => laneSelected(options.lane, laneOf(testFile)) && !excludedLanes.has(laneOf(testFile))
     );
-    for (const file of unreached) console.error(`  ${file}`);
+    if (!inSelectedLane.length) {
+      const lanes = [...new Set(reachingOtherTests.map(laneOf))].sort();
+      return `only reached in ${lanes.join('/')} lane`;
+    }
+    const notExcludedPath = inSelectedLane.filter((testFile) => !matchesPath(testFile, options.excludePaths ?? []));
+    if (!notExcludedPath.length) return 'excluded by --exclude-path';
+    return 'only reached by tests outside filters';
+  }
+  if (!inPackageRoots(file)) return 'outside this package';
+  if (underExcludedPath(file)) return 'excluded path (scripts/rust-core)';
+  if (matchesPath(file, options.excludePaths ?? [])) return 'excluded by --exclude-path';
+  if (inExcludedDir(file)) return 'excluded directory';
+  return 'no test reaches it';
+}
+
+// Returns the selected files that a change reaches, or null once it has reported that none do.
+function narrowToChanged(changes, changed, discovered, files, options, preloads = [], cwd = process.cwd()) {
+  const imports = changes.createImportGraph(cwd, new Set(changed));
+  const selectedAnalysis = changes.analyzeChangedTests(files, changed, cwd, { importsOf: imports, preloads });
+  const reached = selectedAnalysis.selected;
+  const unaccountedFiles = selectedAnalysis.unreached;
+  let otherAnalysis = null;
+  if (unaccountedFiles.length) {
+    const selectedSet = new Set(files);
+    const otherTests = discovered.filter((file) => !selectedSet.has(file));
+    if (otherTests.length) {
+      otherAnalysis = changes.analyzeChangedTests(otherTests, unaccountedFiles, cwd, {
+        importsOf: imports,
+        preloads,
+      });
+    }
+  }
+  if (selectedAnalysis.affectedPreloads.length && reached.length) {
+    console.error(
+      `--changed: --import preload ${selectedAnalysis.affectedPreloads.join(', ')} reaches a changed file; selecting all ${reached.length} ${options.lane} test file(s)`
+    );
+  }
+  if (unaccountedFiles.length) {
+    console.error(`--changed: ${unaccountedFiles.length} changed file(s) not accounted for by this selection:`);
+    for (const file of unaccountedFiles) {
+      const reachingOther = otherAnalysis ? changes.reachingTestsFor(otherAnalysis, file) : [];
+      const reason = explainUnaccounted(file, reachingOther, options);
+      console.error(`  ${file} (${reason})`);
+    }
   }
   if (!reached.length) {
     console.error(`--changed: no ${options.lane} test file matching the filters reaches a changed file`);
-    if (unreached.length) process.exitCode = 1;
     return null;
   }
   return reached;
@@ -255,13 +365,18 @@ async function run(options) {
     console.log(USAGE);
     return;
   }
-  const changes = options.changed ? await import('./lib/changed-tests.mjs') : null;
-  const changed = changes?.changedFiles();
+  // The root package loads TypeScript through tsx; apps/desktop passes its own loader, apps/relay has none.
+  const rootPackage = resolve(fileURLToPath(new URL('..', import.meta.url)));
+  const rootLoader =
+    resolve(process.cwd()) === rootPackage ? ['--import', new URL('./test-tsx.mjs', import.meta.url).href] : [];
+  const changes = hasChangeSelection(options) ? await import('./lib/changed-tests.mjs') : null;
+  const changed = changes ? resolveChangedFiles(changes, options) : null;
   // No tests or unreached paths can be reported when there are no changes.
   const discovered = changed?.length === 0 ? [] : await discoverTestFiles();
   let files = selectTestFiles(discovered, options);
   if (changes) {
-    files = narrowToChanged(changes, changed, discovered, files, options);
+    const preloads = changes.extractImportPreloads([...rootLoader, ...options.nodeArgs]);
+    files = narrowToChanged(changes, changed, discovered, files, options, preloads);
     if (!files) return;
   }
   if (options.list) {
@@ -273,10 +388,6 @@ async function run(options) {
     process.exitCode = 1;
     return;
   }
-  // The root package loads TypeScript through tsx; apps/desktop passes its own loader, apps/relay has none.
-  const rootPackage = resolve(fileURLToPath(new URL('..', import.meta.url)));
-  const rootLoader =
-    resolve(process.cwd()) === rootPackage ? ['--import', new URL('./test-tsx.mjs', import.meta.url).href] : [];
   await runNodeTests(
     [
       ...rootLoader,

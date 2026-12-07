@@ -44,8 +44,12 @@ export const LANES = {
   'daemon-bootstrap': {
     replaces: 'scripts/daemon-bootstrap-test.mjs, src/standalone/session-runtime-inline-host.test.mjs',
     pkg: 'mixdog-app-server-daemon',
+    filters: ['boot_coordinator'],
+  },
+  'daemon-server-ensure': {
+    replaces: 'scripts/daemon-bootstrap-test.mjs (server-ensure lifecycle)',
+    pkg: 'mixdog-daemon-lifecycle',
     filters: [
-      'boot_coordinator',
       'server_ensure::tests::a_run_that_meets_a_live_install_before_its_core_is_published',
       'server_ensure::tests::a_published_core_that_does_not_answer',
       'server_ensure::tests::a_core_that_accepts_the_probe_and_stays_silent',

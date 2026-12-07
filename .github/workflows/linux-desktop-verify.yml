@@ -163,10 +163,6 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: "22"
-          cache: npm
-          cache-dependency-path: |
-            package-lock.json
-            apps/desktop/package-lock.json
       - name: System packages
         uses: ./.github/actions/apt-packages
         with:
@@ -177,7 +173,7 @@ jobs:
         id: cargo-lock
         if: ${{ matrix.suite == 'root' || matrix.arch == 'x64' }}
         run: echo "key=$(node scripts/cargo-cache-key.mjs native/core/Cargo.lock native/mixdog-main-native/Cargo.lock)" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache@v4
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         if: ${{ matrix.suite == 'root' || matrix.arch == 'x64' }}
         with:
           path: |
@@ -298,10 +294,6 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: "22"
-          cache: npm
-          cache-dependency-path: |
-            package-lock.json
-            apps/desktop/package-lock.json
       - name: System packages
         uses: ./.github/actions/apt-packages
         with:
@@ -324,7 +316,7 @@ jobs:
         run: |
           key=$(node scripts/dependency-lock-cache-key.mjs apps/desktop/package-lock.json)
           echo "key=$key" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache@v4
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         if: ${{ !inputs.packages_prebuilt }}
         with:
           path: |
@@ -406,6 +398,9 @@ jobs:
           npm run build
           npx --no-install electron-builder --linux --${{ matrix.arch }} --publish never
         working-directory: apps/desktop
+      - name: Verify staged Linux package and built paths
+        if: ${{ !inputs.packages_prebuilt }}
+        run: node apps/desktop/scripts/verify-staged-package.mjs --resources="apps/desktop/dist/$([ "${{ matrix.arch }}" = arm64 ] && echo linux-arm64-unpacked || echo linux-unpacked)/resources" --platform=linux --arch="${{ matrix.arch }}"
       - name: Package size
         run: |
           ls -l apps/desktop/dist/*.AppImage apps/desktop/dist/*.deb
@@ -557,16 +552,12 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: "22"
-          cache: npm
-          cache-dependency-path: |
-            package-lock.json
-            apps/desktop/package-lock.json
       - name: Resolve Electron download key
         id: electron-key
         run: |
           key=$(node scripts/dependency-lock-cache-key.mjs apps/desktop/package-lock.json)
           echo "key=$key" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache@v4
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cache/electron
@@ -650,6 +641,8 @@ jobs:
           dpkg-deb -f "$deb" Package Version | tee ../../next-deb-fields.txt
           grep -qx "Package: mixdog-desktop" ../../next-deb-fields.txt
           grep -qx "Version: $next" ../../next-deb-fields.txt
+      - name: Verify staged N+1 Linux package and built paths
+        run: node apps/desktop/scripts/verify-staged-package.mjs --resources=apps/desktop/dist/linux-unpacked/resources --platform=linux --arch=x64
       - name: Upload N+1 packages and feed
         uses: actions/upload-artifact@v5
         with:
@@ -789,7 +782,7 @@ jobs:
       # distro smoke. The tarball lands on disk first, so a retried transfer
       # never feeds tar a second copy.
       - name: Restore the Node tarball
-        uses: actions/cache@v4
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/node-tarball
           key: node-tarball-v22.19.0-linux-${{ matrix.node }}

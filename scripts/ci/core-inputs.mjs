@@ -44,9 +44,10 @@ export const CORE_INPUTS = [
   /^apps\/mobile\/src\/index\.html$/,
   /^apps\/desktop\/src\/renderer\/remote-pairing-screen\.ts$/,
   // mixdog-app-server-daemon compose_connections_language.rs embeds the catalogs; mixdog-imaging tests/features.rs reads the
-  // generated image types.
+  // generated image types; mixdog-browser-engine approval/{classify,payment}.rs embed the approval classification corpus.
   /^apps\/desktop\/src\/shared\/native-ui-catalogs\.json$/,
   /^apps\/desktop\/src\/shared\/image-types\.generated\.ts$/,
+  /^apps\/desktop\/src\/main\/browser\/fixtures\/approval-classification\.json$/,
 ];
 
 /** A path, or a folder named without its trailing slash, that a core job reads. */
@@ -87,7 +88,7 @@ export const REVIEWED = {
     reads: ['src/'],
     why: 'the shipped workflow packs under src',
   },
-  'native/core/crates/mixdog-app-server-daemon/src/discovery/tests.rs': {
+  'native/core/crates/mixdog-daemon-lifecycle/src/discovery/tests.rs': {
     reads: ['packages/protocol-client/src/launch/ensure-core.mjs'],
     why: 'the Node client launcher the same-PID attach test imports',
   },

@@ -13,9 +13,13 @@ import { workspaceVersion } from './check-release-version.mjs';
 const DEFAULT_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const STRICT = /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/;
 // Every lock that carries the workspace's crates: the workspace's own, and those of the crates outside it that link core
-// crates by path (the desktop's main-process module, and mixdog-spawn, whose `core` feature takes six of them). A lock left
+// crates by path (the desktop's main-process module, and mixdog-spawn, whose `core` feature links core crates by path). A lock left
 // at the old version fails that crate's `--locked` build of the release commit.
-export const CORE_VERSION_LOCKS = ['native/core/Cargo.lock', 'native/mixdog-main-native/Cargo.lock', 'native/mixdog-spawn/Cargo.lock'];
+export const CORE_VERSION_LOCKS = [
+  'native/core/Cargo.lock',
+  'native/mixdog-main-native/Cargo.lock',
+  'native/mixdog-spawn/Cargo.lock',
+];
 const escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 /** @returns {Promise<{from: string, lockEntries: number}>} */

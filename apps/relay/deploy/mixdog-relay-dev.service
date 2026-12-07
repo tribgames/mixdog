@@ -1,0 +1,42 @@
+# systemd unit for the isolated Mixdog development relay (installed once by
+# provision-dev-relay.sh to /etc/systemd/system/mixdog-relay-dev.service).
+# Shares no writable directory, TLS key, user, or port with production mixdog-relay.
+[Unit]
+Description=Mixdog remote relay (development)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=mixdog-relay-dev
+WorkingDirectory=/opt/mixdog-relay-dev
+Environment=PORT=DEV_RELAY_PORT
+Environment=DATA_DIR=/var/lib/mixdog-relay-dev
+Environment=RENDERER_DIR=/opt/mixdog-relay-dev/renderer
+Environment=TLS_CERT=/etc/mixdog-relay-dev/tls/fullchain.pem
+Environment=TLS_KEY=/etc/mixdog-relay-dev/tls/privkey.pem
+ExecStart=/opt/mixdog-relay-dev/mixdog-relay
+Restart=always
+RestartSec=3
+LimitNOFILE=16384
+IPAccounting=yes
+# Modest ceiling for single-owner dev traffic beside production on a ~1 GB VPS.
+MemoryMax=200M
+NoNewPrivileges=true
+UMask=0077
+ProtectSystem=strict
+ReadWritePaths=/var/lib/mixdog-relay-dev
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=true
+LockPersonality=true
+RestrictSUIDSGID=true
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

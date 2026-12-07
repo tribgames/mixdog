@@ -6,8 +6,8 @@
 // asserts (changelog-locales.test.mjs; Deploy's plan adds the Unreleased
 // section) and stops if it fails. Everything else runs from one shared pool of
 // workers (scripts/lib/gate-scheduler.mjs): every test lane is cut into shards
-// of its own files (each run with the lane's own npm script command), and the
-// desktop build is a unit of the same pool.
+// of its own files (each run with the lane's own npm script command), and
+// desktop typecheck and build:fast run as separate units of the same pool.
 // The whole run is at below-normal priority so the desktop stays responsive.
 // Not covered locally: runtime-macos, computer-backend (cargo + Linux X11),
 // desktop-tests `computer` lane (windows-latest, src/main/computer/ only),
@@ -24,6 +24,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { gatePassFilePath, recordGatePass } from './lib/gate-pass-record.mjs';
 import {
   DEFAULT_ESTIMATE_MS,
   gateTestBudget,
@@ -58,7 +59,9 @@ const commonDir = spawnSync('git', ['rev-parse', '--path-format=absolute', '--gi
   cwd: root,
   encoding: 'utf8',
 });
-const historyPath = commonDir.status === 0 ? path.join(commonDir.stdout.trim(), 'mixdog-gate-timings.json') : null;
+const gitCommonDir = commonDir.status === 0 ? commonDir.stdout.trim() : null;
+const historyPath = gitCommonDir ? path.join(gitCommonDir, 'mixdog-gate-timings.json') : null;
+const passPath = gatePassFilePath(gitCommonDir);
 if (!historyPath) console.warn(`[gate:local] warning: no git common dir, timings not kept: ${commonDir.stderr}`);
 const history = historyPath ? readTimingHistory(historyPath) : {};
 const measured = {};
@@ -95,8 +98,10 @@ const testLanes = [
 });
 const lanesByName = new Map(testLanes.map((lane) => [lane.name, lane]));
 const commandUnits = [
-  // No test lane reads the build (apps/desktop/out), so it shares the pool with them.
-  { lane: 'desktop', cmds: ['npm run build --prefix apps/desktop'] },
+  // `npm run build` is typecheck && build:fast in sequence. Typecheck emits nothing
+  // build:fast reads, and no test lane reads apps/desktop/out, so both share the pool.
+  { lane: 'desktop', id: 'desktop.typecheck', cmds: ['npm run typecheck --prefix apps/desktop'] },
+  { lane: 'desktop', id: 'desktop.build', cmds: ['npm run build:fast --prefix apps/desktop'] },
   { lane: 'packages', cmds: ['npm run typecheck:packages'] },
 ].map((unit) => {
   const key = `cmd:${unit.cmds.join(' && ')}`;
@@ -106,7 +111,7 @@ const units = [...planShards(testLanes, budget), ...commandUnits];
 const laneCounts = new Map();
 for (const unit of units) {
   laneCounts.set(unit.lane, (laneCounts.get(unit.lane) ?? 0) + 1);
-  unit.id = `${unit.lane}.${laneCounts.get(unit.lane)}`;
+  unit.id ??= `${unit.lane}.${laneCounts.get(unit.lane)}`;
 }
 const laneNames = [...laneCounts.keys()];
 const laneLog = (name) => path.join(logDir, `${name}.log`);
@@ -250,5 +255,19 @@ if (notStarted.length)
 console.log(
   'Not covered locally: runtime-macos, computer-backend, desktop-tests computer lane (Windows-only), relay, graph, patch, browser-import, mobile-scripts'
 );
-console.log(`Total: ${((Date.now() - started) / 1000).toFixed(1)}s`);
-process.exit(units.every((unit) => unit.ok) ? 0 : 1);
+const durationMs = Date.now() - started;
+console.log(`Total: ${(durationMs / 1000).toFixed(1)}s`);
+const allPassed = units.every((unit) => unit.ok);
+if (allPassed && passPath) {
+  const head = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' });
+  const status = spawnSync('git', ['status', '--porcelain'], { cwd: root, encoding: 'utf8' });
+  const sha = head.status === 0 ? head.stdout.trim() : '';
+  if (sha && status.status === 0 && status.stdout.trim() === '') {
+    const passError = recordGatePass(passPath, sha, { durationMs });
+    if (passError) console.warn(`[gate:local] warning: pass not recorded (${passError.message})`);
+    else console.log(`[gate:local] recorded pass for ${sha.slice(0, 7)} in ${passPath}`);
+  } else if (sha) {
+    console.log(`[gate:local] working tree is dirty; pass not recorded for ${sha.slice(0, 7)}`);
+  }
+}
+process.exit(allPassed ? 0 : 1);

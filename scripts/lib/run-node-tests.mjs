@@ -44,6 +44,25 @@ export function chunkFileArgs(fileArgs, budget) {
   return chunks;
 }
 
+// Distributes files round-robin across the minimum batch count that fits `budget`
+// so heavy directories spread evenly across overlapped batches instead of clustering
+// in one tail; falls back to chunkFileArgs if uneven path lengths overflow a bucket.
+// An argv carrying any option keeps its order: which following argument an option takes is Node's to say.
+export function balanceFileBatches(fileArgs, budget) {
+  const greedy = chunkFileArgs(fileArgs, budget);
+  if (greedy.length <= 1 || fileArgs.some((arg) => String(arg).startsWith('-'))) return greedy;
+  const count = greedy.length;
+  const balanced = Array.from({ length: count }, () => []);
+  const costs = new Array(count).fill(0);
+  for (let index = 0; index < fileArgs.length; index += 1) {
+    const slot = index % count;
+    balanced[slot].push(fileArgs[index]);
+    costs[slot] += argCost(fileArgs[index]);
+  }
+  if (costs.some((total, slot) => balanced[slot].length > 1 && total > budget)) return greedy;
+  return balanced;
+}
+
 const positiveInt = (value) => {
   const n = Number(value);
   return Number.isInteger(n) && n > 0 ? n : null;
@@ -89,6 +108,7 @@ export function testIsolationEnv(scratchDir) {
     TEMP: scratchDir,
     TMP: scratchDir,
     TMPDIR: scratchDir,
+    MIXDOG_TEST_FRESH_TMP: '1',
     // A fixture must never write into the signed-in app's data (~/.mixdog):
     // schedule/webhook logs, design-library bindings and the like resolve the
     // default data dir. The desktop preload already does this per process.
@@ -402,7 +422,7 @@ function planBatches(nodeArgs, fileArgs, { argBudget, testTimeoutMs }, logPath) 
     argCost(`--test-reporter-destination=${logPath}`) +
     argCost('.999') + // the per-batch log suffix
     argCost('--test-concurrency=999'); // the per-batch share when batches overlap
-  const batches = chunkFileArgs(fileArgs, Math.max(argBudget - fixedCost, 1));
+  const batches = balanceFileBatches(fileArgs, Math.max(argBudget - fixedCost, 1));
   // Batches run side by side (a sequential second batch idled the machine
   // behind the first one's slowest file), so the run's concurrency is split
   // across them instead of multiplied.

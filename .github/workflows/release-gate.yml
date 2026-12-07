@@ -257,7 +257,7 @@ jobs:
           # integration tests (the core-test feature) are in no other job. The core crates it compiles are listed: the
           # path dependencies of its manifest and their workspace dependencies (native/mixdog-spawn/Cargo.lock), the patched
           # vendor crates and the build script's dev_only.rs.
-          SPAWN_CORE_CRATES='mixdog-(app-protocol|core-api|image-egress|js|protocol|rt|workspace-hack)'
+          SPAWN_CORE_CRATES='mixdog-(app-protocol|app-protocol-host|app-protocol-params|app-wire|core-api|image-egress|js|protocol|rt|workspace-hack)'
           SPAWN_RE="^(native/mixdog-spawn/|${CORE_WORKSPACE}|native/core/crates/${SPAWN_CORE_CRATES}/|native/core/vendor/(icu_collator|regress)/|native/core/build-support/|apps/desktop/build/mixdog\.ico$|${STANDALONE_NEXTEST_INPUTS})"
           # What scripts/rust-core, benchmarks/token-lang and the terminal-bench harness's Rust-core suites test beyond the
           # crates' own suites (core-real runs them).
@@ -3682,6 +3682,27 @@ jobs:
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
         with:
           toolchain: ${{ steps.rust-pin.outputs.version }}
+      # Keep the release target folder outside the checkout on the project's own machine: other jobs on mixdog-m4-gate
+      # run a clean checkout that would delete native/core/target, so every store miss compiled all crates from scratch.
+      - name: Keep the build folder outside the checkout (the project's own machine)
+        if: runner.environment == 'self-hosted'
+        run: |
+          kept="$HOME/mixdog-core-real-build/target-${{ matrix.os }}"
+          if [ "$RUNNER_OS" = Windows ]; then kept=$(cygpath -m "$kept"); fi
+          echo "CARGO_TARGET_DIR=$kept" >> "$GITHUB_ENV"
+      # Empty the kept build folder only when the compiler changed: cargo already rebuilds whatever Cargo.lock changed.
+      - name: Empty the kept build folder when the compiler changed (the project's own machine)
+        if: runner.environment == 'self-hosted'
+        run: |
+          stamp="$(rustc --version)"
+          if [[ -d "$CARGO_TARGET_DIR" && "$(cat "$CARGO_TARGET_DIR/.build-stamp" 2>/dev/null)" != "$stamp" ]]; then rm -rf "$CARGO_TARGET_DIR"; fi
+          mkdir -p "$CARGO_TARGET_DIR"
+          printf '%s' "$stamp" > "$CARGO_TARGET_DIR/.build-stamp"
+      - name: Remove the workspace's programs an earlier build left in the kept build folder (the project's own machine)
+        if: runner.environment == 'self-hosted'
+        run: >-
+          node scripts/ci/forget-kept-programs.mjs
+          --manifest-path native/core/Cargo.toml --manifest-path scripts/rust-core/tree-helper/Cargo.toml
       # The release mixdogd of one set of inputs and one profile is the same program: kept in a store keyed by those inputs
       # (core-select.mjs store_key_mixdogd), built only when the store has no entry for the key.
       # Only a shipping-profile run builds a release mixdogd here: a push or a manual ordinary run smokes the development
@@ -3726,7 +3747,14 @@ jobs:
         if: matrix.unix && github.event_name != 'pull_request' && env.SHIPPING == 'true' && env.SHIPPED_BUILD != 'true' && steps.store.outputs.cache-hit != 'true'
         run: |
           cd native/core && cargo build --release --locked --timings --manifest-path Cargo.toml -p mixdog-cli --bin mixdogd
-          mkdir -p ../../mixdogd-store && cp target/release/mixdogd ../../mixdogd-store/mixdogd
+          target_dir="${CARGO_TARGET_DIR:-target}"
+          mkdir -p ../../mixdogd-store
+          cp "$target_dir/release/mixdogd" ../../mixdogd-store/mixdogd
+          if [[ -n "${CARGO_TARGET_DIR:-}" ]]; then
+            mkdir -p target/release target/cargo-timings
+            cp "$target_dir/release/mixdogd" target/release/mixdogd
+            cp "$target_dir/cargo-timings/cargo-timing.html" target/cargo-timings/cargo-timing.html
+          fi
       - name: Keep the release mixdogd in the store
         if: matrix.unix && github.event_name != 'pull_request' && env.SHIPPING == 'true' && env.SHIPPED_BUILD != 'true' && steps.store.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -3762,7 +3790,9 @@ jobs:
       # The build writes a report per run beside the latest; none belongs in the release cache saved below.
       - name: Remove the timing reports from the build folder
         if: matrix.unix && github.event_name != 'pull_request'
-        run: rm -rf native/core/target/cargo-timings
+        run: |
+          rm -rf native/core/target/cargo-timings
+          if [[ -n "${CARGO_TARGET_DIR:-}" ]]; then rm -rf "$CARGO_TARGET_DIR/cargo-timings"; fi
       # scripts/rust-core/lib/core-session.mjs imports `ws`; a clean runner has no node_modules. (Windows runs only the helper's tests.)
       - name: Install
         run: |
@@ -3791,13 +3821,20 @@ jobs:
           fi
       - *own-home
       - name: Build the process-tree helper
-        run: cargo build --release --locked --manifest-path scripts/rust-core/tree-helper/Cargo.toml
+        run: |
+          cargo build --release --locked --manifest-path scripts/rust-core/tree-helper/Cargo.toml
+          if [[ -n "${CARGO_TARGET_DIR:-}" ]]; then
+            exe=""
+            if [[ "$RUNNER_OS" == Windows ]]; then exe=.exe; fi
+            mkdir -p scripts/rust-core/tree-helper/target/release
+            cp "$CARGO_TARGET_DIR/release/treerun$exe" "scripts/rust-core/tree-helper/target/release/treerun$exe"
+          fi
       - uses: ./.github/actions/install-nextest
       - name: Unit tests of the process-tree helper
         env:
           MIXDOG_RECEIPT: ${{ runner.temp }}/receipts/tree-helper-unit.json
           MIXDOG_SLOT: tree-helper-unit
-        run: node scripts/ci/run-nextest.mjs --junit scripts/rust-core/tree-helper/target/nextest/ci/junit.xml --list -- --manifest-path scripts/rust-core/tree-helper/Cargo.toml --locked --config-file native/.config/nextest-standalone.toml --profile ci --cargo-profile release -- --no-tests=fail
+        run: node scripts/ci/run-nextest.mjs --junit "${CARGO_TARGET_DIR:-scripts/rust-core/tree-helper/target}/nextest/ci/junit.xml" --list -- --manifest-path scripts/rust-core/tree-helper/Cargo.toml --locked --config-file native/.config/nextest-standalone.toml --profile ci --cargo-profile release -- --no-tests=fail
       # Shared with core-real-dev (passed via MIXDOG_TREE_HELPER) so the dev-daemon smoke needs no second Rust install or build.
       - name: Upload the process-tree helper (Linux)
         if: matrix.os == 'linux' && github.event_name != 'pull_request'

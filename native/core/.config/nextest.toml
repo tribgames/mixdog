@@ -4,7 +4,7 @@
 #                  (release-gate.yml, job `core-build`), split into partitions run side by side (`core-tests`), on Linux x64,
 #                  macOS arm64 and Windows x64: the whole workspace on a push to main, a manual run and the release gate, the changed
 #                  crates and their reverse dependencies on a pull request (scripts/ci/core-select.mjs). The merge check runs `default`.
-#   agent          Local only: `default` without the heavy matrices (a branch that does not touch them). CI does not use it.
+#   agent          Local only: the profile the build gate asks for; it runs what `default` runs. CI does not use it.
 #   pg             #[ignore]d tests that compose the real core over a Postgres runtime (the daemon's compose, session_project, ssh_origin
 #                  and server modules). CI: release-gate.yml job `core-pg` from the `core-build` archive (Linux always, macOS
 #                  on a push to main and a manual run), when the archive holds mixdog-app-server-daemon; rust-core-unix.yml (manual) too.
@@ -60,12 +60,8 @@ final-status-level = "slow"
 failure-output = "immediate-final"
 success-output = "never"
 
-# `--profile agent`: a crate's suite without the heavy migration crash matrices, for a branch that does not touch them.
-# The default profile still runs them all; the merge check uses it.
+# `--profile agent`: the profile the build gate asks for; it runs what the default profile runs.
 [profile.agent]
-default-filter = '''not (
-    (package(mixdog-migrate) & (test(/^desktop_profile::tests::/) | test(/every_crash_point/)))
-)'''
 
 # `--profile pg --run-ignored only -p mixdog-app-server-daemon`, the one command of the merge check and of CI (`core-pg` runs it from the archive): the #[ignore]d tests that compose
 # the real core and the runner's own cluster proof (`compose_test_support`). They need
@@ -114,8 +110,7 @@ slow-timeout = { period = "120s", terminate-after = 5 }
 # corpus sessions name (`MIXDOG_DATA_DIR` is not used: the build gate points it at an empty directory).
 [profile.migration-corpus]
 default-filter = '''
-    package(mixdog-migrate)
-  | (package(mixdog-agent) & test(/^message_row::tests::/))
+    (package(mixdog-agent) & test(/^message_row::tests::/))
   | (package(mixdog-ledger) & test(/corpus_ledger_/))'''
 slow-timeout = { period = "60s", terminate-after = 5 }
 
@@ -136,24 +131,9 @@ slow-timeout = { period = "120s", terminate-after = 5 }
 default-filter = 'package(mixdog-app-server-daemon) & test(=exec::tests::pwsh_50_mib_command)'
 slow-timeout = { period = "120s", terminate-after = 3 }
 
-# Each of the two migration crash matrices spreads its fault points over eight work dirs of its own;
-# they run one after the other, so at most eight sync-bound migrations of the pair are in flight.
 [test-groups]
-migration-crash-matrix = { max-threads = 1 }
 pg-cluster = { max-threads = 1 }
 office-engine = { max-threads = 4 }
-
-[[profile.default.overrides]]
-filter = 'package(mixdog-migrate) & test(=desktop_profile::tests::the_crash_matrix_ends_in_the_state_of_an_uninterrupted_run)'
-test-group = 'migration-crash-matrix'
-
-# The desktop profile's migration crash matrices are fsync-bound: each passed in 84-95 s with its temp dirs on an idle drive and
-# was killed at the default 120 s in five of five workspace runs on 2026-11-10 with them on the build drive, which
-# the builds keep 85-99% busy. They are excluded from `--profile agent`; where they do run, they get the time.
-# `run::tests::every_crash_point_resumes_to_the_same_tree_part_*` keep the limit the whole matrix had for a twelfth of it each.
-[[profile.default.overrides]]
-filter = 'package(mixdog-migrate) & (test(/^desktop_profile::tests::(a_late_pass_killed_at_every_point|a_late_pass_started_with_a_profile|the_crash_matrix)/) | test(/^run::tests::every_crash_point_resumes_to_the_same_tree_part_/))'
-slow-timeout = { period = "60s", terminate-after = 6 }
 
 # The tests of mixdog-services' `memory::tests` and `memory::thread_search::tests` that need only a database share one Postgres cluster across the test processes (`memory/tests/shared_pg.rs`: started by the first of them, a database per
 # test made from a template, stopped by its own supervisor when no test holds it), so they run in parallel with everything else.

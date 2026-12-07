@@ -57,10 +57,10 @@ jobs:
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: "22"
-      # The pinned Node tarballs are verified against node-pin.json on every use, so a stale cache cannot ship.
-      # Only the verified .tar.gz archives are cached: fetchPinnedNode removes and re-extracts the unpacked directories.
+      # Restore-only: uses pinned Node .tar.gz downloads if already cached without
+      # writing ~195 MiB into the shared quota; fetchPinnedNode verifies against node-pin.json.
       - name: Restore the pinned Node downloads
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: apps/desktop/.runtime/node-cache/*.tar.gz
           key: server-node-v2-${{ hashFiles('apps/desktop/scripts/node-pin.json') }}

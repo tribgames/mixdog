@@ -30,8 +30,8 @@ runs:
     # gate's longest leg. The download is restored into Homebrew's own cache,
     # where brew reuses it only under the name it derives from the cask's URL
     # and still verifies the cask's sha256 before installing it.
-    # The four cache steps only save time: a failure in any of them falls
-    # back to the plain download below instead of failing the job.
+    # Restore-only on macOS: the cache steps only save time, and a failure in
+    # either falls back to the plain download below instead of failing the job.
     - name: Locate the Homebrew download cache
       id: brew-cache
       if: runner.os == 'macOS'
@@ -77,50 +77,14 @@ runs:
         mount=$(hdiutil attach -nobrowse -readonly "$dmg" | awk -F'\t' '/\/Volumes\//{print $NF}')
         cp -R "$mount/LibreOffice.app" /Applications/
         hdiutil detach "$mount"
-    # Only the files the current casks download to stay in the cache, so an
-    # older LibreOffice image is dropped instead of accumulating. The key
-    # names that set: a new release saves a new entry, an unchanged one
-    # saves nothing. (After a mirror fallback there is nothing to keep.)
-    - name: Keep only the current downloads for the cache
-      id: brew-keep
-      if: runner.os == 'macOS' && steps.brew-cache.outputs.dir != ''
-      continue-on-error: true
-      shell: bash
-      env:
-        DOWNLOADS: ${{ steps.brew-cache.outputs.dir }}
-        PREFIX: ${{ steps.brew-cache.outputs.prefix }}
-      run: |
-        set -euo pipefail
-        keep=""
-        for cask in font-carlito libreoffice; do
-          file="$(brew --cache --cask "$cask")"
-          if [ -f "$file" ]; then keep="${keep}$(basename "$(realpath "$file")")"$'\n'; fi
-        done
-        for file in "$DOWNLOADS"/*; do
-          [ -e "$file" ] || continue
-          if ! grep -qxF "$(basename "$file")" <<< "$keep"; then rm -rf "$file"; fi
-        done
-        if [ -n "$keep" ]; then
-          echo "key=${PREFIX}$(printf '%s' "$keep" | sort | shasum -a 256 | cut -c1-16)" >> "$GITHUB_OUTPUT"
-        fi
-    - name: Save the LibreOffice download
-      if: >-
-        runner.os == 'macOS'
-        && steps.brew-keep.outputs.key != ''
-        && steps.brew-keep.outputs.key != steps.brew-restore.outputs.cache-matched-key
-      continue-on-error: true
-      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-      with:
-        path: ${{ steps.brew-cache.outputs.dir }}
-        key: ${{ steps.brew-keep.outputs.key }}
     # The Linux install took 310-738s and the PPA answered 503 twice, so the
-    # packages it downloads are cached as .deb files. The cache key is the
-    # package list plus the PPA's candidate versions (apt-cache policy, after
-    # refreshing only the PPA's own index) and the runner image version, which
-    # fixes the set of dependencies already installed. A hit installs the
-    # cached files with dpkg and no mirror; a miss, or a hit that does not
-    # install cleanly, runs the network install below, which also fills the
-    # cache directory for the next run.
+    # packages it downloads are cached as .deb files (~119 MiB; pruned by
+    # cache-prune.yml). The cache key is the package list plus the PPA's
+    # candidate versions (apt-cache policy, after refreshing only the PPA's own
+    # index) and the runner image version, which fixes the set of dependencies
+    # already installed. A hit installs the cached files with dpkg and no
+    # mirror; a miss, or a hit that does not install cleanly, runs the network
+    # install below, which also fills the cache directory for the next run.
     - name: Add the LibreOffice PPA and resolve the package cache key
       id: apt-key
       if: runner.os == 'Linux'

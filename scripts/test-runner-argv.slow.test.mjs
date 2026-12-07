@@ -10,6 +10,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
   ARG_BUDGET,
+  balanceFileBatches,
   chunkFileArgs,
   explicitFilesTimeoutMs,
   ownedProcesses,
@@ -98,6 +99,45 @@ test('batching keeps an empty list and an oversized single path runnable', () =>
   assert.deepEqual(chunkFileArgs(['src/a.test.mjs'], 100), [['src/a.test.mjs']]);
   const huge = `src/${'long-'.repeat(20)}.test.mjs`;
   assert.deepEqual(chunkFileArgs([huge, 'src/b.test.mjs'], 10), [[huge], ['src/b.test.mjs']]);
+});
+
+test('balanceFileBatches distributes round-robin within budget and falls back to chunkFileArgs on overflow', () => {
+  const single = ['src/a.test.mjs', 'src/b.test.mjs'];
+  assert.deepEqual(balanceFileBatches(single, 100), [single]);
+
+  const uniform = [
+    'dir-a/0.test.mjs',
+    'dir-a/1.test.mjs',
+    'dir-b/0.test.mjs',
+    'dir-b/1.test.mjs',
+    'dir-c/0.test.mjs',
+    'dir-c/1.test.mjs',
+  ];
+  const balanced = balanceFileBatches(uniform, 40);
+  assert.deepEqual(balanced, [
+    ['dir-a/0.test.mjs', 'dir-b/1.test.mjs'],
+    ['dir-a/1.test.mjs', 'dir-c/0.test.mjs'],
+    ['dir-b/0.test.mjs', 'dir-c/1.test.mjs'],
+  ]);
+  for (const batch of balanced) assert.ok(cost(batch) <= 40);
+
+  // Uneven lengths: greedy packs [long, short] per batch (cost 50 <= 60), whereas round-robin pairs [long, long] (cost 70 > 60).
+  const long1 = `${'a'.repeat(32)}`;
+  const long2 = `${'b'.repeat(32)}`;
+  const short1 = `${'c'.repeat(12)}`;
+  const short2 = `${'d'.repeat(12)}`;
+  const uneven = [long1, short1, long2, short2];
+  assert.deepEqual(balanceFileBatches(uneven, 60), chunkFileArgs(uneven, 60));
+
+  // An option's value is whatever follows it: an argv with any option is never reordered.
+  for (const withOpts of [
+    ['--test-name-pattern', 'alpha', 'a.test.mjs', 'b.test.mjs', 'c.test.mjs', 'd.test.mjs'],
+    ['-C', 'development', 'a.test.mjs', 'b.test.mjs', 'c.test.mjs', 'd.test.mjs'],
+  ]) {
+    const batches = balanceFileBatches(withOpts, 50);
+    assert.ok(batches.length > 1);
+    assert.deepEqual(batches.flat(), withOpts);
+  }
 });
 
 test('a batched run executes every file, keeps one full log, and fails on any failing batch', async (t) => {

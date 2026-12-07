@@ -4150,9 +4150,9 @@
     {
       "id": [
         "rust",
-        "native/core/crates/mixdog-app-server-daemon/Cargo.toml",
+        "native/core/crates/mixdog-daemon-lifecycle/Cargo.toml",
         "lib",
-        "mixdog_app_server_daemon",
+        "mixdog_daemon_lifecycle",
         "control::wait_exit::tests::wait_exit_helper"
       ],
       "platform": "linux",
@@ -4165,9 +4165,9 @@
         "parents": [
           [
             "rust",
-            "native/core/crates/mixdog-app-server-daemon/Cargo.toml",
+            "native/core/crates/mixdog-daemon-lifecycle/Cargo.toml",
             "lib",
-            "mixdog_app_server_daemon",
+            "mixdog_daemon_lifecycle",
             "control::wait_exit::tests::returns_when_the_process_exits_and_at_once_for_a_reused_pid"
           ]
         ]
@@ -4176,9 +4176,9 @@
     {
       "id": [
         "rust",
-        "native/core/crates/mixdog-app-server-daemon/Cargo.toml",
+        "native/core/crates/mixdog-daemon-lifecycle/Cargo.toml",
         "lib",
-        "mixdog_app_server_daemon",
+        "mixdog_daemon_lifecycle",
         "control::wait_exit::tests::wait_exit_helper"
       ],
       "platform": "macos",
@@ -4191,9 +4191,9 @@
         "parents": [
           [
             "rust",
-            "native/core/crates/mixdog-app-server-daemon/Cargo.toml",
+            "native/core/crates/mixdog-daemon-lifecycle/Cargo.toml",
             "lib",
-            "mixdog_app_server_daemon",
+            "mixdog_daemon_lifecycle",
             "control::wait_exit::tests::returns_when_the_process_exits_and_at_once_for_a_reused_pid"
           ]
         ]
@@ -4202,9 +4202,9 @@
     {
       "id": [
         "rust",
-        "native/core/crates/mixdog-app-server-daemon/Cargo.toml",
+        "native/core/crates/mixdog-daemon-lifecycle/Cargo.toml",
         "lib",
-        "mixdog_app_server_daemon",
+        "mixdog_daemon_lifecycle",
         "control::wait_exit::tests::wait_exit_helper"
       ],
       "platform": "windows",
@@ -4217,9 +4217,9 @@
         "parents": [
           [
             "rust",
-            "native/core/crates/mixdog-app-server-daemon/Cargo.toml",
+            "native/core/crates/mixdog-daemon-lifecycle/Cargo.toml",
             "lib",
-            "mixdog_app_server_daemon",
+            "mixdog_daemon_lifecycle",
             "control::wait_exit::tests::returns_when_the_process_exits_and_at_once_for_a_reused_pid"
           ]
         ]
@@ -4228,9 +4228,9 @@
     {
       "id": [
         "rust",
-        "native/core/crates/mixdog-app-server-daemon/Cargo.toml",
+        "native/core/crates/mixdog-daemon-lifecycle/Cargo.toml",
         "lib",
-        "mixdog_app_server_daemon",
+        "mixdog_daemon_lifecycle",
         "discovery::tests::discovery_owned_child"
       ],
       "platform": "linux",
@@ -4243,9 +4243,9 @@
         "parents": [
           [
             "rust",
-            "native/core/crates/mixdog-app-server-daemon/Cargo.toml",
+            "native/core/crates/mixdog-daemon-lifecycle/Cargo.toml",
             "lib",
-            "mixdog_app_server_daemon",
+            "mixdog_daemon_lifecycle",
             "discovery::tests::ensure_core_reattaches_after_discovery_republication"
           ]
         ]
@@ -4254,9 +4254,9 @@
     {
       "id": [
         "rust",
-        "native/core/crates/mixdog-app-server-daemon/Cargo.toml",
+        "native/core/crates/mixdog-daemon-lifecycle/Cargo.toml",
         "lib",
-        "mixdog_app_server_daemon",
+        "mixdog_daemon_lifecycle",
         "discovery::tests::discovery_owned_child"
       ],
       "platform": "macos",
@@ -4269,9 +4269,9 @@
         "parents": [
           [
             "rust",
-            "native/core/crates/mixdog-app-server-daemon/Cargo.toml",
+            "native/core/crates/mixdog-daemon-lifecycle/Cargo.toml",
             "lib",
-            "mixdog_app_server_daemon",
+            "mixdog_daemon_lifecycle",
             "discovery::tests::ensure_core_reattaches_after_discovery_republication"
           ]
         ]
@@ -4280,9 +4280,9 @@
     {
       "id": [
         "rust",
-        "native/core/crates/mixdog-app-server-daemon/Cargo.toml",
+        "native/core/crates/mixdog-daemon-lifecycle/Cargo.toml",
         "lib",
-        "mixdog_app_server_daemon",
+        "mixdog_daemon_lifecycle",
         "discovery::tests::discovery_owned_child"
       ],
       "platform": "windows",
@@ -4295,9 +4295,9 @@
         "parents": [
           [
             "rust",
-            "native/core/crates/mixdog-app-server-daemon/Cargo.toml",
+            "native/core/crates/mixdog-daemon-lifecycle/Cargo.toml",
             "lib",
-            "mixdog_app_server_daemon",
+            "mixdog_daemon_lifecycle",
             "discovery::tests::ensure_core_reattaches_after_discovery_republication"
           ]
         ]
@@ -4666,9 +4666,9 @@
     {
       "id": [
         "rust",
-        "native/core/crates/mixdog-app-server-daemon/Cargo.toml",
+        "native/core/crates/mixdog-daemon-lifecycle/Cargo.toml",
         "lib",
-        "mixdog_app_server_daemon",
+        "mixdog_daemon_lifecycle",
         "verdict::tests::idle_child"
       ],
       "platform": "linux",
@@ -4681,79 +4681,79 @@
         "parents": [
           [
             "rust",
-            "native/core/crates/mixdog-app-server-daemon/Cargo.toml",
+            "native/core/crates/mixdog-daemon-lifecycle/Cargo.toml",
             "lib",
-            "mixdog_app_server_daemon",
+            "mixdog_daemon_lifecycle",
             "verdict::tests::exit_watch_confirms_exit_and_interrupt_wakes"
           ],
           [
             "rust",
-            "native/core/crates/mixdog-app-server-daemon/Cargo.toml",
+            "native/core/crates/mixdog-daemon-lifecycle/Cargo.toml",
             "lib",
-            "mixdog_app_server_daemon",
+            "mixdog_daemon_lifecycle",
             "verdict::tests::gate_6_record_naming_a_live_unrelated_process_and_a_port_it_does_not_own_is_clear"
           ],
           [
             "rust",
-            "native/core/crates/mixdog-app-server-daemon/Cargo.toml",
+            "native/core/crates/mixdog-daemon-lifecycle/Cargo.toml",
             "lib",
-            "mixdog_app_server_daemon",
+            "mixdog_daemon_lifecycle",
             "verdict::tests::gate_6_record_without_liveness_port_is_undecidable_and_release_is_journaled"
           ],
           [
             "rust",
-            "native/core/crates/mixdog-app-server-daemon/Cargo.toml",
+            "native/core/crates/mixdog-daemon-lifecycle/Cargo.toml",
             "lib",
-            "mixdog_app_server_daemon",
+            "mixdog_daemon_lifecycle",
             "verdict::tests::proven_owner_waits_for_its_os_exit_and_cannot_be_released"
           ],
           [
             "rust",
-            "native/core/crates/mixdog-app-server-daemon/Cargo.toml",
+            "native/core/crates/mixdog-daemon-lifecycle/Cargo.toml",
             "lib",
-            "mixdog_app_server_daemon",
+            "mixdog_daemon_lifecycle",
             "verdict::tests::a_denied_exit_watch_is_a_typed_failure_never_an_unwakeable_wait"
           ],
           [
             "rust",
-            "native/core/crates/mixdog-app-server-daemon/Cargo.toml",
+            "native/core/crates/mixdog-daemon-lifecycle/Cargo.toml",
             "lib",
-            "mixdog_app_server_daemon",
+            "mixdog_daemon_lifecycle",
             "verdict::tests::a_denied_exit_watch_on_a_releasable_block_still_takes_the_users_release"
           ],
           [
             "rust",
-            "native/core/crates/mixdog-app-server-daemon/Cargo.toml",
+            "native/core/crates/mixdog-daemon-lifecycle/Cargo.toml",
             "lib",
-            "mixdog_app_server_daemon",
+            "mixdog_daemon_lifecycle",
             "barrier::tests::a_live_owner_is_judged_without_touching_the_claim_lock"
           ],
           [
             "rust",
-            "native/core/crates/mixdog-app-server-daemon/Cargo.toml",
+            "native/core/crates/mixdog-daemon-lifecycle/Cargo.toml",
             "lib",
-            "mixdog_app_server_daemon",
+            "mixdog_daemon_lifecycle",
             "barrier::tests::a_claim_in_the_gap_gives_the_claim_lock_back_at_once"
           ],
           [
             "rust",
-            "native/core/crates/mixdog-app-server-daemon/Cargo.toml",
+            "native/core/crates/mixdog-daemon-lifecycle/Cargo.toml",
             "lib",
-            "mixdog_app_server_daemon",
+            "mixdog_daemon_lifecycle",
             "barrier::tests::a_claim_before_the_pre_link_read_never_takes_the_claim_lock"
           ],
           [
             "rust",
-            "native/core/crates/mixdog-app-server-daemon/Cargo.toml",
+            "native/core/crates/mixdog-daemon-lifecycle/Cargo.toml",
             "lib",
-            "mixdog_app_server_daemon",
+            "mixdog_daemon_lifecycle",
             "barrier::tests::dead_reclaim_guard_is_revoked_and_live_one_waited_for"
           ],
           [
             "rust",
-            "native/core/crates/mixdog-app-server-daemon/Cargo.toml",
+            "native/core/crates/mixdog-daemon-lifecycle/Cargo.toml",
             "lib",
-            "mixdog_app_server_daemon",
+            "mixdog_daemon_lifecycle",
             "barrier::tests::a_claim_in_the_gap_before_a_reclaim_keeps_the_dead_holder_and_frees_the_guard"
           ]
         ]
@@ -4762,9 +4762,9 @@
     {
       "id": [
         "rust",
-        "native/core/crates/mixdog-app-server-daemon/Cargo.toml",
+        "native/core/crates/mixdog-daemon-lifecycle/Cargo.toml",
         "lib",
-        "mixdog_app_server_daemon",
+        "mixdog_daemon_lifecycle",
         "verdict::tests::idle_child"
       ],
       "platform": "macos",
@@ -4777,79 +4777,79 @@
         "parents": [
           [
             "rust",
-            "native/core/crates/mixdog-app-server-daemon/Cargo.toml",
+            "native/core/crates/mixdog-daemon-lifecycle/Cargo.toml",
             "lib",
-            "mixdog_app_server_daemon",
+            "mixdog_daemon_lifecycle",
             "verdict::tests::exit_watch_confirms_exit_and_interrupt_wakes"
           ],
           [
             "rust",
-            "native/core/crates/mixdog-app-server-daemon/Cargo.toml",
+            "native/core/crates/mixdog-daemon-lifecycle/Cargo.toml",
             "lib",
-            "mixdog_app_server_daemon",
+            "mixdog_daemon_lifecycle",
             "verdict::tests::gate_6_record_naming_a_live_unrelated_process_and_a_port_it_does_not_own_is_clear"
           ],
           [
             "rust",
-            "native/core/crates/mixdog-app-server-daemon/Cargo.toml",
+            "native/core/crates/mixdog-daemon-lifecycle/Cargo.toml",
             "lib",
-            "mixdog_app_server_daemon",
+            "mixdog_daemon_lifecycle",
             "verdict::tests::gate_6_record_without_liveness_port_is_undecidable_and_release_is_journaled"
           ],
           [
             "rust",
-            "native/core/crates/mixdog-app-server-daemon/Cargo.toml",
+            "native/core/crates/mixdog-daemon-lifecycle/Cargo.toml",
             "lib",
-            "mixdog_app_server_daemon",
+            "mixdog_daemon_lifecycle",
             "verdict::tests::proven_owner_waits_for_its_os_exit_and_cannot_be_released"
           ],
           [
             "rust",
-            "native/core/crates/mixdog-app-server-daemon/Cargo.toml",
+            "native/core/crates/mixdog-daemon-lifecycle/Cargo.toml",
             "lib",
-            "mixdog_app_server_daemon",
+            "mixdog_daemon_lifecycle",
             "verdict::tests::a_denied_exit_watch_is_a_typed_failure_never_an_unwakeable_wait"
           ],
           [
             "rust",
-            "native/core/crates/mixdog-app-server-daemon/Cargo.toml",
+            "native/core/crates/mixdog-daemon-lifecycle/Cargo.toml",
             "lib",
-            "mixdog_app_server_daemon",
+            "mixdog_daemon_lifecycle",
             "verdict::tests::a_denied_exit_watch_on_a_releasable_block_still_takes_the_users_release"
           ],
           [
             "rust",
-            "native/core/crates/mixdog-app-server-daemon/Cargo.toml",
+            "native/core/crates/mixdog-daemon-lifecycle/Cargo.toml",
             "lib",
-            "mixdog_app_server_daemon",
+            "mixdog_daemon_lifecycle",
             "barrier::tests::a_live_owner_is_judged_without_touching_the_claim_lock"
           ],
           [
             "rust",
-            "native/core/crates/mixdog-app-server-daemon/Cargo.toml",
+            "native/core/crates/mixdog-daemon-lifecycle/Cargo.toml",
             "lib",
-            "mixdog_app_server_daemon",
+            "mixdog_daemon_lifecycle",
             "barrier::tests::a_claim_in_the_gap_gives_the_claim_lock_back_at_once"
           ],
           [
             "rust",
-            "native/core/crates/mixdog-app-server-daemon/Cargo.toml",
+            "native/core/crates/mixdog-daemon-lifecycle/Cargo.toml",
             "lib",
-            "mixdog_app_server_daemon",
+            "mixdog_daemon_lifecycle",
             "barrier::tests::a_claim_before_the_pre_link_read_never_takes_the_claim_lock"
           ],
           [
             "rust",
-            "native/core/crates/mixdog-app-server-daemon/Cargo.toml",
+            "native/core/crates/mixdog-daemon-lifecycle/Cargo.toml",
             "lib",
-            "mixdog_app_server_daemon",
+            "mixdog_daemon_lifecycle",
             "barrier::tests::dead_reclaim_guard_is_revoked_and_live_one_waited_for"
           ],
           [
             "rust",
-            "native/core/crates/mixdog-app-server-daemon/Cargo.toml",
+            "native/core/crates/mixdog-daemon-lifecycle/Cargo.toml",
             "lib",
-            "mixdog_app_server_daemon",
+            "mixdog_daemon_lifecycle",
             "barrier::tests::a_claim_in_the_gap_before_a_reclaim_keeps_the_dead_holder_and_frees_the_guard"
           ]
         ]
@@ -4858,9 +4858,9 @@
     {
       "id": [
         "rust",
-        "native/core/crates/mixdog-app-server-daemon/Cargo.toml",
+        "native/core/crates/mixdog-daemon-lifecycle/Cargo.toml",
         "lib",
-        "mixdog_app_server_daemon",
+        "mixdog_daemon_lifecycle",
         "verdict::tests::idle_child"
       ],
       "platform": "windows",
@@ -4873,79 +4873,79 @@
         "parents": [
           [
             "rust",
-            "native/core/crates/mixdog-app-server-daemon/Cargo.toml",
+            "native/core/crates/mixdog-daemon-lifecycle/Cargo.toml",
             "lib",
-            "mixdog_app_server_daemon",
+            "mixdog_daemon_lifecycle",
             "verdict::tests::exit_watch_confirms_exit_and_interrupt_wakes"
           ],
           [
             "rust",
-            "native/core/crates/mixdog-app-server-daemon/Cargo.toml",
+            "native/core/crates/mixdog-daemon-lifecycle/Cargo.toml",
             "lib",
-            "mixdog_app_server_daemon",
+            "mixdog_daemon_lifecycle",
             "verdict::tests::gate_6_record_naming_a_live_unrelated_process_and_a_port_it_does_not_own_is_clear"
           ],
           [
             "rust",
-            "native/core/crates/mixdog-app-server-daemon/Cargo.toml",
+            "native/core/crates/mixdog-daemon-lifecycle/Cargo.toml",
             "lib",
-            "mixdog_app_server_daemon",
+            "mixdog_daemon_lifecycle",
             "verdict::tests::gate_6_record_without_liveness_port_is_undecidable_and_release_is_journaled"
           ],
           [
             "rust",
-            "native/core/crates/mixdog-app-server-daemon/Cargo.toml",
+            "native/core/crates/mixdog-daemon-lifecycle/Cargo.toml",
             "lib",
-            "mixdog_app_server_daemon",
+            "mixdog_daemon_lifecycle",
             "verdict::tests::proven_owner_waits_for_its_os_exit_and_cannot_be_released"
           ],
           [
             "rust",
-            "native/core/crates/mixdog-app-server-daemon/Cargo.toml",
+            "native/core/crates/mixdog-daemon-lifecycle/Cargo.toml",
             "lib",
-            "mixdog_app_server_daemon",
+            "mixdog_daemon_lifecycle",
             "verdict::tests::a_denied_exit_watch_is_a_typed_failure_never_an_unwakeable_wait"
           ],
           [
             "rust",
-            "native/core/crates/mixdog-app-server-daemon/Cargo.toml",
+            "native/core/crates/mixdog-daemon-lifecycle/Cargo.toml",
             "lib",
-            "mixdog_app_server_daemon",
+            "mixdog_daemon_lifecycle",
             "verdict::tests::a_denied_exit_watch_on_a_releasable_block_still_takes_the_users_release"
           ],
           [
             "rust",
-            "native/core/crates/mixdog-app-server-daemon/Cargo.toml",
+            "native/core/crates/mixdog-daemon-lifecycle/Cargo.toml",
             "lib",
-            "mixdog_app_server_daemon",
+            "mixdog_daemon_lifecycle",
             "barrier::tests::a_live_owner_is_judged_without_touching_the_claim_lock"
           ],
           [
             "rust",
-            "native/core/crates/mixdog-app-server-daemon/Cargo.toml",
+            "native/core/crates/mixdog-daemon-lifecycle/Cargo.toml",
             "lib",
-            "mixdog_app_server_daemon",
+            "mixdog_daemon_lifecycle",
             "barrier::tests::a_claim_in_the_gap_gives_the_claim_lock_back_at_once"
           ],
           [
             "rust",
-            "native/core/crates/mixdog-app-server-daemon/Cargo.toml",
+            "native/core/crates/mixdog-daemon-lifecycle/Cargo.toml",
             "lib",
-            "mixdog_app_server_daemon",
+            "mixdog_daemon_lifecycle",
             "barrier::tests::a_claim_before_the_pre_link_read_never_takes_the_claim_lock"
           ],
           [
             "rust",
-            "native/core/crates/mixdog-app-server-daemon/Cargo.toml",
+            "native/core/crates/mixdog-daemon-lifecycle/Cargo.toml",
             "lib",
-            "mixdog_app_server_daemon",
+            "mixdog_daemon_lifecycle",
             "barrier::tests::dead_reclaim_guard_is_revoked_and_live_one_waited_for"
           ],
           [
             "rust",
-            "native/core/crates/mixdog-app-server-daemon/Cargo.toml",
+            "native/core/crates/mixdog-daemon-lifecycle/Cargo.toml",
             "lib",
-            "mixdog_app_server_daemon",
+            "mixdog_daemon_lifecycle",
             "barrier::tests::a_claim_in_the_gap_before_a_reclaim_keeps_the_dead_holder_and_frees_the_guard"
           ]
         ]
@@ -5085,510 +5085,6 @@
     },
     {
       "id": ["rust", "native/core/crates/mixdog-ledger/Cargo.toml", "test", "it", "upgrade::corpus_ledger_upgrades"],
-      "platform": "windows",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "release gate over the migration corpus (MIXDOG_MIGRATION_CORPUS)",
-      "replacement": {
-        "kind": "none",
-        "reason": "local: nextest profile migration-corpus over the owner's corpus"
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-migrate/Cargo.toml",
-        "lib",
-        "mixdog_migrate",
-        "connectors::tests::v145_needs_no_connector_transition"
-      ],
-      "platform": "linux",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "release gate over the migration corpus (MIXDOG_MIGRATION_CORPUS)",
-      "replacement": {
-        "kind": "none",
-        "reason": "local: nextest profile migration-corpus over the owner's corpus"
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-migrate/Cargo.toml",
-        "lib",
-        "mixdog_migrate",
-        "connectors::tests::v145_needs_no_connector_transition"
-      ],
-      "platform": "macos",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "release gate over the migration corpus (MIXDOG_MIGRATION_CORPUS)",
-      "replacement": {
-        "kind": "none",
-        "reason": "local: nextest profile migration-corpus over the owner's corpus"
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-migrate/Cargo.toml",
-        "lib",
-        "mixdog_migrate",
-        "connectors::tests::v145_needs_no_connector_transition"
-      ],
-      "platform": "windows",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "release gate over the migration corpus (MIXDOG_MIGRATION_CORPUS)",
-      "replacement": {
-        "kind": "none",
-        "reason": "local: nextest profile migration-corpus over the owner's corpus"
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-migrate/Cargo.toml",
-        "lib",
-        "mixdog_migrate",
-        "desktop_profile::tests::a_different_profile_named_after_a_profile_migrated_changes_nothing"
-      ],
-      "platform": "linux",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "release gate over the migration corpus (MIXDOG_MIGRATION_CORPUS)",
-      "replacement": {
-        "kind": "none",
-        "reason": "local: nextest profile migration-corpus over the owner's corpus"
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-migrate/Cargo.toml",
-        "lib",
-        "mixdog_migrate",
-        "desktop_profile::tests::a_different_profile_named_after_a_profile_migrated_changes_nothing"
-      ],
-      "platform": "macos",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "release gate over the migration corpus (MIXDOG_MIGRATION_CORPUS)",
-      "replacement": {
-        "kind": "none",
-        "reason": "local: nextest profile migration-corpus over the owner's corpus"
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-migrate/Cargo.toml",
-        "lib",
-        "mixdog_migrate",
-        "desktop_profile::tests::a_different_profile_named_after_a_profile_migrated_changes_nothing"
-      ],
-      "platform": "windows",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "release gate over the migration corpus (MIXDOG_MIGRATION_CORPUS)",
-      "replacement": {
-        "kind": "none",
-        "reason": "local: nextest profile migration-corpus over the owner's corpus"
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-migrate/Cargo.toml",
-        "lib",
-        "mixdog_migrate",
-        "desktop_profile::tests::a_failing_rename_blocks_the_run_and_the_retry_completes_it"
-      ],
-      "platform": "linux",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "release gate over the migration corpus (MIXDOG_MIGRATION_CORPUS)",
-      "replacement": {
-        "kind": "none",
-        "reason": "local: nextest profile migration-corpus over the owner's corpus"
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-migrate/Cargo.toml",
-        "lib",
-        "mixdog_migrate",
-        "desktop_profile::tests::a_failing_rename_blocks_the_run_and_the_retry_completes_it"
-      ],
-      "platform": "macos",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "release gate over the migration corpus (MIXDOG_MIGRATION_CORPUS)",
-      "replacement": {
-        "kind": "none",
-        "reason": "local: nextest profile migration-corpus over the owner's corpus"
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-migrate/Cargo.toml",
-        "lib",
-        "mixdog_migrate",
-        "desktop_profile::tests::a_failing_rename_blocks_the_run_and_the_retry_completes_it"
-      ],
-      "platform": "windows",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "release gate over the migration corpus (MIXDOG_MIGRATION_CORPUS)",
-      "replacement": {
-        "kind": "none",
-        "reason": "local: nextest profile migration-corpus over the owner's corpus"
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-migrate/Cargo.toml",
-        "lib",
-        "mixdog_migrate",
-        "desktop_profile::tests::a_late_pass_killed_at_every_point_resumes_to_the_uninterrupted_tree"
-      ],
-      "platform": "linux",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "release gate over the migration corpus (MIXDOG_MIGRATION_CORPUS)",
-      "replacement": {
-        "kind": "none",
-        "reason": "local: nextest profile migration-corpus over the owner's corpus"
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-migrate/Cargo.toml",
-        "lib",
-        "mixdog_migrate",
-        "desktop_profile::tests::a_late_pass_killed_at_every_point_resumes_to_the_uninterrupted_tree"
-      ],
-      "platform": "macos",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "release gate over the migration corpus (MIXDOG_MIGRATION_CORPUS)",
-      "replacement": {
-        "kind": "none",
-        "reason": "local: nextest profile migration-corpus over the owner's corpus"
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-migrate/Cargo.toml",
-        "lib",
-        "mixdog_migrate",
-        "desktop_profile::tests::a_late_pass_killed_at_every_point_resumes_to_the_uninterrupted_tree"
-      ],
-      "platform": "windows",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "release gate over the migration corpus (MIXDOG_MIGRATION_CORPUS)",
-      "replacement": {
-        "kind": "none",
-        "reason": "local: nextest profile migration-corpus over the owner's corpus"
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-migrate/Cargo.toml",
-        "lib",
-        "mixdog_migrate",
-        "desktop_profile::tests::a_late_pass_started_with_a_profile_resumes_with_it_whatever_the_restart_names"
-      ],
-      "platform": "linux",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "release gate over the migration corpus (MIXDOG_MIGRATION_CORPUS)",
-      "replacement": {
-        "kind": "none",
-        "reason": "local: nextest profile migration-corpus over the owner's corpus"
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-migrate/Cargo.toml",
-        "lib",
-        "mixdog_migrate",
-        "desktop_profile::tests::a_late_pass_started_with_a_profile_resumes_with_it_whatever_the_restart_names"
-      ],
-      "platform": "macos",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "release gate over the migration corpus (MIXDOG_MIGRATION_CORPUS)",
-      "replacement": {
-        "kind": "none",
-        "reason": "local: nextest profile migration-corpus over the owner's corpus"
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-migrate/Cargo.toml",
-        "lib",
-        "mixdog_migrate",
-        "desktop_profile::tests::a_late_pass_started_with_a_profile_resumes_with_it_whatever_the_restart_names"
-      ],
-      "platform": "windows",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "release gate over the migration corpus (MIXDOG_MIGRATION_CORPUS)",
-      "replacement": {
-        "kind": "none",
-        "reason": "local: nextest profile migration-corpus over the owner's corpus"
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-migrate/Cargo.toml",
-        "lib",
-        "mixdog_migrate",
-        "desktop_profile::tests::a_profile_named_after_a_profileless_completion_migrates_once"
-      ],
-      "platform": "linux",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "release gate over the migration corpus (MIXDOG_MIGRATION_CORPUS)",
-      "replacement": {
-        "kind": "none",
-        "reason": "local: nextest profile migration-corpus over the owner's corpus"
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-migrate/Cargo.toml",
-        "lib",
-        "mixdog_migrate",
-        "desktop_profile::tests::a_profile_named_after_a_profileless_completion_migrates_once"
-      ],
-      "platform": "macos",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "release gate over the migration corpus (MIXDOG_MIGRATION_CORPUS)",
-      "replacement": {
-        "kind": "none",
-        "reason": "local: nextest profile migration-corpus over the owner's corpus"
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-migrate/Cargo.toml",
-        "lib",
-        "mixdog_migrate",
-        "desktop_profile::tests::a_profile_named_after_a_profileless_completion_migrates_once"
-      ],
-      "platform": "windows",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "release gate over the migration corpus (MIXDOG_MIGRATION_CORPUS)",
-      "replacement": {
-        "kind": "none",
-        "reason": "local: nextest profile migration-corpus over the owner's corpus"
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-migrate/Cargo.toml",
-        "lib",
-        "mixdog_migrate",
-        "desktop_profile::tests::a_rename_onto_an_open_destination_fails_and_the_retry_recovers"
-      ],
-      "platform": "windows",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "release gate over the migration corpus (MIXDOG_MIGRATION_CORPUS)",
-      "replacement": {
-        "kind": "none",
-        "reason": "local: nextest profile migration-corpus over the owner's corpus"
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-migrate/Cargo.toml",
-        "lib",
-        "mixdog_migrate",
-        "desktop_profile::tests::the_crash_matrix_ends_in_the_state_of_an_uninterrupted_run"
-      ],
-      "platform": "linux",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "release gate over the migration corpus (MIXDOG_MIGRATION_CORPUS)",
-      "replacement": {
-        "kind": "none",
-        "reason": "local: nextest profile migration-corpus over the owner's corpus"
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-migrate/Cargo.toml",
-        "lib",
-        "mixdog_migrate",
-        "desktop_profile::tests::the_crash_matrix_ends_in_the_state_of_an_uninterrupted_run"
-      ],
-      "platform": "macos",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "release gate over the migration corpus (MIXDOG_MIGRATION_CORPUS)",
-      "replacement": {
-        "kind": "none",
-        "reason": "local: nextest profile migration-corpus over the owner's corpus"
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-migrate/Cargo.toml",
-        "lib",
-        "mixdog_migrate",
-        "desktop_profile::tests::the_crash_matrix_ends_in_the_state_of_an_uninterrupted_run"
-      ],
-      "platform": "windows",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "release gate over the migration corpus (MIXDOG_MIGRATION_CORPUS)",
-      "replacement": {
-        "kind": "none",
-        "reason": "local: nextest profile migration-corpus over the owner's corpus"
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-migrate/Cargo.toml",
-        "lib",
-        "mixdog_migrate",
-        "desktop_profile::tests::the_electron_profile_corpus_migrates_verified_and_leaves_electron_files_alone"
-      ],
-      "platform": "linux",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "release gate over the migration corpus (MIXDOG_MIGRATION_CORPUS)",
-      "replacement": {
-        "kind": "none",
-        "reason": "local: nextest profile migration-corpus over the owner's corpus"
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-migrate/Cargo.toml",
-        "lib",
-        "mixdog_migrate",
-        "desktop_profile::tests::the_electron_profile_corpus_migrates_verified_and_leaves_electron_files_alone"
-      ],
-      "platform": "macos",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "release gate over the migration corpus (MIXDOG_MIGRATION_CORPUS)",
-      "replacement": {
-        "kind": "none",
-        "reason": "local: nextest profile migration-corpus over the owner's corpus"
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-migrate/Cargo.toml",
-        "lib",
-        "mixdog_migrate",
-        "desktop_profile::tests::the_electron_profile_corpus_migrates_verified_and_leaves_electron_files_alone"
-      ],
-      "platform": "windows",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "release gate over the migration corpus (MIXDOG_MIGRATION_CORPUS)",
-      "replacement": {
-        "kind": "none",
-        "reason": "local: nextest profile migration-corpus over the owner's corpus"
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-migrate/Cargo.toml",
-        "lib",
-        "mixdog_migrate",
-        "desktop_profile::tests::the_migrator_completes_the_corpus_profile_with_nothing_quarantined_unexpectedly"
-      ],
-      "platform": "linux",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "release gate over the migration corpus (MIXDOG_MIGRATION_CORPUS)",
-      "replacement": {
-        "kind": "none",
-        "reason": "local: nextest profile migration-corpus over the owner's corpus"
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-migrate/Cargo.toml",
-        "lib",
-        "mixdog_migrate",
-        "desktop_profile::tests::the_migrator_completes_the_corpus_profile_with_nothing_quarantined_unexpectedly"
-      ],
-      "platform": "macos",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "release gate over the migration corpus (MIXDOG_MIGRATION_CORPUS)",
-      "replacement": {
-        "kind": "none",
-        "reason": "local: nextest profile migration-corpus over the owner's corpus"
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-migrate/Cargo.toml",
-        "lib",
-        "mixdog_migrate",
-        "desktop_profile::tests::the_migrator_completes_the_corpus_profile_with_nothing_quarantined_unexpectedly"
-      ],
       "platform": "windows",
       "kind": "ignored",
       "reasonCode": "nextest-ignored",

@@ -90,6 +90,7 @@ test('a fixture or product file no crate names selects the whole workspace, neve
     'packages/protocol/src/index.ts',
     'apps/relay/deploy/coturn/turnserver.conf',
     'apps/desktop/src/shared/native-ui-catalogs.json',
+    'apps/desktop/src/main/browser/fixtures/approval-classification.json',
   ]) {
     const result = select([path]);
     assert.equal(result.core_scope, 'all', path);
@@ -270,7 +271,11 @@ test("a stored program's key moves with the inputs its build compiles, and with 
       'docs/notes.md',
     ])
       assert.equal(keys(path).store_key_mixdogd, base.store_key_mixdogd, path);
-    assert.equal(keys('src/runtime/manifest.json').store_key_relay, base.store_key_relay, 'the relay reads no manifest');
+    assert.equal(
+      keys('src/runtime/manifest.json').store_key_relay,
+      base.store_key_relay,
+      'the relay reads no manifest'
+    );
     assert.equal(keys('native/core/crates/alpha/src/lib.rs').store_key_relay, base.store_key_relay);
     assert.equal(select([]).store_key_mixdogd, undefined, 'no key without the tracked files');
   } finally {
@@ -326,12 +331,7 @@ test('the full gate (a call, a manual full run) selects every crate on the three
     'mixdog-m4-gate',
   ]);
   assert.deepEqual(macRunners(['mixdog-m4-build']), ['mixdog-m4-build', 'macos-15', 'macos-15', 'macos-15']);
-  assert.deepEqual(macRunners(['mixdog-m4-build2']), [
-    'macos-15',
-    'mixdog-m4-build2',
-    'mixdog-m4-build2',
-    'macos-15',
-  ]);
+  assert.deepEqual(macRunners(['mixdog-m4-build2']), ['macos-15', 'mixdog-m4-build2', 'mixdog-m4-build2', 'macos-15']);
   // an online test runner takes its system's tests in one leg, on the machine that built the archive
   const onOwn = select([], { all: true, ownMachines: ['mixdog-pc', 'mixdog-m4-build'] });
   assert.deepEqual(
@@ -351,7 +351,10 @@ test('the full gate (a call, a manual full run) selects every crate on the three
   // Windows builds and tests in one job, on the PC while it is on
   assert.equal(onOwn.windows_build, 'mixdog-pc');
   assert.equal(select([], { all: true, ownMachines: ['mixdog-m4-build'] }).windows_build, 'windows-2022');
-  assert.deepEqual([...new Set(JSON.parse(onOwn.test_matrix_linux).include.map((leg) => leg.runner))], ['ubuntu-22.04']);
+  assert.deepEqual(
+    [...new Set(JSON.parse(onOwn.test_matrix_linux).include.map((leg) => leg.runner))],
+    ['ubuntu-22.04']
+  );
   assert.deepEqual(
     JSON.parse(result.core_real_matrix).include.map((entry) => `${entry.os}:${entry.target}`),
     ['linux:x86_64-unknown-linux-gnu', 'macos:aarch64-apple-darwin', 'windows:x86_64-pc-windows-msvc']
@@ -430,9 +433,7 @@ test('an empty diff still builds the Linux daemon needed by desktop replay, and 
   assert.equal(result.core, false);
   assert.equal(result.core_build, false);
   assert.deepEqual(daemons(result), ['linux']);
-  assert.deepEqual(JSON.parse(result.mixdogd_matrix_linux).include, [
-    { os: 'linux', runner: 'ubuntu-22.04', exe: '' },
-  ]);
+  assert.deepEqual(JSON.parse(result.mixdogd_matrix_linux).include, [{ os: 'linux', runner: 'ubuntu-22.04', exe: '' }]);
   assert.deepEqual(
     JSON.parse(select([], { mixdogdDev: true, ownMachines: ['mixdog-pc'] }).mixdogd_matrix_linux).include,
     [{ os: 'linux', runner: 'ubuntu-22.04', exe: '' }]
@@ -446,9 +447,7 @@ test('an empty diff still builds the Linux daemon needed by desktop replay, and 
     mixdogdDev: true,
     ownMachines: ['mixdog-pc-linux'],
   });
-  assert.deepEqual(JSON.parse(partialOnOwn.build_matrix_linux).include, [
-    { os: 'linux', runner: 'mixdog-pc-linux' },
-  ]);
+  assert.deepEqual(JSON.parse(partialOnOwn.build_matrix_linux).include, [{ os: 'linux', runner: 'mixdog-pc-linux' }]);
   assert.deepEqual(JSON.parse(partialOnOwn.mixdogd_matrix_linux).include, [
     { os: 'linux', runner: 'ubuntu-22.04', exe: '' },
   ]);
@@ -468,12 +467,15 @@ test('the Windows boot asks for the Windows dev daemon alone, beside the archive
   assert.deepEqual(JSON.parse(hosted.mixdogd_matrix_windows).include, [
     { os: 'windows', runner: 'windows-2022', exe: '.exe' },
   ]);
-  assert.deepEqual(JSON.parse(select([], { mixdogdWindows: true, ownMachines: ['mixdog-pc-linux'] }).mixdogd_matrix_windows).include, [
-    { os: 'windows', runner: 'windows-2022', exe: '.exe' },
-  ]);
-  assert.deepEqual(JSON.parse(select([], { mixdogdWindows: true, ownMachines: ['mixdog-pc', 'mixdog-pc2'] }).mixdogd_matrix_windows).include, [
-    { os: 'windows', runner: 'windows-2022', exe: '.exe' },
-  ]);
+  assert.deepEqual(
+    JSON.parse(select([], { mixdogdWindows: true, ownMachines: ['mixdog-pc-linux'] }).mixdogd_matrix_windows).include,
+    [{ os: 'windows', runner: 'windows-2022', exe: '.exe' }]
+  );
+  assert.deepEqual(
+    JSON.parse(select([], { mixdogdWindows: true, ownMachines: ['mixdog-pc', 'mixdog-pc2'] }).mixdogd_matrix_windows)
+      .include,
+    [{ os: 'windows', runner: 'windows-2022', exe: '.exe' }]
+  );
   // core-tests-windows builds on mixdog-pc; the dev daemon stays hosted, and mixdog-pc2 builds release mixdogd alone
   const fullOnOwn = select([], { all: true, mixdogdWindows: true, ownMachines: ['mixdog-pc', 'mixdog-pc2'] });
   assert.equal(fullOnOwn.windows_build, 'mixdog-pc');

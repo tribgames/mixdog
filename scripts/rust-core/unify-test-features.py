@@ -17,8 +17,9 @@ features) are test features too. cargo-gate adds `dev-controls` to a pool slot's
 replay build compile each library once per edit (2026-11-11: one edit of mixdog-store compiled 66 libraries across a
 build, a test run and a replay build). Every control in it stays off until switched on at run time.
 
-`codegen` (the schema and TypeScript derives of mixdog-protocol and mixdog-app-protocol) is wanted only by those two
-crates' own golden tests, so only their own dev-dependency on themselves names it: everywhere else it doubled the
+`codegen` (the schema and TypeScript derives of mixdog-protocol, mixdog-app-protocol, and its split leaf crates
+mixdog-app-wire, mixdog-app-protocol-params, and mixdog-app-protocol-host) is wanted only by their own golden/schema
+tests, so only their own dev-dependency on themselves names it: everywhere else it doubled the
 cost of mixdog-app-protocol (47.6 against 85.5 CPU-s, 2.3 against 3.6 GB peak) under every test build.
 
 Usage: unify-test-features.py <native/core dir> [--write]    (without --write it prints what it would change)
@@ -59,6 +60,7 @@ patched = {name for table in root.get('patch', {}).values() for name in table}
 # switches on `mixdog-store/crash-hook`), and a crate that asked for the first alone would leave the second to the
 # selection.
 by_id = {p['id']: p['name'] for p in meta['packages']}
+resolve_nodes = {n['id']: n for n in meta['resolve']['nodes']}
 test_features = {name: set() for name in packages}
 for node in meta['resolve']['nodes']:
     name = by_id[node['id']]
@@ -119,7 +121,8 @@ for feature, enables in (packages[CLI]['features'].items() if HAS_UMBRELLA else 
 shared = {name: features - OWN_ONLY for name, features in test_features.items()}
 
 def built_for_tests(name):
-    """The workspace crates a test build of `name` compiles: itself, its dependencies of every kind, and theirs (not their dev ones)."""
+    """The workspace and patched crates a test build of `name` compiles: itself, its dependencies of every kind,
+    and theirs (not their dev ones), including patched crates reached through third-party dependencies."""
     seen = {name}
     todo = [d['name'] for d in packages[name]['dependencies'] if d['name'] in packages]
     while todo:
@@ -128,6 +131,18 @@ def built_for_tests(name):
             continue
         seen.add(n)
         todo.extend(d['name'] for d in packages[n]['dependencies'] if d['kind'] != 'dev' and d['name'] in packages)
+    root_id = packages[name]['id']
+    seen_ids = {root_id}
+    id_todo = [d['pkg'] for d in resolve_nodes[root_id]['deps']]
+    while id_todo:
+        nid = id_todo.pop()
+        if nid in seen_ids:
+            continue
+        seen_ids.add(nid)
+        for d in resolve_nodes[nid]['deps']:
+            if any(dk.get('kind') != 'dev' for dk in d.get('dep_kinds', [])):
+                id_todo.append(d['pkg'])
+    seen |= {by_id[i] for i in seen_ids if by_id[i] in patched and by_id[i] in packages}
     return seen
 
 def umbrella(lines):
@@ -141,6 +156,18 @@ def umbrella(lines):
         if n not in linked:
             linked.add(n)
             todo.extend(d['name'] for d in packages[n]['dependencies'] if d['kind'] is None and d['name'] in packages)
+    cli_id = cli['id']
+    seen_ids = {cli_id}
+    id_todo = [d['pkg'] for d in resolve_nodes[cli_id]['deps'] if any(dk.get('kind') is None for dk in d.get('dep_kinds', []))]
+    while id_todo:
+        nid = id_todo.pop()
+        if nid in seen_ids:
+            continue
+        seen_ids.add(nid)
+        for d in resolve_nodes[nid]['deps']:
+            if any(dk.get('kind') is None for dk in d.get('dep_kinds', [])):
+                id_todo.append(d['pkg'])
+    linked |= {by_id[i] for i in seen_ids if i != cli_id and by_id[i] in patched and by_id[i] in packages}
     # Cargo's own feature per optional dependency (`mixdog-ai = ["dep:mixdog-ai"]`) is not a control.
     # A feature that only reaches third-party crates (`alloc-profile`: windows-sys/...) is a diagnostic build, not a
     # control, and would make every development build an allocation-profiling one.

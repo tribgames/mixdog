@@ -170,7 +170,8 @@ jobs:
         with:
           path: apps/desktop/node_modules
           key: &desktop-node-modules-key desktop-node-modules-v1-${{ inputs.runner }}-${{ inputs.platform }}-${{ inputs.arch }}-${{ steps.runtime-dependencies.outputs.npm_key }}
-      # Restore-only: `package` runs electron-builder and owns saving ELECTRON_BUILDER_CACHE.
+      # Restore-only: both prepare and package leave Electron downloads uncached
+      # so release packaging does not spend the shared 10 GB cache quota.
       - name: Restore Electron downloads
         if: steps.desktop-node-modules.outputs.cache-hit != 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -180,11 +181,10 @@ jobs:
             ${{ env.ELECTRON_BUILDER_CACHE }}
           key: desktop-electron-${{ runner.os }}-${{ runner.arch }}-${{ inputs.arch }}-${{ steps.runtime-dependencies.outputs.npm_key }}
           restore-keys: desktop-electron-${{ runner.os }}-${{ runner.arch }}-${{ inputs.arch }}-
-      # Skipped on darwin-x64: there the restore (~33s) and post-job save (~41s)
-      # cost more than the install it would speed up.
+      # Skipped on darwin-x64: restoring (~33s) costs more than `npm ci` itself.
       - name: Restore stable desktop npm downloads
         if: inputs.platform != 'darwin' || inputs.arch != 'x64'
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.runtime-dependencies.outputs.npm_cache }}
           key: desktop-npm-${{ runner.os }}-${{ runner.arch }}-${{ inputs.arch }}-${{ steps.runtime-dependencies.outputs.npm_key }}
@@ -273,12 +273,6 @@ jobs:
           done
           exit 1
         working-directory: apps/desktop
-      - name: Save desktop node_modules
-        if: steps.desktop-node-modules.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: apps/desktop/node_modules
-          key: ${{ steps.desktop-node-modules.outputs.cache-primary-key }}
       # Linux ships mixdog-computer/-graph (and mixdog_main_native.node) built in manylinux_2_28
       # (native tools glibc 2.28; the package floor is 2.31 because of the
       # runtime); graph must come from there, never from the pinned release
@@ -447,7 +441,7 @@ jobs:
           path: apps/desktop/node_modules
           key: *desktop-node-modules-key
       - name: Restore Electron downloads
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ${{ env.ELECTRON_CACHE }}
@@ -458,7 +452,7 @@ jobs:
         if: >-
           (inputs.platform != 'darwin' || inputs.arch != 'x64')
           && steps.desktop-node-modules.outputs.cache-hit != 'true'
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.runtime-dependencies.outputs.npm_cache }}
           key: desktop-npm-${{ runner.os }}-${{ runner.arch }}-${{ inputs.arch }}-${{ steps.runtime-dependencies.outputs.npm_key }}
@@ -473,12 +467,6 @@ jobs:
           done
           exit 1
         working-directory: apps/desktop
-      - name: Save desktop node_modules
-        if: steps.desktop-node-modules.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: apps/desktop/node_modules
-          key: ${{ steps.desktop-node-modules.outputs.cache-primary-key }}
       - name: Require the prepared runtime artifact ID
         env:
           PREPARED_RUNTIME_ID: ${{ inputs.prepared_runtime_id }}

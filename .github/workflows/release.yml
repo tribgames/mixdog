@@ -208,8 +208,6 @@ jobs:
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: "22"
-          cache: npm
-          cache-dependency-path: package-lock.json
 
       # Package jobs may populate only a hidden draft in parallel. Publication
       # still waits for every bundled native manifest to pass here.
@@ -368,7 +366,7 @@ jobs:
       # gate's pre-release output.
       - name: Restore unchanged desktop output
         id: desktop-out
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: apps/desktop/out
           key: >-
@@ -396,10 +394,6 @@ jobs:
         if: steps.desktop-out.outputs.cache-hit != 'true'
         with:
           node-version: "22"
-          cache: npm
-          cache-dependency-path: |
-            package-lock.json
-            apps/desktop/package-lock.json
 
       - name: Install build dependencies
         if: steps.desktop-out.outputs.cache-hit != 'true'
@@ -417,7 +411,8 @@ jobs:
 
       # `npm run build` is typecheck && build:fast in sequence. The typecheck
       # emits nothing the build reads, so it runs beside build:fast; the step
-      # still fails if either does, and the output is cached only on success.
+      # still fails if either does (restore-only here: release-gate `desktop`
+      # owns saving desktop-out-v8-*).
       - name: Build platform-neutral desktop output
         if: steps.desktop-out.outputs.cache-hit != 'true'
         run: |
@@ -427,6 +422,9 @@ jobs:
           npm run build:fast --prefix apps/desktop || status=1
           wait "$typecheck_pid" || status=1
           exit "$status"
+
+      - name: Verify built desktop output paths
+        run: node apps/desktop/scripts/verify-built-paths.mjs --out=apps/desktop/out
 
       - name: Stage common desktop output
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -1124,7 +1122,7 @@ jobs:
           chmod 0755 apps/relay/mixdog-relay
           test -x apps/relay/mixdog-relay
       - name: Restore renderer precompression cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: apps/relay/.web-precompress
           key: relay-web-precompress-v1-${{ hashFiles('apps/desktop/out/renderer/**') }}

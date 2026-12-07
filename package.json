@@ -62,8 +62,12 @@
     "test": "node scripts/test.mjs",
     "test:slow": "node scripts/test.mjs --lane slow",
     "typecheck:packages": "npm run typecheck --prefix packages/protocol-client && node packages/protocol-client/node_modules/typescript/bin/tsc -p packages/protocol",
+    "protocol:codegen": "node scripts/protocol-codegen.mjs",
+    "lint": "biome lint",
+    "lint:changed": "node scripts/lint-changed.mjs",
     "test:bench-tools": "node scripts/test-direct.mjs --test-force-exit benchmarks/terminal-bench-2.1/harness/anthropic_oauth_preflight_rust.test.mjs benchmarks/terminal-bench-2.1/harness/prebake-rust.test.mjs",
     "gate:local": "node scripts/gate-local.mjs",
+    "gate:local:clean": "node scripts/gate-local-clean.mjs",
     "test:release-assets": "node scripts/test-direct.mjs scripts/check-release-version.test.mjs scripts/generate-voice-runtime-manifest.test.mjs",
     "test:release-critical": "npm run test:release-assets",
     "test:spec-advisory": "node scripts/run-advisory-spec.mjs && npm run test:spec-advisory --prefix apps/desktop",
@@ -78,9 +82,10 @@
     "deploy:local": "npm run update:dev:fast --prefix apps/desktop",
     "deploy:vps": "pwsh -NoLogo -NoProfile -ExecutionPolicy Bypass -File scripts/deploy-remote.ps1",
     "deploy:fast": "pwsh -NoLogo -NoProfile -ExecutionPolicy Bypass -File scripts/deploy-remote.ps1 -FastDirect",
-    "release:patch": "gh workflow run deploy.yml --ref main -f bump=patch -f native=auto",
-    "release:minor": "gh workflow run deploy.yml --ref main -f bump=minor -f native=auto",
-    "release:major": "gh workflow run deploy.yml --ref main -f bump=major -f native=auto",
+    "release:patch": "node scripts/release-dispatch.mjs patch",
+    "release:minor": "node scripts/release-dispatch.mjs minor",
+    "release:major": "node scripts/release-dispatch.mjs major",
+    "release:sync": "node scripts/release-sync.mjs",
     "tidy:engines:sync": "node scripts/tidy/sync-engines-manifest.mjs",
     "graph:parity": "node scripts/graph-parity.mjs"
   },
@@ -121,12 +126,13 @@
     }
   },
   "devDependencies": {
+    "@biomejs/biome": "2.6.8",
+    "@mixdog/protocol": "file:packages/protocol",
     "acorn": "^8.17.0",
     "esbuild": "^0.28.1",
+    "jsdom": "^27.0.0",
     "lucide-static": "^1.41.0",
-    "tsx": "^4.23.15",
-    "@mixdog/protocol": "file:packages/protocol",
-    "jsdom": "^27.0.0"
+    "tsx": "^4.23.15"
   },
   "directories": {
     "doc": "docs"

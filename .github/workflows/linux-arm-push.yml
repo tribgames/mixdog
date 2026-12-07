@@ -9,6 +9,7 @@ on:
     branches: [main]
     paths:
       - native/core/**
+      - apps/desktop/src/main/browser/fixtures/approval-classification.json
       - rust-toolchain.toml
       - .github/workflows/linux-arm-push.yml
   workflow_dispatch:

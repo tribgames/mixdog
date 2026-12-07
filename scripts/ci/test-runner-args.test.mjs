@@ -17,3 +17,24 @@ test('delegating a test directory leaves the rest of the fast lane with its orig
   assert.deepEqual(selectTestFiles(files, parseArgs(['--exclude-path', subtree])), [sibling]);
   assert.deepEqual(selectTestFiles(files, parseArgs([`${subtree}/`])), [client]);
 });
+
+test('explicit change-selection flags parse cleanly and reject invalid or combined modes', () => {
+  assert.equal(parseArgs(['--changed-since', 'origin/main']).changedSince, 'origin/main');
+  assert.equal(parseArgs(['--changed-since=HEAD~2..HEAD']).changedSince, 'HEAD~2..HEAD');
+  assert.deepEqual(
+    parseArgs(['--changed-paths', 'src/a.mjs,src/b.mjs', '--changed-paths=src/c.mjs', 'filter']).changedPaths,
+    ['src/a.mjs', 'src/b.mjs', 'src/c.mjs']
+  );
+  assert.deepEqual(parseArgs(['--changed-paths', '@paths.txt', '--changed-paths-file', '-']).changedPathsFiles, [
+    'paths.txt',
+    '-',
+  ]);
+  assert.throws(() => parseArgs(['--changed', '--changed-since', 'HEAD~1']), /cannot combine/);
+  assert.throws(() => parseArgs(['--changed', '--changed-paths', 'src/a.mjs']), /cannot combine/);
+  assert.throws(() => parseArgs(['--changed-since', 'HEAD~1', '--changed-paths-file', 'p.txt']), /cannot combine/);
+  assert.throws(() => parseArgs(['--changed-since']), /requires a git ref/);
+  assert.throws(() => parseArgs(['--changed-since', '--list']), /requires a git ref/);
+  assert.throws(() => parseArgs(['--changed-paths']), /requires a path/);
+  assert.throws(() => parseArgs(['--changed-paths', '@']), /requires a file path/);
+  assert.throws(() => parseArgs(['--changed-paths-file', '--list']), /requires a file path/);
+});

@@ -114,23 +114,21 @@ jobs:
         with:
           ref: ${{ inputs.sha }}
           persist-credentials: false
-      # Cache the PG + pgvector build directory so unchanged versions skip
-      # the 5-8 min source compile on every run. Hash key includes the build
-      # script — script changes invalidate the cache and force a fresh build.
-      - name: Cache build artifacts
+      # Restore-only: uses a pre-existing PG + pgvector build directory if present
+      # without writing into the shared Actions cache quota (rare runtime rebuilds
+      # change the version/script hash anyway).
+      - name: Restore build artifacts
         if: needs.gate.outputs.mode == 'build'
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: build
           key: build-${{ matrix.os }}-${{ matrix.arch }}-pg16.4-pgvector0.8.2-${{ hashFiles(matrix.script) }}
 
-      # Cache the chocolatey-installed PG 16 on Windows runners so we skip
-      # the ~3 min `choco install postgresql16` step on subsequent runs.
-      # windows-2022 runner image ships PG 14/15 by default — PG 16 must be
-      # installed (or restored from this cache) every run.
-      - name: Cache Windows PG 16 system install
+      # Restore-only: uses a pre-existing chocolatey PG 16 install on Windows if
+      # present without writing into the shared Actions cache quota.
+      - name: Restore Windows PG 16 system install
         if: matrix.os == 'win32' && needs.gate.outputs.mode == 'build'
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: 'C:\Program Files\PostgreSQL\16'
           key: pg16-system-win32-x64-16.4.0

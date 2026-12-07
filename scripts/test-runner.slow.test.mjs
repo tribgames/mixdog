@@ -10,7 +10,13 @@ import { getSystemErrorMap } from 'node:util';
 import { createFailureRecorder, failureRecord } from './lib/test-failure-records.mjs';
 import { classifyRerunOutcomes, formatFailureSummary, policyLine, SUMMARY_TAG } from './lib/test-failure-summary.mjs';
 import { discoverTestFiles, laneOf, laneSelected, parseArgs, selectTestFiles, USAGE } from './test.mjs';
-import { changedFiles, selectChangedTests } from './lib/changed-tests.mjs';
+import {
+  changedFiles,
+  extractImportPreloads,
+  normalizeChangedPaths,
+  readChangedPathsFile,
+  selectChangedTests,
+} from './lib/changed-tests.mjs';
 import { testIsolationEnv } from './lib/run-node-tests.mjs';
 
 const runnerUrl = new URL('./test.mjs', import.meta.url);
@@ -103,7 +109,8 @@ test('--changed selects the tests whose static imports reach a changed file', as
 test('--changed takes no edge from a statement that is type-only as a whole', async (t) => {
   const cwd = await fixture(t, {
     'src/shape.ts': 'export interface Shape {}\nexport const sides = 4;\n',
-    'src/erased.ts': "import type { Shape } from './shape';\nimport type Whole from './shape';\nexport type { Shape } from './shape';\nexport type * from './shape';\n",
+    'src/erased.ts':
+      "import type { Shape } from './shape';\nimport type Whole from './shape';\nexport type { Shape } from './shape';\nexport type * from './shape';\n",
     'src/loaded.ts': "import { type Shape, sides } from './shape';\nexport const count = sides;\n",
     'src/named-type.ts': "import type from './shape';\n",
     'src/erased.test.mjs': "import './erased.ts';\n",
@@ -111,7 +118,10 @@ test('--changed takes no edge from a statement that is type-only as a whole', as
     'src/named-type.test.mjs': "import './named-type.ts';\n",
   });
   const tests = ['src/erased.test.mjs', 'src/loaded.test.mjs', 'src/named-type.test.mjs'];
-  assert.deepEqual(selectChangedTests(tests, ['src/shape.ts'], cwd).selected, ['src/loaded.test.mjs', 'src/named-type.test.mjs']);
+  assert.deepEqual(selectChangedTests(tests, ['src/shape.ts'], cwd).selected, [
+    'src/loaded.test.mjs',
+    'src/named-type.test.mjs',
+  ]);
 });
 
 test('the changed set is what differs from HEAD, untracked files included', async (t) => {
@@ -509,11 +519,14 @@ test('--changed lists readers of deleted modules and runtime inputs only in the 
   const root = runNode(cwd, [runnerPath, '--changed', '--list']);
   assert.equal(root.status, 0, root.stderr);
   assert.equal(root.stdout, 'fast  src/skill.test.mjs\n');
-  assert.equal(root.stderr, '');
+  assert.match(root.stderr, /7 changed file\(s\) not accounted for by this selection:/);
+  assert.match(root.stderr, / {2}apps\/desktop\/src\/connector\.mjs \(outside this package\)/);
+  assert.match(root.stderr, / {2}apps\/relay\/src\/contract\.mjs \(outside this package\)/);
+  assert.match(root.stderr, / {2}native\/crates\/protocol\/capability\.rs \(outside this package\)/);
   const slow = runNode(cwd, [runnerPath, '--changed', '--list', '--lane=slow']);
   assert.equal(slow.status, 0, slow.stderr);
   assert.equal(slow.stdout, 'slow  src/skill.slow.test.mjs\n');
-  assert.equal(slow.stderr, '');
+  assert.match(slow.stderr, /7 changed file\(s\) not accounted for by this selection:/);
 
   const desktop = runNode(join(cwd, 'apps/desktop'), [runnerPath, '--changed', '--list']);
   assert.equal(desktop.status, 0, desktop.stderr);
@@ -531,16 +544,364 @@ test('--changed lists readers of deleted modules and runtime inputs only in the 
       '',
     ].join('\n')
   );
+  assert.match(desktop.stderr, /2 changed file\(s\) not accounted for by this selection:/);
+  assert.match(desktop.stderr, / {2}\.\.\/\.\.\/src\/skills\/skill-creator\/SKILL\.md \(outside this package\)/);
+  assert.match(
+    desktop.stderr,
+    / {2}\.\.\/\.\.\/src\/skills\/skill-creator\/references\/a new guide\.md \(outside this package\)/
+  );
 
   await rm(join(cwd, 'src/retired/guide.md'));
   const orphan = runNode(cwd, [runnerPath, '--changed', '--list', 'retired']);
-  assert.equal(orphan.status, 1, orphan.stderr);
+  assert.equal(orphan.status, 0, orphan.stderr);
   assert.equal(orphan.stdout, '');
-  assert.match(orphan.stderr, /without --changed:[\r\n]+ {2}src\/retired\/guide\.md/);
+  assert.match(orphan.stderr, / {2}src\/retired\/guide\.md \(no test reaches it\)/);
+  assert.match(orphan.stderr, / {2}src\/skills\/skill-creator\/SKILL\.md \(only reached by tests outside filters\)/);
+  assert.match(orphan.stderr, / {2}native\/crates\/protocol\/capability\.rs \(outside this package\)/);
   const excluded = runNode(cwd, [runnerPath, '--changed', '--list', '--exclude-path', 'src/retired/', 'retired']);
   assert.equal(excluded.status, 0, excluded.stderr);
   assert.equal(excluded.stdout, '');
-  assert.doesNotMatch(excluded.stderr, /src\/retired\/guide\.md/);
+  assert.match(excluded.stderr, / {2}src\/retired\/guide\.md \(excluded by --exclude-path\)/);
+});
+
+test('--changed-since scopes to a ref or commit range without picking up unrelated tree edits', async (t) => {
+  const cwd = await fixture(t, {
+    'src/committed.mjs': 'export const committed = 1;\n',
+    'src/dirty.mjs': 'export const dirty = 1;\n',
+    'src/committed.test.mjs': "import './committed.mjs';\n",
+    'src/dirty.test.mjs': "import './dirty.mjs';\n",
+  });
+  const git = (...args) => {
+    const result = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { cwd, encoding: 'utf8' });
+    assert.ifError(result.error);
+    assert.equal(result.status, 0, result.stderr);
+  };
+  git('init', '-q');
+  git('add', '.');
+  git('commit', '-qm', 'base');
+  await writeFile(join(cwd, 'src/committed.mjs'), 'export const committed = 2;\n');
+  git('add', 'src/committed.mjs');
+  git('commit', '-qm', 'second');
+  await writeFile(join(cwd, 'src/dirty.mjs'), 'export const dirty = 2;\n');
+  await writeFile(join(cwd, 'src/untracked.mjs'), 'export const untracked = 1;\n');
+
+  assert.deepEqual(changedFiles(cwd), ['src/dirty.mjs', 'src/untracked.mjs']);
+  assert.deepEqual(changedFiles(cwd, 'HEAD~1'), ['src/committed.mjs', 'src/dirty.mjs', 'src/untracked.mjs']);
+  assert.deepEqual(changedFiles(cwd, 'HEAD~1..HEAD'), ['src/committed.mjs']);
+
+  const range = runNode(cwd, [runnerPath, '--changed-since', 'HEAD~1..HEAD', '--list']);
+  assert.equal(range.status, 0, range.stderr);
+  assert.equal(range.stdout, 'fast  src/committed.test.mjs\n');
+  assert.equal(range.stderr, '');
+
+  const sinceBase = runNode(cwd, [runnerPath, '--changed-since=HEAD~1', '--list']);
+  assert.equal(sinceBase.status, 0, sinceBase.stderr);
+  assert.equal(sinceBase.stdout, 'fast  src/committed.test.mjs\nfast  src/dirty.test.mjs\n');
+  assert.match(sinceBase.stderr, / {2}src\/untracked\.mjs \(no test reaches it\)/);
+});
+
+test('--changed-paths and --changed-paths-file ignore unrelated dirty files and resolve repo-relative paths', async (t) => {
+  const cwd = await fixture(t, {
+    'src/a.mjs': 'export const a = 1;\n',
+    'src/b.mjs': 'export const b = 1;\n',
+    'src/noise.mjs': 'export const noise = 1;\n',
+    'src/a.test.mjs': "import './a.mjs';\n",
+    'src/b.test.mjs': "import './b.mjs';\n",
+    'src/noise.test.mjs': "import './noise.mjs';\n",
+    'native/core/crates/demo/src/lib.rs': 'pub fn x() {}\n',
+    'apps/desktop/src/ui.mjs': 'export const ui = 1;\n',
+    'apps/desktop/src/ui.test.mjs': "import './ui.mjs';\n",
+    'apps/desktop/src/removed.test.mjs': "import './removed.mjs';\n",
+  });
+  const git = (...args) => {
+    const result = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { cwd, encoding: 'utf8' });
+    assert.ifError(result.error);
+    assert.equal(result.status, 0, result.stderr);
+  };
+  git('init', '-q');
+  git('add', '.');
+  git('commit', '-qm', 'base');
+  // Dirty the working tree with unrelated edits and an untracked file.
+  await writeFile(join(cwd, 'src/noise.mjs'), 'export const noise = 2;\n');
+  await writeFile(join(cwd, 'src/untracked.mjs'), 'export const u = 1;\n');
+
+  const single = runNode(cwd, [runnerPath, '--changed-paths', 'src/a.mjs', '--list']);
+  assert.equal(single.status, 0, single.stderr);
+  assert.equal(single.stdout, 'fast  src/a.test.mjs\n');
+  assert.equal(single.stderr, '');
+
+  const comma = runNode(cwd, [runnerPath, '--changed-paths=src/a.mjs,src/b.mjs', '--list']);
+  assert.equal(comma.status, 0, comma.stderr);
+  assert.equal(comma.stdout, 'fast  src/a.test.mjs\nfast  src/b.test.mjs\n');
+  assert.equal(comma.stderr, '');
+
+  const pathsFile = join(cwd, 'changed.txt');
+  await writeFile(pathsFile, 'src/a.mjs\n\nsrc/b.mjs\n');
+  assert.deepEqual(readChangedPathsFile('changed.txt', cwd), ['src/a.mjs', 'src/b.mjs']);
+  const fromAt = runNode(cwd, [runnerPath, '--changed-paths', `@${pathsFile}`, '--list']);
+  assert.equal(fromAt.status, 0, fromAt.stderr);
+  assert.equal(fromAt.stdout, 'fast  src/a.test.mjs\nfast  src/b.test.mjs\n');
+
+  const nulFile = join(cwd, 'changed.nul');
+  await writeFile(
+    nulFile,
+    'apps/desktop/src/ui.mjs\0apps/desktop/src/removed.mjs\0native/core/crates/demo/src/lib.rs\0'
+  );
+  const desktopCwd = join(cwd, 'apps/desktop');
+  assert.deepEqual(
+    normalizeChangedPaths(
+      [
+        'apps/desktop/src/ui.mjs',
+        'apps/desktop/src/removed.mjs',
+        'native/core/crates/demo/src/lib.rs',
+        join(desktopCwd, 'src/ui.mjs'),
+      ],
+      desktopCwd
+    ),
+    ['../../native/core/crates/demo/src/lib.rs', 'src/removed.mjs', 'src/ui.mjs']
+  );
+  const desktopFromFile = runNode(desktopCwd, [runnerPath, '--changed-paths-file', nulFile, '--list']);
+  assert.equal(desktopFromFile.status, 0, desktopFromFile.stderr);
+  assert.equal(desktopFromFile.stdout, 'fast  src/removed.test.mjs\nfast  src/ui.test.mjs\n');
+  assert.match(desktopFromFile.stderr, /1 changed file\(s\) not accounted for by this selection:/);
+  assert.match(
+    desktopFromFile.stderr,
+    / {2}\.\.\/\.\.\/native\/core\/crates\/demo\/src\/lib\.rs \(outside this package\)/
+  );
+});
+
+test('unaccounted changed paths report why and exit code reflects only test results', async (t) => {
+  const cwd = await fixture(t, {
+    'native/core/crates/demo/src/lib.rs': 'pub fn x() {}\n',
+    'src/orphan.md': '# Orphan\n',
+    'src/slow-only.mjs': 'export const s = 1;\n',
+    'src/slow-only.slow.test.mjs': "import './slow-only.mjs';\n",
+    'src/pass.mjs': 'export const ok = true;\n',
+    'src/pass.test.mjs': `
+      import assert from 'node:assert/strict';
+      import test from 'node:test';
+      import { ok } from './pass.mjs';
+      test('passes', () => assert.equal(ok, true));
+    `,
+    'src/fail.mjs': 'export const ok = false;\n',
+    'src/fail.test.mjs': `
+      import assert from 'node:assert/strict';
+      import test from 'node:test';
+      import { ok } from './fail.mjs';
+      test('fails', () => assert.equal(ok, true));
+    `,
+  });
+
+  // Rust-only, orphan, and slow-only changes on the fast lane: all listed with why, exit 0.
+  const noneReached = runNode(cwd, [
+    runnerPath,
+    '--changed-paths',
+    'native/core/crates/demo/src/lib.rs',
+    '--changed-paths',
+    'src/orphan.md',
+    '--changed-paths',
+    'src/slow-only.mjs',
+  ]);
+  assert.equal(noneReached.status, 0, noneReached.stderr);
+  assert.match(noneReached.stderr, /3 changed file\(s\) not accounted for by this selection:/);
+  assert.match(noneReached.stderr, / {2}native\/core\/crates\/demo\/src\/lib\.rs \(outside this package\)/);
+  assert.match(noneReached.stderr, / {2}src\/orphan\.md \(no test reaches it\)/);
+  assert.match(noneReached.stderr, / {2}src\/slow-only\.mjs \(only reached in slow lane\)/);
+  assert.match(noneReached.stderr, /--changed: no fast test file matching the filters reaches a changed file/);
+
+  // Passing test alongside an unaccounted path: lists the path, exits 0.
+  const passing = runLogged(t, cwd, ['--changed-paths', 'src/pass.mjs,native/core/crates/demo/src/lib.rs']);
+  assert.equal(passing.status, 0, passing.stderr);
+  assert.match(passing.stderr, / {2}native\/core\/crates\/demo\/src\/lib\.rs \(outside this package\)/);
+  assert.match(passing.stdout, /pass 1\b/);
+
+  // Failing test alongside an unaccounted path: lists the path, exits 1 from the test failure.
+  const failing = runLogged(t, cwd, ['--changed-paths', 'src/fail.mjs,native/core/crates/demo/src/lib.rs']);
+  assert.equal(failing.status, 1, failing.stderr);
+  assert.match(failing.stderr, / {2}native\/core\/crates\/demo\/src\/lib\.rs \(outside this package\)/);
+  assert.match(failing.stdout, /FAILED src\/fail\.test\.mjs > fails/);
+});
+
+test('a changed --import preload or its transitive dependency selects every test of the lane', async (t) => {
+  const cwd = await fixture(t, {
+    'scripts/bounded-assert.mjs': 'export function install() {}\n',
+    'scripts/test-env.mjs': "import { install } from './bounded-assert.mjs';\ninstall();\n",
+    'scripts/test-tsx.mjs': 'export const loaded = true;\n',
+    'src/alpha.test.mjs': "import test from 'node:test';\ntest('alpha', () => {});\n",
+    'src/beta.test.mjs': "import test from 'node:test';\ntest('beta', () => {});\n",
+    'src/gamma.slow.test.mjs': "import test from 'node:test';\ntest('gamma', () => {});\n",
+    'native/core/crates/demo/src/lib.rs': 'pub fn x() {}\n',
+  });
+  assert.deepEqual(
+    extractImportPreloads(
+      ['--import', './scripts/test-env.mjs', '--import=./scripts/test-tsx.mjs', '--import', 'tsx', '--expose-gc'],
+      cwd
+    ),
+    ['scripts/test-env.mjs', 'scripts/test-tsx.mjs']
+  );
+
+  // Direct preload edit selects every fast test, not slow tests, with nothing unaccounted.
+  const direct = runNode(cwd, [
+    runnerPath,
+    '--import',
+    './scripts/test-env.mjs',
+    '--import=./scripts/test-tsx.mjs',
+    '--changed-paths',
+    'scripts/test-env.mjs',
+    '--list',
+  ]);
+  assert.equal(direct.status, 0, direct.stderr);
+  assert.equal(direct.stdout, 'fast  src/alpha.test.mjs\nfast  src/beta.test.mjs\n');
+  assert.match(
+    direct.stderr,
+    /--import preload scripts\/test-env\.mjs reaches a changed file; selecting all 2 fast test file\(s\)/
+  );
+  assert.doesNotMatch(direct.stderr, /not accounted for/);
+
+  // Transitive dependency of a preload (like bounded-assert.mjs) also selects every test of the lane,
+  // while unrelated unaccounted paths are still reported.
+  const transitive = runNode(cwd, [
+    runnerPath,
+    '--import',
+    './scripts/test-env.mjs',
+    '--changed-paths',
+    'scripts/bounded-assert.mjs,native/core/crates/demo/src/lib.rs',
+    '--list',
+  ]);
+  assert.equal(transitive.status, 0, transitive.stderr);
+  assert.equal(transitive.stdout, 'fast  src/alpha.test.mjs\nfast  src/beta.test.mjs\n');
+  assert.match(transitive.stderr, /--import preload scripts\/test-env\.mjs reaches a changed file/);
+  assert.match(transitive.stderr, / {2}native\/core\/crates\/demo\/src\/lib\.rs \(outside this package\)/);
+
+  // Slow lane selects every slow test when a preload changes.
+  const slowLane = runNode(cwd, [
+    runnerPath,
+    '--import',
+    pathToFileURL(join(cwd, 'scripts/test-tsx.mjs')).href,
+    '--lane=slow',
+    '--changed-paths',
+    'scripts/test-tsx.mjs',
+    '--list',
+  ]);
+  assert.equal(slowLane.status, 0, slowLane.stderr);
+  assert.equal(slowLane.stdout, 'slow  src/gamma.slow.test.mjs\n');
+  assert.doesNotMatch(slowLane.stderr, /not accounted for/);
+
+  // A lane with no tests cannot account for a preload change and reports the lanes that do.
+  const emptyLane = runNode(cwd, [
+    runnerPath,
+    '--import',
+    './scripts/test-env.mjs',
+    '--lane=live',
+    '--changed-paths',
+    'scripts/bounded-assert.mjs',
+    '--list',
+  ]);
+  assert.equal(emptyLane.status, 0, emptyLane.stderr);
+  assert.equal(emptyLane.stdout, '');
+  assert.match(emptyLane.stderr, / {2}scripts\/bounded-assert\.mjs \(only reached in fast\/slow lane\)/);
+});
+
+test('--changed-paths keeps both candidates when a bare path is ambiguous between package and repo root', async (t) => {
+  const cwd = await fixture(t, {
+    'package.json': '{"name":"root"}\n',
+    'scripts/lib/stale-temp.mjs': 'export function prune() {}\n',
+    'apps/desktop/package.json': '{"name":"desktop"}\n',
+    'apps/desktop/scripts/test-env.mjs': [
+      "import { prune } from '../../../scripts/lib/stale-temp.mjs';",
+      "const rootPkg = new URL('../../../package.json', import.meta.url);",
+      'export { prune, rootPkg };',
+      '',
+    ].join('\n'),
+    'apps/desktop/src/pkg.test.mjs': "const localPkg = new URL('../package.json', import.meta.url);\n",
+    'apps/desktop/src/other.test.mjs': "import test from 'node:test';\ntest('other', () => {});\n",
+  });
+  const git = (...args) => {
+    const result = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { cwd, encoding: 'utf8' });
+    assert.ifError(result.error);
+    assert.equal(result.status, 0, result.stderr);
+  };
+  git('init', '-q');
+  git('add', '.');
+  git('commit', '-qm', 'base');
+
+  const desktopCwd = join(cwd, 'apps/desktop');
+  assert.deepEqual(normalizeChangedPaths(['package.json'], desktopCwd), ['../../package.json', 'package.json']);
+  assert.deepEqual(normalizeChangedPaths(['./package.json'], desktopCwd), ['package.json']);
+
+  // Bare `package.json` keeps both candidates, so the preload's root package.json edge selects every fast test.
+  const ambiguousLive = runNode(desktopCwd, [
+    runnerPath,
+    '--import',
+    './scripts/test-env.mjs',
+    '--changed-paths',
+    'package.json',
+    '--list',
+  ]);
+  assert.equal(ambiguousLive.status, 0, ambiguousLive.stderr);
+  assert.equal(ambiguousLive.stdout, 'fast  src/other.test.mjs\nfast  src/pkg.test.mjs\n');
+  assert.match(ambiguousLive.stderr, /--import preload scripts\/test-env\.mjs reaches a changed file/);
+  assert.doesNotMatch(ambiguousLive.stderr, /not accounted for/);
+
+  // Explicit `./package.json` stays scoped to the package file.
+  const localOnly = runNode(desktopCwd, [
+    runnerPath,
+    '--import',
+    './scripts/test-env.mjs',
+    '--changed-paths',
+    './package.json',
+    '--list',
+  ]);
+  assert.equal(localOnly.status, 0, localOnly.stderr);
+  assert.equal(localOnly.stdout, 'fast  src/pkg.test.mjs\n');
+
+  // A deleted root file under a shared top-level directory (`scripts/`) also keeps both candidates.
+  await rm(join(cwd, 'scripts/lib/stale-temp.mjs'));
+  assert.deepEqual(normalizeChangedPaths(['scripts/lib/stale-temp.mjs'], desktopCwd), [
+    '../../scripts/lib/stale-temp.mjs',
+    'scripts/lib/stale-temp.mjs',
+  ]);
+  const ambiguousDeleted = runNode(desktopCwd, [
+    runnerPath,
+    '--import',
+    './scripts/test-env.mjs',
+    '--changed-paths',
+    'scripts/lib/stale-temp.mjs',
+    '--list',
+  ]);
+  assert.equal(ambiguousDeleted.status, 0, ambiguousDeleted.stderr);
+  assert.equal(ambiguousDeleted.stdout, 'fast  src/other.test.mjs\nfast  src/pkg.test.mjs\n');
+  assert.match(ambiguousDeleted.stderr, /--import preload scripts\/test-env\.mjs reaches a changed file/);
+});
+
+test('--changed-paths expands a directory to the files under it', async (t) => {
+  const cwd = await fixture(t, {
+    'src/feature/a.mjs': 'export const a = 1;\n',
+    'src/feature/nested/b.mjs': 'export const b = 2;\n',
+    'src/feature/unreached.txt': 'note\n',
+    'src/feature/node_modules/pkg/index.mjs': 'export const dep = 1;\n',
+    'src/a.test.mjs': "import './feature/a.mjs';\n",
+    'src/b.test.mjs': "import './feature/nested/b.mjs';\n",
+    'src/unrelated.test.mjs': "import test from 'node:test';\ntest('unrelated', () => {});\n",
+  });
+
+  assert.deepEqual(normalizeChangedPaths(['src/feature'], cwd), [
+    'src/feature/a.mjs',
+    'src/feature/nested/b.mjs',
+    'src/feature/unreached.txt',
+  ]);
+  assert.deepEqual(normalizeChangedPaths(['src/feature/'], cwd), [
+    'src/feature/a.mjs',
+    'src/feature/nested/b.mjs',
+    'src/feature/unreached.txt',
+  ]);
+
+  const byDir = runNode(cwd, [runnerPath, '--changed-paths', 'src/feature', '--list']);
+  assert.equal(byDir.status, 0, byDir.stderr);
+  assert.equal(byDir.stdout, 'fast  src/a.test.mjs\nfast  src/b.test.mjs\n');
+  assert.match(byDir.stderr, /1 changed file\(s\) not accounted for by this selection:/);
+  assert.match(byDir.stderr, / {2}src\/feature\/unreached\.txt \(no test reaches it\)/);
+  assert.doesNotMatch(byDir.stderr, / {2}src\/feature \(/);
 });
 
 test('CLI argument and empty-selection errors retain their messages, streams, and exit status', async (t) => {

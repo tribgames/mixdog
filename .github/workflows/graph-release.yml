@@ -153,8 +153,8 @@ jobs:
         shell: bash
         run: echo "key=$(node scripts/cargo-cache-key.mjs native/mixdog-graph/Cargo.lock)" >> "$GITHUB_OUTPUT"
 
-      - name: Cache the cargo registry
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Restore the cargo registry
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry
@@ -222,8 +222,8 @@ jobs:
         shell: bash
         run: echo "key=$(node scripts/cargo-cache-key.mjs native/mixdog-graph/Cargo.lock)" >> "$GITHUB_OUTPUT"
 
-      - name: Cache the cargo registry
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Restore the cargo registry
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry
@@ -331,8 +331,8 @@ jobs:
         shell: bash
         run: echo "key=$(node scripts/cargo-cache-key.mjs native/mixdog-graph/Cargo.lock)" >> "$GITHUB_OUTPUT"
 
-      - name: Cache the cargo registry
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Restore the cargo registry
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry

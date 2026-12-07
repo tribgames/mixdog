@@ -128,8 +128,6 @@ jobs:
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: 22
-          cache: npm
-          cache-dependency-path: apps/mobile/package-lock.json
 
       # The typecheck and unit tests run once, on Linux, in the Android workflow
       # and the Release Gate; a macOS minute costs ten times a Linux one.
