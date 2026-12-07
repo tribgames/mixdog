@@ -137,9 +137,9 @@ const HARNESS = `
       return watch(count);
     },
     // The reader clicks the last header matching \`selector\`: where it stands in the view, before and every frame after.
-    async toggle(selector, count = 40) {
+    async toggle(selector, count = 40, which = -1) {
       const view = document.querySelector('.transcript');
-      const header = [...view.querySelectorAll(selector)].at(-1);
+      const header = [...view.querySelectorAll(selector)].at(which);
       const top = () => Math.round(header.getBoundingClientRect().top - view.getBoundingClientRect().top);
       const before = top();
       header.click();
@@ -380,6 +380,38 @@ test('a tool group the reader closes at the followed end while a reply streams k
   const states = Array.from({ length: 12 }, (_, at) => streaming(20 + at * 30));
   const frames = await page.evaluate((s) => window.fixture.toggleStreaming('.tool-activity-header', s), states);
   assertHeld(frames, 'closed while streaming', back.at(-1).releases);
+  assert.deepEqual(errors, []);
+});
+
+test('a tool group opened over the end and closed again while a reply streams gives follow back', async (t) => {
+  const { page, errors } = await openPage(t);
+  const done = [...history, prompt, reply('r0', 90, 2_000), ...tools('t0-', 5, 2_010)];
+  const streaming = (count) => running(history, done.slice(history.length + 1), { liveItem: reply('r1', count, 3_000, true) });
+  assert.ok((await page.evaluate((s) => window.fixture.mount(s), streaming(10))).at(-1).following, 'mounted following');
+  const opened = await page.evaluate(() => window.fixture.toggle('.tool-activity-header'));
+  assert.equal(opened.frames.at(-1).following, false, 'the opened group took the end out of view');
+  // The reply outruns the closing rows: the view never stands at the end on its own.
+  const states = Array.from({ length: 12 }, (_, at) => streaming(20 + at * 30));
+  const frames = await page.evaluate((s) => window.fixture.toggleStreaming('.tool-activity-header', s), states);
+  const settled = await page.evaluate((s) => window.fixture.step(s, 4), streaming(400));
+  assert.ok(frames.at(-1).following, 'closed again, the view follows');
+  assert.ok(settled.at(-1).following && Math.abs(settled.at(-1).gap) <= 1, 'the reply stays in view as it grows');
+  assert.deepEqual(errors, []);
+});
+
+test('a row closed while another the reader opened after it stays open does not take the view to the end', async (t) => {
+  const { page, errors } = await openPage(t);
+  const settled = { items: [...history, prompt, reply('r0', 90, 2_000), ...tools('t0-', 5, 2_010)], busy: false };
+  assert.ok((await page.evaluate((s) => window.fixture.mount(s), settled)).at(-1).following, 'mounted following');
+  await page.evaluate(() => window.fixture.toggle('.tool-activity-header'));
+  assert.ok((await page.evaluate(() => window.fixture.resume())).at(-1).following, 'the group open, back at the end');
+  const row = '.tool-activity-item-header[data-disclosure="true"]';
+  const last = await page.evaluate((s) => window.fixture.toggle(s), row);
+  assert.equal(last.frames.at(-1).following, false, 'the last row opened over the end');
+  const other = await page.evaluate((s) => window.fixture.toggle(s, 40, 0), row);
+  const closed = await page.evaluate((s) => window.fixture.toggle(s), row);
+  assert.equal(closed.frames.at(-1).following, false, 'the other row is still open: the view stays with it');
+  assert.ok(other.frames.at(-1).top !== null, 'the other row is on the page');
   assert.deepEqual(errors, []);
 });
 

@@ -187,6 +187,10 @@ export function useTranscriptFollow({
   // Reader toggles whose change has not landed yet (each row's height as the timeline last took it in): a view with
   // follow off they bring to the end takes follow back once they land, not on the way there.
   const togglesLanding = useRef(new Set<{ row: Element; seen: number; released: boolean }>());
+  // The rows whose opening took the end out of view and let go of follow (each at its height before): closed again,
+  // with nothing of the reader's moving the view since, the end is the reader's again and follow goes on.
+  const openedOverEnd = useRef<Map<Element, number> | null>(null);
+  const followAfterClose = useRef<() => void>(() => {});
   const endHeld = useCallback(
     () => selectionHolds() || pressHeld() || disclosureHold.current !== null,
     [pressHeld, selectionHolds]
@@ -205,6 +209,7 @@ export function useTranscriptFollow({
   const publish = useCallback(
     (next: boolean) => {
       disclosureHold.current = null;
+      openedOverEnd.current = null;
       followingRef.current = next;
       // Follow taken back clears prior arrival and stale upward-input windows so a
       // pre-rearm wheel/key/touch timestamp cannot immediately unpin on a clamp.
@@ -329,6 +334,7 @@ export function useTranscriptFollow({
   useEffect(() => () => releasePress.current(), []);
   const markReaderMotion = useCallback(() => {
     const now = Date.now();
+    openedOverEnd.current = null;
     readerMotionAt.current = now;
     if (wheelScrolling()) wheelMotionAt.current = now;
     if (nativeScrolling()) nativeMotionAt.current = now;
@@ -358,7 +364,9 @@ export function useTranscriptFollow({
         if (row.isConnected) grown += rowHeight(row) - height;
       }
       if (grown > END_TOLERANCE_PX) {
+        const rows = hold.rows;
         stop('disclosure');
+        if (!followingRef.current) openedOverEnd.current = rows;
         return;
       }
       if (!landed || hold.pending > 0) return;
@@ -378,6 +386,7 @@ export function useTranscriptFollow({
       if (toggle.released) togglesLanding.current.delete(toggle);
     }
     settleDisclosure(false);
+    followAfterClose.current();
   };
   // biome-ignore lint/correctness/useExhaustiveDependencies: contentMounted and sessionKey are re-attach triggers
   useEffect(() => {
@@ -389,6 +398,10 @@ export function useTranscriptFollow({
       if (!(row instanceof Element)) return;
       const landing = { row, seen: rowHeight(row), released: false };
       togglesLanding.current.add(landing);
+      // Another row opened meanwhile holds the reader's place as the first did.
+      if (toggle.opening && openedOverEnd.current && !openedOverEnd.current.has(row)) {
+        openedOverEnd.current.set(row, landing.seen);
+      }
       // A closing at the kept end is followed as it is: the end it keeps is where the closed row leaves the view.
       let hold = toggle.opening ? disclosureHold.current : null;
       if (toggle.opening && !hold && followingRef.current && !endHeld()) {
@@ -412,6 +425,7 @@ export function useTranscriptFollow({
           held.pending -= 1;
           settleDisclosure(true);
         }
+        if (!toggle.opening) followAfterClose.current();
         if (viewport.current) scheduleScrollState(viewport.current);
       };
     };
@@ -676,6 +690,15 @@ export function useTranscriptFollow({
     // What streamed in while the reader's input ended is the end's now.
     scrollToBottom(false);
     return false;
+  };
+  followAfterClose.current = () => {
+    const rows = openedOverEnd.current;
+    if (!rows || followingRef.current || endHeld() || togglesLanding.current.size > 0) return;
+    for (const [row, height] of rows) {
+      if (row.isConnected && rowHeight(row) - height > END_TOLERANCE_PX) return;
+    }
+    rearm('disclosure-closed');
+    scrollToBottom(false);
   };
   useEffect(() => {
     if (active && viewport.current) scheduleScrollState(viewport.current);
