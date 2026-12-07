@@ -237,18 +237,18 @@ fn a_tokio_stalled_core_answers_status_and_honours_terminate() {
     entered_rx.recv().unwrap();
 
     // The monitor measures the stall against the real clock, so it is polled for; no deadline judges it.
+    // It publishes the health from its own worker, after the status already carries the stall.
     let stalled = loop {
         let (status, reply) = mgmt(port, &token, "GET", "/mgmt/status", None);
         assert_eq!(status, 200, "status answers while the runtime is stalled");
         let ms = reply["stalledMs"].as_u64().unwrap();
-        if ms > 0 {
+        if ms > 0 && fx.recorder.events().contains(&"health:true".to_owned()) {
             break ms;
         }
         std::thread::sleep(Duration::from_millis(30));
     };
     assert!(stalled > 0, "the monitor reports the stall");
     assert!(!fx.recorder.has_exited(), "the monitor only reports; it never acts");
-    assert!(fx.recorder.events().contains(&"health:true".to_owned()));
 
     let terminate = fx.lifecycle.status().terminate_token.clone();
     assert_eq!(mgmt(port, &token, "POST", "/mgmt/terminate", Some(json!({"confirmToken": "bad"}))).0, 409);

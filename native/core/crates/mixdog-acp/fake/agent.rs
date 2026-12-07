@@ -41,9 +41,11 @@ enum Asked {
     ImageGen { mode: ImageGenMode },
     Read,
     AfterLeftover,
+    MidCompactRound1 { used: u64, size: u64, tool1: String, tool2: String },
     MidCompactCall { tool: String },
     RecompactCall,
     CancelErrorCall,
+    SelfCompactRound2 { low_used: u64, size: u64, fast: bool },
     SelfCompactFastRound3,
 }
 
@@ -665,13 +667,9 @@ impl Agent {
                 let tool1 = parts.next().unwrap_or("read").to_owned();
                 let tool2 = parts.next().unwrap_or("shell").to_owned();
                 self.update(json!({ "sessionUpdate": "usage_update", "used": used, "size": size }));
-                let (said1, _) = self.call_tool("m1", &tool1, json!({}));
-                self.say(&format!("round1={said1}"));
-                self.update(json!({ "sessionUpdate": "usage_update", "used": used, "size": size }));
-                self.update(mcp_call("tool_call", "m2", &tool2, "in_progress", &json!({})));
-                // The MCP call does not travel behind what was said: the client's answer to a request behind it tells
+                // An MCP call does not travel behind what was said: the client's answer to a request behind it tells
                 // that the client has read all of it before the call.
-                self.request("fs/read_text_file", json!({ "path": "" }), Asked::MidCompactCall { tool: tool2 }, true);
+                self.request("fs/read_text_file", json!({ "path": "" }), Asked::MidCompactRound1 { used, size, tool1, tool2 }, true);
                 self.session().asked = Some(id);
             }
             // Self-compaction during an armed rollover (report order as in the live trace: tool call first, then low usage).
@@ -685,45 +683,10 @@ impl Agent {
                 let (said1, _) = self.call_tool("m1", "read", json!({}));
                 self.say(&format!("round1={said1}"));
                 self.update(json!({ "sessionUpdate": "usage_update", "used": high_used, "size": size }));
-                if mode == "fast" {
-                    let server = self.held().servers[0].clone();
-                    let resp = mcp_try(
-                        &server,
-                        &json!({ "jsonrpc": "2.0", "id": 31, "method": "tools/call", "params": { "name": "read", "arguments": { "step": "round2" } } }),
-                    );
-                    let refused = match &resp {
-                        Err(_) => true,
-                        Ok(resp) => resp.get("error").is_some() || resp["result"]["isError"] == true,
-                    };
-                    log(if refused { "round2-refused" } else { "round2-ok" });
-                    self.update(json!({ "sessionUpdate": "usage_update", "used": low_used, "size": size }));
-                    // As in `midcompact`: the client's answer tells that it has read the low usage before round 3 is called.
-                    self.request("fs/read_text_file", json!({ "path": "" }), Asked::SelfCompactFastRound3, true);
-                    self.session().asked = Some(id);
-                } else {
-                    let server = self.held().servers[0].clone();
-                    let ready = std::net::TcpListener::bind("127.0.0.1:0").expect("bind ready listener");
-                    let port = ready.local_addr().expect("ready addr").port();
-                    let handle = std::thread::spawn(move || {
-                        mcp_try(
-                            &server,
-                            &json!({ "jsonrpc": "2.0", "id": 31, "method": "tools/call", "params": { "name": "slow", "arguments": { "readyPort": port, "step": "round2" } } }),
-                        )
-                    });
-                    let _ = ready.accept().expect("round2 tool started");
-                    self.update(json!({ "sessionUpdate": "usage_update", "used": low_used, "size": size }));
-                    let resp = handle.join().unwrap();
-                    let refused = match &resp {
-                        Err(_) => true,
-                        Ok(resp) => resp.get("error").is_some() || resp["result"]["isError"] == true,
-                    };
-                    log(if refused { "round2-refused" } else { "round2-ok" });
-                    let (said3, _) = self.call_tool("m3", "read", json!({ "step": "round3" }));
-                    log(&format!("round3-ok={said3}"));
-                    let session = self.held().id.clone();
-                    self.say(&format!("session={session} self-compacted-inflight"));
-                    self.end(&id);
-                }
+                // The MCP calls do not travel behind what was said: the client's answer to a request behind the high usage
+                // tells that the client has read it before round 2 is called.
+                self.request("fs/read_text_file", json!({ "path": "" }), Asked::SelfCompactRound2 { low_used, size, fast: mode == "fast" }, true);
+                self.session().asked = Some(id);
             }
             // In-flight tool crosses trigger -> Mixdog sends session/cancel and refuses tool -> agent reports below-trigger
             // usage before answering cancelled -> Mixdog withdraws compaction and continues in the same session.
@@ -1628,6 +1591,15 @@ impl Agent {
                 answer(&prompt, json!({ "stopReason": "cancelled" }));
                 return;
             }
+            Asked::MidCompactRound1 { used, size, tool1, tool2 } => {
+                let (said1, _) = self.call_tool("m1", &tool1, json!({}));
+                self.say(&format!("round1={said1}"));
+                self.update(json!({ "sessionUpdate": "usage_update", "used": used, "size": size }));
+                self.update(mcp_call("tool_call", "m2", &tool2, "in_progress", &json!({})));
+                self.request("fs/read_text_file", json!({ "path": "" }), Asked::MidCompactCall { tool: tool2 }, true);
+                self.session().asked = Some(prompt);
+                return;
+            }
             Asked::MidCompactCall { tool } => {
                 let resp = mcp_try(
                     &self.held().servers[0],
@@ -1648,6 +1620,45 @@ impl Agent {
                 log("self-compact");
                 self.update(json!({ "sessionUpdate": "tool_call_update", "toolCallId": "m2", "status": "completed" }));
                 self.say("self-compacted");
+            }
+            Asked::SelfCompactRound2 { low_used, size, fast: true } => {
+                let resp = mcp_try(
+                    &self.held().servers[0],
+                    &json!({ "jsonrpc": "2.0", "id": 31, "method": "tools/call", "params": { "name": "read", "arguments": { "step": "round2" } } }),
+                );
+                let refused = match &resp {
+                    Err(_) => true,
+                    Ok(resp) => resp.get("error").is_some() || resp["result"]["isError"] == true,
+                };
+                log(if refused { "round2-refused" } else { "round2-ok" });
+                self.update(json!({ "sessionUpdate": "usage_update", "used": low_used, "size": size }));
+                // The client's answer tells that it has read the low usage before round 3 is called.
+                self.request("fs/read_text_file", json!({ "path": "" }), Asked::SelfCompactFastRound3, true);
+                self.session().asked = Some(prompt);
+                return;
+            }
+            Asked::SelfCompactRound2 { low_used, size, fast: false } => {
+                let server = self.held().servers[0].clone();
+                let ready = std::net::TcpListener::bind("127.0.0.1:0").expect("bind ready listener");
+                let port = ready.local_addr().expect("ready addr").port();
+                let handle = std::thread::spawn(move || {
+                    mcp_try(
+                        &server,
+                        &json!({ "jsonrpc": "2.0", "id": 31, "method": "tools/call", "params": { "name": "slow", "arguments": { "readyPort": port, "step": "round2" } } }),
+                    )
+                });
+                let _ = ready.accept().expect("round2 tool started");
+                self.update(json!({ "sessionUpdate": "usage_update", "used": low_used, "size": size }));
+                let resp = handle.join().unwrap();
+                let refused = match &resp {
+                    Err(_) => true,
+                    Ok(resp) => resp.get("error").is_some() || resp["result"]["isError"] == true,
+                };
+                log(if refused { "round2-refused" } else { "round2-ok" });
+                let (said3, _) = self.call_tool("m3", "read", json!({ "step": "round3" }));
+                log(&format!("round3-ok={said3}"));
+                let session = self.held().id.clone();
+                self.say(&format!("session={session} self-compacted-inflight"));
             }
             Asked::SelfCompactFastRound3 => {
                 let resp3 = mcp_try(

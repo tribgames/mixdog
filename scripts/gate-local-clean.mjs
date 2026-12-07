@@ -144,19 +144,28 @@ export function killProcessTree(child, { platform = process.platform, graceMs = 
       }
     }
   };
+  // A descendant is no child of this process, so no event tells its end: the group is asked until it has no member.
+  const groupGone = () => {
+    try {
+      process.kill(-child.pid, 0);
+      return false;
+    } catch {
+      return true;
+    }
+  };
   sendPosix('SIGTERM');
   return new Promise((resolvePromise) => {
-    let escalated = false;
-    const timer = setTimeout(() => {
-      escalated = true;
-      sendPosix('SIGKILL');
-    }, graceMs);
+    const timer = setTimeout(() => sendPosix('SIGKILL'), graceMs);
     timer.unref?.();
     exited.then(() => {
-      clearTimeout(timer);
-      resolvePromise(escalated);
+      const poll = setInterval(() => {
+        if (!groupGone()) return;
+        clearInterval(poll);
+        clearTimeout(timer);
+        resolvePromise();
+      }, 20);
     });
-  }).then(() => {});
+  });
 }
 
 export async function stopTrackedChildren(
