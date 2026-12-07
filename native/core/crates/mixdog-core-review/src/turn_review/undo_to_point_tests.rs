@@ -856,7 +856,10 @@ fn tempdir_on_other_volume(primary: &std::path::Path) -> Option<(tempfile::TempD
         if let Some(w) = std::env::var_os("windir") {
             candidates.push(PathBuf::from(w).join("Temp"));
         }
-        candidates.push(PathBuf::from(r"D:\mixdog-build\tmp"));
+        // The build folder is often on a drive of its own.
+        if let Some(dir) = std::env::current_exe().ok().and_then(|exe| exe.parent().map(PathBuf::from)) {
+            candidates.push(dir);
+        }
         candidates.push(PathBuf::from(r"D:\Temp"));
         candidates.push(PathBuf::from(r"C:\Temp"));
     }

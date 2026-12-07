@@ -97,7 +97,7 @@ test('decideNativeDllCopy copies only on Windows when DLL exists and is at least
 });
 
 test('defaultWorktreePath places the worktree beside the repo root, not under tmpdir', () => {
-  const repoRoot = resolve('C:/Project/mixdog');
+  const repoRoot = resolve('C:/work/repo');
   const wt = defaultWorktreePath({ repoRoot, commitSha: SHA_A, pid: 4242, suffix: 'abc123' });
   assert.equal(dirname(wt), dirname(repoRoot));
   assert.ok(wt.endsWith('.mixdog-gate-worktree-aaaaaaa-4242-abc123'));

@@ -29,6 +29,7 @@ async function stubbedCheckout(t, { desktopScripts = {} } = {}) {
   ])
     await copyFile(join(here, 'lib', name), join(root, 'scripts', 'lib', name));
   await writeFile(join(root, 'scripts', 'check-changelog-locales.mjs'), '');
+  await writeFile(join(root, 'scripts', 'check-machine-paths.mjs'), '');
   // Stand-in for scripts/test.mjs: `--list` prints one file of the selected
   // lane in the real runner's `<lane> <file>` form, so every lane gets a
   // shard; running a shard passes without running anything.

@@ -44,9 +44,11 @@ const budget = gateTestBudget(process.argv.slice(2));
 // Inherited by every process the gate starts (Windows and POSIX alike).
 os.setPriority(os.constants.priority.PRIORITY_BELOW_NORMAL);
 
-if (spawnSync('node scripts/check-changelog-locales.mjs', { cwd: root, stdio: 'inherit', shell: true }).status !== 0) {
-  console.error('[gate:local] pre-check failed: node scripts/check-changelog-locales.mjs');
-  process.exit(1);
+for (const check of ['node scripts/check-changelog-locales.mjs', 'node scripts/check-machine-paths.mjs']) {
+  if (spawnSync(check, { cwd: root, stdio: 'inherit', shell: true }).status !== 0) {
+    console.error(`[gate:local] pre-check failed: ${check}`);
+    process.exit(1);
+  }
 }
 
 const LOG_PREFIX = 'mixdog-gate-local-';

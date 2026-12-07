@@ -61,7 +61,9 @@ $resolvedReceiptPath = if ($ReceiptPath) { $ReceiptPath } else { Join-Path $env:
 
 function Resolve-CargoGate {
     if ($env:MIXDOG_CARGO_GATE) { return $env:MIXDOG_CARGO_GATE }
-    foreach ($candidate in @('D:\mixdog-build\tools\cargo-gate.ps1', 'C:\mixdog-build\tools\cargo-gate.ps1')) {
+    # A build drive apart from the system drive comes first.
+    foreach ($drive in ([IO.DriveInfo]::GetDrives() | Where-Object DriveType -eq 'Fixed' | ForEach-Object Name | Sort-Object -Descending)) {
+        $candidate = Join-Path $drive 'mixdog-build\tools\cargo-gate.ps1'
         if (Test-Path -LiteralPath $candidate -PathType Leaf) { return $candidate }
     }
     return ''
@@ -493,7 +495,7 @@ try {
                     $deltaExe = ''
                     if ($cargoGate -and (Test-Path -LiteralPath $cargoGate -PathType Leaf)) {
                         # Run in the real checkout's native/core without --manifest-path so cargo-gate
-                        # shares D:\mixdog-build\pool\mixdog-target and its per-target mutex with any core build.
+                        # shares the build gate's pool target and its per-target mutex with any core build.
                         Push-Location -LiteralPath $nativeDir
                         $prevTargetDir = $env:CARGO_TARGET_DIR
                         try {

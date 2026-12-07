@@ -708,11 +708,12 @@ $coreBuildRoot = if ($CoreBuildRoot) { $CoreBuildRoot } elseif ($env:MIXDOG_FAST
 $cargoGate = if ($env:MIXDOG_CARGO_GATE) {
     $env:MIXDOG_CARGO_GATE
 }
-elseif (Test-Path -LiteralPath 'D:\mixdog-build\tools\cargo-gate.ps1' -PathType Leaf) {
-    'D:\mixdog-build\tools\cargo-gate.ps1'
-}
 else {
-    'C:\mixdog-build\tools\cargo-gate.ps1'
+    # A build drive apart from the system drive comes first.
+    $found = [IO.DriveInfo]::GetDrives() | Where-Object DriveType -eq 'Fixed' | ForEach-Object Name | Sort-Object -Descending |
+        ForEach-Object { Join-Path $_ 'mixdog-build\tools\cargo-gate.ps1' } |
+        Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+    if ($found) { $found } else { 'C:\mixdog-build\tools\cargo-gate.ps1' }
 }
 
 # `release-local` (native\core\Cargo.toml) is release with more codegen units, for a shorter build: the fast deploy's
@@ -730,12 +731,12 @@ function Get-CoreTargetDir {
             $rc = $LASTEXITCODE
             $text = ($raw | Out-String).Trim()
             if ($rc -ne 0) {
-                throw "cargo-gate at $cargoGate does not support --placement (exit $rc): $text. Update cargo-gate.ps1 or set MIXDOG_CARGO_GATE to D:\mixdog-build\tools\cargo-gate.ps1."
+                throw "cargo-gate at $cargoGate does not support --placement (exit $rc): $text. Update cargo-gate.ps1 or set MIXDOG_CARGO_GATE to one that does."
             }
             $parsed = $null
             try { $parsed = $text | ConvertFrom-Json } catch {}
             if (-not $parsed -or [string]::IsNullOrWhiteSpace([string]$parsed.Target)) {
-                throw "cargo-gate at $cargoGate returned an invalid --placement response (expected JSON with .Target): $text. Update cargo-gate.ps1 or set MIXDOG_CARGO_GATE to D:\mixdog-build\tools\cargo-gate.ps1."
+                throw "cargo-gate at $cargoGate returned an invalid --placement response (expected JSON with .Target): $text. Update cargo-gate.ps1 or set MIXDOG_CARGO_GATE to one that does."
             }
             return [string]$parsed.Target
         }
