@@ -101,9 +101,40 @@ function installProbe() {
       };
       requestAnimationFrame(tick);
     });
+  /** Consecutive painted frames, `act` run in the first one's animation callback, until `stop()` holds after at least
+   *  `min` frames (or `max` frames elapse). */
+  const paintUntil = (stop, act = () => {}, { min = 2, max = 1000 } = {}) =>
+    new Promise((done) => {
+      const out = [];
+      const probe = document.createElement('div');
+      probe.style.cssText = 'position:fixed;left:-20px;top:0;width:1px;height:1px';
+      document.body.append(probe);
+      let frame = 0;
+      let reached = false;
+      const observer = new ResizeObserver(() => {
+        if (frame === 0) return;
+        out.push(sample());
+        if (frame >= min && stop()) reached = true;
+      });
+      observer.observe(probe);
+      const tick = () => {
+        if (reached || frame >= max) {
+          observer.disconnect();
+          probe.remove();
+          done({ frames: out, reached });
+          return;
+        }
+        frame += 1;
+        if (frame === 1) act(window.rig);
+        probe.style.width = `${(frame % 2) + 1}px`;
+        requestAnimationFrame(tick);
+      };
+      requestAnimationFrame(tick);
+    });
   window.__jitter = {
     sample,
     paint,
+    paintUntil,
     log,
     watch,
     reset() {
@@ -785,16 +816,14 @@ function dockMotion(frames, start) {
  *  what they are given alone. */
 async function paintUntil(p, label, until, source) {
   const { frames, reached } = await p.run(
-    async (until, source) => {
+    (until, source) => {
       const slot = () =>
         (
           document.querySelector('.persistent-pane-surface:not([data-retained]):not([data-preparing])') ?? document
         ).querySelector('.composer-island-slot');
       const done = () => new Function('slot', `return (${until})(slot)`)(slot());
       const act = (rig) => (source ? new Function('rig', `return (${source})(rig)`)(rig) : null);
-      const frames = await window.__jitter.paint(2, act);
-      for (let round = 0; round < 500 && !done(); round += 1) frames.push(...(await window.__jitter.paint(2)));
-      return { frames, reached: done() };
+      return window.__jitter.paintUntil(done, act);
     },
     until.toString(),
     source?.toString()

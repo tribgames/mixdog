@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
@@ -16,11 +16,9 @@ import {
 const scriptPath = join(dirname(fileURLToPath(import.meta.url)), 'deploy-receipt.mjs');
 
 test('historyPathForReceipt places a JSONL history file beside the receipt', () => {
-  const receipt = join('C:', 'Users', 'tempe', '.mixdog', 'data', 'dev-fast-deploy.json');
-  assert.equal(
-    historyPathForReceipt(receipt),
-    join('C:', 'Users', 'tempe', '.mixdog', 'data', 'dev-fast-deploy-history.jsonl')
-  );
+  const dir = resolve(tmpdir(), 'mixdog-deploy-receipt-path');
+  const receipt = join(dir, 'dev-fast-deploy.json');
+  assert.equal(historyPathForReceipt(receipt), join(dir, 'dev-fast-deploy-history.jsonl'));
 });
 
 test('startedAt stays fixed as the original UTC instant and snapshot/VPS/local timings survive detached worker writes', async (t) => {

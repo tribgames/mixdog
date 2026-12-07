@@ -95,6 +95,14 @@ test('a user message keeps one 24px line under its bubble for its actions and st
   await page.setViewport({ width: 900, height: 700 });
   // The reveal fades in otherwise; its end state is what is measured.
   await page.emulateMediaFeatures([{ name: 'prefers-reduced-motion', value: 'reduce' }]);
+  // Headless Linux Chrome has no hover-capable pointer and CDP cannot emulate one, so `@media (hover: none)`
+  // keeps user-message actions visible at rest (12-transcript.css); the rest-hidden state is observable on Windows and macOS only.
+  const hoverPointer = await page.evaluate(() => matchMedia('(hover: hover)').matches);
+  if (!hoverPointer) {
+    assert.equal(process.platform, 'linux', 'only headless Linux Chrome may lack a hover-capable pointer');
+    assert.equal(await page.evaluate(() => matchMedia('(hover: none)').matches), true);
+    t.diagnostic('no hover-capable pointer on this runner: desktop rest-hidden state not checked');
+  }
 
   const measure = (id) =>
     page.evaluate(async (id) => {
@@ -127,9 +135,10 @@ test('a user message keeps one 24px line under its bubble for its actions and st
       await page.mouse.move(0, 690);
       await page.focus('#before');
       const idle = await measure(id);
+      const expectShown = phone || !hoverPointer;
       assert.equal(idle.below, ROOM, `${where}: at rest the row ends 24px under the bubble`);
       assert.equal(idle.oneLine, true, `${where}: the steer line and the actions share one line`);
-      assert.equal(idle.shown, phone, `${where}: the actions rest ${phone ? 'shown' : 'hidden'}`);
+      assert.equal(idle.shown, expectShown, `${where}: the actions rest ${expectShown ? 'shown' : 'hidden'}`);
 
       await page.hover(`#${id} .message-body`);
       const hovered = await measure(id);

@@ -155,7 +155,8 @@ function useIslandFlash(flash: ComposerIslandFlash | null): ComposerIslandFlash 
     const timer = window.setTimeout(() => setVisible(null), FLASH_MS);
     return () => window.clearTimeout(timer);
   }, [visible]);
-  return visible;
+  // A key not yet seen shows from its first render, so the island does not blink back to its pill for a frame.
+  return flash && flash.key !== shownKey.current ? flash : visible;
 }
 
 /** An agent blocked on the user is marked for attention and never pulses;
