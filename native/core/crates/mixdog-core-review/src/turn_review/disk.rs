@@ -593,7 +593,15 @@ impl ReviewDisk for LaneDisk {
 
     async fn copy_file(&self, from: &Path, to: &Path) -> std::io::Result<()> {
         let (from, to) = (from.to_owned(), to.to_owned());
-        self.durable(move |_| std::fs::copy(&from, &to).map(|_| ())).await?
+        // The copy keeps the source's modification time on every platform: Git judges an index
+        // entry by its file's time against the index's own, and a copy stamped later would hide
+        // an edit made within the second the index was written.
+        self.durable(move |_| {
+            std::fs::copy(&from, &to)?;
+            let modified = std::fs::metadata(&from)?.modified()?;
+            std::fs::File::options().write(true).open(&to)?.set_modified(modified)
+        })
+        .await?
     }
 
     async fn remove_tree(&self, dir: &Path) -> std::io::Result<()> {

@@ -365,6 +365,14 @@ fn sim_state_matches_end(state: &SimState, expected: &Option<(String, u64)>) -> 
     }
 }
 
+type InterleavedReverseOutcome = (Vec<UndoToPointRefusal>, Vec<(usize, usize, UndoToPointRefusalReason, String)>, Vec<(String, UndoToPointRefusal)>);
+
+struct ToolSectionRef<'a> {
+    section: &'a super::patch::Section,
+    patch_buf: &'a [u8],
+    start_fp: Option<&'a Fingerprint>,
+}
+
 /// Per-path interleaved reversal of a checkpoint's file-tool sections and snapshot-diff recovery
 /// entries against `simulated`.
 fn reverse_cp_files_and_recovery_interleaved(
@@ -375,7 +383,7 @@ fn reverse_cp_files_and_recovery_interleaved(
     unsafe_key_set: &HashSet<String>,
     simulated: &mut IndexMap<String, (String, SimState)>,
     mut reapply_blobs: Option<&mut IndexMap<String, Vec<u8>>>,
-) -> (Vec<UndoToPointRefusal>, Vec<(usize, usize, UndoToPointRefusalReason, String)>, Vec<(String, UndoToPointRefusal)>) {
+) -> InterleavedReverseOutcome {
     struct FileTask {
         cp_idx: usize,
         file_idx: usize,
@@ -755,13 +763,12 @@ impl Inner {
     async fn resolve_tool_section_start_state(
         self: &Arc<Self>,
         owner: &str,
-        section: &super::patch::Section,
-        patch_buf: &[u8],
-        start_fp: Option<&Fingerprint>,
+        tool: ToolSectionRef<'_>,
         initial_state: &SimState,
         baselines_cache: &mut Option<Option<super::baselines::Loaded>>,
         records_cache: &mut Option<Arc<Vec<Arc<Obj>>>>,
     ) -> Option<SimState> {
+        let ToolSectionRef { section, patch_buf, start_fp } = tool;
         if section.old_path.is_none() {
             if let Some(fp) = start_fp
                 && !fp.matches(&SimState::Absent)
@@ -778,7 +785,7 @@ impl Inner {
         };
         let bytes = self.lookup_exact_bytes_by_digest(owner, sha256, *size, baselines_cache, records_cache).await?;
         let resolved_mode = (*mode)
-            .or_else(|| match initial_state {
+            .or(match initial_state {
                 SimState::File { mode, .. } => Some(*mode),
                 SimState::Absent => None,
             })
@@ -889,9 +896,7 @@ impl Inner {
                     let full_start = self
                         .resolve_tool_section_start_state(
                             owner,
-                            &tool.sections[0],
-                            &tool.patch_buf,
-                            tool.fps[0].0.as_ref(),
+                            ToolSectionRef { section: &tool.sections[0], patch_buf: &tool.patch_buf, start_fp: tool.fps[0].0.as_ref() },
                             initial_state,
                             baselines_cache,
                             records_cache,
@@ -915,7 +920,7 @@ impl Inner {
                         (forced_start_from_sim(&st), Some(st), None)
                     } else if let Some(Fingerprint::Present { sha256, size, mode }) = first_start_fp {
                         let resolved_mode = (*mode)
-                            .or_else(|| match initial_state {
+                            .or(match initial_state {
                                 SimState::File { mode, .. } => Some(*mode),
                                 SimState::Absent => None,
                             })
@@ -948,9 +953,7 @@ impl Inner {
                     let full_start = self
                         .resolve_tool_section_start_state(
                             owner,
-                            &tool.sections[0],
-                            &tool.patch_buf,
-                            tool.fps[0].0.as_ref(),
+                            ToolSectionRef { section: &tool.sections[0], patch_buf: &tool.patch_buf, start_fp: tool.fps[0].0.as_ref() },
                             initial_state,
                             baselines_cache,
                             records_cache,
@@ -1110,7 +1113,7 @@ impl Inner {
         if paths.is_empty() {
             return Ok(None);
         }
-        let updates: Vec<(String, String, Option<RecoveryBlobRef>, Option<Vec<String>>, bool)> = paths
+        let updates: Vec<super::recovery::RecoveryStateUpdate> = paths
             .iter()
             .map(|p| {
                 let rb = reapply_blobs.and_then(|map| map.get(&exact_path_key(p)).cloned());
@@ -3295,7 +3298,7 @@ impl Inner {
 
                 let mut installed = Vec::new();
                 let mut already_desired = Vec::new();
-                for (plan, class) in manifest_for_fs.paths.iter().zip(classes.into_iter()) {
+                for (plan, class) in manifest_for_fs.paths.iter().zip(classes) {
                     if plan.is_noop() {
                         continue;
                     }
@@ -3464,6 +3467,8 @@ impl Inner {
                     match class {
                         UndoPathClass::NoOp | UndoPathClass::Initial => {
                             out.push(UndoRollbackPathOutcome { path: plan.rel_path.clone(), status: UndoRollbackPathStatus::AlreadyInitial });
+                            // A path an interrupted rollback already restored is still a step of this one.
+                            hooks_fs.trigger_after_rollback_path(&plan.rel_path)?;
                         }
                         UndoPathClass::Neither { detail } => {
                             if fs_ops::path_was_touched_by_op(&manifest_for_fs.root, &op_dir_fs, &manifest_for_fs.op_tag, plan)? {

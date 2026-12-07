@@ -57,6 +57,15 @@ fn baseline_reason(status: &str) -> &'static str {
     }
 }
 
+struct LegacyChangesQuery<'a> {
+    owner: &'a str,
+    kinds: &'static [&'static str],
+    listed: &'a IndexSet<String>,
+    git_backed: bool,
+    base_root: &'a str,
+    since: f64,
+}
+
 /// One file (or rename) as the session review measures it.
 #[derive(Clone, Default, Debug)]
 pub(in crate::turn_review) struct Change {
@@ -445,16 +454,8 @@ impl Inner {
     /// Files of the retained turn records that no baseline lists — a session recorded before
     /// baselines existed. Never exact. Also returns the baseline keys such older records
     /// touched: those baselines were first seen after an unrecorded edit.
-    async fn legacy_changes(
-        &self,
-        owner: &str,
-        kinds: &'static [&'static str],
-        listed: &IndexSet<String>,
-        git_backed: bool,
-        base_root: &str,
-        since: f64,
-        budget: &mut LineDiffBudget,
-    ) -> (Vec<Unit>, IndexSet<String>) {
+    async fn legacy_changes(&self, query: LegacyChangesQuery<'_>, budget: &mut LineDiffBudget) -> (Vec<Unit>, IndexSet<String>) {
+        let LegacyChangesQuery { owner, kinds, listed, git_backed, base_root, since } = query;
         let want_git = kinds.contains(&"git");
         let want_tracked = kinds.contains(&"tracked");
         let listed_owned = listed.clone();
@@ -559,7 +560,8 @@ impl Inner {
         // Units named but not measured still claim their names.
         let (named_only, measured): (Vec<Unit>, Vec<Unit>) = baseline_units.into_iter().partition(|u| u.name_only);
         let since = loaded.map_or(f64::INFINITY, |l| if l.created_at != 0.0 { l.created_at } else { f64::INFINITY });
-        let (legacy_changes, late) = self.legacy_changes(owner, kinds, &listed, git_backed, &base_root, since, &mut budget).await;
+        let (legacy_changes, late) =
+            self.legacy_changes(LegacyChangesQuery { owner, kinds, listed: &listed, git_backed, base_root: &base_root, since }, &mut budget).await;
         for change in &legacy_changes {
             listed.insert(change.key.clone());
         }

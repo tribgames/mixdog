@@ -5619,6 +5619,8 @@ async fn rollback_crash_window_does_not_lock_session() {
         wait_until(|| env.undo_ops_entries() == 0).await;
         assert_eq!(env.read_ws("a.txt").as_deref(), Some("v2\n"));
         // Session must accept new work cleanly.
+        // New work is admitted once the restart's recovery has let go of the session, after its receipt shows.
+        wait_until(|| !reopened.cell.undo_blocking.load(std::sync::atomic::Ordering::SeqCst)).await;
         env.run_turn(&reopened, "t3-after-d1a", "sub-3").await;
     }
 
@@ -5654,6 +5656,8 @@ async fn rollback_crash_window_does_not_lock_session() {
         );
         assert!(!super::undo::is_blocking(&pending), "session must stay unlocked: {pending:?}");
         assert_eq!(env.read_ws("a.txt").as_deref(), Some("v2\n"));
+        // New work is admitted once the restart's recovery has let go of the session, after its receipt shows.
+        wait_until(|| !reopened.cell.undo_blocking.load(std::sync::atomic::Ordering::SeqCst)).await;
         env.run_turn(&reopened, "t3-after-d1b", "sub-3").await;
     }
 }

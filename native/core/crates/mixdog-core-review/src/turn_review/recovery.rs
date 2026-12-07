@@ -498,7 +498,7 @@ pub struct RecoveryTestHooks {
     /// Fail the next change-record upsert during seal publication once (then clears).
     pub fail_next_seal_upsert: AtomicBool,
     /// Hook invoked right before atomic file placement/replace (`(rel_path, root_path)`).
-    pub before_place: Option<Arc<dyn Fn(&str, &Path) + Send + Sync>>,
+    pub before_place: Option<Arc<recovery_fs::BeforePlaceHook>>,
     /// Simulate a process crash at one specific publication boundary (fires once and clears).
     pub crash_at: Mutex<Option<RecoveryCrashPoint>>,
     /// Override budget limits for fast deterministic quota exhaustion tests.
@@ -581,8 +581,10 @@ pub(super) fn record_has_revertable_recovery(record: &Obj) -> bool {
     rec.paths.iter().any(|p| p.state == "applied" && p.is_revertable())
 }
 
+pub(super) type RecoveryStateUpdate = (String, String, Option<RecoveryBlobRef>, Option<Vec<String>>, bool);
+
 /// Update `state` (and optionally `reapply_blob`, `created_dirs`, and `reapply_absent`) on matching `record["recovery"].paths` entries.
-pub(super) fn write_recovery_states_in_record(record: &mut Obj, updates: &[(String, String, Option<RecoveryBlobRef>, Option<Vec<String>>, bool)]) -> bool {
+pub(super) fn write_recovery_states_in_record(record: &mut Obj, updates: &[RecoveryStateUpdate]) -> bool {
     let Some(mut rec) = record_turn_recovery(record) else {
         return false;
     };
@@ -2244,18 +2246,16 @@ impl Inner {
                                 git_oid: diff.and_then(|d| d.new_oid.clone()),
                                 blob_stored: false,
                             })
-                        } else if let Some(sealed_bytes) = end_filt.as_ref().or(end_raw.as_ref()) {
+                        } else {
                             // File was modified AFTER seal: expected end state MUST be the sealed
                             // tree's state so Undo leaves the post-seal edit untouched.
-                            Some(RecoveryPathState::Present {
+                            end_filt.as_ref().or(end_raw.as_ref()).map(|sealed_bytes| RecoveryPathState::Present {
                                 sha256: recovery_fs::sha256_hex(sealed_bytes),
                                 size: sealed_bytes.len() as u64,
                                 mode: Some(end_git_mode),
                                 git_oid: diff.and_then(|d| d.new_oid.clone()),
                                 blob_stored: false,
                             })
-                        } else {
-                            None
                         }
                     }
                     _ => {
@@ -3583,7 +3583,7 @@ impl Inner {
         let before_place_hook = self.recovery_hooks.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|h| h.before_place.clone());
 
         let mut outcomes: Vec<TurnUndoPathOutcome> = Vec::with_capacity(planned.len());
-        let mut record_updates: Vec<(String, String, Option<RecoveryBlobRef>, Option<Vec<String>>, bool)> = Vec::new();
+        let mut record_updates: Vec<RecoveryStateUpdate> = Vec::new();
         let mut touched_abs_paths: Vec<String> = Vec::new();
 
         for op in planned {
@@ -3643,7 +3643,7 @@ impl Inner {
                             #[cfg(test)]
                             let hook_ref = hook.as_deref();
                             #[cfg(not(test))]
-                            let hook_ref: Option<&(dyn Fn(&str, &Path) + Send + Sync)> = None;
+                            let hook_ref: Option<&recovery_fs::BeforePlaceHook> = None;
                             recovery_fs::place_staged_absent_noreplace(&rid, &rp, &sname, stage_fid, &bytes, mode, hook_ref)
                         })
                         .await;
@@ -3720,15 +3720,15 @@ impl Inner {
                             #[cfg(test)]
                             let hook_ref = hook.as_deref();
                             #[cfg(not(test))]
-                            let hook_ref: Option<&(dyn Fn(&str, &Path) + Send + Sync)> = None;
+                            let hook_ref: Option<&recovery_fs::BeforePlaceHook> = None;
                             #[cfg(test)]
                             let after_disp_fn = move |_rel: &str, _root: &Path| -> Result<(), String> {
                                 if crash_between_disp_place { Err("simulated crash: between_displace_and_place".to_owned()) } else { Ok(()) }
                             };
                             #[cfg(test)]
-                            let after_disp_ref: Option<&(dyn Fn(&str, &Path) -> Result<(), String> + Send + Sync)> = Some(&after_disp_fn);
+                            let after_disp_ref: Option<&recovery_fs::AfterDisplaceHook> = Some(&after_disp_fn);
                             #[cfg(not(test))]
-                            let after_disp_ref: Option<&(dyn Fn(&str, &Path) -> Result<(), String> + Send + Sync)> = None;
+                            let after_disp_ref: Option<&recovery_fs::AfterDisplaceHook> = None;
                             recovery_fs::replace_staged_present_guarded(
                                 &rid,
                                 &rp,
@@ -3943,7 +3943,7 @@ impl Inner {
         // and place, clean up verified stage/disp temp siblings, and credit an incomplete path as
         // completed ONLY when proven by `stage_file_id` + expected content (never crediting a
         // user's recreated file with identical bytes).
-        let updates: Vec<(String, String, Option<RecoveryBlobRef>, Option<Vec<String>>, bool)> = match self
+        let updates: Vec<RecoveryStateUpdate> = match self
             .run_recovery_write(move || {
                 let mut out = Vec::new();
                 let root_ok = recovery_fs::verify_root(&root_id).is_ok();
@@ -4005,7 +4005,7 @@ impl Inner {
             return;
         }
         let intents_dir = recovery_intents_dir(self.store.root());
-        let intents: Vec<RecoveryIntentRecord> = match self
+        let intents: Vec<RecoveryIntentRecord> = self
             .run_recovery_read(move || {
                 let mut out = Vec::new();
                 if let Ok(entries) = std::fs::read_dir(&intents_dir) {
@@ -4022,10 +4022,7 @@ impl Inner {
                 out
             })
             .await
-        {
-            Ok(list) => list,
-            Err(_) => Vec::new(),
-        };
+            .unwrap_or_default();
         for intent in intents {
             self.reconcile_parsed_intent(intent).await;
         }
@@ -4090,7 +4087,7 @@ impl Inner {
         // Protect blobs referenced by any active intent journal on disk (fail-closed on any
         // unreadable/unparsable journal or in-flight `.tmp` file).
         let intents_dir = recovery_intents_dir(self.store.root());
-        let Some(intent_blobs) = (match self
+        let Some(intent_blobs) = self
             .run_recovery_read(move || {
                 let mut set = HashSet::new();
                 match std::fs::read_dir(&intents_dir) {
@@ -4128,10 +4125,8 @@ impl Inner {
                 }
             })
             .await
-        {
-            Ok(opt) => opt,
-            Err(_) => None,
-        }) else {
+            .unwrap_or_default()
+        else {
             return;
         };
         live_blobs.extend(intent_blobs);

@@ -77,6 +77,10 @@ fn plain(path: String) -> String {
 pub(super) fn canonical_path(value: &str) -> String {
     let full = nodepath::resolve_host(&[value]);
     let mut head = full.clone();
+    // A path that is itself a link names the link, never the file it points to.
+    if std::fs::symlink_metadata(&head).is_ok_and(|meta| meta.file_type().is_symlink()) {
+        head = nodepath::resolve_host(&[&head, ".."]);
+    }
     while !Path::new(&head).exists() {
         let parent = nodepath::resolve_host(&[&head, ".."]);
         if parent == head {
@@ -876,7 +880,8 @@ impl ShadowRepos {
         }
 
         // Parse `<path>\n  ctime: ...\n  mtime: <sec>:<nsec>\n  ...  size: <bytes>\n` blocks.
-        let mut entries: Vec<(String, u64, Option<(i64, u32)>)> = Vec::new();
+        type IndexEntry = (String, u64, Option<(i64, u32)>);
+        let mut entries: Vec<IndexEntry> = Vec::new();
         let text = String::from_utf8_lossy(&out.stdout);
         let mut cur_path: Option<String> = None;
         let mut cur_size: Option<u64> = None;
@@ -942,8 +947,7 @@ impl ShadowRepos {
                 *found_out.lock().unwrap_or_else(|e| e.into_inner()) = changed;
             }))
             .await;
-        let out = found.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        out
+        found.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 }
 

@@ -481,10 +481,8 @@ pub fn remove_include_links(items: &[IncludeItem]) -> Vec<String> {
             if removed.is_err() {
                 remaining.push(item.path.clone());
             }
-        } else if item.link_type.as_deref() == Some("hard") && is_original_include_link(item) {
-            if std::fs::remove_file(path).is_err() {
-                remaining.push(item.path.clone());
-            }
+        } else if item.link_type.as_deref() == Some("hard") && is_original_include_link(item) && std::fs::remove_file(path).is_err() {
+            remaining.push(item.path.clone());
         }
     }
     remaining

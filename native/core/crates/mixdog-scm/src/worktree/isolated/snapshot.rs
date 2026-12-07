@@ -98,7 +98,7 @@ impl IsolatedWorkers {
         let _after_startup_sweep = tokio::select! {
             biased;
             () = cancel.cancelled() => return Err(IsolationError::new(IsolationReason::Cancelled, "operation was cancelled")),
-            guard = self.creation.read() => guard,
+            guard = self.creation.acquire() => guard.expect("creation semaphore is never closed"),
         };
         let facts = self.worktrees.inspect_repo(&request.lead_cwd, cancel).await.map_err(map_scm_error)?;
         let subdir = facts.project_path.strip_prefix(&facts.top_level).map(|rel| rel.to_string_lossy().replace('\\', "/")).unwrap_or_default();
@@ -251,7 +251,8 @@ impl IsolatedWorkers {
             Err(err) if err.reason == IsolationReason::Cancelled => return Err(err),
             Err(_) => return Ok(false),
         }
-        let current = match self.worktrees.checkout_snapshot(&worktree_root, None, cancel).await {
+        let linked: Vec<&str> = worker.include_links.iter().map(|link| link.rel.as_str()).collect();
+        let current = match self.worktrees.checkout_snapshot_without(&worktree_root, None, &linked, cancel).await {
             Ok(snap) => snap,
             Err(crate::error::ScmFailure::Cancelled) => {
                 return Err(IsolationError::new(IsolationReason::Cancelled, "operation was cancelled"));
@@ -379,7 +380,7 @@ impl IsolatedWorkers {
         if !worker.include_links.is_empty() {
             let links = worker.include_links.clone();
             let replaced = run_lane(self.store.lane(), cancel, move || {
-                Ok(links.into_iter().filter(|link| include::has_replaced_include_link(link)).map(|link| link.rel).collect::<Vec<String>>())
+                Ok(links.into_iter().filter(include::has_replaced_include_link).map(|link| link.rel).collect::<Vec<String>>())
             })
             .await?;
             for rel in replaced {
@@ -414,7 +415,7 @@ impl IsolatedWorkers {
                 if rec.starts_with("2 ") {
                     let _ = parts.next();
                 }
-                if let Some(sub) = rec.splitn(9, ' ').nth(2)
+                if let Some(sub) = rec.split(' ').nth(2)
                     && sub.starts_with('S')
                     && sub != "S..."
                 {

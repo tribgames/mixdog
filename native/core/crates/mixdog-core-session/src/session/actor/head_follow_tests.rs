@@ -155,7 +155,8 @@ async fn project_delete_releases_watches_so_folder_can_be_renamed() {
     use mixdog_workspace::service::{Deps, WorkspaceService};
 
     let tmp = tempfile::tempdir().unwrap();
-    let project = tmp.path().join("proj");
+    // The registry holds the real path: macOS hands out a temp folder behind a symlink.
+    let project = mixdog_workspace::pathguard::canonical(tmp.path()).unwrap().join("proj");
     let git = project.join(".git");
     std::fs::create_dir_all(git.join("refs/heads")).unwrap();
     std::fs::write(git.join("HEAD"), "ref: refs/heads/main\n").unwrap();

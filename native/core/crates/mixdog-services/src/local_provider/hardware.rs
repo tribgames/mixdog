@@ -42,6 +42,11 @@ pub fn platform_key(os: &str, arch: &str) -> &'static str {
     }
 }
 
+/// The host a manifest runtime is built for: the inverse of [`platform_key`].
+pub fn host_of_platform_key(key: &str) -> Option<(&'static str, &'static str)> {
+    [("windows", "x86_64"), ("macos", "aarch64")].into_iter().find(|(os, arch)| platform_key(os, arch) == key)
+}
+
 /// Metal wires the `iogpu.wired_limit_mb` override when set, else two thirds of RAM, and
 /// reports that whole working set as free.
 pub fn apple_silicon_gpu(name: &str, total_bytes: i64, wired_limit_mb: i64) -> Gpu {

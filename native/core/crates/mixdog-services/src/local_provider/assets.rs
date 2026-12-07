@@ -1133,6 +1133,13 @@ fn map_download_error(error: AssetError) -> RuntimeUpdateError {
     }
 }
 
+pub struct StageRuntimeOpts<'a> {
+    pub job_kind: &'a str,
+    pub check_disk_space: bool,
+    pub progress: Progress,
+    pub cancel: CancellationToken,
+}
+
 /// Downloads missing assets, reuses verified local assets (such as an identical `cudart` zip),
 /// extracts into a fresh staging directory beside the current runtime, runs `llama-server --version`
 /// as a model-free smoke check, and writes the verification receipt. Never switches the active runtime.
@@ -1141,11 +1148,9 @@ pub async fn stage_and_verify_runtime(
     fetcher: &dyn Fetcher,
     processes: &Processes,
     candidate: &RuntimeReleaseCandidate,
-    job_kind: &str,
-    check_disk_space: bool,
-    progress: Progress,
-    cancel: CancellationToken,
+    opts: StageRuntimeOpts<'_>,
 ) -> Result<StagedRuntime, RuntimeUpdateError> {
+    let StageRuntimeOpts { job_kind, check_disk_space, progress, cancel } = opts;
     let durability = processes.durability();
     if cancel.is_cancelled() {
         return Err(RuntimeUpdateError::download_failed("aborted"));
@@ -1290,11 +1295,9 @@ pub async fn commit_staged_runtime_on_disk(
         let backup =
             catalog.runtime_root().join(format!(".replacing-{}-{}-{}", candidate.version, std::process::id(), NEXT_STAGING_ID.fetch_add(1, Ordering::Relaxed)));
         let had_target = target.exists();
-        if had_target {
-            if let Err(error) = fs::rename(&target, &backup) {
-                let _ = remove_forced(&staging, true);
-                return Err(error);
-            }
+        if had_target && let Err(error) = fs::rename(&target, &backup) {
+            let _ = remove_forced(&staging, true);
+            return Err(error);
         }
         if let Err(error) = fs::rename(&staging, &target) {
             if had_target {
@@ -1396,12 +1399,12 @@ fn paused_entry(phase: &str, model_id: Option<&str>, kind: Option<&str>, receive
 }
 
 /// Live installations plus the paused ones the partial files on disk prove after a restart.
-pub async fn resumable_installations(catalog: &Arc<Catalog>, status: &Value, live: Vec<Value>) -> Result<Vec<Value>, AssetError> {
-    let (job_catalog, job_status) = (catalog.clone(), status.clone());
-    probe(catalog.lane(), move || resumable_blocking(&job_catalog, &job_status, live)).await
+pub async fn resumable_installations(catalog: &Arc<Catalog>, platform_key: &str, status: &Value, live: Vec<Value>) -> Result<Vec<Value>, AssetError> {
+    let (job_catalog, job_key, job_status) = (catalog.clone(), platform_key.to_owned(), status.clone());
+    probe(catalog.lane(), move || resumable_blocking(&job_catalog, &job_key, &job_status, live)).await
 }
 
-fn resumable_blocking(catalog: &Catalog, status: &Value, live: Vec<Value>) -> Vec<Value> {
+fn resumable_blocking(catalog: &Catalog, platform_key: &str, status: &Value, live: Vec<Value>) -> Vec<Value> {
     let mut entries = live;
     for model in status["models"].as_array().into_iter().flatten() {
         let size = model["sizeBytes"].as_i64().unwrap_or(0);
@@ -1433,7 +1436,7 @@ fn resumable_blocking(catalog: &Catalog, status: &Value, live: Vec<Value>) -> Ve
             }
         }
         if status["runtime"]["installed"] != true {
-            let assets = catalog.runtime_platform_entry(super::hardware::host_platform_key()).and_then(|e| e["assets"].as_array().cloned()).unwrap_or_default();
+            let assets = catalog.runtime_platform_entry(platform_key).and_then(|e| e["assets"].as_array().cloned()).unwrap_or_default();
             let received: i64 = assets
                 .iter()
                 .map(|a| {
@@ -1759,12 +1762,12 @@ mod tests {
         fs::create_dir_all(weights.parent().unwrap()).unwrap();
         fs::write(part_path(&weights), vec![1u8; 100]).unwrap();
         let status = c.status(Some("win32-x64-nvidia")).await.unwrap();
-        let rows = resumable_installations(&c, &status, vec![]).await.unwrap();
+        let rows = resumable_installations(&c, "win32-x64-nvidia", &status, vec![]).await.unwrap();
         let row = rows.iter().find(|r| r["phase"] == "model").unwrap();
         assert_eq!((row["state"].clone(), row["receivedBytes"].clone()), (json!("paused"), json!(100)));
         // A live row for the same model suppresses the synthetic one.
         let live = vec![json!({"phase": "model", "modelId": "qwen3.8-27b-q4-k-m", "state": "running"})];
-        assert_eq!(resumable_installations(&c, &status, live).await.unwrap().iter().filter(|r| r["phase"] == "model").count(), 1);
+        assert_eq!(resumable_installations(&c, "win32-x64-nvidia", &status, live).await.unwrap().iter().filter(|r| r["phase"] == "model").count(), 1);
         discard_downloads(&c, "model", Some("qwen3.8-27b-q4-k-m")).await.unwrap();
         assert!(!part_path(&weights).exists());
         assert!(matches!(discard_downloads(&c, "model", Some("nope")).await, Err(DiscardError::UnknownModel)));

@@ -183,6 +183,15 @@ fn temp_suffix() -> String {
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
     format!("mixdog-carry-{}-{nanos}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed))
 }
+
+/// A copy of an index file that keeps its modification time on every platform: Git judges an
+/// entry by its file's time against the index's own, and a copy stamped later would hide an edit
+/// made within the second the index was written.
+fn copy_index(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::copy(from, to)?;
+    let modified = std::fs::metadata(from)?.modified()?;
+    std::fs::File::options().write(true).open(to)?.set_modified(modified)
+}
 impl Worktrees {
     async fn gtext(&self, cwd: &Path, args: &[&str], options: &RunOptions, cancel: &CancellationToken) -> Result<String, ScmFailure> {
         self.scm().git.text(cancel, cwd, args, options).await
@@ -370,6 +379,19 @@ impl Worktrees {
     /// index: the live index is copied once, and two duplicates of that capture (one stays as
     /// staged, one takes `add --all`) are what git works on side by side.
     pub(crate) async fn checkout_snapshot(&self, cwd: &Path, identity: Option<&str>, cancel: &CancellationToken) -> Result<Snap, ScmFailure> {
+        self.checkout_snapshot_without(cwd, identity, &[], cancel).await
+    }
+
+    /// [`Self::checkout_snapshot`] with the entries at `links` kept out of the tree: a pattern
+    /// ending in `/` ignores a folder and not a symlink to it, so a link to an ignored folder
+    /// would be added as a file of the checkout.
+    pub(crate) async fn checkout_snapshot_without(
+        &self,
+        cwd: &Path,
+        identity: Option<&str>,
+        links: &[&str],
+        cancel: &CancellationToken,
+    ) -> Result<Snap, ScmFailure> {
         let paths = self.gtext(cwd, &["rev-parse", "--path-format=absolute", "HEAD^{commit}", "--git-path", "index"], &RunOptions::default(), cancel).await?;
         let mut lines = paths.lines().map(str::trim);
         let head = lines.next().unwrap_or("").to_owned();
@@ -380,22 +402,26 @@ impl Worktrees {
         let built = async {
             // The live index is read once; both working copies come from that capture.
             let (live, to) = (index_file.clone(), captured.clone());
-            let copied =
-                on_lane(self.scm().lane, cancel, move || if live.exists() { std::fs::copy(&live, &to).map(drop).map(|()| true) } else { Ok(false) }).await??;
+            let copied = on_lane(self.scm().lane, cancel, move || if live.exists() { copy_index(&live, &to).map(|()| true) } else { Ok(false) }).await??;
             if !copied {
                 let options = RunOptions { index_file: Some(captured.clone()), ..RunOptions::default() };
                 self.gtext(cwd, &["read-tree", &head], &options, cancel).await?;
             }
             let (from, a, b) = (captured.clone(), staged.clone(), tree_index.clone());
-            on_lane(self.scm().lane, cancel, move || std::fs::copy(&from, &a).and_then(|_| std::fs::copy(&from, &b)).map(drop)).await??;
+            on_lane(self.scm().lane, cancel, move || copy_index(&from, &a).and_then(|()| copy_index(&from, &b))).await??;
             let exclude = identity.map(|path| format!(":(exclude,literal){path}"));
             let tree_options = RunOptions { index_file: Some(tree_index.clone()), ..RunOptions::default() };
             let mut add = vec!["add", "--all", "--", "."];
             if let Some(exclude) = &exclude {
                 add.push(exclude);
             }
+            let mut unlink = vec!["update-index", "--force-remove", "--"];
+            unlink.extend(links);
             let (index, tree) = tokio::try_join!(self.write_tree_with(cwd, &staged, cancel), async {
                 self.gtext(cwd, &add, &tree_options, cancel).await?;
+                if !links.is_empty() {
+                    self.gtext(cwd, &unlink, &tree_options, cancel).await?;
+                }
                 self.write_tree_with(cwd, &tree_index, cancel).await
             })?;
             Ok::<_, ScmFailure>(Snap { head: head.clone(), index, tree })

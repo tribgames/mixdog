@@ -9,14 +9,14 @@ use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
 use super::assets::{
-    AssetError, DownloadOptions, Fetcher, LLAMA_CPP_RELEASES_API_BASE, RuntimeReleaseCandidate, RuntimeUpdateError, RuntimeVerification, StagedRuntime,
-    check_stable_runtime_release_from, cleanup_staged_runtime, commit_staged_runtime_on_disk, discard_downloads, download_verified_asset, install_model,
-    pinned_runtime_candidate, probe, resumable_installations, sha256_file, stage_and_verify_runtime, verify_runtime_receipt,
+    AssetError, DownloadOptions, Fetcher, LLAMA_CPP_RELEASES_API_BASE, RuntimeReleaseCandidate, RuntimeUpdateError, RuntimeVerification, StageRuntimeOpts,
+    StagedRuntime, check_stable_runtime_release_from, cleanup_staged_runtime, commit_staged_runtime_on_disk, discard_downloads, download_verified_asset,
+    install_model, pinned_runtime_candidate, probe, resumable_installations, sha256_file, stage_and_verify_runtime, verify_runtime_receipt,
 };
 use super::catalog::{Catalog, RuntimeInstallState, exact_file, file_has_data, is_newer_runtime_version};
 use super::change::ChangeSignal;
 use super::context::{local_context_settings, save_local_context, validate_local_context};
-use super::hardware::{HardwareProbe, host_platform_key, select_gpu};
+use super::hardware::{HardwareProbe, host_of_platform_key, host_platform_key, select_gpu};
 use super::hugging_face::{HfHttp, HuggingFaceCatalog};
 use super::installations::{BeginCommit, IN_PROGRESS_PERCENT_CAP, Installations, Progress, runtime_progress, wait};
 use super::model_state::ModelState;
@@ -27,6 +27,8 @@ use crate::tidy::process::Processes;
 
 const CONFIRMATION_TTL: Duration = Duration::from_secs(5 * 60);
 const MAX_CONFIRMATIONS: usize = 100;
+
+type PinMigrationStart = Result<(Value, super::installations::Completion), (Value, &'static str, super::installations::Completion)>;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ProviderError {
@@ -586,7 +588,9 @@ impl LocalProvider {
     pub(crate) fn new_with_manifest(parts: Parts, manifest_override: Option<Value>) -> Arc<Self> {
         let signal = ChangeSignal::default();
         let durability = parts.processes.durability();
-        let hardware = HardwareProbe::with_signal(std::env::consts::OS, std::env::consts::ARCH, None, signal.clone(), parts.processes.clone());
+        // A provider given a runtime probes the hardware that runtime runs on.
+        let (os, arch) = parts.platform_key.as_deref().and_then(host_of_platform_key).unwrap_or((std::env::consts::OS, std::env::consts::ARCH));
+        let hardware = HardwareProbe::with_signal(os, arch, None, signal.clone(), parts.processes.clone());
         let state = Arc::new(ModelState::with_signal(signal.clone()));
         let catalog = Arc::new(match manifest_override {
             Some(manifest) => Catalog::with_manifest(&parts.data_dir, manifest, hardware, state, durability),
@@ -669,20 +673,22 @@ impl LocalProvider {
             let mut guard = self.enabled.lock().unwrap();
             let prev = *guard;
             *guard = enabled;
-            if !enabled && prev {
-                if let Some(job_id) = self.installs.active_job_id_of_kind("runtime", None, "pin_migration") {
-                    let _ = self.installs.cancel(&job_id);
-                }
+            if !enabled
+                && prev
+                && let Some(job_id) = self.installs.active_job_id_of_kind("runtime", None, "pin_migration")
+            {
+                let _ = self.installs.cancel(&job_id);
             }
             prev
         };
-        if enabled && !was_enabled {
-            if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-                let this = self.clone();
-                runtime.spawn(async move {
-                    let _ = this.maybe_start_pin_migration().await;
-                });
-            }
+        if enabled
+            && !was_enabled
+            && let Ok(runtime) = tokio::runtime::Handle::try_current()
+        {
+            let this = self.clone();
+            runtime.spawn(async move {
+                let _ = this.maybe_start_pin_migration().await;
+            });
         }
     }
 
@@ -816,7 +822,7 @@ impl LocalProvider {
         if let Some(rt) = status.get_mut("runtime").and_then(Value::as_object_mut) {
             rt.insert("update".into(), update_view);
         }
-        let installations = resumable_installations(&self.catalog, &status, self.installs.status()).await?;
+        let installations = resumable_installations(&self.catalog, &self.platform_key, &status, self.installs.status()).await?;
         if let (Some(m), Value::Object(s)) = (status.as_object_mut(), self.server_status()) {
             m.extend(s);
         }
@@ -1126,10 +1132,7 @@ impl LocalProvider {
                 this.fetcher.as_ref(),
                 &this.processes,
                 &candidate,
-                "pin_migration",
-                true,
-                progress.clone(),
-                cancel.clone(),
+                StageRuntimeOpts { job_kind: "pin_migration", check_disk_space: true, progress: progress.clone(), cancel: cancel.clone() },
             )
             .await
             {
@@ -1176,11 +1179,7 @@ impl LocalProvider {
         }
     }
 
-    fn register_pin_migration_if_enabled(
-        self: &Arc<Self>,
-        candidate: RuntimeReleaseCandidate,
-        manifest_pin: String,
-    ) -> Option<Result<(Value, super::installations::Completion), (Value, &'static str, super::installations::Completion)>> {
+    fn register_pin_migration_if_enabled(self: &Arc<Self>, candidate: RuntimeReleaseCandidate, manifest_pin: String) -> Option<PinMigrationStart> {
         let enabled = self.enabled.lock().unwrap();
         if !*enabled {
             return None;
@@ -1387,10 +1386,7 @@ impl LocalProvider {
             self.fetcher.as_ref(),
             &self.processes,
             &candidate,
-            "user_update",
-            check_disk,
-            progress.clone(),
-            cancel,
+            StageRuntimeOpts { job_kind: "user_update", check_disk_space: check_disk, progress: progress.clone(), cancel },
         )
         .await
         {
@@ -1564,15 +1560,20 @@ impl LocalProvider {
                 if status["available"] != true {
                     return Err("[local-provider] Windows x64 with a compatible NVIDIA RTX GPU, or an Apple Silicon Mac with enough memory, is required".into());
                 }
-                let staged =
-                    stage_and_verify_runtime(&this.catalog, this.fetcher.as_ref(), &this.processes, &candidate, "pinned_install", true, progress, cancel)
-                        .await
-                        .map_err(|e| {
-                            if e.detail != "aborted" {
-                                this.record_runtime_update_error(LocalRuntimeUpdateOperation::Install, &e);
-                            }
-                            e.to_string()
-                        })?;
+                let staged = stage_and_verify_runtime(
+                    &this.catalog,
+                    this.fetcher.as_ref(),
+                    &this.processes,
+                    &candidate,
+                    StageRuntimeOpts { job_kind: "pinned_install", check_disk_space: true, progress, cancel },
+                )
+                .await
+                .map_err(|e| {
+                    if e.detail != "aborted" {
+                        this.record_runtime_update_error(LocalRuntimeUpdateOperation::Install, &e);
+                    }
+                    e.to_string()
+                })?;
                 let pin = this.catalog.runtime_version().to_owned();
                 if let Err(err) = this.switch_to_staged_runtime(staged, (!pin.is_empty()).then_some(pin), Some(begin_commit)).await {
                     if err.detail != "aborted" {

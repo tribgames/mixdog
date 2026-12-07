@@ -641,6 +641,9 @@ pub(super) fn stage_file_for_intent(
     write_stage_file(&long_stage, bytes, mode)
 }
 
+pub(super) type BeforePlaceHook = dyn Fn(&str, &Path) + Send + Sync;
+pub(super) type AfterDisplaceHook = dyn Fn(&str, &Path) -> Result<(), String> + Send + Sync;
+
 /// Atomically place a pre-staged file (`stage_name`) at `rel_path` ONLY IF ABSENT (no-replace).
 /// Invokes `before_place` right before the atomic placement syscall.
 #[allow(clippy::too_many_arguments)]
@@ -651,7 +654,7 @@ pub(super) fn place_staged_absent_noreplace(
     stage_file_id: Option<OsFileId>,
     bytes: &[u8],
     mode: u32,
-    before_place: Option<&(dyn Fn(&str, &Path) + Send + Sync)>,
+    before_place: Option<&BeforePlaceHook>,
 ) -> Result<(), GuardedOpError> {
     let comps = validate_native_rel_path(rel_path).map_err(|_| GuardedOpError::Unsafe(format!("unsafe path {rel_path}")))?;
     let (parents, leaf) = (&comps[..comps.len() - 1], &comps[comps.len() - 1]);
@@ -699,8 +702,8 @@ pub(super) fn replace_staged_present_guarded(
     expected_size: u64,
     new_bytes: &[u8],
     new_mode: u32,
-    before_place: Option<&(dyn Fn(&str, &Path) + Send + Sync)>,
-    after_displace: Option<&(dyn Fn(&str, &Path) -> Result<(), String> + Send + Sync)>,
+    before_place: Option<&BeforePlaceHook>,
+    after_displace: Option<&AfterDisplaceHook>,
 ) -> Result<(), GuardedOpError> {
     let comps = validate_native_rel_path(rel_path).map_err(|_| GuardedOpError::Unsafe(format!("unsafe path {rel_path}")))?;
     let (parents, leaf) = (&comps[..comps.len() - 1], &comps[comps.len() - 1]);
@@ -844,18 +847,19 @@ pub(super) fn reconcile_intent_path_on_disk(
 
     // 2. Handle leftover staging sibling (clean up ONLY when proven to be our staged bytes or
     //    our verified displaced `expected_before` after a completed Unix exchange).
-    if let Some(sname) = stage_name {
-        if let Some((aft_sha, aft_sz)) = expected_after {
-            // Unswapped staging file: must match BOTH `stage_file_id` (if known) AND `expected_after`.
-            let removed_unswapped = remove_verified_temp_file(&parent_dir, sname, stage_file_id, aft_sha, aft_sz).is_ok();
-            if !removed_unswapped
-                && live_matches_staged_after
-                && let Some((bef_sha, bef_sz, _)) = expected_before
-            {
-                // Unix crash right after RENAME_EXCHANGE succeeded: `leaf` holds our `stage_file_id`
-                // and `stage_name` holds the verified displaced `expected_before`.
-                let _ = remove_verified_temp_file(&parent_dir, sname, None, bef_sha, bef_sz);
-            }
+    if let Some(sname) = stage_name
+        && let Some((aft_sha, aft_sz)) = expected_after
+    {
+        // Unswapped staging file: must match BOTH `stage_file_id` (if known) AND `expected_after`.
+        let removed_unswapped = remove_verified_temp_file(&parent_dir, sname, stage_file_id, aft_sha, aft_sz).is_ok();
+        if !removed_unswapped
+            && (live_matches_staged_after || has_reapply_backup)
+            && let Some((bef_sha, bef_sz, _)) = expected_before
+        {
+            // Unix crash right after RENAME_EXCHANGE succeeded: `stage_name` holds the verified
+            // displaced `expected_before`, and `leaf` holds our `stage_file_id` or, with that
+            // content backed up in private storage, whatever the user wrote during restart.
+            let _ = remove_verified_temp_file(&parent_dir, sname, None, bef_sha, bef_sz);
         }
     }
 
@@ -1244,8 +1248,8 @@ fn replace_present_windows(
     expected_size: u64,
     new_bytes: &[u8],
     new_mode: u32,
-    before_place: Option<&(dyn Fn(&str, &Path) + Send + Sync)>,
-    after_displace: Option<&(dyn Fn(&str, &Path) -> Result<(), String> + Send + Sync)>,
+    before_place: Option<&BeforePlaceHook>,
+    after_displace: Option<&AfterDisplaceHook>,
 ) -> Result<(), GuardedOpError> {
     let new_sha = sha256_hex(new_bytes);
     let new_size = new_bytes.len() as u64;
@@ -1383,15 +1387,14 @@ fn rename_noreplace_in_dir(parent_dir: &Path, from_name: &str, to_name: &str, _m
 
 #[cfg(unix)]
 fn rename_exchange_in_dir(parent_dir: &Path, a_name: &str, b_name: &str) -> io::Result<bool> {
-    use std::ffi::CString;
-    use std::os::unix::io::AsRawFd;
-
-    let dir_fd = open_unix_dir_nofollow(parent_dir)?;
-    let c_a = CString::new(a_name.as_bytes()).map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "nul in name"))?;
-    let c_b = CString::new(b_name.as_bytes()).map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "nul in name"))?;
-
     #[cfg(target_os = "linux")]
     {
+        use std::ffi::CString;
+        use std::os::unix::io::AsRawFd;
+
+        let dir_fd = open_unix_dir_nofollow(parent_dir)?;
+        let c_a = CString::new(a_name.as_bytes()).map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "nul in name"))?;
+        let c_b = CString::new(b_name.as_bytes()).map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "nul in name"))?;
         const RENAME_EXCHANGE: libc::c_uint = 2;
         let rc = unsafe { libc::syscall(libc::SYS_renameat2, dir_fd.as_raw_fd(), c_a.as_ptr(), dir_fd.as_raw_fd(), c_b.as_ptr(), RENAME_EXCHANGE) };
         if rc == 0 {
@@ -1405,6 +1408,8 @@ fn rename_exchange_in_dir(parent_dir: &Path, a_name: &str, b_name: &str) -> io::
     }
     #[cfg(target_os = "macos")]
     {
+        use std::ffi::CString;
+
         const RENAME_SWAP: libc::c_uint = 0x0000_0002;
         let a_full = CString::new(parent_dir.join(a_name).as_os_str().as_encoded_bytes()).map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "nul"))?;
         let b_full = CString::new(parent_dir.join(b_name).as_os_str().as_encoded_bytes()).map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "nul"))?;
@@ -1420,7 +1425,7 @@ fn rename_exchange_in_dir(parent_dir: &Path, a_name: &str, b_name: &str) -> io::
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
-        let _ = (dir_fd, c_a, c_b);
+        let _ = (parent_dir, a_name, b_name);
         Ok(false)
     }
 }
@@ -1444,8 +1449,8 @@ fn replace_present_unix(
     expected_size: u64,
     new_bytes: &[u8],
     new_mode: u32,
-    before_place: Option<&(dyn Fn(&str, &Path) + Send + Sync)>,
-    after_displace: Option<&(dyn Fn(&str, &Path) -> Result<(), String> + Send + Sync)>,
+    before_place: Option<&BeforePlaceHook>,
+    after_displace: Option<&AfterDisplaceHook>,
 ) -> Result<(), GuardedOpError> {
     let new_sha = sha256_hex(new_bytes);
     let new_size = new_bytes.len() as u64;

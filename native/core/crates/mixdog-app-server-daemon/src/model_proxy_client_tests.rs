@@ -249,7 +249,7 @@ async fn attach_pc(server: Arc<dyn Connector>, dir: &std::path::Path) -> Pc {
     use mixdog_ai::catalog::{CatalogService, CatalogSnapshot, ModelsDevSource};
     let tokens = mixdog_rt::testing::tokens();
     let wire = Arc::new(Wire::default());
-    let mut config = AnthropicConfig::new(Arc::new(|_: &str| Some(ModelCaps { max_output_tokens: Some(4096), ..ModelCaps::default() })));
+    let mut config = AnthropicConfig::new(Arc::new(|_: &str| Some(ModelCaps { manual_thinking: true, max_output_tokens: Some(4096), ..ModelCaps::default() })));
     config.base_url = "http://anthropic.pc.test".into();
     let adapter = Arc::new(AnthropicAdapter::api_key(config, wire.clone(), Arc::new(Keys), tokens.cpu_bulk));
     let io = mixdog_ai::oauth::CredentialIo { read: tokens.interactive_io, write: tokens.durability_io };

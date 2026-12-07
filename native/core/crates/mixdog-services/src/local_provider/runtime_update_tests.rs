@@ -2341,7 +2341,7 @@ async fn resumable_installations_omits_percent_when_runtime_total_bytes_missing(
         "runtime": { "installed": false },
         "models": [],
     });
-    let entries = super::assets::resumable_installations(&provider.catalog, &status, Vec::new()).await.unwrap();
+    let entries = super::assets::resumable_installations(&provider.catalog, "win32-x64-nvidia", &status, Vec::new()).await.unwrap();
     assert_eq!(entries.len(), 1);
     assert_eq!(entries[0]["phase"], "runtime");
     assert_eq!(entries[0]["receivedBytes"], 4);

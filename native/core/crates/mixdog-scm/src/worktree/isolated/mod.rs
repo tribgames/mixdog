@@ -261,14 +261,28 @@ pub struct IntegrateResult {
     pub applied_abs_paths: Vec<PathBuf>,
 }
 
+/// Permit count representing all readers for the creation/integration startup gate.
+const CREATION_PERMITS: u32 = u32::MAX >> 3;
+
 /// Per-destination serialization lock for patch check + apply.
-#[derive(Default)]
 pub(crate) struct DestinationGate {
-    pub(crate) lock: tokio::sync::Mutex<()>,
+    pub(crate) lock: tokio::sync::Semaphore,
     #[cfg(test)]
     pub(crate) waiters: std::sync::atomic::AtomicUsize,
     #[cfg(test)]
     pub(crate) waiter_entered: tokio::sync::Notify,
+}
+
+impl Default for DestinationGate {
+    fn default() -> Self {
+        Self {
+            lock: tokio::sync::Semaphore::new(1),
+            #[cfg(test)]
+            waiters: std::sync::atomic::AtomicUsize::new(0),
+            #[cfg(test)]
+            waiter_entered: tokio::sync::Notify::new(),
+        }
+    }
 }
 
 /// Coordinates isolated worker checkouts and Lead-only single-patch integration.
@@ -277,8 +291,8 @@ pub struct IsolatedWorkers {
     pub(crate) processes: Arc<dyn ProcessManager>,
     pub(crate) store: store::IsolatedStore,
     destinations: Mutex<HashMap<String, Arc<DestinationGate>>>,
-    /// Read by worker creation and integration, written by startup sweep.
-    pub(crate) creation: Arc<tokio::sync::RwLock<()>>,
+    /// Shared permits taken by worker creation and integration; startup sweep holds all permits.
+    pub(crate) creation: Arc<tokio::sync::Semaphore>,
     /// Test-only hook invoked right after `git apply` succeeds and before post-apply capture.
     #[cfg(test)]
     pub(crate) after_apply_hook: Mutex<Option<Arc<dyn Fn(&Path) + Send + Sync>>>,
@@ -292,7 +306,7 @@ impl IsolatedWorkers {
             processes,
             store,
             destinations: Mutex::new(HashMap::new()),
-            creation: Arc::default(),
+            creation: Arc::new(tokio::sync::Semaphore::new(CREATION_PERMITS as usize)),
             #[cfg(test)]
             after_apply_hook: Mutex::new(None),
         }
@@ -300,8 +314,8 @@ impl IsolatedWorkers {
 
     /// Holds back worker creation and integration until the guard drops. The composition root takes
     /// it before an agent can spawn and gives it to the startup sweep.
-    pub fn hold_creation(&self) -> Option<tokio::sync::OwnedRwLockWriteGuard<()>> {
-        self.creation.clone().try_write_owned().ok()
+    pub fn hold_creation(&self) -> Option<tokio::sync::OwnedSemaphorePermit> {
+        self.creation.clone().try_acquire_many_owned(CREATION_PERMITS).ok()
     }
 
     pub(crate) fn destination_gate(&self, dest_top_level: &Path) -> Arc<DestinationGate> {

@@ -552,19 +552,19 @@ fn decode_base85_line(line: &str) -> Result<Vec<u8>, ReverseError> {
     let Some(&first) = bytes.first() else {
         return Err(ReverseError::MalformedPatch("empty base85 line".into()));
     };
-    let expected_len: usize = if (b'A'..=b'Z').contains(&first) {
+    let expected_len: usize = if first.is_ascii_uppercase() {
         (first - b'A' + 1) as usize
-    } else if (b'a'..=b'z').contains(&first) {
+    } else if first.is_ascii_lowercase() {
         (first - b'a' + 27) as usize
     } else {
         return Err(ReverseError::MalformedPatch(format!("invalid base85 length marker: {}", first as char)));
     };
     let payload = &bytes[1..];
-    if payload.len() % 5 != 0 {
+    if !payload.len().is_multiple_of(5) {
         return Err(ReverseError::MalformedPatch("base85 payload not multiple of 5".into()));
     }
     let mut out = Vec::with_capacity((payload.len() / 5) * 4);
-    for chunk in payload.chunks_exact(5) {
+    for chunk in payload.as_chunks::<5>().0 {
         let mut acc: u64 = 0;
         for &c in chunk {
             let v = base85_val(c).ok_or_else(|| ReverseError::MalformedPatch("invalid base85 digit".into()))?;

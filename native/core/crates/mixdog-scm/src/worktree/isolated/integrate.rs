@@ -96,7 +96,7 @@ impl IsolatedWorkers {
         let _after_startup_sweep = tokio::select! {
             biased;
             () = cancel.cancelled() => return Err(IsolationError::new(IsolationReason::Cancelled, "operation was cancelled")),
-            guard = self.creation.read() => guard,
+            guard = self.creation.acquire() => guard.expect("creation semaphore is never closed"),
         };
 
         let worker = self
@@ -142,7 +142,7 @@ impl IsolatedWorkers {
         let _dest_guard = tokio::select! {
             biased;
             () = cancel.cancelled() => return Err(IsolationError::new(IsolationReason::Cancelled, "operation was cancelled")),
-            guard = gate.lock.lock() => guard,
+            guard = gate.lock.acquire() => guard.expect("destination gate semaphore is never closed"),
         };
 
         if self.has_dirty_submodules_or_unmerged(&worktree_root, cancel).await? {
@@ -154,7 +154,8 @@ impl IsolatedWorkers {
 
         self.check_copy_hidden_index_flags(&worktree_root, cancel).await?;
 
-        let current = self.worktrees.checkout_snapshot(&worktree_root, None, cancel).await.map_err(map_scm_error)?;
+        let links: Vec<&str> = worker.include_links.iter().map(|link| link.rel.as_str()).collect();
+        let current = self.worktrees.checkout_snapshot_without(&worktree_root, None, &links, cancel).await.map_err(map_scm_error)?;
         let summary = self.diff_tree_summary(&worktree_root, &worker.baseline_tree, &current.tree, cancel).await?;
         let unrepresented = self.unrepresented_work(&worker, &current.index, &current.tree, cancel).await?;
 
@@ -777,8 +778,7 @@ fn capture_before_ops(dest_root: &Path, ops: &[DiffOp], max_bytes: usize) -> (Ve
 }
 
 fn finish_after_entry(
-    path: PathBuf,
-    new_path: Option<PathBuf>,
+    (path, new_path): (PathBuf, Option<PathBuf>),
     before: IntegratedContent,
     before_mode: Option<u32>,
     after_read: SnapshotRead,
@@ -844,14 +844,14 @@ fn capture_after_ops(dest_root: &Path, before_ops: Vec<BeforeOpCapture>, mut rem
             }),
             'A' | 'C' | 'M' | 'T' => {
                 let after_read = read_entry_snapshot(dest_root, &op.new_rel, &op.new_mode, remaining);
-                if let Some(change) = finish_after_entry(op.new_abs, None, before, before_mode, after_read, &op.new_mode, op.created_dirs, &mut remaining) {
+                if let Some(change) = finish_after_entry((op.new_abs, None), before, before_mode, after_read, &op.new_mode, op.created_dirs, &mut remaining) {
                     changes.push(change);
                 }
             }
             'R' => {
                 let after_read = read_entry_snapshot(dest_root, &op.new_rel, &op.new_mode, remaining);
                 if let Some(change) =
-                    finish_after_entry(op.old_abs, Some(op.new_abs), before, before_mode, after_read, &op.new_mode, op.created_dirs, &mut remaining)
+                    finish_after_entry((op.old_abs, Some(op.new_abs)), before, before_mode, after_read, &op.new_mode, op.created_dirs, &mut remaining)
                 {
                     changes.push(change);
                 }
@@ -917,7 +917,7 @@ fn capture_partial_after_ops(
                         }
                         abs_paths.push(op.new_abs.clone());
                         let dirs = existing_dirs(op.created_dirs);
-                        if let Some(change) = finish_after_entry(op.new_abs, None, before, before_mode, after_read, &op.new_mode, dirs, &mut remaining) {
+                        if let Some(change) = finish_after_entry((op.new_abs, None), before, before_mode, after_read, &op.new_mode, dirs, &mut remaining) {
                             changes.push(change);
                         }
                     }
@@ -955,7 +955,8 @@ fn capture_partial_after_ops(
                             }
                             other => {
                                 abs_paths.push(op.old_abs.clone());
-                                if let Some(change) = finish_after_entry(op.old_abs, None, before, before_mode, other, &op.old_mode, Vec::new(), &mut remaining)
+                                if let Some(change) =
+                                    finish_after_entry((op.old_abs, None), before, before_mode, other, &op.old_mode, Vec::new(), &mut remaining)
                                 {
                                     changes.push(change);
                                 }
@@ -1014,7 +1015,7 @@ fn capture_partial_after_ops(
                             continue;
                         }
                         abs_paths.push(op.new_abs.clone());
-                        if let Some(change) = finish_after_entry(op.new_abs, None, before, before_mode, after_read, probe_mode, Vec::new(), &mut remaining) {
+                        if let Some(change) = finish_after_entry((op.new_abs, None), before, before_mode, after_read, probe_mode, Vec::new(), &mut remaining) {
                             changes.push(change);
                         }
                     }
@@ -1036,7 +1037,7 @@ fn capture_partial_after_ops(
                                 } else {
                                     abs_paths.push(op.old_abs.clone());
                                     if let Some(change) =
-                                        finish_after_entry(op.old_abs, None, before, before_mode, cur_old, &op.old_mode, Vec::new(), &mut remaining)
+                                        finish_after_entry((op.old_abs, None), before, before_mode, cur_old, &op.old_mode, Vec::new(), &mut remaining)
                                     {
                                         changes.push(change);
                                     }
@@ -1062,7 +1063,7 @@ fn capture_partial_after_ops(
                                 let dirs = existing_dirs(op.created_dirs);
                                 let after_read = read_entry_snapshot(dest_root, &op.new_rel, &op.new_mode, remaining);
                                 if let Some(change) =
-                                    finish_after_entry(op.old_abs, Some(op.new_abs), before, before_mode, after_read, &op.new_mode, dirs, &mut remaining)
+                                    finish_after_entry((op.old_abs, Some(op.new_abs)), before, before_mode, after_read, &op.new_mode, dirs, &mut remaining)
                                 {
                                     changes.push(change);
                                 }
@@ -1080,7 +1081,7 @@ fn capture_partial_after_ops(
                                 } else {
                                     abs_paths.push(op.old_abs.clone());
                                     if let Some(change) =
-                                        finish_after_entry(op.old_abs, None, before, before_mode, cur_old, &op.old_mode, Vec::new(), &mut remaining)
+                                        finish_after_entry((op.old_abs, None), before, before_mode, cur_old, &op.old_mode, Vec::new(), &mut remaining)
                                     {
                                         changes.push(change);
                                     }
@@ -1089,7 +1090,7 @@ fn capture_partial_after_ops(
                                 let dirs = existing_dirs(op.created_dirs);
                                 let after_read = read_entry_snapshot(dest_root, &op.new_rel, &op.new_mode, remaining);
                                 if let Some(change) =
-                                    finish_after_entry(op.new_abs, None, IntegratedContent::Absent, None, after_read, &op.new_mode, dirs, &mut remaining)
+                                    finish_after_entry((op.new_abs, None), IntegratedContent::Absent, None, after_read, &op.new_mode, dirs, &mut remaining)
                                 {
                                     changes.push(change);
                                 }

@@ -861,7 +861,7 @@ async fn racing_integrations_serialize_and_cancelled_integrate_keeps_copy() {
 
     // Hold the destination gate so both callers deterministically reach the lock before either runs.
     let gate = iso.destination_gate(&PathBuf::from(&w1.lead_top_level));
-    let held = gate.lock.lock().await;
+    let held = gate.lock.acquire().await.unwrap();
     let iso1 = Arc::clone(&iso);
     let iso2 = Arc::clone(&iso);
     let req1 = IntegrateWorkerRequest { worker_id: w1.id.clone(), lead_cwd: repo.clone(), owner_session_id: Some("lead".into()) };

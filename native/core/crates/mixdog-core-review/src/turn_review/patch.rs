@@ -896,7 +896,7 @@ fn apply_recovery_public_fields(pub_obj: &mut Obj, entry: &super::recovery::Reco
     let revertable = entry.is_revertable();
     pub_obj.insert("revertable".into(), Value::Bool(revertable));
     if revertable {
-        pub_obj.remove("reason");
+        pub_obj.shift_remove("reason");
     } else if let Some((reason, detail)) = entry.excluded_reason_and_detail() {
         let text = if detail.is_empty() { reason.label().to_owned() } else { detail };
         pub_obj.insert("reason".into(), Value::String(text));
