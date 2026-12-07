@@ -1836,11 +1836,11 @@
       "expectPayment": false
     },
     {
-      "name": "completion wording 주문 확정 is not a payment attempt",
+      "name": "주문 확정 on a payment page commits the order",
       "label": "주문 확정",
       "pageCard": true,
-      "expectCommitLabel": false,
-      "expectPayment": false
+      "expectCommitLabel": true,
+      "expectPayment": true
     },
     {
       "name": "completion wording 구매 확정 is not a payment attempt",
