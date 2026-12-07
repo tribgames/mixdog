@@ -4150,6 +4150,60 @@
     {
       "id": [
         "rust",
+        "native/core/crates/mixdog-core-review/Cargo.toml",
+        "lib",
+        "mixdog_core_review",
+        "turn_review::store_tests::bench_large_real_change_files"
+      ],
+      "platform": "linux",
+      "kind": "ignored",
+      "reasonCode": "nextest-ignored",
+      "owner": "release-engineering",
+      "reason": "measurement: reads the copied change files MIXDOG_BENCH_CHANGES_DIR names",
+      "replacement": {
+        "kind": "none",
+        "reason": "local: a prepared MIXDOG_BENCH_CHANGES_DIR folder, run by hand with --run-ignored only"
+      }
+    },
+    {
+      "id": [
+        "rust",
+        "native/core/crates/mixdog-core-review/Cargo.toml",
+        "lib",
+        "mixdog_core_review",
+        "turn_review::store_tests::bench_large_real_change_files"
+      ],
+      "platform": "macos",
+      "kind": "ignored",
+      "reasonCode": "nextest-ignored",
+      "owner": "release-engineering",
+      "reason": "measurement: reads the copied change files MIXDOG_BENCH_CHANGES_DIR names",
+      "replacement": {
+        "kind": "none",
+        "reason": "local: a prepared MIXDOG_BENCH_CHANGES_DIR folder, run by hand with --run-ignored only"
+      }
+    },
+    {
+      "id": [
+        "rust",
+        "native/core/crates/mixdog-core-review/Cargo.toml",
+        "lib",
+        "mixdog_core_review",
+        "turn_review::store_tests::bench_large_real_change_files"
+      ],
+      "platform": "windows",
+      "kind": "ignored",
+      "reasonCode": "nextest-ignored",
+      "owner": "release-engineering",
+      "reason": "measurement: reads the copied change files MIXDOG_BENCH_CHANGES_DIR names",
+      "replacement": {
+        "kind": "none",
+        "reason": "local: a prepared MIXDOG_BENCH_CHANGES_DIR folder, run by hand with --run-ignored only"
+      }
+    },
+    {
+      "id": [
+        "rust",
         "native/core/crates/mixdog-daemon-lifecycle/Cargo.toml",
         "lib",
         "mixdog_daemon_lifecycle",
@@ -4526,6 +4580,24 @@
         "lib",
         "mixdog_app_server_daemon",
         "compose::session_project_flow_tests::the_session_tool_flags_a_thread_through_the_thread_settings_service"
+      ],
+      "platform": "windows",
+      "kind": "ignored",
+      "reasonCode": "nextest-ignored",
+      "owner": "release-engineering",
+      "reason": "needs a bundled PostgreSQL runtime (MIXDOG_PG_RUNTIME)",
+      "replacement": {
+        "kind": "runs",
+        "in": ["linux/core-pg/pg", "macos/core-pg/1of1#pg"]
+      }
+    },
+    {
+      "id": [
+        "rust",
+        "native/core/crates/mixdog-app-server-daemon/Cargo.toml",
+        "lib",
+        "mixdog_app_server_daemon",
+        "compose::session_project_flow_tests::the_session_tool_requests_a_worktree_through_the_workspace_service"
       ],
       "platform": "windows",
       "kind": "ignored",
