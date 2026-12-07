@@ -21,7 +21,7 @@ impl SessionActor {
         let mut entry = queued.entry.clone();
         entry["priority"] = json!("now");
         if let Some(obj) = entry.as_object_mut() {
-            obj.remove(super::super::control::HELD_BY_STOP);
+            obj.shift_remove(super::super::control::HELD_BY_STOP);
         }
         let display = Display::Queued(self.deps.transcript.queued(qid.as_str(), &entry));
         let record =

@@ -281,10 +281,10 @@ impl SessionActor {
                             changed = true;
                         }
                     } else if let Some(obj) = entry.as_object_mut() {
-                        if obj.remove(super::super::control::DISPATCH_INTENT).is_some() {
+                        if obj.shift_remove(super::super::control::DISPATCH_INTENT).is_some() {
                             changed = true;
                         }
-                        if obj.remove(super::super::control::HELD_BY_STOP).is_some() {
+                        if obj.shift_remove(super::super::control::HELD_BY_STOP).is_some() {
                             changed = true;
                         }
                     }

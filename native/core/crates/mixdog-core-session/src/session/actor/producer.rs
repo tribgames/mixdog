@@ -1080,7 +1080,7 @@ impl SessionActor {
                         } else if attempt.intent_journaled && super::super::control::is_delivery_uncertain(&q.entry) {
                             let mut entry = q.entry.clone();
                             if let Some(obj) = entry.as_object_mut() {
-                                obj.remove(super::super::control::DISPATCH_INTENT);
+                                obj.shift_remove(super::super::control::DISPATCH_INTENT);
                             }
                             Some((qid.as_str().to_owned(), entry))
                         } else {
@@ -1161,10 +1161,10 @@ impl SessionActor {
                                 changed = true;
                             }
                         } else if let Some(obj) = entry.as_object_mut() {
-                            if obj.remove(super::super::control::DISPATCH_INTENT).is_some() {
+                            if obj.shift_remove(super::super::control::DISPATCH_INTENT).is_some() {
                                 changed = true;
                             }
-                            if obj.remove(super::super::control::HELD_BY_STOP).is_some() {
+                            if obj.shift_remove(super::super::control::HELD_BY_STOP).is_some() {
                                 changed = true;
                             }
                         }

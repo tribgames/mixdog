@@ -53,10 +53,10 @@ fn step_value(step: &Value) -> (Option<String>, bool) {
 }
 
 fn raw_target_of(step: &Value) -> String {
-    if let Some(target) = step.get("target").filter(|target| !target.is_null()) {
-        if let Ok(spec) = TargetSpec::normalize(target) {
-            return spec.describe();
-        }
+    if let Some(target) = step.get("target").filter(|target| !target.is_null())
+        && let Ok(spec) = TargetSpec::normalize(target)
+    {
+        return spec.describe();
     }
     if let Some(r) = step.get("ref").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) {
         return format!("ref={r}");
@@ -273,14 +273,14 @@ fn preceding_focus_target(raw_steps: &[Value], steps: &[StepFacts], index: usize
         if !matches!(prev.action.as_str(), "fill" | "type" | "select" | "click") {
             continue;
         }
-        if prev.action == "fill" {
-            if let Some(fields) = raw.get("fields").and_then(Value::as_array) {
-                for field in fields.iter().rev() {
-                    if let Some(spec) = inspect_target_of(field, "fill", "")
-                        && !spec.use_active
-                    {
-                        return Some(spec);
-                    }
+        if prev.action == "fill"
+            && let Some(fields) = raw.get("fields").and_then(Value::as_array)
+        {
+            for field in fields.iter().rev() {
+                if let Some(spec) = inspect_target_of(field, "fill", "")
+                    && !spec.use_active
+                {
+                    return Some(spec);
                 }
             }
         }
@@ -310,10 +310,13 @@ async fn inspect_targets_on_page(page: &PageCtx, targets: &[InspectTarget]) -> V
             };
         } else if target.use_active || target.point.is_some() || target.selector.is_some() {
             let mut spec = target.clone();
-            if let (Some(pt), Some(g)) = (spec.point, grounding.as_ref()) {
-                if g.image_width > 0.0 && g.image_height > 0.0 && g.viewport_width > 0.0 && g.viewport_height > 0.0 {
-                    spec.point = Some(InspectPoint { x: pt.x * (g.viewport_width / g.image_width), y: pt.y * (g.viewport_height / g.image_height) });
-                }
+            if let (Some(pt), Some(g)) = (spec.point, grounding.as_ref())
+                && g.image_width > 0.0
+                && g.image_height > 0.0
+                && g.viewport_width > 0.0
+                && g.viewport_height > 0.0
+            {
+                spec.point = Some(InspectPoint { x: pt.x * (g.viewport_width / g.image_width), y: pt.y * (g.viewport_height / g.image_height) });
             }
             eval_targets.push(spec);
             eval_indices.push(idx);
@@ -324,7 +327,7 @@ async fn inspect_targets_on_page(page: &PageCtx, targets: &[InspectTarget]) -> V
     if !eval_targets.is_empty() {
         let child_sessions = page.page_facts().child_sessions;
         let inspected = inspect_step_targets(page.host(), &page.page_id, &eval_targets, &child_sessions, page.token()).await;
-        for (idx, slot) in eval_indices.into_iter().zip(inspected.into_iter()) {
+        for (idx, slot) in eval_indices.into_iter().zip(inspected) {
             out[idx] = slot;
         }
     }
@@ -383,15 +386,15 @@ fn should_inspect_dom(command: &Value, approval: &ApprovalCommand, confirmed: bo
     if needs_live_dom(command, &approval.step) {
         return true;
     }
-    if let Some(steps) = command.get("steps").and_then(Value::as_array) {
-        if steps.iter().zip(approval.steps.iter()).any(|(raw, step)| needs_live_dom(raw, step)) {
-            return true;
-        }
+    if let Some(steps) = command.get("steps").and_then(Value::as_array)
+        && steps.iter().zip(approval.steps.iter()).any(|(raw, step)| needs_live_dom(raw, step))
+    {
+        return true;
     }
-    if let Some(fields) = command.get("fields").and_then(Value::as_array) {
-        if fields.iter().zip(approval.fields.iter()).any(|(raw, field)| needs_live_dom(raw, field)) {
-            return true;
-        }
+    if let Some(fields) = command.get("fields").and_then(Value::as_array)
+        && fields.iter().zip(approval.fields.iter()).any(|(raw, field)| needs_live_dom(raw, field))
+    {
+        return true;
     }
     false
 }
@@ -576,11 +579,11 @@ impl Inner {
                         let mut spec = inspect_target_of(raw, &step_action, &step_key);
                         // Rule 5: a focus-acting step (Enter/Space after fills/clicks) in a sequence binds to the preceding focused target,
                         // not to whatever happened to hold focus when the card was shown.
-                        if spec.as_ref().is_some_and(|s| s.use_active) {
-                            if let Some(prev_spec) = preceding_focus_target(raw_steps, &approval.steps, idx) {
-                                spec = Some(prev_spec);
-                                sequence_focus_steps.insert(idx);
-                            }
+                        if spec.as_ref().is_some_and(|s| s.use_active)
+                            && let Some(prev_spec) = preceding_focus_target(raw_steps, &approval.steps, idx)
+                        {
+                            spec = Some(prev_spec);
+                            sequence_focus_steps.insert(idx);
                         }
                         if let Some(t) = spec {
                             slots.push(Slot::Step(idx));
@@ -601,7 +604,7 @@ impl Inner {
                 if !targets.is_empty() {
                     let inspected = inspect_targets_on_page(page, &targets).await;
                     bound_inspect_targets = targets;
-                    for (slot, dom) in slots.into_iter().zip(inspected.into_iter()) {
+                    for (slot, dom) in slots.into_iter().zip(inspected) {
                         let step_idx = match slot {
                             Slot::Step(idx) => Some(idx),
                             Slot::Top | Slot::Field(_) => None,
@@ -699,7 +702,7 @@ impl Inner {
             let sliced_plan = plan(&self.ports.approval_policy, &sliced)?.unwrap_or(asked);
             let mut targets_kept = Vec::new();
             let mut keys_kept = Vec::new();
-            for ((target, key), step_idx) in bound_inspect_targets.into_iter().zip(bound_element_keys.into_iter()).zip(bound_step_indices.into_iter()) {
+            for ((target, key), step_idx) in bound_inspect_targets.into_iter().zip(bound_element_keys).zip(bound_step_indices) {
                 if step_idx.is_none_or(|idx| idx <= cover_end) {
                     targets_kept.push(target);
                     keys_kept.push(key);

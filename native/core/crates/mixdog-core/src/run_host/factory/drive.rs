@@ -394,6 +394,8 @@ enum PhaseOutcome {
     Next(NextPhase),
 }
 
+type PreparedDrive = Pin<Box<dyn Future<Output = Result<(DriveContext, NextPhase), RunOutcome>> + Send>>;
+
 #[inline(never)]
 fn prepare_drive_boxed(
     parts: Arc<dyn RunParts>,
@@ -402,7 +404,7 @@ fn prepare_drive_boxed(
     run: RunStart,
     asked: Arc<std::sync::atomic::AtomicBool>,
     handover: Arc<AgentReach>,
-) -> Pin<Box<dyn Future<Output = Result<(DriveContext, NextPhase), RunOutcome>> + Send>> {
+) -> PreparedDrive {
     Box::pin(prepare_drive(parts, liveness, search_usage, run, asked, handover))
 }
 
@@ -445,6 +447,7 @@ async fn drive(
     }
 }
 
+#[allow(clippy::result_large_err, reason = "the run's outcome, moved out once")]
 async fn prepare_drive(
     parts: Arc<dyn RunParts>,
     liveness: Arc<mixdog_services::task_reports::runtime_state::RuntimeLiveness>,

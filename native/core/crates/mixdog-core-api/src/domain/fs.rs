@@ -299,7 +299,7 @@ pub struct FsError {
     pub kind: FsErrorKind,
     pub path: Option<AbsPath>,
     /// The failing step of a write; `None` for every other failure.
-    pub step: Option<FsStep>,
+    pub step: Option<Box<FsStep>>,
 }
 
 impl FsError {
@@ -308,7 +308,7 @@ impl FsError {
     }
 
     pub fn at(mut self, step: FsStep) -> Self {
-        self.step = Some(step);
+        self.step = Some(Box::new(step));
         self
     }
 }

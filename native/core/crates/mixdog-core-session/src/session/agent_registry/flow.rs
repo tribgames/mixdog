@@ -1731,8 +1731,9 @@ pub struct SessionTurns {
     provenance: Option<Arc<dyn mixdog_core_api::work_provenance::WorkProvenance>>,
     /// In-flight `unstart` barriers keyed by parent task id: resolves with `Some(turn_id)` if
     /// `turn/start` had already started a turn that was aborted, or `None` if unqueued/refused.
-    pending_unstarts: Arc<std::sync::Mutex<std::collections::HashMap<String, Vec<oneshot::Receiver<Option<String>>>>>>,
+    pending_unstarts: PendingUnstarts,
 }
+type PendingUnstarts = Arc<std::sync::Mutex<std::collections::HashMap<String, Vec<oneshot::Receiver<Option<String>>>>>>;
 /// How long a spawned agent's first turn waits for the MCP servers still connecting
 /// (`MIXDOG_MCP_AGENT_GRACE_MS`, 3 s).
 const AGENT_MCP_GRACE: std::time::Duration = std::time::Duration::from_secs(3);

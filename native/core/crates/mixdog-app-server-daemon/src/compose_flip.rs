@@ -3148,7 +3148,11 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
                         }),
                         engine_files.clone(),
                     )
-                    .with_snapshot_capturer(Arc::new(mixdog_tools::desktop::browser_approval::HostApprovalSnapshotCapturer::new(engine_lane.clone()))),
+                    .with_io_lane(b.tokens.interactive_io)
+                    .with_snapshot_capturer(Arc::new(mixdog_tools::desktop::browser_approval::HostApprovalSnapshotCapturer::new(
+                        engine_lane.clone(),
+                        b.tokens.cpu_interactive,
+                    ))),
                 ),
                 grants.clone(),
                 session_grants.clone(),

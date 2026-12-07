@@ -169,34 +169,29 @@ impl Liveness {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct WavSpec {
+    pub sample_rate: u32,
+    pub channels: u32,
+    pub threads: usize,
+}
+
 /// Process-level audio helpers.
 #[async_trait]
 pub trait AudioTools: Send + Sync {
-    async fn convert_to_wav(
-        &self,
-        ffmpeg: &Path,
-        audio: &Path,
-        wav: &Path,
-        sample_rate: u32,
-        channels: u32,
-        threads: usize,
-        cancel: &CancellationToken,
-    ) -> Result<(), VoiceError>;
+    async fn convert_to_wav(&self, ffmpeg: &Path, audio: &Path, wav: &Path, spec: WavSpec, cancel: &CancellationToken) -> Result<(), VoiceError>;
 
     /// Like [`AudioTools::convert_to_wav`], pulsing `liveness` on real child progress output.
-    #[allow(clippy::too_many_arguments)]
     async fn convert_to_wav_with_liveness(
         &self,
         ffmpeg: &Path,
         audio: &Path,
         wav: &Path,
-        sample_rate: u32,
-        channels: u32,
-        threads: usize,
+        spec: WavSpec,
         cancel: &CancellationToken,
         _liveness: &Liveness,
     ) -> Result<(), VoiceError> {
-        self.convert_to_wav(ffmpeg, audio, wav, sample_rate, channels, threads, cancel).await
+        self.convert_to_wav(ffmpeg, audio, wav, spec, cancel).await
     }
 
     /// Container duration; `None` when it cannot be measured, so a gate never rejects a file it
@@ -647,7 +642,7 @@ impl VoicePipeline {
         let (sample_rate, channels) = (settings.sample_rate, settings.channels);
         self.converting
             .run_cancellable(&key, move |convert_cancel| async move {
-                tools.convert_to_wav_with_liveness(&ffmpeg, &audio, &converted, sample_rate, channels, threads, &convert_cancel, &liveness).await?;
+                tools.convert_to_wav_with_liveness(&ffmpeg, &audio, &converted, WavSpec { sample_rate, channels, threads }, &convert_cancel, &liveness).await?;
                 let padded = converted.clone();
                 on_lane(lane, move || pad_wav(&padded)).await.map_err(|e| VoiceError::conversion_failed(e.to_string()))?
             })
@@ -699,7 +694,8 @@ pub(crate) mod tests {
 
     #[async_trait]
     impl AudioTools for FakeTools {
-        async fn convert_to_wav(&self, _: &Path, _: &Path, wav: &Path, rate: u32, _: u32, _: usize, _: &CancellationToken) -> Result<(), VoiceError> {
+        async fn convert_to_wav(&self, _: &Path, _: &Path, wav: &Path, spec: WavSpec, _: &CancellationToken) -> Result<(), VoiceError> {
+            let rate = spec.sample_rate;
             self.converts.fetch_add(1, Ordering::SeqCst);
             let mut w = b"RIFF\0\0\0\0WAVEfmt ".to_vec();
             w.extend(16u32.to_le_bytes());
@@ -890,7 +886,8 @@ pub(crate) mod tests {
 
         #[async_trait]
         impl AudioTools for CancellableTools {
-            async fn convert_to_wav(&self, _: &Path, _: &Path, wav: &Path, rate: u32, _: u32, _: usize, _: &CancellationToken) -> Result<(), VoiceError> {
+            async fn convert_to_wav(&self, _: &Path, _: &Path, wav: &Path, spec: WavSpec, _: &CancellationToken) -> Result<(), VoiceError> {
+                let rate = spec.sample_rate;
                 // The shared run ends its tool by dropping it: what the test observes is the conversion ending unfinished.
                 struct Left(Arc<AtomicBool>, Arc<tokio::sync::Notify>, bool);
                 impl Drop for Left {
@@ -1100,7 +1097,8 @@ pub(crate) mod tests {
         }
         #[async_trait]
         impl AudioTools for GatedTools {
-            async fn convert_to_wav(&self, _: &Path, _: &Path, wav: &Path, rate: u32, _: u32, _: usize, _: &CancellationToken) -> Result<(), VoiceError> {
+            async fn convert_to_wav(&self, _: &Path, _: &Path, wav: &Path, spec: WavSpec, _: &CancellationToken) -> Result<(), VoiceError> {
+                let rate = spec.sample_rate;
                 if self.gate_convert {
                     self.entered.notify_one();
                     self.release.notified().await;

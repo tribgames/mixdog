@@ -42,6 +42,18 @@ pub struct StartContext {
     pub owns_worker_session: bool,
 }
 
+struct ProvenanceInput<'a> {
+    task_id: &'a str,
+    operation: &'a str,
+    label: Option<String>,
+    origin_thread: &'a str,
+    context: &'a StartContext,
+    worker_session_id: Option<String>,
+    admitted_at_ms: u64,
+}
+
+type StartedJob = (Arc<JobHandle>, tokio::sync::oneshot::Sender<bool>, Option<mixdog_core_api::work_provenance::LaunchProvenance>);
+
 pub struct JobStarter {
     board: JobBoard,
     sessions: Arc<dyn Sessions>,
@@ -138,35 +150,30 @@ impl JobStarter {
 
     fn build_provenance(
         prov: &dyn mixdog_core_api::work_provenance::WorkProvenance,
-        task_id: &str,
-        operation: &str,
-        label: Option<String>,
-        origin_thread: &str,
-        context: &StartContext,
-        worker_session_id: Option<String>,
-        admitted_at_ms: u64,
+        input: ProvenanceInput<'_>,
     ) -> mixdog_core_api::work_provenance::LaunchProvenance {
-        let turn_id = non_empty(&context.turn_id);
-        let parent_task_id = non_empty(&context.parent_task_id).or_else(|| turn_id.as_deref().and_then(|turn| prov.parent_task_for_turn(origin_thread, turn)));
+        let turn_id = non_empty(&input.context.turn_id);
+        let parent_task_id =
+            non_empty(&input.context.parent_task_id).or_else(|| turn_id.as_deref().and_then(|turn| prov.parent_task_for_turn(input.origin_thread, turn)));
         mixdog_core_api::work_provenance::LaunchProvenance {
-            task_id: task_id.to_owned(),
+            task_id: input.task_id.to_owned(),
             kind: mixdog_core_api::work_provenance::WorkKind::AgentTask,
-            origin_thread: origin_thread.to_owned(),
+            origin_thread: input.origin_thread.to_owned(),
             turn_id,
-            tool_call_id: non_empty(&context.tool_call_id),
+            tool_call_id: non_empty(&input.context.tool_call_id),
             parent_task_id,
-            operation: Some(operation.to_owned()),
-            label,
-            worker_session_id,
+            operation: Some(input.operation.to_owned()),
+            label: input.label,
+            worker_session_id: input.worker_session_id,
             worker_turn_id: None,
             queued_id: None,
-            owns_worker_session: context.owns_worker_session,
+            owns_worker_session: input.context.owns_worker_session,
             promoted: false,
             has_survivors: false,
             host_pid: std::process::id(),
             runtime_id: prov.runtime_id().to_owned(),
             state: mixdog_core_api::work_provenance::WorkState::Admitted,
-            admitted_at_ms,
+            admitted_at_ms: input.admitted_at_ms,
             settled_at_ms: None,
             completion_qid: None,
         }
@@ -207,14 +214,7 @@ impl JobStarter {
         Ok(job)
     }
 
-    fn start_job_inner<F, Fut>(
-        &self,
-        operation: &str,
-        meta: JobMeta,
-        context: StartContext,
-        pre_admit: bool,
-        run: F,
-    ) -> Result<(Arc<JobHandle>, tokio::sync::oneshot::Sender<bool>, Option<mixdog_core_api::work_provenance::LaunchProvenance>), String>
+    fn start_job_inner<F, Fut>(&self, operation: &str, meta: JobMeta, context: StartContext, pre_admit: bool, run: F) -> Result<StartedJob, String>
     where
         F: FnOnce(Arc<JobHandle>, NotifyContext) -> Fut + Send + 'static,
         Fut: Future<Output = Result<Option<WorkerResult>, String>> + Send + 'static,
@@ -277,13 +277,15 @@ impl JobStarter {
                         let admitted_at_ms = job.snapshot().map(|s| s.started_ms.max(0) as u64).unwrap_or(0);
                         Self::build_provenance(
                             prov,
-                            &id,
-                            &operation_for_run,
-                            agent_label_for_run.clone(),
-                            origin,
-                            &ctx_for_run,
-                            session_for_run,
-                            admitted_at_ms,
+                            ProvenanceInput {
+                                task_id: &id,
+                                operation: &operation_for_run,
+                                label: agent_label_for_run.clone(),
+                                origin_thread: origin,
+                                context: &ctx_for_run,
+                                worker_session_id: session_for_run,
+                                admitted_at_ms,
+                            },
                         )
                     });
                     if pre_admit && let Some(rec) = record.clone() {

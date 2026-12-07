@@ -225,12 +225,12 @@ const WORKFLOW_KEYS: [&str; 4] = ["workflow", "orchestrationMode", "pendingWorkf
 pub(crate) fn strip_ephemeral_approval_media(params: &mut Value) {
     fn strip_media_fields(value: Option<&mut Value>) {
         let Some(Value::Object(map)) = value else { return };
-        map.remove("snapshot");
-        map.remove("favicon");
+        map.shift_remove("snapshot");
+        map.shift_remove("favicon");
         if let Some(Value::Array(files)) = map.get_mut("files") {
             for file in files {
                 if let Value::Object(entry) = file {
-                    entry.remove("thumbnail");
+                    entry.shift_remove("thumbnail");
                 }
             }
         }
@@ -4611,7 +4611,7 @@ impl SessionActor {
                     body.insert("changes".into(), val);
                 }
                 None => {
-                    body.remove("changes");
+                    body.shift_remove("changes");
                 }
             }
             let next = Value::Object(body);

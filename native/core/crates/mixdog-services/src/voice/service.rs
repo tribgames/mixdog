@@ -824,9 +824,7 @@ mod tests {
                 _: &std::path::Path,
                 _: &std::path::Path,
                 _: &std::path::Path,
-                _: u32,
-                _: u32,
-                _: usize,
+                _: crate::voice::pipeline::WavSpec,
                 _: &CancellationToken,
             ) -> Result<(), VoiceError> {
                 Err(VoiceError::conversion_failed("ffmpeg exit 1"))

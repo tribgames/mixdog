@@ -495,12 +495,10 @@ impl AudioTools for ProcessAudioTools {
         ffmpeg: &Path,
         audio: &Path,
         wav: &Path,
-        sample_rate: u32,
-        channels: u32,
-        threads: usize,
+        spec: super::pipeline::WavSpec,
         cancel: &CancellationToken,
     ) -> Result<(), VoiceError> {
-        self.convert_to_wav_inner(ffmpeg, audio, wav, sample_rate, channels, threads, cancel, FFMPEG_SILENCE_TIMEOUT, &Liveness::noop()).await
+        self.convert_to_wav_inner(ffmpeg, audio, wav, spec.sample_rate, spec.channels, spec.threads, cancel, FFMPEG_SILENCE_TIMEOUT, &Liveness::noop()).await
     }
 
     async fn convert_to_wav_with_liveness(
@@ -508,13 +506,11 @@ impl AudioTools for ProcessAudioTools {
         ffmpeg: &Path,
         audio: &Path,
         wav: &Path,
-        sample_rate: u32,
-        channels: u32,
-        threads: usize,
+        spec: super::pipeline::WavSpec,
         cancel: &CancellationToken,
         liveness: &Liveness,
     ) -> Result<(), VoiceError> {
-        self.convert_to_wav_inner(ffmpeg, audio, wav, sample_rate, channels, threads, cancel, FFMPEG_SILENCE_TIMEOUT, liveness).await
+        self.convert_to_wav_inner(ffmpeg, audio, wav, spec.sample_rate, spec.channels, spec.threads, cancel, FFMPEG_SILENCE_TIMEOUT, liveness).await
     }
 
     async fn probe_duration_sec(&self, audio: &Path, cancel: &CancellationToken) -> Option<f64> {
@@ -992,7 +988,17 @@ mod tests {
         std::fs::write(&audio, b"webm").unwrap();
         let (silent_live, silent_rx) = Liveness::new();
         let cancel = CancellationToken::new();
-        let err = tools.convert_to_wav_with_liveness(Path::new("ffmpeg"), &audio, &wav, 16_000, 1, 1, &cancel, &silent_live).await.unwrap_err();
+        let err = tools
+            .convert_to_wav_with_liveness(
+                Path::new("ffmpeg"),
+                &audio,
+                &wav,
+                crate::voice::pipeline::WavSpec { sample_rate: 16_000, channels: 1, threads: 1 },
+                &cancel,
+                &silent_live,
+            )
+            .await
+            .unwrap_err();
         assert_eq!(err.code, VoiceErrorCode::TimedOut);
         assert_eq!(*silent_rx.borrow(), 0, "silent ffmpeg must emit no liveness pulses");
         assert!(manager.servers.lock().unwrap().is_empty(), "timed-out ffmpeg child must be killed");
@@ -1006,7 +1012,16 @@ mod tests {
             let cancel = cancel.clone();
             async move {
                 let tools = ProcessAudioTools(Processes::new(manager, mixdog_rt::testing::tokens().durability_io));
-                tools.convert_to_wav_with_liveness(Path::new("ffmpeg"), &audio, &wav, 16_000, 1, 1, &cancel, &active_live).await
+                tools
+                    .convert_to_wav_with_liveness(
+                        Path::new("ffmpeg"),
+                        &audio,
+                        &wav,
+                        crate::voice::pipeline::WavSpec { sample_rate: 16_000, channels: 1, threads: 1 },
+                        &cancel,
+                        &active_live,
+                    )
+                    .await
             }
         });
         while manager.servers.lock().unwrap().is_empty() {
@@ -1051,7 +1066,17 @@ mod tests {
             let cancel = cancel.clone();
             let audio = audio.clone();
             let wav = wav.clone();
-            async move { tools.convert_to_wav(Path::new("ffmpeg"), &audio, &wav, 16_000, 1, 1, &cancel).await }
+            async move {
+                tools
+                    .convert_to_wav(
+                        Path::new("ffmpeg"),
+                        &audio,
+                        &wav,
+                        crate::voice::pipeline::WavSpec { sample_rate: 16_000, channels: 1, threads: 1 },
+                        &cancel,
+                    )
+                    .await
+            }
         });
         while manager.time_limits.lock().unwrap().is_empty() {
             tokio::task::yield_now().await;

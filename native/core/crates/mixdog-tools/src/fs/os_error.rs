@@ -84,7 +84,7 @@ pub(super) fn write_message(error: &FsError, target: &Path) -> String {
             None => text,
         }
     };
-    match &error.step {
+    match error.step.as_deref() {
         Some(FsStep::Open { path }) => fs_message(error, "open", path.as_path()),
         Some(FsStep::Write) => message(kind_parts(&error.kind), "write", None),
         Some(FsStep::Fsync) => message(kind_parts(&error.kind), "fsync", None),

@@ -264,6 +264,7 @@ async fn background_work(
 // The publish retry is a poll interval, not a Node timer a replay orders: on a virtual clock it must wake once per advance as tokio's sleep did,
 // not stop the clock's driver at every retry deadline.
 #[allow(clippy::disallowed_methods, reason = "the retry of a failed publish is not a timer of Node's lists; a replay's clock must not stop at each retry")]
+#[allow(clippy::too_many_arguments, reason = "one consumer, its sources and sinks as `consume` holds them")]
 async fn thread_sections(
     mut strips: watch::Receiver<ThreadStrips>,
     mut delivered_updates: watch::Receiver<u64>,
@@ -821,7 +822,7 @@ mod tests {
         }
 
         async fn wait_strip(&mut self, pred: impl Fn(&serde_json::Value) -> bool) -> serde_json::Value {
-            tokio::time::timeout(Duration::from_secs(5), async {
+            mixdog_rt::time::timeout(Duration::from_secs(5), async {
                 loop {
                     let strip = self.published_rx.recv().await.expect("strip publisher channel open");
                     if pred(&strip) {
@@ -858,7 +859,7 @@ mod tests {
         h.shell_tool.call(&h.tool_ctx("del1"), serde_json::json!({"command": "echo one", "background": true})).await.unwrap();
         assert!(h.exec.runtime.get(&ThreadId::from("t1"), "task-del1").is_some(), "del1 promoted to background");
         h.controlled_processes.finish("task-del1");
-        let (tid1, reply1) = tokio::time::timeout(Duration::from_secs(5), h.delivery_rx.recv()).await.expect("completions receives del1").unwrap();
+        let (tid1, reply1) = mixdog_rt::time::timeout(Duration::from_secs(5), h.delivery_rx.recv()).await.expect("completions receives del1").unwrap();
         assert_eq!(tid1, "task-del1");
         let strip1 = h.wait_strip(|s| find_finished(s, "task-del1").is_some()).await;
         let row1 = find_finished(&strip1, "task-del1").unwrap();
@@ -867,7 +868,7 @@ mod tests {
 
         // Arrival flips delivered and pushes a new strip without polling.
         reply1.send(true).unwrap();
-        let delivered1 = tokio::time::timeout(Duration::from_secs(5), h.delivered_id_rx.recv()).await.expect("delivered id sent").unwrap();
+        let delivered1 = mixdog_rt::time::timeout(Duration::from_secs(5), h.delivered_id_rx.recv()).await.expect("delivered id sent").unwrap();
         assert_eq!(delivered1, "task-del1");
         let strip1_delivered = h.wait_strip(|s| find_finished(s, "task-del1").is_some_and(|row| row_delivered(&row))).await;
         assert_eq!(find_finished(&strip1_delivered, "task-del1").unwrap()["delivered"], serde_json::json!(true));
@@ -876,7 +877,7 @@ mod tests {
         h.shell_tool.call(&h.tool_ctx("del2"), serde_json::json!({"command": "echo two", "background": true})).await.unwrap();
         assert!(h.exec.runtime.get(&ThreadId::from("t1"), "task-del2").is_some(), "del2 promoted to background");
         h.controlled_processes.finish("task-del2");
-        let (tid2, reply2) = tokio::time::timeout(Duration::from_secs(5), h.delivery_rx.recv()).await.expect("completions receives del2").unwrap();
+        let (tid2, reply2) = mixdog_rt::time::timeout(Duration::from_secs(5), h.delivery_rx.recv()).await.expect("completions receives del2").unwrap();
         assert_eq!(tid2, "task-del2");
         reply2.send(false).unwrap();
 
@@ -884,7 +885,7 @@ mod tests {
         h.shell_tool.call(&h.tool_ctx("del3"), serde_json::json!({"command": "echo three", "background": true})).await.unwrap();
         assert!(h.exec.runtime.get(&ThreadId::from("t1"), "task-del3").is_some(), "del3 promoted to background");
         h.controlled_processes.finish("task-del3");
-        let (tid3, reply3) = tokio::time::timeout(Duration::from_secs(5), h.delivery_rx.recv()).await.expect("completions receives del3").unwrap();
+        let (tid3, reply3) = mixdog_rt::time::timeout(Duration::from_secs(5), h.delivery_rx.recv()).await.expect("completions receives del3").unwrap();
         assert_eq!(tid3, "task-del3");
         assert!(!h.shells.is_delivered("task-del2"), "refused delivery must stay undelivered");
         assert!(h.delivered_id_rx.try_recv().is_err(), "refused delivery must not notify background_work");
@@ -909,7 +910,7 @@ mod tests {
         h.shell_tool.call(&h.tool_ctx("ref1"), serde_json::json!({"command": "echo gone", "background": true})).await.unwrap();
         h.controlled_processes.finish("task-ref1");
 
-        let (tid, reply) = tokio::time::timeout(Duration::from_secs(5), h.delivery_rx.recv()).await.expect("completions receives ref1").unwrap();
+        let (tid, reply) = mixdog_rt::time::timeout(Duration::from_secs(5), h.delivery_rx.recv()).await.expect("completions receives ref1").unwrap();
         assert_eq!(tid, "task-ref1");
         let strip_pending = h.wait_strip(|s| find_finished(s, "task-ref1").is_some()).await;
         let row_pending = find_finished(&strip_pending, "task-ref1").unwrap();
@@ -1004,7 +1005,7 @@ mod tests {
             );
         });
 
-        let strip = tokio::time::timeout(Duration::from_secs(5), published_rx.recv()).await.expect("strip publish must not deadlock").unwrap();
+        let strip = mixdog_rt::time::timeout(Duration::from_secs(5), published_rx.recv()).await.expect("strip publish must not deadlock").unwrap();
         assert!(find_finished(&strip, "task-deadlock").is_some());
         assert!(probed.load(Ordering::SeqCst), "delivery callback must have run");
         assert!(!blocked.load(Ordering::SeqCst), "thread_sections must drop the strips watch read lock before calling is_delivered");
@@ -1166,13 +1167,13 @@ mod tests {
         });
 
         // 5. The seeded session view must receive the authoritative empty strip, then the watch entry is pruned.
-        let cleared = tokio::time::timeout(Duration::from_secs(5), updates_rx.recv()).await.expect("seeded view must receive empty update").unwrap();
+        let cleared = mixdog_rt::time::timeout(Duration::from_secs(5), updates_rx.recv()).await.expect("seeded view must receive empty update").unwrap();
         assert_eq!(cleared["count"], serde_json::json!(0));
         assert_eq!(cleared["jobs"], serde_json::json!([]));
         assert_eq!(cleared["finished"], serde_json::json!([]));
         assert_eq!(view.strip.lock().unwrap()["count"], serde_json::json!(0));
 
-        let (pruned_thread, pruned_gen) = tokio::time::timeout(Duration::from_secs(5), pruned_rx.recv()).await.expect("empty entry pruned").unwrap();
+        let (pruned_thread, pruned_gen) = mixdog_rt::time::timeout(Duration::from_secs(5), pruned_rx.recv()).await.expect("empty entry pruned").unwrap();
         assert_eq!((pruned_thread.as_str(), pruned_gen), ("t1", batch2.generation));
         assert!(strips_tx.borrow().is_empty(), "empty watch entry must be pruned once published");
 
@@ -1234,12 +1235,13 @@ mod tests {
                 Ok(false)
             }
         }
+        type Gate = (Arc<AtomicBool>, watch::Sender<bool>);
         struct ControlledSurvivors {
-            gates: Mutex<HashMap<String, (Arc<AtomicBool>, watch::Sender<bool>)>>,
+            gates: Mutex<HashMap<String, Gate>>,
             watching_tx: mpsc::UnboundedSender<String>,
         }
         impl ControlledSurvivors {
-            fn arm(&self, task_id: &str) -> (Arc<AtomicBool>, watch::Sender<bool>) {
+            fn arm(&self, task_id: &str) -> Gate {
                 let alive = Arc::new(AtomicBool::new(true));
                 let (gone_tx, _) = watch::channel(false);
                 self.gates.lock().unwrap().insert(task_id.to_owned(), (alive.clone(), gone_tx.clone()));
@@ -1334,10 +1336,10 @@ mod tests {
         shell_tool.call(&make_ctx("surv-ok"), serde_json::json!({ "command": "echo one", "background": true })).await.unwrap();
         controlled_processes.finish("task-surv-ok");
 
-        let (tid1, orig_ok_reply) = tokio::time::timeout(Duration::from_secs(5), delivery_rx.recv()).await.expect("orig completion arrived").unwrap();
+        let (tid1, orig_ok_reply) = mixdog_rt::time::timeout(Duration::from_secs(5), delivery_rx.recv()).await.expect("orig completion arrived").unwrap();
         assert_eq!(tid1, "task-surv-ok");
         // Wait until the survivor successor has replaced the original job in both jobs table and registry.
-        let watched1 = tokio::time::timeout(Duration::from_secs(5), watching_rx.recv()).await.expect("survivor watcher started").unwrap();
+        let watched1 = mixdog_rt::time::timeout(Duration::from_secs(5), watching_rx.recv()).await.expect("survivor watcher started").unwrap();
         assert_eq!(watched1, "task-surv-ok");
         assert!(runtime.get_by_id("task-surv-ok").is_some_and(|job| job.survivors));
 
@@ -1345,7 +1347,8 @@ mod tests {
         orig_ok_reply.send(true).unwrap();
         alive_ok.store(false, Ordering::SeqCst);
         gone_ok.send_replace(true);
-        let (tid1_surv, surv_ok_reply) = tokio::time::timeout(Duration::from_secs(5), delivery_rx.recv()).await.expect("survivor completion arrived").unwrap();
+        let (tid1_surv, surv_ok_reply) =
+            mixdog_rt::time::timeout(Duration::from_secs(5), delivery_rx.recv()).await.expect("survivor completion arrived").unwrap();
         assert_eq!(tid1_surv, "task-surv-ok");
 
         // By now `orig_ok_reply` has been processed, while `surv_ok_reply` is still pending: successor must remain undelivered.
@@ -1355,7 +1358,7 @@ mod tests {
 
         // Accepting the successor's own completion marks it delivered.
         surv_ok_reply.send(true).unwrap();
-        let delivered_id = tokio::time::timeout(Duration::from_secs(5), delivered_id_rx.recv()).await.expect("successor delivered").unwrap();
+        let delivered_id = mixdog_rt::time::timeout(Duration::from_secs(5), delivered_id_rx.recv()).await.expect("successor delivered").unwrap();
         assert_eq!(delivered_id, "task-surv-ok");
         assert!(shells.is_delivered("task-surv-ok"));
 
@@ -1364,9 +1367,9 @@ mod tests {
         shell_tool.call(&make_ctx("surv-ref"), serde_json::json!({ "command": "echo two", "background": true })).await.unwrap();
         controlled_processes.finish("task-surv-ref");
 
-        let (tid2, orig_ref_reply) = tokio::time::timeout(Duration::from_secs(5), delivery_rx.recv()).await.expect("orig2 completion arrived").unwrap();
+        let (tid2, orig_ref_reply) = mixdog_rt::time::timeout(Duration::from_secs(5), delivery_rx.recv()).await.expect("orig2 completion arrived").unwrap();
         assert_eq!(tid2, "task-surv-ref");
-        let watched2 = tokio::time::timeout(Duration::from_secs(5), watching_rx.recv()).await.expect("survivor2 watcher started").unwrap();
+        let watched2 = mixdog_rt::time::timeout(Duration::from_secs(5), watching_rx.recv()).await.expect("survivor2 watcher started").unwrap();
         assert_eq!(watched2, "task-surv-ref");
         assert!(runtime.get_by_id("task-surv-ref").is_some_and(|job| job.survivors));
 
@@ -1374,7 +1377,7 @@ mod tests {
         alive_ref.store(false, Ordering::SeqCst);
         gone_ref.send_replace(true);
         let (tid2_surv, surv_ref_reply) =
-            tokio::time::timeout(Duration::from_secs(5), delivery_rx.recv()).await.expect("survivor2 completion arrived").unwrap();
+            mixdog_rt::time::timeout(Duration::from_secs(5), delivery_rx.recv()).await.expect("survivor2 completion arrived").unwrap();
         assert_eq!(tid2_surv, "task-surv-ref");
 
         assert!(!shells.is_undeliverable("task-surv-ref"), "delayed refusal for old job must not mark successor undeliverable");
@@ -1384,7 +1387,7 @@ mod tests {
         let mut updates = shells.delivered_updates();
         let _ = updates.borrow_and_update();
         surv_ref_reply.send(false).unwrap();
-        tokio::time::timeout(Duration::from_secs(5), updates.changed()).await.expect("successor undeliverable notified").unwrap();
+        mixdog_rt::time::timeout(Duration::from_secs(5), updates.changed()).await.expect("successor undeliverable notified").unwrap();
         assert!(shells.is_undeliverable("task-surv-ref"));
         assert!(!shells.is_delivered("task-surv-ref"));
 

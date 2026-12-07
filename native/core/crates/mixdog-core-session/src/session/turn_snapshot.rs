@@ -115,9 +115,7 @@ impl TurnSnapshot {
         cancel: &Cancel,
         on_late: Option<Box<dyn FnOnce(String, mixdog_protocol::TurnEndChanges) + Send + 'static>>,
     ) -> Option<mixdog_protocol::TurnEndChanges> {
-        if self.inner.started.get().is_none() {
-            return None;
-        }
+        self.inner.started.get()?;
         let background = cancel.is_aborted();
         if background && self.inner.begin_state.compare_exchange(BEGIN_PENDING, BEGIN_SKIPPED, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
             return None;

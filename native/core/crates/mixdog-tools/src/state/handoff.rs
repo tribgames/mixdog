@@ -313,22 +313,23 @@ fn resolve_takeover_tab_from_list(list_text: &str, tab: &str) -> Option<String> 
 /// or overwriting fields already set.
 fn copy_page_card_fields(src: &Value, dst: &mut serde_json::Map<String, Value>, include_url: bool) {
     let Some(obj) = src.as_object() else { return };
-    if include_url && !dst.contains_key("url") {
-        if let Some(url) = obj.get("url").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
-            dst.insert("url".to_owned(), json!(url));
-        }
+    if include_url
+        && !dst.contains_key("url")
+        && let Some(url) = obj.get("url").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())
+    {
+        dst.insert("url".to_owned(), json!(url));
     }
     for key in ["pageTitle", "favicon"] {
-        if !dst.contains_key(key) {
-            if let Some(val) = obj.get(key).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
-                dst.insert(key.to_owned(), json!(val));
-            }
+        if !dst.contains_key(key)
+            && let Some(val) = obj.get(key).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())
+        {
+            dst.insert(key.to_owned(), json!(val));
         }
     }
-    if !dst.contains_key("snapshot") {
-        if let Some(snapshot) = obj.get("snapshot").filter(|v| v.is_object()) {
-            dst.insert("snapshot".to_owned(), snapshot.clone());
-        }
+    if !dst.contains_key("snapshot")
+        && let Some(snapshot) = obj.get("snapshot").filter(|v| v.is_object())
+    {
+        dst.insert("snapshot".to_owned(), snapshot.clone());
     }
 }
 

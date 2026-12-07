@@ -132,8 +132,10 @@ async fn record_with_modes(ctx: &ToolContext, changes: Vec<(CallChange, CallChan
 
 /// Captures OS permission bits of a regular file (`mode & 0o777` on Unix, `0o444`/`0o644` on Windows).
 pub(super) async fn file_mode(ctx: &ToolContext, abs: &AbsPath) -> Option<u32> {
+    use mixdog_rt::LaneToken;
     let path = abs.as_path().to_path_buf();
-    let meta = super::patch_guard::on_lane(ctx, move || std::fs::metadata(&path).ok()).await.ok().flatten()?;
+    let job = ctx.io.durability.submit_wait(&ctx.cancel, move |lane| mixdog_fsio::metadata(lane, &path).ok()).await.ok()?;
+    let meta = job.await.ok().flatten()?;
     if !meta.is_file() {
         return None;
     }
@@ -143,21 +145,28 @@ pub(super) async fn file_mode(ctx: &ToolContext, abs: &AbsPath) -> Option<u32> {
 /// Returns ancestor directories of `abs` that do not yet exist on disk, to be called right before
 /// `create_dir(..., true)` creates them.
 pub(super) async fn missing_ancestor_dirs(ctx: &ToolContext, abs: &AbsPath) -> Vec<String> {
+    use mixdog_rt::LaneToken;
     let path = abs.as_path().to_path_buf();
-    super::patch_guard::on_lane(ctx, move || {
-        let mut missing = Vec::new();
-        let mut cur = path.parent();
-        while let Some(dir) = cur {
-            if dir.exists() {
-                break;
+    let Ok(job) = ctx
+        .io
+        .durability
+        .submit_wait(&ctx.cancel, move |lane| {
+            let mut missing = Vec::new();
+            let mut cur = path.parent();
+            while let Some(dir) = cur {
+                if mixdog_fsio::exists(lane, dir).unwrap_or(false) {
+                    break;
+                }
+                missing.push(dir.to_string_lossy().into_owned());
+                cur = dir.parent();
             }
-            missing.push(dir.to_string_lossy().into_owned());
-            cur = dir.parent();
-        }
-        missing
-    })
-    .await
-    .unwrap_or_default()
+            missing
+        })
+        .await
+    else {
+        return Vec::new();
+    };
+    job.await.unwrap_or_default()
 }
 
 /// The call's card diff as the result's `uiDiff`, once.

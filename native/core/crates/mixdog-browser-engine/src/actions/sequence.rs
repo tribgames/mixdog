@@ -59,13 +59,13 @@ fn step_command_at(command: &Value, step: &Value, action: &str, index: Option<us
     out.insert("internalStep".to_string(), Value::Bool(true));
     out.shift_remove("_approvedStepKey");
     out.shift_remove("_approvedStepBinding");
-    if let Some(idx) = index {
-        if let Some(entry) = command.get("_approvedSequenceSteps").and_then(Value::as_array).and_then(|arr| arr.get(idx)) {
-            if entry.is_object() {
-                out.insert("_approvedStepBinding".to_string(), entry.clone());
-            } else if let Some(key) = entry.as_str() {
-                out.insert("_approvedStepKey".to_string(), Value::String(key.to_owned()));
-            }
+    if let Some(idx) = index
+        && let Some(entry) = command.get("_approvedSequenceSteps").and_then(Value::as_array).and_then(|arr| arr.get(idx))
+    {
+        if entry.is_object() {
+            out.insert("_approvedStepBinding".to_string(), entry.clone());
+        } else if let Some(key) = entry.as_str() {
+            out.insert("_approvedStepKey".to_string(), Value::String(key.to_owned()));
         }
     }
     if truthy(command.get("session_life")) {

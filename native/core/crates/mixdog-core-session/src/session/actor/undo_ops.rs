@@ -106,11 +106,12 @@ impl SessionActor {
         }
         let existing = pending_undo_from_header(&self.projected.header).or_else(|| pending_undo_from_header(&self.acked.header));
         if let Some(existing) = existing {
-            if existing.public.op_id == op_id && !is_blocking(&existing.public) {
-                if let Some(receipt) = existing.public.receipt {
-                    let _ = tx.send(Ok(UndoBeginOutcome::AlreadySettled(receipt)));
-                    return;
-                }
+            if existing.public.op_id == op_id
+                && !is_blocking(&existing.public)
+                && let Some(receipt) = existing.public.receipt
+            {
+                let _ = tx.send(Ok(UndoBeginOutcome::AlreadySettled(receipt)));
+                return;
             }
             if existing.public.op_id == op_id && existing.public.phase == mixdog_app_protocol::v2::thread::PendingUndoPhase::NeedsAttention {
                 if self.undo_in_flight {

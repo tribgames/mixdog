@@ -186,18 +186,14 @@ fn delivery_tag_from_input(input: &Value) -> Option<String> {
 fn prepend_delivery_tag_to_input(input: &Value, tag: &str) -> Value {
     let mut out = input.clone();
     if let Some(meta) = out.get_mut("meta").and_then(Value::as_object_mut) {
-        meta.remove("deliveryIds");
+        meta.shift_remove("deliveryIds");
     }
     match out.get_mut("content") {
-        Some(Value::String(text)) => {
-            if !text.is_empty() {
-                *text = format!("{tag}\n{text}");
-            }
+        Some(Value::String(text)) if !text.is_empty() => {
+            *text = format!("{tag}\n{text}");
         }
-        Some(Value::Array(parts)) => {
-            if !parts.is_empty() {
-                parts.insert(0, json!({ "type": "text", "text": tag }));
-            }
+        Some(Value::Array(parts)) if !parts.is_empty() => {
+            parts.insert(0, json!({ "type": "text", "text": tag }));
         }
         _ => {}
     }
@@ -238,14 +234,12 @@ pub(super) fn input_from_steers(steers: &[SteerInput], extras: &[String]) -> Val
                     parts.push(json!({ "type": "text", "text": rendered }));
                 }
             }
-            Value::Array(items) => {
-                if !items.is_empty() {
-                    all_text = false;
-                    if let Some(header) = header {
-                        parts.push(json!({ "type": "text", "text": header }));
-                    }
-                    parts.extend(items.iter().cloned());
+            Value::Array(items) if !items.is_empty() => {
+                all_text = false;
+                if let Some(header) = header {
+                    parts.push(json!({ "type": "text", "text": header }));
                 }
+                parts.extend(items.iter().cloned());
             }
             _ => {}
         }
@@ -1153,10 +1147,10 @@ fn prepare_outside_boxed(outside: Outside) -> Pin<Box<dyn Future<Output = Result
     Box::pin(prepare_outside(outside))
 }
 
+type NextOutsideTurn<'a> = Pin<Box<dyn Future<Output = Result<(OutsideTurn, Option<Snapshot>), RunOutcome>> + Send + 'a>>;
+
 #[inline(never)]
-fn next_outside_turn_boxed<'a>(
-    state: &'a mut PreparedOutside,
-) -> Pin<Box<dyn Future<Output = Result<(OutsideTurn, Option<Snapshot>), RunOutcome>> + Send + 'a>> {
+fn next_outside_turn_boxed<'a>(state: &'a mut PreparedOutside) -> NextOutsideTurn<'a> {
     Box::pin(next_outside_turn(state))
 }
 
@@ -1241,6 +1235,7 @@ pub(super) async fn drive_outside(outside: Outside) -> OutsideOutcome {
     OutsideOutcome::Done(finish_outside_turn_boxed(completion, outcome).await)
 }
 
+#[allow(clippy::result_large_err, reason = "the run's outcome, moved out once")]
 async fn prepare_outside(outside: Outside) -> Result<Box<PreparedOutside>, OutsideOutcome> {
     let Outside {
         parts,
@@ -1627,6 +1622,7 @@ async fn prepare_outside(outside: Outside) -> Result<Box<PreparedOutside>, Outsi
     }))
 }
 
+#[allow(clippy::result_large_err, reason = "the run's outcome, moved out once")]
 async fn next_outside_turn(state: &mut PreparedOutside) -> Result<(OutsideTurn, Option<Snapshot>), RunOutcome> {
     if state.completed_rounds > 0 {
         match refresh_continuation_header(state.parts.as_ref(), &state.thread, &state.round_header, &state.cancel).await {

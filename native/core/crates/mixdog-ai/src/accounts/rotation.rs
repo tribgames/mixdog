@@ -1093,10 +1093,18 @@ impl AccountRotation {
     }
 }
 
+struct Cancelled;
+
+impl From<Cancelled> for PoolError {
+    fn from(_: Cancelled) -> Self {
+        Self::of(Cause::Cancelled)
+    }
+}
+
 /// `read` unless the send is cancelled first: a roster read waits for room on its lane, a cancelled send does not.
-async fn unless_cancelled<T>(ctx: &SendContext, read: impl Future<Output = T>) -> Result<T, PoolError> {
+async fn unless_cancelled<T>(ctx: &SendContext, read: impl Future<Output = T>) -> Result<T, Cancelled> {
     tokio::select! {
-        () = ctx.cancel.cancelled() => Err(PoolError::of(Cause::Cancelled)),
+        () = ctx.cancel.cancelled() => Err(Cancelled),
         read = read => Ok(read),
     }
 }

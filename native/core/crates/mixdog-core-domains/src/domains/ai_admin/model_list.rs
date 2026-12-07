@@ -595,16 +595,16 @@ impl ModelListService {
 
     /// `providerModelsFromCacheRows`: availability applied at read time, then hydrated and sorted.
     pub fn from_cache_rows(&self, snapshot: &CatalogSnapshot, rows: &[Value]) -> Vec<Value> {
-        self.from_cache_rows_with_options(snapshot, rows, true)
+        self.cache_rows_with_options(snapshot, rows, true)
     }
 
     /// Web-search catalog hydration: ignores Main's `modelSettings` effort so each row's
     /// `resolvedEffort` matches what a pinned Web Search route with no effort sends.
     pub fn from_web_search_cache_rows(&self, snapshot: &CatalogSnapshot, rows: &[Value]) -> Vec<Value> {
-        self.from_cache_rows_with_options(snapshot, rows, false)
+        self.cache_rows_with_options(snapshot, rows, false)
     }
 
-    fn from_cache_rows_with_options(&self, snapshot: &CatalogSnapshot, rows: &[Value], include_saved_effort: bool) -> Vec<Value> {
+    fn cache_rows_with_options(&self, snapshot: &CatalogSnapshot, rows: &[Value], include_saved_effort: bool) -> Vec<Value> {
         let config = self.config.agent();
         let developer = config.get("developer").cloned().unwrap_or(Value::Null);
         let client_mode = model_proxy_client_mode(&|name| std::env::var(name).ok());

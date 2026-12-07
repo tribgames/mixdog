@@ -1080,7 +1080,7 @@ impl AgentSession {
                     Err(SteeringFault::Unknown)
                 }
             },
-            Err(Fault::Rpc(err)) if matches!(err.code, -32601 | -32602 | -32600) => {
+            Err(Fault::Rpc(err)) if matches!(err.code, -32602..=-32600) => {
                 let method_not_found = err.code == -32601;
                 if method_not_found {
                     self.disable_steering();

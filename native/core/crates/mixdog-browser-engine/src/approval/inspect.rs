@@ -283,11 +283,16 @@ pub async fn page_has_sensitive_snapshot_risk(
         if entry.frame_id.is_empty() {
             continue;
         }
-        if !sessions.contains_key(&entry.frame_id) {
-            order.push(entry.frame_id.clone());
-            sessions.insert(entry.frame_id, entry.session_id);
-        } else if entry.session_id.is_some() {
-            sessions.insert(entry.frame_id, entry.session_id);
+        match sessions.entry(entry.frame_id) {
+            std::collections::hash_map::Entry::Vacant(slot) => {
+                order.push(slot.key().clone());
+                slot.insert(entry.session_id);
+            }
+            std::collections::hash_map::Entry::Occupied(mut slot) => {
+                if entry.session_id.is_some() {
+                    slot.insert(entry.session_id);
+                }
+            }
         }
     }
     for child in child_sessions {
@@ -413,13 +418,11 @@ pub async fn inspect_step_targets(
             let Some(child_out) = eval_inspect_in_frame(host, page_id, &expression, frame, targets.len(), cancel).await else {
                 continue;
             };
-            for ((target, slot), candidate) in targets.iter().zip(results.iter_mut()).zip(child_out.into_iter()) {
+            for ((target, slot), candidate) in targets.iter().zip(results.iter_mut()).zip(child_out) {
                 if !needs_child(target, slot) {
                     continue;
                 }
-                if candidate.as_ref().is_some_and(|dom| dom.resolved) {
-                    *slot = candidate;
-                } else if candidate.as_ref().is_some_and(|dom| dom.in_iframe) && slot.is_none() {
+                if candidate.as_ref().is_some_and(|dom| dom.resolved || (dom.in_iframe && slot.is_none())) {
                     *slot = candidate;
                 }
             }

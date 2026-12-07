@@ -156,6 +156,8 @@ pub struct Failure {
     pub auth_required: bool,
 }
 
+type HubView = (HashMap<String, LiveServer>, HashMap<String, Failure>, HashSet<String>, HashSet<String>);
+
 /// A registered server's connection, as the status rows list it.
 #[derive(Clone, Debug)]
 pub struct LiveServer {
@@ -685,7 +687,7 @@ impl McpGlue {
 
     /// What the hub says per server name: the connected ones, the failed ones, and the enabled ones
     /// whose connect is still running.
-    fn hub_view(&self, catalog: &Catalog) -> (HashMap<String, LiveServer>, HashMap<String, Failure>, HashSet<String>, HashSet<String>) {
+    fn hub_view(&self, catalog: &Catalog) -> HubView {
         let mut live = HashMap::new();
         let mut failures = HashMap::new();
         let mut connecting = HashSet::new();
@@ -736,10 +738,10 @@ impl McpGlue {
                 continue;
             }
             let parent = self.live_server(name);
-            let (parent_live, parent_failure) = parent.as_ref().map(&one).unwrap_or((None, None));
+            let (parent_live, parent_failure) = parent.as_ref().map(one).unwrap_or((None, None));
             let mut merged = parent_live;
             let mut failed = Vec::new();
-            let mut any_starting = parent.as_ref().is_some_and(&is_starting);
+            let mut any_starting = parent.as_ref().is_some_and(is_starting);
             for account in &accounts {
                 let account_name = clean(&account["name"]);
                 let acct_enabled = account.get("enabled") != Some(&Value::Bool(false));

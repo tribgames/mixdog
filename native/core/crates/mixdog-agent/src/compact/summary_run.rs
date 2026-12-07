@@ -321,36 +321,38 @@ fn route_label(step: &str, provider: Option<&str>, model: &str) -> String {
     format!("{step}/{provider}/{model}")
 }
 
-fn log_summary_request(
-    session: Option<&str>,
-    step: &str,
-    provider: Option<&str>,
-    model: &str,
+struct SummaryRequestLog<'a> {
+    session: Option<&'a str>,
+    step: &'a str,
+    provider: Option<&'a str>,
+    model: &'a str,
     request: RequestKind,
     prompt_tokens: u64,
     call_budget: u64,
     input_budget: u64,
     window: Option<u64>,
-) {
-    match window {
+}
+
+fn log_summary_request(entry: SummaryRequestLog<'_>) {
+    match entry.window {
         Some(window) => mixdog_rt::turn_trace!(
             "[compact] summary-request session={} route={} request={} prompt_tokens={} call_budget={} input_budget={} window={}",
-            session_label(session),
-            route_label(step, provider, model),
-            request,
-            prompt_tokens,
-            call_budget,
-            input_budget,
+            session_label(entry.session),
+            route_label(entry.step, entry.provider, entry.model),
+            entry.request,
+            entry.prompt_tokens,
+            entry.call_budget,
+            entry.input_budget,
             window,
         ),
         None => mixdog_rt::turn_trace!(
             "[compact] summary-request session={} route={} request={} prompt_tokens={} call_budget={} input_budget={}",
-            session_label(session),
-            route_label(step, provider, model),
-            request,
-            prompt_tokens,
-            call_budget,
-            input_budget,
+            session_label(entry.session),
+            route_label(entry.step, entry.provider, entry.model),
+            entry.request,
+            entry.prompt_tokens,
+            entry.call_budget,
+            entry.input_budget,
         ),
     }
 }
@@ -667,17 +669,17 @@ async fn generate_fresh_handoff_summary_inner(
         }
         None => None,
     };
-    log_summary_request(
-        log.session,
-        log.step,
-        input.provider_name,
-        input.model,
-        RequestKind::Isolated,
+    log_summary_request(SummaryRequestLog {
+        session: log.session,
+        step: log.step,
+        provider: input.provider_name,
+        model: input.model,
+        request: RequestKind::Isolated,
         prompt_tokens,
-        b.call_budget,
-        b.input_budget,
-        window_bound.map(|wb| wb.window),
-    );
+        call_budget: b.call_budget,
+        input_budget: b.input_budget,
+        window: window_bound.map(|wb| wb.window),
+    });
     if omitted > 0 {
         mixdog_rt::turn_trace!(
             "[compact] summary-trimmed session={} route={} omitted_records={} of={}",
@@ -818,17 +820,17 @@ async fn summarize_on_shared_prefix_inner(
         return Ok(Forked::Fallback { reason: "window", spent: None, sent: false, message: None });
     }
     let fork_budget = window.saturating_sub(SUMMARY_OUTPUT_TOKENS);
-    log_summary_request(
+    log_summary_request(SummaryRequestLog {
         session,
-        route.step.name(),
-        Some(&route.provider_name),
-        &route.model,
-        RequestKind::Fork,
-        request.prompt_tokens,
-        fork_budget,
-        fork_budget,
-        Some(route.context_window),
-    );
+        step: route.step.name(),
+        provider: Some(&route.provider_name),
+        model: &route.model,
+        request: RequestKind::Fork,
+        prompt_tokens: request.prompt_tokens,
+        call_budget: fork_budget,
+        input_budget: fork_budget,
+        window: Some(route.context_window),
+    });
     let response = match fork.send(route).await {
         Ok(response) => response,
         Err(SummaryFailure::Aborted) => return Err(SummaryFailure::Aborted),

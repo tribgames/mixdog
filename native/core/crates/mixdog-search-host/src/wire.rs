@@ -453,7 +453,7 @@ impl Failure {
             FsErrorKind::Saturated => FailureKind::Saturated,
             FsErrorKind::CancelStalled { search, grace_ms } => FailureKind::CancelStalled { search: search.clone(), grace_ms: *grace_ms },
         };
-        let step = error.step.as_ref().map(|step| match step {
+        let step = error.step.as_deref().map(|step| match step {
             FsStep::Open { path } => Step::Open { path: WirePath::of(path) },
             FsStep::Write => Step::Write,
             FsStep::Fsync => Step::Fsync,
@@ -482,11 +482,11 @@ impl Failure {
         };
         let step = match self.step {
             None => None,
-            Some(Step::Open { path }) => Some(FsStep::Open { path: path.abs()? }),
-            Some(Step::Write) => Some(FsStep::Write),
-            Some(Step::Fsync) => Some(FsStep::Fsync),
-            Some(Step::Rename { from, to }) => Some(FsStep::Rename { from: from.abs()?, to: to.abs()? }),
-            Some(Step::Unlink) => Some(FsStep::Unlink),
+            Some(Step::Open { path }) => Some(Box::new(FsStep::Open { path: path.abs()? })),
+            Some(Step::Write) => Some(Box::new(FsStep::Write)),
+            Some(Step::Fsync) => Some(Box::new(FsStep::Fsync)),
+            Some(Step::Rename { from, to }) => Some(Box::new(FsStep::Rename { from: from.abs()?, to: to.abs()? })),
+            Some(Step::Unlink) => Some(Box::new(FsStep::Unlink)),
         };
         Ok(FsError { kind, path: self.path.map(WirePath::abs).transpose()?, step })
     }
@@ -594,7 +594,7 @@ mod tests {
         assert_eq!(item.read().unwrap(), Ok(Found::Entry(entry)));
         for kind in errors {
             for path in [None, Some(abs("root/c.txt"))] {
-                let error = FsError { kind: kind.clone(), path, step: Some(FsStep::Rename { from: abs("root/x"), to: abs("root/y") }) };
+                let error = FsError { kind: kind.clone(), path, step: Some(Box::new(FsStep::Rename { from: abs("root/x"), to: abs("root/y") })) };
                 let FromWorker::Item { item, .. } = read(Item::found(Err(error.clone()))) else { panic!() };
                 assert_eq!(item.read().unwrap(), Err(error));
             }

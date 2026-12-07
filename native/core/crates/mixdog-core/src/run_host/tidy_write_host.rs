@@ -89,17 +89,18 @@ impl WriteHost for ReviewedWriteHost {
         let mut with_modes = Vec::with_capacity(changes.len());
         for change in changes {
             let mode = match absolute(&change.full_path) {
-                Ok(abs) => self.files.stat(self.io.interactive, abs).await.ok().and_then(|st| {
+                Ok(abs) => {
+                    let stat = self.files.stat(self.io.interactive, abs).await.ok();
                     #[cfg(windows)]
                     {
-                        Some(mixdog_core_api::turn_review::windows_readonly_mode(st.readonly))
+                        stat.map(|st| mixdog_core_api::turn_review::windows_readonly_mode(st.readonly))
                     }
                     #[cfg(not(windows))]
                     {
-                        let _ = st;
+                        let _ = stat;
                         None
                     }
-                }),
+                }
                 Err(_) => None,
             };
             with_modes.push((

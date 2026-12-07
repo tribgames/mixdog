@@ -1087,7 +1087,7 @@ async fn serve_with_refusal(
                 Ok(opened) => opened,
                 Err(refusal) => {
                     drop(held);
-                    break refusal.into_turn_end(preset);
+                    break refusal.to_turn_end(preset);
                 }
             },
         };
@@ -1116,7 +1116,7 @@ async fn serve_with_refusal(
                     agents.abandon_shared(preset, &new_session.session_id);
                 }
                 agents.end_process(&thread);
-                break Refusal::Fault(fault).into_turn_end(preset);
+                break Refusal::Fault(fault).to_turn_end(preset);
             }
         }
         for path in &attached {
@@ -1277,6 +1277,7 @@ struct Begun {
 /// The start of a prompt's turn: the agent's process found or started, its session opened, its model chosen, and the
 /// prompt's blocks made, with the header change that records the session with the conversation once the prompt is
 /// sent (`None` when the record stands). `Err` is the end of a turn that never reached the agent.
+#[allow(clippy::result_large_err, reason = "the refused turn's end, moved out once")]
 async fn begin(
     agents: &Arc<Agents>,
     preset: &AgentPreset,
@@ -1287,7 +1288,7 @@ async fn begin(
     let TurnRequest { thread, mut cwd, stored, mut rules, input, conversation, attachments, last_context_tokens, context_window } = request;
     let refused = |refusal: Refusal| {
         let eligible = !matches!(refusal, Refusal::Closed);
-        (refusal.into_turn_end(preset), eligible)
+        (refusal.to_turn_end(preset), eligible)
     };
     // A model of another preset of the agent is never asked of this one: the route goes nowhere until it names that preset.
     if let Some((why, payload)) = agents.refuses_model_notice(preset, &context.model) {

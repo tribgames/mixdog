@@ -403,7 +403,7 @@ fn wedging_control_workers_inside_request_handlers_records_methods() {
         "params": {},
     }))
     .expect("app/subscribe request");
-    let _ = mixdog_rt::spawn("server.connection", TaskClass::Control, async move {
+    let _worker = mixdog_rt::spawn("server.connection", TaskClass::Control, async move {
         let _ = conn.on_message(subscribe);
     });
     entered_subscribe_rx.recv_timeout(Duration::from_secs(10)).expect("app/subscribe wedged worker 2");

@@ -49,6 +49,9 @@ use mixdog_protocol::ApprovalResolution;
 use mixdog_protocol::ThreadId;
 use mixdog_protocol::ToolCallId;
 use mixdog_rt::CancellationToken;
+use mixdog_rt::CpuInteractive;
+use mixdog_rt::InteractiveIo;
+use mixdog_rt::LaneToken;
 use serde_json::Value;
 use serde_json::json;
 
@@ -201,11 +204,12 @@ pub trait ApprovalSnapshotPort: Send + Sync {
 /// writing to the blob store) and crops them in memory off the async runtime threads.
 pub struct HostApprovalSnapshotCapturer {
     host: Arc<dyn BrowserHost>,
+    cpu: CpuInteractive,
 }
 
 impl HostApprovalSnapshotCapturer {
-    pub fn new(host: Arc<dyn BrowserHost>) -> Self {
-        Self { host }
+    pub fn new(host: Arc<dyn BrowserHost>, cpu: CpuInteractive) -> Self {
+        Self { host, cpu }
     }
 }
 
@@ -333,11 +337,14 @@ impl ApprovalSnapshotPort for HostApprovalSnapshotCapturer {
             Some(raw) => {
                 let target_rect = prompt.target_rect;
                 let viewport = prompt.viewport;
-                mixdog_rt::time::timeout(SNAPSHOT_TIMEOUT, tokio::task::spawn_blocking(move || crop_approval_snapshot_bytes(&raw, target_rect, viewport)))
-                    .await
-                    .ok()
-                    .and_then(Result::ok)
-                    .flatten()
+                let cpu = self.cpu;
+                mixdog_rt::time::timeout(SNAPSHOT_TIMEOUT, async {
+                    let job = cpu.submit_wait(&cancel, move |_| crop_approval_snapshot_bytes(&raw, target_rect, viewport)).await.ok()?;
+                    job.await.ok().flatten()
+                })
+                .await
+                .ok()
+                .flatten()
             }
             None => None,
         };
@@ -364,18 +371,36 @@ fn encode_upload_thumbnail_bytes(bytes: &[u8]) -> Option<String> {
     encode_rgb_jpeg_data_url(&thumb.to_rgb8(), UPLOAD_THUMB_JPEG_QUALITY, MAX_FAVICON_DATA_URL_CHARS)
 }
 
-/// Generates a compact in-memory JPEG thumbnail data URL for an image upload file off the async runtime
-/// threads via `spawn_blocking`. Never writes to disk; returns `None` for non-images, oversized files,
-/// or unreadable files.
-pub(crate) async fn create_upload_image_thumbnail(path: &Path, size: i64) -> Option<String> {
-    if size <= 0 || size > UPLOAD_THUMB_MAX_FILE_BYTES || !is_image_upload_path(path) {
+/// Generates a compact in-memory JPEG thumbnail data URL for an image upload file on the interactive
+/// I/O lane. Never writes to disk; returns `None` for non-images, oversized files, or unreadable files.
+pub(crate) async fn create_upload_image_thumbnail(io: Option<InteractiveIo>, path: PathBuf, size: i64) -> Option<String> {
+    if size <= 0 || size > UPLOAD_THUMB_MAX_FILE_BYTES || !is_image_upload_path(&path) {
         return None;
     }
-    let bytes = tokio::fs::read(path).await.ok()?;
-    if bytes.is_empty() || i64::try_from(bytes.len()).ok().is_none_or(|len| len > UPLOAD_THUMB_MAX_FILE_BYTES) {
-        return None;
+    let encode_with = |bytes: Vec<u8>| {
+        if bytes.is_empty() || i64::try_from(bytes.len()).ok().is_none_or(|len| len > UPLOAD_THUMB_MAX_FILE_BYTES) {
+            return None;
+        }
+        encode_upload_thumbnail_bytes(&bytes)
+    };
+    if let Some(io) = io {
+        let cancel = CancellationToken::new();
+        let job = io
+            .submit_wait(&cancel, move |lane| {
+                let bytes = mixdog_fsio::read(lane, &path).ok()?;
+                encode_with(bytes)
+            })
+            .await
+            .ok()?;
+        return job.await.ok().flatten();
     }
-    tokio::task::spawn_blocking(move || encode_upload_thumbnail_bytes(&bytes)).await.ok().flatten()
+    #[cfg(test)]
+    {
+        let bytes = mixdog_fsio::read(&mixdog_fsio::Unlaned, &path).ok()?;
+        encode_with(bytes)
+    }
+    #[cfg(not(test))]
+    None
 }
 
 /// Populates up to `max_files` upload thumbnails with bounded concurrency and a strict total deadline.
@@ -414,13 +439,13 @@ where
         }));
     }
     drop(tx);
-    let deadline = tokio::time::Instant::now() + budget;
+    let deadline = mixdog_rt::time::Instant::now() + budget;
     loop {
-        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        let remaining = deadline.saturating_duration_since(mixdog_rt::time::Instant::now());
         if remaining.is_zero() {
             break;
         }
-        match tokio::time::timeout(remaining, rx.recv()).await {
+        match mixdog_rt::time::timeout(remaining, rx.recv()).await {
             Ok(Some((idx, Some(thumb)))) => {
                 if let Some(file) = files.get_mut(idx) {
                     file.thumbnail = Some(thumb);
@@ -440,6 +465,7 @@ pub struct BrowserApprovals {
     store: Arc<dyn GrantStore>,
     context: Arc<dyn ApprovalContext>,
     files: Arc<dyn FilePort>,
+    io: Option<InteractiveIo>,
     snapshot_capturer: Option<Arc<dyn ApprovalSnapshotPort>>,
 }
 
@@ -590,10 +616,8 @@ impl ApprovalPort for BrowserApprovals {
         let owner = if core_run { facts.agent_id.trim().to_owned() } else { String::new() };
         let confirm = prompt.kinds.contains(&BrowserApprovalRememberKind::Confirm);
         let certain_payment = is_certain_payment(&prompt);
-        if core_run {
-            if let Some(outcome) = decide_unattended(&*self.store, &prompt, &owner).await {
-                return outcome;
-            }
+        if core_run && let Some(outcome) = decide_unattended(&*self.store, &prompt, &owner).await {
+            return outcome;
         }
         // Operator `confirm` in a run AND certain payments ask a person in EVERY session kind (even sessions
         // without an owning bot): no allowance, option or session kind may return Allow before this floor.
@@ -1970,7 +1994,12 @@ impl BrowserApprovals {
     }
 
     pub fn new_inner(store: Arc<dyn GrantStore>, context: Arc<dyn ApprovalContext>, files: Arc<dyn FilePort>) -> Self {
-        Self { store, context, files, snapshot_capturer: None }
+        Self { store, context, files, io: None, snapshot_capturer: None }
+    }
+
+    pub fn with_io_lane(mut self, io: InteractiveIo) -> Self {
+        self.io = Some(io);
+        self
     }
 
     pub fn with_snapshot_capturer(mut self, capturer: Arc<dyn ApprovalSnapshotPort>) -> Self {
@@ -2072,8 +2101,9 @@ impl BrowserApprovals {
                 None => None,
             };
             mark_outside(&mut files, cwd.as_deref(), downloads.as_deref());
-            populate_upload_thumbnails_with(&mut files, UPLOAD_THUMB_TOTAL_BUDGET, UPLOAD_THUMB_MAX_FILES, UPLOAD_THUMB_CONCURRENCY, |path, size| async move {
-                create_upload_image_thumbnail(&path, size).await
+            let io = self.io;
+            populate_upload_thumbnails_with(&mut files, UPLOAD_THUMB_TOTAL_BUDGET, UPLOAD_THUMB_MAX_FILES, UPLOAD_THUMB_CONCURRENCY, move |path, size| {
+                create_upload_image_thumbnail(io, path, size)
             })
             .await;
         }
@@ -2149,10 +2179,10 @@ impl BrowserApprovals {
             if !prompt.details.is_empty() {
                 map.insert("details".to_owned(), Value::String(prompt.details.clone()));
             }
-            if !prompt.steps.is_empty() {
-                if let Ok(steps_val) = serde_json::to_value(&prompt.steps) {
-                    map.insert("steps".to_owned(), steps_val);
-                }
+            if !prompt.steps.is_empty()
+                && let Ok(steps_val) = serde_json::to_value(&prompt.steps)
+            {
+                map.insert("steps".to_owned(), steps_val);
             }
             let safe_receiver = origin_of_url(&prompt.receiver_origin);
             if !safe_receiver.is_empty() && !map.contains_key("receiverOrigin") {

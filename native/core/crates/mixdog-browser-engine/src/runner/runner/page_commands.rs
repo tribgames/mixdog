@@ -658,7 +658,7 @@ impl PageCtx {
                     let mut cx = ActionContext { host: self.host(), page: self, command, cancel: &self.cancel, recovery, effect_baseline: baseline };
                     adopt_resolved_targets(&mut cx, &resolved);
                     if let Some(steps_mut) = command.get_mut("steps").and_then(Value::as_array_mut) {
-                        for ((idx, _), entry) in target_indices.into_iter().zip(resolved.into_iter()) {
+                        for ((idx, _), entry) in target_indices.into_iter().zip(resolved) {
                             if let Some(step_obj) = steps_mut.get_mut(idx).and_then(Value::as_object_mut) {
                                 step_obj.insert("ref".to_owned(), Value::String(entry.ref_id));
                             }
@@ -679,7 +679,7 @@ impl PageCtx {
                     let mut cx = ActionContext { host: self.host(), page: self, command, cancel: &self.cancel, recovery, effect_baseline: baseline };
                     adopt_resolved_targets(&mut cx, &resolved);
                     if let Some(fields_mut) = command.get_mut("fields").and_then(Value::as_array_mut) {
-                        for (field, entry) in fields_mut.iter_mut().zip(resolved.into_iter()) {
+                        for (field, entry) in fields_mut.iter_mut().zip(resolved) {
                             if let Some(obj) = field.as_object_mut() {
                                 obj.insert("ref".to_owned(), Value::String(entry.ref_id));
                             }
@@ -745,8 +745,8 @@ impl PageCtx {
         if action == Action::Upload && !internal && !truthy(command.get("ref")) {
             self.resolve_upload_target(&mut command, &mut recovery, &mut baseline).await?;
         }
-        let approved_step_binding = command.as_object_mut().and_then(|obj| obj.remove("_approvedStepBinding"));
-        let approved_step_key = command.as_object_mut().and_then(|obj| obj.remove("_approvedStepKey")).and_then(|val| val.as_str().map(str::to_owned));
+        let approved_step_binding = command.as_object_mut().and_then(|obj| obj.shift_remove("_approvedStepBinding"));
+        let approved_step_key = command.as_object_mut().and_then(|obj| obj.shift_remove("_approvedStepKey")).and_then(|val| val.as_str().map(str::to_owned));
         let approved = if internal {
             if let Some(binding_val) = approved_step_binding {
                 let expected_key = binding_val.get("key").and_then(Value::as_str).unwrap_or("");

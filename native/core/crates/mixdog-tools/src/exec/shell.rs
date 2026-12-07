@@ -1522,37 +1522,41 @@ fn shell_provenance_label(command: &str) -> Option<String> {
     Some(first.to_owned())
 }
 
-fn build_shell_provenance(
-    prov_store: Option<&dyn mixdog_core_api::work_provenance::WorkProvenance>,
-    ctx: &ToolContext,
-    task_id: &str,
-    operation: &str,
-    command: &str,
+struct ShellProvenanceSpec<'a> {
+    task_id: &'a str,
+    operation: &'a str,
+    command: &'a str,
     promoted: bool,
     state: mixdog_core_api::work_provenance::WorkState,
     admitted_at_ms: u64,
+}
+
+fn build_shell_provenance(
+    prov_store: Option<&dyn mixdog_core_api::work_provenance::WorkProvenance>,
+    ctx: &ToolContext,
+    spec: ShellProvenanceSpec<'_>,
 ) -> mixdog_core_api::work_provenance::LaunchProvenance {
     let parent_task_id =
         ctx.options.parent_task_id.clone().or_else(|| prov_store.and_then(|p| p.parent_task_for_turn(ctx.thread_id.as_str(), ctx.turn_id.as_str())));
     mixdog_core_api::work_provenance::LaunchProvenance {
-        task_id: task_id.to_owned(),
+        task_id: spec.task_id.to_owned(),
         kind: mixdog_core_api::work_provenance::WorkKind::ShellJob,
         origin_thread: ctx.thread_id.as_str().to_owned(),
         turn_id: Some(ctx.turn_id.as_str().to_owned()),
         tool_call_id: Some(ctx.call_id.as_str().to_owned()),
         parent_task_id,
-        operation: Some(operation.to_owned()),
-        label: shell_provenance_label(command),
+        operation: Some(spec.operation.to_owned()),
+        label: shell_provenance_label(spec.command),
         worker_session_id: None,
         worker_turn_id: None,
         queued_id: None,
         owns_worker_session: false,
-        promoted,
+        promoted: spec.promoted,
         has_survivors: false,
         host_pid: std::process::id(),
         runtime_id: prov_store.map(|p| p.runtime_id().to_owned()).unwrap_or_default(),
-        state,
-        admitted_at_ms,
+        state: spec.state,
+        admitted_at_ms: spec.admitted_at_ms,
         settled_at_ms: None,
         completion_qid: None,
     }
@@ -1637,12 +1641,14 @@ impl ShellTool {
                     let rec = build_shell_provenance(
                         Some(prov.as_ref()),
                         ctx,
-                        &task_id,
-                        "shell-queued",
-                        &command,
-                        false,
-                        mixdog_core_api::work_provenance::WorkState::Admitted,
-                        runtime.now_ms(),
+                        ShellProvenanceSpec {
+                            task_id: &task_id,
+                            operation: "shell-queued",
+                            command: &command,
+                            promoted: false,
+                            state: mixdog_core_api::work_provenance::WorkState::Admitted,
+                            admitted_at_ms: runtime.now_ms(),
+                        },
                     );
                     if let Err(error) = prov.admit(rec.clone()).await {
                         if let Some(path) = hoist_path {
@@ -1750,12 +1756,14 @@ impl ShellTool {
                 let rec = build_shell_provenance(
                     Some(prov),
                     ctx,
-                    &task_id,
-                    "shell-bg",
-                    &command,
-                    false,
-                    mixdog_core_api::work_provenance::WorkState::Admitted,
-                    runtime.now_ms(),
+                    ShellProvenanceSpec {
+                        task_id: &task_id,
+                        operation: "shell-bg",
+                        command: &command,
+                        promoted: false,
+                        state: mixdog_core_api::work_provenance::WorkState::Admitted,
+                        admitted_at_ms: runtime.now_ms(),
+                    },
                 );
                 if let Err(error) = prov.admit(rec.clone()).await {
                     for path in hoist_path.iter().chain(tee_path.iter()) {
@@ -1805,12 +1813,14 @@ impl ShellTool {
                     job.set_provenance(build_shell_provenance(
                         Some(prov),
                         ctx,
-                        &job.id,
-                        "shell",
-                        &command,
-                        false,
-                        mixdog_core_api::work_provenance::WorkState::Admitted,
-                        job.started_ms,
+                        ShellProvenanceSpec {
+                            task_id: &job.id,
+                            operation: "shell",
+                            command: &command,
+                            promoted: false,
+                            state: mixdog_core_api::work_provenance::WorkState::Admitted,
+                            admitted_at_ms: job.started_ms,
+                        },
                     ));
                 }
                 job
@@ -1937,12 +1947,14 @@ impl ShellTool {
                 build_shell_provenance(
                     Some(prov.as_ref()),
                     ctx,
-                    &job.id,
-                    "shell",
-                    &command,
-                    true,
-                    mixdog_core_api::work_provenance::WorkState::Running,
-                    promoted,
+                    ShellProvenanceSpec {
+                        task_id: &job.id,
+                        operation: "shell",
+                        command: &command,
+                        promoted: true,
+                        state: mixdog_core_api::work_provenance::WorkState::Running,
+                        admitted_at_ms: promoted,
+                    },
                 )
             });
             promoted_prov.promoted = true;

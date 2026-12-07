@@ -252,7 +252,7 @@ pub fn is_enter_key(raw: &str) -> bool {
     if trimmed.is_empty() || trimmed.ends_with('+') {
         return false;
     }
-    let last = trimmed.split('+').map(js_trim).filter(|part| !part.is_empty()).next_back().unwrap_or("");
+    let last = trimmed.split('+').map(js_trim).rfind(|part| !part.is_empty()).unwrap_or("");
     matches!(js_to_lowercase(last).as_str(), "enter" | "return" | "numpadenter")
 }
 
@@ -344,10 +344,11 @@ pub fn step_probes_payment(step: &StepFacts) -> bool {
         }
         return step.target_role.eq_ignore_ascii_case("button");
     }
-    if action == "press" && is_space_key(&step.key) {
-        if let Some(dom) = step.dom.as_ref() {
-            return dom.is_button_like || dom.role.eq_ignore_ascii_case("button") || dom.unresolved || dom.in_iframe;
-        }
+    if action == "press"
+        && is_space_key(&step.key)
+        && let Some(dom) = step.dom.as_ref()
+    {
+        return dom.is_button_like || dom.role.eq_ignore_ascii_case("button") || dom.unresolved || dom.in_iframe;
     }
     false
 }
@@ -653,7 +654,7 @@ fn is_low_risk_step(step: &StepFacts) -> bool {
         return false;
     }
     let action = normalized_action(&step.action);
-    approval_rules().low_risk_step_actions.iter().any(|name| *name == action)
+    approval_rules().low_risk_step_actions.contains(&action)
 }
 
 fn summarize_step(step: &StepFacts) -> ApprovalStepSummary {
@@ -910,17 +911,16 @@ fn canonical_host_port(raw_host: &str) -> String {
         return String::new();
     }
     let worth_url_parse = trimmed.contains(['.', ':', '[', ']']) || !trimmed.is_ascii() || trimmed.eq_ignore_ascii_case("localhost");
-    if worth_url_parse {
-        if let Ok(parsed) = url::Url::parse(&format!("http://{trimmed}")) {
-            if let Some(host) = parsed.host_str() {
-                let host_lower = host.to_ascii_lowercase();
-                let port = match parsed.port() {
-                    Some(p) if p != 80 && p != 443 => format!(":{p}"),
-                    _ => String::new(),
-                };
-                return format!("{host_lower}{port}");
-            }
-        }
+    if worth_url_parse
+        && let Ok(parsed) = url::Url::parse(&format!("http://{trimmed}"))
+        && let Some(host) = parsed.host_str()
+    {
+        let host_lower = host.to_ascii_lowercase();
+        let port = match parsed.port() {
+            Some(p) if p != 80 && p != 443 => format!(":{p}"),
+            _ => String::new(),
+        };
+        return format!("{host_lower}{port}");
     }
     let host_lower = trimmed.to_ascii_lowercase();
     host_lower.strip_suffix(":80").or_else(|| host_lower.strip_suffix(":443")).unwrap_or(&host_lower).to_owned()
@@ -988,10 +988,12 @@ fn looks_like_truncated_url(trimmed: &str, left: &str, right: &str) -> bool {
     if trimmed.chars().any(char::is_whitespace) {
         return false;
     }
-    if let Some(idx) = left.find("://") {
-        if idx > 0 && left[..idx].bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.')) && !left[idx + 3..].is_empty() {
-            return true;
-        }
+    if let Some(idx) = left.find("://")
+        && idx > 0
+        && left[..idx].bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
+        && !left[idx + 3..].is_empty()
+    {
+        return true;
     }
     let no_auth = strip_scheme_and_auth(left);
     let Some(sep) = no_auth.find(['/', '?', '#']) else {

@@ -778,7 +778,7 @@ impl Steps for ManagedVoiceInstaller {
         })
         .to_string();
         let manifest_path = staging.join(super::runtime::INSTALLED_MANIFEST_FILE);
-        fs(self.parts.durability, move || std::fs::write(&manifest_path, manifest_bytes)).await?.map_err(|e| e.to_string())?;
+        with_proof!(self, move |proof| mixdog_fsio::write(proof, &manifest_path, manifest_bytes))?.map_err(|e| e.to_string())?;
         let (active_dir, root_owned) = (root.join(active_name), root.to_owned());
         self.publish(staging.to_owned(), active_dir, root_owned, active_name.to_owned()).await?;
         mixdog_rt::node_stderr!("[voice-runtime] whisper-{} variant={id} ready at {}", text(&self.parts.manifest, "version"), root.join(active_name).display());

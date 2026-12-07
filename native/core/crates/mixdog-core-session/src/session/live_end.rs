@@ -317,6 +317,7 @@ impl LiveCounts {
     }
 }
 
+#[allow(clippy::too_many_arguments, reason = "the turn's end row, each part as the caller holds it")]
 pub(crate) fn live_end_row(
     counts: &LiveCounts,
     facts: &Facts<'_>,

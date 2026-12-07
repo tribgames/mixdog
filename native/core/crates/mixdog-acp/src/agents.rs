@@ -223,7 +223,7 @@ impl Refusal {
     }
 
     /// Converts this refusal into a typed [`crate::turn::TurnEnd::Failed`] keeping both the auth code and raw cause.
-    pub(crate) fn into_turn_end(&self, preset: &AgentPreset) -> crate::turn::TurnEnd {
+    pub(crate) fn to_turn_end(&self, preset: &AgentPreset) -> crate::turn::TurnEnd {
         crate::turn::TurnEnd::Failed {
             message: self.message(preset),
             code: self.signed_out().then_some(AUTH_REQUIRED),

@@ -735,6 +735,7 @@ fn anchor_valid(w: &Window, anchor: &str, exact: bool) -> bool {
     !(w.named > 1 && (exact || displayed_id(&w.rows[at].0) != anchor))
 }
 
+#[allow(clippy::large_enum_variant, reason = "a short-lived step of one page walk")]
 enum WalkStep {
     Window(Window),
     Unplaced,

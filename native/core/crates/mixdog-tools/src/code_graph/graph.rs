@@ -818,6 +818,9 @@ fn ignored_names_digest(names: &mut [Vec<u8>]) -> Option<[u8; 32]> {
     Some(hasher.finalize().into())
 }
 
+/// `(abs_dir, rel_dir, ignored_digest)` for one non-ignored directory visited under `root`.
+type DirDigestEntry = (PathBuf, String, Option<[u8; 32]>);
+
 /// Snapshot of the non-ignored directory set and ignore files discovered by a full inventory walk,
 /// allowing subsequent warm reconciles to verify the entire tree via parallel `read_dir` without
 /// re-parsing `.gitignore` globs or allocating/sorting all file entries.
@@ -826,7 +829,7 @@ pub(super) struct DirSnapshot {
     /// (`""` for root). `ignored_digest` hashes the sorted basenames of classified regular files
     /// (`len <= MAX_FILE_BYTES`) directly inside the directory that were ignored during the walk,
     /// keeping snapshot memory O(visited dirs) regardless of ignored-file count.
-    dirs: Box<[(PathBuf, String, Option<[u8; 32]>)]>,
+    dirs: Box<[DirDigestEntry]>,
     /// All child directory paths (both visited and ignored/excluded) observed directly under `dirs`.
     known_subdirs: HashSet<PathBuf>,
     /// Ignore-rule files (`.gitignore`, `.ignore`, `.rgignore`, `.git/info/exclude`) and their `(size, mtime_ns)`.

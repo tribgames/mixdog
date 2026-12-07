@@ -83,13 +83,16 @@ fn sanitize_snapshot(value: Option<&Value>) -> Option<Value> {
         let by = box_obj.get("y").and_then(Value::as_u64);
         let bw = box_obj.get("width").and_then(Value::as_u64);
         let bh = box_obj.get("height").and_then(Value::as_u64);
-        if let (Some(x), Some(y), Some(w), Some(h)) = (bx, by, bw, bh) {
-            if w > 0 && h > 0 && x < width && y < height {
-                let cw = w.min(width - x);
-                let ch = h.min(height - y);
-                if cw > 0 && ch > 0 {
-                    out.insert("targetBox".into(), json!({ "x": x, "y": y, "width": cw, "height": ch }));
-                }
+        if let (Some(x), Some(y), Some(w), Some(h)) = (bx, by, bw, bh)
+            && w > 0
+            && h > 0
+            && x < width
+            && y < height
+        {
+            let cw = w.min(width - x);
+            let ch = h.min(height - y);
+            if cw > 0 && ch > 0 {
+                out.insert("targetBox".into(), json!({ "x": x, "y": y, "width": cw, "height": ch }));
             }
         }
     }
@@ -367,10 +370,10 @@ fn add_takeover_fields(input: &Obj, fields: &mut Obj) {
         shown.insert("purpose".into(), json!("login"));
         shown.insert("url".into(), json!(page.url));
         shown.insert("origin".into(), json!(page.origin));
-    } else if surface == "browser" {
-        if let Some(url) = safe_browser_page_url(takeover.get("url")) {
-            shown.insert("url".into(), json!(url));
-        }
+    } else if surface == "browser"
+        && let Some(url) = safe_browser_page_url(takeover.get("url"))
+    {
+        shown.insert("url".into(), json!(url));
     }
     if surface == "browser" {
         add_page_card_fields(&takeover, &mut shown);

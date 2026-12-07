@@ -285,6 +285,7 @@ pub(crate) enum UndoBeginOutcome {
 }
 
 /// Outcome of atomically claiming explicit abandon rights on the session actor.
+#[allow(clippy::large_enum_variant, reason = "one reply per abandon request, moved out once")]
 pub(crate) enum UndoAbandonBeginOutcome {
     /// Claimed single-flight ownership to abandon this blocking undo.
     Claimed { durable: DurablePendingUndo, _clear_hold: ClearHold, _flight: UndoFlightGuard },
@@ -346,7 +347,7 @@ fn strip_receipt_restored_prompt_if_not_owner(receipt: &mut Value, viewer_device
         _ => false,
     };
     if should_strip {
-        obj.remove("restoredPrompt");
+        obj.shift_remove("restoredPrompt");
         true
     } else {
         false
@@ -1203,11 +1204,12 @@ impl SessionHandle {
         // 1. Check for idempotent replay or retry of an existing pending undo first.
         let initial_actor = self.undo_actor_snapshot().await?;
         if let Some(existing) = &initial_actor.pending_undo {
-            if existing.public.op_id == params.op_id && !is_blocking(&existing.public) {
-                if let Some(receipt) = &existing.public.receipt {
-                    let scoped = scope_response_for_device(receipt.clone(), viewer_device.as_deref());
-                    return Ok(Reply::Value(serde_json::to_value(scoped).expect("ThreadUndoResponse serializes")));
-                }
+            if existing.public.op_id == params.op_id
+                && !is_blocking(&existing.public)
+                && let Some(receipt) = &existing.public.receipt
+            {
+                let scoped = scope_response_for_device(receipt.clone(), viewer_device.as_deref());
+                return Ok(Reply::Value(serde_json::to_value(scoped).expect("ThreadUndoResponse serializes")));
             }
             if existing.public.op_id == params.op_id && existing.public.phase == PendingUndoPhase::NeedsAttention {
                 let (tx, rx) = oneshot::channel();
@@ -1938,11 +1940,8 @@ async fn abandon_explicit(
     if durable.public.mode == UndoMode::ConversationAndFiles {
         match deps.turn_review.rollback_undo_to_point(thread_id.as_str(), &op_id).await {
             Ok(outcome) => {
-                let stuck: Vec<String> = outcome
-                    .paths
-                    .iter()
-                    .filter_map(|p| matches!(p.status, UndoRollbackPathStatus::SkippedThirdVersion { .. }).then(|| p.path.clone()))
-                    .collect();
+                let stuck: Vec<String> =
+                    outcome.paths.iter().filter(|p| matches!(p.status, UndoRollbackPathStatus::SkippedThirdVersion { .. })).map(|p| p.path.clone()).collect();
                 if outcome.clean && stuck.is_empty() {
                     let resp = persist_abandoned_receipt(inbox, durable, UndoAbandonReason::UserAbandoned, None, Vec::new(), Vec::new()).await?;
                     match deps.turn_review.reclaim_undo_to_point(thread_id.as_str(), &op_id, UndoReclaimTarget::Restored).await {
@@ -2043,11 +2042,8 @@ async fn abandon_with_rollback(
     if durable.public.mode == UndoMode::ConversationAndFiles {
         match deps.turn_review.rollback_undo_to_point(thread_id.as_str(), &op_id).await {
             Ok(outcome) => {
-                let stuck: Vec<String> = outcome
-                    .paths
-                    .iter()
-                    .filter_map(|p| matches!(p.status, UndoRollbackPathStatus::SkippedThirdVersion { .. }).then(|| p.path.clone()))
-                    .collect();
+                let stuck: Vec<String> =
+                    outcome.paths.iter().filter(|p| matches!(p.status, UndoRollbackPathStatus::SkippedThirdVersion { .. })).map(|p| p.path.clone()).collect();
                 if outcome.clean && stuck.is_empty() {
                     maybe_crash_drive!(thread_id.as_str(), &op_id, AfterRollbackBeforeAbandonedReceipt);
                     let resp = persist_abandoned_receipt(inbox, durable, reason, detail, paths, refusals).await?;

@@ -2732,7 +2732,7 @@ mod tests {
         let name = "n".repeat(250);
         let target = dir.path().join(&name);
         let error = atomic_write(&target, b"x", &Expect::Nothing, None).unwrap_err();
-        let Some(FsStep::Open { path }) = &error.step else { panic!("{error:?}") };
+        let Some(FsStep::Open { path }) = error.step.as_deref() else { panic!("{error:?}") };
         let tmp_name = path.as_path().file_name().unwrap().to_string_lossy().into_owned();
         assert!(tmp_suffix_is_eight_hex(&tmp_name, &name), "{tmp_name}");
         assert!(!target.exists());
@@ -2748,7 +2748,7 @@ mod tests {
         let recorded = sleeps.clone();
         let _sleeper = publish_sleep::set(move |delay| recorded.lock().unwrap().push(delay));
         let error = atomic_write(&target, b"x", &Expect::Nothing, None).unwrap_err();
-        let Some(FsStep::Rename { from, to }) = &error.step else { panic!("{error:?}") };
+        let Some(FsStep::Rename { from, to }) = error.step.as_deref() else { panic!("{error:?}") };
         assert_eq!(to.as_path(), target);
         assert!(tmp_suffix_is_eight_hex(&from.as_path().file_name().unwrap().to_string_lossy(), "occupied"));
         assert!(!from.as_path().exists(), "the temp file is removed");

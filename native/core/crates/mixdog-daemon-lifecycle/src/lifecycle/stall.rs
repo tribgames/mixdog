@@ -299,6 +299,8 @@ struct SideEffectState {
     completed_seq: u64,
 }
 
+type LogSink = Arc<dyn Fn(&str) + Send + Sync>;
+
 /// Runs every shared-lock publication and diagnostic (`core.health`, `executors.diagnostics()` +
 /// `core.lane_health`, and `StallDescription`) off the monitor OS thread so a freeze holding any
 /// runtime or lane lock cannot stop the monitor from writing `stalled` / `longPoll` / `ending` or
@@ -310,7 +312,7 @@ fn run_side_effects(
     describing: Option<StallDescription>,
     file_lock: Arc<Mutex<()>>,
     diagnostics: PathBuf,
-    log_sink: Option<Arc<dyn Fn(&str) + Send + Sync>>,
+    log_sink: Option<LogSink>,
 ) {
     let mut lane_wedged: HashMap<&'static str, usize> = HashMap::new();
     loop {
@@ -428,7 +430,7 @@ pub struct StallReporter {
     /// and `StallDescription`).
     side_effects: Arc<(Mutex<SideEffectState>, Condvar)>,
     side_effects_started: AtomicBool,
-    log: Option<Arc<dyn Fn(&str) + Send + Sync>>,
+    log: Option<LogSink>,
     /// A stall this long ends the process (`None`: it is only reported).
     end_after: Option<Duration>,
 }
@@ -626,7 +628,7 @@ impl StallReporter {
         tracing::error!(runtime = tag, worker = poll.worker, task = poll.task, label = poll.label, elapsed_ms, "{line}");
     }
 
-    fn log_sink(&self) -> Option<Arc<dyn Fn(&str) + Send + Sync>> {
+    fn log_sink(&self) -> Option<LogSink> {
         self.log.clone().or_else(|| self.describing.as_ref().map(|description| description.spans.log_sink()))
     }
 

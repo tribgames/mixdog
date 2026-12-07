@@ -453,6 +453,7 @@ fn replacement_rows(context: &[(ItemId, Value)], output: &CompactOutput) -> (Vec
 impl HostManualCompaction {
     /// The manual pass over `snapshot`'s thread (`runSessionCompaction` with `force`), reading and committing through
     /// `transcript`.
+    #[allow(clippy::too_many_arguments, reason = "one pass, its pieces as the caller holds them")]
     pub(crate) async fn pass(
         &self,
         thread: &ThreadId,

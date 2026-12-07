@@ -477,6 +477,7 @@ pub struct StoredUndoRow {
 
 /// Resolution of a user-message position in [`StoredUndoRead`].
 #[derive(Debug, Clone)]
+#[allow(clippy::large_enum_variant, reason = "one read's answer, moved out once")]
 pub enum StoredUndoTarget {
     /// No live history row or pending queue entry matches the position.
     NotFound,

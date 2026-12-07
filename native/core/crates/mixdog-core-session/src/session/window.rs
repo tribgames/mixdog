@@ -607,6 +607,7 @@ pub(crate) struct UndoScope {
 
 /// Result of reading the undo scope for a thread and user-message position.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(clippy::large_enum_variant, reason = "one read's answer, moved out once")]
 pub(crate) enum UndoRead {
     Eligible(UndoScope),
     Ineligible(UndoIneligibleReason),

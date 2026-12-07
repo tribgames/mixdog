@@ -190,7 +190,7 @@ fn cached_template(name: &str, ready: &str, build: impl FnOnce(&Path)) -> PathBu
         return template;
     }
     let lock_path = std::env::temp_dir().join(format!("{key}.lock"));
-    let lock = std::fs::OpenOptions::new().create(true).read(true).write(true).open(&lock_path).unwrap();
+    let lock = std::fs::OpenOptions::new().create(true).truncate(false).read(true).write(true).open(&lock_path).unwrap();
     lock.lock().unwrap();
     if template.join(ready).exists() {
         return template;
