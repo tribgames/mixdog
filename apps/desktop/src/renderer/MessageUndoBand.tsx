@@ -104,7 +104,7 @@ export function MessageUndoBand() {
     return (
       <UndoBandLine
         tone="error"
-        line={<span className="message-undo-band-text">{local.abandonError ?? line}</span>}
+        line={<span className="message-undo-band-text">{local.abandonError ?? local.failure?.line ?? line}</span>}
         details={details}
       >
         <button type="button" disabled={acting} onClick={undo.retry}>

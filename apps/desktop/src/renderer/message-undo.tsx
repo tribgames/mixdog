@@ -681,8 +681,12 @@ export function dismissUndoOutcome(sessionId: string, opId: string): void {
 function settleUndo(sessionId: string, opId: string, result: DesktopUndoResult, handlers: UndoHandlers): void {
   if (undoOp(opId).settled) return;
   const { outcome } = result;
+  // Still needing attention is no news: what a refused retry or cancel just told stays up.
+  if (outcome.kind === 'needsAttention') {
+    updateSessionUndo(sessionId, { running: false, abandoning: false });
+    return;
+  }
   updateSessionUndo(sessionId, { running: false, abandoning: false, abandonError: undefined, failure: undefined });
-  if (outcome.kind === 'needsAttention') return;
   markUndoOp(opId, { settled: true });
   if (outcome.kind === 'committed') {
     announceStatus(undoCutText(result));

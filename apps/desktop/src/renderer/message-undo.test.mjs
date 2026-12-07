@@ -1230,6 +1230,32 @@ test('a cancel refused after the cut says to retry instead', async (t) => {
   assert.equal(bandText(element), 'It can’t be cancelled now. Retry to finish it.RetryCancel undo');
 });
 
+test('a retry that is refused says why instead of leaving the band as it was', async (t) => {
+  pointer(false);
+  host({
+    previewUndo: () => preview(),
+    undoToPoint: () => Promise.reject(undoError('undoPending')),
+  });
+  const attention = {
+    opId: 'op-13',
+    position: 'pos-m1',
+    mode: 'conversationAndFiles',
+    phase: 'needsAttention',
+    receipt: {
+      outcome: { kind: 'needsAttention', reason: 'operationalError', paths: [], jobIds: [], jobs: [] },
+      removedTurns: 0,
+      removedMessages: 0,
+      revertedFiles: 0,
+    },
+  };
+  const { element } = await mount(t, { sessionId: 's-retry-refused', item: prompt('m1'), pendingUndo: attention });
+  const before = bandText(element);
+  await click(button('Retry'));
+  await settle();
+  assert.notEqual(bandText(element), before, 'the refusal is told');
+  assert.match(bandText(element), /RetryCancel undo$/);
+});
+
 test('a cancel refused because the undo already ended says so in one line', async (t) => {
   pointer(false);
   host({
