@@ -34,6 +34,7 @@ Esta versión añade Deshacer para devolver una conversación y los cambios de s
 - Se corrigió que algunas conversaciones en salas de bots aparecieran como una pantalla en blanco.
 - Se corrigió que las respuestas de los bots de Antigravity aparecieran como mensajes vacíos en las salas grupales (#503).
 - Se corrigió que Mixy desapareciera a veces de la barra lateral tras compactar su conversación (#511).
+- Se corrigió que los agentes de Antigravity arrancaran lentamente en un disco duro y fallaran con `it did not answer initialize within 60 s` tras una compactación (#500).
 - Se corrigió que el proveedor integrado de Gemini limitara los modelos Gemini 4 a un contexto de 256.000 tokens en lugar de la ventana que informa la API (#505).
 - Se corrigió que no se pudiera ajustar la altura del panel lateral cuando estaba acoplado en la parte inferior (#514).
 - Se corrigió que la lista de agentes mostrara Ultrafast tras seleccionar Fast después de cambiar de cuenta de OpenAI (#515).

@@ -33,6 +33,7 @@ Diese Version fügt „Rückgängig“ hinzu, um eine Unterhaltung samt ihrer Da
 - Behoben, dass manche Unterhaltungen in Bot-Räumen als leerer Bildschirm angezeigt wurden.
 - Behoben, dass Antworten von Antigravity-Bots in Gruppenräumen als leere Nachrichten erschienen (#503).
 - Behoben, dass Mixy manchmal aus der Seitenleiste verschwand, nachdem ihre Unterhaltung komprimiert wurde (#511).
+- Behoben, dass Antigravity-Agenten auf einer Festplatte langsam starteten und nach einer Komprimierung mit `it did not answer initialize within 60 s` fehlschlugen (#500).
 - Behoben, dass der integrierte Gemini-Anbieter Gemini 4-Modelle auf einen Kontext von 256.000 Tokens begrenzte, statt das von der API gemeldete Kontextfenster zu verwenden (#505).
 - Behoben, dass sich die Höhe des Seitenpanels nicht anpassen ließ, wenn es unten angedockt war (#514).
 - Behoben, dass die Agentenliste nach einem OpenAI-Kontowechsel trotz Auswahl von Fast weiterhin Ultrafast anzeigte (#515).

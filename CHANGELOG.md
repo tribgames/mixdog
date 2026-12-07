@@ -34,6 +34,7 @@ This release adds Undo to roll a conversation and its file changes back to a mes
 - Fixed some conversations in bot rooms showing as a blank screen.
 - Fixed Antigravity bots' replies appearing as empty messages in group rooms (#503).
 - Fixed Mixy sometimes disappearing from the sidebar after its conversation was compacted (#511).
+- Fixed Antigravity agents starting slowly on a hard disk and failing with `it did not answer initialize within 60 s` after a compaction (#500).
 - Fixed the built-in Gemini provider capping Gemini 4 models at a 256,000-token context instead of the window the API reports (#505).
 - Fixed the side panel height not being adjustable when docked at the bottom (#514).
 - Fixed the agent list showing Ultrafast after selecting Fast following an OpenAI account switch (#515).

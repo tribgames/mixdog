@@ -33,6 +33,7 @@ Bản phát hành này bổ sung tính năng Hoàn tác để đưa cuộc trò 
 - Sửa lỗi một số cuộc trò chuyện trong phòng bot hiển thị màn hình trắng.
 - Sửa lỗi phản hồi của các bot Antigravity hiển thị thành tin nhắn trống trong phòng nhóm (#503).
 - Sửa lỗi Mixy đôi khi biến mất khỏi thanh bên sau khi cuộc trò chuyện của mình được nén (#511).
+- Sửa lỗi các agent Antigravity khởi động chậm trên ổ cứng và thất bại với lỗi `it did not answer initialize within 60 s` sau khi nén (#500).
 - Sửa lỗi nhà cung cấp Gemini tích hợp sẵn giới hạn các mô hình Gemini 4 ở mức ngữ cảnh 256.000 token thay vì cửa sổ do API báo cáo (#505).
 - Sửa lỗi không thể điều chỉnh chiều cao bảng bên khi gắn ở phía dưới (#514).
 - Sửa lỗi danh sách agent hiển thị Ultrafast dù đã chọn Fast sau khi chuyển đổi tài khoản OpenAI (#515).

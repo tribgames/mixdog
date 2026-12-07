@@ -33,6 +33,7 @@ Esta versão adiciona o recurso Desfazer para reverter uma conversa e suas alter
 - Corrigido o problema em que algumas conversas em salas de bots apareciam como uma tela em branco.
 - Corrigido o problema em que respostas de bots Antigravity apareciam como mensagens vazias em salas em grupo (#503).
 - Corrigido o problema em que Mixy às vezes desaparecia da barra lateral depois que sua conversa era compactada (#511).
+- Corrigido o problema em que agentes Antigravity iniciavam lentamente em um disco rígido e falhavam com `it did not answer initialize within 60 s` após uma compactação (#500).
 - Corrigido o problema em que o provedor Gemini integrado limitava modelos Gemini 4 a um contexto de 256.000 tokens em vez da janela informada pela API (#505).
 - Corrigido o problema em que a altura do painel lateral não podia ser ajustada quando ele estava acoplado na parte inferior (#514).
 - Corrigido o problema em que a lista de agentes exibia Ultrafast após selecionar Fast depois de trocar de conta OpenAI (#515).

@@ -33,6 +33,7 @@ Questa versione aggiunge Annulla per riportare una conversazione e le relative m
 - Risolto il problema per cui alcune conversazioni nelle stanze dei bot apparivano come una schermata vuota.
 - Risolto il problema per cui le risposte dei bot Antigravity apparivano come messaggi vuoti nelle stanze di gruppo (#503).
 - Risolto il problema per cui Mixy a volte scompariva dalla barra laterale dopo la compattazione della sua conversazione (#511).
+- Risolto il problema per cui gli agenti Antigravity si avviavano lentamente su un disco rigido e fallivano con `it did not answer initialize within 60 s` dopo una compattazione (#500).
 - Risolto il problema per cui il provider Gemini integrato limitava i modelli Gemini 4 a un contesto di 256.000 token invece della finestra segnalata dall'API (#505).
 - Risolto il problema per cui l'altezza del pannello laterale non era regolabile quando era ancorato in basso (#514).
 - Risolto il problema per cui l'elenco degli agenti mostrava Ultrafast dopo aver selezionato Fast in seguito a un cambio di account OpenAI (#515).

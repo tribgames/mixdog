@@ -34,6 +34,7 @@ Cette version ajoute Annuler pour ramener une conversation et ses modifications 
 - Correction de certaines conversations dans les salons de bots qui s'affichaient sous forme d'écran vide.
 - Correction des réponses des bots Antigravity qui apparaissaient comme des messages vides dans les salons de groupe (#503).
 - Correction de Mixy qui disparaissait parfois de la barre latérale après le compactage de sa conversation (#511).
+- Correction des agents Antigravity qui démarraient lentement sur un disque dur et échouaient avec `it did not answer initialize within 60 s` après un compactage (#500).
 - Correction du fournisseur Gemini intégré qui limitait les modèles Gemini 4 à un contexte de 256 000 tokens au lieu de la fenêtre indiquée par l'API (#505).
 - Correction de la hauteur du panneau latéral qui ne pouvait pas être ajustée lorsqu'il était ancré en bas (#514).
 - Correction de la liste des agents qui affichait Ultrafast après avoir sélectionné Fast à la suite d'un changement de compte OpenAI (#515).
