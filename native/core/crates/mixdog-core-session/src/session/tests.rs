@@ -852,7 +852,8 @@ async fn turn_end_carries_sealed_changes_for_edit_shell_replay_and_none_when_unc
         let expect_changes = idx < 2;
         eventually_on!(&[&rig.store.committed, &handle.cell.stepped], || {
             let ends = live_ends(&handle);
-            (ends.len() == idx + 1 && (!expect_changes || ends[idx].1.is_some()) && idle(&handle)).then_some(())
+            // Settled, not only idle: the reload below reads the store, which holds a turn's end only then.
+            (ends.len() == idx + 1 && (!expect_changes || ends[idx].1.is_some()) && settled_idle(&handle)).then_some(())
         })
         .await;
     }
