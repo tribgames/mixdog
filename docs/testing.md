@@ -392,7 +392,7 @@ container's kept `/tmp/target` (`mixdogd-build.yml`) and `linux-arm-push.yml`'s 
 the names there are hashed. A hosted runner never has the case: its checkout is new and the dependency cache holds no workspace
 file (`prune-core-target.mjs`).
 
-`release-gate-wiring.test.mjs` reads every workflow: a job whose build folder outlives the run (a checkout that keeps ignored
+`release-gate-wiring.slow.test.mjs` reads every workflow: a job whose build folder outlives the run (a checkout that keeps ignored
 files, or `CARGO_TARGET_DIR`) and whose steps start `cargo build`, `test`, `run`, `nextest run`, `nextest archive` or a `nextest list` that is not given a build must run the
 removal after the stamp and before each build, naming the manifest each build reads (its `--manifest-path`, else the one cargo
 finds from the step's working directory). It does not read a build's profile or target, which the removal does not depend on;
@@ -444,12 +444,12 @@ toolchain pin, this workflow, its actions and scripts (`scripts/ci`, `scripts/ru
 build script or test reads (the Node runtime and protocol packages its tests start, the manifests and shipped files it embeds, the
 benchmark fixtures and the relay pages). They were found by a scan of the core's sources (`include_str!`/`include_bytes!`,
 `#[path]`, the testkit's `fixture!` macros, the `..` joins and `ancestors()`/`parent()` climbs of `CARGO_MANIFEST_DIR`), and
-`release-gate-wiring.test.mjs` runs the scan: a core source that reads a path outside the set fails it, and a reach to the
+`release-gate-wiring.slow.test.mjs` runs the scan: a core source that reads a path outside the set fails it, and a reach to the
 repository root it cannot resolve fails it until `REVIEWED` says what that code reads.
 
 The `complete` job covers every other job: one whose own `if` selected it must have
 succeeded, so a selected job that ends skipped fails the gate; a job that was not selected may be skipped. Each job's `if` is
-repeated in `complete` and compared by `scripts/ci/release-gate-wiring.test.mjs`, so a job added without its line fails that
+repeated in `complete` and compared by `scripts/ci/release-gate-wiring.slow.test.mjs`, so a job added without its line fails that
 test. A change to `rust-toolchain.toml`, to `release-gate.yml` or to the core's `Cargo.toml`/`Cargo.lock` selects every job that
 consumes it (the test runs the selection over a table of paths).
 
@@ -493,7 +493,7 @@ consumes it (the test runs the selection over a table of paths).
   plain compiler; a compile again without the flag when the compiler crashes (exit 101), with a warning in the log and a line in
   the job summary. Nothing a release ships, nor the mixdogd `core-real` or the dev daemon jobs build, goes through it, and
   `core-lint` compiles the archive's selection, every target, on plain stable on each system the archive is built for
-  (`release-gate-wiring.test.mjs` pins both). `core-lint` runs on Linux for a pull request and on the three systems in
+  (`release-gate-wiring.slow.test.mjs` pins both). `core-lint` runs on Linux for a pull request and on the three systems in
   the full gate; the format check (`rustfmt`) runs inside `changes` before downstream jobs fan out (selected by the files it
   formats on a pull request and run in every full run, stopping the gate early on a format failure). The source inventory runs on
   every run; the reconciliation against it only in the full gate. A pull request selects against its base, both sides of a

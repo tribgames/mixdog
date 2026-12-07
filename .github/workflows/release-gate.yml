@@ -237,7 +237,7 @@ jobs:
           MANIFESTS='package\.json$|package-lock\.json$'
           # What every job that compiles or runs through this workflow consumes: the workflow itself and, for the jobs that build
           # Rust, the toolchain pin. The core's own jobs take both from core-select.mjs (WHOLE). A change to either selects each
-          # such job (scripts/ci/release-gate-wiring.test.mjs runs this script over a table of paths).
+          # such job (scripts/ci/release-gate-wiring.slow.test.mjs runs this script over a table of paths).
           WORKFLOW='\.github/workflows/release-gate\.yml$'
           TOOLCHAIN='rust-toolchain\.toml$'
           CORE_WORKSPACE='native/core/Cargo\.(toml|lock)$'
@@ -3972,7 +3972,7 @@ jobs:
         run: node scripts/ci/check-skips.mjs receipts "$RECEIPTS/core-session.json"
 
   # Every job but `changes` is checked here. A job whose own `if` selected it must have succeeded: skipped is a pass only when the job
-  # was not selected. SEL_<JOB> repeats that job's `if` verbatim (scripts/ci/release-gate-wiring.test.mjs compares them), so a job
+  # was not selected. SEL_<JOB> repeats that job's `if` verbatim (scripts/ci/release-gate-wiring.slow.test.mjs compares them), so a job
   # added to the graph without its line fails the gate's own test.
   complete:
     if: always()
