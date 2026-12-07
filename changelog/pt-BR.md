@@ -4,6 +4,8 @@ Principais mudanças, das mais recentes para as mais antigas. O pipeline de Depl
 
 ## Unreleased
 
+## v1.5.4 - 2026-12-07
+
 Esta versão adiciona o recurso Desfazer para reverter uma conversa e suas alterações de arquivos até uma mensagem, adiciona o provedor StepFun e corrige uma falha do daemon com texto em coreano e a transcrição saltando.
 
 ### Novos recursos

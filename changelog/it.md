@@ -4,6 +4,8 @@ Modifiche rilevanti, dalla più recente. La pipeline di deploy rifiuta di rilasc
 
 ## Unreleased
 
+## v1.5.4 - 2026-12-07
+
 Questa versione aggiunge Annulla per riportare una conversazione e le relative modifiche ai file a un messaggio precedente, aggiunge il provider StepFun e risolve un arresto anomalo del demone su testo coreano e i salti della trascrizione.
 
 ### Nuove funzionalità

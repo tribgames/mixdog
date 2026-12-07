@@ -4,6 +4,8 @@ Wichtige Änderungen, die neuesten zuerst. Die Deploy-Pipeline verweigert einen 
 
 ## Unreleased
 
+## v1.5.4 - 2026-12-07
+
 Diese Version fügt „Rückgängig“ hinzu, um eine Unterhaltung samt ihrer Dateiänderungen auf eine frühere Nachricht zurückzusetzen, ergänzt den Anbieter StepFun und behebt einen Daemon-Absturz bei koreanischem Text sowie ein springendes Transkript.
 
 ### Neue Funktionen

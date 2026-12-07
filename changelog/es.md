@@ -5,6 +5,8 @@ la sección Unreleased esté vacía, y la marca con la versión publicada.
 
 ## Unreleased
 
+## v1.5.4 - 2026-12-07
+
 Esta versión añade Deshacer para devolver una conversación y los cambios de sus archivos a un mensaje anterior, incorpora el proveedor StepFun y corrige un cierre inesperado del demonio con texto en coreano y los saltos en la transcripción.
 
 ### Nuevas funciones

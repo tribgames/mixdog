@@ -4,6 +4,8 @@ Các thay đổi đáng chú ý, mới nhất ở trên cùng. Quy trình Deploy
 
 ## Unreleased
 
+## v1.5.4 - 2026-12-07
+
 Bản phát hành này bổ sung tính năng Hoàn tác để đưa cuộc trò chuyện cùng các thay đổi tệp quay lại thời điểm của một tin nhắn, bổ sung nhà cung cấp StepFun, đồng thời sửa lỗi daemon bị sập khi xử lý văn bản tiếng Hàn và lỗi bản ghi hội thoại bị nhảy.
 
 ### Tính năng mới

@@ -1372,7 +1372,7 @@ dependencies = [
 
 [[package]]
 name = "mixdog-app-protocol"
-version = "1.5.3"
+version = "1.5.4"
 dependencies = [
  "mixdog-app-protocol-host",
  "mixdog-app-protocol-params",
@@ -1386,7 +1386,7 @@ dependencies = [
 
 [[package]]
 name = "mixdog-app-protocol-host"
-version = "1.5.3"
+version = "1.5.4"
 dependencies = [
  "mixdog-app-wire",
  "mixdog-protocol",
@@ -1397,7 +1397,7 @@ dependencies = [
 
 [[package]]
 name = "mixdog-app-protocol-params"
-version = "1.5.3"
+version = "1.5.4"
 dependencies = [
  "mixdog-app-wire",
  "mixdog-protocol",
@@ -1408,7 +1408,7 @@ dependencies = [
 
 [[package]]
 name = "mixdog-app-wire"
-version = "1.5.3"
+version = "1.5.4"
 dependencies = [
  "mixdog-js",
  "mixdog-protocol",
@@ -1419,7 +1419,7 @@ dependencies = [
 
 [[package]]
 name = "mixdog-core-api"
-version = "1.5.3"
+version = "1.5.4"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -1438,7 +1438,7 @@ dependencies = [
 
 [[package]]
 name = "mixdog-image-egress"
-version = "1.5.3"
+version = "1.5.4"
 dependencies = [
  "mixdog-workspace-hack",
  "sha2 0.10.9",
@@ -1446,7 +1446,7 @@ dependencies = [
 
 [[package]]
 name = "mixdog-js"
-version = "1.5.3"
+version = "1.5.4"
 dependencies = [
  "chrono",
  "chrono-tz",
@@ -1462,7 +1462,7 @@ dependencies = [
 
 [[package]]
 name = "mixdog-protocol"
-version = "1.5.3"
+version = "1.5.4"
 dependencies = [
  "mixdog-js",
  "mixdog-workspace-hack",
@@ -1473,7 +1473,7 @@ dependencies = [
 
 [[package]]
 name = "mixdog-rt"
-version = "1.5.3"
+version = "1.5.4"
 dependencies = [
  "arc-swap",
  "libc",

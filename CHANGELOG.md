@@ -5,6 +5,8 @@ the Unreleased section is empty, and stamps it with the released version.
 
 ## Unreleased
 
+## v1.5.4 - 2026-12-07
+
 This release adds Undo to roll a conversation and its file changes back to a message, adds the StepFun provider, and fixes a daemon crash on Korean text and a jumping transcript.
 
 ### New features

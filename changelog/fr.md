@@ -5,6 +5,8 @@ la section Unreleased est vide, et l'estampille avec la version publiée.
 
 ## Unreleased
 
+## v1.5.4 - 2026-12-07
+
 Cette version ajoute Annuler pour ramener une conversation et ses modifications de fichiers à un message donné, ajoute le fournisseur StepFun, et corrige un plantage du démon sur du texte coréen ainsi que les sauts de la transcription.
 
 ### Nouvelles fonctionnalités
