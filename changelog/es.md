@@ -47,6 +47,7 @@ Esta versión añade Deshacer para devolver una conversación y los cambios de s
 - Se corrigió que añadir una dirección de conector inaccesible cerrara el cuadro de diálogo sin avisar; ahora se muestra el motivo antes de añadir nada.
 - Se corrigió que la lista de dispositivos conectados permaneciera en 0 tras aprobar un dispositivo hasta volver a conectar (#490).
 - Se corrigió que las tablas de uso de suscripción se descuadraran o se desplazaran lateralmente en teléfonos y ventanas estrechas (#492).
+- Se corrigió que las vistas previas no se pudieran volver a abrir desde una conversación en la app del teléfono, y que los cambios o cierres de pestaña hechos en el teléfono no llegaran al PC.
 - Se corrigió que el total de la vista de detalles de Contexto no coincidiera con el uso medido (#488).
 - Se corrigió que la cifra de contexto subiera justo después de una compactación aunque la conversación se hubiera acortado.
 - Se corrigió que una imagen pegada se registrara con un nombre de archivo distinto al de su leyenda (#487).

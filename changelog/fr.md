@@ -47,6 +47,7 @@ Cette version ajoute Annuler pour ramener une conversation et ses modifications 
 - Correction de l'ajout d'une adresse de connecteur injoignable qui fermait la boîte de dialogue sans rien indiquer ; la raison s'affiche désormais avant tout ajout.
 - Correction de la liste des appareils connectés qui restait à 0 après l'approbation d'un appareil jusqu'à une reconnexion (#490).
 - Correction des tableaux d'utilisation des abonnements qui se cassaient ou défilaient latéralement sur téléphone et dans les fenêtres étroites (#492).
+- Correction des aperçus impossibles à rouvrir depuis une conversation dans l’application mobile, et des changements ou fermetures d’onglet effectués sur le téléphone qui n’atteignaient pas le PC.
 - Correction du total de la vue détaillée Contexte qui ne correspondait pas à l'utilisation mesurée (#488).
 - Correction de la valeur de contexte qui augmentait juste après un compactage alors que la conversation avait raccourci.
 - Correction d'une image collée qui était enregistrée sous un nom de fichier différent de sa légende (#487).

@@ -241,7 +241,7 @@ test('createDesktopHost claims without loading browser/visualize and serves firs
   assert.deepEqual(lifecycle, ['begin', 'ready', 'watch:true']);
 
   // First visualize command loads lazily and returns result.
-  const visResult = await wire.call('host/visualize/command', { action: 'open', input: { sessionId: 's1' } });
+  const visResult = await wire.call('host/visualize/command', { sessionId: 's1', cwd: '/p', action: 'open' });
   assert.deepEqual(visResult, { ran: 'open' });
   assert.equal(visualizeLoads, 1);
 });

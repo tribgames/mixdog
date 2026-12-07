@@ -46,6 +46,7 @@ Bản phát hành này bổ sung tính năng Hoàn tác để đưa cuộc trò 
 - Sửa lỗi thêm địa chỉ trình kết nối không thể truy cập làm hộp thoại tự đóng mà không báo gì; lý do giờ đây được hiển thị trước khi thêm.
 - Sửa lỗi danh sách Thiết bị đã kết nối vẫn giữ ở mức 0 sau khi phê duyệt một thiết bị cho đến khi kết nối lại (#490).
 - Sửa lỗi bảng mức dùng gói đăng ký bị vỡ bố cục hoặc cuộn ngang trên điện thoại và cửa sổ hẹp (#492).
+- Đã sửa lỗi không mở lại được bản xem trước từ cuộc trò chuyện trong ứng dụng điện thoại, và thao tác chuyển hoặc đóng thẻ trên điện thoại không đến được PC.
 - Sửa lỗi tổng số trong chế độ xem chi tiết Ngữ cảnh không khớp với mức dùng thực tế đo được (#488).
 - Sửa lỗi con số ngữ cảnh tăng lên ngay sau khi nén mặc dù cuộc trò chuyện đã ngắn hơn.
 - Sửa lỗi hình ảnh được dán bị ghi nhận dưới tên tệp khác với chú thích của nó (#487).

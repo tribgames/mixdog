@@ -46,6 +46,7 @@ Esta versão adiciona o recurso Desfazer para reverter uma conversa e suas alter
 - Corrigido o problema em que adicionar um endereço de conector inacessível fechava o diálogo sem aviso; agora o motivo é exibido antes que qualquer coisa seja adicionada.
 - Corrigido o problema em que a lista de dispositivos conectados permanecia em 0 após aprovar um dispositivo até reconectar (#490).
 - Corrigido o problema em que as tabelas de uso de assinatura quebravam ou rolavam lateralmente em celulares e janelas estreitas (#492).
+- Corrigido o problema em que as pré-visualizações não reabriam a partir de uma conversa no app do celular, e as trocas ou fechamentos de aba feitos no celular não chegavam ao PC.
 - Corrigido o problema em que o total na visualização de detalhes de Contexto não correspondia ao uso medido (#488).
 - Corrigido o problema em que o valor de contexto aumentava logo após uma compactação mesmo com a conversa ficando mais curta.
 - Corrigido o problema em que uma imagem colada era registrada com um nome de arquivo diferente do da sua legenda (#487).

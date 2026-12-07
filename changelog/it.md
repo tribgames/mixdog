@@ -46,6 +46,7 @@ Questa versione aggiunge Annulla per riportare una conversazione e le relative m
 - Risolto il problema per cui l'aggiunta di un indirizzo di connettore non raggiungibile chiudeva silenziosamente la finestra di dialogo; ora il motivo viene mostrato prima di aggiungere qualsiasi elemento.
 - Risolto il problema per cui l'elenco dei dispositivi connessi restava a 0 dopo l'approvazione di un dispositivo fino a una riconnessione (#490).
 - Risolto il problema per cui le tabelle di utilizzo degli abbonamenti si scomponevano o scorrevano lateralmente su telefono e nelle finestre strette (#492).
+- Corretto il problema per cui le anteprime non si riaprivano da una conversazione nell’app per telefono e i cambi o le chiusure di scheda fatti sul telefono non arrivavano al PC.
 - Risolto il problema per cui il totale nella vista dettagliata Contesto non corrispondeva all'utilizzo misurato (#488).
 - Risolto il problema per cui il valore del contesto aumentava subito dopo una compattazione nonostante la conversazione si fosse accorciata.
 - Risolto il problema per cui un'immagine incollata veniva registrata con un nome file diverso dalla sua didascalia (#487).

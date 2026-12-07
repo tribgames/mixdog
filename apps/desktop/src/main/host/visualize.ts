@@ -17,6 +17,8 @@ export const HOST_VISUALIZE_COMMAND = 'host/visualize/command';
 export interface VisualizeControl {
   /** The visualize service's `execute` (what the bridge ran). */
   execute(command: object): Promise<unknown>;
+  /** The service's `command`: a panel tab command (what the window's own IPC ran). */
+  command(command: ReturnType<typeof requiredVisualizeTabCommand>): Promise<unknown>;
   /** The service's `exportForDevice`: a pane's PNG / PDF drawn into a fresh temp folder; `{path, pages?}`. */
   exportForDevice(command: ReturnType<typeof requiredVisualizeTabCommand>): Promise<unknown>;
   /** The service's `hostSnapshot`: every session's host state (a list), sent again on a claim. */
@@ -100,6 +102,12 @@ export function createVisualizeHost(
         const valid = requiredVisualizeTabCommand({ ...(command.input as object), action: 'export' });
         if (valid.action !== 'export' || valid.format === 'project') throw new TypeError('export format is invalid.');
         return (await (await control()).exportForDevice(valid)) ?? null;
+      }
+      // The bridge's body names its session and cwd itself; a panel tab command
+      // (`visualize/command` of a window or a paired device) carries them in `input`.
+      if ((command as { sessionId?: unknown }).sessionId === undefined) {
+        const valid = requiredVisualizeTabCommand({ ...(command.input as object), action: command.action });
+        return (await (await control()).command(valid)) ?? null;
       }
       return (await (await control()).execute(command)) ?? null;
     } catch (error) {

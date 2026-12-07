@@ -94,6 +94,7 @@ function build(overrides = {}) {
     stream: [],
     executed: [],
     exported: [],
+    panel: [],
     lifecycle: [],
     toasts: [],
     sounds: 0,
@@ -149,6 +150,10 @@ function build(overrides = {}) {
     onUpdaterInstallFailed: (error) => calls.installFailures.push(error.message),
     visualize: () => ({
       execute: async (command) => ({ text: 'ran', command }),
+      command: async (command) => {
+        calls.panel.push(command);
+        return command.action === 'thumbnail' ? { thumbnail: 'data:image/png;base64,AAAA' } : undefined;
+      },
       exportForDevice: async (command) => {
         calls.exported.push(command);
         return { path: '/tmp/mixdog-visualize-export-a/pane.png' };
@@ -614,6 +619,30 @@ test("a device export draws through the service's exportForDevice and answers it
   });
   assert.equal(plain.text, 'ran');
   assert.equal(calls.exported.length, 1);
+});
+
+test('a panel tab command, sent with its session in input, runs as the window’s own command', async () => {
+  const { wire, calls } = build();
+  const reopened = await wire.call('host/visualize/command', {
+    action: 'reopen',
+    input: { sessionId: 's1', tabId: 'preview', targets: ['options.html'] },
+  });
+  assert.equal(reopened, null);
+  assert.deepEqual(
+    await wire.call('host/visualize/command', {
+      action: 'thumbnail',
+      input: { sessionId: 's1', tabId: 'v1', version: 2 },
+    }),
+    { thumbnail: 'data:image/png;base64,AAAA' }
+  );
+  assert.deepEqual(calls.panel, [
+    { sessionId: 's1', tabId: 'preview', action: 'reopen', targets: ['options.html'] },
+    { sessionId: 's1', tabId: 'v1', action: 'thumbnail', version: 2 },
+  ]);
+  await assert.rejects(
+    wire.call('host/visualize/command', { action: 'open', input: { sessionId: 's1', targets: ['a.html'] } }),
+    (error) => /visualize command action must be/.test(error.message)
+  );
 });
 
 test('update install answers the state taken before installing, and installs only when ready and not held', async () => {

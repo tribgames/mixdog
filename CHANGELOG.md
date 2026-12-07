@@ -47,6 +47,7 @@ This release adds Undo to roll a conversation and its file changes back to a mes
 - Fixed adding an unreachable connector address closing the dialog silently; the reason now shows before anything is added.
 - Fixed the connected devices list staying at 0 after approving a device until a reconnect (#490).
 - Fixed the subscription usage tables breaking or scrolling sideways on phones and narrow windows (#492).
+- Fixed previews in the phone app failing to reopen from a conversation, and tab switches or closes made on the phone not reaching the PC.
 - Fixed the Context detail view's total not matching measured usage (#488).
 - Fixed the context figure rising right after a compaction even though the conversation got shorter.
 - Fixed a pasted image being recorded under a different file name than its caption (#487).

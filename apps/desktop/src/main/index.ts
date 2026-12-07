@@ -1247,6 +1247,7 @@ const hostRole = createLocalHostRole({
     const ready = await ensureVisualize();
     return {
       execute: (command) => ready.execute(command),
+      command: (command) => ready.command(command),
       exportForDevice: (command) => ready.exportForDevice(command),
       snapshot: () => ready.hostSnapshot(),
     };
@@ -1256,6 +1257,7 @@ const hostRole = createLocalHostRole({
     return ready
       ? {
           execute: (command) => ready.execute(command),
+          command: (command) => ready.command(command),
           exportForDevice: (command) => ready.exportForDevice(command),
           snapshot: () => ready.hostSnapshot(),
         }

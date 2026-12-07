@@ -46,6 +46,7 @@ Diese Version fügt „Rückgängig“ hinzu, um eine Unterhaltung samt ihrer Da
 - Behoben, dass beim Hinzufügen einer nicht erreichbaren Konnektor-Adresse der Dialog kommentarlos geschlossen wurde; die Ursache wird nun angezeigt, bevor etwas hinzugefügt wird.
 - Behoben, dass die Liste „Verbundene Geräte“ nach der Genehmigung eines Geräts bis zu einer erneuten Verbindung bei 0 blieb (#490).
 - Behoben, dass die Tabellen zur Abonnementnutzung auf Smartphones und in schmalen Fenstern fehlerhaft dargestellt wurden oder seitlich scrollten (#492).
+- Behoben: Vorschauen ließen sich in der Smartphone-App nicht erneut aus einer Unterhaltung öffnen, und auf dem Smartphone gewechselte oder geschlossene Tabs erreichten den PC nicht.
 - Behoben, dass die Gesamtsumme in der Detailansicht „Kontext“ nicht mit der gemessenen Nutzung übereinstimmte (#488).
 - Behoben, dass der Kontextwert direkt nach einer Komprimierung anstieg, obwohl die Unterhaltung kürzer geworden war.
 - Behoben, dass ein eingefügtes Bild unter einem anderen Dateinamen gespeichert wurde als in seiner Beschriftung angegeben (#487).
