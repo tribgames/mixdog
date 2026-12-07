@@ -1251,7 +1251,7 @@ jobs:
             done
             return 1
           }
-          node scripts/ci/lock-subset.mjs ci-boot-subset onnxruntime-node pptxgenjs jszip strip-ansi unpdf tsx
+          node scripts/ci/lock-subset.mjs ci-boot-subset onnxruntime-node pptxgenjs jszip strip-ansi unpdf tsx sharp
           { npm_ci --prefix apps/desktop && node apps/desktop/node_modules/electron/install.js; } &
           desktop_pid=$!
           npm_ci --prefix ci-boot-subset --ignore-scripts &
@@ -3835,7 +3835,7 @@ jobs:
         env:
           MIXDOG_RECEIPT: ${{ runner.temp }}/receipts/tree-helper-unit.json
           MIXDOG_SLOT: tree-helper-unit
-        run: node scripts/ci/run-nextest.mjs --junit "${CARGO_TARGET_DIR:-scripts/rust-core/tree-helper/target}/nextest/ci/junit.xml" --list -- --manifest-path scripts/rust-core/tree-helper/Cargo.toml --locked --config-file native/.config/nextest-standalone.toml --profile ci --cargo-profile release -- --no-tests=fail
+        run: node scripts/ci/run-nextest.mjs --junit scripts/rust-core/tree-helper/target/nextest/ci/junit.xml --list -- --manifest-path scripts/rust-core/tree-helper/Cargo.toml --locked --config-file native/.config/nextest-standalone.toml --profile ci --cargo-profile release -- --no-tests=fail
       # Shared with core-real-dev (passed via MIXDOG_TREE_HELPER) so the dev-daemon smoke needs no second Rust install or build.
       - name: Upload the process-tree helper (Linux)
         if: matrix.os == 'linux' && github.event_name != 'pull_request'

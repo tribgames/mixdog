@@ -186,7 +186,19 @@ test('runReleaseSync real git flow: dry-run, overlap refusal, fast-forward with 
 
   // Advance upstream-main with a human commit via plumbing (leaving working tree untouched) -> refused.
   const tree = git(local, 'rev-parse', `${botSha}^{tree}`);
-  const humanSha = git(local, 'commit-tree', tree, '-p', botSha, '-m', 'feat: human work');
+  const humanSha = git(
+    local,
+    '-c',
+    'user.name=Dev User',
+    '-c',
+    'user.email=dev@example.com',
+    'commit-tree',
+    tree,
+    '-p',
+    botSha,
+    '-m',
+    'feat: human work'
+  );
   git(local, 'update-ref', 'refs/heads/upstream-main', humanSha);
 
   const blockedHuman = runReleaseSync({ cwd: local, fetch: false, log: () => {} });
