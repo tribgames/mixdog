@@ -9,11 +9,13 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use mixdog_app_protocol::common::Mutation;
 use mixdog_core_api::CoreError;
 use mixdog_core_api::CoreRequest;
 use mixdog_core_api::Reply;
 use mixdog_core_api::call::CallContext;
 use mixdog_core_api::ids::Method;
+use mixdog_core_api::ids::OpId;
 use mixdog_core_api::service::DomainService;
 use mixdog_tools::orch::util::PortError;
 use serde_json::Map;
@@ -35,21 +37,11 @@ const ACTIONS: &[&str] = &["create_definition", "save_definition", "delete_defin
 /// The keys of `SETUP_EXTENDED_PROPERTIES.definition`, in order: what an edit keeps of the stored
 /// definition.
 const DEFINITION_KEYS: [&str; 8] = ["id", "originalName", "name", "description", "body", "kind", "whenToUse", "toolDependencies"];
-
 /// The message of a failed call, as Node's `Error.message`.
 fn message_of(error: CoreError) -> String {
     match error {
         CoreError::DomainError { message: Some(message), .. } => message.to_string(),
         other => other.to_string(),
-    }
-}
-
-/// `rt.<method>(..)` over a service: its answer, or the message of its failure.
-async fn service_call(service: &dyn DomainService, method: &'static str, params: Value) -> Result<Value, String> {
-    let request = CoreRequest { method: Method(method), params, op: None, ctx: CallContext::internal("setup") };
-    match service.call(request).await.map_err(message_of)? {
-        Reply::Value(value) => Ok(value),
-        _ => Err(format!("{method} did not answer a value")),
     }
 }
 
@@ -67,16 +59,31 @@ impl DefinitionSetup {
         Self { agents, callers, workflow, skills }
     }
 
+    /// `rt.<method>(..)` over a service: its answer, or the message of its failure. A method that changes something
+    /// is one operation of its own, as the method requires of every caller.
+    async fn service_call(&self, service: &dyn DomainService, method: &'static str, mut params: Value) -> Result<Value, String> {
+        let mutation = mixdog_app_protocol::client_method_spec(method).is_some_and(|spec| spec.mutation != Mutation::None);
+        let op = mutation.then(|| OpId::from(uuid::Uuid::now_v7().to_string()));
+        if let (Some(op), Some(map)) = (&op, params.as_object_mut()) {
+            map.insert("opId".to_owned(), Value::String(op.as_str().to_owned()));
+        }
+        let request = CoreRequest { method: Method(method), params, op, ctx: CallContext::internal("setup") };
+        match service.call(request).await.map_err(message_of)? {
+            Reply::Value(value) => Ok(value),
+            _ => Err(format!("{method} did not answer a value")),
+        }
+    }
+
     /// `readDefinition(rt, kind, name)`.
     async fn read_kind(&self, kind: &str, name: &str) -> Result<Value, String> {
         match kind {
-            "workflow" => service_call(self.workflow.as_ref(), "config/getWorkflowPack", json!({ "workflowId": name })).await,
+            "workflow" => self.service_call(self.workflow.as_ref(), "config/getWorkflowPack", json!({ "workflowId": name })).await,
             "agent" => self.read(name).await,
             _ => {
                 // skillContent already returns the SKILL.md body without frontmatter; the
                 // frontmatter fields come from the catalog row.
-                let resource = service_call(self.skills.as_ref(), "skills/skillContent", json!({ "name": name })).await?;
-                let status = service_call(self.skills.as_ref(), "skills/skillsStatus", json!({})).await?;
+                let resource = self.service_call(self.skills.as_ref(), "skills/skillContent", json!({ "name": name })).await?;
+                let status = self.service_call(self.skills.as_ref(), "skills/skillsStatus", json!({})).await?;
                 // Every source's skill of the name has a row; the one read is the one whose file the content came from.
                 let rows = status["skills"].as_array().map(Vec::as_slice).unwrap_or_default();
                 let named = || rows.iter().filter(|row| row["name"] == name);
@@ -149,14 +156,14 @@ impl DefinitionSetup {
                 payload.insert("id".into(), current.as_ref().map(|c| c["id"].clone()).unwrap_or_default());
                 ("config/saveWorkflowPack", Value::Object(payload))
             };
-            return service_call(self.workflow.as_ref(), method, json!({ "payload": payload })).await;
+            return self.service_call(self.workflow.as_ref(), method, json!({ "payload": payload })).await;
         }
         if kind == "skill" {
             return if creating {
-                service_call(self.skills.as_ref(), "skills/addSkill", json!({ "input": next })).await
+                self.service_call(self.skills.as_ref(), "skills/addSkill", json!({ "input": next })).await
             } else {
                 next.insert("originalName".into(), current.as_ref().map(|c| c["originalName"].clone()).unwrap_or_default());
-                service_call(self.skills.as_ref(), "skills/saveSkill", json!({ "input": next })).await
+                self.service_call(self.skills.as_ref(), "skills/saveSkill", json!({ "input": next })).await
             };
         }
         if creating && truthy(input.get("id")) {
@@ -196,7 +203,7 @@ impl DefinitionSetup {
             "dependenciesOnly": true,
             "toolDependencies": input["toolDependencies"],
         } });
-        service_call(self.skills.as_ref(), "skills/saveSkill", params).await
+        self.service_call(self.skills.as_ref(), "skills/saveSkill", params).await
     }
 
     async fn delete(&self, kind: &str, call: &SetupCall<'_>) -> Result<Value, String> {
@@ -207,7 +214,7 @@ impl DefinitionSetup {
         self.read_kind(kind, &name).await?;
         let (mut result, recovery) = if kind == "workflow" {
             (
-                service_call(self.workflow.as_ref(), "config/deleteWorkflow", json!({ "workflowId": name })).await?,
+                self.service_call(self.workflow.as_ref(), "config/deleteWorkflow", json!({ "workflowId": name })).await?,
                 "User-authored definition files are deleted. A built-in override may revert to its built-in definition.",
             )
         } else {

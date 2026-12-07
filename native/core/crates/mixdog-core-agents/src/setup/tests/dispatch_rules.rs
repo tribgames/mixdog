@@ -470,3 +470,230 @@ async fn builtin_toggle_reports_git_missing_note_and_errors_on_overridden_toggle
     assert!(office_note.contains("MIXDOG_FEATURE_OFFICE") && office_note.contains("office"), "expected env override wording, got: {office_note}");
     cancel.cancel();
 }
+
+struct TestWorkflowHost;
+
+#[async_trait]
+impl mixdog_core_config::workflow::WorkflowHost for TestWorkflowHost {
+    fn main_route(&self) -> Value {
+        json!({})
+    }
+    async fn adopt_lead_route(&self, _: Value) {}
+    async fn custom_agent_ids(&self) -> Vec<String> {
+        Vec::new()
+    }
+    fn provider_available(&self, _: &str) -> bool {
+        true
+    }
+    fn require_local_provider_management(&self) -> Result<(), String> {
+        Ok(())
+    }
+    fn normalize_stored_custom_config(&self, entry: &Value) -> Result<Value, String> {
+        Ok(entry.clone())
+    }
+    async fn after_credential_change(&self) {}
+    async fn ensure_providers_ready(&self, _: Map<String, Value>) -> Result<(), String> {
+        Ok(())
+    }
+    async fn lookup_model_meta(&self, _: &str, _: &str) -> Option<Value> {
+        None
+    }
+    fn web_search_capable(&self, _: &str, _: Option<&Value>) -> bool {
+        false
+    }
+    fn fast_capable(&self, _: &str, _: Option<&Value>, _: Option<&str>, _: Option<&Value>) -> bool {
+        false
+    }
+    fn web_search_route_saved(&self, _: &Value) {}
+}
+
+struct LiveWorkflowFacts(Arc<mixdog_core_config::workflow::WorkflowConfig>);
+
+#[async_trait]
+impl WorkflowFacts for LiveWorkflowFacts {
+    fn web_search_route(&self) -> Result<Value, PortError> {
+        self.0.web_search_route().map_err(|error| PortError::Failed { capability: "setup".into(), message: error.to_string() })
+    }
+    async fn onboarding(&self) -> Result<Value, PortError> {
+        self.0.onboarding_status().await.map_err(|error| PortError::Failed { capability: "setup".into(), message: error.to_string() })
+    }
+    async fn workflows(&self) -> Result<Value, PortError> {
+        self.0.list_workflows().await.map_err(|error| PortError::Failed { capability: "setup".into(), message: error.to_string() })
+    }
+}
+
+struct UnusedDomainCalls;
+
+#[async_trait]
+impl DomainCalls for UnusedDomainCalls {
+    async fn call(&self, method: &'static str, _: Value) -> Result<Value, CoreError> {
+        panic!("unexpected domain call {method}")
+    }
+}
+
+struct UnusedDomainService;
+
+#[async_trait]
+impl mixdog_core_api::service::DomainService for UnusedDomainService {
+    fn methods(&self) -> &'static [&'static str] {
+        &[]
+    }
+    async fn call(&self, req: mixdog_core_api::CoreRequest) -> Result<mixdog_core_api::Reply, CoreError> {
+        panic!("unexpected service call {}", req.method.as_str())
+    }
+    fn notify(&self, _: mixdog_core_api::ids::Method, _: Value, _: mixdog_core_api::ids::ConnectionId) -> mixdog_core_api::service::Admit {
+        unreachable!("no notifications")
+    }
+}
+
+struct UnusedAgentEvidence;
+
+#[async_trait]
+impl crate::agents::AgentEvidence for UnusedAgentEvidence {
+    async fn home_greeted(&self, _: &str) -> bool {
+        false
+    }
+    async fn home_chatted(&self, _: &str) -> Result<bool, String> {
+        Ok(false)
+    }
+    async fn mixy_owns_routines(&self) -> Result<bool, String> {
+        Ok(false)
+    }
+}
+
+fn setup_tool_ctx(cwd: &Path, call_id: &str) -> mixdog_core_api::domain::tool::ToolContext {
+    let tokens = mixdog_rt::testing::tokens();
+    mixdog_core_api::domain::tool::ToolContext {
+        call_id: mixdog_protocol::ToolCallId::from(call_id),
+        thread_id: ThreadId::from("sess_lead_1"),
+        turn_id: mixdog_protocol::TurnId::from("turn_1"),
+        tool: "setup".into(),
+        cwd: AbsPath::new(cwd).unwrap(),
+        surface: SurfaceKind::Lead,
+        cancel: CancellationToken::new(),
+        deadline: None,
+        progress: Arc::new(mixdog_core_api::domain::mock::MockProgress::default()),
+        io: mixdog_core_api::domain::tool::ToolIo { interactive: tokens.interactive_io, durability: tokens.durability_io, maintenance: tokens.maintenance_io },
+        approvals: Arc::new(mixdog_core_api::domain::mock::MockApprovalGate::default()),
+        files: Arc::new(mixdog_core_api::domain::mock::MockFileService::default()),
+        processes: Arc::new(mixdog_core_api::domain::mock::MockProcessManager::default()),
+        options: Default::default(),
+        review: None,
+    }
+}
+
+async fn setup_tool_call(tool: &mixdog_tools::orch::service::ServiceTool, cwd: &Path, call_id: &str, args: Value) -> Value {
+    use mixdog_core_api::domain::tool::Tool;
+    let ctx = setup_tool_ctx(cwd, call_id);
+    let out = tool.call(&ctx, args).await.unwrap_or_else(|error| panic!("setup call {call_id} failed: {error:?}"));
+    let ToolPart::Text(text) = &out.parts[0] else { panic!("expected text part") };
+    serde_json::from_str(text).unwrap()
+}
+
+/// Regression test for #520: workflow `create_definition`, `save_definition` and `delete_definition`
+/// through `ServiceTool::setup` -> `SetupService` -> `DefinitionSetup` against the real `WorkflowConfig`
+/// (`OpScopes`) supply an op id and reflect in `status workflow`, while direct calls without an op id remain refused.
+#[tokio::test]
+async fn workflow_definitions_are_created_saved_and_deleted_through_the_setup_tool() {
+    let dir = tempfile::tempdir().unwrap();
+    let (root, data) = (dir.path().join("root"), dir.path().join("data"));
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::create_dir_all(&data).unwrap();
+    let world = Arc::new(World::default());
+    as_caller(&world, "human");
+    let tokens = mixdog_rt::testing::tokens();
+    let (service, config, _) = settings_service(dir.path(), json!({ "agent": {}, "desktop": { "zoom": 1 } }), &world, false).await;
+    let ops = mixdog_core_base::support::testing::scopes(dir.path(), "workflow").await;
+    let workflow = mixdog_core_config::workflow::WorkflowConfig::new(
+        config.clone(),
+        mixdog_core_config::workflow::WorkflowPaths { root: root.clone(), data: data.clone() },
+        Arc::new(TestWorkflowHost),
+        ops,
+        &tokens,
+    );
+    let agents = Arc::new(crate::agents::AgentDefinitions::new(
+        root,
+        data.clone(),
+        tokens.interactive_io,
+        mixdog_core_config::config::AgentRoutes::new(config, data),
+        Arc::new(UnusedAgentEvidence),
+        Arc::new(|| Value::Null),
+        dir.path().join("task"),
+    ));
+    let callers = Arc::new(Callers(world));
+    let workflow_service: Arc<dyn mixdog_core_api::service::DomainService> = workflow.clone();
+    let setup = service
+        .with_actions(Arc::new(DefinitionSetup::new(agents, callers, workflow_service, Arc::new(UnusedDomainService))))
+        .with_status(Arc::new(WorkflowStatus::new(Arc::new(LiveWorkflowFacts(workflow.clone())), Arc::new(UnusedDomainCalls))));
+    let tool = mixdog_tools::orch::service::ServiceTool::setup(Arc::new(setup));
+
+    // Direct callers of WorkflowConfig without an op id are still refused.
+    let missing_op = workflow
+        .call(&mixdog_core_api::CoreRequest {
+            method: mixdog_core_api::ids::Method("config/createWorkflow"),
+            params: json!({ "payload": { "id": "direct", "name": "Direct", "body": "b" } }),
+            op: None,
+            ctx: mixdog_core_api::call::CallContext::internal("test"),
+        })
+        .await
+        .unwrap_err();
+    assert!(matches!(missing_op, CoreError::OpIdRequired), "expected OpIdRequired, got {missing_op:?}");
+
+    // `create_definition` for a workflow succeeds through the setup tool and appears in `status workflow`.
+    let create_args = json!({
+        "action": "create_definition",
+        "definitionKind": "workflow",
+        "definition": { "id": "release-flow", "name": "Release Flow", "description": "Ships a release", "body": "Run checks then tag." }
+    });
+    let created = setup_tool_call(&tool, dir.path(), "call_create_1", create_args).await;
+    assert_eq!(created["saved"], true);
+    assert_eq!(created["id"], "release-flow");
+    assert_eq!(created["name"], "Release Flow");
+
+    // A create without an explicit id takes its id from the name.
+    let slug_args = json!({
+        "action": "create_definition",
+        "definitionKind": "workflow",
+        "definition": { "name": "Auto Slug", "description": "No id", "body": "Steps." }
+    });
+    let first_slug = setup_tool_call(&tool, dir.path(), "call_slug_1", slug_args).await;
+    assert_eq!(first_slug["id"], "auto-slug");
+
+    // A second distinct tool call creates another workflow without an opId conflict.
+    let second = setup_tool_call(
+        &tool,
+        dir.path(),
+        "call_create_2",
+        json!({
+            "action": "create_definition",
+            "definitionKind": "workflow",
+            "definition": { "id": "triage-flow", "name": "Triage Flow", "description": "Triages issues", "body": "Inspect and label." }
+        }),
+    )
+    .await;
+    assert_eq!(second["id"], "triage-flow");
+
+    let status = setup_tool_call(&tool, dir.path(), "call_status_1", json!({ "action": "status", "domain": "workflow" })).await;
+    let workflow_ids: Vec<&str> = status["workflows"].as_array().unwrap().iter().filter_map(|row| row["id"].as_str()).collect();
+    assert!(workflow_ids.contains(&"release-flow"), "expected release-flow in {workflow_ids:?}");
+    assert!(workflow_ids.contains(&"triage-flow"), "expected triage-flow in {workflow_ids:?}");
+
+    // `save_definition` updates the workflow.
+    let save_args = json!({
+        "action": "save_definition",
+        "definitionKind": "workflow",
+        "definition": { "id": "release-flow", "body": "Run checks, verify notes, then tag." }
+    });
+    let saved = setup_tool_call(&tool, dir.path(), "call_save_1", save_args).await;
+    assert_eq!(saved["saved"], true);
+    assert_eq!(saved["body"], "Run checks, verify notes, then tag.");
+
+    // `delete_definition` deletes the workflow (requiring both req.op and params.opId).
+    let delete_args = json!({ "action": "delete_definition", "definitionKind": "workflow", "name": "release-flow" });
+    let deleted = setup_tool_call(&tool, dir.path(), "call_delete_1", delete_args).await;
+    assert_eq!(deleted["deleted"], true);
+
+    let after_delete = setup_tool_call(&tool, dir.path(), "call_status_2", json!({ "action": "status", "domain": "workflow" })).await;
+    let remaining_ids: Vec<&str> = after_delete["workflows"].as_array().unwrap().iter().filter_map(|row| row["id"].as_str()).collect();
+    assert!(!remaining_ids.contains(&"release-flow"), "release-flow should be deleted: {remaining_ids:?}");
+}

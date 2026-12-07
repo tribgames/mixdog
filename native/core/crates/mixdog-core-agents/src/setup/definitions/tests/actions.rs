@@ -14,15 +14,24 @@ use super::*;
 struct Services {
     workflows: Value,
     skills: Value,
-    log: Mutex<Vec<(String, Value)>>,
+    log: Mutex<Vec<(String, Value, Option<String>)>>,
 }
 
 impl Services {
     fn calls(&self) -> Vec<String> {
-        self.log.lock().unwrap().iter().map(|(method, _)| method.clone()).collect()
+        self.log.lock().unwrap().iter().map(|(method, _, _)| method.clone()).collect()
     }
     fn last(&self) -> (String, Value) {
-        self.log.lock().unwrap().last().cloned().unwrap()
+        let (method, params, op) = self.log.lock().unwrap().last().cloned().unwrap();
+        assert!(op.is_none(), "expected read call {method} without opId, got {op:?}");
+        (method, params)
+    }
+    fn last_mutation(&self) -> (String, Value) {
+        let (method, mut params, op) = self.log.lock().unwrap().last().cloned().unwrap();
+        let op = op.unwrap_or_else(|| panic!("expected mutation {method} to carry req.op"));
+        let param_op = params.as_object_mut().and_then(|map| map.shift_remove("opId"));
+        assert_eq!(param_op, Some(Value::String(op)), "{method} params.opId must match req.op");
+        (method, params)
     }
 }
 
@@ -38,7 +47,7 @@ impl DomainService for Services {
 
     async fn call(&self, req: CoreRequest) -> Result<Reply, CoreError> {
         let p = req.params.clone();
-        self.log.lock().unwrap().push((req.method.as_str().to_owned(), p.clone()));
+        self.log.lock().unwrap().push((req.method.as_str().to_owned(), p.clone(), req.op.as_ref().map(|id| id.as_str().to_owned())));
         let text = |key: &str| p[key].as_str().unwrap_or_default().to_owned();
         let value = match req.method.as_str() {
             "config/getWorkflowPack" => {
@@ -246,14 +255,14 @@ async fn a_workflow_is_read_created_saved_and_deleted_through_the_workflow_servi
 
     // A new workflow is sent as given.
     act(&rig, TASK, workflow("create_definition", json!({ "definition": { "id": "fresh", "name": "Fresh", "body": "b" } }))).await.unwrap();
-    assert_eq!(rig.services.last(), ("config/createWorkflow".to_owned(), json!({ "payload": { "id": "fresh", "name": "Fresh", "body": "b" } })));
+    assert_eq!(rig.services.last_mutation(), ("config/createWorkflow".to_owned(), json!({ "payload": { "id": "fresh", "name": "Fresh", "body": "b" } })));
 
     // An edit is the stored pack's definition fields under the edit, saved under the pack's own id.
     rig.services.log.lock().unwrap().clear();
     act(&rig, TASK, workflow("save_definition", json!({ "definition": { "name": "mine", "body": "new" } }))).await.unwrap();
     assert_eq!(rig.services.calls(), ["config/getWorkflowPack", "config/saveWorkflowPack"]);
     assert_eq!(
-        rig.services.last().1,
+        rig.services.last_mutation().1,
         json!({ "payload": { "id": "mine", "originalName": "x", "name": "mine", "description": "d", "body": "new" } }),
         "`extra` is no definition field and is not carried"
     );
@@ -268,7 +277,7 @@ async fn deleting_a_workflow_checks_it_exists_first() {
     let deleted = act(&rig, TASK, delete("mine")).await.unwrap();
     assert_eq!(deleted["deleted"], true);
     assert_eq!(deleted["recovery"], "User-authored definition files are deleted. A built-in override may revert to its built-in definition.");
-    assert_eq!(rig.services.calls().last().unwrap(), "config/deleteWorkflow");
+    assert_eq!(rig.services.last_mutation(), ("config/deleteWorkflow".to_owned(), json!({ "workflowId": "mine" })));
 }
 
 // ---- skills -----------------------------------------------------------------------------------
@@ -290,11 +299,11 @@ async fn a_skill_of_the_user_is_added_and_saved_but_never_deleted() {
     let rig = rig().await;
     let skill = |action: &str, definition: Value| json!({ "action": action, "definitionKind": "skill", "definition": definition });
     act(&rig, TASK, skill("create_definition", json!({ "name": "fresh", "body": "b", "description": "d" }))).await.unwrap();
-    assert_eq!(rig.services.last(), ("skills/addSkill".to_owned(), json!({ "input": { "name": "fresh", "body": "b", "description": "d" } })));
+    assert_eq!(rig.services.last_mutation(), ("skills/addSkill".to_owned(), json!({ "input": { "name": "fresh", "body": "b", "description": "d" } })));
 
     act(&rig, TASK, skill("save_definition", json!({ "name": "mine", "body": "b2" }))).await.unwrap();
     assert_eq!(
-        rig.services.last(),
+        rig.services.last_mutation(),
         (
             "skills/saveSkill".to_owned(),
             json!({ "input": { "originalName": "mine", "name": "mine", "description": "Mine d", "body": "b2", "whenToUse": "w", "toolDependencies": ["shell"] } })
@@ -324,7 +333,7 @@ async fn a_built_in_skill_accepts_only_its_tool_dependencies() {
     // The one allowed edit: the same name may be sent along.
     act(&rig, TASK, skill(json!({ "name": "tidy", "toolDependencies": ["a"] }))).await.unwrap();
     assert_eq!(
-        rig.services.last(),
+        rig.services.last_mutation(),
         ("skills/saveSkill".to_owned(), json!({ "input": { "originalName": "tidy", "dependenciesOnly": true, "toolDependencies": ["a"] } }))
     );
 }
