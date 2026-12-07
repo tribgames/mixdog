@@ -5,12 +5,12 @@ import { DESKTOP_IPC } from '../../shared/contract.ts';
 import { connectionFeatureGate } from '../connections/feature-gates.ts';
 import { withPhoneApi } from '../../renderer/test-support/phone-api-rig.mjs';
 
-// The approval is a human-only gate on this PC: a paired web client must
-// neither be shown the card nor be able to answer it.
-test('the remote renderer API neither listens for nor answers a browser approval', async () => {
+// A paired web client receives and answers Browser Use approvals over the same
+// protocol request path as the PC.
+test('the remote renderer API listens for and answers a browser approval', async () => {
   await withPhoneApi({}, async ({ api }) => {
-    assert.equal(api.onBrowserApproval, undefined);
-    assert.equal(api.browserApprovalDecide, undefined);
+    assert.equal(typeof api.onBrowserApproval, 'function');
+    assert.equal(typeof api.browserApprovalDecide, 'function');
   });
 });
 

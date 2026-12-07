@@ -349,6 +349,22 @@ test('each routine failure class reads as its short localized reason, never the 
   assert.doesNotMatch(failure('network'), /raw English/);
 });
 
+test('a routine live row with delivery failed reads as localized not-delivered status', async (t) => {
+  const { routineNoticeText } = await koreanRoutinePreviews(t);
+  assert.equal(
+    routineNoticeText({ kind: 'schedule', name: 'daily', status: 'completed', delivery: 'failed' }),
+    '⏱ 스케줄 · daily — 결과가 전달되지 않았습니다'
+  );
+  assert.equal(
+    routineNoticeText({ kind: 'webhook', name: 'deploy-hook', status: 'failed', delivery: 'failed' }),
+    '🔗 웹훅 · deploy-hook — 결과가 전달되지 않았습니다'
+  );
+  assert.equal(
+    routineNoticeText({ kind: 'schedule', name: 'daily', status: 'running' }),
+    '⏱ 스케줄 · daily — 실행 중…'
+  );
+});
+
 test('an expired sign-in reads as the localized sign-in line, never the raw summary', async (t) => {
   const { preview } = await koreanRoutinePreviews(t);
   assert.equal(

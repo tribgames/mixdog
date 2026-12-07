@@ -71,6 +71,7 @@ async function opened(answer) {
 const win = () => ({
   seen: [],
   lost: [],
+  fsLost: [],
   pushes: [],
   push(p) {
     this.pushes.push(p);
@@ -80,6 +81,9 @@ const win = () => ({
   },
   loginFeedLost(f) {
     this.lost.push(f);
+  },
+  fsWatchLost(id) {
+    this.fsLost.push(id);
   },
 });
 
@@ -153,6 +157,28 @@ test('watches_restored_after_reconnect', async () => {
   assert.equal(client.calls.filter((c) => c.method === 'fs/watch').length, 2);
 });
 
+test('a watch still waiting for its first answer is not sent a second time by the restore', async () => {
+  let answerWatch;
+  const { client, connection } = await opened(async (method) => {
+    if (method === 'fs/watch') await new Promise((resolve) => (answerWatch = resolve));
+    return {};
+  });
+  const w = win();
+  connection.attach(w);
+  const watching = connection.watchFiles(w, { watchId: 'w1', path: '/a' });
+  await new Promise((r) => setImmediate(r));
+  client.emit({ type: 'status', status: { state: 'reconnecting' } });
+  client.emit({ type: 'status', status: { state: 'ready' } });
+  answerWatch();
+  await watching;
+  await new Promise((r) => setImmediate(r));
+  assert.equal(client.calls.filter((c) => c.method === 'fs/watch').length, 1);
+  assert.deepEqual(w.fsLost, []);
+  client.emit({ type: 'status', status: { state: 'reconnecting' } });
+  client.emit({ type: 'status', status: { state: 'ready' } });
+  assert.equal(client.calls.filter((c) => c.method === 'fs/watch').length, 2, 'an answered watch is restored');
+});
+
 test('a watch whose restore the connection dropped again is restored at the next ready; one the core refused is let go', async () => {
   let failRestore = null;
   const { client, connection } = await opened(async (method, params) => {
@@ -173,6 +199,7 @@ test('a watch whose restore the connection dropped again is restored at the next
   client.emit({ type: 'status', status: { state: 'reconnecting' } });
   client.emit({ type: 'status', status: { state: 'ready' } });
   await new Promise((r) => setImmediate(r));
+  assert.deepEqual(w.fsLost, ['w2'], 'a watch the core refused notifies its window that it is lost');
   failRestore = null;
   client.calls.length = 0;
   client.emit({ type: 'status', status: { state: 'reconnecting' } });

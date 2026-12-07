@@ -8,7 +8,7 @@ import { navigationKey } from './text-format';
 import { editorFileOpener } from '../shared/file-preview';
 import { openEditorFileExternally } from './editor-external-file';
 import { showErrorToast } from './desktop-toasts';
-import { errorMessageText } from './ErrorNotice';
+import { errorSummary } from './ErrorNotice';
 import { t } from './i18n';
 import { isRemoteHostRenderer } from './remote-ui-projection';
 import {
@@ -27,6 +27,9 @@ interface UseEditorNavigationOptions {
   openSession(sessionId: string): void | Promise<void>;
   /** False for a session that no longer exists: Back/Forward skip it. */
   sessionAvailable(sessionId: string): boolean;
+  /** Single tab: opens the file in the focused pane's side dock and answers
+   *  true; false where files open as main tabs. */
+  openInSideDock?(project: string, rel: string, line?: number, accessToken?: string): boolean;
 }
 
 export interface EditorNavigationState {
@@ -91,6 +94,7 @@ export function useEditorNavigation({
   navigationHistory,
   openSession,
   sessionAvailable,
+  openInSideDock,
 }: UseEditorNavigationOptions): EditorNavigationState {
   const [fileReveal, setFileReveal] = useState<{ key: string; line: number; nonce: number } | null>(null);
   const latestEditorLocation = navigationHistory.current.editorLocation;
@@ -150,9 +154,19 @@ export function useEditorNavigation({
     [latestEditorLocation, openSelectionInFocusedPane, recordEditorNavigation, setTabs]
   );
 
+  /** A file this window's own commands go to (a problem, a history step):
+   *  the side dock with a single tab, else a main tab. */
+  const openFileHere = useCallback(
+    (project: string, rel: string, line?: number, accessToken?: string, recordHistory = true) => {
+      if (openInSideDock?.(project, rel, line, accessToken)) return;
+      openFileTab(project, rel, line, accessToken, recordHistory);
+    },
+    [openFileTab, openInSideDock]
+  );
+
   const openProblemQuickFix = useCallback(
     (problem: EditorProblem) => {
-      openFileTab(problem.projectPath, problem.relPath, problem.startLineNumber);
+      openFileHere(problem.projectPath, problem.relPath, problem.startLineNumber);
       let done = false;
       let timeout = 0;
       let unsubscribe = () => {};
@@ -189,7 +203,7 @@ export function useEditorNavigation({
       timeout = window.setTimeout(stop, 4_000);
       tryOpen();
     },
-    [openFileTab]
+    [openFileHere]
   );
 
   const navigateEditorHistory = useCallback(
@@ -197,17 +211,17 @@ export function useEditorNavigation({
       void walkNavigationHistory(navigationHistory.current, offset, {
         available: (entry) => entry.kind === 'editor' || sessionAvailable(entry.id),
         openSession,
-        openEditor: ({ project, rel, line, accessToken }) => openFileTab(project, rel, line, accessToken, false),
+        openEditor: ({ project, rel, line, accessToken }) => openFileHere(project, rel, line, accessToken, false),
       })
         .then((moved) => {
           if (moved) setEditorNavigationRevision((revision) => revision + 1);
         })
         .catch((error: unknown) => {
           // Every candidate failed to open: the index stayed, so tell the user.
-          showErrorToast(t('Could not open · {{reason}}', { reason: errorMessageText(error) }));
+          showErrorToast(t('Could not open · {{reason}}', { reason: errorSummary(error) }), error);
         });
     },
-    [navigationHistory, openFileTab, openSession, sessionAvailable]
+    [navigationHistory, openFileHere, openSession, sessionAvailable]
   );
 
   return {

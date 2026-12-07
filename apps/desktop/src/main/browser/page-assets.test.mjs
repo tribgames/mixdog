@@ -10,10 +10,15 @@ import {
   BROWSER_DROP_GUARD_INSTALL,
   BROWSER_DROP_GUARD_TAKE,
 } from './file-drop.ts';
+import { APPROVAL_RULES, approvalInspectExpression } from './approval-inspect.ts';
 import { BROWSER_DOCUMENT_ROOTS } from './documents.ts';
 import { BROWSER_EDITABILITY_CHECK } from './editability.ts';
 import { BROWSER_FRAME_HAS_TRANSFORM } from './frame-transform.ts';
-import { PAYMENT_EVIDENCE_EXPRESSION, PAYMENT_PROCESSOR_FRAME_HOSTS } from './payment-evidence.ts';
+import {
+  PAYMENT_PROCESSOR_FRAME_HOSTS,
+  paymentEvidenceExpression,
+  paymentEvidenceRefFunction,
+} from './payment-evidence.ts';
 import { BROWSER_REF_RECT, browserRefRectExpression } from './ref-rect.ts';
 import { browserScrollTextApplyExpression, browserScrollTextMatchExpression } from './scroll-text.ts';
 import { BROWSER_STABLE_RECT } from './stable-rect.ts';
@@ -115,10 +120,31 @@ test('visual-locator asset equals the expression for every query and maximum', (
   }
 });
 
-test('payment-evidence asset equals the expression with the processor host list', () => {
+test('payment-evidence asset equals the frame expressions and the ref function', () => {
+  const filled = (mode) =>
+    fill(asset('payment-evidence.js'), {
+      __MIXDOG_ACCNAME__: asset('accessible-name.js'),
+      __MIXDOG_HOSTS__: JSON.stringify(PAYMENT_PROCESSOR_FRAME_HOSTS),
+      __MIXDOG_COMMIT_LABEL__: JSON.stringify(APPROVAL_RULES.commitControlLabel),
+      __MIXDOG_CARD_PAGE_PAY_LABEL__: JSON.stringify(APPROVAL_RULES.cardPagePayLabel),
+      __MIXDOG_CHECKOUT_ENTRY_LABEL__: JSON.stringify(APPROVAL_RULES.checkoutEntryLabel),
+      __MIXDOG_TARGET__: mode,
+    });
+  assert.equal(filled('null'), paymentEvidenceExpression(true));
+  assert.equal(filled("'__page_card__'"), paymentEvidenceExpression(false));
+  assert.equal(`function() { return ${filled("'__this__'")}; }`, paymentEvidenceRefFunction());
+});
+
+test('approval-inspect asset equals the TypeScript inspection expression', () => {
+  const targets = [{ ref: 'p1-s1-e1' }, { useActive: true }];
   assert.equal(
-    fill(asset('payment-evidence.js'), { __MIXDOG_HOSTS__: JSON.stringify(PAYMENT_PROCESSOR_FRAME_HOSTS) }),
-    PAYMENT_EVIDENCE_EXPRESSION
+    fill(asset('approval-inspect.js'), {
+      __MIXDOG_ACCNAME__: asset('accessible-name.js'),
+      __MIXDOG_SECRET_FIELD__: JSON.stringify(APPROVAL_RULES.sensitiveFieldName),
+      __MIXDOG_CARD_NUMBER__: JSON.stringify(APPROVAL_RULES.cardNumberValue),
+      __MIXDOG_STEPS__: JSON.stringify(targets),
+    }),
+    approvalInspectExpression(targets)
   );
 });
 
@@ -133,14 +159,18 @@ test('ref-point-probe asset equals the probe function of ref-point-probe.ts', ()
 });
 
 test('every asset parses as page JavaScript once its placeholders are filled', () => {
-  // custom-control.js is the statement head open-custom.js and pick-custom.js share (the engine
-  // splices it in at __MIXDOG_CUSTOM_CONTROL__): it parses as part of those two, not by itself.
+  // custom-control.js and accessible-name.js are shared statement heads spliced in at
+  // __MIXDOG_CUSTOM_CONTROL__ and __MIXDOG_ACCNAME__: they parse as part of their host scripts, not standalone.
   const head = asset('custom-control.js');
+  const accname = asset('accessible-name.js');
   const filled = (text) =>
-    text.replace(/__MIXDOG_CUSTOM_CONTROL__/g, () => head).replace(/__MIXDOG_[A-Z_]+__/g, '(function() {})');
+    text
+      .replace(/__MIXDOG_CUSTOM_CONTROL__/g, () => head)
+      .replace(/__MIXDOG_ACCNAME__/g, () => accname)
+      .replace(/__MIXDOG_[A-Z_]+__/g, '(function() {})');
   const files = fs.readdirSync(ASSETS).filter((name) => name.endsWith('.js'));
-  assert.equal(files.length, 18);
-  for (const name of files.filter((file) => file !== 'custom-control.js')) {
+  assert.equal(files.length, 20);
+  for (const name of files.filter((file) => file !== 'custom-control.js' && file !== 'accessible-name.js')) {
     const bodies = asset(name).includes('//@@ ') ? Object.values(sections(name)) : [asset(name)];
     for (const body of bodies) {
       assert.doesNotThrow(() => new vm.Script(`(async () => (${filled(body)}))`), `${name} parses`);

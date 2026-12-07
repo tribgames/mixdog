@@ -8,6 +8,9 @@ after(restore);
 const { createRoot } = await import('react-dom/client');
 const { ENTERED_ACTIVITY_TURN_LIMIT, LiveActivity } = await import('./transcript-status.tsx');
 const { BandDividerContext } = await import('./transcript-primitives.tsx');
+const { appendLiveTranscriptRows, projectSettledTranscriptRows, submissionIdentity } = await import(
+  './transcript-rows.ts'
+);
 
 // Fake setTimeout and Date so the phase pacing is driven by ticks, not real sleeps.
 const sleep = async (ms) => mock.timers.tick(ms);
@@ -233,4 +236,150 @@ test('LiveActivity stays mounted throughout an active turn and isolates reasonin
     null,
     'status row remains status-only'
   );
+});
+
+test('a queued turn on a reused Thinking row resets its live clock instead of inheriting the prior turn', async (t) => {
+  fakeClock(t);
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = createRoot(host);
+  t.after(() => act(async () => root.unmount()));
+
+  const project = (items, turnKeys) =>
+    projectSettledTranscriptRows({ sessionKey: 's', items, turnKeys, failedTurns: new Set() });
+  const renderThinking = (row, snapshot, optimisticStartedAt = 0) =>
+    act(async () =>
+      root.render(
+        React.createElement(LiveActivity, {
+          key: row.key,
+          snapshot,
+          optimisticStartedAt,
+          turnKey: submissionIdentity(row.turnKey),
+        })
+      )
+    );
+  const meta = () => host.querySelector('.live-activity-meta')?.textContent ?? '';
+
+  // Turn 1 starts optimistically at t=1_000_000; its spinner arrives 1s later and keeps the submit-time head start.
+  const t1Submit = Date.now();
+  const pending1 = [{ kind: 'user', id: 'm1', text: 'first', pending: true, submittedAt: t1Submit }];
+  let rows = appendLiveTranscriptRows({
+    sessionKey: 's',
+    settled: project([], []),
+    pendingItems: pending1,
+    thinking: true,
+  });
+  let thinkingRow = rows.at(-1);
+  await renderThinking(thinkingRow, { sessionId: 's', busy: false }, t1Submit);
+
+  await act(async () => sleep(1_000));
+  const t1Spin = Date.now();
+  const settled1 = [{ kind: 'user', id: 'm1', text: 'first' }];
+  rows = appendLiveTranscriptRows({
+    sessionKey: 's',
+    settled: project(settled1, ['turn:m1']),
+    thinking: true,
+    turnRunning: true,
+    prior: rows,
+  });
+  thinkingRow = rows.at(-1);
+  await renderThinking(
+    thinkingRow,
+    { sessionId: 's', busy: true, spinner: { active: true, mode: 'requesting', startedAt: t1Spin } },
+    0
+  );
+  await act(async () => sleep(3_000));
+  await renderThinking(
+    thinkingRow,
+    { sessionId: 's', busy: true, spinner: { active: true, mode: 'thinking', startedAt: t1Spin } },
+    0
+  );
+  assert.match(meta(), /^4s\b/, 'within one turn, the submit-time head start is preserved when the spinner arrives');
+
+  // Message 2 queues behind Turn 1 while Turn 1 keeps running for 2m 30s total.
+  const queued2 = [
+    { kind: 'user', id: 'm2', text: 'second', pending: true, submittedAt: Date.now(), steer: 'pending' },
+  ];
+  rows = appendLiveTranscriptRows({
+    sessionKey: 's',
+    settled: project(settled1, ['turn:m1']),
+    steerItems: queued2,
+    thinking: true,
+    turnRunning: true,
+    prior: rows,
+  });
+  const queuedRow = rows.at(-1);
+  assert.equal(queuedRow.key, thinkingRow.key, 'Thinking row key stays reused while follow-up queues');
+  await act(async () => sleep(146_000));
+  await renderThinking(
+    queuedRow,
+    { sessionId: 's', busy: true, spinner: { active: true, mode: 'responding', startedAt: t1Spin } },
+    0
+  );
+  assert.match(meta(), /^2m 30s\b/, 'Turn 1 keeps its own clock while Message 2 waits in the queue');
+
+  // Turn 1 ends and Message 2 drains immediately into Turn 2: the Thinking row key is reused across turns.
+  const t2Spin = Date.now();
+  const settled2 = [
+    { kind: 'user', id: 'm1', text: 'first' },
+    { kind: 'assistant', id: 'a1', text: 'done' },
+    { kind: 'turndone', id: 'd1', status: 'done', elapsedMs: 149_000 },
+    { kind: 'user', id: 'm2', text: 'second' },
+  ];
+  rows = appendLiveTranscriptRows({
+    sessionKey: 's',
+    settled: project(settled2, ['turn:m1', 'turn:m1', 'turn:m1', 'turn:m2']),
+    thinking: true,
+    turnRunning: true,
+    prior: rows,
+  });
+  const turn2Row = rows.at(-1);
+  assert.equal(turn2Row.key, thinkingRow.key, 'reproduces key reuse across consecutive turns');
+  await renderThinking(
+    turn2Row,
+    { sessionId: 's', busy: true, spinner: { active: true, mode: 'requesting', startedAt: t2Spin } },
+    0
+  );
+  await act(async () => sleep(3_000));
+  await renderThinking(
+    turn2Row,
+    { sessionId: 's', busy: true, spinner: { active: true, mode: 'responding', startedAt: t2Spin } },
+    0
+  );
+  assert.match(meta(), /^3s\b/, 'Turn 2 counts only from its own start, never inheriting Turn 1');
+});
+
+test('the submit-time head start applies within one turn only and resets for a later optimistic turn', async (t) => {
+  fakeClock(t);
+  const { host, render } = mount(t);
+  const meta = () => host.querySelector('.live-activity-meta')?.textContent ?? '';
+
+  const t1Submit = Date.now();
+  await render({ snapshot: { sessionId: 's' }, optimisticStartedAt: t1Submit, turnKey: 'm1' });
+  await act(async () => sleep(2_000));
+  const t1Spin = Date.now();
+  await render({
+    snapshot: { sessionId: 's', busy: true, spinner: { active: true, mode: 'requesting', startedAt: t1Spin } },
+    optimisticStartedAt: 0,
+    turnKey: 'm1',
+  });
+  assert.match(meta(), /^2s\b/, 'Turn 1 keeps its own submit-time head start');
+
+  await act(async () => sleep(120_000));
+  const t2Submit = Date.now();
+  await render({ snapshot: { sessionId: 's' }, optimisticStartedAt: t2Submit, turnKey: 'm2' });
+  await act(async () => sleep(1_500));
+  const t2Spin = Date.now();
+  await render({
+    snapshot: { sessionId: 's', busy: true, spinner: { active: true, mode: 'requesting', startedAt: t2Spin } },
+    optimisticStartedAt: 0,
+    turnKey: 'm2',
+  });
+  await act(async () => sleep(1_500));
+  await render({
+    snapshot: { sessionId: 's', busy: true, spinner: { active: true, mode: 'responding', startedAt: t2Spin } },
+    optimisticStartedAt: 0,
+    turnKey: 'm2',
+  });
+  assert.match(meta(), /^3s\b/, 'Turn 2 counts from Turn 2 submit only, never Turn 1');
 });

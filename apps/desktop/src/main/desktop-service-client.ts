@@ -21,6 +21,7 @@ import type {
   DesktopSubmitOptions,
   DesktopTranscriptHistoryPage,
   DesktopTranscriptHistoryRequest,
+  DesktopShellJobOutput,
   DesktopShellStopResult,
   SessionSnapshot,
   ToolApprovalDecision,
@@ -63,7 +64,6 @@ export function displayExitCode(code: number): string {
 
 export class DesktopServiceClient implements DesktopService {
   private readonly listeners = new Set<(snapshot: SessionSnapshot) => void>();
-  private readonly agentPoolListeners = new Set<(agents: DesktopAgentPoolRow[]) => void>();
   private readonly desktopEventListeners = new Set<(event: { name: string; value: unknown }) => void>();
   private readonly noticeListeners = new Set<(notice: DesktopNotice) => void>();
   /** Notices that arrived while no window listened (one per key, bounded). */
@@ -98,11 +98,6 @@ export class DesktopServiceClient implements DesktopService {
 
   subscribeSessions(listener: (sessions: DesktopSessionSummary[]) => void): () => void {
     return this.options.sessionLane.subscribeSessions(listener);
-  }
-
-  subscribeAgentPool(listener: (agents: DesktopAgentPoolRow[]) => void): () => void {
-    this.agentPoolListeners.add(listener);
-    return () => this.agentPoolListeners.delete(listener);
   }
 
   subscribeSessionStates(listener: (update: DesktopSessionStateUpdate) => void): () => void {
@@ -252,6 +247,14 @@ export class DesktopServiceClient implements DesktopService {
   }
   releaseShellJob(sessionId: string, taskId: string): Promise<{ released: boolean; error?: string }> {
     return this.options.capabilityLane.releaseShellJob(sessionId, taskId);
+  }
+  readShellJobOutput(
+    sessionId: string,
+    taskId: string,
+    offset?: number,
+    waitMs?: number
+  ): Promise<DesktopShellJobOutput> {
+    return this.options.capabilityLane.readShellJobOutput(sessionId, taskId, offset, waitMs);
   }
   getQuotaAutoResume(): Promise<boolean> {
     return this.options.capabilityLane.getQuotaAutoResume();
@@ -418,7 +421,6 @@ export class DesktopServiceClient implements DesktopService {
     // The visible threads' retries and listeners end with the client: none sends another request after this.
     this.options.serviceLane.dispose();
     this.options.sessionLane.dispose();
-    this.agentPoolListeners.clear();
     this.desktopEventListeners.clear();
     this.noticeListeners.clear();
     this.visibleSessionIds = [];

@@ -34,7 +34,6 @@ export function startupRestoreSessionPending({
 }
 
 export function useAppStartupRestore({
-  restorePending,
   restoredFromStorage,
   startupFocusedPaneSelection,
   startupNavigationSelection,
@@ -60,7 +59,6 @@ export function useAppStartupRestore({
   lastSessionStorageKey,
   lastProjectStorageKey,
 }: {
-  restorePending: boolean;
   restoredFromStorage: boolean;
   startupFocusedPaneSelection: WorkspaceSelection | null | undefined;
   startupNavigationSelection: NavigationSelection | null | undefined;
@@ -98,7 +96,6 @@ export function useAppStartupRestore({
       window.dispatchEvent(new Event('mixdog:startup-settled'));
     };
     if (restoredStartupNavigation.current) return;
-    if (restorePending) return;
     // Overrides both the restored panes and the last-session/project fallback;
     // the other restored tabs stay where they are.
     if (startFresh && startProjectlessTask) {
@@ -211,7 +208,6 @@ export function useAppStartupRestore({
     preferredDraftProjectPath,
     projectCatalogReady,
     resetNewTaskDraft,
-    restorePending,
     restoredFromStorage,
     selectionRef,
     sessionCatalogReady,

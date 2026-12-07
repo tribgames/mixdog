@@ -74,12 +74,12 @@ test('shortcuts: grouped in order, every key its own kbd joined by "or"', async 
         [
           ['New task', ['Ctrl+N']],
           ['New task without a project', ['Ctrl+Alt+N']],
-          ['Close tab', ['Ctrl+W']],
+          ['Close tab', ['Ctrl+W', 'Ctrl+Q']],
           ['Switch recently used tabs', ['Ctrl+Tab', 'Ctrl+Shift+Tab']],
+          ['Go to tab / last tab', ['Ctrl+1–8', 'Ctrl+9']],
           ['Next tab', ['Ctrl+Shift+]']],
           ['Previous tab', ['Ctrl+Shift+[']],
-          ['Go to tab / last tab', ['Ctrl+1–8', 'Ctrl+9']],
-          ['Go back / forward', ['Ctrl+[', 'Ctrl+]']],
+          ['Go back / forward', ['Alt+←', 'Alt+→', 'Ctrl+[', 'Ctrl+]']],
         ],
       ],
       [
@@ -87,18 +87,23 @@ test('shortcuts: grouped in order, every key its own kbd joined by "or"', async 
         [
           ['Quick Open', ['Ctrl+P']],
           ['Command Palette', ['Ctrl+Shift+P', 'Ctrl+K', 'Ctrl+/']],
+          ['Find in files', ['Ctrl+Shift+F']],
           ['Search sessions (no tab open)', ['Ctrl+F']],
-          ['Switch tab / pane', ['Ctrl+←', 'Ctrl+→']],
+          ['Switch tab / pane', ['Ctrl+PageUp', 'Ctrl+PageDown']],
           ['Focus pane above / below', ['Ctrl+↑', 'Ctrl+↓']],
         ],
       ],
       [
         'Layout',
         [
+          ['Split pane', ['Ctrl+\\']],
           ['Toggle left side bar', ['Ctrl+Shift+B']],
           ['Toggle right utility panel', ['Ctrl+B']],
           ['Toggle bottom panel', ['Ctrl+J']],
           ['Open settings', ['Ctrl+,']],
+          ['Zoom in', ['Ctrl+=']],
+          ['Zoom out', ['Ctrl+-']],
+          ['Reset zoom', ['Ctrl+0']],
           ['Close menus and popovers', ['Esc']],
         ],
       ],
@@ -124,6 +129,7 @@ test('shortcuts: grouped in order, every key its own kbd joined by "or"', async 
       [
         'Editor',
         [
+          ['Toggle word wrap', ['Alt+Z']],
           ['Rename symbol', ['F2']],
           ['Quick Fix', ['Ctrl+.']],
           ['Format document', ['Shift+Alt+F']],

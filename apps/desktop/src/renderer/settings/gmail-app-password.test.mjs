@@ -37,6 +37,7 @@ window.mixdogDesktop = {
 
 const { CategoryPanel } = await import('./capability-panels.tsx');
 const { cancelConnectorLogin } = await import('../connector-connect.ts');
+const { MCP_GMAIL_PASSWORD_REJECTED } = await import('../../shared/mcp-error-codes.ts');
 
 const PASSWORD = 'abcdwxyzabcdwxyz';
 
@@ -79,7 +80,12 @@ test('the app-password dialog verifies on the host, explains a refusal, then con
   handlers = {
     mcpStatus: () => ({ servers: live }),
     addConnectorAccount: () => {
-      if (refuse) throw new Error('GMAIL_APP_PASSWORD_REJECTED: Google did not accept this address and app password.');
+      if (refuse) {
+        throw Object.assign(
+          new Error('GMAIL_APP_PASSWORD_REJECTED: Google did not accept this address and app password.'),
+          { code: MCP_GMAIL_PASSWORD_REJECTED }
+        );
+      }
       live = [
         {
           name: 'gmail',

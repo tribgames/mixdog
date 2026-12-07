@@ -572,6 +572,15 @@ export function remoteLabelOf(tab: TabState, panes: Array<{ target: string; remo
   return label;
 }
 
+/** The panel tab currently shown for `state` (active file/inline tab, else
+ *  the last one): ignores browser URL tabs and hidden verify tabs. */
+export function activePanelTab(state: SessionState): TabState | undefined {
+  return (
+    state.tabs.find((tab) => tab.id === state.active && !tab.url && !tab.verify) ??
+    state.tabs.filter((tab) => !tab.url && !tab.verify).at(-1)
+  );
+}
+
 /** Compare layout: version pane, live pane, version pane, live pane… */
 export function interleave<T>(shown: T[], live: T[]): T[] {
   return shown.flatMap((pane, index) => (live[index] ? [pane, live[index]] : [pane]));

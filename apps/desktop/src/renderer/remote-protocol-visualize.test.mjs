@@ -3,8 +3,16 @@
 // core's `export` transfer source, and a change of the desktop's tabs reaches the page as Node's push did.
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import React, { act } from 'react';
+import { installTestDom } from './test-support/test-dom.mjs';
+import { TurnChangesContext } from './TurnChangesCard.tsx';
 import { adapter as files } from './remote-protocol-files.ts';
-import { adapter, thumbnailRule } from './remote-protocol-visualize.ts';
+import { adapter } from './remote-protocol-visualize.ts';
+import { ToolVisualizeCards } from './transcript-visualize-card.tsx';
+import { resetVisualizeCardMemory } from './visualize-card-model.ts';
+import { applyVisualizeEvent, resetVisualizePanelMemory, resyncVisualizeStates } from './visualize-store.ts';
+
+const h = React.createElement;
 
 function rig(answers = {}) {
   const requests = [];
@@ -204,18 +212,60 @@ test("a change of the desktop's tabs reaches the page whole, in order; a section
   stop();
 });
 
-test('a repeated thumbnail is not sent again, a new one is', async () => {
+test("a transcript tile mounted after the host's picture arrived shows it, after a later change of the tab too", async (t) => {
+  const sessionId = 'phone-late-tile';
+  const target = 'site/index.html';
+  const picture =
+    'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGBgAAAABQABpfZFQAAAAABJRU5ErkJggg==';
+  const { dom, document, root } = installTestDom(t, {
+    expose: ['HTMLElement', 'Node', 'Event', 'MouseEvent', 'CustomEvent'],
+    rootId: 'root',
+  });
+  dom.window.mixdogDesktop = { visualizeCommand: async () => {} };
+  resetVisualizeCardMemory();
+  resyncVisualizeStates([]);
+  resetVisualizePanelMemory();
+  t.after(() => {
+    resyncVisualizeStates([]);
+    resetVisualizePanelMemory();
+  });
   const { host, fanned, notify } = rig();
   adapter.install(host);
-  const picture = (data) => ({ thumbnail: `data:image/png;base64,${data}`, thumbnailVersion: 1 });
-  notify({ sessionId: 's1', state: hostState(picture('AAAA')) });
-  notify({ sessionId: 's1', state: hostState(picture('AAAA')) });
-  notify({ sessionId: 's1', state: hostState(picture('BBBB')) });
-  await settled();
-  assert.deepEqual(
-    fanned.map((event) => event.state.tabs[0].thumbnail?.slice(-4)),
-    ['AAAA', undefined, 'BBBB']
-  );
+  const tab = (revision) => ({
+    id: 'v1',
+    label: 'Page',
+    remoteLabel: 'Page',
+    revision,
+    cwd: '/work/proj',
+    panes: [{ kind: 'html', label: 'index.html', target: `/work/proj/${target}`, path: '', remoteTarget: target }],
+    thumbnail: picture,
+    thumbnailVersion: 0,
+  });
+  notify({ sessionId, state: { sessionId, active: 'v1', tabs: [tab(1)] } });
+  notify({ sessionId, state: { sessionId, active: 'v1', tabs: [tab(2)] } });
+  await act(async () => {
+    for (const event of fanned) applyVisualizeEvent(event);
+  });
+  const open = {
+    id: 'o1',
+    kind: 'tool',
+    name: 'visualize',
+    args: { action: 'open', input: { targets: [target], label: 'Page' } },
+    result: `Showing ${target} (html) in the side panel as tab v1.`,
+    status: 'done',
+    startedAt: 10,
+    completedAt: 11,
+  };
+  await act(async () => {
+    root.render(
+      h(
+        TurnChangesContext.Provider,
+        { value: { sessionId, busy: false, turnRunning: false, onOpenSessionDiff() {}, onOpenFile() {} } },
+        h(ToolVisualizeCards, { items: [open], sessionId })
+      )
+    );
+  });
+  assert.equal(document.querySelector('.transcript-visualize-thumb img')?.getAttribute('src'), picture);
 });
 
 test('an event too large for one section value arrives as ordered parts and is applied whole; a sequence joined in the middle is dropped', () => {
@@ -439,17 +489,4 @@ test('a core that refuses the lane is followed through its section, which always
   const before = refused.resyncs();
   refused.set([hostState()]);
   assert.equal(refused.resyncs(), before + 1);
-});
-
-test('the thumbnail rule keeps a digest of a picture, and forgets a session that ended', () => {
-  const rule = thumbnailRule();
-  const state = (data) => ({
-    sessionId: 's1',
-    tabs: [{ id: 't1', thumbnail: `data:image/png;base64,${data}`, thumbnailVersion: 1 }],
-  });
-  assert.ok(rule(state('AAAA')).tabs[0].thumbnail);
-  assert.equal(rule(state('AAAA')).tabs[0].thumbnail, undefined, 'a repeat is not sent');
-  assert.ok(rule(state('AAAB')).tabs[0].thumbnail, 'a one-character change is');
-  rule.forget('s1');
-  assert.ok(rule(state('AAAB')).tabs[0].thumbnail, 'a forgotten session is sent whole again');
 });

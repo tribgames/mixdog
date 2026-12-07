@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
 import type { DesktopApi } from '../shared/contract';
+import { loginSiteLabel } from '../shared/login-site';
 import { actionLabel, connectorToolLabel } from './ApprovalCard';
 import { ErrorNotice, errorMessageText } from './ErrorNotice';
 import { t } from './i18n';
@@ -18,13 +19,23 @@ export interface AlwaysAllowedItem {
 }
 
 const TOOL_ACTION_PREFIX = 'tool:';
+const BROWSER_SITE_PREFIX = 'browser_site:';
+const BROWSER_UPLOAD_SITE_PREFIX = 'browser_upload_site:';
 
-/** A permission row's name: an action kind, or the tool a hook's ask was
- *  allowed for (`tool:<name>`); a row whose allow is every agent's says so. */
+/** A permission row's name: an action kind, an existing per-site browser allow
+ *  (`browser_site:<origin>` for submits/posts or `browser_upload_site:<origin>`
+ *  for file uploads), or the tool a hook's ask was allowed for (`tool:<name>`);
+ *  a row whose allow is every agent's says so. */
 function permissionLabel(row: { action: string; shared?: unknown }): string {
   const name = row.action.startsWith(TOOL_ACTION_PREFIX)
     ? connectorToolLabel(row.action.slice(TOOL_ACTION_PREFIX.length))
-    : actionLabel(row.action);
+    : row.action.startsWith(BROWSER_UPLOAD_SITE_PREFIX)
+      ? t('File uploads to {{site}}', { site: loginSiteLabel(row.action.slice(BROWSER_UPLOAD_SITE_PREFIX.length)) })
+      : row.action.startsWith(BROWSER_SITE_PREFIX)
+        ? t('Form submits and posts on {{site}}', {
+            site: loginSiteLabel(row.action.slice(BROWSER_SITE_PREFIX.length)),
+          })
+        : actionLabel(row.action);
   return row.shared === true ? t('{{item}} (all conversations)', { item: name }) : name;
 }
 

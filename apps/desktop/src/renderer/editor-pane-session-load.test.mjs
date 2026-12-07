@@ -15,6 +15,8 @@ const { useEditorSessionLoad } = await import('./editor-pane-session-load.ts');
 const { _runIdleReclaimForTest } = await import('./idle-reclaim.ts');
 const { enforceRendererCacheBudget, totalBudgetedChars } = await import('./renderer-cache-budget.ts');
 const { createRemotePreviewApi, notifyMediaSessionChanged } = await import('./remote-file-preview.ts');
+const { Position } = await import('monaco-editor/esm/vs/editor/common/core/position.js');
+const { Selection } = await import('monaco-editor/esm/vs/editor/common/core/selection.js');
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
 test('a media-session change refreshes an SVG preview URL without touching its unsaved source', async (t) => {
@@ -278,4 +280,215 @@ test('a 50 MiB over-budget preview stays pinned across idle reclaim, backgroundi
   await act(async () => root.unmount());
   assert.deepEqual(revoked, ['blob:50m-1'], 'unmounting immediately revokes the over-budget 50 MiB blob');
   assert.equal(totalBudgetedChars() - beforeChars, 0, 'retained chars return to baseline after unmount');
+});
+
+test('reloading a clean buffer after a disk change applies an undoable edit and keeps cursor, selection and scroll', async (t) => {
+  let disk = 'line1\nline2\nline3 with more text\nline4';
+  let mtime = 1;
+  const api = {
+    readProjectFile: async () => ({
+      content: disk,
+      mtimeMs: mtime,
+      binary: false,
+      tooLarge: false,
+      encoding: 'utf8',
+    }),
+  };
+
+  let setValueCalls = 0;
+  let value = '';
+  const undoStack = [];
+  const splitLines = (text) => text.split(/\r\n|\r|\n/);
+  const model = {
+    getValue: () => value,
+    setValue(next) {
+      setValueCalls += 1;
+      value = next;
+      undoStack.length = 0;
+    },
+    getEOL: () => '\n',
+    pushEOL() {},
+    getLineCount: () => splitLines(value).length,
+    // ITextModel.validatePosition: a line past the end clamps to the end of the last line.
+    validatePosition({ lineNumber, column }) {
+      const lines = splitLines(value);
+      if (lineNumber < 1) return new Position(1, 1);
+      if (lineNumber > lines.length) return new Position(lines.length, lines[lines.length - 1].length + 1);
+      return new Position(lineNumber, Math.min(Math.max(1, column), lines[lineNumber - 1].length + 1));
+    },
+    getFullModelRange: () => {
+      const lines = splitLines(value);
+      return {
+        startLineNumber: 1,
+        startColumn: 1,
+        endLineNumber: lines.length,
+        endColumn: lines[lines.length - 1].length + 1,
+      };
+    },
+    pushStackElement() {},
+    pushEditOperations(beforeCursorState, edits, cursorStateComputer) {
+      const previous = value;
+      value = edits[0].text;
+      const after = cursorStateComputer?.([]) ?? null;
+      undoStack.push({ previous, beforeCursorState, after });
+      return after;
+    },
+    undo() {
+      const step = undoStack.pop();
+      if (!step) return;
+      value = step.previous;
+    },
+  };
+
+  let selections = [new Selection(3, 10, 4, 4)];
+  let scroll = { scrollTop: 180, scrollLeft: 24 };
+  const editor = {
+    getModel: () => model,
+    getSelections: () => selections,
+    setSelections(next) {
+      selections = next;
+    },
+    getPosition: () => selections[0].getPosition(),
+    setPosition(next) {
+      selections = [Selection.fromPositions(next)];
+    },
+    getScrollTop: () => scroll.scrollTop,
+    getScrollLeft: () => scroll.scrollLeft,
+    setScrollPosition(next) {
+      scroll = { ...scroll, ...next };
+    },
+  };
+
+  const ref = (current) => ({ current });
+  let reloadFn;
+  const noop = () => undefined;
+  const stable = {
+    notifyReady: noop,
+    readModel: () => model,
+    markDirty: noop,
+    deleteBackup: async () => undefined,
+    resetDocument: () => 0,
+    setError: noop,
+    setSaveError: noop,
+    setRevertError: noop,
+    setPreviewLoaded: noop,
+    setPreviewError: noop,
+    setRecovery: noop,
+    setDiskChanged: noop,
+    setContentRevision: noop,
+    setDocumentPreview: noop,
+    setDocumentError: noop,
+    setDocumentOfficeMissing: noop,
+    setDocumentPassword: noop,
+  };
+
+  function Probe() {
+    const [load, setLoad] = React.useState(null);
+    const [preview, setPreview] = React.useState(null);
+    const refs = React.useRef({
+      editor: ref(editor),
+      loaded: ref(false),
+      readOnly: ref(false),
+      mtime: ref(0),
+      disk: ref(''),
+      text: ref(''),
+      generation: ref(0),
+    });
+    const session = useEditorSessionLoad({
+      ...stable,
+      api,
+      projectPath: '/p',
+      relPath: 'note.txt',
+      editorRef: refs.current.editor,
+      loadedRef: refs.current.loaded,
+      readOnlyRef: refs.current.readOnly,
+      savedMtime: refs.current.mtime,
+      savedDiskText: refs.current.disk,
+      savedText: refs.current.text,
+      documentGeneration: refs.current.generation,
+      load,
+      preview,
+      documentPreview: null,
+      error: '',
+      setLoad,
+      setPreview,
+    });
+    reloadFn = session.reload;
+    return null;
+  }
+
+  const root = createRoot(document.querySelector('main'));
+  t.after(async () => {
+    await act(async () => root.unmount());
+  });
+  const settle = () => act(async () => new Promise((resolve) => setTimeout(resolve, 10)));
+  await act(async () => root.render(React.createElement(Probe)));
+  await settle();
+  assert.equal(model.getValue(), disk);
+
+  // Seed prior undo history before the external disk edit arrives.
+  undoStack.push({ previous: 'earlier user text', beforeCursorState: [], after: null });
+  const setValueAfterInitial = setValueCalls;
+
+  // Disk file shrinks to 2 short lines; clean buffer reloads.
+  disk = 'short1\nhi';
+  mtime = 2;
+  await act(async () => reloadFn());
+  await settle();
+
+  assert.equal(model.getValue(), 'short1\nhi');
+  assert.equal(setValueCalls, setValueAfterInitial, 'clean-buffer reload must not call setValue');
+  assert.deepEqual(
+    selections.map(({ selectionStartLineNumber, selectionStartColumn, positionLineNumber, positionColumn }) => ({
+      selectionStartLineNumber,
+      selectionStartColumn,
+      positionLineNumber,
+      positionColumn,
+    })),
+    [{ selectionStartLineNumber: 2, selectionStartColumn: 3, positionLineNumber: 2, positionColumn: 3 }],
+    'cursor and selection stay clamped to the shorter reloaded text'
+  );
+  assert.deepEqual(scroll, { scrollTop: 180, scrollLeft: 24 }, 'scroll position is preserved');
+
+  // Undoing reverses the reload and keeps earlier undo history intact.
+  model.undo();
+  assert.equal(model.getValue(), 'line1\nline2\nline3 with more text\nline4');
+  model.undo();
+  assert.equal(model.getValue(), 'earlier user text');
+});
+
+test('a reload whose line endings changed on disk leaves the buffer equal to the disk text', async () => {
+  const { replaceEditorModelText } = await import('./editor-pane-session-load.ts');
+  // Like the real buffer: an edit's text is rewritten to the buffer's own line endings.
+  const buffer = (initial, initialEol) => {
+    let eol = initialEol;
+    let value = initial;
+    const withEol = (text) => text.replace(/\r\n|\r|\n/g, eol);
+    return {
+      getValue: () => value,
+      getEOL: () => eol,
+      pushEOL(sequence) {
+        eol = sequence === 1 ? '\r\n' : '\n';
+        value = withEol(value);
+      },
+      getFullModelRange: () => ({}),
+      pushStackElement() {},
+      pushEditOperations(_before, edits) {
+        value = withEol(edits[0].text);
+        return null;
+      },
+    };
+  };
+
+  const toLf = buffer('a\r\nb\r\n', '\r\n');
+  replaceEditorModelText(toLf, 'a\nb\nc\n');
+  assert.equal(toLf.getValue(), 'a\nb\nc\n', 'a CRLF file an agent rewrote as LF');
+
+  const toCrlf = buffer('a\nb\n', '\n');
+  replaceEditorModelText(toCrlf, 'a\r\nb\r\nc\r\n');
+  assert.equal(toCrlf.getValue(), 'a\r\nb\r\nc\r\n', 'an LF file rewritten as CRLF');
+
+  const oneLine = buffer('a\r\nb', '\r\n');
+  replaceEditorModelText(oneLine, 'single line');
+  assert.equal(oneLine.getEOL(), '\r\n', 'text without a line break keeps the buffer line ending');
 });

@@ -10,7 +10,8 @@ interface DesktopDeveloperSettingsView {
 
 /** Standing "always allow" grants for Browser Use steps, kept where every
  *  other per-bot action permission lives (the host's human-gate store: agent +
- *  action kind, shown and revoked in the bot's profile). Nothing is stored here. */
+ *  kind key, plus any already-saved site key, shown and revoked in the bot's
+ *  profile). Nothing is stored here. */
 export function createBrowserApprovalGrants(service: Pick<DesktopService, 'readCapabilities' | 'invokeCapability'>) {
   const read = async (capability: DesktopCapabilityReadRequest['capability'], args: unknown[]): Promise<unknown> => {
     const [result] = await service.readCapabilities([{ capability, args }]);
@@ -27,6 +28,7 @@ export function createBrowserApprovalGrants(service: Pick<DesktopService, 'readC
     },
     /** Whether `agentId`'s own mode is `allow` for every one of `actions`. */
     async isAllowed(agentId: string, actions: string[]): Promise<boolean> {
+      if (!actions.length) return false;
       const rows = (await read('getAgentPermissions', [agentId])) as DesktopAgentPermission[];
       return actions.every((action) => rows.some((row) => row.action === action && row.mode === 'allow'));
     },
@@ -44,7 +46,9 @@ export function createBrowserApprovalGrants(service: Pick<DesktopService, 'readC
       );
     },
     async remember(agentId: string, actions: string[]): Promise<void> {
-      for (const action of actions) await service.invokeCapability('setAgentPermission', [agentId, action, 'allow']);
+      for (const action of actions) {
+        await service.invokeCapability('setAgentPermission', [agentId, action, 'allow']);
+      }
     },
     /** One audit line per action in the host's human-gate log: bot, kind and
      *  decision only (`approve`, `deny`, `granted`, `remembered`). A failed

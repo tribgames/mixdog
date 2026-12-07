@@ -1,5 +1,5 @@
 import { isRemoteCallTimeoutError } from './remote-call-deadline';
-import { remoteConnectionInterruptedError } from './remote-connection-state';
+import { isRemoteConnectionInterruptedError, remoteConnectionInterruptedError } from './remote-connection-state';
 import { liveClock, type SendAttempt, type SendLink } from './remote-shim-call-watch';
 
 /** Only new-task requests with a stable, durable creation receipt may be
@@ -43,10 +43,7 @@ export async function recoverableCreation<T>(
       recount();
     },
   };
-  const interrupted = (error: unknown) => {
-    const failure = error as { code?: string };
-    return failure?.code === 'MIXDOG_REMOTE_CONNECTION_INTERRUPTED' || isRemoteCallTimeoutError(error);
-  };
+  const interrupted = (error: unknown) => isRemoteConnectionInterruptedError(error) || isRemoteCallTimeoutError(error);
   const timeout = new Promise<never>((_resolve, reject) => {
     const expire = (): void => {
       expired = true;

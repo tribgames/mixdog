@@ -1,6 +1,6 @@
 import { ArrowLeft, FileDiff, Minus, Plus, X } from 'lucide-react';
 import { DiffHeaderControls, useDiffViewState, type DiffViewState } from './diff-header-controls';
-import { ChangeFileRow, FileDiffBody, hunkStats, patchHunks } from './inline-diff';
+import { ChangeFileRow, FileDiffBody } from './inline-diff';
 import { SideChipStrip } from './side-surface-strip';
 import { fileBaseName } from './text-format';
 import {
@@ -28,9 +28,14 @@ import { createGitRefreshScheduler, watchGitRefreshEvidence } from './git-refres
 import { prefetchDiffView } from './lazy-widgets';
 import { navigationKey } from './text-format';
 import { fetchSessionDiffFilePatch } from './session-diff-cache';
+import { sessionDiffPatchStats, sessionDiffPatchTooLarge, sessionDiffRowOverLineLimit } from './session-diff-model';
 import { emptyStateHost } from './empty-state-host';
 
 type GitDiffSelection = Extract<WorkspaceSelection, { kind: 'diff' }>;
+
+function patchTooLargeToShow(patch: string): boolean {
+  return sessionDiffPatchTooLarge(patch) || sessionDiffRowOverLineLimit(sessionDiffPatchStats(patch));
+}
 
 function diffSourceLabel(selection: GitDiffSelection): string {
   if (selection.source === 'session') return t('Session diff');
@@ -89,9 +94,11 @@ export function GitDiffPane({
   const mode = view.viewMode;
   // The single selected file opens expanded; its row can fold the diff away.
   const [expanded, setExpanded] = useState(true);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: metricKey is the selection identity; a new file re-expands the diff
+  const [showAnyway, setShowAnyway] = useState(false);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: metricKey is the selection identity; a new file re-expands the diff and resets the large-diff override
   useEffect(() => {
     setExpanded(true);
+    setShowAnyway(false);
   }, [metricKey]);
   // One renderer only: @git-diff-view rows with Stage/Unstage Hunk (Monaco "Editor" mode was dropped).
   const [busyHunk, setBusyHunk] = useState(-1);
@@ -132,7 +139,7 @@ export function GitDiffPane({
       if (request === epoch.current) {
         const nextPatch = next ?? '';
         startTransition(() => setPatch(nextPatch));
-        if (nextPatch) void prefetchDiffView().catch(() => undefined);
+        if (nextPatch && !patchTooLargeToShow(nextPatch)) void prefetchDiffView().catch(() => undefined);
         reportBootSurfaceStage('diff', metricKey, 'data');
         reportBootSurfaceReady('diff', metricKey);
       }
@@ -168,7 +175,13 @@ export function GitDiffPane({
   // Hunk staging exists for the index/worktree sources only: a commit or a
   // session slice is read-only, so it renders as ONE continuous diff.
   const stageable = selection.source === 'staged' || selection.source === 'unstaged';
-  const hunks = useMemo(() => (patch && stageable ? splitGitPatchHunks(patch) : []), [patch, stageable]);
+  const stats = useMemo(() => (patch ? sessionDiffPatchStats(patch) : { additions: 0, deletions: 0 }), [patch]);
+  const tooLarge = useMemo(() => Boolean(patch && patchTooLargeToShow(patch)), [patch]);
+  const collapsedForSize = tooLarge && !showAnyway;
+  const hunks = useMemo(
+    () => (patch && stageable && !collapsedForSize ? splitGitPatchHunks(patch) : []),
+    [patch, stageable, collapsedForSize]
+  );
   const applyHunk = async (hunk: GitPatchHunk, index: number) => {
     if (!api?.gitApplyPatch || busyHunk >= 0) return;
     setBusyHunk(index);
@@ -203,6 +216,40 @@ export function GitDiffPane({
         {t('No textual differences.')}
       </p>
     );
+  } else if (collapsedForSize) {
+    body = (
+      <p
+        className="workspace-git-diff-state inline-diff-empty session-diff-too-large mx-empty-state"
+        ref={emptyStateHost}
+      >
+        <span>
+          {t('This diff is too large to display by default.')}
+          {' · '}
+          <button
+            type="button"
+            className="session-diff-open-in-editor"
+            onClick={() => {
+              void prefetchDiffView().catch(() => undefined);
+              setShowAnyway(true);
+            }}
+          >
+            {t('Show anyway')}
+          </button>
+          {onOpenFile && (
+            <>
+              {' · '}
+              <button
+                type="button"
+                className="session-diff-open-in-editor"
+                onClick={() => onOpenFile(selection.project, selection.rel)}
+              >
+                {t('Open in editor')}
+              </button>
+            </>
+          )}
+        </span>
+      </p>
+    );
   } else if (hunks.length === 0) {
     body = <FileDiffBody patch={patch} mode={mode} />;
   } else {
@@ -235,7 +282,6 @@ export function GitDiffPane({
       </div>
     );
   }
-  const stats = hunkStats(patch ? patchHunks(patch) : []);
   const fileList =
     patch === null || error || !patch ? (
       body

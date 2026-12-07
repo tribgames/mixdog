@@ -132,7 +132,7 @@ function recordingLane(answer = async () => ({ ok: true })) {
   return { calls, all, states, world, emit, replace, link, lane: createCapabilityLane({ protocol }) };
 }
 // The 14 `mcp/*` actions: `[capability, positional args, params without threadId]`. The names are the fields of the
-// Rust `Mcp*Params` structs in declared order (`v2/params.rs`).
+// Rust `Mcp*Params` structs in declared order (`mixdog-app-protocol-params` `v2/params.rs`).
 const SERVER = { name: 'x', url: 'http://127.0.0.1:9/mcp' };
 const CONFIG = { type: 'http', url: 'http://127.0.0.1:9/mcp' };
 const LOGIN = { openBrowser: false };
@@ -722,6 +722,10 @@ test('the queue, review and model actions send the exact op and params of deskto
     method: 'thread/queue/delete',
     params: { threadId: 's1', queuedId: 'q1', currentText: 'typed', restore: true },
   });
+  assert.deepEqual(at('prioritizeQueued', ['q1', 'turn-a']), {
+    method: 'turn/steer',
+    params: { threadId: 's1', queuedId: 'q1', expectedTurnId: 'turn-a' },
+  });
   assert.deepEqual(at('getSessionReviewDiff', []), {
     method: 'review/diff/get',
     params: { threadId: 's1', scope: 'session' },
@@ -963,6 +967,48 @@ test('rewindToItem returns null for a missing item or a busy session, but propag
     }).lane.invoke('rewindToItem', ['i1'], 't1'),
     other
   );
+});
+
+test('previewUndo and undoToPoint route to thread/undo methods and propagate typed RPC errors instead of null', async () => {
+  assert.deepEqual(routeCapability('previewUndo', ['pos-1'], 't1'), {
+    method: 'thread/undo/preview',
+    params: { threadId: 't1', position: 'pos-1' },
+  });
+  assert.deepEqual(routeCapability('undoToPoint', ['pos-1', 'tok-1', 'conversationAndFiles'], 't1'), {
+    method: 'thread/undo',
+    params: { threadId: 't1', position: 'pos-1', previewToken: 'tok-1', mode: 'conversationAndFiles' },
+  });
+  assert.deepEqual(routeCapability('undoToPoint', ['pos-1', 'tok-1', 'conversationOnly', 'op-1'], 't1'), {
+    method: 'thread/undo',
+    params: { threadId: 't1', position: 'pos-1', previewToken: 'tok-1', mode: 'conversationOnly', opId: 'op-1' },
+  });
+  // A retry names only its operation (`ThreadUndoParams`: position, previewToken and mode are optional).
+  assert.deepEqual(routeCapability('undoToPoint', [null, null, null, 'op-1'], 't1'), {
+    method: 'thread/undo',
+    params: { threadId: 't1', opId: 'op-1' },
+  });
+  assert.deepEqual(routeCapability('abandonUndo', ['op-1'], 't1'), {
+    method: 'thread/undo/abandon',
+    params: { threadId: 't1', opId: 'op-1' },
+  });
+  for (const refusal of [
+    wireRefusal('itemNotFound', { threadId: 't1', itemId: 'pos-1' }),
+    wireRefusal('preconditionFailed', { expected: 'idle', actual: 'running' }),
+    wireRefusal('capabilityUnavailable', { capability: 'thread/undo/preview', detail: 'notImplemented' }),
+  ]) {
+    await assert.rejects(
+      recordingLane(async () => {
+        throw refusal;
+      }).lane.invoke('previewUndo', ['pos-1'], 't1'),
+      refusal
+    );
+    await assert.rejects(
+      recordingLane(async () => {
+        throw refusal;
+      }).lane.invoke('undoToPoint', ['pos-1', 'tok-1', 'conversationOnly'], 't1'),
+      refusal
+    );
+  }
 });
 
 // A call naming a session the core does not have is refused with the lane's own text.
@@ -1210,4 +1256,18 @@ test('a failed start of the control thread is not retried, not even for a read',
   assert.deepEqual(calls, [], 'nothing was sent');
   assert.deepEqual((await lane.invoke('mcpStatus', [])).value, { ok: true });
   assert.equal(world.starts, 1);
+});
+
+test('resizeImage and stageAttachmentOriginal invoke without reading control thread state', async () => {
+  const { all, lane } = recordingLane(async (method) =>
+    method === 'thread/resizeImage' ? { data: 'BBBB', mimeType: 'image/webp' } : { originalRef: 'a'.repeat(64) }
+  );
+  const resized = await lane.invoke('resizeImage', RESIZE, undefined);
+  const staged = await lane.invoke('stageAttachmentOriginal', [{ data: 'AAAA', mimeType: 'image/png' }], undefined);
+  assert.equal(resized.value.data, 'BBBB');
+  assert.equal(staged.value.originalRef, 'a'.repeat(64));
+  assert.deepEqual(
+    all.filter((call) => call.method === 'thread/read'),
+    []
+  );
 });

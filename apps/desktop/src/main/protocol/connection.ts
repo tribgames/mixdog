@@ -499,6 +499,11 @@ export function createProtocolConnection({ open, log }: ProtocolConnectionOption
       if (change.type === 'appSnapshot') {
         snapshotFolded = true;
         if (subscribed) settleAppSnapshot(opened);
+        // A snapshot replaces every section without a change of its own: what each watcher holds is from before it.
+        for (const [section, watchers] of [...sectionWatchers]) {
+          const entry = opened.store.section(section, null);
+          for (const watcher of [...watchers]) watcher(entry);
+        }
         return;
       }
       // A refused restore leaves the client open without the app feed: no snapshot will come.

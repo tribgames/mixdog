@@ -3,7 +3,69 @@
 // (`serverRequest/resolved`) closes the card.
 import type { ProtocolClient } from '../../../../packages/protocol-client/src/index.ts';
 import type { ToolApprovalDecision } from '../../../../packages/protocol/src/index';
-import type { BrowserApprovalPrompt } from './BrowserApprovalHost';
+import {
+  type ApprovalPageSnapshotData,
+  parseApprovalPageSnapshot,
+  safeApprovalImageUrl,
+} from './approval-prompt-media';
+
+type BrowserApprovalFallbackKind =
+  | 'field'
+  | 'button'
+  | 'link'
+  | 'checkbox'
+  | 'radio'
+  | 'switch'
+  | 'tab'
+  | 'menuItem'
+  | 'option'
+  | 'select';
+
+export type BrowserApprovalStepSummary = {
+  verb: 'fill' | 'select' | 'click' | 'press' | 'upload' | 'hover' | 'scroll' | 'read' | 'navigate' | 'other';
+  action?: string;
+  label: string;
+  fallback?: BrowserApprovalFallbackKind;
+  key?: string;
+  value?: string;
+  masked?: boolean;
+  submit?: boolean;
+  lowRisk?: boolean;
+  marked?: boolean;
+};
+
+export type BrowserApprovalPrompt = {
+  id: string;
+  action: string;
+  url: string;
+  sessionId: string;
+  /** The top-level chat the card docks in (a sub-agent's root chat); the
+   *  asking session itself when absent. */
+  surfaceSessionId?: string;
+  /** The bot whose face the card shows ('' = a coding session's Lead). */
+  agentId?: string;
+  requester: string;
+  target: string;
+  /** Structured step summaries localized by the UI in all 11 locales. */
+  steps?: BrowserApprovalStepSummary[];
+  /** Masked raw step list (refs/selectors) shown only behind "Show details". */
+  details?: string;
+  /** Page title for the plate header. */
+  pageTitle?: string;
+  /** Page favicon data URL for the plate header. */
+  favicon?: string;
+  /** Ask-time page snapshot with optional target highlight box. */
+  snapshot?: ApprovalPageSnapshotData;
+  /** Click-only submit form field/value rows (secrets masked). */
+  formFields?: Array<{ label: string; value: string; masked?: boolean }>;
+  paths: string[];
+  origin?: string;
+  receiverOrigin?: string;
+  files?: Array<{ name: string; path: string; size: number; outside: boolean; thumbnail?: string }>;
+  remember: { kinds: string[]; session?: boolean } | null;
+  /** The step commits payment details: asked once, every time. */
+  payment?: boolean;
+};
 
 export type BrowserApprovalChoice = 'once' | 'session' | 'always' | 'deny';
 
@@ -21,12 +83,82 @@ const strings = (value: unknown): string[] =>
 
 function normalizeFiles(value: unknown): BrowserApprovalPrompt['files'] {
   if (!Array.isArray(value)) return undefined;
-  return value.filter(isObj).map((file) => ({
-    name: text(file.name),
-    path: text(file.path),
-    size: typeof file.size === 'number' ? file.size : 0,
-    outside: file.outside === true,
-  }));
+  return value.filter(isObj).map((file) => {
+    const thumbnail = safeApprovalImageUrl(file.thumbnail);
+    return {
+      name: text(file.name),
+      path: text(file.path),
+      size: typeof file.size === 'number' ? file.size : 0,
+      outside: file.outside === true,
+      ...(thumbnail ? { thumbnail } : {}),
+    };
+  });
+}
+
+function normalizeFormFields(value: unknown): BrowserApprovalPrompt['formFields'] {
+  if (!Array.isArray(value)) return undefined;
+  const out = value
+    .filter(isObj)
+    .map((field) => ({
+      label: text(field.label),
+      value: text(field.value),
+      ...(field.masked === true ? { masked: true } : {}),
+    }))
+    .filter((field) => field.value.length > 0);
+  return out.length ? out : undefined;
+}
+
+const VALID_VERBS = new Set([
+  'fill',
+  'select',
+  'click',
+  'press',
+  'upload',
+  'hover',
+  'scroll',
+  'read',
+  'navigate',
+  'other',
+]);
+
+const VALID_FALLBACKS = new Set<BrowserApprovalFallbackKind>([
+  'field',
+  'button',
+  'link',
+  'checkbox',
+  'radio',
+  'switch',
+  'tab',
+  'menuItem',
+  'option',
+  'select',
+]);
+
+function normalizeSteps(value: unknown): BrowserApprovalPrompt['steps'] {
+  if (!Array.isArray(value)) return undefined;
+  const out = value.filter(isObj).map((step) => {
+    const rawVerb = text(step.verb);
+    const verb = (VALID_VERBS.has(rawVerb) ? rawVerb : 'other') as NonNullable<
+      BrowserApprovalPrompt['steps']
+    >[number]['verb'];
+    const rawFallback = text(step.fallback);
+    const fallback = VALID_FALLBACKS.has(rawFallback as BrowserApprovalFallbackKind)
+      ? (rawFallback as BrowserApprovalFallbackKind)
+      : undefined;
+    return {
+      verb,
+      ...(text(step.action) ? { action: text(step.action) } : {}),
+      label: text(step.label),
+      ...(fallback ? { fallback } : {}),
+      ...(text(step.key) ? { key: text(step.key) } : {}),
+      ...(typeof step.value === 'string' ? { value: step.value } : {}),
+      ...(step.masked === true ? { masked: true } : {}),
+      ...(step.submit === true ? { submit: true } : {}),
+      ...(step.lowRisk === true ? { lowRisk: true } : {}),
+      ...(step.marked === true ? { marked: true } : {}),
+    };
+  });
+  return out.length ? out : undefined;
 }
 
 /** The card's prompt from a request: the core's `request` carries the card fields; the envelope fills the ids it leaves out. */
@@ -39,6 +171,11 @@ export function browserApprovalPrompt(
     ? { kinds: strings(card.remember.kinds), ...(card.remember.session === true ? { session: true } : {}) }
     : null;
   const files = normalizeFiles(card.files);
+  const steps = normalizeSteps(card.steps);
+  const formFields = normalizeFormFields(card.formFields);
+  const pageTitle = text(card.pageTitle).trim();
+  const favicon = safeApprovalImageUrl(card.favicon);
+  const snapshot = parseApprovalPageSnapshot(card.snapshot);
   const surface = text(card.surfaceSessionId) || params.surfaceThreadId || undefined;
   return {
     id: requestId,
@@ -49,6 +186,12 @@ export function browserApprovalPrompt(
     ...(text(card.agentId) ? { agentId: text(card.agentId) } : {}),
     requester: text(card.requester),
     target: text(card.target),
+    ...(steps ? { steps } : {}),
+    ...(text(card.details) ? { details: text(card.details) } : {}),
+    ...(pageTitle ? { pageTitle } : {}),
+    ...(favicon ? { favicon } : {}),
+    ...(snapshot ? { snapshot } : {}),
+    ...(formFields ? { formFields } : {}),
     paths: strings(card.paths),
     ...(text(card.origin) ? { origin: text(card.origin) } : {}),
     ...(text(card.receiverOrigin) ? { receiverOrigin: text(card.receiverOrigin) } : {}),

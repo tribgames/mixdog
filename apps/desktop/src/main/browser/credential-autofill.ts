@@ -184,6 +184,9 @@ export interface BrowserSecretFieldInfo {
   targets?: BrowserSecretTarget[];
   /** The main frame's document at request time (mainDocumentOf). */
   document?: string;
+  /** Top-frame viewport bounding box of the bound field(s), for the card snapshot. */
+  rect?: { x: number; y: number; width: number; height: number };
+  viewport?: { width: number; height: number };
 }
 
 export interface BrowserSecretFillResult {
@@ -329,10 +332,39 @@ export const BROWSER_SECRET_FIELD_FUNCTION = String.raw`async function(request) 
     : kind === 'new-password' ? scope.filter((element) => visible(element) && kindOf(element) === 'new-password')
     : [field];
   const length = boxes.length > 1 ? boxes.length : maxLength(field);
+  let box = '';
+  if (typeof window !== 'undefined' && window === window.top && targets.length) {
+    const vw = Math.round(window.innerWidth || 0);
+    const vh = Math.round(window.innerHeight || 0);
+    if (vw > 0 && vh > 0) {
+      let x1 = Infinity;
+      let y1 = Infinity;
+      let x2 = -Infinity;
+      let y2 = -Infinity;
+      for (const el of targets) {
+        if (!el || typeof el.getBoundingClientRect !== 'function') continue;
+        const r = el.getBoundingClientRect();
+        if (r.width > 0 && r.height > 0) {
+          x1 = Math.min(x1, r.left);
+          y1 = Math.min(y1, r.top);
+          x2 = Math.max(x2, r.right);
+          y2 = Math.max(y2, r.bottom);
+        }
+      }
+      if (Number.isFinite(x1) && Number.isFinite(y1)) {
+        const cx1 = Math.max(0, Math.round(x1));
+        const cy1 = Math.max(0, Math.round(y1));
+        const cx2 = Math.min(vw, Math.round(x2));
+        const cy2 = Math.min(vh, Math.round(y2));
+        if (cx2 > cx1 && cy2 > cy1) box = [cx1, cy1, cx2 - cx1, cy2 - cy1, vw, vh].join(',');
+      }
+    }
+  }
   return Object.assign(targets, {
     form,
     types: targets.map(type).join(' '),
     ...(kind === 'otp' ? { codeLength: length >= 4 && length <= 10 ? length : 6 } : {}),
+    ...(box ? { box } : {}),
   });
 }`;
 
@@ -590,11 +622,29 @@ function createSecretFieldFill(
         targets.push({ node, type });
       }
       const length = Number(own('codeLength')?.value) || 0;
+      let rect: BrowserSecretFieldInfo['rect'];
+      let viewport: BrowserSecretFieldInfo['viewport'];
+      const rawBox = String(own('box')?.value || '');
+      if (rawBox) {
+        const parts = rawBox.split(',').map(Number);
+        if (
+          parts.length === 6 &&
+          parts.every(Number.isFinite) &&
+          parts[2] > 0 &&
+          parts[3] > 0 &&
+          parts[4] > 0 &&
+          parts[5] > 0
+        ) {
+          rect = { x: parts[0], y: parts[1], width: parts[2], height: parts[3] };
+          viewport = { width: parts[4], height: parts[5] };
+        }
+      }
       return {
         form: form as BrowserSecretFieldInfo['form'],
         ...(length ? { length } : {}),
         targets,
         document: world.document,
+        ...(rect && viewport ? { rect, viewport } : {}),
       };
     } finally {
       world.release();

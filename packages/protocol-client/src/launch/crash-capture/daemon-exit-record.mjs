@@ -41,6 +41,67 @@ function readRecord(file) {
   }
 }
 
+function stderrBytesFor(dir, recordFile, record) {
+  const existing = Number.isFinite(record?.stderrBytes) ? record.stderrBytes : 0;
+  const name =
+    typeof record?.stderrFile === 'string' &&
+    record.stderrFile &&
+    path.basename(record.stderrFile) === record.stderrFile
+      ? record.stderrFile
+      : record?.stderrFile === null
+        ? null
+        : `${path.basename(recordFile, '.json')}.err.log`;
+  if (!name) return existing;
+  try {
+    return fs.statSync(path.join(dir, name)).size;
+  } catch {
+    return existing;
+  }
+}
+
+/**
+ * Record an intentional force-kill into `pid`'s still-open capture sidecar before
+ * terminating it, so the record says who ended the core and why even if the launcher
+ * exits before observing the child's exit event.
+ */
+export function recordForcedTermination(
+  pid,
+  {
+    by = 'desktop',
+    reason = 'forced termination',
+    dir = daemonCrashCaptureDir(),
+    killerPid = process.pid,
+    now = Date.now,
+  } = {}
+) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  const located = findCaptureRecordFor(pid, { dir });
+  if (!located) return false;
+  try {
+    const current = readRecord(located.file) || located.record;
+    if (current.exitedAt) return false;
+    const forcedBy = boundedReason(by || 'desktop');
+    const forcedReason = boundedReason(reason || 'forced termination');
+    const forcedTermination = {
+      by: forcedBy,
+      pid: Number.isInteger(killerPid) ? killerPid : null,
+      reason: forcedReason,
+      at: new Date(now()).toISOString(),
+    };
+    const stderrBytes = Math.max(Number(current.stderrBytes) || 0, stderrBytesFor(dir, located.file, current));
+    const next = {
+      ...current,
+      stderrBytes,
+      forcedTermination,
+      exitReason: current.exitReason || boundedReason(`killed by ${forcedBy}: ${forcedReason}`),
+    };
+    writeJsonAtomicSync(located.file, next, { mode: 0o600 });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** The newest still-open sidecar the launcher published for `pid`, or null. */
 export function findCaptureRecordFor(pid, { dir = daemonCrashCaptureDir() } = {}) {
   let names;
@@ -156,11 +217,13 @@ export function reconcileLostDaemonCaptures({
     if (record?.kind !== 'mixdog-daemon-crash-capture') continue;
     if (!record.pid || record.pid === selfPid || record.exitedAt || record.daemonExit || record.exitReason) continue;
     if (pidAlive(record.pid)) continue;
+    const stderrBytes = stderrBytesFor(dir, file, record);
     try {
       writeJsonAtomicSync(
         file,
         {
           ...record,
+          stderrBytes,
           exitReason:
             'unrecorded-termination: the daemon ended without running any exit hook and its launcher recorded no exit ' +
             '(externally killed, e.g. terminated with the launcher process tree)',

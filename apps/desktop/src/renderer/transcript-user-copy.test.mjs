@@ -1,0 +1,115 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { installTestDom } from './test-support/test-dom.mjs';
+
+// What a user row's "Copy message" control puts on the clipboard.
+const { restore } = installTestDom(null, {
+  html: '<!doctype html><body><main></main></body>',
+  jsdom: { pretendToBeVisual: true },
+  expose: ['navigator', 'Node', 'Element', 'HTMLElement', 'MutationObserver'],
+});
+test.after(() => restore());
+
+const { default: React, act } = await import('react');
+const { createRoot } = await import('react-dom/client');
+const { TranscriptRow } = await import('./transcript-row.tsx');
+const { MarkdownSessionContext } = await import('./MarkdownLink.tsx');
+const { registerSentAttachments } = await import('./attachment-menu.ts');
+const { islandGitRequestDisplayText, ISLAND_GIT_INSTRUCTIONS_HEAD } = await import('./island-git-request-text.ts');
+
+const writes = [];
+Object.defineProperty(navigator, 'clipboard', {
+  configurable: true,
+  value: {
+    writeText: async (value) => {
+      writes.push(value);
+    },
+  },
+});
+
+async function renderRow(item) {
+  window.mixdogDesktop = {};
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = createRoot(host);
+  await act(async () =>
+    root.render(
+      React.createElement(
+        MarkdownSessionContext.Provider,
+        { value: 's1' },
+        React.createElement(TranscriptRow, { item })
+      )
+    )
+  );
+  return { host, unmount: () => act(async () => root.unmount()) };
+}
+
+async function copiedText(item) {
+  const { host, unmount } = await renderRow(item);
+  try {
+    const control = host.querySelector('.message-user-actions button');
+    assert.ok(control, 'the row offers a copy control');
+    writes.length = 0;
+    await act(async () => control.click());
+    assert.equal(writes.length, 1, 'one clipboard write');
+    assert.equal(control.getAttribute('aria-label'), 'Copied');
+    return writes[0];
+  } finally {
+    await unmount();
+  }
+}
+
+test('a plain prompt copies its text', async () => {
+  const text = 'Rename the helper\nand update its callers';
+  assert.equal(await copiedText({ kind: 'user', id: 'c1', text }), text);
+});
+
+test('a prompt with a pasted block copies the pasted text in its place', async () => {
+  const token = '[Pasted text #1 +2 lines]';
+  registerSentAttachments('c2', [
+    { token, kind: 'text', name: 'Pasted text · 2 lines', mimeType: 'text/plain', data: 'one\ntwo', paste: true },
+  ]);
+  assert.equal(
+    await copiedText({ kind: 'user', id: 'c2', text: `before\n${token}\nafter` }),
+    'before\none\ntwo\nafter'
+  );
+});
+
+test('a prompt with an image copies its words without the image marker', async () => {
+  const text = 'What is wrong in [Image #1] here?';
+  assert.equal(await copiedText({ kind: 'user', id: 'c3', text }), 'What is wrong in here?');
+});
+
+test('a git request row copies its shown label, not the command sent to the model', async () => {
+  const card = islandGitRequestDisplayText('commit-push', 'Commit · push', 'Working tree · Files 2');
+  const text = `${card}\n\n${ISLAND_GIT_INSTRUCTIONS_HEAD}commit-push. The user pressed "Commit · push"; carry it out.`;
+  assert.equal(await copiedText({ kind: 'user', id: 'c4', text }), 'Commit · push');
+});
+
+test('user rows carry no live region at rest; a copy is announced through the one region the window shares', async () => {
+  const first = await renderRow({ kind: 'user', id: 'c6', text: 'first prompt' });
+  const second = await renderRow({ kind: 'user', id: 'c7', text: 'second prompt' });
+  try {
+    for (const { host } of [first, second]) assert.equal(host.querySelector('[role="status"]'), null);
+    for (const { host } of [first, second]) {
+      await act(async () => host.querySelector('.message-user-actions button').click());
+    }
+    const regions = document.querySelectorAll('[role="status"]');
+    assert.equal(regions.length, 1, 'one region for every copy');
+    assert.equal(regions[0].parentElement, document.body);
+    assert.equal(first.host.querySelector('[role="status"]'), null, 'and still none in a row');
+  } finally {
+    await first.unmount();
+    await second.unmount();
+  }
+});
+
+test('a prompt of only an attachment offers no copy control', async () => {
+  const { host, unmount } = await renderRow({ kind: 'user', id: 'c5', text: '[Image #1]' });
+  try {
+    assert.ok(host.querySelector('.message.user'), 'the row renders');
+    assert.equal(host.querySelector('.message-user-actions'), null);
+  } finally {
+    await unmount();
+  }
+});

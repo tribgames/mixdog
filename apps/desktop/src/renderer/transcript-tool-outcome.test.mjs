@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { mergeToolRows, rowOf } from '../../../../packages/protocol-client/src/rows.ts';
-import { flattenedToolActivityItems, toolCallOutcome } from './transcript-tool-core.ts';
+import { desktopToolActivitySummary, flattenedToolActivityItems, toolCallOutcome } from './transcript-tool-core.ts';
+import { desktopToolActivityItemPresentation } from './transcript-tool-model.ts';
 
 // A stored tool call as the core sends it: the run states its result, when a record stores one.
 const stored = (status, run = {}) => ({
@@ -39,4 +40,64 @@ test('a stored call with a result is done, an empty one too; a call still open i
     state: 'running',
     tone: 'neutral',
   });
+});
+
+const missing = 'No result was saved before the restart. Changes may already have taken effect.';
+for (const [name, input] of [
+  ['shell', { command: 'echo once >> a.txt' }],
+  ['read', { path: 'a.txt' }],
+  ['write', { path: 'a.txt', content: 'once' }],
+  ['edit', { path: 'a.txt', old_string: 'old', new_string: 'new' }],
+  ['task', { action: 'cancel', task_id: 'job' }],
+  ['task', { action: 'read', task_id: 'job' }],
+]) {
+  test(`a recovered ${name}${input.action ? ` ${input.action}` : ''} keeps its unknown outcome through the client projection`, () => {
+    const card = rowOf({
+      ...stored('failed', { result: `[status: outcome-unknown]\n${missing}`, isError: true }),
+      name,
+      input,
+    });
+    assert.deepEqual(toolCallOutcome(card), { state: 'unknown', tone: 'warning' });
+    assert.match(desktopToolActivitySummary([card], true), /Interrupted/);
+    const shown = desktopToolActivityItemPresentation(card);
+    assert.equal(shown.resultLabel, 'Interrupted');
+    assert.equal(shown.outputText, missing);
+    assert.equal(shown.tone, 'warning');
+  });
+}
+
+test('outcome-unknown classification reads the status envelope, not the English sentence, and older cancellations stay stopped', () => {
+  const customBody = rowOf(stored('failed', { result: '[status: outcome-unknown]\nCustom note.', isError: true }));
+  assert.deepEqual(toolCallOutcome(customBody), { state: 'unknown', tone: 'warning' });
+  const shown = desktopToolActivityItemPresentation(customBody);
+  assert.equal(shown.resultLabel, 'Interrupted');
+  assert.equal(shown.outputText, 'Custom note.');
+
+  const proseOnly = rowOf(stored('failed', { result: missing, isError: true }));
+  assert.deepEqual(toolCallOutcome(proseOnly), { state: 'failed', tone: 'error' });
+
+  for (const legacy of ['Cancelled', 'Interrupted by process restart']) {
+    const older = rowOf(stored('failed', { result: legacy, isError: true }));
+    assert.deepEqual(toolCallOutcome(older), { state: 'stopped', tone: 'warning' });
+  }
+});
+
+test('a cancel action and a reported job status keep their own outcomes', () => {
+  const task = (action, result) =>
+    rowOf({
+      ...stored('completed', { result }),
+      name: 'task',
+      input: { action, task_id: 'job' },
+    });
+  assert.deepEqual(toolCallOutcome(task('cancel', 'cancelled')), { state: 'done', tone: 'neutral' });
+  assert.deepEqual(toolCallOutcome(task('read', 'status: cancelled\ntask_id: job')), {
+    state: 'done',
+    tone: 'warning',
+  });
+  for (const action of ['cancel', 'read']) {
+    assert.deepEqual(toolCallOutcome(task(action, '[status: cancel-unconfirmed]\nThe task is still stopping.')), {
+      state: 'done',
+      tone: 'warning',
+    });
+  }
 });

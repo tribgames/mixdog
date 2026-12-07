@@ -39,6 +39,8 @@ export type TranscriptRowModel =
       turnKey: string;
       item: TranscriptItem;
       completion?: TranscriptItem;
+      /** With `completion`: the turn's visible replies in order, what its response footer copies. */
+      copyText?: string;
       active?: boolean;
       live?: boolean;
       /** This row holds the last turndone of a checkpoint: its changed-files card follows. */
@@ -143,7 +145,8 @@ const sameTurnChanges = (left: TurnChangesRef | undefined, right: TurnChangesRef
     left.boundary === right.boundary &&
     left.trailing === right.trailing &&
     left.reclosed === right.reclosed &&
-    left.archived === right.archived);
+    left.archived === right.archived &&
+    left.changes === right.changes);
 
 /** `anchor`: the item (or tool group's first item) whose row begins the turn. */
 function beginBuilderTurn(builder: TranscriptRowBuilder, sessionKey: string, turnKey: string, anchor?: object): void {
@@ -166,7 +169,8 @@ function pushBuilderItem(
   index: number,
   turnKey: string,
   completion?: TranscriptItem,
-  turnChanges?: TurnChangesRef
+  turnChanges?: TurnChangesRef,
+  copyText?: string
 ): void {
   const key = transcriptRowKey(sessionKey, item, index);
   // The row already placed under this key is the one copy (its turn gap too).
@@ -190,11 +194,20 @@ function pushBuilderItem(
     held.key === key &&
     held.turnKey === turnKey &&
     held.completion === completion &&
+    held.copyText === copyText &&
     sameTurnChanges(held.turnChanges, turnChanges)
   ) {
     row = held;
   } else {
-    row = { _tag: 'AssistantPart', key, turnKey, item, completion, ...(turnChanges ? { turnChanges } : {}) };
+    row = {
+      _tag: 'AssistantPart',
+      key,
+      turnKey,
+      item,
+      completion,
+      ...(copyText !== undefined ? { copyText } : {}),
+      ...(turnChanges ? { turnChanges } : {}),
+    };
   }
   if (row !== held) messageRows.set(item, row);
   builder.rows.push(row);
@@ -665,12 +678,16 @@ export function createSettledProjector(): { project(input: SettledTranscriptInpu
         const end = ends[at] as number;
         reclosed = end < index && endCheckpoints.get(end) === checkpointId;
       }
+      const endChanges = items[index]?.changes;
       return {
         checkpointId,
         boundary: id !== undefined && id !== null ? String(id) : `${checkpointId}:${index}`,
         trailing,
         ...(reclosed ? { reclosed } : {}),
         ...(items[index]?.archived === true ? { archived: true } : {}),
+        ...(endChanges && typeof endChanges === 'object' && Array.isArray(endChanges.files)
+          ? { changes: endChanges }
+          : {}),
       };
     };
     /** The completion a reply row closes with, and the card that rides on the row with it. */
@@ -681,7 +698,14 @@ export function createSettledProjector(): { project(input: SettledTranscriptInpu
       if (facts.lastEnd !== finalDone) return null;
       let card: TurnChangesRef | undefined;
       for (let at = facts.dones.length - 1; at >= 0 && !card; at -= 1) card = cardAt(facts.dones[at] as number);
-      return { completion: items[finalDone], card };
+      const replies: string[] = [];
+      for (let at = facts.first; at <= index; at += 1) {
+        const reply = items[at];
+        if (reply?.kind === 'assistant' && keyAt(at) === turnKey && isVisibleTranscriptItem(reply)) {
+          replies.push(String(reply.text || ''));
+        }
+      }
+      return { completion: items[finalDone], card, copyText: replies.join('\n\n') };
     };
     let pendingToolActivity: PendingToolActivityItem[] = [];
     // Each failed turn's last row placed so far: the fallback failure row's item.
@@ -695,7 +719,8 @@ export function createSettledProjector(): { project(input: SettledTranscriptInpu
         index,
         turnKey,
         closed?.completion,
-        closed ? closed.card : cardAt(index)
+        closed ? closed.card : cardAt(index),
+        closed?.copyText
       );
       if (failed(turnKey)) lastShownByTurn.set(turnKey, item);
     };

@@ -8,7 +8,7 @@ import type {
   HostComputerProcessFateResult,
 } from '../../../../../packages/protocol/src/index.ts';
 import type { ReadProcessFate } from '../computer/host/process-fate';
-import { COMPUTER_UNAVAILABLE } from './computer';
+import { COMPUTER_UNAVAILABLE } from './computer-constants';
 import {
   HOST_COMMAND_FAILED,
   HOST_INVALID_PARAMS,
@@ -20,7 +20,10 @@ import {
 export const HOST_COMPUTER_PROCESS_FATE = 'host/computer/processFate';
 
 /** The host while the desktop's PowerShell Windows host runs, else null. */
-export type ProcessFateSource = () => { readProcessFate: ReadProcessFate } | null;
+export type ProcessFateSource = () =>
+  | { readProcessFate: ReadProcessFate }
+  | null
+  | Promise<{ readProcessFate: ReadProcessFate } | null>;
 
 export function registerComputerProcessFate(connection: HostConnection, source: ProcessFateSource): void {
   connection.handleRequest(HOST_COMPUTER_PROCESS_FATE, async (params): Promise<HostComputerProcessFateResult> => {
@@ -31,7 +34,7 @@ export function registerComputerProcessFate(connection: HostConnection, source: 
         `${HOST_COMPUTER_PROCESS_FATE} needs a positive integer pid and a created string.`
       );
     }
-    const host = source();
+    const host = await source();
     if (!host) throw new HostRpcError(HOST_COMMAND_FAILED, COMPUTER_UNAVAILABLE);
     return await host.readProcessFate({ pid, created });
   });

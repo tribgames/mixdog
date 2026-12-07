@@ -135,13 +135,14 @@ export function requiredVisualizeTabCommand(value: unknown): DesktopVisualizeTab
     action !== 'network' &&
     action !== 'reopen' &&
     action !== 'render' &&
+    action !== 'ready' &&
     action !== 'blocked' &&
     action !== 'history' &&
     action !== 'export' &&
     action !== 'thumbnail'
   ) {
     throw new TypeError(
-      'visualize command action must be activate, close, version, restore, network, reopen, render, blocked, history, export, or thumbnail.'
+      'visualize command action must be activate, close, version, restore, network, reopen, render, ready, blocked, history, export, or thumbnail.'
     );
   }
   if (action === 'history') {
@@ -164,6 +165,13 @@ export function requiredVisualizeTabCommand(value: unknown): DesktopVisualizeTab
   }
   if (action === 'version') return visualizeVersionCommand(base, command);
   if (action === 'render') return visualizeRenderCommand(base, command);
+  if (action === 'ready') {
+    const { revision } = command;
+    if (typeof revision !== 'number' || !Number.isInteger(revision) || revision < 0 || revision > 1_000_000_000) {
+      throw new TypeError('visualize ready revision is invalid.');
+    }
+    return { ...base, action, revision };
+  }
   if (action === 'blocked') return visualizeBlockedCommand(base, command);
   if (action === 'restore') return visualizeRestoreCommand(base, command);
   if (action === 'thumbnail') {
@@ -440,7 +448,11 @@ const orList = (names: ReadonlySet<string>): string => {
 
 export const CAPABILITY_ARITY = {
   restoreQueued: [0, 2],
+  prioritizeQueued: [1, 2],
   rewindToItem: [1, 1],
+  previewUndo: [1, 1],
+  undoToPoint: [3, 4],
+  abandonUndo: [1, 1],
   retryFailedTurn: [2, 2],
   setEffort: [1, 1],
   setToolMode: [1, 1],
@@ -491,6 +503,9 @@ export const CAPABILITY_ARITY = {
   getLocalProviderModelDetails: [1, 1],
   startLocalProviderModelMaintenance: [2, 2],
   deleteLocalProviderModel: [1, 1],
+  checkLocalProviderRuntimeUpdate: [0, 0],
+  installLocalProviderRuntimeUpdate: [0, 0],
+  revertLocalProviderRuntime: [0, 0],
   getVoiceStatus: [0, 0],
   toggleVoice: [1, 1],
   claimSetupRequest: [2, 2],

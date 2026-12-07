@@ -56,7 +56,7 @@ function failureText(summary: string, reason?: unknown, paused?: unknown): strin
 /** A routine result (routine-result.mjs) as display text; null for every other notice. */
 export function routineNoticeText(value: unknown): string | null {
   if (!value || typeof value !== 'object') return null;
-  const { kind, name, status, summary, omitted, reason, paused } = value as {
+  const { kind, name, status, summary, omitted, reason, paused, delivery } = value as {
     kind?: unknown;
     name?: unknown;
     status?: unknown;
@@ -64,12 +64,20 @@ export function routineNoticeText(value: unknown): string | null {
     omitted?: unknown;
     reason?: unknown;
     paused?: unknown;
+    delivery?: unknown;
   };
   // The thread's result queue was full and dropped its oldest results.
   if (typeof omitted === 'number' && omitted > 0) return `⏱ ${t('Routine results omitted: {{n}}', { n: omitted })}`;
   if (typeof name !== 'string' || !name) return null;
   const text = typeof summary === 'string' ? summary : '';
-  const detail = status === 'failed' ? failureText(text, reason, paused) : text;
+  const detail =
+    delivery === 'failed'
+      ? t('result not delivered')
+      : status === 'running'
+        ? text || t('running…')
+        : status === 'failed'
+          ? failureText(text, reason, paused)
+          : text;
   const label = kind === 'webhook' ? `🔗 ${t('Webhook')}` : `⏱ ${t('Schedule')}`;
   return `${label} · ${name}${detail ? ` — ${detail}` : ''}`;
 }

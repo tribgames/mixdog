@@ -218,6 +218,7 @@ export function createBrowserHostPresentation(options: {
     controller: (guest) => sessions.sessionIdForGuest(guest),
     leave,
     permissions: options.base.partition.permissions,
+    onPersonControl: (owner, signal) => cdp.stopDriving(owner, signal),
   });
   const remote = createBrowserHostRemoteControl({
     sessionTabs,

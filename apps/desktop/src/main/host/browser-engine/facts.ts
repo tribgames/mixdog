@@ -16,6 +16,7 @@ import type {
   PageFacts,
 } from '../../../../../../packages/protocol/src/index.ts';
 import { type BrowserGuestStateStore, browserDocumentId } from '../../browser/host-state';
+import { titleIsPageUrl } from '../../browser/approval-card-media';
 import { redactBrowserUrl } from '../../browser/redaction';
 import type { HostConnection } from '../connection';
 import { type EngineEvents, pushInternalConsole, pushRequestRefused } from './events';
@@ -31,6 +32,8 @@ export interface FactsSource {
   visible(guest: WebContents): boolean;
   /** The page id a popup name stands for; absent, the name itself is reported. */
   popupPageId?(guest: WebContents, name: string): string;
+  /** Cached favicon data URL for the page's URL, if known. */
+  favicon?(url: string): string | undefined;
 }
 
 export interface PageFactsOptions {
@@ -96,13 +99,17 @@ export function createPageFacts(options: PageFactsOptions): PageFactsPublisher {
     const dismissed = record.dismissedDialog;
     const chooser = record.pendingFileChooser;
     const refused = [...record.refusedRequests].map(([url, reason]) => ({ url: redactBrowserUrl(url), reason }));
+    const liveUrl = destroyed ? '' : guest.getURL();
+    const rawTitle = destroyed ? '' : guest.getTitle();
+    const favicon = liveUrl ? source.favicon?.(liveUrl) : undefined;
     return {
       pageId: record.pageId,
       seq: record.seq,
       documentId: browserDocumentId(state, guest),
       loadId: `${record.pageId}:${record.loadGeneration}`,
-      url: destroyed ? '' : known(redactBrowserUrl(guest.getURL())),
-      title: destroyed ? '' : known(guest.getTitle()),
+      url: destroyed ? '' : known(redactBrowserUrl(liveUrl)),
+      title: rawTitle && !titleIsPageUrl(rawTitle, liveUrl) ? known(rawTitle) : '',
+      ...(favicon ? { favicon } : {}),
       loading: !destroyed && guest.isLoading(),
       mainFrameLoading: !destroyed && guest.isLoadingMainFrame(),
       alive: !destroyed,

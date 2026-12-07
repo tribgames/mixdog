@@ -7,7 +7,7 @@ import {
   normalizeChangePath,
   splitChangePath,
   type TurnChangesFile,
-  turnChangeOpenPath,
+  turnChangePreviewPath,
 } from './turn-changes-model';
 
 /** The thumbnail's top-left mark: a file the turn created. A modified file
@@ -26,6 +26,8 @@ export interface TurnPreviewFile {
   created: boolean;
   /** Opened in the panel when the turn ends; a candidate is only listed. */
   confident: boolean;
+  /** Current applied/reverted/unknown state: changes only what the tile says and offers, never card kind. */
+  state: TurnChangesFile['state'];
   badge: TurnPreviewBadge | null;
 }
 
@@ -69,17 +71,17 @@ export function turnPreviewFiles(
   files: readonly TurnChangesFile[],
   root: string,
   opened: readonly string[],
-  replyText: string,
-  /** Paths surfaced earlier in the conversation (linked by an earlier reply
-   *  or opened in the panel): they stay artifacts when a later turn changes them. */
-  surfacedBefore: readonly string[] = []
+  replyText: string
 ): TurnPreviewFile[] {
   const taken = new Set(opened.map((target) => fileIdentity(root, target)));
-  const surfaced = [...linkedLocalPaths(replyText), ...surfacedBefore];
+  const surfaced = linkedLocalPaths(replyText);
   const previews: TurnPreviewFile[] = [];
   for (const file of files) {
-    if (file.state !== 'applied') continue;
-    const path = turnChangeOpenPath(file);
+    // Files changed outside file tools stay in the change list with their "outside file tools" marking,
+    // never promoted to an agent-created "New" preview tile.
+    if (file.outsideTools) continue;
+    // Card kind is independent of applied/reverted state; state only alters what the tile says and offers.
+    const path = turnChangePreviewPath(file);
     if (!path) continue;
     const kind = visualizeKindForPath(path);
     if (!kind || !turnPreviewSurfaced(path, surfaced)) continue;
@@ -96,7 +98,8 @@ export function turnPreviewFiles(
       kind,
       created,
       confident: true,
-      badge: turnPreviewBadge(created),
+      state: file.state,
+      badge: turnPreviewBadge(created && file.state === 'applied'),
     });
   }
   return previews;
@@ -111,14 +114,14 @@ export function turnPreviewBadgeFor(
   if (targets.length !== 1) return null;
   const identity = fileIdentity(root, targets[0]);
   const file = files.find((candidate) => fileIdentity(root, candidate.path) === identity);
-  return file ? turnPreviewBadge(file.status === 'A' && file.state === 'applied') : null;
+  return file && !file.outsideTools ? turnPreviewBadge(file.status === 'A' && file.state === 'applied') : null;
 }
 
 /** The targets the turn's end opens, in order: every confident file, the one
  *  to show (the first the turn created, else the first) last, since each open
  *  brings its own tab up. */
 export function turnPreviewOpenOrder(previews: readonly TurnPreviewFile[]): string[] {
-  const confident = previews.filter((preview) => preview.confident);
+  const confident = previews.filter((preview) => preview.confident && preview.state !== 'reverted');
   const shown = confident.find((preview) => preview.created) ?? confident[0];
   if (!shown) return [];
   return [...confident.filter((preview) => preview !== shown), shown].map((preview) => preview.target);

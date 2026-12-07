@@ -331,16 +331,17 @@ test('a page past the limits is captured whole in its own viewport, scaled, and 
 
 test('a viewport that changes during a banded capture fails it and the page is still scrolled back', async () => {
   const f = bandedPage({
-    page: { width: 411, height: 200_000 },
+    // One px past the 32,768 px side limit: the shortest page read in bands.
+    page: { width: 411, height: 32_769 },
     visible: { width: 411, height: 782 },
     scroll: { x: 0, y: 500 },
-    // The phone drops its fit halfway: the page is laid out at the pane's size again.
+    // The phone drops its fit after the first band: the page is laid out at the pane's size again.
     onRead: (state) => {
-      if (state.reads === 100) state.visible = { width: 1_265, height: 800 };
+      if (state.reads === 2) state.visible = { width: 1_265, height: 800 };
     },
   });
   await assert.rejects(
-    captureTiledDocument(f.cdp, f.guest, { x: 0, y: 0, width: 411, height: 200_000 }, jpeg, 8_000, 2_000),
+    captureTiledDocument(f.cdp, f.guest, { x: 0, y: 0, width: 411, height: 32_769 }, jpeg, 8_000, 2_000),
     /viewport changed during the full-page capture/
   );
   assert.deepEqual(f.state.scroll, { x: 0, y: 500 });
@@ -348,14 +349,18 @@ test('a viewport that changes during a banded capture fails it and the page is s
 
 test('a banded capture that cannot scroll the page back reports it', async () => {
   const f = bandedPage({
-    page: { width: 320, height: 100_000 },
+    page: { width: 320, height: 32_769 },
     visible: { width: 320, height: 800 },
     restoreFails: true,
   });
   await assert.rejects(
-    captureTiledDocument(f.cdp, f.guest, { x: 0, y: 0, width: 320, height: 100_000 }, jpeg, 8_000, 2_000),
+    captureTiledDocument(f.cdp, f.guest, { x: 0, y: 0, width: 320, height: 32_769 }, jpeg, 8_000, 2_000),
     (error) =>
       error.name === 'BrowserScreenshotRestoreError' && /scroll restoration failed; page went away/.test(error.message)
+  );
+  assert.ok(
+    f.state.captures.length > 1 && f.state.captures.every((area) => area),
+    'the page was read in bands'
   );
 });
 

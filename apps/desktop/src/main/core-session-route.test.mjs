@@ -120,6 +120,53 @@ test('stopShellJob and releaseShellJob answer as the host did, a failure include
   assert.deepEqual(await failing.client.releaseShellJob(SESSION, 't1'), { released: false, error: 'core busy' });
 });
 
+test('readShellJobOutput forwards offset/waitMs and degrades errors cleanly', async () => {
+  const { calls, client } = coreClient({
+    answer: async () => ({
+      found: true,
+      running: false,
+      status: 'failed',
+      exitCode: 1,
+      text: 'FAIL src/cart.test.ts\n',
+      offset: 0,
+      nextOffset: 22,
+      truncated: false,
+    }),
+  });
+  assert.deepEqual(await client.readShellJobOutput(SESSION, 'j1', 0, 2000), {
+    found: true,
+    running: false,
+    status: 'failed',
+    exitCode: 1,
+    text: 'FAIL src/cart.test.ts\n',
+    offset: 0,
+    nextOffset: 22,
+    truncated: false,
+  });
+  assert.deepEqual(calls, [
+    {
+      method: 'thread/backgroundTerminals/output',
+      params: { threadId: SESSION, taskId: 'j1', offset: 0, waitMs: 2000 },
+    },
+  ]);
+  const failing = coreClient({
+    answer: async () => {
+      throw new Error('core busy');
+    },
+  });
+  assert.deepEqual(await failing.client.readShellJobOutput(SESSION, 'j1', 10), {
+    found: false,
+    running: false,
+    status: '',
+    exitCode: null,
+    text: '',
+    offset: 10,
+    nextOffset: 10,
+    truncated: false,
+    error: 'core busy',
+  });
+});
+
 test('quota auto-resume is the config key quotaAutoResume: read from the section, written with config/value/write', async () => {
   assert.equal(await coreClient({ config: { quotaAutoResume: false } }).client.getQuotaAutoResume(), false);
   assert.equal(await coreClient({ config: { quotaAutoResume: true } }).client.getQuotaAutoResume(), true);

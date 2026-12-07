@@ -1,5 +1,5 @@
 // One rule for "a bare Enter allows this once": the approval card presses its
-// 한 번만 허용 on Enter exactly where shared/approval-enter-rule.ts says so, and
+// 이번만 허용 on Enter exactly where shared/approval-enter-rule.ts says so, and
 // that same rule (shared/approval-enter-rule.ts) is the one the core's notification Allow follows.
 import assert from 'node:assert/strict';
 import test from 'node:test';

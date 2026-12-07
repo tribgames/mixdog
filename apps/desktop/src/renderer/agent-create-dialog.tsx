@@ -22,11 +22,11 @@ import { greetNewAgent } from './agent-greeting';
 import { MIXY_AGENT_ID, MIXY_AVATAR, MIXY_DEFAULT_NAME, createMixy } from './mixy-first';
 import { mixyGreetingFacts } from './setup-facts';
 import { AgentInstructionEditors } from './agent-instruction-editors';
-import { ErrorNotice, errorMessageText, type ScreenNotice, screenNoticeProps } from './ErrorNotice';
+import { ErrorNotice, type ScreenNotice, screenNoticeProps } from './ErrorNotice';
 import { t } from './i18n';
 import { ModelRouteEditor } from './ModelRouteEditor';
 import { customProviderDisplayNames, filterConfiguredModels } from './model-catalog';
-import { showDesktopToast } from './notifications';
+import { showLocalizedErrorToast } from './notifications';
 import { normalizeModelOptions } from './provider-display';
 import { SidebarDialogLayer } from './sidebar-dialog';
 import { DialogCloseGlyphs } from './ui/primitives';
@@ -310,7 +310,7 @@ export function AgentCreateDialog({
       });
       if (sessionId) onCreated?.(sessionId, name);
     } catch (reason) {
-      showDesktopToast(errorMessageText(reason), 'error');
+      showLocalizedErrorToast(reason);
     }
   };
   return (

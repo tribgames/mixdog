@@ -1,0 +1,284 @@
+/* "Undo to this point": its preview dialog, the band above the composer and the line where an undo cut the
+   conversation (MessageUndoDialog.tsx, MessageUndoBand.tsx). */
+.message-undo-dialog {
+  width: min(460px, 100%);
+}
+.message-undo-dialog > header h2 {
+  margin: 0;
+}
+.message-undo-dialog .mx-dialog-body {
+  display: grid;
+  gap: 8px;
+  align-content: start;
+  color: var(--mx-text-soft);
+}
+.message-undo-dialog p {
+  margin: 0;
+}
+.message-undo-error {
+  color: var(--mx-danger);
+}
+.message-undo-loading {
+  color: var(--mx-text-muted);
+}
+.message-undo-dialog .message-undo-changed {
+  color: var(--mx-warning);
+  font-size: var(--mx-font-meta);
+  line-height: var(--mx-line-meta);
+}
+/* The preview's facts: label left, value right, one row each. */
+.message-undo-facts {
+  margin: 0;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 6px 16px;
+}
+.message-undo-facts > div {
+  display: contents;
+}
+.message-undo-facts dt {
+  color: var(--mx-text-muted);
+}
+.message-undo-facts dd {
+  margin: 0;
+  color: var(--mx-text);
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+.message-undo-dialog .message-undo-kept {
+  color: var(--mx-warning);
+}
+.message-undo-tag {
+  color: var(--mx-text-soft);
+}
+.message-undo-force {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  display: grid;
+  gap: 2px;
+  font-size: var(--mx-font-meta);
+  line-height: var(--mx-line-meta);
+}
+.message-undo-force legend {
+  margin-bottom: 2px;
+  padding: 0;
+}
+.message-undo-force ul {
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 2px;
+  list-style: none;
+}
+.message-undo-force ul[data-nested="true"] {
+  padding-left: 22px;
+}
+.message-undo-force label {
+  width: fit-content;
+  min-height: 28px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.message-undo-force input {
+  flex: none;
+  margin: 0;
+  accent-color: var(--mx-accent);
+}
+.message-undo-dialog .message-undo-force-note {
+  color: var(--mx-text-muted);
+}
+.message-undo-more summary {
+  width: fit-content;
+  min-height: 28px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--mx-text-soft);
+  font-size: var(--mx-font-meta);
+  cursor: pointer;
+  list-style: none;
+}
+.message-undo-more summary::-webkit-details-marker {
+  display: none;
+}
+.message-undo-more summary svg {
+  transition: rotate var(--mx-motion-ink);
+}
+.message-undo-more[open] summary svg {
+  rotate: 90deg;
+}
+.message-undo-details {
+  margin: 2px 0 6px;
+  padding: 0 0 0 16px;
+  display: grid;
+  gap: 2px;
+  list-style: none;
+  color: var(--mx-text-muted);
+  font-size: var(--mx-font-meta);
+  line-height: var(--mx-line-meta);
+  overflow-wrap: anywhere;
+}
+.message-undo-dialog .message-undo-limit {
+  color: var(--mx-text-muted);
+  font-size: var(--mx-font-meta);
+  line-height: var(--mx-line-meta);
+}
+/* A phone or narrow pane stacks the choices, the safe one last (nearest the thumb). */
+@container (max-width: 480px) {
+  .message-undo-dialog > footer {
+    flex-direction: column-reverse;
+    align-items: stretch;
+  }
+}
+html[data-mixdog-mobile-tabs] .message-undo-dialog > footer {
+  flex-direction: column-reverse;
+  align-items: stretch;
+}
+html[data-mixdog-mobile-tabs] .message-undo-dialog > footer button,
+html[data-mixdog-mobile-tabs] .message-undo-force label,
+html[data-mixdog-mobile-tabs] .message-undo-more summary {
+  min-height: var(--mx-touch);
+}
+
+.message-undo-band {
+  margin-bottom: 8px;
+  border-radius: var(--mx-radius-lg);
+  color: var(--mx-text-soft);
+  background: var(--mx-surface-plate);
+  box-shadow: inset 0 0 0 var(--mx-hairline) var(--mx-border-muted);
+  font-size: var(--mx-font-meta);
+}
+.message-undo-band[data-tone="busy"] {
+  color: var(--mx-text);
+}
+.message-undo-band[data-tone="error"] {
+  color: var(--mx-danger);
+}
+.message-undo-band-row {
+  min-height: 36px;
+  padding: 4px 6px 4px 12px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+}
+.message-undo-band-text {
+  min-width: 0;
+  flex: 1 1 200px;
+  overflow-wrap: anywhere;
+}
+.message-undo-band-text small {
+  color: var(--mx-text-muted);
+  font-size: inherit;
+}
+.message-undo-band-note {
+  margin: 0;
+  padding: 0 12px 8px;
+  color: var(--mx-text-muted);
+  overflow-wrap: anywhere;
+}
+.message-undo-band-details {
+  margin: 0;
+  padding: 0 12px 8px;
+  display: grid;
+  gap: 2px;
+  list-style: none;
+  color: var(--mx-text-muted);
+  overflow-wrap: anywhere;
+}
+.message-undo-band-spin {
+  flex: none;
+  animation: message-undo-spin 900ms linear infinite;
+}
+@keyframes message-undo-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.message-undo-band button {
+  min-height: 28px;
+  padding: 0 10px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: 0;
+  border-radius: var(--mx-radius-md);
+  color: var(--mx-text);
+  background: var(--mx-hover);
+  font: inherit;
+  cursor: pointer;
+}
+.message-undo-band button:hover:not(:disabled) {
+  background: var(--mx-pressed);
+}
+.message-undo-band button:disabled {
+  opacity: var(--mx-op-disabled);
+  cursor: default;
+}
+.message-undo-band button.message-undo-band-more {
+  padding: 0 6px;
+  color: var(--mx-text-soft);
+  background: transparent;
+}
+.message-undo-band-more svg {
+  transition: rotate var(--mx-motion-ink);
+}
+.message-undo-band-more svg[data-open="true"] {
+  rotate: 90deg;
+}
+.message-undo-band button.message-undo-band-close {
+  width: 28px;
+  padding: 0;
+  justify-content: center;
+  color: var(--mx-icon-muted);
+  background: transparent;
+}
+html[data-mixdog-mobile-tabs] .message-undo-band button {
+  min-height: var(--mx-touch);
+}
+html[data-mixdog-mobile-tabs] .message-undo-band button.message-undo-band-close {
+  width: var(--mx-touch);
+}
+
+.message-undo-marker {
+  width: 100%;
+  max-width: var(--pane-scroll-column);
+  margin: 4px auto 12px;
+  padding-left: calc(var(--pane-inset) + var(--transcript-text-inset));
+  padding-right: calc(var(--pane-inset) + var(--transcript-text-inset) - var(--mx-scrollbar-gutter));
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--mx-text-muted);
+  font-size: var(--mx-font-meta);
+}
+/* After the row the conversation now ends at: inside its reading column already. */
+.transcript-virtual-row-content > .message-undo-marker {
+  max-width: none;
+  margin: 8px 0 0;
+  padding: 0;
+}
+.message-undo-marker::before,
+.message-undo-marker::after {
+  content: "";
+  flex: 1;
+  height: var(--mx-hairline);
+  background: var(--mx-border-muted);
+}
+.message-undo-marker span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+@media (prefers-reduced-motion: reduce) {
+  .message-undo-band-spin {
+    animation: none;
+  }
+}

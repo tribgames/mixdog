@@ -244,6 +244,7 @@ async function renderBottomDock() {
       { className: 'pane-cell', 'data-test-h': CELL },
       React.createElement('div', { className: 'workspace-tabs-shell', 'data-test-h': STRIP }),
       React.createElement('div', { className: 'pane-surface-stack' }, 'chat'),
+      React.createElement('aside', { className: 'session-rail', 'data-test-h': CELL - 300 }),
       React.createElement(BottomPanel, {
         open: problemsOpen,
         height: PROBLEMS,

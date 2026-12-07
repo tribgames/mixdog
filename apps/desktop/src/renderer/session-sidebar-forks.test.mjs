@@ -137,6 +137,29 @@ test('the sidebar shows the original with a fork icon and chevron, then numbered
   assert.deepEqual(opened, ['orig']);
 });
 
+test('copying a fork’s session name keeps its fork suffix', async (t) => {
+  const { document, window } = await mount(t, forked());
+  const writes = [];
+  Object.defineProperty(navigator, 'clipboard', {
+    configurable: true,
+    value: { writeText: async (value) => writes.push(value) },
+  });
+  t.after(() => delete navigator.clipboard);
+  const item = (label) =>
+    [...document.querySelectorAll('[role="menu"] [role="menuitem"]')].find((entry) => entry.textContent === label);
+  await act(async () =>
+    document
+      .querySelector('[data-session-id="f2"]')
+      .dispatchEvent(new window.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 5, clientY: 5 }))
+  );
+  await act(async () => item('Copy').click());
+  await act(async () => {
+    item('Session name').click();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+  assert.deepEqual(writes, ['Shared title (fork 2)']);
+});
+
 test('collapsing hides only the forks and the choice persists per original', async (t) => {
   const { document, window } = await mount(t, forked());
   const toggle = () => document.querySelector('[data-session-id="orig"] .session-row-fork-toggle');

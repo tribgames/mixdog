@@ -1,4 +1,4 @@
-import { backgroundTaskFailureStatusLabel, isBackgroundErrorOnlyBody } from '../err-text.mjs';
+import { backgroundTaskFailureStatusParts, isBackgroundErrorOnlyBody } from '../err-text.mjs';
 import { formatElapsed } from '../time-format.mjs';
 import { titleizeAgentName } from './agent-surface.mjs';
 import { displayTerminalStatus, prefixElapsed } from './terminal-status.mjs';
@@ -147,12 +147,16 @@ export function backgroundTaskActionTitle(normalizedName, meta = {}) {
   return `${display} status`;
 }
 
-export function backgroundTaskFailureDetail(meta = {}, parsedArgs = {}) {
+export function backgroundTaskFailureInfo(meta = {}, parsedArgs = {}) {
   const status = meta.status || parsedArgs?.status;
   const error = meta.error || parsedArgs?.error;
-  if (!error) return '';
+  if (!error) return null;
   const surface = meta.surface || parsedArgs?.surface || '';
-  return backgroundTaskFailureStatusLabel(status, error, { surface });
+  return backgroundTaskFailureStatusParts(status, error, { surface });
+}
+
+export function backgroundTaskFailureDetail(meta = {}, parsedArgs = {}) {
+  return backgroundTaskFailureInfo(meta, parsedArgs)?.label ?? '';
 }
 
 export function backgroundTaskDetail(meta = {}, elapsed = '') {

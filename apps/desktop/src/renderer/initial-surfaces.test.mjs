@@ -806,47 +806,6 @@ test('a snapshot read cut off by a dropped connection is read again once connect
   assert.equal(view.host.querySelector('output').dataset.hydrated, 'true');
 });
 
-test('startup emits no settled signal while persisted panes are still being validated', async (t) => {
-  const view = harness(t);
-  const { useAppStartupRestore } = await import('./use-app-startup-restore.ts');
-  let settled = 0;
-  window.addEventListener('mixdog:startup-settled', () => {
-    settled += 1;
-  });
-  const props = {
-    restoredFromStorage: false,
-    startupFocusedPaneSelection: null,
-    startupNavigationSelection: null,
-    projectCatalogReady: true,
-    snapshot: {},
-    snapshotReady: true,
-    sessions: [],
-    selectionRef: { current: { kind: 'new' } },
-    viewedSessionRef: { current: '' },
-    unreadViewedSessionRef: { current: '' },
-    setSelection() {},
-    setStartupSettled() {},
-    activateSelection() {},
-    openSessionRef: { current: async () => {} },
-    lastNewTaskPrefs: { current: null },
-    effectiveDraftProjectPath: (path) => path,
-    preferredDraftProjectPath: '',
-    setNewTaskDeferred() {},
-    resetNewTaskDraft() {},
-    lastSessionStorageKey: 'test-session',
-    lastProjectStorageKey: 'test-project',
-  };
-  function Probe({ pending }) {
-    useAppStartupRestore({ ...props, restorePending: pending });
-    return null;
-  }
-  await view.render(React.createElement(Probe, { pending: true }));
-  await view.advance(1_000);
-  assert.equal(settled, 0);
-  await view.render(React.createElement(Probe, { pending: false }));
-  assert.equal(settled, 1);
-});
-
 test('start screen preference opens a projectless new conversation over both startup restore paths, otherwise the restored one', async (t) => {
   const view = harness(t);
   const { useAppStartupRestore } = await import('./use-app-startup-restore.ts');
@@ -856,7 +815,6 @@ test('start screen preference opens a projectless new conversation over both sta
     window.localStorage.setItem('test-project', '/work/a');
     const calls = [];
     const props = {
-      restorePending: false,
       restoredFromStorage,
       startupFocusedPaneSelection: restoredFromStorage ? restoredSession : null,
       startupNavigationSelection: restoredFromStorage ? restoredSession : null,
@@ -923,7 +881,6 @@ test('startup restore waits for the first session listing before dropping the st
   window.localStorage.removeItem('test-project');
   const calls = [];
   const base = {
-    restorePending: false,
     restoredFromStorage: false,
     startupFocusedPaneSelection: null,
     startupNavigationSelection: null,

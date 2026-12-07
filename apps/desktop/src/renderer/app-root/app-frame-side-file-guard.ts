@@ -19,6 +19,7 @@ export function bindAppFrameSideFileGuard({
   handleFileDirty,
   confirmSideFileExit,
   openFileTabRaw,
+  singleTabLeaf,
 }: {
   sideFileGuardRef: Parameters<typeof bindSideFileGuard>[0];
   paneSideDocks: ReturnType<typeof useAppSideDocks>['paneSideDocks'];
@@ -27,6 +28,7 @@ export function bindAppFrameSideFileGuard({
   handleFileDirty(key: string, dirty: boolean): void;
   confirmSideFileExit: SideFileGuardDeps['confirm'];
   openFileTabRaw: SideFileGuardDeps['openMainTab'];
+  singleTabLeaf?: SideFileGuardDeps['singleTabLeaf'];
 }) {
   // The dock's eviction reads the live dirty keys: dirty tabs are never dropped.
   paneSideDocks.dirtyKeysRef.current = dirtyFileKeys;
@@ -57,5 +59,6 @@ export function bindAppFrameSideFileGuard({
     dockCloseFile: paneSideDocks.closeFile,
     openMainTab: openFileTabRaw,
     linkPreview: getLinkPreview,
+    singleTabLeaf,
   });
 }

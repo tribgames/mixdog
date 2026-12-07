@@ -52,13 +52,27 @@ const FORM_WIDTHS_MAX = 200;
 
 /** A wrapped pill's line starts (markLineStarts); they move nothing. */
 const LINE_START_MARKS = / data-line-start=""/g;
+/** A reserve's width, which each form sets (sizeReserves) from the widths it carries. */
+const RESERVE_WIDTH = /(class="composer-island-reserve"[^>]*?) style="[^"]*"/g;
 
-/** The pill's markup plus the root's attributes (theme, text size): equal
- *  keys lay out to equal widths. */
-function labelFitKey(pill: Element): string {
+/** The root's attributes (theme, text size, phone): what lays out equal markup to equal widths. */
+function rootFitKey(): string {
   const root = document.documentElement;
-  const markup = pill.innerHTML.replace(LINE_START_MARKS, '');
-  return `${root.className}|${root.getAttribute('style') ?? ''}|${JSON.stringify(root.dataset)}|${markup}`;
+  return `${root.className}|${root.getAttribute('style') ?? ''}|${JSON.stringify(root.dataset)}`;
+}
+
+/** The pill's markup plus the root's attributes: equal keys lay out to equal widths. */
+function labelFitKey(pill: Element): string {
+  const markup = pill.innerHTML.replace(LINE_START_MARKS, '').replace(RESERVE_WIDTH, '$1');
+  return `${rootFitKey()}|${markup}`;
+}
+
+/** Each undecided segment's reserve takes the width its segment has in `form`. */
+function sizeReserves(pill: Element, form: number): void {
+  for (const reserve of pill.querySelectorAll<HTMLElement>(':scope > .composer-island-reserve[data-reserve-widths]')) {
+    const width = `${Number(reserve.dataset.reserveWidths?.split(' ')[form]) || 0}px`;
+    if (reserve.style.width !== width) reserve.style.width = width;
+  }
 }
 
 /** Marks the segments that open a wrapped pill's later lines, as laid out
@@ -93,9 +107,10 @@ const REST_WIDTH = '--island-rest-width';
  *  its floor and its slot's height (15-composer.css). */
 const REST_HEIGHT = '--island-rest-pill-height';
 
-function applyFit(island: HTMLElement, fit: number): void {
+function applyFit(island: HTMLElement, pill: Element, fit: number): void {
   const tokens = fitTokens(fit);
   if (island.getAttribute('data-fit') !== tokens) island.setAttribute('data-fit', tokens);
+  sizeReserves(pill, fit);
 }
 
 function rememberFit(fit: number, room: number): void {
@@ -130,6 +145,7 @@ export function useIslandFit(islandRef: RefObject<HTMLDivElement | null>, pillRe
     // shown fit is never taken off to read.
     const readForm = (form: number): FormWidth => {
       island.setAttribute('data-measuring', fitTokens(form));
+      sizeReserves(pill, form);
       const width = pill.getBoundingClientRect().width;
       const name =
         form >= BRANCH_CAPPED && form < BRANCH_GLYPH
@@ -185,14 +201,14 @@ export function useIslandFit(islandRef: RefObject<HTMLDivElement | null>, pillRe
       const key = labelFitKey(pill);
       if (key !== widthsKey) readWidths(key, false);
       let decided = decide();
-      applyFit(island, decided.next);
+      applyFit(island, pill, decided.next);
       // The remembered widths came from other glyph metrics (a web font that
       // landed since, a fallback face): a form that should fit overflows as
       // laid out, so the forms are read again instead of trusted.
       if (decided.fits && overflows()) {
         readWidths(key, true);
         decided = decide();
-        applyFit(island, decided.next);
+        applyFit(island, pill, decided.next);
       }
       fit = decided.next;
       rememberFit(fit, room);
@@ -201,6 +217,8 @@ export function useIslandFit(islandRef: RefObject<HTMLDivElement | null>, pillRe
       writeRestSize(box.width, box.height, fit === LAST_FIT && !decided.fits);
     };
     const refit = () => {
+      // A reserve arriving while nothing is fitted still takes the shown form's width.
+      sizeReserves(pill, fit);
       // Only the resting pill is fitted: an open tab hides or fills it.
       if (room <= 0 || island.getAttribute('data-mode') !== 'pill') return;
       fitPill();
@@ -242,7 +260,7 @@ export function useIslandFit(islandRef: RefObject<HTMLDivElement | null>, pillRe
       }
     };
     const initialRoom = stage.clientWidth;
-    applyFit(island, fit);
+    applyFit(island, pill, fit);
     if (initialRoom > 0) {
       room = initialRoom;
       refit();
@@ -308,7 +326,9 @@ const ISLAND_CONTENT =
  *  module is loading): the only thing a reserved slot can wait for. */
 const ISLAND_UNDECIDED = '[data-island-pending], [data-entry-pending]';
 
-type SlotPresence = 'open' | 'grace' | 'closed';
+type SlotPresence = 'open' | 'grace' | 'closing' | 'closed';
+/** The slot's height motion: one continuous change of the dock's height, which the transcript's tail rides. */
+const SLOT_MOTION: KeyframeAnimationOptions = { duration: 200, easing: 'cubic-bezier(0.2, 0, 0, 1)' };
 
 const RESTING_SLOT_HEIGHTS_KEY = 'mixdog:composer-island-resting-heights';
 const RESTING_SLOT_HEIGHTS_MAX = 200;
@@ -332,12 +352,13 @@ function slotHeights(): Map<string, number> {
   return restingSlotHeights;
 }
 
-/** Each session's last decided advance (width plus separator margin; 0 once
- *  it showed none) of the segments that read late. A remount reserves them
- *  while the segments re-read (IslandSegmentPending). */
-const segmentAdvances = new Map<string, Record<string, Partial<IslandSegmentReserves>>>();
-/** The pill markup each session's advances were last read from. */
-const recordedPillMarkup = new Map<string, string>();
+/** Each session's decided advances (width plus separator margin) of the
+ *  segments that read late, one per form of the fit ([] once a segment showed
+ *  none). A remount reserves them while the segments re-read
+ *  (IslandSegmentPending), each form at the width the segment has in it. */
+const segmentAdvances = new Map<string, Partial<IslandSegmentReserves>>();
+/** The markup each session's advances were read from, per segment. */
+const recordedSegmentMarkup = new Map<string, Partial<Record<IslandReservedSegment, string>>>();
 const RESERVED_SEGMENTS: Record<IslandReservedSegment, string> = {
   branch: '.composer-island-seg-branch',
   files: '.turn-review-segment',
@@ -345,38 +366,53 @@ const RESERVED_SEGMENTS: Record<IslandReservedSegment, string> = {
 };
 
 export function rememberedSegmentAdvances(sessionId: string): Partial<IslandSegmentReserves> | undefined {
-  // A segment's advance is read in the form the island will start in (the
-  // last fit's): each form's widths differ, and a reserve of another form
-  // would shift every neighbour when the segment arrives.
-  if (!sessionId) return undefined;
-  return segmentAdvances.get(sessionId)?.[fitTokens(lastFit)];
+  return sessionId ? segmentAdvances.get(sessionId) : undefined;
+}
+
+/** A segment's advance in every form, each read under data-measuring at the
+ *  pill's natural width; the island's own measuring state is put back. */
+function advancesInEveryForm(island: Element, segment: HTMLElement): number[] {
+  const measuring = island.getAttribute('data-measuring');
+  const advances: number[] = [];
+  for (let form = 0; form <= LAST_FIT; form += 1) {
+    island.setAttribute('data-measuring', fitTokens(form));
+    const margin = Number.parseFloat(window.getComputedStyle(segment).marginInlineStart) || 0;
+    // The laid-out width, fractions included: a reserve of the rounded
+    // offsetWidth stood up to half a pixel off the segment it holds room for.
+    advances.push(segment.getBoundingClientRect().width + margin);
+  }
+  if (measuring === null) island.removeAttribute('data-measuring');
+  else island.setAttribute('data-measuring', measuring);
+  return advances;
 }
 
 /** Records every reserved segment of a pill that has decided. Called where
  *  the slot has just laid the stage out (useIslandSlotPresence sync). */
 function rememberSegmentAdvances(sessionId: string, pill: Element): void {
-  if (!sessionId) return;
-  // The same pill markup lays out to the same advances: a remount or a slot
-  // re-sync of unchanged segments skips the style and layout reads.
-  const form = pill.closest('.composer-island')?.getAttribute('data-fit') ?? '';
-  const markup = `${form}|${labelFitKey(pill)}`;
-  if (recordedPillMarkup.get(sessionId) === markup && segmentAdvances.get(sessionId)?.[form]) return;
-  recordedPillMarkup.delete(sessionId);
-  recordedPillMarkup.set(sessionId, markup);
-  evictOldest(recordedPillMarkup, RESTING_SLOT_HEIGHTS_MAX);
-  const recorded = segmentAdvances.get(sessionId);
-  const next = { ...recorded?.[form] };
+  const island = pill.parentElement;
+  if (!sessionId || !island) return;
+  // The same segment markup lays out to the same advances: a remount or a
+  // slot re-sync of unchanged segments skips the style and layout reads.
+  const root = rootFitKey();
+  const recorded = { ...segmentAdvances.get(sessionId) };
+  const markups = { ...recordedSegmentMarkup.get(sessionId) };
+  let changed = false;
   for (const kind of Object.keys(RESERVED_SEGMENTS) as IslandReservedSegment[]) {
     if (pill.querySelector(`[data-island-pending="${kind}"]`)) continue;
     const segment = pill.querySelector<HTMLElement>(RESERVED_SEGMENTS[kind]);
-    const margin = segment ? Number.parseFloat(window.getComputedStyle(segment).marginInlineStart) || 0 : 0;
-    // The laid-out width, fractions included: a reserve of the rounded
-    // offsetWidth stood up to half a pixel off the segment it holds room for.
-    next[kind] = segment ? segment.getBoundingClientRect().width + margin : 0;
+    const markup = segment ? `${root}|${segment.outerHTML.replace(LINE_START_MARKS, '')}` : '';
+    if (markups[kind] === markup && recorded[kind]) continue;
+    markups[kind] = markup;
+    recorded[kind] = segment ? advancesInEveryForm(island, segment) : [];
+    changed = true;
   }
+  if (!changed) return;
   segmentAdvances.delete(sessionId);
-  segmentAdvances.set(sessionId, { ...recorded, [form]: next });
+  segmentAdvances.set(sessionId, recorded);
   evictOldest(segmentAdvances, RESTING_SLOT_HEIGHTS_MAX);
+  recordedSegmentMarkup.delete(sessionId);
+  recordedSegmentMarkup.set(sessionId, markups);
+  evictOldest(recordedSegmentMarkup, RESTING_SLOT_HEIGHTS_MAX);
 }
 
 /** A session's remembered resting slot height; undefined for a session never
@@ -546,12 +582,63 @@ export function useIslandSlotPresence(
     let armed = false;
     let grace = 0;
     let height = -1;
+    let motion: Animation | null = null;
+    const reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)');
     const presence = (value: SlotPresence) => slot.setAttribute('data-presence', value);
-    const resize = (target: number) => {
-      if (target === height) return;
-      height = target;
-      slot.style.setProperty(SLOT_HEIGHT, `${target}px`);
+    const stopMotion = () => {
+      motion?.cancel();
+      motion = null;
+      slot.removeAttribute('data-overdrawn');
     };
+    // `from`: where the slot has to start for the dock's total height to stay where it is painted, so the transcript's
+    // tail, which rides on the dock, moves once and continuously to the new height. Without it the slot lands at once.
+    // `shifted`: the other members changed under the slot, which takes that up even at an unchanged height. `from` may
+    // be negative: a composer back taller than the card it replaces overdraws the slot (15-composer.css).
+    const resize = (target: number, from?: number, done?: () => void, shifted = false) => {
+      if (target === height && !shifted) {
+        if (!motion) done?.();
+        return;
+      }
+      height = target;
+      stopMotion();
+      slot.style.setProperty(SLOT_HEIGHT, `${target}px`);
+      if (
+        from === undefined ||
+        Math.abs(from - target) < 1 ||
+        reducedMotion?.matches ||
+        typeof slot.animate !== 'function'
+      ) {
+        slot.removeAttribute('data-overdrawn');
+        done?.();
+        return;
+      }
+      slot.toggleAttribute('data-overdrawn', from < 0);
+      const animation = slot.animate([{ [SLOT_HEIGHT]: `${from}px` }, { [SLOT_HEIGHT]: `${target}px` }], SLOT_MOTION);
+      motion = animation;
+      // Held at `from` through the frame that lays the change out: its clock started at that frame's begin, so a heavy
+      // layout (a card mounting) went by in it and the next frame painted most of the motion at once.
+      animation.pause();
+      window.requestAnimationFrame(() =>
+        window.requestAnimationFrame(() => {
+          if (motion === animation) animation.startTime = document.timeline.currentTime;
+        })
+      );
+      animation.onfinish = () => {
+        if (motion !== animation) return;
+        motion = null;
+        slot.removeAttribute('data-overdrawn');
+        done?.();
+      };
+    };
+    // The slot's share of the dock's height as painted: its box, less what it overdraws.
+    const share = () =>
+      slot.getBoundingClientRect().height +
+      Math.min(0, Number.parseFloat(window.getComputedStyle(slot).marginTop) || 0);
+    const region = slot.closest('.composer-region');
+    // The dock's other members (the composer, its context line, quota): they come and go with the island's content (a
+    // waiting approval takes the composer's place), so the slot's motion starts from the dock's painted total.
+    const others = () => (region ? region.getBoundingClientRect().height - share() : 0);
+    let othersHeight = others();
     // The stage's own height, unshrunk by the slot.
     const natural = () => {
       slot.setAttribute('data-measuring', '');
@@ -568,10 +655,31 @@ export function useIslandSlotPresence(
       presence('closed');
     };
     const pane = slot.closest('.conversation');
-    const sync = () => {
+    // The address the island's content is routed under: it changes only when the session panel takes the island's
+    // place or gives it back (ComposerDock), a change of place rather than content arriving or leaving.
+    let route = sessionIdRef.current;
+    // `mutated`: the island's content changed in the commit not yet laid out, with the composer hidden or shown by it.
+    // A size change seen by the observers is already laid out, and the transcript already rides on it.
+    const sync = (mutated = false) => {
       const mode = island.getAttribute('data-mode');
       if (pane && (mode === 'pill' || mode === 'panel')) measurePanelRoom(slot, stage, pane);
+      const painted = share();
+      const othersBefore = othersHeight;
+      othersHeight = others();
+      const shift = mutated ? othersBefore - othersHeight : 0;
+      const shifted = Math.abs(shift) >= 1;
+      const placed = mutated && sessionIdRef.current !== route;
+      if (mutated) route = sessionIdRef.current;
+      // Where the slot starts for the dock to keep its painted height through this commit.
+      const from = armed && !placed ? painted + shift : undefined;
       const content = Boolean(island.querySelector(ISLAND_CONTENT));
+      if (placed) stopMotion();
+      if (placed && !content) {
+        cancelGrace();
+        reserve(false);
+        collapse();
+        return;
+      }
       if (content) {
         cancelGrace();
         reserve(false);
@@ -579,7 +687,7 @@ export function useIslandSlotPresence(
         presence('open');
         if (pane && mode === 'approval') measureApprovalRoom(slot, island, stage, pane);
         const target = natural();
-        resize(target);
+        resize(target, from, undefined, shifted && !placed);
         if (mode === 'pill') {
           rememberSlotHeight(sessionIdRef.current, target);
           // Laid out by natural() above.
@@ -608,6 +716,13 @@ export function useIslandSlotPresence(
       }
       // A held mount's grace starts once the island is armed.
       const state = slot.getAttribute('data-presence');
+      // The grace holds the dock's height as painted (a card answered mid-entrance stops where it is), not the slot's:
+      // what the other members take back with the content leaving (the composer returning under an answered card)
+      // comes out of the slot, and the transcript does not move. A composer taller than the card eases out at once.
+      if (state === 'open') {
+        const kept = (motion ? painted : height) + shift;
+        resize(Math.max(0, kept), kept, undefined, true);
+      }
       if (state !== 'open' && !(state === 'grace' && !grace)) return;
       presence('grace');
       // A slot that keeps its session's remembered room for segments still reading keeps it until they have read:
@@ -617,7 +732,8 @@ export function useIslandSlotPresence(
         grace = 0;
         reserve(false);
         rememberSlotHeight(sessionIdRef.current, 0);
-        collapse();
+        presence('closing');
+        resize(0, share(), () => presence('closed'));
       }, ISLAND_COLLAPSE_GRACE_MS);
     };
     sync();
@@ -626,12 +742,13 @@ export function useIslandSlotPresence(
       armed = true;
       if (slot.getAttribute('data-presence') === 'grace') sync();
     });
-    const mutation = new MutationObserver(() => sync());
+    const mutation = new MutationObserver(() => sync(true));
     mutation.observe(island, { subtree: true, childList: true, characterData: true, attributes: true });
     const stopObserving = observeIslandSizes(slot, island, pane, sync);
     return () => {
       window.cancelAnimationFrame(frame);
       cancelGrace();
+      stopMotion();
       mutation.disconnect();
       stopObserving();
     };

@@ -361,9 +361,9 @@ html:is([data-window-material="mica"], [data-mixdog-skin]) :is(.transcript-shell
 .transcript-virtual-row-content[data-tag="UserMessage"] {
   padding-bottom: 24px;
 }
-/* A message sent while a turn runs draws its 24px line (.message-steer) in that room: its row is the height of the
-   prompt it becomes, so the line going when a turn takes the message moves nothing. */
-.transcript-virtual-row-content[data-tag="UserMessage"]:has(.message-steer) {
+/* A prompt's foot line (.message-user-foot: its steer line and actions) is that room: the row keeps the same
+   24px under the bubble whatever the line holds, so a steer line going or actions showing moves nothing. */
+.transcript-virtual-row-content[data-tag="UserMessage"]:has(.message-user-foot) {
   padding-bottom: 0;
 }
 /* A reply part, tool card or error never pads its own bottom: the row after
@@ -631,6 +631,7 @@ html:is([data-mixdog-skin], [data-mixdog-user-theme]) .welcome-logo {
 .response-footer {
   min-height: 24px;
   display: flex;
+  flex-wrap: nowrap;
   /* Centre — and every text in this row runs at ONE size (see
      .message-time). Two different type sizes can share a row either by their
      boxes or by their baselines, never by both, and the leftover fraction
@@ -641,6 +642,36 @@ html:is([data-mixdog-skin], [data-mixdog-user-theme]) .welcome-logo {
   gap: 7px;
   margin-top: 6px;
   color: var(--mx-text-faint);
+}
+.turn-changes-footer-pill {
+  height: 24px;
+  max-height: 24px;
+  min-width: 0;
+  flex: 0 1 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0 8px;
+  box-sizing: border-box;
+  border: var(--mx-hairline) solid var(--mx-border);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--mx-text-soft);
+  font: inherit;
+  font-size: var(--mx-font-meta);
+  line-height: 1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+.turn-changes-footer-pill:hover {
+  background: var(--mx-hover);
+  color: var(--mx-text);
+}
+.turn-changes-footer-pill:focus-visible {
+  outline: 2px solid var(--mx-focus);
+  outline-offset: 1px;
 }
 /* Uniform 20px rhythm: a response footer exists ONLY on a settled
    turn (turn-status / compaction divider), so it always carries visible
@@ -753,6 +784,51 @@ html:is([data-mixdog-skin], [data-mixdog-user-theme]) .welcome-logo {
   font-size: var(--mx-font-micro);
   opacity: 0.8;
 }
+/* The one 24px line under a user bubble: the actions (hidden at rest, revealed by the
+   .message hover/focus rule), then the steer line, which ends on the bubble's right edge. Taller touch targets
+   centre on it and hang past it, so it stays 24px. */
+.message.user .message-user-foot {
+  height: 24px;
+  max-width: 100%;
+  align-self: flex-end;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+}
+.message.user .message-user-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+.message.user .message-user-actions .message-actions {
+  position: static;
+  flex: none;
+  background: transparent;
+  box-shadow: none;
+}
+/* No hover to reveal them: they rest visible. */
+@media (hover: none), (pointer: coarse) {
+  .message.user .message-user-actions .message-actions {
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+/* Touch with more than copy: one ⋯ holds the row's actions, a 44px target
+   whose extra size hangs off negative margins so the line keeps its height. */
+.message.user .message-user-actions[data-touch] {
+  align-items: center;
+  gap: 4px;
+}
+.message.user .message-user-actions[data-touch] .row-overflow-trigger {
+  width: 44px;
+  height: 44px;
+  margin: -10px -10px -10px 0;
+}
+.message-user-actions-feedback {
+  color: var(--mx-text-muted);
+  font-size: var(--mx-font-micro);
+}
 /* The line under a message sent while a turn runs (transcript-steer-status.tsx):
    one small text action until the model reads it, a muted ✓ once it has. The
    ✕ keeps its place, transparent, so showing it on hover moves nothing; it
@@ -760,9 +836,6 @@ html:is([data-mixdog-skin], [data-mixdog-user-theme]) .welcome-logo {
    coarse pointer or the phone client) has no hover, so there it always shows. */
 .message.user .message-steer {
   height: 20px;
-  margin: 4px 0 0 0;
-  /* Ends on the bubble's right edge with the bubble (a user line). */
-  align-self: flex-end;
   display: inline-flex;
   align-items: center;
   gap: 2px;
@@ -824,19 +897,23 @@ html:is([data-mixdog-skin], [data-mixdog-user-theme]) .welcome-logo {
   justify-items: end;
   padding-right: 2px;
 }
-/* The 44px tap row reads as a 24px line 4px under the bubble: the extra
-   height hangs off negative margins, so it takes the same 24px as the line
-   on a pointer (4px + 20px) and the row is the prompt's height. */
+/* The 44px tap row centres on the 24px foot line, its extra 10px hanging
+   past it on each side. */
 .message.user .message-steer[data-touch] {
   height: 44px;
-  margin: -6px 0 -14px;
 }
-/* Those 14px hang past the message's row, whose clip would cut them off the
-   tap row: the row's clip reaches past them, and the row stands over the next
-   one's top (above the live band's raised reasoning row too), so the whole
-   44px takes the tap. */
-.transcript-virtual-row:has(.message-steer[data-touch]) {
-  overflow-clip-margin: 14px;
+/* Those 10px (or a phone's 36px copy box's 6px) hang past the message's row,
+   whose clip would cut them off the tap targets: the row's clip reaches past
+   them, and the row stands over the next one's top (above the live band's
+   raised reasoning row too), so the whole target takes the tap. */
+.transcript-virtual-row:has(:is(.message-steer, .message-user-actions)[data-touch]),
+html[data-mixdog-mobile-tabs] .transcript-virtual-row:has(.message-user-foot .message-actions) {
+  overflow-clip-margin: 10px;
+  z-index: 3;
+}
+/* A focused action's ring (2px + 2px offset) ends below the foot, which is the row's own edge. */
+.transcript-virtual-row:has(.message-user-foot :focus-visible) {
+  overflow-clip-margin: 4px;
   z-index: 3;
 }
 .message-steer-action:hover:not(:disabled),

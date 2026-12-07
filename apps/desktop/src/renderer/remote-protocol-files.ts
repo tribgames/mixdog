@@ -18,7 +18,6 @@ import {
   relativePaths,
   textFileContent,
   textFileEncoding,
-  workspaceFolders,
   workspaceSearchOptions,
   workspaceTextWrites,
 } from '../shared/remote-files-arguments';
@@ -501,13 +500,6 @@ export const adapter: PhoneProtocolAdapter = {
         await rpc(host, 'projectFs/backup/delete', { sourcePath: path });
         return null;
       })();
-    },
-    saveWorkspace: ([workspaceFile, rawFolders], host) => {
-      const folders = workspaceFolders(rawFolders);
-      if (!(typeof workspaceFile === 'string' && workspaceFile.trim())) {
-        throw new Error('Choosing a workspace file is available in the desktop app only.');
-      }
-      return rpc(host, 'projectFs/workspaceFile/write', { workspaceFile, folders });
     },
     codeGraphQuery: ([projectPath, mode, symbol], host) => {
       if (mode !== 'find_symbol' && mode !== 'references' && mode !== 'symbols')

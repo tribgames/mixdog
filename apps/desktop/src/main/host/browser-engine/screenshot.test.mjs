@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { test } from 'node:test';
 
-import { MAX_INLINE_SCREENSHOT_BYTES, registerScreenshot } from './screenshot.ts';
+import { MAX_INLINE_ONLY_SCREENSHOT_BYTES, MAX_INLINE_SCREENSHOT_BYTES, registerScreenshot } from './screenshot.ts';
 
 function jpegOf(bytes) {
   const body = Buffer.alloc(bytes, 7);
@@ -170,4 +170,19 @@ test('a capture the privacy check withholds is refused with its message and noth
   const h = harness({ withheld: true });
   await assert.rejects(h.call({ format: 'jpeg' }), (error) => error.code === -32000 && /withheld/.test(error.message));
   assert.deepEqual(h.puts, []);
+});
+
+test('inlineOnly screenshots over 128 KiB return inline data and never write to blob/put', async () => {
+  const size = MAX_INLINE_SCREENSHOT_BYTES + 1024;
+  const h = harness({ size });
+  const result = await h.call({ format: 'jpeg', inlineOnly: true });
+  assert.equal(result.data, jpegOf(size).toString('base64'));
+  assert.equal(result.blob, undefined);
+  assert.deepEqual(h.puts, [], 'inlineOnly capture must never spill to blob/put');
+
+  const huge = harness({ size: MAX_INLINE_ONLY_SCREENSHOT_BYTES + 1 });
+  const oversized = await huge.call({ format: 'jpeg', inlineOnly: true });
+  assert.equal(oversized.data, undefined, 'oversized inlineOnly capture omits inline bytes');
+  assert.equal(oversized.blob, undefined, 'oversized inlineOnly capture never returns a blob ref');
+  assert.deepEqual(huge.puts, [], 'oversized inlineOnly capture never spills to blob/put');
 });

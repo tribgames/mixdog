@@ -8,6 +8,8 @@ interface ShellJobStatusRowLike {
   exitCode?: unknown;
   finishedAt?: unknown;
   terminationUnconfirmed?: unknown;
+  delivered?: unknown;
+  undeliverable?: unknown;
 }
 
 interface ShellJobsStatusLike {
@@ -27,6 +29,8 @@ function shellJobRowKey(row: ShellJobStatusRowLike): string {
     String(row.exitCode ?? ''),
     String(row.finishedAt ?? ''),
     row.terminationUnconfirmed === true ? 'unconfirmed' : '',
+    row.delivered === true ? 'delivered' : '',
+    row.undeliverable === true ? 'undeliverable' : '',
   ].join('\u001f');
 }
 

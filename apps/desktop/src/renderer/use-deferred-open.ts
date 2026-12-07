@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { showDesktopToast } from './desktop-toasts';
-import { errorMessageText } from './ErrorNotice';
+import { showLocalizedErrorToast } from './desktop-toasts';
 
 /** Replay the latest open once the deferred host has mounted. A failed import
  *  reports its error without taking down the surrounding surface. */
@@ -24,7 +23,7 @@ export function useDeferredOpen<Handle>(load: () => Promise<unknown>, active = t
     setRequested({ open });
     load().catch((error: unknown) => {
       setRequested(null);
-      showDesktopToast(errorMessageText(error), 'error');
+      showLocalizedErrorToast(error);
     });
   };
   return { ref, request };

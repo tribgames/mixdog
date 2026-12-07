@@ -35,7 +35,6 @@ import {
   resolveDevCoreBinary,
   RUNTIME_IDLE_RELEASE_SOURCE,
   stageInstanceCore,
-  stopInstance,
   sweep,
   withEnsureLock,
 } from './dev-isolated.mjs';
@@ -59,8 +58,7 @@ async function deadPid() {
 }
 
 test('process matching normalizes Windows slashes and enforces minCreatedAt; never matches bare PID or image name', () => {
-  const instanceDir =
-    process.platform === 'win32' ? 'C:\\iso\\instances\\audit-123456' : '/iso/instances/audit-123456';
+  const instanceDir = process.platform === 'win32' ? 'C:\\iso\\instances\\audit-123456' : '/iso/instances/audit-123456';
   const needle = `${instanceDir}${sep}`;
   const leaseStart = 10_000;
   const processes = [
@@ -77,7 +75,12 @@ test('process matching normalizes Windows slashes and enforces minCreatedAt; nev
     // Same instanceDir substring but created BEFORE the lease started: must never be killed.
     { pid: 203, ppid: 1, created: 9_000, cmd: `${instanceDir}${sep}old-process` },
     // Installed app's own core/postgres (no instanceDir on cmd line): must never be killed even if PID was recorded.
-    { pid: 204, ppid: 1, created: 10_700, cmd: 'C:\\Users\\dev\\AppData\\Local\\Programs\\mixdog-desktop\\mixdogd.exe serve' },
+    {
+      pid: 204,
+      ppid: 1,
+      created: 10_700,
+      cmd: 'C:\\Users\\dev\\AppData\\Local\\Programs\\mixdog-desktop\\mixdogd.exe serve',
+    },
     { pid: 301, ppid: 1, created: 10_800, cmd: 'C:/iso/instances/other-999999/profile/data/runtime/bin/postgres.exe' },
   ];
   assert.deepEqual(
@@ -99,7 +102,12 @@ test('killInstanceProcesses never kills a recorded daemon.json or postmaster.pid
   const lease = { name: 'safe', instanceDir, profile, startedAt: new Date(10_000).toISOString() };
   const fakeProcesses = [
     { pid: installedCorePid, ppid: 1, created: 11_000, cmd: 'C:\\Programs\\mixdog-desktop\\mixdogd.exe serve' },
-    { pid: installedPgPid, ppid: 1, created: 11_000, cmd: 'C:\\Programs\\mixdog-desktop\\postgres.exe -D C:\\Users\\dev\\.mixdog\\data\\pgdata' },
+    {
+      pid: installedPgPid,
+      ppid: 1,
+      created: 11_000,
+      cmd: 'C:\\Programs\\mixdog-desktop\\postgres.exe -D C:\\Users\\dev\\.mixdog\\data\\pgdata',
+    },
   ];
   const result = await killInstanceProcesses(lease, { list: () => fakeProcesses });
   assert.deepEqual(result.killed, []);
@@ -337,7 +345,11 @@ test('withEnsureLock reclaims reused-PID stale lock immediately and never spins 
   }, 120);
   const acquiredWhileAlive = await withEnsureLock(root, 'release-while-alive', async () => 'acquired-on-release');
   assert.equal(acquiredWhileAlive, 'acquired-on-release');
-  assert.equal(isPidAlive(longLivedHolder.pid), true, 'holder process stayed alive while lock release unblocked waiter');
+  assert.equal(
+    isPidAlive(longLivedHolder.pid),
+    true,
+    'holder process stayed alive while lock release unblocked waiter'
+  );
 });
 
 test('withEnsureLock unlinks lockfile before /wait wakes and flushes reply cleanly', async (t) => {
@@ -430,10 +442,8 @@ test('Linux /proc creation time parses comm with parens, rejects zombies, and wi
   const procFiles = {
     '/proc/stat': 'cpu  1 2 3 4\nbtime 1700000000\nprocesses 42\n',
     // Field 22 (starttime) = 12345 ticks (123450 ms after btime); comm intentionally contains spaces and parens.
-    '/proc/4321/stat':
-      '4321 (node (worker 1)) S 100 4321 100 0 -1 4194304 1 0 0 0 10 5 0 0 20 0 1 0 12345 999999 0\n',
-    '/proc/9999/stat':
-      '9999 (defunct) Z 100 9999 100 0 -1 4194304 1 0 0 0 10 5 0 0 20 0 1 0 12345 999999 0\n',
+    '/proc/4321/stat': '4321 (node (worker 1)) S 100 4321 100 0 -1 4194304 1 0 0 0 10 5 0 0 20 0 1 0 12345 999999 0\n',
+    '/proc/9999/stat': '9999 (defunct) Z 100 9999 100 0 -1 4194304 1 0 0 0 10 5 0 0 20 0 1 0 12345 999999 0\n',
   };
   const readText = (path) => {
     if (!(path in procFiles)) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
@@ -487,30 +497,67 @@ test('findCargoGateScript reads cargo config, resolveDevCoreBinary checks stalen
 
   const gateFile = join(toolsDir, 'cargo-gate.ps1');
   await writeFile(gateFile, '# gate\n');
-  await writeFile(
-    join(cargoHome, 'config.toml'),
-    `[build]\nrustc-wrapper = '${join(toolsDir, 'rustc-slot.exe')}'\n`
-  );
+  await writeFile(join(cargoHome, 'config.toml'), `[build]\nrustc-wrapper = '${join(toolsDir, 'rustc-slot.exe')}'\n`);
   assert.equal(findCargoGateScript({}, { platform: 'win32', cargoHome }), gateFile);
 
   const srcFile = join(repo, 'native', 'core', 'crates', 'mixdog-cli', 'src', 'main.rs');
+  const cliManifest = join(repo, 'native', 'core', 'crates', 'mixdog-cli', 'Cargo.toml');
+  const mirrorManifest = join(repo, 'native', 'core', 'crates', 'mixdog-spawn', 'Cargo.toml');
+  const mirrorSrc = join(repo, 'native', 'mixdog-spawn', 'src', 'lib.rs');
+  const mirrorDepInfoPath = `${join(repo, 'native', 'core', 'crates', 'mixdog-spawn')}${process.platform === 'win32' ? '\\..\\..\\..\\mixdog-spawn\\src\\lib.rs' : '/../../../mixdog-spawn/src/lib.rs'}`;
+  const unrelatedManifest = join(repo, 'native', 'core', 'crates', 'mixdog-unrelated', 'Cargo.toml');
+  const testOnlyFile = join(repo, 'native', 'core', 'crates', 'mixdog-cli', 'tests', 'only_test.rs');
+  const workspaceManifest = join(repo, 'native', 'core', 'Cargo.toml');
+  const workspaceLock = join(repo, 'native', 'core', 'Cargo.lock');
+  await mkdir(join(repo, 'native', 'core', 'crates', 'mixdog-cli', 'tests'), { recursive: true });
+  await mkdir(join(repo, 'native', 'core', 'crates', 'mixdog-spawn'), { recursive: true });
+  await mkdir(join(repo, 'native', 'mixdog-spawn', 'src'), { recursive: true });
+  await mkdir(join(repo, 'native', 'core', 'crates', 'mixdog-unrelated'), { recursive: true });
   await writeFile(srcFile, 'fn main() {}\n');
+  await writeFile(cliManifest, '[package]\nname = "mixdog-cli"\n');
+  await writeFile(mirrorManifest, '[package]\nname = "mixdog-spawn"\n');
+  await writeFile(mirrorSrc, 'pub fn spawn() {}\n');
+  await writeFile(unrelatedManifest, '[package]\nname = "mixdog-unrelated"\n');
+  await writeFile(testOnlyFile, '#[test] fn smoke() {}\n');
+  await writeFile(workspaceManifest, '[workspace]\n');
+  await writeFile(workspaceLock, '# lock\n');
   const debugBin = join(targetDir, 'debug', exe);
+  const depInfo = join(targetDir, 'debug', 'mixdogd.d');
+  const checkedStamp = join(targetDir, 'debug', 'mixdogd.checked');
   await writeFile(debugBin, 'fake-binary', { mode: 0o755 });
+  await writeFile(
+    depInfo,
+    `${debugBin}: ${srcFile.replaceAll(' ', '\\ ')} ${mirrorDepInfoPath.replaceAll(' ', '\\ ')}\n`
+  );
   const past = new Date(Date.now() - 60_000);
   const now = new Date();
-  await utimes(debugBin, past, past);
+  for (const file of [
+    debugBin,
+    depInfo,
+    workspaceManifest,
+    workspaceLock,
+    cliManifest,
+    mirrorManifest,
+    mirrorSrc,
+    unrelatedManifest,
+  ]) {
+    await utimes(file, past, past);
+  }
   await utimes(srcFile, now, now);
+  await utimes(testOnlyFile, now, now);
 
-  // Default: warns with newerCount and build command without refusing capture.
+  // Default: warns with newerCount and native/core build command without refusing capture.
   const warned = resolveDevCore({}, { repo, gatePath: gateFile, targetDir });
   assert.equal(warned.binary, debugBin);
   assert.ok(warned.staleWarning, 'stale binary produces a structured warning by default');
   assert.equal(warned.staleWarning.newerCount, 1);
   assert.match(
     warned.staleWarning.buildCommand,
-    process.platform === 'win32' ? /cargo-gate\.ps1 build/i : /cargo build /i
+    process.platform === 'win32'
+      ? /^cd native\/core && pwsh -NoProfile -File .*cargo-gate\.ps1 build -p mixdog-cli --bin mixdogd$/i
+      : /^cd native\/core && cargo build -p mixdog-cli --bin mixdogd$/i
   );
+  assert.doesNotMatch(warned.staleWarning.buildCommand, /--manifest-path/i);
   assert.match(warned.staleWarning.message, /older than 1.*Rebuild with:/i);
 
   // Explicit --require-fresh-core refuses with the build command.
@@ -521,15 +568,53 @@ test('findCargoGateScript reads cargo config, resolveDevCoreBinary checks stalen
   );
   assert.throws(
     () => assertFreshCoreBinary(debugBin, { repo, gatePath: gateFile, platform: 'win32' }),
-    /cargo-gate\.ps1 build/i
+    /cd native\/core && pwsh -NoProfile -File .*cargo-gate\.ps1 build -p mixdog-cli --bin mixdogd/i
   );
 
-  // Refresh binary mtime ahead of sources -> no warning and never auto-picks release.
+  // A successful rebuild stamp clears the warning even when cargo leaves `<bin>` and `<bin>.d` untouched
+  // and newer test-only files or unrelated crate manifests exist under `native/core/crates`.
   const future = new Date(Date.now() + 10_000);
-  await utimes(debugBin, future, future);
+  const evenLater = new Date(Date.now() + 20_000);
+  await writeFile(checkedStamp, 'checked\n');
+  await utimes(checkedStamp, future, future);
+  await utimes(testOnlyFile, evenLater, evenLater);
+  await utimes(unrelatedManifest, evenLater, evenLater);
   const fresh = resolveDevCore({}, { repo, gatePath: gateFile, targetDir });
   assert.equal(fresh.binary, debugBin);
   assert.equal(fresh.staleWarning, null);
+
+  // Editing a member crate's Cargo.toml in the dependency closure warns and is refused by --require-fresh-core
+  // even when workspace Cargo.toml and Cargo.lock are unchanged.
+  await utimes(cliManifest, evenLater, evenLater);
+  const cliManifestStale = resolveDevCore({}, { repo, gatePath: gateFile, targetDir });
+  assert.ok(cliManifestStale.staleWarning, 'newer member crate Cargo.toml produces a stale warning');
+  assert.match(cliManifestStale.staleWarning.sample[0], /crates[\\/]mixdog-cli[\\/]Cargo\.toml$/i);
+  assert.throws(
+    () => resolveDevCoreBinary({}, { repo, gatePath: gateFile, targetDir, requireFreshCore: true }),
+    /mixdog-cli[\\/]Cargo\.toml/i
+  );
+  const clearedMemberAt = new Date(Date.now() + 30_000);
+  await utimes(checkedStamp, clearedMemberAt, clearedMemberAt);
+  assert.equal(resolveDevCore({}, { repo, gatePath: gateFile, targetDir }).staleWarning, null);
+
+  // Mirror crates whose dep-info entries use `..` still map back to their workspace member Cargo.toml.
+  const mirrorTouchedAt = new Date(Date.now() + 40_000);
+  await utimes(mirrorManifest, mirrorTouchedAt, mirrorTouchedAt);
+  const mirrorStale = resolveDevCore({}, { repo, gatePath: gateFile, targetDir });
+  assert.ok(mirrorStale.staleWarning, 'newer mirror crate Cargo.toml produces a stale warning');
+  assert.match(mirrorStale.staleWarning.sample[0], /crates[\\/]mixdog-spawn[\\/]Cargo\.toml$/i);
+  const clearedMirrorAt = new Date(Date.now() + 50_000);
+  await utimes(checkedStamp, clearedMirrorAt, clearedMirrorAt);
+  assert.equal(resolveDevCore({}, { repo, gatePath: gateFile, targetDir }).staleWarning, null);
+
+  // Touching workspace Cargo.toml warns until the next build refreshes `<bin>.checked` (even if `<bin>` and `<bin>.d` stay untouched).
+  const wsTouchedAt = new Date(Date.now() + 60_000);
+  await utimes(workspaceManifest, wsTouchedAt, wsTouchedAt);
+  const manifestStale = resolveDevCore({}, { repo, gatePath: gateFile, targetDir });
+  assert.ok(manifestStale.staleWarning, 'newer workspace Cargo.toml produces a stale warning');
+  const clearedAt = new Date(Date.now() + 70_000);
+  await utimes(checkedStamp, clearedAt, clearedAt);
+  assert.equal(resolveDevCore({}, { repo, gatePath: gateFile, targetDir }).staleWarning, null);
 
   const releaseBin = join(repo, 'native', 'core', 'target', 'release', exe);
   assert.equal(
@@ -582,8 +667,20 @@ test('createProcessGroup terminates child and grandchild together, supports rele
 
 test('ensureInstance enforces session isolation, checks build-input freshness, and serializes concurrent calls', async (t) => {
   const root = await tempRoot(t);
-  const sessA = { sessionId: 's.aaaa1111', sessionDir: null, ownerPid: process.pid, selfPid: process.pid, defaultName: 'cap-s-aaaa1111' };
-  const sessB = { sessionId: 's.bbbb2222', sessionDir: null, ownerPid: process.pid, selfPid: process.pid, defaultName: 'cap-s-bbbb2222' };
+  const sessA = {
+    sessionId: 's.aaaa1111',
+    sessionDir: null,
+    ownerPid: process.pid,
+    selfPid: process.pid,
+    defaultName: 'cap-s-aaaa1111',
+  };
+  const sessB = {
+    sessionId: 's.bbbb2222',
+    sessionDir: null,
+    ownerPid: process.pid,
+    selfPid: process.pid,
+    defaultName: 'cap-s-bbbb2222',
+  };
   const coreStamp = { path: 'C:\\fake\\mixdogd.exe', size: 100, mtimeMs: 1000 };
   const ownCreated = getProcessCreationTimeMs(process.pid);
 
@@ -881,15 +978,7 @@ server.listen({ host: '127.0.0.1', port });
   const supervisorScript = join(import.meta.dirname, 'dev-isolated-supervisor.mjs');
   const child = spawn(
     process.execPath,
-    [
-      supervisorScript,
-      '--config',
-      configPath,
-      '--ready-port',
-      String(readyPort),
-      '--ready-token',
-      readyToken,
-    ],
+    [supervisorScript, '--config', configPath, '--ready-port', String(readyPort), '--ready-token', readyToken],
     { stdio: 'ignore', windowsHide: true }
   );
   const exited = new Promise((resolveExit) => child.once('exit', (code) => resolveExit(code)));

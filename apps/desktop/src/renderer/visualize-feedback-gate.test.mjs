@@ -3,6 +3,7 @@ import test from 'node:test';
 
 import {
   beginVisualizeCapture,
+  claimVisualizeCapture,
   consumeVisualizeChoiceGesture,
   createVisualizePickGate,
   endVisualizeCapture,
@@ -184,6 +185,22 @@ test('window captures run one at a time', () => {
   endVisualizeCapture();
 });
 
+test('a capture that must wait for the slot claims it as soon as the slot is released', async () => {
+  for (let i = 0; i < MAX_VISUALIZE_CAPTURES_IN_FLIGHT; i += 1) assert.equal(beginVisualizeCapture(), true);
+  let claimed = false;
+  const claiming = claimVisualizeCapture().then(() => {
+    claimed = true;
+  });
+  await Promise.resolve();
+  assert.equal(claimed, false, 'no slot yet');
+  endVisualizeCapture();
+  await claiming;
+  assert.equal(beginVisualizeCapture(), false, 'the waiter holds the freed slot');
+  for (let i = 0; i < MAX_VISUALIZE_CAPTURES_IN_FLIGHT; i += 1) endVisualizeCapture();
+  assert.equal(beginVisualizeCapture(), true);
+  endVisualizeCapture();
+});
+
 test('a closed tab or deleted session releases its confirm bars and their reset closures', async () => {
   const { releaseVisualizeProposals } = await import('./visualize-feedback-gate.ts');
   resetVisualizeChoiceProposals();
@@ -205,5 +222,8 @@ test('a closed tab or deleted session releases its confirm bars and their reset 
   releaseVisualizeProposals('s1');
   assert.equal(visualizeChoiceProposal(b0), null);
   assert.ok(visualizeChoiceProposal(other));
-  assert.ok(proposeVisualizeChoice(a0, { sessionId: 's1', choice: {}, reset() {} }, 1), 'no rate-limit record outlives the bar');
+  assert.ok(
+    proposeVisualizeChoice(a0, { sessionId: 's1', choice: {}, reset() {} }, 1),
+    'no rate-limit record outlives the bar'
+  );
 });

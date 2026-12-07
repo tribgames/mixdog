@@ -68,6 +68,7 @@ const {
   removeVisualizePin,
   requestVisualizePinOpen,
   resetVisualizeFeedback,
+  setVisualizeChoice,
   takeVisualizePinOpen,
   visualizeFeedbackFor,
 } = await import('./visualize-feedback-store.ts');
@@ -1404,6 +1405,205 @@ test('a cropped pin: the page marks come back and the image is stored before any
   await cropSettled(shown);
   assert.equal(visualizeFeedbackFor('s1').pins[0].image?.data, 'UE5H');
   assert.deepEqual(order, ['show', 'microtask: stored']);
+});
+
+test('a picked option gets a thumbnail the way an element pin gets its crop, a confirmed pick too', async (t) => {
+  const { host, frame, fromPage } = await mount(t, false);
+  sized(frame, 0, 0, 400, 300);
+  const realImage = globalThis.Image;
+  const canvas = window.HTMLCanvasElement.prototype;
+  const realContext = canvas.getContext;
+  const realDataUrl = canvas.toDataURL;
+  globalThis.Image = class {
+    naturalWidth = 200;
+    naturalHeight = 80;
+    set src(_value) {
+      setTimeout(() => this.onload?.());
+    }
+  };
+  const painted = [];
+  canvas.getContext = () => ({ drawImage() {}, fillRect: (...rect) => painted.push(rect), fillStyle: '' });
+  canvas.toDataURL = () => 'data:image/png;base64,UE5H';
+  const shots = [];
+  window.mixdogDesktop.visualizeCaptureRect = async (rect) => {
+    shots.push(rect);
+    return 'UE5H';
+  };
+  t.after(() => {
+    globalThis.Image = realImage;
+    canvas.getContext = realContext;
+    canvas.toDataURL = realDataUrl;
+    delete window.mixdogDesktop.visualizeCaptureRect;
+  });
+  const view = { x: 10, y: 20, width: 100, height: 40 };
+  const secret = { x: 12, y: 22, width: 50, height: 10 };
+  const described = [];
+  const marks = [];
+  let marksBack = () => {};
+  frame.contentWindow.postMessage = (message) => {
+    if (message.type === 'describe') {
+      described.push(message.selector);
+      setTimeout(() =>
+        window.dispatchEvent(
+          new window.MessageEvent('message', {
+            data: tagged({
+              type: 'picked',
+              id: message.id,
+              pick: { ...pick, selector: message.selector, view, box: view, masks: [secret], masksOverflow: false },
+            }),
+            source: frame.contentWindow,
+          })
+        )
+      );
+    } else if (message.type === 'hide' || message.type === 'show') {
+      marks.push(message.type);
+      if (message.type === 'show') marksBack();
+    }
+  };
+  const shotTaken = () =>
+    new Promise((resolve) => {
+      marksBack = resolve;
+    });
+
+  gestures.push(here);
+  let shown = shotTaken();
+  await fromPage({ ...choice, selector: '#two' });
+  await cropSettled(shown);
+  const [picked] = visualizeFeedbackFor('s1').choices;
+  assert.equal(picked.image?.data, 'UE5H', 'the pick carries its thumbnail');
+  assert.ok(described.length > 0 && described.every((selector) => selector === '#two'));
+  assert.deepEqual(shots, [view], 'the shot is the picked element');
+  // The window shot is 200×80 for a 100×40 area: the secret field is painted over at twice its size.
+  assert.deepEqual(painted, [[4, 4, 100, 20]]);
+  assert.deepEqual(marks, ['hide', 'show'], 'the page marks are hidden for the shot');
+
+  // Without a gesture the bar asks; confirming takes the thumbnail too.
+  shown = shotTaken();
+  await fromPage({ ...choice, group: 'theme', choice: 'dark', label: 'Dark', selector: '#dark' });
+  await userClick(buttons(host)[0]);
+  await cropSettled(shown);
+  const dark = visualizeFeedbackFor('s1').choices.find((entry) => entry.choice === 'dark');
+  assert.equal(dark.image?.data, 'UE5H');
+  assert.equal(described.at(-1), '#dark');
+
+  // An unpick takes no shot.
+  gestures.push(here);
+  const hidden = marks.length;
+  await fromPage({ ...choice, selected: false, selector: '#two' });
+  assert.equal(marks.length, hidden);
+});
+
+test('picks made while a thumbnail is being taken get theirs once the slot frees, in order, unless gone by then', async (t) => {
+  const { frame, fromPage } = await mount(t, false);
+  sized(frame, 0, 0, 400, 300);
+  const realImage = globalThis.Image;
+  const canvas = window.HTMLCanvasElement.prototype;
+  const realContext = canvas.getContext;
+  const realDataUrl = canvas.toDataURL;
+  globalThis.Image = class {
+    naturalWidth = 50;
+    naturalHeight = 20;
+    set src(_value) {
+      queueMicrotask(() => this.onload?.());
+    }
+  };
+  canvas.getContext = () => ({ drawImage() {}, fillRect() {}, fillStyle: '' });
+  canvas.toDataURL = () => 'data:image/png;base64,UE5H';
+  /** Window shots asked for, each finished only when the test says so. */
+  const shots = [];
+  let shotAsked = () => {};
+  window.mixdogDesktop.visualizeCaptureRect = (rect) =>
+    new Promise((resolve) => {
+      shots.push({ rect, finish: () => resolve('UE5H') });
+      shotAsked();
+    });
+  t.after(() => {
+    globalThis.Image = realImage;
+    canvas.getContext = realContext;
+    canvas.toDataURL = realDataUrl;
+    delete window.mixdogDesktop.visualizeCaptureRect;
+  });
+  const views = {
+    '#a': { x: 0, y: 0, width: 50, height: 20 },
+    '#b': { x: 0, y: 40, width: 50, height: 20 },
+    '#c': { x: 0, y: 80, width: 50, height: 20 },
+    '#d': { x: 0, y: 120, width: 50, height: 20 },
+  };
+  const described = [];
+  let hides = 0;
+  let marksBack = () => {};
+  frame.contentWindow.postMessage = (message) => {
+    if (message.type === 'hide') hides += 1;
+    if (message.type === 'show') marksBack();
+    if (message.type !== 'describe') return;
+    described.push(message.selector);
+    const view = views[message.selector];
+    window.dispatchEvent(
+      new window.MessageEvent('message', {
+        data: tagged({
+          type: 'picked',
+          id: message.id,
+          pick: { ...pick, selector: message.selector, view, box: view, masks: [], masksOverflow: false },
+        }),
+        source: frame.contentWindow,
+      })
+    );
+  };
+  const nextShot = () =>
+    new Promise((resolve) => {
+      shotAsked = resolve;
+    });
+  const shotDone = () =>
+    new Promise((resolve) => {
+      marksBack = resolve;
+    });
+  const picked = (name) => visualizeFeedbackFor('s1').choices.find((entry) => entry.choice === name);
+  const pickOption = async (name) => {
+    gestures.push(here);
+    await fromPage({ ...choice, group: name, choice: name, label: name.toUpperCase(), selector: `#${name}` });
+  };
+
+  let asked = nextShot();
+  await pickOption('a');
+  await act(() => asked);
+  await pickOption('b');
+  await pickOption('c');
+  assert.deepEqual(described, ['#a', '#a'], 'one shot at a time: b and c wait');
+  await act(async () => setVisualizeChoice('s1', picked('c'), false));
+
+  let done = shotDone();
+  asked = nextShot();
+  await act(async () => shots[0].finish());
+  await act(() => done);
+  assert.equal(picked('a').image?.data, 'UE5H');
+  await settle();
+  assert.equal(hides, 2, "b's shot begins as a's ends");
+  await act(() => asked);
+  assert.deepEqual(
+    shots.map((shot) => shot.rect),
+    [views['#a'], views['#b']],
+    'b, picked during a, is shot once a ends'
+  );
+
+  // c was removed while it waited: no shot; the next pick is shot right after b.
+  await pickOption('d');
+  done = shotDone();
+  asked = nextShot();
+  await act(async () => shots[1].finish());
+  await act(() => done);
+  assert.equal(picked('b').image?.data, 'UE5H');
+  await settle();
+  assert.equal(hides, 3, "d's shot begins as b's ends, c skipped");
+  await act(() => asked);
+  assert.deepEqual(
+    shots.map((shot) => shot.rect),
+    [views['#a'], views['#b'], views['#d']]
+  );
+  assert.equal(described.includes('#c'), false, 'a pick gone by its turn is never described or shot');
+  done = shotDone();
+  await act(async () => shots[2].finish());
+  await act(() => done);
+  assert.equal(picked('d').image?.data, 'UE5H');
 });
 
 test('a full pin queue answers a drag with a notice instead of a card', async (t) => {

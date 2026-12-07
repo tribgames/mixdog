@@ -2,13 +2,17 @@
 // and the create/edit dialog.
 import { Check, Plug, X } from 'lucide-react';
 import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react';
+import { codedErrorCode } from '../../shared/coded-error';
 import { t } from '../i18n';
+import { localizeCodedError } from '../localized-error';
 import {
   caughtNotice,
   describeError,
   ErrorNotice,
+  errorMessageText,
   errorSummary,
   errorWording,
+  NoticeDetailDisclosure,
   type ScreenNotice,
   screenNoticeProps,
   WordedError,
@@ -171,7 +175,7 @@ function useAuthProbe(
   probeUrl: string,
   onProbe: ((config: RecordValue) => Promise<RecordValue | undefined>) | undefined
 ) {
-  const [probe, setProbe] = useState<{ url: string; auth: string; error: string } | null>(null);
+  const [probe, setProbe] = useState<{ url: string; auth: string; error: string; errorCode?: string } | null>(null);
   const [probing, setProbing] = useState(false);
   const [blurTick, setBlurTick] = useState(0);
   const flushProbeRef = useRef(false);
@@ -197,13 +201,18 @@ function useAuthProbe(
         try {
           result = await onProbeRef.current?.({ type: 'http', url: probeUrl });
         } catch (reason) {
-          result = { auth: 'unreachable', error: errorMessage(reason) };
+          result = { auth: 'unreachable', error: errorMessage(reason), errorCode: codedErrorCode(reason) };
         }
         if (cancelled) return;
         setProbing(false);
         if (!result) return;
         probedUrlRef.current = probeUrl;
-        setProbe({ url: probeUrl, auth: String(result.auth || ''), error: String(result.error || '') });
+        setProbe({
+          url: probeUrl,
+          auth: String(result.auth || ''),
+          error: String(result.error || ''),
+          errorCode: typeof result.errorCode === 'string' && result.errorCode ? result.errorCode : undefined,
+        });
       },
       flush ? 0 : PROBE_TYPING_DELAY_MS
     );
@@ -414,31 +423,42 @@ export function McpEditorDialog({
       }
     >
       {connection && server && (
-        <ExtensionItemList>
-          <ExtensionItemRow
-            icon={<Plug size={16} aria-hidden="true" />}
-            title={t('Connection')}
-            description={server.error ? mcpErrorSummary(server.error) : mcpRowDescription(server)}
-            tone={connection.tone}
-            control={
-              oauthActions &&
-              (!signedIn ? (
-                <ExtensionAction disabled={busy} onClick={() => onConnect?.(name)}>
-                  {t('Connect')}
-                </ExtensionAction>
-              ) : (
-                <>
-                  <ExtensionAction disabled={busy} onClick={() => onConnect?.(name)}>
-                    {t('Reconnect')}
-                  </ExtensionAction>
-                  <ExtensionAction danger disabled={busy} onClick={() => onDisconnect?.(name)}>
-                    {t('Disconnect')}
-                  </ExtensionAction>
-                </>
-              ))
-            }
-          />
-        </ExtensionItemList>
+        (() => {
+          const connectionError = server.error ? mcpErrorSummary(server.error) : '';
+          const connectionRawError = server.error ? errorMessageText(server.error) : '';
+          const hasRawConnectionDetail = Boolean(connectionRawError && connectionRawError !== connectionError);
+          return (
+            <>
+              <ExtensionItemList>
+                <ExtensionItemRow
+                  icon={<Plug size={16} aria-hidden="true" />}
+                  title={t('Connection')}
+                  description={server.error ? connectionError : mcpRowDescription(server)}
+                  descriptionTitle={hasRawConnectionDetail ? connectionRawError : undefined}
+                  tone={connection.tone}
+                  control={
+                    oauthActions &&
+                    (!signedIn ? (
+                      <ExtensionAction disabled={busy} onClick={() => onConnect?.(name)}>
+                        {t('Connect')}
+                      </ExtensionAction>
+                    ) : (
+                      <>
+                        <ExtensionAction disabled={busy} onClick={() => onConnect?.(name)}>
+                          {t('Reconnect')}
+                        </ExtensionAction>
+                        <ExtensionAction danger disabled={busy} onClick={() => onDisconnect?.(name)}>
+                          {t('Disconnect')}
+                        </ExtensionAction>
+                      </>
+                    ))
+                  }
+                />
+              </ExtensionItemList>
+              {hasRawConnectionDetail && <NoticeDetailDisclosure details={[connectionRawError]} />}
+            </>
+          );
+        })()
       )}
       {editing ? scopeField : null}
       <ExtensionField
@@ -557,11 +577,17 @@ export function McpEditorDialog({
               />
             </ExtensionField>
             {probeUrl && probing && <ExtensionNote role="status">{t('Checking…')}</ExtensionNote>}
-            {probeResult?.auth === 'unreachable' && (
+            {(probeResult?.auth === 'unreachable' ||
+              (probeResult?.auth === 'none' && Boolean(probeResult.error || probeResult.errorCode))) && (
               <ExtensionNote tone="danger" role="status">
-                {probeResult.error
-                  ? mcpErrorSummary(probeResult.error)
-                  : t('Could not verify the connection. Try again.')}
+                <span title={probeResult.error ? errorMessageText(probeResult.error) || undefined : undefined}>
+                  {probeResult.error || probeResult.errorCode
+                    ? mcpErrorWording({ message: probeResult.error || '', code: probeResult.errorCode }) ||
+                      (probeResult.auth === 'unreachable'
+                        ? t('Connection failed')
+                        : errorSummary({ message: probeResult.error || '', code: probeResult.errorCode }))
+                    : t('Could not verify the connection. Try again.')}
+                </span>
               </ExtensionNote>
             )}
             {probeResult?.auth === 'oauth' && (
@@ -658,7 +684,7 @@ export async function probeMcpAuth(run: PanelContext['run'], config: RecordValue
   try {
     return await run<RecordValue>('probeMcpServerAuth', [config], 'probeMcpServerAuth', false, true, 'throw');
   } catch (reason) {
-    return { auth: 'unreachable', error: errorMessage(reason) };
+    return { auth: 'unreachable', error: errorMessage(reason), errorCode: codedErrorCode(reason) };
   }
 }
 
@@ -694,11 +720,6 @@ export function mcpStatus(server: RecordValue): { label: string; tone: SidebarRe
   return { label: t('Not connected'), tone: 'warn', connected: false };
 }
 
-/** The host's error for a sign-in the provider granted without a requested access. */
-export function isScopeNotGrantedError(error: unknown): boolean {
-  return /MCP OAuth scopeNotGranted/.test(error instanceof Error ? error.message : String(error ?? ''));
-}
-
 /** A failure on an MCP row. The shared transport wording names "the provider",
  *  which is wrong for an MCP server, so a connection failure gets a neutral line. */
 export function mcpErrorSummary(error: unknown): string {
@@ -707,12 +728,7 @@ export function mcpErrorSummary(error: unknown): string {
 
 /** mcpErrorSummary for a classified failure; '' for an unclassified one. */
 export function mcpErrorWording(error: unknown): string {
-  // The sign-in succeeded but the provider left a requested access out (an
-  // unchecked box on Google's consent screen): oauth-shared.mjs scopeNotGranted.
-  if (isScopeNotGrantedError(error)) {
-    return t(
-      "Google didn't grant the access Mixdog needs. Connect again and check the access box on the Google screen before Continue."
-    );
-  }
+  const coded = localizeCodedError(error);
+  if (coded) return coded;
   return describeError(error).kind === 'connection' ? t('Connection failed') : errorWording(error);
 }

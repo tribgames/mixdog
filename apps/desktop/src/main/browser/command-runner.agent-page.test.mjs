@@ -34,7 +34,12 @@ function fixture() {
   });
   let target = null;
   const run = createBrowserCommandRunner({
-    state: { peek: () => undefined, for: () => ({}), redactText: (_guest, text) => text },
+    state: {
+      peek: () => undefined,
+      for: () => ({}),
+      pageId: (page) => `p${page.id}`,
+      redactText: (_guest, text) => text,
+    },
     approvals: { approve: async () => {} },
     browserSessions: sessions,
     lifecycle: {

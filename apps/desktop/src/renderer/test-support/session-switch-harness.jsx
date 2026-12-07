@@ -11,6 +11,7 @@ import { createRoot } from 'react-dom/client';
 import { PaneConversation } from '../app-snapshot-views';
 import { PaneWorkspace } from '../PaneWorkspace';
 import { defaultSessionLaneStore } from '../session-lane-store';
+import { publishSessionRailSlot } from '../session-rail-layout';
 import {
   activateTabInPaneLeaf,
   closeTabInPaneLeaf,
@@ -344,8 +345,9 @@ const core = {
     for (let n = 0; n < turns; n += 1) core.turn(id, options);
   },
   /** `long`: a reply longer than a commit parses itself (markdown-worker-client.ts), so it is parsed off the page.
-   *  `writes`: the turns (by number) that write a file, and the file each writes: a `write` call of the turn. */
-  turn(id, { tools = 0, rich = false, long = false, writes = {} } = {}) {
+   *  `writes`: the turns (by number) that write a file, and the file each writes: a `write` call of the turn.
+   *  `turnEndChanges`: attach sealed `changes` on `turnEnd` (boolean for all turns that have `core.changes`, or a map by turn number). */
+  turn(id, { tools = 0, rich = false, long = false, writes = {}, turnEndChanges } = {}) {
     const n = core.prompt(id);
     for (let k = 0; k < tools; k += 1) core.tool(id, `${id}-t${n}.${k}`);
     // Several files are several calls in a row: the transcript shows them as one card.
@@ -363,7 +365,13 @@ const core = {
           ? { body: richText(n) }
           : {}
     );
-    core.end(id);
+    const endChanges =
+      typeof turnEndChanges === 'boolean'
+        ? turnEndChanges
+        : turnEndChanges && typeof turnEndChanges === 'object'
+          ? turnEndChanges[n]
+          : undefined;
+    core.end(id, endChanges ? { changes: endChanges } : undefined);
     return n;
   },
   /** The core reads the followed tail anew from its newest records and lets the rest of the window go. */
@@ -470,14 +478,30 @@ const core = {
     store(t, { id: record, items: [item] });
     tell(t, ['thread/transcript/changed', { lineage: 1, change: { op: 'insert', unit: unitOf(t.records.at(-1)) } }]);
   },
-  /** The turn ends: its end is stored with the reply's record and the session goes idle. */
-  end(id) {
+  /** The turn ends: its end is stored with the reply's record and the session goes idle.
+   *  `changes: true` carries the sealed `TurnEndChanges` derived from `core.changes(checkpointId, ...)` in core shape;
+   *  an object passes explicit `TurnEndChanges` verbatim. */
+  end(id, { changes } = {}) {
     const t = thread(id);
     const record = t.records.at(-1);
     const reply = record.items.find((item) => item.type === 'agentMessage');
     const endId = `${id}-e${t.turn}`;
+    const checkpointId = `${id}-u${t.turn}`;
+    const resolvedChanges =
+      changes === true
+        ? turnEndChangesOf(changedFiles.get(checkpointId))
+        : changes && typeof changes === 'object'
+          ? changes
+          : undefined;
     const item = stored(
-      { type: 'turnEnd', id: endId, status: 'done', elapsedMs: 1200, ...(reply ? { finalAssistantId: reply.id } : {}) },
+      {
+        type: 'turnEnd',
+        id: endId,
+        status: 'done',
+        elapsedMs: 1200,
+        ...(reply ? { finalAssistantId: reply.id } : {}),
+        ...(resolvedChanges ? { changes: resolvedChanges } : {}),
+      },
       record.id
     );
     t.records[t.records.length - 1] = { id: record.id, items: [...record.items, item], ordinal: record.ordinal };
@@ -488,6 +512,16 @@ const core = {
       ['turn/completed', { turnId: `turn${t.turn}` }],
       ['thread/runtime/updated', { value: t.runtime }]
     );
+  },
+  /** `count` background shell jobs run in the session: the island's Shell segment. */
+  shells(id, count) {
+    const jobs = Array.from({ length: count }, (_, at) => ({
+      taskId: `${id}-shell${at}`,
+      command: 'npm run dev',
+      cwd: 'C:/repo',
+      startedAt: Date.now(),
+    }));
+    tell(thread(id), ['thread/shellJobs/updated', { value: { count, elapsedLabel: '', jobs, finished: [] } }]);
   },
   /** A question (`ask_user`) or an approval waits on the session. */
   ask(id, kind = 'question') {
@@ -518,6 +552,11 @@ const core = {
 
 window.mixdogDesktop = {
   previewSession: async () => null,
+  // A card's own answer: the core takes the request off the session and accepts it.
+  resolveToolApprovalForSession: async (sessionId) => {
+    core.answer(sessionId);
+    return true;
+  },
   subscribeSessionState(listener) {
     listeners.add(listener);
     return () => listeners.delete(listener);
@@ -551,12 +590,73 @@ window.mixdogDesktop = {
     const checkpointId = args?.[0]?.checkpointId ?? '';
     const files = changedFiles.get(checkpointId);
     if (!files) return NO_CHANGES(args);
+    const toolFiles = files.filter((entry) => !entry.outsideTools && !entry.outside);
+    const appliedTools = toolFiles.filter((entry) => entry.state !== 'reverted');
+    const canUndo = appliedTools.length > 0 && appliedTools.every((entry) => entry.revertable !== false);
+    const canReapply = toolFiles.some((entry) => entry.state === 'reverted' && entry.revertable !== false);
+    const reason =
+      toolFiles.length === 0 && files.some((entry) => entry.outsideTools)
+        ? OUTSIDE_FILE_TOOLS_REASON
+        : undefined;
     return {
-      value: { status: 'ready', checkpointId, revision: 1, root: 'C:/repo', files, canUndo: true, canReapply: false },
+      value: {
+        status: 'ready',
+        checkpointId,
+        revision: 1,
+        root: 'C:/repo',
+        files,
+        canUndo,
+        canReapply,
+        ...(reason ? { reason } : {}),
+      },
     };
   },
   perfLog() {},
 };
+
+const OUTSIDE_FILE_TOOLS_REASON = 'changed during this turn, outside file tools';
+function normalizeHarnessChangeFile(entry) {
+  if (typeof entry === 'string') {
+    return { path: entry, status: 'M', additions: 3, deletions: 1, state: 'applied', revertable: true };
+  }
+  const outsideTools = entry.outsideTools === true;
+  const outside = entry.outside === true;
+  const revertable = outsideTools || outside ? false : entry.revertable !== false;
+  const reason = entry.reason ?? (outsideTools ? OUTSIDE_FILE_TOOLS_REASON : undefined);
+  return {
+    path: entry.path,
+    ...(entry.oldPath ? { oldPath: entry.oldPath } : {}),
+    status: entry.status ?? 'M',
+    additions: entry.additions ?? 3,
+    deletions: entry.deletions ?? 1,
+    ...(entry.binary ? { binary: true } : {}),
+    ...(entry.ignored ? { ignored: true } : {}),
+    ...(outside ? { outside: true } : {}),
+    ...(outsideTools ? { outsideTools: true } : {}),
+    state: entry.state ?? 'applied',
+    revertable,
+    ...(reason ? { reason } : {}),
+  };
+}
+function turnEndChangesOf(files) {
+  if (!files?.length) return undefined;
+  return {
+    root: 'C:/repo',
+    files: files.map((entry) => ({
+      path: entry.path,
+      ...(entry.oldPath ? { oldPath: entry.oldPath } : {}),
+      status: entry.status,
+      additions: entry.additions,
+      deletions: entry.deletions,
+      ...(entry.binary ? { binary: true } : {}),
+      ...(entry.ignored ? { ignored: true } : {}),
+      ...(entry.outside ? { outside: true } : {}),
+      ...(entry.outsideTools ? { outsideTools: true } : {}),
+      state: entry.state,
+      ...(entry.reason ? { reason: entry.reason } : {}),
+    })),
+  };
+}
 
 const changedFiles = new Map();
 const capabilityCalls = [];
@@ -579,12 +679,10 @@ window.Worker = class extends EventTarget {
   terminate() {}
 };
 Object.assign(core, {
-  /** The turn of `checkpointId` (its prompt's record) changed `files`: its card lists them. */
+  /** The turn of `checkpointId` (its prompt's record) changed `files`: its card lists them.
+   *  Each entry may be a path string (revertable tool edit) or an object (e.g. `{ path, outsideTools: true }`). */
   changes(checkpointId, files) {
-    changedFiles.set(
-      checkpointId,
-      files.map((path) => ({ path, status: 'M', additions: 3, deletions: 1, state: 'applied', revertable: true }))
-    );
+    changedFiles.set(checkpointId, files.map(normalizeHarnessChangeFile));
   },
   holdReads() {
     readsHeld = true;
@@ -691,7 +789,6 @@ function Workspace() {
   const workspace = {
     layout: state.layout,
     restoredFromStorage: true,
-    restorePending: false,
     leaves,
     focusedLeaf: leaves.find((leaf) => leaf.id === state.focused) ?? leaves[0],
     focusedLeafId: state.focused,
@@ -986,6 +1083,7 @@ const rowText = (leafId, key) =>
     ?.textContent ?? null;
 
 installChatTextSize();
+let panelHost = null;
 createRoot(document.getElementById('root')).render(<Workspace />);
 window.rig = {
   advance,
@@ -1012,4 +1110,12 @@ window.rig = {
     watched = key;
   },
   store: defaultSessionLaneStore,
+  /** The pane's session panel shown for session `id`, taking its conversation's island; closed without one. */
+  panel(id) {
+    if (id && !panelHost) {
+      panelHost = document.createElement('div');
+      document.body.append(panelHost);
+    }
+    publishSessionRailSlot('', id ? { element: panelHost, sessionId: id, draftId: '' } : null);
+  },
 };

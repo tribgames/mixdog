@@ -13,6 +13,8 @@ export interface PhoneProtocolHost {
   client(): ProtocolClient<SessionFold>;
   /** A chunk was accepted: refresh only this call's deadline, or stop if it already timed out. */
   transferProgress?(): void;
+  /** Aborts when the caller cancels this call (for example Esc during dictation). */
+  readonly signal?: AbortSignal;
   /** The scoped feeds a push lane reads (terminal, files, editor, visualize): opened while the page uses the lane. */
   declareLane(lane: string, feedIds: readonly string[]): void;
   /** Calls `listener` with the client that is up and with each client that replaces it (a re-pairing dials a new one in the same page);
@@ -58,7 +60,7 @@ const APP_GATED_CALLS = new Set(['listSessions']);
 
 export interface ProtocolRouter {
   /** `attempt`: the call is one attempt of a send (`SendAttempt`). */
-  call<T = unknown>(method: string, params: unknown[], attempt?: SendAttempt): Promise<T>;
+  call<T = unknown>(method: string, params: unknown[], attempt?: SendAttempt, signal?: AbortSignal): Promise<T>;
   /** Starts the reads the app makes as it mounts, once the client is usable; the app's first identical read takes each answer. */
   prefetch(reads: ReadonlyArray<readonly [string, unknown[]]>): void;
   fire(method: string, params: unknown[]): void;
@@ -202,21 +204,34 @@ export function createProtocolRouter(
     return kind === 'connectionLost' || kind === 'clientClosed' ? remoteConnectionInterruptedError() : error;
   };
 
+  const abortError = (): DOMException => new DOMException('The operation was aborted.', 'AbortError');
+
   const dispatch = <T>(
     method: string,
     params: unknown[],
     gated: boolean,
     onGate?: () => void,
-    attempt?: SendAttempt
+    attempt?: SendAttempt,
+    signal?: AbortSignal
   ): Promise<T> => {
     const handler = handlerOf(method, params);
     if (!handler) return Promise.reject(new UnclaimedNodeMethodError(method));
+    if (signal?.aborted) return Promise.reject(abortError());
     return new Promise<T>((resolve, reject) => {
       // What the queue and the adapter read is what Node's PC read: the arguments after the relay's JSON (a failure rejects the call).
       const args = relayed(params);
       // Node's send(): the call waits for the connection and the view sync first (remote-shim-calls.ts:298-303), and its deadline starts only
       // when it is handed on (invoke, :239). A call held by the gate cannot time out, so one that timed out was always run.
       let settle = (): void => undefined;
+      const onAbort = (): void => {
+        settle();
+        reject(abortError());
+      };
+      signal?.addEventListener('abort', onAbort, { once: true });
+      const cleanup = (): void => {
+        signal?.removeEventListener('abort', onAbort);
+        settle();
+      };
       // The gate is the phone's (Node's send() waits before the frame leaves), the queue is the desktop's (remote-relay-client-calls.ts:481
       // enqueues a frame on receipt): a call waiting for its gate holds no lane slot, so the ungated boot reads leave beside the sync.
       (async () => {
@@ -224,6 +239,7 @@ export function createProtocolRouter(
         if (!gated || UNGATED_CALLS.has(method) || replacesAttach(method, args)) await link.started();
         else if (APP_GATED_CALLS.has(method)) await link.appSynced();
         else await link.synced();
+        if (signal?.aborted) throw abortError();
         onGate?.();
         const id = nextId++;
         waiting.set(id, true);
@@ -245,7 +261,8 @@ export function createProtocolRouter(
         };
         // An attempt given up on (its prompt may be back in the composer, its pairing replaced) is not sent: not when its slot
         // opens, so the client it would take then is never that of a pairing it was not made for, and no mutation of it after.
-        const abandoned = (): boolean => attempt !== undefined && (attempt.withdrawn() || !waiting.has(id));
+        const abandoned = (): boolean =>
+          signal?.aborted === true || (attempt !== undefined && (attempt.withdrawn() || !waiting.has(id)));
         const host: PhoneProtocolHost = {
           ...link.host,
           client: () => {
@@ -253,18 +270,19 @@ export function createProtocolRouter(
             return scopeClient(attempt ? attemptClient(current, attempt, abandoned) : current, claim, transferProgress);
           },
           transferProgress,
+          signal,
         };
         return runQueued(link.host.ctx, method, args, () => {
-          if (abandoned()) throw remoteConnectionInterruptedError();
+          if (abandoned()) throw signal?.aborted ? abortError() : remoteConnectionInterruptedError();
           return handler(args, host);
         });
       })().then(
         (value) => {
-          settle();
+          cleanup();
           resolve(value as T);
         },
         (error: unknown) => {
-          settle();
+          cleanup();
           reject(interrupted(error));
         }
       );
@@ -285,9 +303,9 @@ export function createProtocolRouter(
 
   return {
     // The first identical read takes a prefetched answer before any gate: one use, and a failed read was never kept.
-    call<T>(method: string, params: unknown[], attempt?: SendAttempt): Promise<T> {
+    call<T>(method: string, params: unknown[], attempt?: SendAttempt, signal?: AbortSignal): Promise<T> {
       const key = coalescedReadKey(method, params);
-      if (!key) return dispatch<T>(method, params, true, undefined, attempt);
+      if (!key || signal) return dispatch<T>(method, params, true, undefined, attempt, signal);
       const booted = bootReads.get(key);
       if (booted) {
         bootReads.delete(key);

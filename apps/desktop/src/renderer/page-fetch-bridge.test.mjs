@@ -71,18 +71,160 @@ test("the parent answers the frame's requests with the fetcher, transferring the
   assert.equal(posted.length, 4);
 });
 
-test('outstanding requests are capped', async () => {
+test('a request past the cap waits for a slot and is then served, never refused', async () => {
   const { dom, frame, inner } = page();
   globalThis.window = dom.window;
   const posted = [];
+  const failures = [];
   inner.postMessage = (message) => posted.push(message);
   const waiting = [];
-  servePageFetches(frame, () => new Promise((resolve) => waiting.push(resolve)));
+  servePageFetches(
+    frame,
+    () => new Promise((resolve) => waiting.push(resolve)),
+    (failure) => failures.push(failure)
+  );
   const send = (data) => dom.window.dispatchEvent(new dom.window.MessageEvent('message', { data, source: inner }));
   for (let id = 1; id <= PAGE_FETCH_MAX_INFLIGHT + 1; id += 1)
     send({ type: PAGE_FETCH_REQUEST, id, reference: `/f${id}` });
-  assert.deepEqual(posted, [{ type: PAGE_FETCH_RESPONSE, id: PAGE_FETCH_MAX_INFLIGHT + 1, ok: false, status: 429 }]);
+  assert.deepEqual(posted, []);
   assert.equal(waiting.length, PAGE_FETCH_MAX_INFLIGHT);
+  waiting[0]({ bytes: new Uint8Array([1]), mime: 'text/plain' });
+  await tick();
+  assert.equal(waiting.length, PAGE_FETCH_MAX_INFLIGHT + 1, 'the waiting request starts when a slot frees');
+  waiting[PAGE_FETCH_MAX_INFLIGHT]({ bytes: new Uint8Array([2]), mime: 'text/plain' });
+  await tick();
+  assert.deepEqual(
+    posted.map((message) => [message.id, message.status]),
+    [
+      [1, 200],
+      [PAGE_FETCH_MAX_INFLIGHT + 1, 200],
+    ]
+  );
+  assert.deepEqual(failures, []);
+});
+
+test('servePageFetches deduplicates identical (reference, reason) failures at the source', async () => {
+  const { dom, frame, inner } = page();
+  globalThis.window = dom.window;
+  inner.postMessage = () => {};
+  const failures = [];
+  let calls = 0;
+  const stop = servePageFetches(
+    frame,
+    async (reference) => {
+      calls += 1;
+      if (reference === '/empty') throw '';
+      if (calls <= 2) throw new Error('ENOENT');
+      throw new Error('EACCES');
+    },
+    (failure) => failures.push(failure)
+  );
+  const send = (data) => dom.window.dispatchEvent(new dom.window.MessageEvent('message', { data, source: inner }));
+  send({ type: PAGE_FETCH_REQUEST, id: 1, reference: '/site/missing.json' });
+  send({ type: PAGE_FETCH_REQUEST, id: 2, reference: '/site/missing.json' });
+  send({ type: PAGE_FETCH_REQUEST, id: 3, reference: '/site/missing.json' });
+  send({ type: PAGE_FETCH_REQUEST, id: 4, reference: '/empty' });
+  send({ type: PAGE_FETCH_REQUEST, id: 5, reference: '/empty' });
+  await tick();
+  stop();
+  assert.deepEqual(failures, [
+    { reference: 'site/missing.json', reason: 'ENOENT' },
+    { reference: 'site/missing.json', reason: 'EACCES' },
+    { reference: 'empty', reason: 'Resource failed to load.' },
+  ]);
+});
+
+test('servePageFetches normalizes percent-encoded and leading-slash references for dedupe', async () => {
+  const { dom, frame, inner } = page();
+  globalThis.window = dom.window;
+  inner.postMessage = () => {};
+  const failures = [];
+  const stop = servePageFetches(
+    frame,
+    async () => {
+      throw new Error('ENOENT');
+    },
+    (failure) => failures.push(failure)
+  );
+  const send = (data) => dom.window.dispatchEvent(new dom.window.MessageEvent('message', { data, source: inner }));
+  send({ type: PAGE_FETCH_REQUEST, id: 1, reference: '/site/photo%20(1).png' });
+  send({ type: PAGE_FETCH_REQUEST, id: 2, reference: 'site/photo (1).png' });
+  await tick();
+  stop();
+  assert.deepEqual(failures, [{ reference: 'site/photo (1).png', reason: 'ENOENT' }]);
+});
+
+test('in the page, media queued behind max in-flight fetches waits for a slot and ends in load or reported failure', async () => {
+  const { dom, frame, inner } = page();
+  globalThis.window = dom.window;
+  const blobs = [];
+  inner.URL.createObjectURL = (blob) => {
+    blobs.push(blob.type);
+    return `blob:page/${blobs.length}`;
+  };
+  inner.fetch = async () => new Response('live', { status: 200 });
+  inner.Response = Response;
+  // Wire page <-> parent postMessage in both directions.
+  const replies = [];
+  inner.postMessage = (message) => {
+    replies.push(message);
+    inner.dispatchEvent(new inner.MessageEvent('message', { data: message, source: dom.window }));
+  };
+  dom.window.postMessage = (message) => {
+    dom.window.dispatchEvent(new dom.window.MessageEvent('message', { data: message, source: inner }));
+  };
+  const pendingFetches = [];
+  const failures = [];
+  const stop = servePageFetches(
+    frame,
+    (reference) => {
+      if (reference === '/site/ok.png') {
+        return Promise.resolve({ bytes: new Uint8Array([1, 2, 3]), mime: 'image/png' });
+      }
+      if (reference === '/site/missing.png') {
+        return Promise.reject(new Error('ENOENT'));
+      }
+      return new Promise((resolve) => {
+        pendingFetches.push(() => resolve({ bytes: new TextEncoder().encode('ok'), mime: 'text/plain' }));
+      });
+    },
+    (failure) => failures.push(failure)
+  );
+  inner.eval(pageFetchBridgeScript('site/index.html'));
+
+  try {
+    const fetchPromises = Array.from({ length: PAGE_FETCH_MAX_INFLIGHT }, (_, i) => inner.fetch(`f${i}.txt`));
+    assert.equal(pendingFetches.length, PAGE_FETCH_MAX_INFLIGHT);
+
+    const okImg = new inner.Image();
+    okImg.src = 'ok.png';
+    const missingImg = new inner.Image();
+    missingImg.src = 'missing.png';
+    await tick();
+
+    assert.equal(
+      replies.some((reply) => reply.status === 429),
+      false,
+      'queued media must wait for a slot instead of receiving 429'
+    );
+    assert.deepEqual(failures, []);
+
+    for (const resolve of pendingFetches) resolve();
+    const responses = await Promise.all(fetchPromises);
+    await tick();
+    await tick();
+
+    assert.ok(responses.every((res) => res.status === 200));
+    assert.equal(okImg.getAttribute('src'), 'blob:page/1', 'queued media loads once a slot opens');
+    assert.equal(missingImg.getAttribute('src'), 'missing.png');
+    assert.deepEqual(failures, [{ reference: 'site/missing.png', reason: 'ENOENT' }]);
+    assert.equal(
+      replies.some((reply) => reply.status === 429),
+      false
+    );
+  } finally {
+    stop();
+  }
 });
 
 /** Runs the in-page script in a frame whose parent records what it posts. */
@@ -312,10 +454,9 @@ test('in the page, many images wait their turn and leave room for the page own f
   const { inner, toParent, answer } = bridgedFrame('gallery/index.html');
   inner.URL.createObjectURL = (blob) => `blob:page/${blob.size}`;
   const count = PAGE_FETCH_MAX_INFLIGHT + 4;
-  inner.document.body.innerHTML = Array.from(
-    { length: count },
-    (_, index) => `<img src="shots/${index}.png">`
-  ).join('');
+  inner.document.body.innerHTML = Array.from({ length: count }, (_, index) => `<img src="shots/${index}.png">`).join(
+    ''
+  );
   await tick();
   const data = inner.fetch('data.json');
   assert.equal(toParent.length, PAGE_FETCH_MAX_INFLIGHT / 2 + 1, 'half of what is served at once, and the fetch');

@@ -11,9 +11,15 @@ import {
 } from 'react';
 
 import type { DesktopApi, DesktopDocumentPreviewPages } from '../shared/contract';
-import { type VisualizePaneSource, type VisualizePaneView, visualizeProblemLocation } from '../shared/visualize';
+import {
+  type VisualizePaneSource,
+  type VisualizePaneView,
+  type VisualizeResourceFailure,
+  visualizeProblemLocation,
+} from '../shared/visualize';
 import { postToPage, visualizeFeedbackPageMessage, withVisualizeFeedbackScript } from '../shared/visualize-feedback';
 import { visualizePaneMarks, withVisualizeOverlay } from '../shared/visualize-annotations';
+import { errorMessageText, errorSummary } from './ErrorNotice';
 import { t } from './i18n';
 import { useMobileBack } from './mobile-back';
 import { SurfaceActiveContext, useSurfaceActive } from './surface-activity';
@@ -57,8 +63,10 @@ import {
 import {
   VISUALIZE_ZOOM_PRESETS,
   VISUALIZE_ZOOM_RANGE,
+  visualizeViewerFrame,
   visualizeZoomStyle,
   useImagePaneTouch,
+  useViewerZoomOwner,
   useVisualizeZoom,
 } from './visualize-zoom';
 import { setVisualizeSoloPane, useVisualizeSoloPane, visualizeSoloStep } from './visualize-solo-pane';
@@ -88,16 +96,19 @@ function useFrameBuffer<S extends FrameBufferSpec>(
   spec: S,
   same: (left: S, right: S) => boolean,
   page: boolean,
-  retires?: (shown: S, next: S) => boolean
+  retires?: (shown: S, next: S) => boolean,
+  swapOnPageReady = false
 ) {
   type Spec = S & { id: number };
   const ids = useRef(0);
   const [front, setFront] = useState<Spec>({ ...spec, id: 0 });
   const [back, setBack] = useState<Spec | null>(null);
+  const [loadedId, setLoadedId] = useState(-1);
   const frontFrame = useRef<HTMLIFrameElement>(null);
   const backFrame = useRef<HTMLIFrameElement>(null);
   const scroll = useRef<{ x: number; y: number } | null>(null);
   const pageReady = useRef(false);
+  const swapping = useRef(false);
   const onReady = useRef<(() => void) | null>(null);
   /** What the pending page announced (`ready`, `tweaks`) before it was shown. */
   const announced = useRef<unknown[]>([]);
@@ -126,8 +137,13 @@ function useFrameBuffer<S extends FrameBufferSpec>(
     setBack((pending) => (pending && same(pending, spec) ? pending : { ...spec, id }));
   }, [spec]);
 
+  const frontIdRef = useRef(front.id);
+  frontIdRef.current = front.id;
+  const backLoadedRef = useRef<() => void>(() => {});
+
   // The shown page's scroll, as its page script reports it; the pending
-  // page's `ready` says its script is there to take the restored scroll.
+  // page's `ready` says its script is there to take the restored scroll (and
+  // lets an endless-subresource page report ready without waiting for `load`).
   useEffect(() => {
     if (!page) return undefined;
     const onMessage = (event: MessageEvent) => {
@@ -136,6 +152,8 @@ function useFrameBuffer<S extends FrameBufferSpec>(
       if (!message) return;
       if (message.type === 'scrolled' && event.source === frontFrame.current?.contentWindow) {
         scroll.current = { x: message.x, y: message.y };
+      } else if (swapOnPageReady && message.type === 'ready' && event.source === frontFrame.current?.contentWindow) {
+        setLoadedId(frontIdRef.current);
       } else if (
         (message.type === 'ready' || message.type === 'tweaks') &&
         event.source === backFrame.current?.contentWindow
@@ -145,18 +163,20 @@ function useFrameBuffer<S extends FrameBufferSpec>(
         announced.current.push(event.data);
         if (message.type === 'ready') {
           pageReady.current = true;
-          onReady.current?.();
+          if (onReady.current) onReady.current();
+          else if (swapOnPageReady) backLoadedRef.current();
         }
       }
     };
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
-  }, [page]);
+  }, [page, swapOnPageReady]);
 
   // A different pending frame starts clean; so does unmounting.
   // biome-ignore lint/correctness/useExhaustiveDependencies: the pending frame's identity is the trigger
   useEffect(() => {
     pageReady.current = false;
+    swapping.current = false;
     announced.current = [];
     return clearTimers;
   }, [back?.id]);
@@ -172,14 +192,18 @@ function useFrameBuffer<S extends FrameBufferSpec>(
 
   const swap = (shown: Spec) => {
     clearTimers();
+    swapping.current = false;
     if (shown.doc !== front.doc) scroll.current = null;
     setFront(shown);
     setBack(null);
+    setLoadedId(shown.id);
   };
+  const frontLoaded = (id: number) => setLoadedId(id);
   const backLoaded = () => {
     const pending = back;
     const frame = backFrame.current;
-    if (!pending) return;
+    if (!pending || swapping.current) return;
+    swapping.current = true;
     const restore = scroll.current;
     if (!page || !frame || !restore || pending.doc !== front.doc) {
       swap(pending);
@@ -198,7 +222,8 @@ function useFrameBuffer<S extends FrameBufferSpec>(
       timers.current.push(window.setTimeout(() => swap(pending), SCROLL_RESTORE_WAIT_MS));
     }
   };
-  return { front, back, frontFrame, backFrame, backLoaded };
+  backLoadedRef.current = backLoaded;
+  return { front, back, loadedId, frontFrame, backFrame, frontLoaded, backLoaded };
 }
 
 /** A network-off page runs no worker of any kind (dedicated, shared, `blob:`): a worker's request names no window, frame or referrer,
@@ -220,6 +245,7 @@ function BufferedFrame({
   sandbox,
   referrerPolicy,
   networkAllowed = false,
+  onReady,
 }: {
   src: string;
   revision: number;
@@ -231,20 +257,37 @@ function BufferedFrame({
   className?: string;
   sandbox?: string;
   referrerPolicy?: 'no-referrer';
+  onReady?(revision: number): void;
 }) {
   const spec = useMemo(() => ({ src, revision, doc, networkAllowed }), [src, revision, doc, networkAllowed]);
-  const { front, back, frontFrame, backFrame, backLoaded } = useFrameBuffer(
+  const { front, back, loadedId, frontFrame, backFrame, frontLoaded, backLoaded } = useFrameBuffer(
     spec,
     sameFrameSource,
     page,
-    revokesNetwork
+    revokesNetwork,
+    true
   );
+  const reported = useRef<number | null>(null);
+  const onReadyRef = useRef(onReady);
+  onReadyRef.current = onReady;
+  useEffect(() => {
+    if (back !== null || loadedId !== front.id || reported.current === front.id) return;
+    reported.current = front.id;
+    onReadyRef.current?.(front.revision);
+  }, [back, loadedId, front.id, front.revision]);
   // `allow` lets a page's own video fullscreen button work; the sandbox still
   // isolates everything else.
   const frameProps = { title, className, sandbox, referrerPolicy, allow: 'fullscreen' };
   return (
     <div className="visualize-frame-stack">
-      <iframe key={front.id} ref={frontFrame} src={front.src} {...frameProps} {...embeddedPolicy(page, front)} />
+      <iframe
+        key={front.id}
+        ref={frontFrame}
+        src={front.src}
+        {...frameProps}
+        {...embeddedPolicy(page, front)}
+        onLoad={() => frontLoaded(front.id)}
+      />
       {back ? (
         <iframe
           key={back.id}
@@ -266,10 +309,12 @@ function PaneContent({
   pane,
   revision = 0,
   networkAllowed = false,
+  onReady,
 }: {
   pane: VisualizePaneView;
   revision?: number;
   networkAllowed?: boolean;
+  onReady?(revision: number): void;
 }) {
   const doc = `${pane.target}\0${pane.version ?? ''}`;
   if (pane.kind === 'html') {
@@ -285,6 +330,7 @@ function PaneContent({
         title={pane.label}
         sandbox="allow-scripts allow-same-origin allow-forms allow-modals"
         referrerPolicy="no-referrer"
+        onReady={onReady}
       />
     );
   }
@@ -299,6 +345,7 @@ function PaneContent({
         page={false}
         title={pane.label}
         className="visualize-document-frame"
+        onReady={onReady}
       />
     );
   }
@@ -424,7 +471,11 @@ function RemoteDocumentPages({
           alt={`${label} ${page.page}`}
         />
       ))}
-      {state.error ? <div className="visualize-document-more">{state.error}</div> : null}
+      {state.error ? (
+        <div className="visualize-document-more" title={errorMessageText(state.error) || undefined}>
+          {errorSummary(state.error)}
+        </div>
+      ) : null}
       {finished || state.error ? null : (
         <div ref={setSentinel} className="visualize-document-more">
           {t('Loading…')}
@@ -446,6 +497,7 @@ function mountRemotePage({
   fetchRef,
   networkAllowed,
   report,
+  onResourceFailure,
   onShown,
 }: {
   frame: HTMLIFrameElement;
@@ -456,6 +508,7 @@ function mountRemotePage({
   fetchRef: RefObject<VisualizePaneSource['fetch']>;
   networkAllowed: boolean;
   report(url: string, resource: string): void;
+  onResourceFailure?(failure: VisualizeResourceFailure): void;
   /** The page has painted (or will not): see loadSandboxedPage. */
   onShown(): void;
 }): () => void {
@@ -470,7 +523,8 @@ function mountRemotePage({
   const unserve = servesFetches
     ? servePageFetches(
         frame,
-        (reference) => fetchRef.current?.(reference) ?? Promise.reject(new Error('The page is not loaded.'))
+        (reference) => fetchRef.current?.(reference) ?? Promise.reject(new Error('The page is not loaded.')),
+        onResourceFailure
       )
     : undefined;
   const unzoom = serveFrameZoom(frame);
@@ -515,6 +569,7 @@ function RemotePageFrame({
   frameRef,
   fetchRef,
   report,
+  onResourceFailure,
   onShown,
 }: {
   spec: RemotePageSpec;
@@ -523,11 +578,12 @@ function RemotePageFrame({
   frameRef: RefObject<HTMLIFrameElement | null>;
   fetchRef: RefObject<VisualizePaneSource['fetch']>;
   report(url: string, resource: string): void;
+  onResourceFailure?(failure: VisualizeResourceFailure): void;
   onShown?(): void;
 }) {
   const [frame, setFrame] = useState<HTMLIFrameElement | null>(null);
-  const latest = useRef({ report, onShown });
-  latest.current = { report, onShown };
+  const latest = useRef({ report, onResourceFailure, onShown });
+  latest.current = { report, onResourceFailure, onShown };
   useLayoutEffect(() => {
     frameRef.current = frame;
     return () => {
@@ -546,6 +602,7 @@ function RemotePageFrame({
       fetchRef,
       networkAllowed: spec.networkAllowed,
       report: (url, resource) => latest.current.report(url, resource),
+      onResourceFailure: (failure) => latest.current.onResourceFailure?.(failure),
       onShown: () => latest.current.onShown?.(),
     });
   }, [frame]);
@@ -569,11 +626,13 @@ function RemoteBufferedPage({
   title,
   fetchRef,
   report,
+  onResourceFailure,
   ...content
 }: Omit<RemotePageSpec, 'marksKey'> & {
   title: string;
   fetchRef: RefObject<VisualizePaneSource['fetch']>;
   report(url: string, resource: string): void;
+  onResourceFailure?(failure: VisualizeResourceFailure): void;
 }) {
   const { doc, srcdoc, pageId, pagePath, servesFetches, networkAllowed } = content;
   // Marks change with the tab state; the page reloads to show the new set.
@@ -584,7 +643,7 @@ function RemoteBufferedPage({
     [doc, srcdoc, pageId, pagePath, servesFetches, marksKey, networkAllowed]
   );
   const { front, back, frontFrame, backFrame, backLoaded } = useFrameBuffer(spec, sameRemotePage, true, revokesNetwork);
-  const frameProps = { title, fetchRef, report };
+  const frameProps = { title, fetchRef, report, onResourceFailure };
   return (
     <div className="visualize-frame-stack">
       <RemotePageFrame key={front.id} spec={front} pending={false} frameRef={frontFrame} {...frameProps} />
@@ -604,6 +663,8 @@ function RemotePaneContent({
   networkAllowed,
   marks,
   revision = 0,
+  asPages,
+  onPagesUnavailable,
 }: {
   pane: VisualizePaneView;
   sessionId: string;
@@ -617,15 +678,32 @@ function RemotePaneContent({
   networkAllowed: boolean;
   /** This pane's annotation marks. */
   marks: Array<{ selector: string; label: string }>;
+  /** Whether this PDF / Office pane renders as rasterized page images rather than Chromium's viewer frame. */
+  asPages: boolean;
+  onPagesUnavailable(): void;
 }) {
   const [source, setSource] = useState<VisualizePaneSource | null>(null);
   const [error, setError] = useState('');
+  const [runtimeFailures, setRuntimeFailures] = useState<{
+    forSource: VisualizePaneSource | null;
+    list: VisualizeResourceFailure[];
+  }>({ forSource: null, list: [] });
+  const onResourceFailure = useCallback(
+    (failure: VisualizeResourceFailure) => {
+      setRuntimeFailures((current) => {
+        const base = current.forSource === source ? current.list : [];
+        if (base.some((item) => item.reference === failure.reference && item.reason === failure.reason)) {
+          return current.forSource === source ? current : { forSource: source, list: base };
+        }
+        return { forSource: source, list: [...base, failure] };
+      });
+    },
+    [source]
+  );
   // Inline content rides the tab state; the pane remounts per revision.
   const inline = useRef(pane.inline);
   // A PDF / Office pane is drawn as page images when the host can make them.
   const readPages = window.mixdogDesktop?.visualizePanePages;
-  const [pagesFailed, setPagesFailed] = useState(false);
-  const asPages = (pane.kind === 'pdf' || pane.kind === 'document') && !pane.inline && !!readPages && !pagesFailed;
   const pages = useCallback(
     (list: number[], maxWidth: number) =>
       readPages
@@ -633,7 +711,6 @@ function RemotePaneContent({
         : Promise.reject(new Error('Page images are unavailable.')),
     [readPages, sessionId, tabId, index]
   );
-  const pagesUnavailable = useCallback(() => setPagesFailed(true), []);
   // A media-lane URL embeds the media session: a reconnect resolves it again.
   // Only media panes use the lane; a page keeps its frame across reconnects.
   const sessionEpoch = useMediaSessionEpoch();
@@ -667,7 +744,7 @@ function RemotePaneContent({
   // fetch handler follows the latest load.
   const fetchRef = useRef(source?.fetch);
   fetchRef.current = source?.fetch;
-  if (asPages) return <RemoteDocumentPages label={pane.label} read={pages} onFail={pagesUnavailable} />;
+  if (asPages) return <RemoteDocumentPages label={pane.label} read={pages} onFail={onPagesUnavailable} />;
   // A failed reload (a relay reconnect mid-read) keeps the page it had.
   if (error && !source && pane.inline) {
     // The interactive page could not be built here: the static render stands in.
@@ -682,25 +759,75 @@ function RemotePaneContent({
   }
   if (!source) {
     return (
-      <div className="visualize-empty mx-empty-state" ref={emptyStateHost}>
-        {error || t('Loading…')}
+      <div
+        className="visualize-empty mx-empty-state"
+        ref={emptyStateHost}
+        title={error ? errorMessageText(error) || undefined : undefined}
+      >
+        {error ? errorSummary(error) : t('Loading…')}
       </div>
     );
   }
   if (source.srcdoc !== undefined) {
+    const failures: VisualizeResourceFailure[] = [];
+    const seen = new Set<string>();
+    for (const item of [
+      ...(source.resourceFailures ?? []),
+      ...(runtimeFailures.forSource === source ? runtimeFailures.list : []),
+    ]) {
+      const key = `${item.reference}\0${item.reason}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      failures.push(item);
+    }
     return (
-      <RemoteBufferedPage
-        title={pane.label}
-        doc={`${pane.target}\0${pane.version ?? ''}`}
-        srcdoc={source.srcdoc}
-        pageId={source.contentId}
-        pagePath={source.page}
-        servesFetches={!!source.fetch}
-        marks={marks}
-        networkAllowed={networkAllowed}
-        fetchRef={fetchRef}
-        report={(url, resource) => reportVisualizeBlockedNetwork(sessionId, tabId, index, url, resource)}
-      />
+      <div className="visualize-script-pane">
+        {error || failures.length ? (
+          <div className="visualize-resource-failures" role="status">
+            {error ? <div className="visualize-resource-failures-title">{error}</div> : null}
+            {failures.length ? (
+              <>
+                <div className="visualize-resource-failures-title">
+                  {failures.length === 1
+                    ? t('1 resource failed to load')
+                    : t('{{count}} resources failed to load', { count: failures.length })}
+                </div>
+                <ul className="visualize-problems" aria-label={t('Failed resources')}>
+                  {failures.map((failure) => (
+                    <li key={`${failure.reference}\0${failure.reason}`}>
+                      <code className="visualize-problem-source">{failure.reference}</code>
+                      <span className="visualize-problem-message">{failure.reason}</span>
+                    </li>
+                  ))}
+                </ul>
+              </>
+            ) : null}
+          </div>
+        ) : null}
+        <RemoteBufferedPage
+          title={pane.label}
+          doc={`${pane.target}\0${pane.version ?? ''}`}
+          srcdoc={source.srcdoc}
+          pageId={source.contentId}
+          pagePath={source.page}
+          servesFetches={!!source.fetch}
+          marks={marks}
+          networkAllowed={networkAllowed}
+          fetchRef={fetchRef}
+          report={(url, resource) => reportVisualizeBlockedNetwork(sessionId, tabId, index, url, resource)}
+          onResourceFailure={onResourceFailure}
+        />
+      </div>
+    );
+  }
+  if (error) {
+    return (
+      <div className="visualize-script-pane">
+        <div className="visualize-resource-failures" role="status">
+          <div className="visualize-resource-failures-title">{error}</div>
+        </div>
+        <PaneContent pane={{ ...pane, url: source.url ?? '' }} />
+      </div>
     );
   }
   return <PaneContent pane={{ ...pane, url: source.url ?? '' }} />;
@@ -767,6 +894,28 @@ function DeferredInlinePane(props: VisualizePaneContentInput) {
   return <>{visualizePaneContent({ ...props, pane }).content}</>;
 }
 
+/** Key identifying one pane instance for remote document page-image fallback. */
+function remoteDocumentPaneKey(sessionId: string, tab: Pick<VisualizeTab, 'id' | 'revision'>, index: number): string {
+  return `${sessionId}\0${tab.id}\0${tab.revision}\0${index}`;
+}
+
+/** Whether a pane currently renders via `<RemoteDocumentPages>` (rasterized page
+ *  images) rather than Chromium's built-in document viewer iframe. */
+function drawsDocumentAsPageImages(
+  pane: VisualizePaneView,
+  remoteSource: DesktopApi['visualizePaneSource'],
+  pagesFailed: ReadonlySet<string>,
+  paneKey: string
+): boolean {
+  return (
+    Boolean(remoteSource) &&
+    (pane.kind === 'pdf' || pane.kind === 'document') &&
+    !pane.inline &&
+    Boolean(window.mixdogDesktop?.visualizePanePages) &&
+    !pagesFailed.has(paneKey)
+  );
+}
+
 /** What one pane of a kept tab shows, and whether its frame is double-buffered. */
 function visualizePaneContent({
   sessionId,
@@ -776,6 +925,9 @@ function visualizePaneContent({
   live,
   sourceOn,
   remoteSource,
+  asPageImages,
+  onPagesUnavailable,
+  onReady,
 }: {
   sessionId: string;
   shown: VisualizeTab;
@@ -784,7 +936,10 @@ function visualizePaneContent({
   live: boolean;
   sourceOn: boolean;
   remoteSource: DesktopApi['visualizePaneSource'];
-}): { content: ReactNode; buffered: boolean; showSource: boolean } {
+  asPageImages: boolean;
+  onPagesUnavailable(): void;
+  onReady?(revision: number): void;
+}): { content: ReactNode; buffered: boolean; showSource: boolean; viewerFrame: boolean } {
   const showSource = live && sourceOn && visualizePaneHasSource(pane);
   if (live && shown.missing) {
     // Desktop and paired device alike: the host reloads the tab (a new
@@ -797,6 +952,7 @@ function visualizePaneContent({
       ),
       buffered: false,
       showSource,
+      viewerFrame: false,
     };
   }
   if (visualizeInlineDeferred(pane)) {
@@ -811,10 +967,14 @@ function visualizePaneContent({
           live={live}
           sourceOn={sourceOn}
           remoteSource={remoteSource}
+          asPageImages={asPageImages}
+          onPagesUnavailable={onPagesUnavailable}
+          onReady={onReady}
         />
       ),
       buffered: false,
       showSource,
+      viewerFrame: false,
     };
   }
   if (showSource) {
@@ -822,6 +982,7 @@ function visualizePaneContent({
       content: <VisualizeSource pane={pane} sessionId={sessionId} tabId={shown.id} index={index} />,
       buffered: false,
       showSource,
+      viewerFrame: false,
     };
   }
   if (pane.kind === 'inline') {
@@ -836,6 +997,7 @@ function visualizePaneContent({
       ),
       buffered: false,
       showSource,
+      viewerFrame: false,
     };
   }
   if (remoteSource) {
@@ -853,17 +1015,28 @@ function visualizePaneContent({
           load={remoteSource}
           networkAllowed={shown.networkAllowed === true}
           marks={visualizePaneMarks(shown.annotations, index)}
+          asPages={asPageImages}
+          onPagesUnavailable={onPagesUnavailable}
         />
       ),
       buffered,
       showSource,
+      viewerFrame: visualizeViewerFrame(pane.kind, asPageImages),
     };
   }
   // Pane frames double-buffer a reload, so the cell survives it.
   return {
-    content: <PaneContent pane={pane} revision={shown.revision} networkAllowed={shown.networkAllowed === true} />,
+    content: (
+      <PaneContent
+        pane={pane}
+        revision={shown.revision}
+        networkAllowed={shown.networkAllowed === true}
+        onReady={onReady}
+      />
+    ),
     buffered: pane.kind === 'html' || pane.kind === 'pdf' || pane.kind === 'document',
     showSource,
+    viewerFrame: visualizeViewerFrame(pane.kind, false),
   };
 }
 
@@ -878,6 +1051,7 @@ function VisualizePaneCell({
   solo,
   content,
   showSource,
+  viewerFrame,
   commenting,
   zoom,
   showSolo,
@@ -891,6 +1065,7 @@ function VisualizePaneCell({
   solo: number | null;
   content: ReactNode;
   showSource: boolean;
+  viewerFrame: boolean;
   commenting: boolean;
   zoom: VisualizeZoom;
   showSolo(index: number | null): void;
@@ -905,6 +1080,10 @@ function VisualizePaneCell({
   const [paneContent, setPaneContent] = useState<HTMLDivElement | null>(null);
   const touchZoom = live && !commenting && !showSource && pane.kind === 'image';
   useImagePaneTouch(paneContent, touchZoom, zoom);
+  useViewerZoomOwner(
+    paneContent,
+    live && panelActive && !showSource && (solo === null || solo === index) && viewerFrame
+  );
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions lint/a11y/useKeyWithClickEvents: a pointer shortcut; the name chip is the keyboard path
     <div
@@ -941,7 +1120,10 @@ function VisualizePaneCell({
         </button>
       ) : null}
       <div ref={setPaneContent} className="visualize-pane-content" data-touch-zoom={touchZoom ? '' : undefined}>
-        <div className="visualize-zoom-layer" style={visualizeZoomStyle(live ? zoom.scale : 1, pane.kind)}>
+        <div
+          className="visualize-zoom-layer"
+          style={visualizeZoomStyle(live && !viewerFrame ? zoom.scale : 1, pane.kind)}
+        >
           {content}
         </div>
         {live && visualizeCommentKind(pane.kind) && !showSource && (
@@ -1069,12 +1251,15 @@ function VisualizeZoomPill({
   solo,
   zoom,
   setZoom,
+  zoomable,
   showSolo,
 }: {
   tab: VisualizeTab | null;
   solo: number | null;
   zoom: number;
   setZoom(scale: number): void;
+  /** A shown pane takes the zoom; else only the view switch shows. */
+  zoomable: boolean;
   showSolo(index: number | null): void;
 }) {
   const panes = tab && tab.panes.length > 1 ? tab.panes : [];
@@ -1117,6 +1302,7 @@ function VisualizeZoomPill({
           </>
         ) : undefined
       }
+      steps={zoomable}
       level={zoom}
       range={VISUALIZE_ZOOM_RANGE}
       presets={VISUALIZE_ZOOM_PRESETS}
@@ -1349,6 +1535,146 @@ function useVisualizeSoloKeys({
   }, [active, solo, sessionId, tabId, paneCount]);
 }
 
+/** One kept tab body: reports `action: 'ready'` over IPC once every desktop
+ *  buffered pane frame has loaded or swapped to `shown.revision`. */
+function VisualizeTabBody({
+  sessionId,
+  shown,
+  live,
+  panelActive,
+  solo,
+  stacked,
+  bodyWidth,
+  setBody,
+  sourceOn,
+  remoteSource,
+  pagesFailed,
+  onPagesUnavailable,
+  commenting,
+  zoom,
+  showSolo,
+}: {
+  sessionId: string;
+  shown: VisualizeTab;
+  live: boolean;
+  panelActive: boolean;
+  solo: number | null;
+  stacked: boolean;
+  bodyWidth: number;
+  setBody(element: HTMLDivElement | null): void;
+  sourceOn: boolean;
+  remoteSource: DesktopApi['visualizePaneSource'];
+  pagesFailed: ReadonlySet<string>;
+  onPagesUnavailable(paneKey: string): void;
+  commenting: boolean;
+  zoom: VisualizeZoom;
+  showSolo(index: number | null): void;
+}) {
+  const shownCount = shown.panes.length;
+  const shownSolo = live ? solo : null;
+  const shownStacked = live ? stacked : visualizePanesStacked(bodyWidth, shownCount);
+  const readyRevisions = useRef<Map<number, number>>(new Map());
+  const reportedRevision = useRef<string | null>(null);
+  const latest = useRef({
+    sessionId,
+    tabId: shown.id,
+    revision: shown.revision,
+    live,
+    remote: Boolean(remoteSource),
+    bufferedIndices: [] as number[],
+  });
+
+  const maybeReportReady = useCallback(() => {
+    const { sessionId: sid, tabId, revision, live: isLive, remote, bufferedIndices } = latest.current;
+    if (!isLive) {
+      reportedRevision.current = null;
+      return;
+    }
+    if (remote || !bufferedIndices.length) return;
+    const key = `${sid}\0${tabId}\0${revision}`;
+    if (reportedRevision.current === key) return;
+    if (!bufferedIndices.every((idx) => readyRevisions.current.get(idx) === revision)) return;
+    reportedRevision.current = key;
+    void window.mixdogDesktop
+      ?.visualizeCommand?.({ sessionId: sid, tabId, action: 'ready', revision })
+      ?.catch(() => {});
+  }, []);
+
+  const bufferedIndices: number[] = [];
+  const items = shown.panes.map((pane, index) => {
+    const paneKey = remoteDocumentPaneKey(sessionId, shown, index);
+    const asPageImages = drawsDocumentAsPageImages(pane, remoteSource, pagesFailed, paneKey);
+    const item = visualizePaneContent({
+      sessionId,
+      shown,
+      pane,
+      index,
+      live,
+      sourceOn,
+      remoteSource,
+      asPageImages,
+      onPagesUnavailable: () => onPagesUnavailable(paneKey),
+      onReady: remoteSource
+        ? undefined
+        : (revision) => {
+            readyRevisions.current.set(index, revision);
+            maybeReportReady();
+          },
+    });
+    if (!remoteSource && item.buffered) bufferedIndices.push(index);
+    return { pane, index, ...item };
+  });
+
+  latest.current = {
+    sessionId,
+    tabId: shown.id,
+    revision: shown.revision,
+    live,
+    remote: Boolean(remoteSource),
+    bufferedIndices,
+  };
+  const bufferedKey = bufferedIndices.join(',');
+  // biome-ignore lint/correctness/useExhaustiveDependencies: bufferedKey stands for bufferedIndices
+  useEffect(() => {
+    maybeReportReady();
+  }, [live, shown.id, shown.revision, bufferedKey, maybeReportReady]);
+
+  return (
+    <div
+      ref={live ? setBody : undefined}
+      className={`visualize-body${shownStacked ? ' is-stacked' : ''}${shown.compare && shownCount > 2 && !shownStacked && shownSolo === null ? ' is-compare-grid' : ''}${shownSolo === null ? '' : ' is-solo'}`}
+      data-kept={live ? undefined : ''}
+      aria-hidden={live ? undefined : true}
+      inert={live ? undefined : true}
+      data-visualize-body={live ? '' : undefined}
+      data-visualize-session={live ? sessionId : undefined}
+      data-visualize-tab={live ? shown.id : undefined}
+    >
+      {items.map(({ pane, index, content, buffered, showSource, viewerFrame }) => (
+        <VisualizePaneCell
+          // The revision remounts a pane when its file changed on disk
+          // (a buffered frame swaps in place instead).
+          // Panes are positional (pane N is the Nth file), never reordered.
+          key={buffered ? `${shown.id}:${index}` : `${shown.id}:${shown.revision}:${index}`}
+          sessionId={sessionId}
+          shown={shown}
+          pane={pane}
+          index={index}
+          live={live}
+          panelActive={panelActive}
+          solo={shownSolo}
+          content={content}
+          showSource={showSource}
+          viewerFrame={viewerFrame}
+          commenting={live && commenting}
+          zoom={zoom}
+          showSolo={showSolo}
+        />
+      ))}
+    </div>
+  );
+}
+
 /** The recently viewed tabs stay mounted, hidden: switching back shows the
  *  page as it was instead of reloading it (an empty pane, then the page
  *  painting again). Only the shown body is the panel's body. */
@@ -1363,6 +1689,8 @@ function VisualizeBodies({
   setBody,
   sourceOn,
   remoteSource,
+  pagesFailed,
+  onPagesUnavailable,
   commenting,
   zoom,
   showSolo,
@@ -1379,6 +1707,8 @@ function VisualizeBodies({
   setBody(element: HTMLDivElement | null): void;
   sourceOn: boolean;
   remoteSource: DesktopApi['visualizePaneSource'];
+  pagesFailed: ReadonlySet<string>;
+  onPagesUnavailable(paneKey: string): void;
   commenting: boolean;
   zoom: VisualizeZoom;
   showSolo(index: number | null): void;
@@ -1387,57 +1717,26 @@ function VisualizeBodies({
   return (
     <div className="visualize-bodies">
       {notice}
-      {keptTabs.map((shown) => {
-        const live = shown.id === activeId;
-        const shownCount = shown.panes.length;
-        const shownSolo = live ? solo : null;
-        const shownStacked = live ? stacked : visualizePanesStacked(bodyWidth, shownCount);
-        return (
-          <div
-            key={shown.id}
-            ref={live ? setBody : undefined}
-            className={`visualize-body${shownStacked ? ' is-stacked' : ''}${shown.compare && shownCount > 2 && !shownStacked && shownSolo === null ? ' is-compare-grid' : ''}${shownSolo === null ? '' : ' is-solo'}`}
-            data-kept={live ? undefined : ''}
-            aria-hidden={live ? undefined : true}
-            inert={live ? undefined : true}
-            data-visualize-body={live ? '' : undefined}
-            data-visualize-session={live ? sessionId : undefined}
-            data-visualize-tab={live ? shown.id : undefined}
-          >
-            {shown.panes.map((pane, index) => {
-              const { content, buffered, showSource } = visualizePaneContent({
-                sessionId,
-                shown,
-                pane,
-                index,
-                live,
-                sourceOn,
-                remoteSource,
-              });
-              return (
-                <VisualizePaneCell
-                  // The revision remounts a pane when its file changed on disk
-                  // (a buffered frame swaps in place instead).
-                  // Panes are positional (pane N is the Nth file), never reordered.
-                  key={buffered ? `${shown.id}:${index}` : `${shown.id}:${shown.revision}:${index}`}
-                  sessionId={sessionId}
-                  shown={shown}
-                  pane={pane}
-                  index={index}
-                  live={live}
-                  panelActive={panelActive}
-                  solo={shownSolo}
-                  content={content}
-                  showSource={showSource}
-                  commenting={live && commenting}
-                  zoom={zoom}
-                  showSolo={showSolo}
-                />
-              );
-            })}
-          </div>
-        );
-      })}
+      {keptTabs.map((shown) => (
+        <VisualizeTabBody
+          key={shown.id}
+          sessionId={sessionId}
+          shown={shown}
+          live={shown.id === activeId}
+          panelActive={panelActive}
+          solo={solo}
+          stacked={stacked}
+          bodyWidth={bodyWidth}
+          setBody={setBody}
+          sourceOn={sourceOn}
+          remoteSource={remoteSource}
+          pagesFailed={pagesFailed}
+          onPagesUnavailable={onPagesUnavailable}
+          commenting={commenting}
+          zoom={zoom}
+          showSolo={showSolo}
+        />
+      ))}
     </div>
   );
 }
@@ -1541,17 +1840,37 @@ export function VisualizePane({ sessionId, active, onClose }: { sessionId: strin
   // The shown tab and the last ones viewed before it stay mounted (hidden).
   const keptTabs = useKeptTabs(state.tabs, tabId);
 
+  // Remote PDF / Office panes that fell back from rasterized page images to
+  // Chromium's built-in viewer frame, keyed by session/tab/revision/pane.
+  const [pagesFailed, setPagesFailed] = useState<ReadonlySet<string>>(() => new Set());
+  const onPagesUnavailable = useCallback((paneKey: string) => {
+    setPagesFailed((current) => {
+      if (current.has(paneKey)) return current;
+      const next = new Set(current);
+      next.add(paneKey);
+      return next;
+    });
+  }, []);
+
   // Content scale of the active tab; the zoom bar is a shared preference.
   const [panel, setPanel] = useState<HTMLElement | null>(null);
   const zoomBarVisible = useZoomBarVisible();
+  // The shown panes the zoom draws: never a document viewer, which zooms itself.
+  const scaledPanes = (chromeTab?.panes ?? []).filter((pane, index) => {
+    if (solo !== null && solo !== index) return false;
+    const asPages = chromeTab
+      ? drawsDocumentAsPageImages(pane, remoteSource, pagesFailed, remoteDocumentPaneKey(sessionId, chromeTab, index))
+      : false;
+    return !visualizeViewerFrame(pane.kind, asPages);
+  });
+  const zoomable = scaledPanes.some((pane) => pane.kind !== 'audio' && pane.kind !== 'video');
   const zoomControl = useVisualizeZoom({
     panel,
     // Not the revision: a reload of the tab's files keeps the user's zoom.
     scopeKey: tab ? `${sessionId}\0${tab.id}` : '',
-    enabled: active && Boolean(chromeTab),
+    enabled: active && scaledPanes.length > 0,
   });
   const { scale: zoom, setScale: setZoom } = zoomControl;
-  const zoomable = Boolean(chromeTab?.panes.some((pane) => pane.kind !== 'audio' && pane.kind !== 'video'));
 
   const { commenting, setComment, commentAction } = useVisualizeCommentMode(sessionId, chromeTab, body);
 
@@ -1634,6 +1953,8 @@ export function VisualizePane({ sessionId, active, onClose }: { sessionId: strin
             setBody={setBody}
             sourceOn={extras.sourceOn}
             remoteSource={remoteSource}
+            pagesFailed={pagesFailed}
+            onPagesUnavailable={onPagesUnavailable}
             commenting={commenting}
             zoom={zoomControl}
             showSolo={showSolo}
@@ -1647,7 +1968,14 @@ export function VisualizePane({ sessionId, active, onClose }: { sessionId: strin
           ))
         )}
         {chromeTab && ((zoomable && zoomBarVisible) || paneCount > 1) && (
-          <VisualizeZoomPill tab={chromeTab} solo={solo} zoom={zoom} setZoom={setZoom} showSolo={showSolo} />
+          <VisualizeZoomPill
+            tab={chromeTab}
+            solo={solo}
+            zoom={zoom}
+            setZoom={setZoom}
+            zoomable={zoomable}
+            showSolo={showSolo}
+          />
         )}
       </section>
     </SurfaceActiveContext.Provider>

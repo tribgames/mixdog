@@ -24,6 +24,7 @@ const samples = {
   scheduleTaken: domain('SCHEDULE_NAME_TAKEN', 'Taken.', { type: 'schedule', name: 'nightly', other: 'x' }),
   scheduleUncertain: domain('SCHEDULE_RENAME_UNCERTAIN', 'Unsure.', { type: 'schedule', name: 'nightly' }),
   scheduleLongName: domain('SCHEDULE_RENAME_RUNNING', 'Running.', { type: 'schedule', name: 'n'.repeat(201) }),
+  voiceTimedOut: domain('VOICE_TRANSCRIPTION_TIMED_OUT', 'whisper-server /inference timed out after 30s'),
   file: domain('ENOENT', 'No such file.', { type: 'file', path: 'C:/secret/a.txt' }),
   fileGrant: domain('SELECTED_FILE_GRANT_UNAVAILABLE', 'Grant gone.'),
   noMessageCode: domain('PROJECT_UNAVAILABLE', undefined),
@@ -51,6 +52,9 @@ test('only public params survive and the trailer stays in the message', () => {
   assert.match(room.message, /^Member is switched off\.\n\[worktree-details\] \{"code":"ROOM_MEMBER_SWITCHED_OFF"/);
   assert.equal(directError(samples.file).details, undefined);
   assert.equal(directError(samples.scheduleLongName).details, undefined);
+  const voiceTimedOut = directError(samples.voiceTimedOut);
+  assert.equal(voiceTimedOut.code, 'VOICE_TRANSCRIPTION_TIMED_OUT');
+  assert.equal(voiceTimedOut.details, undefined);
 });
 
 test('a worktree code keeps its details in the message and an invalid argument is the TypeError', () => {
@@ -65,5 +69,9 @@ test('withDirectErrors maps a rejection and passes a value through', async () =>
   await assert.rejects(
     withDirectErrors(Promise.reject(samples.scheduleTaken)),
     (e) => e.code === 'SCHEDULE_NAME_TAKEN' && e.details.name === 'nightly'
+  );
+  await assert.rejects(
+    withDirectErrors(Promise.reject(samples.voiceTimedOut)),
+    (e) => e.code === 'VOICE_TRANSCRIPTION_TIMED_OUT'
   );
 });

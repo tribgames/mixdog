@@ -11,6 +11,8 @@ import {
   launchCore,
   legacyRetirement,
 } from '../../../../../packages/protocol-client/src/launch/ensure-core.mjs';
+import { recordForcedTermination } from '../../../../../packages/protocol-client/src/launch/crash-capture/daemon-exit-record.mjs';
+import { noteChildForcedTermination } from '../../../../../packages/protocol-client/src/launch/crash-capture/spawn-capture.mjs';
 import type { BootFailure, LaunchAttempt } from '../core-port/boot-progress';
 import { readLocalDiscovery } from './discovery';
 import type { WsEndpoint } from './ws-connector';
@@ -220,6 +222,8 @@ export interface CoreProcess {
   readonly exitCode: number | null;
   readonly signalCode: NodeJS.Signals | null;
   once(event: 'exit', listener: () => void): unknown;
+  off?(event: 'exit', listener: () => void): unknown;
+  removeListener?(event: 'exit', listener: () => void): unknown;
 }
 
 /** One fixed action on this child only. It has no endpoint reachable from discovery, the renderer or tools. */
@@ -290,19 +294,83 @@ export function forceEndCore(
     platform = process.platform,
     spawnImpl = spawn,
     timeoutMs = FORCE_END_CORE_TIMEOUT_MS,
-  }: { platform?: NodeJS.Platform; spawnImpl?: typeof spawn; timeoutMs?: number } = {}
+    by = 'desktop',
+    reason = 'force-ended by desktop',
+    captureDir,
+    waitForExit = false,
+  }: {
+    platform?: NodeJS.Platform;
+    spawnImpl?: typeof spawn;
+    timeoutMs?: number;
+    by?: string;
+    reason?: string;
+    captureDir?: string;
+    waitForExit?: boolean;
+  } = {}
 ): Promise<boolean> {
   if (!child) return Promise.resolve(false);
   const existing = inFlightForceEnds.get(child);
   if (existing) return existing;
   if (!child.pid || child.exitCode !== null || child.signalCode !== null) return Promise.resolve(false);
+  if (!noteChildForcedTermination(child, { by, reason })) {
+    recordForcedTermination(child.pid, { by, reason, ...(captureDir ? { dir: captureDir } : {}) });
+  }
+  const detachExit = (listener: () => void): void => {
+    if (typeof child.off === 'function') child.off('exit', listener);
+    else child.removeListener?.('exit', listener);
+  };
   if (platform !== 'win32') {
+    if (!waitForExit) {
+      try {
+        process.kill(child.pid, 'SIGKILL');
+        return Promise.resolve(true);
+      } catch {
+        return Promise.resolve(false);
+      }
+    }
+    let finish: ((sent: boolean) => void) | null = null;
+    let exited = false;
+    const onChildExit = () => {
+      exited = true;
+      finish?.(true);
+    };
+    child.once('exit', onChildExit);
     try {
       process.kill(child.pid, 'SIGKILL');
-      return Promise.resolve(true);
     } catch {
+      detachExit(onChildExit);
       return Promise.resolve(false);
     }
+    if (exited || child.exitCode !== null || child.signalCode !== null) {
+      detachExit(onChildExit);
+      return Promise.resolve(true);
+    }
+    const pending = new Promise<boolean>((resolve) => {
+      let settled = false;
+      finish = (sent: boolean) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        detachExit(onChildExit);
+        resolve(sent);
+      };
+      const timer = setTimeout(() => finish?.(true), timeoutMs);
+    }).finally(() => {
+      if (inFlightForceEnds.get(child) === pending) inFlightForceEnds.delete(child);
+    });
+    inFlightForceEnds.set(child, pending);
+    return pending;
+  }
+  let childExited = !waitForExit || child.exitCode !== null || child.signalCode !== null;
+  let killExited = false;
+  let onChildExit: (() => void) | null = null;
+  let checkDone: (() => void) | null = null;
+  if (!childExited) {
+    onChildExit = () => {
+      childExited = true;
+      checkDone?.();
+    };
+    child.once('exit', onChildExit);
   }
   let kill: ReturnType<typeof spawn>;
   try {
@@ -311,6 +379,7 @@ export function forceEndCore(
       windowsHide: true,
     });
   } catch {
+    if (onChildExit) detachExit(onChildExit);
     return Promise.resolve(false);
   }
   const pending = new Promise<boolean>((resolve) => {
@@ -319,7 +388,11 @@ export function forceEndCore(
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      if (onChildExit) detachExit(onChildExit);
       resolve(sent);
+    };
+    checkDone = () => {
+      if (killExited && (childExited || child.exitCode !== null || child.signalCode !== null)) finish(true);
     };
     const timer = setTimeout(() => {
       try {
@@ -330,7 +403,10 @@ export function forceEndCore(
       kill.unref?.();
       finish(true);
     }, timeoutMs);
-    kill.once('exit', () => finish(true));
+    kill.once('exit', () => {
+      killExited = true;
+      checkDone?.();
+    });
     kill.once('error', () => finish(false));
   }).finally(() => {
     if (inFlightForceEnds.get(child) === pending) inFlightForceEnds.delete(child);

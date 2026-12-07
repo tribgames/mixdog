@@ -1,7 +1,8 @@
 // Follow at the end of a running turn, in a real browser: it holds through everything the page does to the transcript
 // (text streaming, tool rows growing and folding, rows leaving the top of the window, the pane's width and height
 // changing, at fractional display scales too) and lets go only when the reader scrolls; a click on the text does not,
-// and a selection holds it, writing no end under the selected text until the selection collapses.
+// and a selection holds it, writing no end under the selected text; a selection that collapses above the end leaves
+// the view there with follow off.
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -134,6 +135,36 @@ const HARNESS = `
       if (height !== undefined) host.style.height = height + 'px';
       if (reserve !== undefined) document.querySelector('.transcript').style.paddingRight = reserve + 'px';
       return watch(count);
+    },
+    // The reader clicks the last header matching \`selector\`: where it stands in the view, before and every frame after.
+    async toggle(selector, count = 40) {
+      const view = document.querySelector('.transcript');
+      const header = [...view.querySelectorAll(selector)].at(-1);
+      const top = () => Math.round(header.getBoundingClientRect().top - view.getBoundingClientRect().top);
+      const before = top();
+      header.click();
+      const frames = [];
+      for (let at = 0; at < count; at += 1) {
+        await frame();
+        frames.push({ top: header.isConnected ? top() : null, ...sample() });
+      }
+      return { before, frames };
+    },
+    // The reader clicks the last header matching \`selector\` while \`states\` stream in, one a frame.
+    async toggleStreaming(selector, states) {
+      [...document.querySelectorAll('.transcript ' + selector)].at(-1).click();
+      const frames = [];
+      for (const next of states) {
+        state = next;
+        for (const listener of listeners) listener();
+        await frame();
+        frames.push(sample());
+      }
+      return frames.concat(await watch(20));
+    },
+    resume() {
+      pane.follow.resume();
+      return watch(20);
     },
     sample,
   };
@@ -287,9 +318,10 @@ async function mountedAtEnd(t, scale = 1) {
   return { page, errors };
 }
 
-function assertHeld(samples, label) {
+/** `released`: the releases traced before these samples. */
+function assertHeld(samples, label, released = []) {
   for (const [at, sample] of samples.entries()) {
-    assert.deepEqual(sample.releases, [], `${label} frame ${at}: follow was released`);
+    assert.deepEqual(sample.releases, released, `${label} frame ${at}: follow was released`);
     assert.ok(sample.following, `${label} frame ${at}: not following`);
   }
   assert.ok(Math.abs(samples.at(-1).gap) <= 1, `${label}: the end is ${samples.at(-1).gap}px below the viewport`);
@@ -300,6 +332,54 @@ test('follow holds through a long turn: streaming, tool groups growing and foldi
   for (const [index, state] of turn().entries()) {
     assertHeld(await page.evaluate((s) => window.fixture.step(s), state), `state ${index}`);
   }
+  assert.deepEqual(errors, []);
+});
+
+test('a tool group or tool row the reader toggles at the followed end stays under the pointer; the end decides follow after', async (t) => {
+  const { page, errors } = await openPage(t);
+  const settled = { items: [...history, prompt, reply('r0', 90, 2_000), ...tools('t0-', 5, 2_010)], busy: false };
+  const mounted = await page.evaluate((s) => window.fixture.mount(s), settled);
+  assert.ok(mounted.at(-1).following, 'mounted at the end, following');
+  const toggle = async (selector, label) => {
+    const { before, frames } = await page.evaluate((s) => window.fixture.toggle(s), selector);
+    for (const [at, frame] of frames.entries()) {
+      // Within the end's own pixel: follow taken back lands the end exactly.
+      assert.ok(
+        frame.top !== null && Math.abs(frame.top - before) <= 1,
+        `${label} frame ${at}: the toggled header moved from ${before} to ${frame.top}`
+      );
+    }
+    return frames.at(-1);
+  };
+  const group = '.tool-activity-header';
+  const opened = await toggle(group, 'group opened');
+  assert.ok(opened.gap > 1, 'the opened group reaches below the view');
+  assert.equal(opened.following, false, 'the view left at the opened group follows no more');
+  const closed = await toggle(group, 'group closed');
+  assert.ok(closed.following && Math.abs(closed.gap) <= 1, 'closed again, the view stands at the end and follows');
+
+  await toggle(group, 'group opened again');
+  assert.ok((await page.evaluate(() => window.fixture.resume())).at(-1).following, 'back at the end, following');
+  const row = '.tool-activity-item-header[data-disclosure="true"]';
+  const rowOpened = await toggle(row, 'row opened');
+  assert.equal(rowOpened.following, false, 'the opened row reaches below the view');
+  const rowClosed = await toggle(row, 'row closed');
+  assert.ok(rowClosed.following && Math.abs(rowClosed.gap) <= 1, 'the row closed, the view follows at the end');
+  assert.deepEqual(errors, []);
+});
+
+test('a tool group the reader closes at the followed end while a reply streams keeps follow and the end in view', async (t) => {
+  const { page, errors } = await openPage(t);
+  const done = [...history, prompt, reply('r0', 90, 2_000), ...tools('t0-', 5, 2_010)];
+  const streaming = (count) => running(history, done.slice(history.length + 1), { liveItem: reply('r1', count, 3_000, true) });
+  assert.ok((await page.evaluate((s) => window.fixture.mount(s), streaming(10))).at(-1).following, 'mounted following');
+  // Opened by the reader, then back at the end.
+  await page.evaluate(() => window.fixture.toggle('.tool-activity-header'));
+  const back = await page.evaluate(() => window.fixture.resume());
+  assert.ok(back.at(-1).following, 'back at the end, following');
+  const states = Array.from({ length: 12 }, (_, at) => streaming(20 + at * 30));
+  const frames = await page.evaluate((s) => window.fixture.toggleStreaming('.tool-activity-header', s), states);
+  assertHeld(frames, 'closed while streaming', back.at(-1).releases);
   assert.deepEqual(errors, []);
 });
 
@@ -348,7 +428,7 @@ for (const scale of [1.25, 1.5]) {
   });
 }
 
-test("a click on a reply's text keeps follow while the turn streams; a selection dragged out of it holds follow, the selected text still, until it collapses", async (t) => {
+test("a click on a reply's text keeps follow while the turn streams; a selection dragged out of it holds follow and the selected text still, and its collapse leaves the view where it is", async (t) => {
   const { page, errors } = await mountedAtEnd(t);
   const states = turn();
   // A word of a reply in view above the streaming one: the first line of its text, read once the streaming reply
@@ -396,9 +476,22 @@ test("a click on a reply's text keeps follow while the turn streams; a selection
       assert.equal(sample.selected, selectedAt, `frame ${at}: the selected text moved`);
     }
   }
-  assert.ok((await page.evaluate(() => window.fixture.sample())).gap > 1, 'the turn grew below the held view');
+  const held = await page.evaluate(() => window.fixture.sample());
+  assert.ok(held.gap > 1, 'the turn grew below the held view');
   await page.evaluate(() => document.getSelection().removeAllRanges());
-  assertHeld(await page.evaluate((s) => window.fixture.step(s), states[7]), 'after the selection collapsed');
+  // The collapse moves nothing: the view stays above the end with follow off, and the jump control shows.
+  const after = await page.evaluate((s) => window.fixture.step(s), states[7]);
+  for (const [at, sample] of after.entries()) {
+    assert.equal(sample.scrollTop, held.scrollTop, `after the collapse, frame ${at}: the view moved`);
+    assert.ok(!sample.armed && !sample.following, `after the collapse, frame ${at}: follow is on above the end`);
+  }
+  assert.equal(after.at(-1).jump, true, 'the jump control shows');
+  // The reader comes back to the end: follow is taken up again.
+  await page.evaluate(() => {
+    const view = document.querySelector('.transcript');
+    view.scrollTop = view.scrollHeight;
+  });
+  assertHeld(await page.evaluate((s) => window.fixture.step(s), states[8]), 'back at the end', after.at(-1).releases);
   assert.deepEqual(errors, []);
 });
 
@@ -453,9 +546,150 @@ test('a selection inside the reply that is still streaming holds follow: the sel
   assert.ok(held.gap > 1, 'the reply grew below the held view');
   assert.equal(held.jump, true, 'the jump control shows while the end is not kept');
   await page.evaluate(() => document.getSelection().removeAllRanges());
+  // The collapse moves nothing: the view stays above the end with follow off, and the jump control stays.
   const after = await page.evaluate((s) => window.fixture.step(s), streaming(220));
-  assertHeld(after, 'after the selection collapsed');
-  assert.equal(after.at(-1).jump, false, 'following again: no jump control');
+  for (const [at, sample] of after.entries()) {
+    assert.equal(sample.scrollTop, held.scrollTop, `after the collapse, frame ${at}: the view moved`);
+    assert.ok(!sample.armed && !sample.following, `after the collapse, frame ${at}: follow is on above the end`);
+  }
+  assert.equal(after.at(-1).jump, true, 'the jump control stays');
+  // The reader comes back to the end: follow is taken up again.
+  await page.evaluate(() => {
+    const view = document.querySelector('.transcript');
+    view.scrollTop = view.scrollHeight;
+  });
+  assertHeld(
+    await page.evaluate((s) => window.fixture.step(s), streaming(240)),
+    'back at the end',
+    after.at(-1).releases
+  );
+  assert.deepEqual(errors, []);
+});
+
+/** The first line of the reply paragraphs' text in view, `below` px under the viewport's top or further. */
+async function textInView(page, below) {
+  return page.evaluate((below) => {
+    const view = document.querySelector('.transcript').getBoundingClientRect();
+    for (const row of document.querySelectorAll('.transcript-virtual-row-content[data-tag="AssistantPart"]')) {
+      const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT, {
+        acceptNode: (node) => (/Reply paragraph/.test(node.textContent) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP),
+      });
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        const line = range.getClientRects()[0];
+        if (line && line.top > view.top + below && line.bottom < view.bottom - 200 && line.width > 480)
+          return { x: line.left + 4, y: line.top + line.height / 2 };
+      }
+    }
+    return null;
+  }, below);
+}
+
+test('a press on a held selection keeps the view where it is until the press resolves: a click leaves it there, a drag stays held throughout', async (t) => {
+  const { page, errors } = await mountedAtEnd(t);
+  const streaming = (count) =>
+    running(history, [{ kind: 'assistant', id: 'r', text: `${body(1)}\n\n${words(count)}`, at: 1_100, streaming: true }]);
+  await page.evaluate((s) => window.fixture.step(s), streaming(20));
+  const select = async () => {
+    const text = await textInView(page, 80);
+    assert.ok(text, 'reply text in view');
+    await page.mouse.move(text.x, text.y);
+    await page.mouse.down();
+    await page.mouse.move(text.x + 160, text.y, { steps: 6 });
+    await page.mouse.up();
+    assert.notEqual((await page.evaluate(() => window.fixture.sample())).selected, null, 'the drag selected text');
+    return text;
+  };
+  const heldStill = (samples, before, label) => {
+    for (const [at, sample] of samples.entries()) {
+      assert.deepEqual(sample.releases, before.releases, `${label} frame ${at}: follow was released`);
+      assert.ok(sample.armed, `${label} frame ${at}: follow was let go of`);
+      assert.ok(!sample.following, `${label} frame ${at}: the end was written under the press`);
+      assert.equal(sample.scrollTop, before.scrollTop, `${label} frame ${at}: the view moved under the press`);
+      assert.deepEqual(sample.visibleRow, before.visibleRow, `${label} frame ${at}: the rows moved under the press`);
+    }
+  };
+
+  // A click on the text beside the held selection: Chromium collapses it on the press, while the reply streams on below.
+  const text = await select();
+  await page.evaluate((s) => window.fixture.step(s), streaming(60));
+  const before = await page.evaluate(() => window.fixture.sample());
+  assert.ok(before.gap > 1, 'the reply grew below the held view');
+  await page.mouse.move(text.x + 320, text.y);
+  await page.mouse.down();
+  assert.equal((await page.evaluate(() => window.fixture.sample())).selected, null, 'the press collapsed the selection');
+  heldStill(await page.evaluate((s) => window.fixture.step(s), streaming(90)), before, 'pressed');
+  await page.mouse.up();
+  const clicked = await page.evaluate((s) => window.fixture.step(s), streaming(100));
+  assert.equal(clicked.at(-1).selected, null, 'the click collapsed the selection');
+  for (const [at, sample] of clicked.entries()) {
+    assert.equal(sample.scrollTop, before.scrollTop, `released as a click, frame ${at}: the view moved`);
+    assert.ok(!sample.armed, `released as a click, frame ${at}: follow is on above the end`);
+  }
+  // The reader comes back to the end, and follow with them.
+  await page.evaluate(() => {
+    const view = document.querySelector('.transcript');
+    view.scrollTop = view.scrollHeight;
+  });
+  assertHeld(
+    await page.evaluate((s) => window.fixture.step(s), streaming(110)),
+    'back at the end',
+    clicked.at(-1).releases
+  );
+
+  // A new drag from a press on the held selection: held from the press through the release.
+  const again = await select();
+  await page.evaluate((s) => window.fixture.step(s), streaming(130));
+  const dragFrom = await page.evaluate(() => window.fixture.sample());
+  await page.mouse.move(again.x + 280, again.y);
+  await page.mouse.down();
+  heldStill(await page.evaluate((s) => window.fixture.step(s, 6), streaming(150)), dragFrom, 'pressed again');
+  await page.mouse.move(again.x + 440, again.y, { steps: 6 });
+  heldStill(await page.evaluate((s) => window.fixture.step(s, 6), streaming(170)), dragFrom, 'dragging');
+  await page.mouse.up();
+  const dragged = await page.evaluate((s) => window.fixture.step(s), streaming(190));
+  heldStill(dragged, dragFrom, 'released after the drag');
+  assert.notEqual(dragged.at(-1).selected, null, 'the drag left a selection');
+  assert.deepEqual(errors, []);
+});
+
+test('held at the end, a row that shrinks never drops the scroll extent under the view: nothing on screen moves until the hold ends', async (t) => {
+  const { page, errors } = await mountedAtEnd(t);
+  // The turn is over: nothing streams in below the view, so the end stands right at the view's bottom.
+  const settled = {
+    items: [
+      ...history,
+      prompt,
+      { kind: 'assistant', id: 'r', text: `${body(1)}\n\n${words(60)}\n\n${body(2)}`, at: 1_100 },
+    ],
+    busy: false,
+  };
+  const rest = await page.evaluate((s) => window.fixture.step(s, 30), settled);
+  assert.ok(Math.abs(rest.at(-1).gap) <= 1, 'at the end');
+  // A selection above the reply that will shrink holds follow at the end.
+  await page.evaluate(() => {
+    const rows = [...document.querySelectorAll('.transcript-virtual-row-content[data-tag="AssistantPart"]')];
+    const text = rows.at(-2).querySelector('[data-md-unit="p@0"]');
+    document.getSelection().selectAllChildren(text);
+  });
+  const before = (await page.evaluate(() => window.fixture.layout({}, 4))).at(-1);
+  assert.notEqual(before.selected, null, 'text selected above the reply');
+  assert.ok(before.armed && !before.following, 'the selection holds follow at the end');
+  assert.ok(Math.abs(before.gap) <= 1, 'still at the end');
+  // The last reply loses its middle paragraph (a fold, a reparse): its row shrinks by more than the room below the view.
+  const frames = await page.evaluate(() => {
+    const reply = [...document.querySelectorAll('.transcript-virtual-row-content[data-tag="AssistantPart"]')].at(-1);
+    reply.querySelectorAll('[data-md-unit^="p@"]')[1].style.display = 'none';
+    return window.fixture.layout({}, 20);
+  });
+  for (const [at, sample] of frames.entries()) {
+    assert.equal(sample.scrollTop, before.scrollTop, `frame ${at}: the view was clamped down`);
+    assert.equal(sample.selected, before.selected, `frame ${at}: the selected text moved`);
+    assert.ok(sample.armed, `frame ${at}: follow was let go of`);
+  }
+  await page.evaluate(() => document.getSelection().removeAllRanges());
+  assertHeld(await page.evaluate(() => window.fixture.layout({}, 20)), 'after the selection collapsed');
   assert.deepEqual(errors, []);
 });
 

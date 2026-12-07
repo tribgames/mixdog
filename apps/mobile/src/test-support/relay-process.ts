@@ -1,6 +1,6 @@
 // The relay as a process for the phone's end-to-end tests: the Node relay (`node apps/relay/server.mjs`) or the Rust relay (the
 // `mixdog-relay` binary built from this tree), each on port 0 with a scratch DATA_DIR, the port read from the listening line.
-import { spawn, type ChildProcess } from 'node:child_process';
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import {
   copyFileSync,
   existsSync,
@@ -13,7 +13,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, join, relative, resolve } from 'node:path';
+import { basename, dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export type RelayRuntime = 'node' | 'rust';
@@ -43,8 +43,18 @@ const root = resolve(fileURLToPath(new URL('../../../../', import.meta.url)));
 const nodeServer = join(root, 'apps', 'relay', 'server.mjs');
 const START_LIMIT_MS = 30_000;
 const STOP_LIMIT_MS = 10_000;
-const GATE_POOL_ROOT = 'C:\\mixdog-build\\pool';
 const GATE_SCRIPT = 'C:\\mixdog-build\\tools\\cargo-gate.ps1';
+
+/** The folder this PC's build gate keeps every checkout's build folder in (the gate says where). */
+function gatePool(repoRoot: string): string | null {
+  if (!existsSync(GATE_SCRIPT)) return null;
+  const placement = execFileSync('pwsh', ['-NoProfile', '-File', GATE_SCRIPT, '--placement'], {
+    cwd: repoRoot,
+    encoding: 'utf8',
+    windowsHide: true,
+  });
+  return dirname((JSON.parse(placement) as { Target: string }).Target);
+}
 const RELAY_CRATES = ['mixdog-relay', 'mixdog-js', 'mixdog-fsio', 'mixdog-rt', 'mixdog-workspace-hack'] as const;
 const IGNORED_DIRS = new Set(['tests', 'target', 'node_modules']);
 
@@ -100,7 +110,11 @@ function foreignCheckoutSource(binary: string, repoRoot: string, platform: NodeJ
   const text = readFileSync(depInfo, 'utf8');
   const colon = text.indexOf(': ');
   if (colon < 0) return null;
-  const listed = text.slice(colon + 2).split(/\r?\n/, 1)[0]?.trim() ?? '';
+  const listed =
+    text
+      .slice(colon + 2)
+      .split(/\r?\n/, 1)[0]
+      ?.trim() ?? '';
   const sources = listed
     .split(/(?<!\\) /)
     .map((entry) => entry.replaceAll('\\ ', ' '))
@@ -126,13 +140,13 @@ export function rustRelayBinary(options: RustRelayBinaryOptions = {}): string {
   const repoRoot = resolve(options.repoRoot ?? root);
   const env = options.env ?? process.env;
   const platform = options.platform ?? process.platform;
-  const gatePoolRoot = options.gatePoolRoot ?? GATE_POOL_ROOT;
+  const gatePoolRoot = options.gatePoolRoot ?? (platform === 'win32' ? gatePool(repoRoot) : null);
   const exe = platform === 'win32' ? 'mixdog-relay.exe' : 'mixdog-relay';
   const targets = [
     ...new Set(
       [
         env.CARGO_TARGET_DIR,
-        ...(platform === 'win32'
+        ...(platform === 'win32' && gatePoolRoot
           ? [
               join(gatePoolRoot, `${basename(repoRoot)}-light-target`),
               join(gatePoolRoot, `${basename(repoRoot)}-target`),

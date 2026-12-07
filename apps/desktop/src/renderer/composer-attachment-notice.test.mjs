@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { attachmentContextNotice, pdfPageCount } from './composer-attachments.ts';
+import { attachmentContextNotice, pdfPageCount, pdfPageCountAsync } from './composer-attachments.ts';
 
 const latin1 = (text) => Uint8Array.from(Buffer.from(text, 'latin1'));
 
@@ -38,4 +38,44 @@ test('a few short PDFs and unknown page counts raise no notice', () => {
   assert.equal(attachmentContextNotice([pdf(1, 10), pdf(2, 12)]), '');
   assert.equal(attachmentContextNotice([pdf(1, 0)]), '');
   assert.equal(attachmentContextNotice([]), '');
+});
+
+test('pdfPageCountAsync yields between chunks and matches pdfPageCount across chunk boundaries', async () => {
+  const chunk = 256 * 1024;
+  // Place `/Type /Pages /Count 42` right across the 256 KiB chunk boundary.
+  const pad = ' '.repeat(chunk - 14);
+  const treeBytes = latin1(`%PDF-1.7\n${pad}<< /Type /Pages /Count 42 >>\n${' '.repeat(1024)}`);
+  let yields = 0;
+  const asyncTree = await pdfPageCountAsync(treeBytes, {
+    yieldSlice: async () => {
+      yields += 1;
+    },
+  });
+  assert.ok(yields >= 2, `expected chunked yields, got ${yields}`);
+  assert.equal(asyncTree, 42);
+  assert.equal(asyncTree, pdfPageCount(treeBytes));
+
+  // Place `/Type /Pages` so `/Type /Page` ends right on the chunk boundary and `s` starts the next chunk.
+  const pagePad = ' '.repeat(chunk - 20);
+  const pageBytes = latin1(`%PDF-1.7\n<< /Type /Page >>${pagePad}/Type /Pages << /Type /Page >>`);
+  assert.equal(await pdfPageCountAsync(pageBytes, { yieldSlice: async () => {} }), 2);
+  assert.equal(pdfPageCount(pageBytes), 2);
+});
+
+test('pdfPageCount and pdfPageCountAsync match across /Type /Pages and /Count separated past a chunk boundary', async () => {
+  // Separate `/Type /Pages` and `/Count 45` by 300 KiB of `/Kids` entries —
+  // well past both the 256 KiB chunk boundary and any 32 KiB overlap window.
+  const kids = '10 0 R '.repeat(44_000);
+  assert.ok(kids.length > 300 * 1024);
+  const pagesFirst = latin1(`%PDF-1.7\n<< /Type /Pages /Kids [ ${kids} ] /Count 45 >>\n`);
+  const countFirst = latin1(`%PDF-1.7\n<< /Count 45 /Kids [ ${kids} ] /Type /Pages >>\n`);
+
+  assert.equal(pdfPageCount(pagesFirst), 45);
+  assert.equal(await pdfPageCountAsync(pagesFirst, { yieldSlice: async () => {} }), 45);
+  assert.equal(pdfPageCount(countFirst), 45);
+  assert.equal(await pdfPageCountAsync(countFirst, { yieldSlice: async () => {} }), 45);
+  assert.match(
+    attachmentContextNotice([pdf(1, await pdfPageCountAsync(pagesFirst, { yieldSlice: async () => {} }))]),
+    /about 45 pages/
+  );
 });

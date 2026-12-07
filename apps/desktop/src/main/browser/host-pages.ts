@@ -1,6 +1,7 @@
 import type { BrowserWindow, WebContents } from 'electron';
 
 import { DESKTOP_IPC } from '../../shared/contract';
+import type { UserInputReason } from '../host/browser-engine/lease';
 import type { BrowserCommand } from './host-types';
 import type { createBrowserDisplayTextures } from './display-textures';
 import type { createBrowserDisplayTracking } from './display-tracking';
@@ -88,7 +89,7 @@ export function createBrowserHostPages(options: {
   >;
   onGuest?: (guest: WebContents) => void;
   /** Cancel the agent on a page a person took over natively. */
-  interruptForLocal: (command: BrowserCommand) => void;
+  interruptForLocal: (command: BrowserCommand, reason: UserInputReason) => void;
 }) {
   const { window, base } = options;
   const { state, sessions } = base;
@@ -131,16 +132,22 @@ export function createBrowserHostPages(options: {
         shell: window,
         currentGuest: (sessionId) => sessions.currentGuest(sessionId),
         // Native input bypasses browserPageControl, so it takes over from the
-        // agent here, exactly as a relayed local gesture would.
+        // agent here, exactly as a relayed local gesture would. The page
+        // already has the input, so nothing waits on the passkey prompt's return.
         humanInput: (guest, typing) => {
           if (guest.isDestroyed()) return;
           const owner = sessions.sessionIdForGuest(guest) ?? DEFAULT_BROWSER_SESSION_ID;
+          const pageId = state.pageId(guest);
+          userTakesPage(guest);
+          options.interruptForLocal(
+            { action: 'remote_control', session_id: owner, tab: pageId },
+            typing ? 'key' : 'pointer'
+          );
           state.for(guest).userInput = true;
           if (typing) state.for(guest).userEdits = true;
           state.for(guest).actor = 'person';
           state.for(guest).personDialogAnswerAt = undefined;
-          userTakesPage(guest);
-          options.interruptForLocal({ action: 'remote_control', session_id: owner, tab: state.pageId(guest) });
+          return base.cdp.stopDriving(guest);
         },
       })
     : null;

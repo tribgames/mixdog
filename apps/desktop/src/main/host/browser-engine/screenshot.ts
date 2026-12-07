@@ -25,6 +25,8 @@ export const HOST_BROWSER_SCREENSHOT = 'host/browser/screenshot';
 
 /** The largest encoded picture sent inline (128 KiB). */
 export const MAX_INLINE_SCREENSHOT_BYTES = 128 * 1024;
+/** Upper bound for ephemeral `inlineOnly` captures that must never touch the blob store. */
+export const MAX_INLINE_ONLY_SCREENSHOT_BYTES = 4 * 1024 * 1024;
 
 type Screenshots = ReturnType<typeof createBrowserScreenshotService>;
 
@@ -58,7 +60,7 @@ function parseClip(value: unknown): Clip | undefined {
 
 export function registerScreenshot(connection: HostConnection, ctx: EngineContext, host: ScreenshotHost): void {
   registerEngineMethod(connection, ctx, HOST_BROWSER_SCREENSHOT, async (params, signal, page) => {
-    const { format, quality, fullPage, background } = params;
+    const { format, quality, fullPage, background, inlineOnly } = params;
     if (format !== 'jpeg' && format !== 'png') throw invalid('screenshot format must be jpeg or png.');
     if (quality !== undefined && quality !== null && typeof quality !== 'number') {
       throw invalid('screenshot quality must be a number.');
@@ -104,9 +106,13 @@ export function registerScreenshot(connection: HostConnection, ctx: EngineContex
 
     const { bytes, mimeType, width, height } = shot;
     const picture: Omit<HostBrowserScreenshotResult, 'facts'> =
-      bytes.byteLength <= MAX_INLINE_SCREENSHOT_BYTES
-        ? { ...screenshotWireImage(shot), width, height }
-        : { mimeType, width, height, blob: await uploadBlob(connection, bytes, mimeType) };
+      inlineOnly === true
+        ? bytes.byteLength <= MAX_INLINE_ONLY_SCREENSHOT_BYTES
+          ? { ...screenshotWireImage(shot), width, height }
+          : { mimeType, width, height }
+        : bytes.byteLength <= MAX_INLINE_SCREENSHOT_BYTES
+          ? { ...screenshotWireImage(shot), width, height }
+          : { mimeType, width, height, blob: await uploadBlob(connection, bytes, mimeType) };
     // A full page past the image limits arrives scaled down; the core's reply says so.
     const scaled = shot.scaledFrom ? { ...picture, scaledFrom: shot.scaledFrom } : picture;
     return partial ? { ...scaled, partial } : scaled;

@@ -226,18 +226,16 @@ function conversationSurfaceFor(leaf: PaneLeaf, handoff: boolean): ConversationS
 }
 
 function collectConversationLeaves(
-  workspace: Pick<ReturnType<typeof usePaneWorkspace>, 'leaves' | 'restorePending'>,
+  workspace: Pick<ReturnType<typeof usePaneWorkspace>, 'leaves'>,
   handoffs: Iterable<PaneSurfaceSnapshot>,
   previousOwners: readonly ConversationOwner[],
   recentSelections: readonly RecentSelection[],
   retainLimit: number
 ): { conversationLeaves: ConversationSurface[]; recent: RecentSelection[] | null } {
   let nextRecent: RecentSelection[] | null = null;
-  const conversationLeaves: ConversationSurface[] = workspace.restorePending
-    ? []
-    : workspace.leaves
-        .flatMap((leaf) => conversationSurfaceFor(leaf, false))
-        .concat([...handoffs].flatMap((surface) => conversationSurfaceFor(surface.leaf, true)));
+  const conversationLeaves: ConversationSurface[] = workspace.leaves
+    .flatMap((leaf) => conversationSurfaceFor(leaf, false))
+    .concat([...handoffs].flatMap((surface) => conversationSurfaceFor(surface.leaf, true)));
   const representedConversationLeaves = new Set(conversationLeaves.map((entry) => entry.leaf.id));
   for (const owner of previousOwners) {
     if (representedConversationLeaves.has(owner.leafId)) continue;
@@ -262,7 +260,7 @@ function collectConversationLeaves(
     });
     representedConversationLeaves.add(leaf.id);
   }
-  if (retainLimit > 0 && !workspace.restorePending) {
+  if (retainLimit > 0) {
     const recent: RecentSelection[] = conversationLeaves
       .filter((entry) => !entry.handoff)
       .map((entry) => ({ leafId: entry.leaf.id, selectionKey: entry.selectionKey }));
@@ -354,7 +352,7 @@ function assignConversationOwners(
  * in its pane.
  */
 export function usePaneConversationOwners(
-  workspace: Pick<ReturnType<typeof usePaneWorkspace>, 'leaves' | 'restorePending'>,
+  workspace: Pick<ReturnType<typeof usePaneWorkspace>, 'leaves'>,
   paneSurfaceHandoffs: { current: Map<string, PaneSurfaceSnapshot> },
   retainLimit = 0,
   /** A pane keeps showing the conversation it showed until the one it switches to can be shown: every session has an

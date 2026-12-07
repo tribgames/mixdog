@@ -141,6 +141,7 @@ async function mountLifecycle() {
   const openSessionRef = { current: async () => {} };
   const navigationHistory = { current: createNavigationHistory() };
   const resetCalls = [];
+  const splitCalls = [];
 
   let focusedSelection = null;
   let harnessSelection = null;
@@ -153,7 +154,9 @@ async function mountLifecycle() {
       focusedSelection = sel;
     },
     promoteInLeaf: () => {},
-    splitFocused: () => {},
+    splitFocused: (...args) => {
+      splitCalls.push(args);
+    },
   };
 
   function TestHarness() {
@@ -222,6 +225,7 @@ async function mountLifecycle() {
     navigationEpoch,
     viewedSessionRef,
     resetCalls,
+    splitCalls,
     focusedSelection: () => focusedSelection,
     unmount: () =>
       act(async () => {
@@ -289,5 +293,39 @@ test('clearSessionToNewTask creates a draft seeded from the session', async () =
     mounted.hook().clearSessionToNewTask('s1');
   });
   assert.equal(mounted.hook().selection.kind, 'new');
+  await mounted.unmount();
+});
+
+test('Ctrl+\\ does nothing while a modal dialog is open and splits the pane once closed', async () => {
+  const mounted = await mountLifecycle();
+  const dialog = document.createElement('section');
+  dialog.setAttribute('role', 'alertdialog');
+  dialog.setAttribute('aria-modal', 'true');
+  document.body.append(dialog);
+
+  const blocked = new window.KeyboardEvent('keydown', {
+    key: '\\',
+    ctrlKey: true,
+    bubbles: true,
+    cancelable: true,
+  });
+  await act(async () => {
+    window.dispatchEvent(blocked);
+  });
+  assert.equal(mounted.splitCalls.length, 0, 'Ctrl+\\ must not split behind a modal dialog');
+  assert.equal(blocked.defaultPrevented, false);
+
+  dialog.remove();
+  const allowed = new window.KeyboardEvent('keydown', {
+    key: '\\',
+    ctrlKey: true,
+    bubbles: true,
+    cancelable: true,
+  });
+  await act(async () => {
+    window.dispatchEvent(allowed);
+  });
+  assert.equal(mounted.splitCalls.length, 1, 'Ctrl+\\ splits the pane once no dialog is open');
+  assert.equal(allowed.defaultPrevented, true);
   await mounted.unmount();
 });

@@ -19,6 +19,7 @@ const SUMMARY_SCAN_MAX_BYTES = 256 * 1024;
 // Node's uncaught-error report (`TypeError: …`, `Error [ERR_…]: …`), V8's
 // fatal abort and the daemon's own `fatal boot error` log line.
 const STDERR_ERROR_LINE_RE = /\b[A-Z][A-Za-z]*Error\b(?: \[[A-Z0-9_]+\])?:|^Error\b|FATAL ERROR|(?<!non-)\bfatal\b/;
+const trackedCaptures = new WeakMap();
 
 function stamp(ms) {
   const iso = new Date(ms).toISOString();
@@ -173,6 +174,42 @@ function noteReady(capture) {
   persist(capture);
 }
 
+function noteForcedTermination(
+  capture,
+  { by = 'desktop', reason = 'forced termination', killerPid = process.pid } = {}
+) {
+  const { record } = capture;
+  if (record.exitedAt) return false;
+  if (capture.recordPath) {
+    try {
+      const written = JSON.parse(fs.readFileSync(capture.recordPath, 'utf8'));
+      if (written?.daemonExit) record.daemonExit = written.daemonExit;
+      if (written?.exitReason) record.exitReason = written.exitReason;
+      if (written?.exitedAt) return false;
+    } catch {
+      /* no sidecar, or unreadable: the launcher's own view stands */
+    }
+  }
+  const forcedBy = boundedMessage(by || 'desktop');
+  const forcedReason = boundedMessage(reason || 'forced termination');
+  record.forcedTermination = {
+    by: forcedBy,
+    pid: Number.isInteger(killerPid) ? killerPid : null,
+    reason: forcedReason,
+    at: new Date(capture.now()).toISOString(),
+  };
+  record.exitReason = record.exitReason || boundedMessage(`killed by ${forcedBy}: ${forcedReason}`);
+  record.stderrBytes = Math.max(Number(record.stderrBytes) || 0, captureSize(capture));
+  persist(capture);
+  return true;
+}
+
+/** Record an intentional force-kill on a child tracked in this process before terminating it. */
+export function noteChildForcedTermination(child, info) {
+  const capture = child && typeof child === 'object' ? trackedCaptures.get(child) : null;
+  return capture ? noteForcedTermination(capture, info) : false;
+}
+
 function noteExit(capture, { code = null, signal = null } = {}) {
   const { record } = capture;
   closeWriteFd(capture);
@@ -183,11 +220,13 @@ function noteExit(capture, { code = null, signal = null } = {}) {
   record.exitSignal = signal ? String(signal) : null;
   record.uptimeMs = Math.max(0, at - capture.startedAtMs);
   record.stderrBytes = captureSize(capture);
-  // The daemon may have written its own exit block into this sidecar; keep it
+  // The daemon may have written its own exit block into this sidecar, or a
+  // caller may have recorded a forced termination before killing it; keep both
   // (this write replaces the whole document) and never leave a bare exit.
   try {
     const written = JSON.parse(fs.readFileSync(capture.recordPath, 'utf8'));
     if (written?.daemonExit) record.daemonExit = written.daemonExit;
+    if (written?.forcedTermination) record.forcedTermination = written.forcedTermination;
     if (written?.exitReason) record.exitReason = written.exitReason;
   } catch {
     /* no sidecar, or unreadable: the launcher's own view stands */
@@ -197,7 +236,12 @@ function noteExit(capture, { code = null, signal = null } = {}) {
   // A contender that lost the singleton claim exits 0 with nothing to say:
   // keeping a file per losing spawn would bury the boots that do matter.
   const uninteresting =
-    !record.ready && record.exitCode === 0 && record.exitSignal === null && record.stderrBytes === 0 && !record.error;
+    !record.ready &&
+    record.exitCode === 0 &&
+    record.exitSignal === null &&
+    record.stderrBytes === 0 &&
+    !record.error &&
+    !record.forcedTermination;
   if (uninteresting) removeCapture(capture);
   else persist(capture);
   capture.log(
@@ -347,6 +391,7 @@ function trackChild(capture, child, { detached = false, execArgv = [] } = {}) {
   record.pid = Number(child?.pid) || null;
   record.detached = Boolean(detached);
   record.heapFlags = heapFlags(execArgv);
+  if (child && typeof child === 'object') trackedCaptures.set(child, capture);
   // The child holds its own duplicate; the launcher must not keep the file
   // open for its own lifetime.
   closeWriteFd(capture);
@@ -437,6 +482,7 @@ export function beginDaemonSpawnCapture({
     track: (child, options) => trackChild(capture, child, options),
     noteReady: () => noteReady(capture),
     noteReplaced: (pid) => noteReplaced(capture, pid),
+    noteForcedTermination: (info) => noteForcedTermination(capture, info),
     noteExit: (outcome) => noteExit(capture, outcome),
     noteSpawnError: (error) => noteSpawnError(capture, error),
     mirror: () => mirror(capture),

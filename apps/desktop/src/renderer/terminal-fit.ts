@@ -118,7 +118,6 @@ export function applyTerminalActivity(
     releaseRenderer(): void;
     scheduleFit(): void;
     pauseFit(): void;
-    focus(): void;
   }
 ): void {
   if (!active) {
@@ -128,5 +127,4 @@ export function applyTerminalActivity(
   }
   handlers.enableRenderer();
   handlers.scheduleFit();
-  handlers.focus();
 }

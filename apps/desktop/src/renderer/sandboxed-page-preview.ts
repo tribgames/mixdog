@@ -6,6 +6,7 @@
 // srcdoc document inherits the relay page's CSP (no inline script), so that is
 // only the fallback: markup, styles and images render, scripts stay inert.
 import { withHeadScript, withSandboxStorageShim } from '../shared/sandbox-storage-shim';
+import type { VisualizeResourceFailure } from '../shared/visualize';
 import { t } from './i18n';
 import { registerMobileBack } from './mobile-back';
 
@@ -161,7 +162,11 @@ export function loadSandboxedPage(frame: HTMLIFrameElement, page: string, onShow
   };
 }
 
-export function openSandboxedPagePreview(srcdoc: string, title: string): () => void {
+export function openSandboxedPagePreview(
+  srcdoc: string,
+  title: string,
+  resourceFailures?: readonly VisualizeResourceFailure[]
+): () => void {
   const overlay = document.createElement('div');
   overlay.setAttribute('role', 'dialog');
   overlay.setAttribute('aria-label', title);
@@ -180,7 +185,7 @@ export function openSandboxedPagePreview(srcdoc: string, title: string): () => v
   const frame = document.createElement('iframe');
   frame.setAttribute('sandbox', 'allow-scripts');
   frame.setAttribute('referrerpolicy', 'no-referrer');
-  frame.style.cssText = 'flex:1;border:0;width:100%;background:#fff';
+  frame.style.cssText = 'flex:1;min-height:0;border:0;width:100%;background:#fff';
   // Preferred: the relay's /preview-frame page (own CSP, scripts allowed in an
   // opaque origin) receives the document by postMessage once it says it is
   // ready. If it never does (route missing), fall back to a plain srcdoc.
@@ -199,7 +204,37 @@ export function openSandboxedPagePreview(srcdoc: string, title: string): () => v
   close.addEventListener('click', dismiss);
   document.addEventListener('keydown', onKey, true);
   bar.append(label, close);
-  overlay.append(bar, frame);
+  overlay.append(bar);
+  if (resourceFailures?.length) {
+    const notice = document.createElement('div');
+    notice.setAttribute('role', 'status');
+    notice.style.cssText =
+      'flex:0 0 auto;max-height:35%;display:flex;flex-direction:column;overflow:hidden;border-bottom:1px solid #444;background:#1c1c1e;color:#f5f5f5;font:12px/1.4 sans-serif';
+    const heading = document.createElement('div');
+    heading.style.cssText = 'flex:0 0 auto;padding:4px 10px 2px;font-weight:600;color:#ff6b6b';
+    heading.textContent =
+      resourceFailures.length === 1
+        ? t('1 resource failed to load')
+        : t('{{count}} resources failed to load', { count: resourceFailures.length });
+    const list = document.createElement('ul');
+    list.setAttribute('aria-label', t('Failed resources'));
+    list.style.cssText = 'flex:1 1 auto;min-height:0;margin:0;padding:2px 10px 6px;list-style:none;overflow-y:auto';
+    for (const failure of resourceFailures) {
+      const item = document.createElement('li');
+      item.style.cssText = 'display:flex;flex-wrap:wrap;gap:2px 8px;padding:2px 0';
+      const ref = document.createElement('code');
+      ref.style.cssText = 'color:#c8c8cc';
+      ref.textContent = failure.reference;
+      const reason = document.createElement('span');
+      reason.style.cssText = 'flex:1 1 12em;min-width:0;overflow-wrap:anywhere';
+      reason.textContent = failure.reason;
+      item.append(ref, reason);
+      list.append(item);
+    }
+    notice.append(heading, list);
+    overlay.append(notice);
+  }
+  overlay.append(frame);
   document.body.append(overlay);
   return dismiss;
 }

@@ -56,6 +56,7 @@ import {
 } from './browser-viewport-mode';
 import { BrowserZoomPill } from './BrowserZoomPill';
 import { useZoomBarVisible, zoomBarAction } from './zoom-bar-pref';
+import { useSessionTabMode } from './session-tab-mode';
 import { BrowserTabStrip } from './BrowserTabStrip';
 import {
   type BorrowedBrowserTab,
@@ -381,6 +382,8 @@ function DesktopBrowserPane({
   // Header ⋯ menu: everything that is not page navigation lives here.
   const navLayout = browserNavLayout(toolbarWidth, Boolean(desktopApi?.browserProfileImportSources));
   const zoomBarVisible = useZoomBarVisible();
+  // A single tab leaves the pane no main tab to move the page to.
+  const singleTab = useSessionTabMode() === 'single';
   const headerActions = browserHeaderActions({
     currentUrl,
     viewportPresetId,
@@ -396,7 +399,7 @@ function DesktopBrowserPane({
     credentialStatus,
     fillStoredCredential,
     onOpenInMain:
-      mainTab || isRemoteHostRenderer()
+      mainTab || isRemoteHostRenderer() || singleTab
         ? undefined
         : () => requestBrowserInMain({ sessionId, url: currentUrl, title: activeTabTitle }),
     onSignedInSites: desktopApi?.browserSignedInSites ? () => openAuthSettings() : undefined,

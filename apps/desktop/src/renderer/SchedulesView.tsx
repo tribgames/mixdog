@@ -20,9 +20,8 @@ import {
   useAutomationAgents,
   useExecutorAgents,
 } from './automation-agent-picker';
+import { localizeCodedError } from './localized-error';
 import { showDesktopToast, showErrorToast } from './notifications';
-import { scheduleErrorText } from './schedule-error-text';
-import { codedErrorCode } from '../shared/coded-error';
 import { OpenSelect } from './OpenSelect';
 import { timeFormatOptions } from './time-format-preference';
 import { record, rows } from './record-utils';
@@ -587,10 +586,10 @@ export function SchedulesPane({
       void completeMutation('runScheduleNow');
       notifySessionsRefresh();
     } catch (reason) {
-      // A coded refusal is worded by its code; any other failure heads with the run that failed.
+      // A coded refusal is worded by its code; any other failure heads with the run that failed, raw behind details.
+      // Its text is never classified: it quotes the schedule's name, which can read as any cause.
       const scope = `schedule:run:${name}`;
-      if (codedErrorCode(reason)) showDesktopToast(scheduleErrorText(reason), 'error', { scope, headline: true });
-      else showErrorToast(t('Couldn\'t run "{{name}}".', { name }), reason, { scope });
+      showErrorToast(localizeCodedError(reason) || t('Couldn\'t run "{{name}}".', { name }), reason, { scope });
     } finally {
       setRunningName('');
     }

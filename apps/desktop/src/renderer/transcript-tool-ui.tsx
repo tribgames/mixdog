@@ -26,12 +26,29 @@ import React, {
   useRef,
   useContext,
   useState,
+  useSyncExternalStore,
   type ReactNode,
 } from 'react';
 import type { TranscriptItem } from './desktop-types';
 import { BrowserPeekLine, SavedSignInLines, browserOpenedPage } from './browser-peek-line';
-import { TerminalPeekLines } from './terminal-peek-line';
+import {
+  onTerminalCommandAvailabilityChanged,
+  revealSessionTerminalTab,
+  terminalCommandRequestsAvailable,
+} from './terminal-command-request';
+import { getTerminalActivityStates, subscribeTerminalActivity } from './terminal-activity-store';
+import {
+  isLatestTerminalRun,
+  noteTerminalRun,
+  subscribeTerminalRuns,
+  terminalRunState,
+  terminalRunStateLabel,
+  terminalRunsVersion,
+  type TerminalRunState,
+} from './terminal-run-status';
+import { desktopToolActivityTerminalRuns, type ToolActivityTerminalRun } from './transcript-tool-core';
 import { t } from './i18n';
+import { localizeToolHeaderFailure } from './transcript-tool-result';
 import { preloadMarkdownBody } from './markdown-body-loader';
 import { LocalPathMention, openWebLinkInSystemBrowser, webLinkMenu } from './MarkdownLink';
 import {
@@ -52,7 +69,7 @@ import { useClock } from './use-clock';
 import { CodeDiff } from './transcript-diff';
 import { TurnChangesContext, useToolTurn } from './TurnChangesCard';
 import { requestSessionDiffTurn } from './session-diff-focus';
-import { CopyControl } from './transcript-primitives';
+import { CopyControl, TextShimmer } from './transcript-primitives';
 import { StreamingMarkdownFallbackContext } from './StreamingMarkdownBody';
 import {
   capPresentation,
@@ -65,6 +82,7 @@ import {
 import { FullToolOutputButton, useFullToolOutput } from './tool-full-output';
 import { useToolOutputPrefetch } from './tool-output-prefetch';
 import { TranscriptArtifacts } from './transcript-artifacts-ui';
+import { announceDisclosureToggle } from './transcript-disclosure-toggle';
 import { browserPageRequestsAvailable, requestBrowserPage } from './browser-page-request';
 import { useBrowserPageIdentity } from './browser-page-identity';
 import { useLoadableFavicon } from './link-kind-icon';
@@ -175,7 +193,9 @@ function prefersReducedMotion(): boolean {
  *  transitions (incoming live calls) snap immediately without the 2-rAF delay. */
 function useToolActivityDisclosure(
   panelOpen: boolean,
-  shouldAnimateRef?: React.MutableRefObject<boolean>
+  shouldAnimateRef: React.MutableRefObject<boolean>,
+  /** The row the reader toggles: a transcript keeps it where it is on screen while its size lands. */
+  rowRef: React.RefObject<HTMLElement | null>
 ): {
   rendered: boolean;
   expanded: boolean;
@@ -193,6 +213,12 @@ function useToolActivityDisclosure(
   const animateGateRef = useRef(shouldAnimateRef);
   animateGateRef.current = shouldAnimateRef;
   const fallbackTimerRef = useRef<number | null>(null);
+  const toggleLanded = useRef<(() => void) | null>(null);
+  const landToggle = useCallback(() => {
+    const landed = toggleLanded.current;
+    toggleLanded.current = null;
+    landed?.();
+  }, []);
 
   const clearFallbackTimer = useCallback(() => {
     if (fallbackTimerRef.current !== null) {
@@ -206,8 +232,14 @@ function useToolActivityDisclosure(
     previousOpenRef.current = panelOpen;
     clearFallbackTimer();
     const gate = animateGateRef.current;
-    const animate = gate ? gate.current : true;
-    if (gate) gate.current = false;
+    const animate = gate.current;
+    gate.current = false;
+    if (animate) {
+      // Announced before a previous toggle lands, so the transcript holds the row throughout.
+      const previous = toggleLanded.current;
+      toggleLanded.current = announceDisclosureToggle(rowRef.current, panelOpen);
+      previous?.();
+    }
 
     if (prefersReducedMotion() || !animate) {
       setRendered(panelOpen);
@@ -262,9 +294,20 @@ function useToolActivityDisclosure(
     return () => {
       clearFallbackTimer();
     };
-  }, [panelOpen, clearFallbackTimer]);
+  }, [panelOpen, clearFallbackTimer, rowRef]);
 
-  useEffect(() => clearFallbackTimer, [clearFallbackTimer]);
+  // A toggle lands in the commit that leaves its body as it stays: opened in full, or closed and gone.
+  useLayoutEffect(() => {
+    if (!animating && rendered === panelOpen && expanded === panelOpen) landToggle();
+  }, [animating, rendered, expanded, panelOpen, landToggle]);
+
+  useEffect(
+    () => () => {
+      clearFallbackTimer();
+      landToggle();
+    },
+    [clearFallbackTimer, landToggle]
+  );
 
   const onTransitionEnd = useCallback(
     (event: React.TransitionEvent<HTMLElement>) => {
@@ -291,6 +334,29 @@ interface ToolActivityGroupProps {
   /** The turn is still running and ends in this group: its next call lands
    *  here, so the group does not read finished between two calls. */
   running?: boolean;
+  /** Live trailing output reported by the currently running shell call. */
+  liveOutput?: string;
+}
+
+function foldCarriageReturns(line: string): string {
+  if (!line.includes('\r')) return line;
+  const frames = line.split('\r');
+  for (let i = frames.length - 1; i >= 0; i -= 1) {
+    const frame = frames[i];
+    if (frame) return frame;
+  }
+  return '';
+}
+
+/** Keeps at most the last `maxLines` non-trailing-empty lines of live shell output,
+ *  rewriting the current line on lone carriage returns as a terminal does. */
+export function liveTailLines(text: string | undefined, maxLines = 5): string {
+  if (!text || maxLines <= 0) return '';
+  const normalized = text.replace(/\r\n/g, '\n').replace(/\n+$/, '');
+  if (!normalized) return '';
+  const lines = normalized.split('\n');
+  const tail = lines.length > maxLines ? lines.slice(-maxLines) : lines;
+  return tail.map(foldCarriageReturns).join('\n');
 }
 
 /** The live projection rebuilds a group's items array on every tick from the
@@ -299,6 +365,7 @@ function sameToolActivityGroupProps(previous: ToolActivityGroupProps, next: Tool
   if ((previous.disclosureScope ?? '') !== (next.disclosureScope ?? '')) return false;
   if ((previous.turnKey ?? '') !== (next.turnKey ?? '')) return false;
   if (Boolean(previous.running) !== Boolean(next.running)) return false;
+  if ((previous.liveOutput ?? '') !== (next.liveOutput ?? '')) return false;
   if (previous.items === next.items) return true;
   return (
     previous.items.length === next.items.length && previous.items.every((item, index) => item === next.items[index])
@@ -383,6 +450,7 @@ export const ToolActivityGroup = React.memo(function ToolActivityGroup({
   disclosureScope = '',
   turnKey = '',
   running = false,
+  liveOutput,
 }: ToolActivityGroupProps) {
   const { mode, key: viewKey } = useToolActivityView();
   void warmToolMarkdownBody();
@@ -399,7 +467,8 @@ export const ToolActivityGroup = React.memo(function ToolActivityGroup({
     userToggledRef.current = true;
     toggleOpen();
   };
-  const { rendered, expanded, animating, onTransitionEnd } = useToolActivityDisclosure(open, userToggledRef);
+  const groupRef = useRef<HTMLElement | null>(null);
+  const { rendered, expanded, animating, onTransitionEnd } = useToolActivityDisclosure(open, userToggledRef, groupRef);
   const contentId = useId();
   const outcomeUnknown = useToolOutcomeUnknown();
   const pending = items.some((item) => !toolItemDone(item) && !outcomeUnknown(item.id));
@@ -427,7 +496,6 @@ export const ToolActivityGroup = React.memo(function ToolActivityGroup({
   const label = summary || t('Tool use');
   // An older group on a phone holds cut outputs: read them while the reader
   // rests nearby, so opening a call shows its whole output at once.
-  const groupRef = useRef<HTMLElement | null>(null);
   useToolOutputPrefetch(groupRef, disclosureScope, calls);
   // The readout times only work that is running now, so it is absent while
   // the model thinks between calls.
@@ -478,7 +546,13 @@ export const ToolActivityGroup = React.memo(function ToolActivityGroup({
         >
           <div className="tool-activity-reveal-clip">
             <div className="tool-activity-content" id={contentId}>
-              <ToolActivityDetails items={calls} disclosureKey={disclosureKey} mode={mode} scope={disclosureScope} />
+              <ToolActivityDetails
+                items={calls}
+                disclosureKey={disclosureKey}
+                mode={mode}
+                scope={disclosureScope}
+                liveOutput={liveOutput}
+              />
             </div>
           </div>
         </div>
@@ -491,7 +565,6 @@ export const ToolActivityGroup = React.memo(function ToolActivityGroup({
         browserPage && <ToolBrowserPageCard page={browserPage} sessionId={disclosureScope} />
       )}
       <SavedSignInLines items={items} />
-      <TerminalPeekLines items={items} sessionId={disclosureScope} />
       <ToolComputerReadinessCard items={items} taskKey={`${disclosureScope}|${turnKey}`} />
       <TranscriptArtifacts items={items} />
     </article>
@@ -597,13 +670,26 @@ function ToolActivityDetails({
   disclosureKey,
   mode,
   scope,
+  liveOutput,
 }: {
   items: readonly TranscriptItem[];
   disclosureKey: string;
   mode: ToolActivityExpansion;
   scope: string;
+  liveOutput?: string;
 }) {
   const contentId = useId();
+  // Match the group's live shell tail to the latest running shell call when the item carries no per-call tail of its own.
+  let liveShellIndex = -1;
+  if (liveOutput) {
+    for (let i = items.length - 1; i >= 0; i -= 1) {
+      const candidate = items[i];
+      if (!toolItemDone(candidate) && desktopToolActivityCategory(candidate.name, candidate.args) === 'Shell') {
+        liveShellIndex = i;
+        break;
+      }
+    }
+  }
   return (
     <div className="tool-activity-details">
       {items.map((item, index) => {
@@ -616,6 +702,7 @@ function ToolActivityDetails({
             defaultOpen={toolActivityCallExpands(item, mode)}
             contentId={`${contentId}-item-${index}`}
             scope={scope}
+            liveOutput={index === liveShellIndex ? liveOutput : undefined}
           />
         );
       })}
@@ -762,23 +849,90 @@ export function ToolRowOutcome({
   );
 }
 
+/** A `terminal` run's row (option A of the terminal mockup): the verb shines
+ *  while the command runs, "Done" once it ended, and the row ends with the
+ *  state's dot and "View", which opens the dock on the run's tab. */
+function TerminalRunHeader({
+  terminalRun: run,
+  sessionId,
+  ...header
+}: Omit<Parameters<typeof renderToolActivityHeader>[0], 'run'> & {
+  terminalRun: ToolActivityTerminalRun;
+  sessionId: string;
+}) {
+  const available = useSyncExternalStore(
+    onTerminalCommandAvailabilityChanged,
+    terminalCommandRequestsAvailable,
+    terminalCommandRequestsAvailable
+  );
+  useSyncExternalStore(subscribeTerminalRuns, terminalRunsVersion, terminalRunsVersion);
+  const activity = useSyncExternalStore(
+    subscribeTerminalActivity,
+    getTerminalActivityStates,
+    getTerminalActivityStates
+  );
+  const { startedAt } = header;
+  useEffect(() => noteTerminalRun(run.terminalId, run.id, startedAt), [run.terminalId, run.id, startedAt]);
+  if (!sessionId || sessionId === 'new-task' || !available) return renderToolActivityHeader(header);
+  const state = terminalRunState(activity.get(run.terminalId), isLatestTerminalRun(run.terminalId, run.id));
+  return renderToolActivityHeader({
+    ...header,
+    run: {
+      state,
+      end: (
+        <span className="tool-activity-item-end">
+          {state && (
+            <i className={`terminal-run-dot is-${state}`} role="status" aria-label={terminalRunStateLabel(state)} />
+          )}
+          <button
+            type="button"
+            className="tool-activity-item-view"
+            aria-label={t('View terminal: {{command}}', { command: run.command })}
+            onPointerDown={(event) => event.stopPropagation()}
+            onClick={(event) => {
+              event.stopPropagation();
+              revealSessionTerminalTab(sessionId, run.terminalId);
+            }}
+          >
+            {t('View')}
+          </button>
+        </span>
+      ),
+    },
+  });
+}
+
 function renderToolActivityHeader({
   presentation,
   open,
   onToggle,
   contentId,
   startedAt,
+  run,
 }: {
   presentation: ToolActivityPresentation;
   open: boolean;
   onToggle: () => void;
   contentId: string;
   startedAt: number;
+  /** A terminal run's live state and the controls ending its row. */
+  run?: { state: TerminalRunState | null; end: ReactNode };
 }) {
   // The row is a plain container: the disclosure is a stretched sibling
   // button and the file link a separate button, so controls never nest.
   // Clicks on the row's text reach the container and toggle like before.
   const metaLine = presentation.hasDetails ? toolActivityMetaLine(presentation) : '';
+  let outcome: ReactNode;
+  if (run?.state === 'finished') outcome = <span className="tool-activity-item-result">{t('Done')}</span>;
+  else if (run?.state === 'running') outcome = <ToolWorkingStatus startedAt={startedAt} />;
+  else {
+    outcome = (
+      <ToolRowOutcome
+        presentation={presentation}
+        metaBesideVerb={!presentation.hasDetails || !presentation.headerSubject}
+      />
+    );
+  }
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: the stretched sibling button is the keyboard path; this click only widens the target.
     // biome-ignore lint/a11y/useKeyWithClickEvents: same as above.
@@ -803,7 +957,7 @@ function renderToolActivityHeader({
         />
       )}
       <span className="tool-title tool-activity-item-title">
-        <b>{presentation.verb}</b>
+        <b>{run?.state === 'running' ? <TextShimmer text={presentation.verb} /> : presentation.verb}</b>
         {presentation.headerSubject && (
           <small data-kind={presentation.subjectKind}>
             {presentation.subjectIsTarget ? (
@@ -817,10 +971,7 @@ function renderToolActivityHeader({
         )}
       </span>
       <ToolDiffCounts counts={presentation.diffCounts} />
-      <ToolRowOutcome
-        presentation={presentation}
-        metaBesideVerb={!presentation.hasDetails || !presentation.headerSubject}
-      />
+      {outcome}
       {presentation.pending && <ToolWorkingStatus startedAt={startedAt} />}
       {presentation.pending && (
         <span className="sr-only" role="status">
@@ -832,6 +983,7 @@ function renderToolActivityHeader({
           <ChevronRight size={16} />
         </span>
       )}
+      {run?.end}
     </div>
   );
 }
@@ -841,25 +993,39 @@ function renderToolActivityHeader({
 const PREVIEW_CUT_SELECTOR = '.tool-panel:not([data-kind="command"]) > .tool-panel-body, .tool-activity-item-output';
 
 /** A command run: the command sits in its own framed box, highlighted as
- *  shell, and what it printed follows as plain terminal text below the box. */
+ *  shell, and what it printed follows as plain terminal text below the box.
+ *  While running, its last five output lines stream live in the same region. */
 function renderToolActivityTerminal(
   presentation: ToolActivityPresentation,
   outputText = presentation.outputText,
-  full = presentation
+  full = presentation,
+  liveTail = ''
 ) {
+  const shownOutput = outputText || liveTail;
+  const live = !outputText && Boolean(liveTail);
   return (
     <section className="tool-activity-item-section tool-activity-terminal">
-      <ToolPanel kind="command" copyValue={[full.command, full.outputText].filter(Boolean).join('\n\n')}>
+      <ToolPanel kind="command" copyValue={[full.command, full.outputText || liveTail].filter(Boolean).join('\n\n')}>
         <span className="tool-terminal-prompt" aria-hidden="true">
           $
         </span>
         <ToolCommand command={presentation.command} />
       </ToolPanel>
-      {outputText && (
-        <pre className="tool-activity-item-output tool-terminal-output" data-scrollable>
-          {outputText}
-        </pre>
-      )}
+      {shownOutput &&
+        (live ? (
+          <pre
+            className="tool-activity-item-output tool-terminal-output"
+            data-live-tail="true"
+            role="log"
+            aria-label={t('Output')}
+          >
+            {shownOutput}
+          </pre>
+        ) : (
+          <pre className="tool-activity-item-output tool-terminal-output" data-scrollable>
+            {shownOutput}
+          </pre>
+        ))}
     </section>
   );
 }
@@ -1010,7 +1176,8 @@ function renderToolActivityDetails(
   onOpenDiff: (() => void) | null,
   footer: ReactNode,
   mode: ToolActivityPreviewMode | null,
-  richOutput: boolean
+  richOutput: boolean,
+  liveTail = ''
 ) {
   const capped = mode === 'height' ? capPresentation(full) : null;
   const presentation = capped ? capped.view : full;
@@ -1065,7 +1232,7 @@ function renderToolActivityDetails(
         )}
         {(presentation.beforeText || presentation.afterText) && renderToolActivityReplacement(presentation, full)}
         {presentation.fields.length > 0 && !presentation.fieldsInline && renderToolActivityFields(presentation)}
-        {presentation.command && renderToolActivityTerminal(presentation, output.text, full)}
+        {presentation.command && renderToolActivityTerminal(presentation, output.text, full, liveTail)}
         {presentation.outputNote && !(presentation.command && presentation.tone === 'error') && (
           // A failed command's exit already stands on its row.
           <p className="tool-activity-item-note">{presentation.outputNote}</p>
@@ -1159,7 +1326,7 @@ function ToolActivityPreview({
  *  instead of running forever, and is never run again. Unknown is not failed:
  *  the row takes the warning tone. */
 export function outcomeUnknownPresentation(base: ToolActivityPresentation): ToolActivityPresentation {
-  return { ...base, pending: false, tone: 'warning', resultLabel: t('Outcome unknown'), outcomeReason: '' };
+  return { ...base, pending: false, tone: 'warning', resultLabel: t('Interrupted'), outcomeReason: '' };
 }
 
 function ToolActivityItem({
@@ -1168,12 +1335,14 @@ function ToolActivityItem({
   defaultOpen,
   contentId,
   scope,
+  liveOutput,
 }: {
   item: TranscriptItem;
   disclosureKey: string;
   defaultOpen: boolean;
   contentId: string;
   scope: string;
+  liveOutput?: string;
 }) {
   const [open, onToggle, chosen, keepOpen] = useRememberedDisclosure(disclosureKey, defaultOpen);
   const fullOutput = useFullToolOutput(scope, shownItem, open);
@@ -1211,16 +1380,24 @@ function ToolActivityItem({
     userToggledRef.current = true;
     onToggle();
   };
-  const { rendered, expanded, animating, onTransitionEnd } = useToolActivityDisclosure(panelOpen, userToggledRef);
+  const itemRef = useRef<HTMLElement | null>(null);
+  const { rendered, expanded, animating, onTransitionEnd } = useToolActivityDisclosure(
+    panelOpen,
+    userToggledRef,
+    itemRef
+  );
   const copyGate = useMemo(
     () => (fullOutput.copyPending ? { load: fullOutput.load, failed: fullOutput.failed } : null),
     [fullOutput.copyPending, fullOutput.load, fullOutput.failed]
   );
   const resolvedPreview =
     rendered && presentation.hasDetails ? resolveToolActivityPreviewState(presentation, !chosen) : null;
+  const liveTail = presentation.pending && presentation.command ? liveTailLines(item.liveOutput || liveOutput, 5) : '';
+  const terminalRun = useMemo(() => desktopToolActivityTerminalRuns([item], scope)[0], [item, scope]);
 
   return (
     <article
+      ref={itemRef}
       className={`tool-activity-item ${presentation.tone}`}
       data-open={open ? 'true' : 'false'}
       data-expanded={expanded ? 'true' : 'false'}
@@ -1228,13 +1405,25 @@ function ToolActivityItem({
       data-disclosure-animating={animating ? 'true' : undefined}
       onTransitionEnd={onTransitionEnd}
     >
-      {renderToolActivityHeader({
-        presentation,
-        open,
-        onToggle: handleToggle,
-        contentId,
-        startedAt: toolItemStartedAt(item),
-      })}
+      {terminalRun ? (
+        <TerminalRunHeader
+          terminalRun={terminalRun}
+          sessionId={scope}
+          presentation={presentation}
+          open={open}
+          onToggle={handleToggle}
+          contentId={contentId}
+          startedAt={toolItemStartedAt(item)}
+        />
+      ) : (
+        renderToolActivityHeader({
+          presentation,
+          open,
+          onToggle: handleToggle,
+          contentId,
+          startedAt: toolItemStartedAt(item),
+        })
+      )}
       <ToolCopyGateContext.Provider value={copyGate}>
         {resolvedPreview &&
           renderToolActivityDetails(
@@ -1244,7 +1433,8 @@ function ToolActivityItem({
             openDiff,
             <FullToolOutputButton output={fullOutput} />,
             resolvedPreview.mode,
-            resolvedPreview.richOutput
+            resolvedPreview.richOutput,
+            liveTail
           )}
       </ToolCopyGateContext.Provider>
     </article>
@@ -1338,11 +1528,19 @@ export function ToolCard({ item, disclosureScope = '' }: { item: TranscriptItem;
             {model.labelText}
           </b>
         </span>
-        {model.headerFailureText && (
-          <span className={`tool-state ${warning ? 'warning' : 'failed'}`} role="status">
-            {model.headerFailureText}
-          </span>
-        )}
+        {model.headerFailureText &&
+          (() => {
+            const localizedFailure = localizeToolHeaderFailure(model.headerFailure) || t('Failed');
+            return (
+              <span
+                className={`tool-state ${warning ? 'warning' : 'failed'}`}
+                role="status"
+                title={localizedFailure !== model.headerFailureText ? model.headerFailureText : undefined}
+              >
+                {localizedFailure}
+              </span>
+            );
+          })()}
         {!done && (
           <span className="sr-only" role="status">
             {t('Running')}

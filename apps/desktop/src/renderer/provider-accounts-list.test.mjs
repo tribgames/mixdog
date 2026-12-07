@@ -407,11 +407,9 @@ test('a rejected reorder keeps the saved order and displays the failure', async 
     [...document.querySelectorAll('[data-account-id]')].map((row) => row.dataset.accountId),
     ['a', 'b']
   );
-  // An unworded failure heads with the fixed line; its own text is behind Show details.
+  // An unclassified failure reads its own text, never a generic line.
   const notice = document.querySelector('[role="alert"]');
-  assert.match(notice.textContent, /Something went wrong\./);
-  await act(async () => notice.querySelector('[aria-expanded]').click());
-  assert.match(notice.querySelector('.error-notice-details').textContent, /Save failed/);
+  assert.equal(notice.querySelector('.error-notice-copy').textContent, 'Save failed');
 });
 
 test('add account starts a separate login instead of reconnecting the existing credential', async (t) => {

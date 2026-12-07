@@ -4,6 +4,7 @@ import { catalogStorageKey, catalogStorageScope } from './catalog-storage-scope'
 import { isSshConnectionWindow } from './desktop-connection';
 import { requireDesktopProviders } from './desktop-provider-retry';
 import { record, recordOrNull, rows } from './record-utils';
+import { readResolvedEffort } from './model-route-utils';
 import { readEffortAuto } from './route-auto-effort';
 import { invokeOrHeld } from './section-capabilities';
 
@@ -72,6 +73,8 @@ function modelOption(value: unknown): DesktopModelOption | null {
   const provider = String(option.provider || '').trim();
   const model = String(option.model || '').trim();
   if (!provider || !model) return null;
+  const hasResolvedEffort = 'resolvedEffort' in option;
+  const resolvedEffort = readResolvedEffort(option.resolvedEffort);
   return {
     provider,
     model,
@@ -93,6 +96,7 @@ function modelOption(value: unknown): DesktopModelOption | null {
     fastEfforts: stringArray(option.fastEfforts),
     fastPreferred: option.fastPreferred === true,
     ...(typeof option.savedEffort === 'string' ? { savedEffort: option.savedEffort } : {}),
+    ...(hasResolvedEffort ? { resolvedEffort } : {}),
     ...(typeof option.savedFast === 'boolean' ? { savedFast: option.savedFast } : {}),
     ...(readEffortAuto(option.savedEffortAuto) !== undefined
       ? { savedEffortAuto: readEffortAuto(option.savedEffortAuto) }
@@ -102,7 +106,6 @@ function modelOption(value: unknown): DesktopModelOption | null {
       : {}),
     ...(typeof option.savedHidden === 'boolean' ? { savedHidden: option.savedHidden } : {}),
     ...(option.favorite === true ? { favorite: true } : {}),
-    ...(typeof option.defaultEffort === 'string' ? { defaultEffort: option.defaultEffort } : {}),
     ...(typeof option.defaultFast === 'boolean' ? { defaultFast: option.defaultFast } : {}),
     ...(option.autoEffortCapable === true ? { autoEffortCapable: true } : {}),
     ...agentRouteFields(option),

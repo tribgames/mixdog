@@ -89,6 +89,7 @@ function rig() {
     main.isClosed = true;
     main.emit('close');
   };
+  const diags = [];
   const relay = new CorePortRelay({
     endpointFor: async () => [
       { slot: 'primary', url: 'ws://127.0.0.1:1/rpc', token: 't', target: 'local', role: 'main' },
@@ -99,6 +100,7 @@ function rig() {
       return socket;
     },
     createChannel: () => ({ port1: main, port2: renderer }),
+    diagnostic: (event, fields) => diags.push({ event, ...fields }),
     log() {},
   });
   const webContents = Object.assign(new EventEmitter(), {
@@ -125,6 +127,7 @@ function rig() {
       clock: { sleep: () => Promise.resolve() },
       random: () => options.jitterUnit,
       ladder: options.ladder,
+      onDiagnostic: (event, fields) => diags.push({ event, ...fields }),
       health: {
         intervalMs: INTERVAL,
         windowMs: INTERVAL,
@@ -142,7 +145,7 @@ function rig() {
     await settle();
     return client;
   };
-  return { socket, timers, gate, release, coreSends, start, renderer, main };
+  return { socket, timers, gate, release, coreSends, start, renderer, main, diags };
 }
 
 /** Writes of the probe (a `thread/unsubscribe`) on the socket. */
@@ -177,8 +180,18 @@ test("main's dispatch held past the window: no close; released but its socket co
   await r.timers.advance(1);
   assert.equal(
     r.socket.closed?.reason,
-    'window closed the port',
-    'a valid silent window after the receipt ends the link'
+    'core silent',
+    'a valid silent window after the receipt ends the link with the real drop reason'
+  );
+  await settle();
+  assert.ok(
+    r.diags.some((d) => d.event === 'link-silent'),
+    'link-silent reaches the diagnostics sink'
+  );
+  assert.equal(
+    r.diags.find((d) => d.event === 'core-link-close')?.reason,
+    'core silent',
+    'the relay diagnostics log records the real close reason'
   );
   await client.close();
 });
@@ -199,8 +212,8 @@ test('main stalled after the acknowledgement with the barrier pending: no verdic
   await settle();
   assert.equal(
     r.socket.closed?.reason,
-    'window closed the port',
-    'once main settled and nothing came, the verdict follows'
+    'core silent',
+    'once main settled and nothing came, the verdict follows with the real drop reason'
   );
   await client.close();
 });

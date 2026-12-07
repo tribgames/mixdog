@@ -15,6 +15,7 @@ import { dismissShellJobs, useDismissedShellJobs } from './background-jobs-dismi
 import { AgentIslandRow } from './AgentIslandRow';
 import {
   clearableAgentNode,
+  concludedAgentRows,
   dismissFinishedAgentRows,
   hostAgentListing,
   hostDismissListing,
@@ -33,9 +34,9 @@ import {
 } from './agent-activity-model';
 import {
   backgroundJobRows,
+  concludedShellRows,
   listedShellKeys,
   EMPTY_SHELL_ROW_RETENTION,
-  expiredShellRows,
   retainVanishedShellRows,
   shellFinishedLabel,
   type JobKind,
@@ -64,13 +65,14 @@ import { hitRateNote, plainFloorNote } from './usage-stats-model';
 import { useWholeRowList } from './whole-row-list';
 import { usageMoney } from './usage-format';
 import { ShellJobContent, ShellRowButton, useShellStops } from './shell-job-controls';
+import { ShellJobOutputView } from './ShellJobOutputView';
 import { useMobileBack } from './mobile-back';
 import { ComposerIslandContext, type ComposerIslandTab, type IslandSegmentReserves } from './composer-island-state';
 import { rememberedSegmentAdvances, useIslandFit, useIslandSlotPresence } from './composer-island-layout';
-import { desktopHeaderSnapshotsEqual, paneHeaderView } from './desktop-snapshot-store';
+import { desktopJobsSnapshotsEqual, paneJobsView } from './desktop-snapshot-store';
 import { EMPTY_SNAPSHOT } from './desktop-types';
 import { t } from './i18n';
-import { IslandColumnSizer, IslandPanelFoot, IslandPanelHead, TidyButton } from './IslandPanelFoot';
+import { IslandColumnSizer, IslandPanelFoot, IslandPanelHead } from './IslandPanelFoot';
 import { formatWorkClock, formatWorkElapsed } from './transcript-primitives';
 import { MxIcon } from './MxIcon';
 import { defaultSessionLaneStore, useSessionLane } from './session-lane-store';
@@ -365,6 +367,7 @@ export function ShellJobItem({
   releasing,
   onStop,
   onDismiss,
+  onSelect,
 }: {
   row: JobRow;
   clock: number;
@@ -372,12 +375,42 @@ export function ShellJobItem({
   releasing: boolean;
   onStop: ComponentProps<typeof ShellRowButton>['onStop'];
   onDismiss(row: JobRow): void;
+  onSelect?(row: JobRow): void;
 }) {
+  const selectable = Boolean(onSelect && row.taskId);
   return (
-    <li className="composer-island-row" data-finished={row.finished ? 'true' : undefined}>
+    <li
+      className="composer-island-row"
+      data-finished={row.finished ? 'true' : undefined}
+      data-selectable={selectable ? 'true' : undefined}
+      data-shell-task-id={row.taskId || undefined}
+      tabIndex={selectable ? 0 : undefined}
+      role={selectable ? 'button' : undefined}
+      aria-label={selectable ? t('{{command}} output', { command: row.label }) : undefined}
+      onClick={
+        selectable
+          ? (event) => {
+              if (event.target instanceof Element && event.target.closest('button')) return;
+              onSelect?.(row);
+            }
+          : undefined
+      }
+      onKeyDown={
+        selectable
+          ? (event) => {
+              if (event.target !== event.currentTarget) return;
+              if (event.key === 'Enter' || event.key === ' ') {
+                event.preventDefault();
+                onSelect?.(row);
+              }
+            }
+          : undefined
+      }
+    >
       <ShellJobContent row={row} clock={clock} stop={stop} releasing={releasing} />
-      {/* One grid cell for the row's one or two buttons. */}
+      {/* One grid cell for the row's chevron and trailing button(s). */}
       <span className="composer-island-row-actions">
+        {selectable ? <ChevronRight size={14} className="composer-island-shell-chevron" aria-hidden="true" /> : null}
         <ShellRowButton row={row} stop={stop} releasing={releasing} onStop={onStop} onDismiss={onDismiss} />
       </span>
     </li>
@@ -458,14 +491,12 @@ export function AgentsSummary({ usage }: { usage: IslandUsageSummary }) {
 function AgentsPanel({
   sessionId,
   agents,
-  shellKeys,
   usage,
   onClose,
   onOpenSession,
 }: {
   sessionId: string;
   agents: IslandAgentRow[];
-  shellKeys: ReadonlySet<string> | null;
   usage: IslandUsageSummary;
   onClose(): void;
   onOpenSession?(sessionId: string, title: string, ownerSessionId: string): void;
@@ -473,7 +504,6 @@ function AgentsPanel({
   const clock = useClock(true);
   const list = useRef<HTMLDivElement>(null);
   useWholeRowList(list);
-  const clearable = clearableAgents(agents);
   return (
     <section className="composer-island-panel" aria-label={t('Agents')}>
       <IslandPanelHead
@@ -496,18 +526,7 @@ function AgentsPanel({
         sizer={<IslandColumnSizer labels={agentStateLabels()} />}
         onOpenSession={onOpenSession}
       />
-      <IslandPanelFoot
-        end={
-          <TidyButton
-            className="composer-island-button"
-            kind="clear-finished"
-            label={t('Clean up')}
-            description={t('Clear finished')}
-            disabled={clearable.length === 0}
-            onClick={() => clearFinishedAgents(sessionId, agents, shellKeys)}
-          />
-        }
-      >
+      <IslandPanelFoot>
         <AgentsSummary usage={usage} />
       </IslandPanelFoot>
     </section>
@@ -517,24 +536,61 @@ function AgentsPanel({
 function ShellsPanel({
   sessionId,
   shells,
+  selectedJob,
+  onSelectJob,
   onClose,
   onDismiss,
-  onDismissAll,
 }: {
   sessionId: string;
   shells: JobRow[];
+  selectedJob: JobRow | null;
+  onSelectJob(row: JobRow | null): void;
   onClose(): void;
   /** Hides a finished shell row for good. */
   onDismiss(row: JobRow): void;
-  /** Hides every listed finished shell row for good. */
-  onDismissAll(rows: JobRow[]): void;
 }) {
   const clock = useClock(true);
   const list = useRef<HTMLUListElement>(null);
+  const restoreTaskIdRef = useRef<string>('');
   useWholeRowList(list);
   const { stopOf, releasingOf, stop } = useShellStops(sessionId);
+  const activeJob = useMemo(() => {
+    if (!selectedJob) return null;
+    return shells.find((row) => row.taskId && row.taskId === selectedJob.taskId) ?? selectedJob;
+  }, [shells, selectedJob]);
+
+  useEffect(() => {
+    if (activeJob || !restoreTaskIdRef.current) return;
+    const targetId = restoreTaskIdRef.current;
+    restoreTaskIdRef.current = '';
+    const item = Array.from(list.current?.querySelectorAll<HTMLLIElement>('[data-shell-task-id]') ?? []).find(
+      (el) => el.dataset.shellTaskId === targetId
+    );
+    item?.focus();
+  }, [activeJob]);
+
+  if (activeJob) {
+    return (
+      <section className="composer-island-panel composer-island-output-panel" aria-label={t('Output')}>
+        <ShellJobOutputView
+          sessionId={sessionId}
+          row={activeJob}
+          clock={clock}
+          stop={stopOf(activeJob)}
+          releasing={releasingOf(activeJob)}
+          onBack={() => {
+            restoreTaskIdRef.current = activeJob.taskId ?? '';
+            onSelectJob(null);
+            if (shells.length === 0) onClose();
+          }}
+          onStop={stop}
+          onDismiss={onDismiss}
+        />
+      </section>
+    );
+  }
+
   const runningShells = shells.filter((row) => !row.finished).length;
-  const finished = shells.filter((row) => row.finished);
   return (
     <section className="composer-island-panel" aria-label={t('Background tasks')}>
       <IslandPanelHead
@@ -557,23 +613,11 @@ function ShellsPanel({
             releasing={releasingOf(row)}
             onStop={stop}
             onDismiss={onDismiss}
+            onSelect={onSelectJob}
           />
         ))}
         <IslandColumnSizer element="li" labels={shellStateLabels()} />
       </ul>
-      <IslandPanelFoot
-        end={
-          finished.length > 0 ? (
-            <TidyButton
-              className="composer-island-button"
-              kind="close-all"
-              label={t('Clean up')}
-              description={t('Clear ended shells')}
-              onClick={() => onDismissAll(finished)}
-            />
-          ) : undefined
-        }
-      />
     </section>
   );
 }
@@ -600,25 +644,21 @@ function useShellRowsUntilFinished(sessionId: string, hostRows: JobRow[]): JobRo
   return result.rows;
 }
 
-/** Dismisses each cleanly exited shell row SHELL_AUTO_DISMISS_MS after it
- *  finished (after it was first listed, when its finish time is unknown). */
-function useAutoDismissShells(sessionId: string, rows: JobRow[], shellKeys: ReadonlySet<string> | null): void {
-  const seen = useRef({ sessionId, at: new Map<string, number>() });
-  const [tick, setTick] = useState(0);
-  // `tick` re-evaluates once the next row's listing time is over.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: tick is the clock input
+/** Clears each finished shell and settled agent row whose result the core delivered or will never deliver, as their
+ *  own dismiss does, whatever the outcome; a row whose delivery is still coming stays. */
+function useAutoDismissConcluded(
+  sessionId: string,
+  rows: JobRow[],
+  agents: IslandAgentRow[],
+  shellKeys: ReadonlySet<string> | null
+): void {
   useEffect(() => {
-    if (!sessionId) return undefined;
-    if (seen.current.sessionId !== sessionId) seen.current = { sessionId, at: new Map() };
-    const now = Date.now();
-    const at = seen.current.at;
-    for (const row of rows) if (row.finished && !at.has(row.key)) at.set(row.key, now);
-    const { keys, nextAt } = expiredShellRows(rows, now, (row) => at.get(row.key) ?? now);
-    if (keys.length > 0) dismissShellJobs(sessionId, keys, hostDismissListing(sessionId, shellKeys));
-    if (!nextAt) return undefined;
-    const timer = setTimeout(() => setTick((value) => value + 1), Math.max(0, nextAt - now) + 1);
-    return () => clearTimeout(timer);
-  }, [sessionId, rows, shellKeys, tick]);
+    if (!sessionId) return;
+    const shells = concludedShellRows(rows);
+    if (shells.length > 0) dismissShellRows(sessionId, shells, shellKeys);
+    const settled = concludedAgentRows(agents);
+    if (settled.length > 0) clearFinishedAgents(sessionId, settled, shellKeys);
+  }, [sessionId, rows, agents, shellKeys]);
 }
 
 /** The session's agent rows, finished ones included; polls the shared pool
@@ -675,8 +715,8 @@ export function dismissShellRows(sessionId: string, rows: readonly JobRow[], she
  *  view, the shell rows (finished ones until dismissed or auto-dismissed) and
  *  the agent rows. The island and the session panel both read it. */
 export function useSessionJobs(sessionId: string) {
-  const lane = useSessionLane(sessionId, defaultSessionLaneStore, desktopHeaderSnapshotsEqual, Boolean(sessionId));
-  const snapshot = lane ? paneHeaderView(lane) : EMPTY_SNAPSHOT;
+  const lane = useSessionLane(sessionId, defaultSessionLaneStore, desktopJobsSnapshotsEqual, Boolean(sessionId));
+  const snapshot = lane ? paneJobsView(lane) : EMPTY_SNAPSHOT;
   const dismissedShells = useDismissedShellJobs(sessionId);
   const hostJobRows = useMemo(() => backgroundJobRows(snapshot, dismissedShells), [snapshot, dismissedShells]);
   const jobRows = useShellRowsUntilFinished(sessionId, hostJobRows);
@@ -685,7 +725,7 @@ export function useSessionJobs(sessionId: string) {
     () => listedShellKeys(lane, [...backgroundJobRows(snapshot), ...jobRows]),
     [lane, snapshot, jobRows]
   );
-  useAutoDismissShells(sessionId, jobRows, shellKeys);
+  useAutoDismissConcluded(sessionId, jobRows, agentRows, shellKeys);
   const runningShells = jobRows.filter((row) => !row.finished).length;
   const finishedShellCount = jobRows.length - runningShells;
   return {
@@ -995,6 +1035,7 @@ export const ComposerIsland = memo(function ComposerIsland({
   // No branch or worktree switch while anything of the session still works.
   const locked = workBusy || shellCount > 0 || agentRows.some((row) => !row.finished);
   const [expanded, setExpanded] = useState<ComposerIslandTab>('');
+  const [selectedShellJob, setSelectedShellJob] = useState<JobRow | null>(null);
   const toggle = (tab: 'agents' | 'shells') => setExpanded(expanded === tab ? '' : tab);
   const usageSummary = useAgentsUsage({
     sessionId,
@@ -1019,9 +1060,13 @@ export const ComposerIsland = memo(function ComposerIsland({
   // A tab whose content went away closes; a new session starts collapsed.
   useEffect(() => {
     if (expanded === 'agents' && agentRows.length === 0) setExpanded('');
-    if (expanded === 'shells' && shellTotal === 0) setExpanded('');
+    if (expanded === 'shells' && shellTotal === 0 && !selectedShellJob) setExpanded('');
     if (expanded === 'resume' && !quotaResume) setExpanded('');
-  }, [expanded, quotaResume, agentRows.length, shellTotal]);
+  }, [expanded, quotaResume, agentRows.length, shellTotal, selectedShellJob]);
+  // A shell's output is open only inside the shells panel: whatever closes or leaves the panel drops it.
+  useEffect(() => {
+    if (expanded !== 'shells') setSelectedShellJob(null);
+  }, [expanded]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: sessionId is the reset trigger
   useEffect(() => {
     setExpanded('');
@@ -1034,12 +1079,19 @@ export const ComposerIsland = memo(function ComposerIsland({
   else if (expanded) mode = 'panel';
   const resumePanel = mode === 'panel' && expanded === 'resume' && Boolean(quotaResume);
   const agentsPanel = mode === 'panel' && expanded === 'agents' && agentRows.length > 0;
-  const shellsPanel = mode === 'panel' && expanded === 'shells' && shellTotal > 0;
+  const shellsPanel = mode === 'panel' && expanded === 'shells' && (shellTotal > 0 || selectedShellJob !== null);
   const ownPanel = resumePanel || agentsPanel || shellsPanel;
-  useMobileBack(ownPanel, () => setExpanded(''));
+  useMobileBack(ownPanel, () => {
+    if (expanded === 'shells' && selectedShellJob) {
+      setSelectedShellJob(null);
+      if (shellTotal === 0) setExpanded('');
+      return;
+    }
+    setExpanded('');
+  });
   const [reserves] = useState<IslandSegmentReserves>(() => {
     const known = rememberedSegmentAdvances(routeSessionId) ?? carriedAdvances;
-    return { branch: known?.branch ?? 0, files: known?.files ?? 0, git: known?.git ?? 0 };
+    return { branch: known?.branch ?? [], files: known?.files ?? [], git: known?.git ?? [] };
   });
   const context = useMemo(() => ({ expanded, setExpanded, reserves }), [expanded, reserves]);
 
@@ -1089,16 +1141,16 @@ export const ComposerIsland = memo(function ComposerIsland({
               <ShellsPanel
                 sessionId={sessionId}
                 shells={jobRows}
+                selectedJob={selectedShellJob}
+                onSelectJob={setSelectedShellJob}
                 onClose={() => setExpanded('')}
                 onDismiss={(row) => dismissShellRows(sessionId, [row], shellKeys)}
-                onDismissAll={(rows) => dismissShellRows(sessionId, rows, shellKeys)}
               />
             )}
             {agentsPanel && (
               <AgentsPanel
                 sessionId={sessionId}
                 agents={agentRows}
-                shellKeys={shellKeys}
                 usage={usageSummary}
                 onClose={() => setExpanded('')}
                 onOpenSession={

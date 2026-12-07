@@ -7,7 +7,7 @@ import { installTestDom } from '../test-support/test-dom.mjs';
 const { dom } = installTestDom(null, {
   html: '<!doctype html><html><body></body></html>',
   jsdom: { url: 'https://mixdog.test/' },
-  expose: ['HTMLElement'],
+  expose: ['HTMLElement', 'MutationObserver'],
   actEnvironment: false,
 });
 globalThis.React = React;
@@ -27,6 +27,12 @@ function loginFeed() {
     held: { state: null, lost: false },
     readFails: false,
     sections: {
+      subscribe() {
+        return () => {};
+      },
+      async snapshot() {
+        return { status: 'ready', epoch: 0, entries: [] };
+      },
       subscribeLoginUpdated(listener) {
         updates.add(listener);
         return () => updates.delete(listener);
@@ -571,8 +577,11 @@ for (const [variant, enter] of Object.entries(awayVariants)) {
         if (capability === 'beginMcpOAuthLogin') return { flowId: 'f9', state: 'pending', url: 'https://auth.test/x' };
         if (capability === 'completeMcpOAuthLogin') {
           if (args[1] === 'nonsense') {
-            throw new Error(
-              'The pasted sign-in URL is invalid. Paste the full address the browser was redirected to after signing in.'
+            throw Object.assign(
+              new Error(
+                'The pasted sign-in URL is invalid. Paste the full address the browser was redirected to after signing in.'
+              ),
+              { code: 'MCP_INVALID_CALLBACK' }
             );
           }
           return { flowId: 'f9', state: 'complete' };
@@ -617,7 +626,7 @@ for (const [variant, enter] of Object.entries(awayVariants)) {
       assert.deepEqual(calls.at(-1), ['completeMcpOAuthLogin', ['f9', 'nonsense']]);
       const afterPaste = document.querySelector('.settings-oauth-dialog').textContent;
       assert.match(
-        document.querySelector('.settings-oauth-paste-error').textContent,
+        document.querySelector('.settings-oauth-paste-error .error-notice-copy').textContent,
         /^Invalid sign-in address\. Paste the full address you were redirected to after signing in\.$/,
         'the runtime error maps to the friendly sentence'
       );
@@ -637,9 +646,7 @@ for (const [variant, enter] of Object.entries(awayVariants)) {
       await act(async () => {
         document.querySelector('form.settings-oauth-code').requestSubmit();
       });
-      await act(async () => {
-        await sleep(20);
-      });
+      await waitFor(() => calls.filter(([capability]) => capability === 'completeMcpOAuthLogin').length === 2);
       assert.deepEqual(calls.filter(([capability]) => capability === 'completeMcpOAuthLogin').at(-1), [
         'completeMcpOAuthLogin',
         ['f9', 'http://127.0.0.1:1/cb?code=a&state=b'],
@@ -772,9 +779,7 @@ test('the add dialog probes the URL, offers Connect for OAuth servers and saves 
     await act(async () => {
       card.querySelector('.extensions-action').click();
     });
-    await act(async () => {
-      await sleep(5);
-    });
+    await waitFor(() => calls.some(([capability]) => capability === 'beginMcpOAuthLogin'));
     assert.deepEqual(
       calls.slice(1).map(([capability]) => capability),
       ['addMcpServer', 'beginMcpOAuthLogin']
@@ -809,7 +814,10 @@ test('leaving the URL field probes at once, and an unreachable server never bloc
       await sleep(30);
     });
     assert.equal(calls.length, 1, 'probed without waiting out the typing delay');
-    assert.match(document.querySelector('.extensions-mcp-dialog').textContent, /ECONNREFUSED/);
+    const dialog = document.querySelector('.extensions-mcp-dialog');
+    assert.match(dialog.textContent, /Connection failed/);
+    assert.doesNotMatch(dialog.textContent, /ECONNREFUSED/);
+    assert.match(dialog.querySelector('.extensions-note span')?.getAttribute('title') || '', /ECONNREFUSED/);
     assert.equal(document.querySelector('[data-mcp-oauth-probe]'), null);
     await act(async () => {
       document
@@ -921,6 +929,202 @@ test('the local MiMo sign-in names its manual field a redirect URL or code, not 
     const form = document.querySelector('.settings-oauth-dialog form.settings-oauth-code');
     assert.equal(form.querySelector(':scope > b').textContent, 'Sign-in redirect URL or code');
     assert.equal(form.querySelector('input[name="code"]').getAttribute('aria-label'), 'Sign-in redirect URL or code');
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+  }
+});
+
+test('the add dialog displays MCP_PROBE_NO_OAUTH (auth: none + errorCode) in Korean with raw diagnostic title and still saves', async () => {
+  const { readFileSync } = await import('node:fs');
+  const { default: i18n } = await import('../i18n.ts');
+  const { MCP_PROBE_NO_OAUTH } = await import('../../shared/mcp-error-codes.ts');
+  const ko = JSON.parse(readFileSync(new URL('../locales/ko.json', import.meta.url), 'utf8'));
+  i18n.addResourceBundle('ko', 'translation', ko, true, true);
+  await i18n.changeLanguage('ko');
+  const calls = [];
+  const rawProbeError = 'HTTP 401: the server requires authentication but offers no OAuth sign-in';
+  const view = await mountMcp({
+    servers: [],
+    createOpen: true,
+    async run(capability, args) {
+      calls.push([capability, args]);
+      if (capability === 'probeMcpServerAuth') {
+        return { auth: 'none', error: rawProbeError, errorCode: MCP_PROBE_NO_OAUTH };
+      }
+      if (capability === 'addMcpServer') return { name: args[0].name };
+    },
+  });
+  try {
+    await chooseHttp();
+    document.querySelector('[name="mcp-name"]').value = 'private-api';
+    const url = document.querySelector('[name="mcp-url"]');
+    await act(async () => setInput(url, 'https://private.test/mcp'));
+    await act(async () => {
+      url.dispatchEvent(new window.FocusEvent('focusout', { bubbles: true }));
+    });
+    const dialog = document.querySelector('.extensions-mcp-dialog');
+    await waitFor(() => dialog.querySelector('.extensions-note span'));
+    const note = dialog.querySelector('.extensions-note span');
+    assert.ok(note, 'probe notice rendered for auth: none + MCP_PROBE_NO_OAUTH');
+    assert.equal(note.textContent, ko['The server requires authentication but does not support OAuth sign-in.']);
+    assert.doesNotMatch(dialog.textContent, /HTTP 401/);
+    assert.equal(note.getAttribute('title'), rawProbeError);
+    await act(async () => {
+      dialog.querySelector('form').dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }));
+    });
+    assert.equal(calls.at(-1)[0], 'addMcpServer');
+  } finally {
+    await view.cleanup();
+    await i18n.changeLanguage('en');
+  }
+});
+
+test('MCP OAuth dialog preserves codes and raw diagnostics on begin failure, failed flow errorCode, and paste failure', async () => {
+  const { readFileSync } = await import('node:fs');
+  const { default: i18n } = await import('../i18n.ts');
+  const { DesktopToastRegion } = await import('../desktop-toasts.tsx');
+  const { useMcpOAuthLogin } = await import('./mcp-oauth-login.tsx');
+  const { OAuthLoginDialog } = await import('./oauth-login-flow.tsx');
+  const { MCP_LOGIN_NOT_PENDING, MCP_LOGIN_TIMED_OUT, MCP_NO_OAUTH } = await import('../../shared/mcp-error-codes.ts');
+  const ko = JSON.parse(readFileSync(new URL('../locales/ko.json', import.meta.url), 'utf8'));
+  i18n.addResourceBundle('ko', 'translation', ko, true, true);
+  await i18n.changeLanguage('ko');
+
+  const host = document.body.appendChild(document.createElement('main'));
+  const root = createRoot(host);
+  const previousRemote = window.mixdogDesktop?.remoteHost;
+  try {
+    // 1. Begin failure preserves code + raw diagnostic in toast
+    let handle;
+    function Harness({ run }) {
+      handle = useMcpOAuthLogin({ run, refreshExtensions: async () => {} });
+      return React.createElement(
+        React.Fragment,
+        null,
+        React.createElement(DesktopToastRegion, { toasts: [], bridgeError: '', onDismissBridgeError() {} }),
+        handle.dialog
+      );
+    }
+    const beginFailRun = async (capability) => {
+      if (capability === 'beginMcpOAuthLogin') {
+        throw Object.assign(new Error('MCP server "srv" does not use OAuth sign-in'), { code: MCP_NO_OAUTH });
+      }
+      return undefined;
+    };
+    await act(async () => root.render(React.createElement(Harness, { run: beginFailRun })));
+    await act(async () => {
+      await handle.connect('srv');
+    });
+    const toastCopy = document.querySelector('.mx-toast .error-notice-copy')?.textContent ?? '';
+    assert.equal(toastCopy, ko['This server does not use OAuth sign-in.']);
+    assert.doesNotMatch(toastCopy, /does not use OAuth/);
+    await act(async () => document.querySelector('.mx-toast [aria-expanded]')?.click());
+    assert.match(document.querySelector('.mx-toast pre')?.textContent ?? '', /MCP server "srv" does not use OAuth sign-in/);
+    await act(async () => document.querySelector('.mx-toast .error-notice-dismiss')?.click());
+
+    // 2. Failed flow status with sibling errorCode localizes by code and keeps raw diagnostic in details
+    await act(async () =>
+      root.render(
+        React.createElement(OAuthLoginDialog, {
+          id: 'mcp-coded-flow',
+          closeLabel: 'Close',
+          flow: {
+            flowId: 'f-coded',
+            state: 'failed',
+            error: 'MCP OAuth sign-in timed out',
+            errorCode: MCP_LOGIN_TIMED_OUT,
+          },
+          error: '',
+          disabled: false,
+          onClose() {},
+        })
+      )
+    );
+    const flowCopy = document.querySelector('.settings-oauth-dialog .error-notice-copy')?.textContent ?? '';
+    assert.equal(flowCopy, ko['Sign-in timed out. Try again.']);
+    assert.doesNotMatch(flowCopy, /MCP OAuth sign-in timed out/);
+    await act(async () => document.querySelector('.settings-oauth-dialog [aria-expanded]')?.click());
+    assert.match(document.querySelector('.settings-oauth-dialog pre')?.textContent ?? '', /MCP OAuth sign-in timed out/);
+
+    // 3. Remote paste completion failure preserves code + raw diagnostic behind details
+    const { setRemoteHostOpenAccess } = await import('../remote-host-access.ts');
+    const leaveRemote = awayVariants.ssh();
+    setRemoteHostOpenAccess(true);
+    try {
+      const pasteFailRun = async (capability) => {
+        if (capability === 'beginMcpOAuthLogin') {
+          return { flowId: 'f-paste', state: 'pending', url: 'https://auth.test/authorize' };
+        }
+        if (capability === 'completeMcpOAuthLogin') {
+          throw Object.assign(new Error('MCP OAuth sign-in is no longer pending'), { code: MCP_LOGIN_NOT_PENDING });
+        }
+        return { flowId: 'f-paste', state: 'pending' };
+      };
+      await act(async () => root.render(React.createElement(Harness, { run: pasteFailRun })));
+      await act(async () => {
+        await handle.connect('srv');
+      });
+      const pasteInput = document.querySelector('.settings-oauth-dialog form input[name="code"]');
+      assert.ok(pasteInput, 'remote paste field rendered');
+      await act(async () => setInput(pasteInput, 'https://localhost/callback?code=abc'));
+      await act(async () => {
+        document.querySelector('.settings-oauth-dialog form.settings-oauth-code').requestSubmit();
+      });
+      await waitFor(() => document.querySelector('.settings-oauth-paste-error'));
+      const pasteErrorNode = document.querySelector('.settings-oauth-paste-error');
+      assert.ok(pasteErrorNode, 'paste error rendered');
+      assert.equal(
+        pasteErrorNode.querySelector('.error-notice-copy')?.textContent,
+        ko['Sign-in is no longer active. Start again.']
+      );
+      assert.doesNotMatch(pasteErrorNode.querySelector('.error-notice-copy')?.textContent ?? '', /no longer pending/);
+      await act(async () => pasteErrorNode.querySelector('[aria-expanded]')?.click());
+      assert.match(pasteErrorNode.querySelector('pre')?.textContent ?? '', /MCP OAuth sign-in is no longer pending/);
+    } finally {
+      leaveRemote();
+      setRemoteHostOpenAccess(false);
+    }
+  } finally {
+    if (window.mixdogDesktop) window.mixdogDesktop.remoteHost = previousRemote;
+    await act(async () => root.unmount());
+    host.remove();
+    await i18n.changeLanguage('en');
+  }
+});
+
+test('MCP editor Connection row localizes classified error and keeps raw diagnostic reachable in tooltip and details', async () => {
+  const { McpEditorDialog } = await import('./mcp-editor-dialog.tsx');
+  const { MCP_DISABLED } = await import('../../shared/mcp-error-codes.ts');
+  const host = document.body.appendChild(document.createElement('main'));
+  const root = createRoot(host);
+  try {
+    const raw = 'MCP server is disabled: demo';
+    await act(async () =>
+      root.render(
+        React.createElement(McpEditorDialog, {
+          server: {
+            name: 'demo',
+            enabled: true,
+            connected: false,
+            error: Object.assign(new Error(raw), { code: MCP_DISABLED }),
+            config: { type: 'http', url: 'https://demo.example/mcp' },
+          },
+          config: { type: 'http', url: 'https://demo.example/mcp' },
+          existingNames: ['demo'],
+          busy: false,
+          onSave: async () => {},
+          onClose() {},
+        })
+      )
+    );
+    const desc = document.querySelector('.extensions-mcp-dialog .extensions-item small');
+    assert.equal(desc?.textContent, 'This connector or server is turned off.');
+    assert.equal(desc?.getAttribute('title'), raw);
+    const toggle = document.querySelector('.extensions-mcp-dialog [aria-expanded]');
+    assert.ok(toggle, 'Show details toggle rendered for Connection row raw error');
+    await act(async () => toggle.click());
+    assert.match(document.querySelector('.extensions-mcp-dialog pre')?.textContent ?? '', /MCP server is disabled: demo/);
   } finally {
     await act(async () => root.unmount());
     host.remove();

@@ -54,15 +54,13 @@ export function createBrowserRefAccess(host: BrowserRefAccessHost) {
   }
 
   /** Only this read-only preflight may be repeated to recover a stale ref. */
-  async function prepareRef(guest: WebContents, ref: string, signal?: AbortSignal, editable = false): Promise<string> {
-    const connected = await callRef<boolean>(
-      guest,
-      ref,
-      'function() { return Boolean(this && this.isConnected); }',
-      [],
-      signal
-    );
-    if (!connected) throw new Error(`ref ${ref} is stale or detached; take a fresh snapshot`);
+  async function prepareRef(
+    guest: WebContents,
+    ref: string,
+    signal?: AbortSignal,
+    editable = false,
+    expectedElementKey?: string
+  ): Promise<string> {
     if (editable) {
       await waitForBrowserActionable(async () => {
         const error = await callRef<string>(
@@ -75,6 +73,28 @@ export function createBrowserRefAccess(host: BrowserRefAccessHost) {
         if (error === 'stale') throw new Error(`ref ${ref} is stale or detached; take a fresh snapshot`);
         if (error) throw new BrowserActionabilityError(error, 'not-editable');
       }, signal);
+    }
+    // Check node identity LAST so nothing is awaited between this check and the mutation dispatch.
+    if (expectedElementKey) {
+      const check = await callRef<{ connected: boolean; key: string }>(
+        guest,
+        ref,
+        "function() { const reg = typeof globalThis !== 'undefined' && globalThis[Symbol.for('mixdog.approval.nodes')]; return { connected: Boolean(this && this.isConnected), key: (this && this.isConnected && reg && reg.ids && reg.ids.get(this)) || '' }; }",
+        [],
+        signal
+      );
+      if (!check?.connected || !check.key || check.key !== expectedElementKey) {
+        throw new Error('Browser Use approval target changed; nothing was dispatched');
+      }
+    } else {
+      const connected = await callRef<boolean>(
+        guest,
+        ref,
+        'function() { return Boolean(this && this.isConnected); }',
+        [],
+        signal
+      );
+      if (!connected) throw new Error(`ref ${ref} is stale or detached; take a fresh snapshot`);
     }
     return ref;
   }

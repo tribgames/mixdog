@@ -7,7 +7,12 @@ import { SettingsConfirmDialog } from './capability-controls';
 import { ExtensionAction } from './extension-detail';
 import type { LocalProviderActions } from './local-provider-actions';
 import { LocalProviderContext, contextSize } from './local-provider-context';
-import { installationActive, installationPercent, localProviderFileSize } from './local-provider-status';
+import {
+  installationActive,
+  installationPercent,
+  localProviderFileSize,
+  runtimeLineJob,
+} from './local-provider-status';
 
 type Confirmation = Parameters<typeof SettingsConfirmDialog>[0]['options'];
 type Tone = 'ok' | 'warn' | 'danger' | 'muted';
@@ -29,7 +34,7 @@ export function localProviderTableRows(status: RecordValue): LocalProviderTableR
     OPEN_JOB_STATES.includes(String(job.state))
   );
   const rows: LocalProviderTableRow[] = [];
-  const runtime = jobs.find((job) => job.phase === 'runtime');
+  const runtime = jobs.find((job) => job.phase === 'runtime' && !runtimeLineJob(job));
   if (runtime) rows.push({ key: 'runtime', model: null, job: runtime });
   for (const model of models) {
     const own = jobs.filter((job) => job.phase !== 'runtime' && job.modelId === model.id);

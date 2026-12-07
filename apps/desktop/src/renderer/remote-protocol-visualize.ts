@@ -4,7 +4,6 @@ import {
   type VisualizeHostEvent,
   type VisualizeHostState,
   type VisualizeRemoteExport,
-  type VisualizeSessionState,
   VISUALIZE_EXPORT_ID_PREFIX,
   remoteVisualizeState,
   withDeferredInline,
@@ -18,42 +17,6 @@ type Client = ProtocolClient<SessionFold>;
 const read = (host: PhoneProtocolHost, action: string, input: Record<string, unknown> = {}): Promise<any> =>
   rpc(host, 'visualize/command', { action, input });
 
-/** The picture each tab's last forwarded event carried: a change repeats a picture never (every tab's ≤60 KB picture in every publish
- *  made the state the bulk of the traffic; a card keeps the picture it got, one it missed asks for its version's). */
-const digestOf = (text: string): string => {
-  let a = 0xdeadbeef;
-  let b = 0x41c6ce57;
-  for (let i = 0; i < text.length; i++) {
-    const c = text.charCodeAt(i);
-    a = Math.imul(a ^ c, 2654435761);
-    b = Math.imul(b ^ c, 1597334677);
-  }
-  a = Math.imul(a ^ (a >>> 16), 2246822507) ^ Math.imul(b ^ (b >>> 13), 3266489909);
-  b = Math.imul(b ^ (b >>> 16), 2246822507) ^ Math.imul(a ^ (a >>> 13), 3266489909);
-  return `${text.length}:${a >>> 0}:${b >>> 0}`;
-};
-
-/** Holds a digest of each forwarded picture, not the picture; `forget` drops a session's. */
-export function thumbnailRule() {
-  const forwarded = new Map<string, Map<string, string>>();
-  const rule = (state: VisualizeSessionState): VisualizeSessionState => {
-    const next = new Map<string, string>();
-    const before = forwarded.get(state.sessionId);
-    const tabs = state.tabs.map((tab) => {
-      if (!tab.thumbnail) return tab;
-      const digest = digestOf(tab.thumbnail);
-      next.set(tab.id, digest);
-      if (before?.get(tab.id) !== digest) return tab;
-      const { thumbnail: _thumbnail, thumbnailVersion: _version, ...rest } = tab;
-      return rest;
-    });
-    if (next.size) forwarded.set(state.sessionId, next);
-    else forwarded.delete(state.sessionId);
-    return { ...state, tabs };
-  };
-  return Object.assign(rule, { forget: (sessionId: string): void => void forwarded.delete(sessionId) });
-}
-
 const hostState = (value: unknown): VisualizeHostState | null => {
   const state = record(value);
   return typeof state.sessionId === 'string' && state.sessionId && Array.isArray(state.tabs)
@@ -62,10 +25,7 @@ const hostState = (value: unknown): VisualizeHostState | null => {
 };
 
 /** `mirror.apply`: one change of the desktop's, as the client-safe event (null when it names no session and no URL to open). */
-export function remoteVisualizeEvent(
-  value: unknown,
-  withoutRepeatedThumbnails: (state: VisualizeSessionState) => VisualizeSessionState
-): DesktopVisualizeEvent | null {
+export function remoteVisualizeEvent(value: unknown): DesktopVisualizeEvent | null {
   const event = record(value) as Partial<VisualizeHostEvent>;
   const sessionId = typeof event.sessionId === 'string' ? event.sessionId : '';
   if (!sessionId) return null;
@@ -74,7 +34,7 @@ export function remoteVisualizeEvent(
   if (!state && !openUrl) return null;
   return {
     sessionId,
-    ...(state ? { state: withoutRepeatedThumbnails(remoteVisualizeState({ ...state, sessionId })) } : {}),
+    ...(state ? { state: remoteVisualizeState({ ...state, sessionId }) } : {}),
     ...(event.reveal === true ? { reveal: true } : {}),
     ...(event.reveal === true && typeof event.tab === 'string' && event.tab ? { tab: event.tab } : {}),
     ...(state && typeof event.updated === 'string' && event.updated ? { updated: event.updated } : {}),
@@ -179,7 +139,6 @@ function install(host: PhoneProtocolHost): (() => void) | undefined {
   let unwire: (() => void) | undefined;
   const wire = (client: Client): void => {
     unwire?.();
-    const withoutRepeatedThumbnails = thumbnailRule();
     const emit = (event: DesktopVisualizeEvent): void => ctx.fanOut(ctx.visualizeListeners, event);
     const resync = (): void => ctx.requestResync();
     const assemble = createEventAssembler(resync);
@@ -219,20 +178,11 @@ function install(host: PhoneProtocolHost): (() => void) | undefined {
     const offEvents = client.on((incoming) => {
       if (incoming.type !== 'notification') return;
       const { method, params } = incoming.notification as { method: string; params?: unknown };
-      if (method === 'thread/deleted') {
-        const threadId = (params as { threadId?: unknown } | undefined)?.threadId;
-        if (typeof threadId === 'string') withoutRepeatedThumbnails.forget(threadId);
-        return;
-      }
       if (method !== 'visualize/changed') return;
-      const event = remoteVisualizeEvent(assemble(params), withoutRepeatedThumbnails);
+      const event = remoteVisualizeEvent(assemble(params));
       if (event) emit(event);
     });
-    const offLost = client.store.subscribe((change) => {
-      if (change.type === 'subscription' && change.state === 'lost') withoutRepeatedThumbnails.forget(change.feedId);
-    });
     unwire = () => {
-      offLost();
       offStatus();
       offStore();
       offEvents();

@@ -6,7 +6,7 @@ import { errorMessage } from '../editor-pane-session-errors';
 import { t } from '../i18n';
 import { useMobileBack } from '../mobile-back';
 import { scrimDismiss } from '../scrim-dismiss';
-import { describeError, ErrorNotice, errorSummary } from '../ErrorNotice';
+import { describeError, ErrorNotice, errorMessageText, errorSummary } from '../ErrorNotice';
 import {
   connectedProviderEntries,
   customProviderDisplayNames,
@@ -253,7 +253,10 @@ export function ModelManagementPanel({ api, data, snapshot, run, openCategory }:
               <b>{provider.name}</b>
               <small>{provider.kind}</small>
               {provider.catalogError != null && (
-                <small className="model-mgmt-provider-error">
+                <small
+                  className="model-mgmt-provider-error"
+                  title={errorMessageText(provider.catalogError) || undefined}
+                >
                   {reasonSummary(provider.catalogError) ?? errorSummary(provider.catalogError)}
                 </small>
               )}
@@ -551,11 +554,7 @@ export function ModelManagementCard({
               </ActionButton>
             </div>
           )}
-          {error && (
-            <p className="settings-error" role="alert">
-              {error}
-            </p>
-          )}
+          {error ? <ErrorNotice error={error} /> : null}
         </div>
         <footer>
           {changes.length > 0 && (

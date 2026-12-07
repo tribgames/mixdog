@@ -14,9 +14,22 @@ const { MarkdownSessionContext } = await import('./MarkdownLink.tsx');
 const { appendLiveTranscriptRows, projectSettledTranscriptRows } = await import('./transcript-rows.ts');
 const { REVEAL_INTERVAL_MS } = await import('./use-transcript-text-reveal.ts');
 const { STREAM_FADE_DURATION_MS } = await import('./markdown-stream-fade.ts');
+const { preloadMarkdownBody } = await import('./markdown-body-loader.ts');
+const { preloadSyncMarkdownParser } = await import('./markdown-worker-client.ts');
+await preloadMarkdownBody();
+await preloadSyncMarkdownParser();
 const FADE = `${STREAM_FADE_DURATION_MS}ms`;
 
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+let activeMockTimers = null;
+const sleep = async (ms) => {
+  if (!activeMockTimers) {
+    await new Promise((resolve) => setTimeout(resolve, ms));
+    return;
+  }
+  await new Promise((resolve) => setImmediate(resolve));
+  if (ms > 0) activeMockTimers.tick(ms);
+  await new Promise((resolve) => setImmediate(resolve));
+};
 const BIG = '이어지는 긴 문단입니다. '.repeat(60);
 
 /** Wait for the markdown tree of the painted text. */
@@ -60,6 +73,12 @@ const live = (session, id, text, streaming = true, paced = true) => ({
 function installClock(t) {
   let clock = performance.now();
   t.mock.method(performance, 'now', () => clock);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  activeMockTimers = t.mock.timers;
+  t.after(() => {
+    activeMockTimers = null;
+    t.mock.timers.reset();
+  });
   return (ms) => {
     clock += ms;
   };
@@ -69,13 +88,12 @@ const fading = (host) => [...host.querySelectorAll('[data-stream-fade]')];
 const painted = (host) => (host.querySelectorAll('.message.assistant .markdown')[0]?.textContent ?? '').length;
 
 async function pane(t, session) {
-  // The markdown parser loads on first use, in real time.
+  const tick = installClock(t);
   const view = await mountPane(session, [prompt('u1')]);
-  await act(async () => sleep(300));
-  return { view, tick: installClock(t) };
+  return { view, tick };
 }
 
-/** Advance the clock `ms`, then let the step timer (real time) run. */
+/** Advance the clock `ms`, then let the step timer run. */
 async function step(view, tick, ms) {
   tick(ms);
   await act(async () => sleep(40));
@@ -130,7 +148,7 @@ test('coding: the part ending shows the rest at once as one last phrase from the
     'the rest is one element fading from the moment the part ended'
   );
   const paragraph = view.host.querySelector('.markdown p');
-  // The fade timers run in real time.
+  // Advance past the fade timer.
   tick(STREAM_FADE_DURATION_MS);
   await act(async () => sleep(500));
   assert.ok(article().classList.contains('settled'), 'settled as its last fade ended');

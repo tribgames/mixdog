@@ -15,11 +15,11 @@ test('confirmText collapses newlines and truncates long commands to one ~100-cha
 import {
   backgroundJobRows,
   shellCommandTitle,
-  expiredShellRows,
   shellFinishedLabel,
   shellRowAction,
   shellStopOutcome,
 } from './background-jobs-model.ts';
+import { shellJobsStatusEqual } from '../shared/shell-jobs-status.ts';
 import {
   dismissedShellJobs,
   dismissShellJobs,
@@ -76,30 +76,6 @@ test('finished shell labels: exit 0 reads Exited, a stop Stopped, anything else 
   assert.equal(shellFinishedLabel({ status: 'failed', exitCode: 2 }), translate('Failed'));
   assert.equal(shellFinishedLabel({ status: 'completed', exitCode: null }), translate('Failed'));
   assert.equal(shellFinishedLabel({ status: 'failed', exitCode: 0 }), translate('Failed'));
-});
-
-test('only clean exits expire, SHELL_AUTO_DISMISS_MS after they finished (or were first seen)', () => {
-  const row = (key, exitCode, finishedAt, status = 'completed') => ({
-    key,
-    kind: 'shell',
-    label: key,
-    startedAt: 0,
-    finished: true,
-    exitCode,
-    status,
-    finishedAt,
-  });
-  const rows = [
-    { key: 'run', kind: 'shell', label: 'run', startedAt: 0 },
-    row('ok-old', 0, 1_000),
-    row('ok-new', 0, 50_000),
-    row('ok-unknown', 0, 0),
-    row('failed', 2, 1_000, 'failed'),
-    row('stopped', null, 1_000, 'cancelled'),
-  ];
-  const seen = () => 30_000;
-  assert.deepEqual(expiredShellRows(rows, 61_000, seen), { keys: ['ok-old'], nextAt: 90_000 });
-  assert.deepEqual(expiredShellRows(rows, 110_000, seen), { keys: ['ok-old', 'ok-new', 'ok-unknown'], nextAt: 0 });
 });
 
 test("a shell row's title is its first command, quoted text kept whole", () => {
@@ -530,4 +506,26 @@ test('a Stop of a job that had already ended is not a failed stop', () => {
   );
   assert.equal(shellStopOutcome({ stopped: false, error: 'task not found: job_1' }), 'failed');
   assert.equal(shellStopOutcome(undefined), 'failed');
+});
+
+test('finished shell rows pass undeliverable through model and status equality', () => {
+  const baseRow = {
+    taskId: 'job_u',
+    command: 'echo gone',
+    cwd: '',
+    startedAt: 1000,
+    status: 'completed',
+    exitCode: 0,
+    finishedAt: 2000,
+  };
+  const before = { count: 0, elapsedLabel: '', jobs: [], finished: [baseRow] };
+  const after = { count: 0, elapsedLabel: '', jobs: [], finished: [{ ...baseRow, undeliverable: true }] };
+  assert.equal(shellJobsStatusEqual(before, after), false);
+  assert.equal(shellJobsStatusEqual(after, { ...after, finished: [{ ...baseRow, undeliverable: true }] }), true);
+
+  const rowsBefore = backgroundJobRows({ shellJobs: before });
+  const rowsAfter = backgroundJobRows({ shellJobs: after });
+  assert.equal(rowsBefore[0].undeliverable, undefined);
+  assert.equal(rowsAfter[0].undeliverable, true);
+  assert.equal(rowsAfter[0].delivered, undefined);
 });

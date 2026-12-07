@@ -44,13 +44,13 @@ export function parseModelRef(ref: string): ParsedModelRef {
   return { route, effort, fast, effortAuto, modelParameters };
 }
 
-/** Effort picked for a model whose remembered choices it does not offer. */
-const EFFORT_FALLBACK_ORDER = ['high', 'medium', 'low', 'none', 'xhigh', 'max', 'ultra'] as const;
+/** Core default clamping order: `high`, else nearest supported level (ties break lower). */
+const EFFORT_FALLBACK_ORDER = ['high', 'medium', 'xhigh', 'low', 'max', 'minimal', 'ultra', 'none'] as const;
 
-/** Effort for choosing a model in the picker (not for picking an effort). The
- *  effort on screen for the same model wins, then the host's saved effort; the
- *  picker's memory of an earlier pick only follows, since it can predate a
- *  Lead edit made elsewhere. A model offering none falls back to its own list. */
+/** Explicit effort to submit when choosing a model in the picker (not for picking
+ *  an effort). Keeps the effort on screen for the same model, then the host's saved
+ *  effort, then the picker's memory of an earlier pick; returns `undefined` when
+ *  nobody chose a level so the core resolver decides without storing a default. */
 export function effortForModelChoice({
   values,
   sameModel,
@@ -65,21 +65,23 @@ export function effortForModelChoice({
   remembered?: string;
 }): string | undefined {
   const candidates = [sameModel ? current : '', saved, remembered];
-  return (
-    candidates.find((candidate) => candidate && values.includes(candidate)) ||
-    EFFORT_FALLBACK_ORDER.find((value) => values.includes(value)) ||
-    values[0]
-  );
+  return candidates.find((candidate) => candidate && values.includes(candidate)) || undefined;
 }
 
-export function preferredModelEffort(model: DesktopModelOption | undefined): string | undefined {
+/** Display/effective effort for a model when the route carries no explicit choice. */
+export function preferredModelEffort(
+  model: DesktopModelOption | undefined,
+  { includeSaved = true }: { includeSaved?: boolean } = {}
+): string | undefined {
   if (!model?.effortOptions.length) return undefined;
-  return effortForModelChoice({
-    values: model.effortOptions.map((entry) => entry.value),
-    sameModel: false,
-    saved: model.savedEffort,
-    remembered: model.defaultEffort,
-  });
+  const values = model.effortOptions.map((entry) => entry.value);
+  if (includeSaved && model.savedEffort && values.includes(model.savedEffort)) {
+    return model.savedEffort;
+  }
+  if ('resolvedEffort' in model) {
+    return model.resolvedEffort && values.includes(model.resolvedEffort) ? model.resolvedEffort : undefined;
+  }
+  return EFFORT_FALLBACK_ORDER.find((value) => values.includes(value)) || values[0];
 }
 
 export type RouteSpeed = 'standard' | 'fast' | 'ultrafast';
@@ -138,6 +140,11 @@ export function preferredModelParameters(
   );
 }
 
+/** The effort the core resolved for a model: its trimmed name, or null when it names none (null, blank, not text). */
+export function readResolvedEffort(value: unknown): string | null {
+  return (typeof value === 'string' && value.trim()) || null;
+}
+
 export function routeOption(value: UnknownRecord): DesktopModelOption {
   const model = String(value.id || value.model || '');
   const effortOptions = rows(value.effortOptions).flatMap((entry) => {
@@ -146,6 +153,8 @@ export function routeOption(value: UnknownRecord): DesktopModelOption {
     return [{ value: optionValue, label: String(entry.label || optionValue) }];
   });
   const savedEffort = String(value.savedEffort || '');
+  const hasResolvedEffort = 'resolvedEffort' in value;
+  const resolvedEffort = readResolvedEffort(value.resolvedEffort);
   const savedFast = typeof value.savedFast === 'boolean' ? value.savedFast : undefined;
   const savedEffortAuto = readEffortAuto(value.savedEffortAuto);
   const fastCapable = value.fastCapable === true;
@@ -168,10 +177,10 @@ export function routeOption(value: UnknownRecord): DesktopModelOption {
     ...(fastEfforts ? { fastEfforts } : {}),
     fastPreferred: fastCapable && (value.fastPreferred === true || savedFast === true),
     ...(savedEffort ? { savedEffort } : {}),
+    ...(hasResolvedEffort ? { resolvedEffort } : {}),
     ...(savedFast === undefined ? {} : { savedFast }),
     ...(savedEffortAuto === undefined ? {} : { savedEffortAuto }),
     ...(value.supportsVision === true ? { supportsVision: true } : {}),
-    ...(value.defaultEffort ? { defaultEffort: String(value.defaultEffort) } : {}),
     ...(value.defaultFast === true ? { defaultFast: true } : {}),
     ...(value.autoEffortCapable === true ? { autoEffortCapable: true } : {}),
     ...agentRouteFields(value),

@@ -17,8 +17,7 @@ import { stripRoutineTriggerHeader } from '../shared/core-src/runtime/shared/rou
 import { OPEN_AGENT_PANEL_EVENT, setAgentPanelTab } from './agent-panel-tab';
 import { OPEN_TASK_SESSION_EVENT } from './agent-task-events';
 import type { TranscriptItem } from './desktop-types';
-import { showDesktopToast } from './desktop-toasts';
-import { errorMessageText } from './ErrorNotice';
+import { showLocalizedErrorToast } from './desktop-toasts';
 import { t, uiFormatLocale } from './i18n';
 import { timeFormatOptions } from './time-format-preference';
 import MarkdownBody from './MarkdownBody';
@@ -134,7 +133,7 @@ type RoutineCapabilityRequest = Parameters<NonNullable<NonNullable<Window['mixdo
 function invokeRoutineCapability(capability: string, args: unknown[]): void {
   void Promise.resolve(
     window.mixdogDesktop?.invokeCapability?.({ capability, args } as RoutineCapabilityRequest)
-  ).catch((error: unknown) => showDesktopToast(errorMessageText(error), 'error'));
+  ).catch((error: unknown) => showLocalizedErrorToast(error));
 }
 
 export function AgentRoutineCard({ runs, sessionId }: { runs: readonly TranscriptItem[]; sessionId: string }) {

@@ -118,6 +118,31 @@ test('nested creation reveals every folder it introduced', () => {
   });
 });
 
+test('move transfers route through moveEntry instead of raw moveProjectEntry so open tabs stay synced', async () => {
+  const rawMoves = [];
+  const routedMoves = [];
+  const result = await transferExplorerEntries({
+    api: {
+      moveProjectEntry: async (...args) => void rawMoves.push(args),
+    },
+    projectPath,
+    rels: ['dirty.ts', 'clean.ts'],
+    targetDirRel: 'lib',
+    copy: false,
+    moveEntry: async (project, rel, targetDir) => {
+      routedMoves.push([project, rel, targetDir]);
+      if (rel === 'dirty.ts') throw new Error('Save or revert dirty.ts before moving it.');
+    },
+  });
+  assert.deepEqual(rawMoves, [], 'raw moveProjectEntry is bypassed when moveEntry is supplied');
+  assert.deepEqual(routedMoves, [
+    [projectPath, 'dirty.ts', 'lib'],
+    [projectPath, 'clean.ts', 'lib'],
+  ]);
+  assert.deepEqual(result.failed, ['dirty.ts']);
+  assert.match(errorMessage(result.firstError), /dirty\.ts/);
+});
+
 test('failure text keeps the message the file bridge sent', () => {
   const message = "EPERM: operation not permitted, unlink 'C:/demo/a.txt'";
   assert.equal(errorMessage(new Error(message)), message);

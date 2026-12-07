@@ -758,10 +758,12 @@ test('a failing Web Crypto digest falls back and never surfaces as an unhandled 
   }
 });
 
-test('submission hook refuses to send while an attachment is still loading and keeps the draft', async () => {
+test('a send pressed while an attachment is still loading is handed back to the composer, with no error', async () => {
   let current;
-  let submitted = 0;
+  const submitted = [];
   const errors = [];
+  const deferred = [];
+  const settled = [];
   const pendingLoads = { current: 1 };
   function Harness() {
     const [draft, setDraft] = useState('look at this');
@@ -782,6 +784,7 @@ test('submission hook refuses to send while an attachment is still loading and k
         draftRef,
         attachmentsRef: useRef([]),
         pendingLoads,
+        deferUntilLoaded: (...args) => deferred.push(args),
         transitioningRef: useRef(false),
         composingRef: useRef(false),
         submittingRef: useRef(false),
@@ -792,14 +795,14 @@ test('submission hook refuses to send while an attachment is still loading and k
         setSubmitting,
         setSubmissionRecoveryVersion,
         clearNotice() {},
-        setAttachmentError: (message) => errors.push(message),
+        setAttachmentError: (message) => message && errors.push(message),
         removeAttachments() {},
         mergeRestoredAttachments: (_attachments, text) => text,
         restoredAttachments: (_value, text) => ({ attachments: [], text }),
         executeSlash: async () => true,
         rememberPrompt() {},
-        submit: async () => {
-          submitted += 1;
+        submit: async (content, options) => {
+          submitted.push({ content, options });
           return true;
         },
         abort: async () => ({}),
@@ -810,19 +813,15 @@ test('submission hook refuses to send while an attachment is still loading and k
   const mounted = mountHarness(Harness, {});
   try {
     await mounted.render({});
+    const take = { draft: 'look at this and that', settle: (sent) => settled.push(sent), cancelled: () => false };
     await act(async () => {
-      await current.send();
+      await current.send('', 'voice-submit', take);
     });
-    assert.equal(submitted, 0);
+    assert.deepEqual(submitted, []);
+    assert.deepEqual(errors, []);
+    assert.deepEqual(settled, [false], "the take's words land in the editor");
+    assert.deepEqual(deferred, [['', 'voice-submit']]);
     assert.equal(current.draft, 'look at this');
-    assert.match(errors.join('\n'), /Attachments are still loading/);
-
-    pendingLoads.current = 0;
-    await act(async () => {
-      await current.send();
-    });
-    assert.equal(submitted, 1);
-    assert.equal(current.draft, '');
   } finally {
     await mounted.cleanup();
   }

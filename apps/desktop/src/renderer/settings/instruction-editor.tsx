@@ -2,6 +2,7 @@ import { ArrowLeft } from 'lucide-react';
 import { type ReactNode, useEffect, useState } from 'react';
 
 import { errorMessage } from '../editor-pane-session-errors';
+import { showLocalizedErrorToast } from '../desktop-toasts';
 import { t } from '../i18n';
 import { registerMobileBack } from '../mobile-back';
 import { ActionButton, Group, ResourceRow } from './capability-controls';
@@ -88,7 +89,7 @@ export function useInstructionEditor({ data, pending, run, confirm, notice }: Pa
     } catch (reason) {
       const message = errorMessage(reason);
       if (!/INSTRUCTION_FILE_CONFLICT/.test(message)) {
-        notice(message, 'warn');
+        showLocalizedErrorToast(reason, { scope: 'instruction-editor' });
         return;
       }
       adopt(await run<InstructionFile>('getInstructionFile', [item.group, item.id], 'instruction-reload', false, true));

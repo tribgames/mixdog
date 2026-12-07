@@ -86,6 +86,24 @@ test('an agent chat learns a blank tool round as 0px; a coding list does not inh
   await coding.unmount();
 });
 
+test('an agent chat estimates a tool round it has never measured at 0px, at any width', async () => {
+  const agent = await mountEstimates([tools(11), tools(12)], 'agent');
+  assert.equal(agent.estimates.estimateRow(0), 0, 'before any round of this shape was measured');
+  agent.estimates.timelineWidth.current = 512;
+  assert.equal(agent.estimates.estimateRow(1), 0, 'and at a width no row was measured at');
+  await agent.unmount();
+});
+
+test('an agent chat estimates a tool round measured with a card under it at that height, not 0px', async () => {
+  const first = await mountEstimates([tools(21)], 'agent');
+  assert.equal(first.estimates.estimateRow(0), 0);
+  assert.equal(first.measure(0, false, 132), 132);
+  await first.unmount();
+  const reopened = await mountEstimates([tools(21)], 'agent');
+  assert.equal(reopened.estimates.estimateRow(0), 132);
+  await reopened.unmount();
+});
+
 test('a room’s live band starts empty; a bot chat’s starts as its typing bubble', async () => {
   const thinking = { _tag: 'Thinking', key: 'est:think', turnKey: 't', active: true };
   // Nobody types in a room until its supervisor picks a member: estimated at

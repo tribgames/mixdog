@@ -24,10 +24,9 @@ import {
   serverNameOf,
 } from '../connectors-model';
 import { useDreaminaConnector } from '../dreamina-connector';
-import { errorMessage } from '../editor-pane-session-errors';
 import { usesGoogleOwnKey } from '../google-own-key';
 import { t } from '../i18n';
-import { showDesktopToast } from '../notifications';
+import { showDesktopToast, showLocalizedErrorToast } from '../notifications';
 import { record } from '../record-utils';
 import { useRemoteHostOpenAccess } from '../remote-host-access';
 import { SidebarLoadingDialog } from '../sidebar-dialog';
@@ -153,7 +152,7 @@ export function ConnectorsPanel(context: PanelContext) {
     // A new account has no client of its own yet.
     if (ownClientNeeded(entry, null)) return askOwnClient(entry);
     connectCatalogConnector(entry, '', null, { add: true }).catch((reason) =>
-      showDesktopToast(errorMessage(reason), 'error')
+      showLocalizedErrorToast(reason, { fallback: t("Couldn't connect {{name}}.", { name: entry.name }) })
     );
   };
   const connectCatalog = (entry: ConnectorCatalogEntry, server: Row | null = null) => {
@@ -162,7 +161,9 @@ export function ConnectorsPanel(context: PanelContext) {
     // Gmail is app-password only: an app-password server is reconnected, else a new account is added.
     if (entry.id === 'gmail') return openAppPassword(entry, appPasswordAccount(server) ? server : null);
     if (ownClientNeeded(entry, server)) return askOwnClient();
-    connectCatalogConnector(entry).catch((reason) => showDesktopToast(errorMessage(reason), 'error'));
+    connectCatalogConnector(entry).catch((reason) =>
+      showLocalizedErrorToast(reason, { fallback: t("Couldn't connect {{name}}.", { name: entry.name }) })
+    );
   };
   const openEditor = (name: string) => {
     if (editLocked) return lockedToast();
@@ -185,7 +186,9 @@ export function ConnectorsPanel(context: PanelContext) {
     setDetail(null);
     disconnectConnector(String(server.name), title, catalog, (capability, args) =>
       run(capability, args, capability, true, false, 'throw')
-    ).catch((reason) => showDesktopToast(errorMessage(reason), 'error'));
+    ).catch((reason) =>
+      showLocalizedErrorToast(reason, { fallback: t("Couldn't disconnect {{name}}.", { name: title }) })
+    );
   };
   // biome-ignore lint/correctness/useExhaustiveDependencies: the header's + opens the add dialog; nothing else does.
   useEffect(() => {

@@ -65,7 +65,8 @@
   height: 26px;
   margin-top: 4px;
   padding: 0 4px 0 9px;
-  border-radius: 13px;
+  /* The composer's 16px card corner at this scale, not a pill. */
+  border-radius: 10px;
   background: var(--mx-composer-surface);
 }
 .csp-input {
@@ -74,7 +75,7 @@
 .csp-card {
   margin-top: 4px;
   padding: 0 4px;
-  border-radius: 13px;
+  border-radius: 8px;
   background: var(--mx-composer-surface);
 }
 .csp-band {
@@ -108,8 +109,10 @@
   width: 16px;
   height: 16px;
   border-radius: 50%;
-  background: color-mix(in srgb, var(--mx-text) 14%, transparent);
-  color: var(--mx-text);
+  /* The send disc of an empty composer: the ink disc, disabled. */
+  background: var(--mx-text);
+  color: var(--mx-workspace-sheet);
+  opacity: var(--mx-op-disabled);
   font-size: 9px;
   font-weight: 700;
 }
@@ -121,9 +124,6 @@ html[data-mixdog-mobile-tabs] .csp {
 html[data-mixdog-mobile-tabs] .csp-send {
   font-size: var(--mx-font-micro);
 }
-.csp-mic {
-  flex: none;
-}
 .csp-gauge {
   flex: none;
   width: 9px;
@@ -133,18 +133,22 @@ html[data-mixdog-mobile-tabs] .csp-send {
   border-radius: 50%;
 }
 .csp-model {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 0.25em;
   padding: 0 3px;
   color: var(--mx-text);
-  font-weight: 600;
 }
 .csp-effort {
   color: var(--mx-text-muted);
   font-weight: 400;
 }
+/* One line in every style and locale: a readout too long for the frame is
+   cut, so the preview's height never changes. */
 .csp-line,
 .csp-under {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
   gap: 4px;
   min-height: 20px;
@@ -157,7 +161,20 @@ html[data-mixdog-mobile-tabs] .csp-send {
   justify-content: center;
 }
 .csp-usage {
+  min-width: 0;
+  overflow: hidden;
   color: var(--mx-text-faint);
+  text-overflow: ellipsis;
+}
+.csp-usage-item + .csp-usage-item {
+  margin-left: 4px;
+}
+.csp-usage-item > svg {
+  margin-right: 2px;
+  vertical-align: -1px;
+}
+.csp-usage-sep {
+  margin-left: 3px;
 }
 .csp-controls,
 .csp-under > .csp-route {
@@ -165,6 +182,7 @@ html[data-mixdog-mobile-tabs] .csp-send {
 }
 .csp-controls {
   display: flex;
+  flex: none;
   align-items: center;
 }
 .csp-route {

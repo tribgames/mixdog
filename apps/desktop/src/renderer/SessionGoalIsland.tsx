@@ -2,6 +2,7 @@ import { Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState 
 
 import { liveAgentRows } from './AgentActivityPane';
 import type { GoalSnapshot, Snapshot, TodoSnapshot, TodoStatus, TodoTask } from './desktop-types';
+import { errorMessageText, errorSummary, WordedError } from './ErrorNotice';
 import { t } from './i18n';
 import { StepRing } from './AgentTodoMark';
 import { MxIcon } from './MxIcon';
@@ -467,7 +468,7 @@ export function useSessionGoal(snapshot: Snapshot) {
   const active = goal?.status === 'active';
   const clock = useClock(active);
   const [pending, setPending] = useState(false);
-  const [error, setError] = useState('');
+  const [error, setError] = useState<unknown>('');
   const sessionId = String(snapshot.sessionId || '');
   const { agentWorkers, agentJobs } = snapshot;
   const agentWorking = useMemo(
@@ -494,10 +495,10 @@ export function useSessionGoal(snapshot: Snapshot) {
         capability: 'goalControl',
         args: [{ action, expectedGoalId: goal.id, ...values }],
       });
-      if (result?.value?.ok !== true) throw new Error(t('Goal could not be updated.'));
+      if (result?.value?.ok !== true) throw new WordedError(t('Goal could not be updated.'));
       return true;
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : String(reason));
+      setError(reason);
       return false;
     } finally {
       setPending(false);
@@ -754,8 +755,13 @@ export function SessionGoalIsland({ snapshot }: { snapshot: Snapshot }) {
                     )}
                   </div>
                   {error ? (
-                    <p role="alert" className="session-goal-note" data-tone="error">
-                      {error}
+                    <p
+                      role="alert"
+                      className="session-goal-note"
+                      data-tone="error"
+                      title={error instanceof WordedError ? undefined : errorMessageText(error) || undefined}
+                    >
+                      {errorSummary(error)}
                     </p>
                   ) : goal.blocker ? (
                     <p className="session-goal-note" data-tone={noteTone}>

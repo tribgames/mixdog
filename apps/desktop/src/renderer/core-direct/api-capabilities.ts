@@ -9,6 +9,8 @@ import type {
 import type { DesktopHostExtras, DirectKey } from '../../shared/desktop-api-split.ts';
 
 import { withSectionCapabilities } from '../../main/protocol/section-capability-lane.ts';
+import { VALUE_ONLY_CAPABILITIES } from '../../shared/core-lanes/capability-route.ts';
+import { withVoiceTakeId } from '../../shared/voice-take.ts';
 import { sessionLanesOf } from './api-sessions.ts';
 import { firstPcCoreOpen, windowOfReply } from './client.ts';
 import type { DirectContext } from './context.ts';
@@ -39,6 +41,8 @@ const LEAD_FACE_CAPABILITIES: ReadonlySet<string> = new Set(['setLeadAppearance'
 
 const turnsOnAllowAllActions = (capability: string, args: readonly unknown[] = []): boolean =>
   capability === 'setDeveloperOption' && args[0] === 'allowAllActions' && args[1] === true;
+
+const abortError = (): DOMException => new DOMException('The operation was aborted.', 'AbortError');
 
 const hostOfWindow = (): CapabilitiesHost | undefined =>
   (globalThis as { mixdogDesktopHost?: CapabilitiesHost }).mixdogDesktopHost;
@@ -88,30 +92,71 @@ export function createCapabilitiesApi(
   };
 
   return {
-    invokeCapability<T = unknown>(request: DesktopCapabilityRequest): Promise<DesktopCapabilityResult<T>> {
-      return withDirectErrors(
-        (async (): Promise<DesktopCapabilityResult<T>> => {
-          const { capability, args, sessionId } = request;
-          await whoseWindowKnown();
-          if (onServer()) {
-            const quota = (await hostBridge().invokePcQuotaCapability(request)) as DesktopCapabilityResult<T> | null;
-            if (quota) return quota;
-          }
-          // Turning on "Allow all actions" is the person's, confirmed in the main process under the human-only lock; the
-          // host writes it only once confirmed and answers the developer settings either way.
-          if (turnsOnAllowAllActions(capability, args)) {
-            return (await hostBridge().enableAllowAllActions()) as DesktopCapabilityResult<T>;
-          }
-          const result = await lane.invoke<T>(capability, args, sessionId);
-          if (result?.snapshot !== undefined) lastSnapshot = result.snapshot;
-          if (SIGN_IN_CAPABILITIES.has(capability)) {
-            const host = options.host ?? hostOfWindow();
-            host?.observeSignIn(capability, args ?? [], result?.value);
-          }
-          if (LEAD_FACE_CAPABILITIES.has(capability)) notifySettingsChanged();
-          return result;
-        })()
-      );
+    invokeCapability<T = unknown>(
+      request: DesktopCapabilityRequest,
+      callOptions?: { signal?: AbortSignal }
+    ): Promise<DesktopCapabilityResult<T>> {
+      const signal = callOptions?.signal;
+      const run = (async (): Promise<DesktopCapabilityResult<T>> => {
+        if (signal?.aborted) throw abortError();
+        const { capability, args, sessionId } = request;
+        await whoseWindowKnown();
+        if (signal?.aborted) throw abortError();
+        if (onServer()) {
+          const quota = (await hostBridge().invokePcQuotaCapability(request)) as DesktopCapabilityResult<T> | null;
+          if (quota) return quota;
+        }
+        // Turning on "Allow all actions" is the person's, confirmed in the main process under the human-only lock; the
+        // host writes it only once confirmed and answers the developer settings either way.
+        if (turnsOnAllowAllActions(capability, args)) {
+          return (await hostBridge().enableAllowAllActions()) as DesktopCapabilityResult<T>;
+        }
+        const prepared = capability === 'transcribeAudio' ? withVoiceTakeId(args) : { args };
+        const callArgs = prepared.args;
+        const takeId = prepared.takeId;
+        const invoke = () =>
+          VALUE_ONLY_CAPABILITIES.has(capability)
+            ? (lane.invokeValue<T>(capability, callArgs, sessionId) as Promise<DesktopCapabilityResult<T>>)
+            : lane.invoke<T>(capability, callArgs, sessionId);
+        let result: DesktopCapabilityResult<T>;
+        if (capability === 'transcribeAudio' && signal) {
+          result = await new Promise<DesktopCapabilityResult<T>>((resolve, reject) => {
+            const onAbort = (): void => {
+              try {
+                connection.notify('voice/transcription/cancel', takeId ? { takeId } : {});
+              } catch {
+                // Disconnected: closing the socket already cancels the server call.
+              }
+              reject(abortError());
+            };
+            if (signal.aborted) {
+              onAbort();
+              return;
+            }
+            signal.addEventListener('abort', onAbort, { once: true });
+            invoke().then(
+              (value) => {
+                signal.removeEventListener('abort', onAbort);
+                resolve(value);
+              },
+              (reason) => {
+                signal.removeEventListener('abort', onAbort);
+                reject(reason);
+              }
+            );
+          });
+        } else {
+          result = await invoke();
+        }
+        if (result?.snapshot !== undefined) lastSnapshot = result.snapshot;
+        if (SIGN_IN_CAPABILITIES.has(capability)) {
+          const host = options.host ?? hostOfWindow();
+          host?.observeSignIn(capability, args ?? [], result?.value);
+        }
+        if (LEAD_FACE_CAPABILITIES.has(capability)) notifySettingsChanged();
+        return result;
+      })();
+      return withDirectErrors(run);
     },
     readCapabilities(requests: DesktopCapabilityReadRequest[]): Promise<DesktopCapabilityReadResult[]> {
       return withDirectErrors(

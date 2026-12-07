@@ -1,6 +1,7 @@
 import type { WebContents } from 'electron';
 import { validateBrowserToolArgs } from '../../shared/core-src/runtime/browser-bridge/action-schema.mjs';
 import { bridgeDiscoveryDirectory } from '../bridge/discovery-file';
+import { createBrowserBridgeForward, type CoreRequest } from './bridge-forward';
 import { BrowserBridgeServer } from './bridge-server';
 import type { BrowserCommand } from './host-types';
 import { assertBrowserTaskCleanupContext, pendingSessionWork } from './host-policy';
@@ -11,7 +12,7 @@ import { redactBrowserText } from './redaction';
 import { browserSessionId } from './session-registry';
 
 /** The runtime-only handoff facts (browser-bridge client.mjs browserHandoffPage). */
-const HANDOFF_PAGE_ACTIONS = new Set(['secret_bind', 'login_accounts', 'page_url']);
+const HANDOFF_PAGE_ACTIONS = new Set(['secret_bind', 'login_accounts', 'page_url', 'page_card']);
 
 /** The one place browser results leave the desktop for the runtime: whatever
  *  the host filled into a page this session (a password, a one-time code, an
@@ -47,8 +48,7 @@ export interface BrowserCommandRunnerOptions {
   execute: (command: BrowserCommand, signal: AbortSignal) => Promise<unknown>;
   /** Close a finished turn's temporary pages; returns how many closed. */
   finishTurn: (sessionId: string, turnId: number, options: { aborted: boolean }) => number;
-  /** The session ran a turn or command: its pages belong to a live turn
-   *  (`turnId` 0: a command with no turn id). */
+  /** The session's turn is live (positive turn id only). */
   beginTurn: (sessionId: string, turnId: number) => void;
   /** The core's two-phase secret fill (host/browser/command `secret_precheck` / `secret_fill`). */
   secretFill: {
@@ -113,19 +113,38 @@ export function createBrowserCommandRunner(options: BrowserCommandRunnerOptions)
         // Runtime-only lifecycle messages: deliberately absent from tool schemas.
         if (command.action === 'begin_turn') {
           assertBrowserTaskCleanupContext(session_id, turn_id, fields);
-          options.beginTurn(browserSessionId(session_id), Number(turn_id));
+          const owner = browserSessionId(session_id);
+          const turn = Number(turn_id);
+          options.beginTurn(owner, turn);
+          options.onDiagnostic?.('browser-bridge-turn-begin', { session: owner.slice(-8), turn });
           return { text: 'Browser turn started.' };
         }
-        // Every other command, list_tabs and status included, is activity.
-        if (command.action !== 'finish_turn') options.beginTurn(browserSessionId(session_id), Number(turn_id) || 0);
+        // Only commands belonging to a real turn mark it live; turn-less calls
+        // (status, list_tabs, handoffs without a turn id) have no matching finish.
+        if (command.action !== 'finish_turn') {
+          const turn = Number(turn_id);
+          if (Number.isSafeInteger(turn) && turn > 0) {
+            options.beginTurn(browserSessionId(session_id), turn);
+          }
+        }
         if (command.action === 'finish_turn') {
           const owner = browserSessionId(session_id);
           assertBrowserTaskCleanupContext(session_id, turn_id, fields);
+          const turn = Number(turn_id);
           const aborted = fields.aborted === true;
           const pending = pendingSessionWork(`session:${owner}:`, chains, pendingReads);
-          return Promise.allSettled(pending).then(() => ({
-            text: `Browser task cleanup complete: ${options.finishTurn(owner, Number(turn_id), { aborted })} temporary page(s) closed.`,
-          }));
+          return Promise.allSettled(pending).then(() => {
+            const closed = options.finishTurn(owner, turn, { aborted });
+            options.onDiagnostic?.('browser-bridge-turn-finish', {
+              session: owner.slice(-8),
+              turn,
+              aborted,
+              closed,
+            });
+            return {
+              text: `Browser task cleanup complete: ${closed} temporary page(s) closed.`,
+            };
+          });
         }
         // Runtime-only, from the core that holds the user's value: check the bound page with no value
         // on the wire (`secret_precheck`), then fill it (`secret_fill`); each answers its outcome only.
@@ -199,10 +218,29 @@ export function createBrowserCommandRunner(options: BrowserCommandRunnerOptions)
   return runner;
 }
 
-export function createBrowserAgentBridge(options: BrowserCommandRunnerOptions) {
+export function createBrowserAgentBridge(
+  options: BrowserCommandRunnerOptions & {
+    /** When given, the loopback bridge forwards every command to the core (`browser/bridge/run`,
+     *  `turn`, `abort`) so approvals travel on `item/browser/requestApproval` to PC and paired phones alike. */
+    forward?: CoreRequest;
+    dataDirectory?: string | (() => string);
+  }
+) {
   const runner = createBrowserCommandRunner(options);
+  if (options.forward) {
+    const forwarded = createBrowserBridgeForward({
+      request: options.forward,
+      lifecycle: runner,
+      dataDirectory: options.dataDirectory,
+    });
+    return {
+      runner,
+      start: forwarded.start,
+      stop: forwarded.stop,
+    };
+  }
   const server = new BrowserBridgeServer<BrowserCommand>({
-    dataDirectory: bridgeDiscoveryDirectory,
+    dataDirectory: options.dataDirectory ?? bridgeDiscoveryDirectory,
     execute: runner.execute,
     redactError: redactBrowserText,
     onReady: runner.ready,

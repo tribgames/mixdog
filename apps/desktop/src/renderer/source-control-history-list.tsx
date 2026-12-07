@@ -87,9 +87,16 @@ function HistoryRow({ entry, remoteName, pushBlocked, pushReason, onOpen, onOpen
           <button
             type="button"
             className="dock-scm-unpushed"
-            aria-label={t('Push unpushed commits to {{value0}}', { value0: remoteName })}
+            aria-label={
+              remoteName ? t('Push unpushed commits to {{value0}}', { value0: remoteName }) : t('Push unpushed commits')
+            }
             disabled={pushBlocked}
-            title={pushReason || t('This commit has not been pushed — push to {{value0}}', { value0: remoteName })}
+            title={
+              pushReason ||
+              (remoteName
+                ? t('This commit has not been pushed — push to {{value0}}', { value0: remoteName })
+                : t('This commit has not been pushed'))
+            }
             onClick={(event) => {
               event.stopPropagation();
               if (pushBlocked) return;
@@ -119,13 +126,13 @@ export function HistoryList({
   entries: DesktopGitLogEntry[];
   total: number;
   loading: boolean;
-  rowProps: (entry: DesktopGitLogEntry, entryIndex: number) => Omit<HistoryRowProps, 'entry'>;
+  rowProps: (entry: DesktopGitLogEntry) => Omit<HistoryRowProps, 'entry'>;
 }) {
   return (
     <div className="dock-scm-history" ref={scrollRef}>
       <RowSpacer edge="leading" height={rowWindow.leading} />
-      {entries.map((entry, windowIndex) => (
-        <HistoryRow key={entry.hash} entry={entry} {...rowProps(entry, rowWindow.start + windowIndex)} />
+      {entries.map((entry) => (
+        <HistoryRow key={entry.hash} entry={entry} {...rowProps(entry)} />
       ))}
       <RowSpacer edge="trailing" height={rowWindow.trailing} />
       {loading && (

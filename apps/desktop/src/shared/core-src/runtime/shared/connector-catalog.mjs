@@ -148,9 +148,17 @@ export function gmailAppPasswordAccount(cfg) {
  *  with Gmail and keeps it in the keychain; it never reaches the config. */
 export function gmailAppPasswordServerInput(name, email, password) {
   const address = gmailAddress(email);
-  if (!address) throw new Error('GMAIL_APP_PASSWORD_ADDRESS: Enter a Gmail address.');
+  if (!address) {
+    throw Object.assign(new Error('GMAIL_APP_PASSWORD_ADDRESS: Enter a Gmail address.'), {
+      code: 'MCP_GMAIL_ADDRESS_INVALID',
+    });
+  }
   const appPassword = gmailAppPasswordValue(password);
-  if (!appPassword) throw new Error('GMAIL_APP_PASSWORD_FORMAT: An app password has 16 characters.');
+  if (!appPassword) {
+    throw Object.assign(new Error('GMAIL_APP_PASSWORD_FORMAT: An app password has 16 characters.'), {
+      code: 'MCP_GMAIL_PASSWORD_INVALID',
+    });
+  }
   return {
     name,
     type: 'http',
@@ -359,7 +367,7 @@ export function connectorServerInput(entry, name, key = '') {
   if (backend.kind === 'oauth') return { name, type: 'http', url: backend.url, connector: entry.id };
   if (backend.kind !== 'apiKey') throw new Error(`${entry.name} is not an MCP connector`);
   const value = String(key || '').trim();
-  if (!value) throw new Error(`${entry.name} needs a key`);
+  if (!value) throw Object.assign(new Error(`${entry.name} needs a key`), { code: 'MCP_API_KEY_REQUIRED' });
   if (backend.url) {
     return {
       name,

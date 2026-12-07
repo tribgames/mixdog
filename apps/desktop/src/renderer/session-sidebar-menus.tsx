@@ -3,9 +3,11 @@ import { useCallback, useRef, useState } from 'react';
 import { agentIdOfHomeSession } from '../shared/core-src/runtime/agent/orchestrator/session/agent-home.mjs';
 import { roomIdOfSession } from '../shared/core-src/runtime/agent/orchestrator/session/agent-room.mjs';
 import type { DesktopSessionSummary } from '../shared/contract';
+import { showDesktopToast, showErrorToast } from './desktop-toasts';
 import { t } from './i18n';
 import { notificationMenuItems } from './notification-controls';
 import { MxIcon } from './MxIcon';
+import { sessionProjectKey } from './project-catalog-cache';
 import type { ScmContextMenuItem, ScmContextMenuState } from './ScmContextMenu';
 import { sessionLabel } from './session-sidebar-rows';
 import type { ProjectSessionGroup } from './session-sidebar-sections';
@@ -45,7 +47,7 @@ interface ProjectMenuActions {
 // A menu item runs after the menu has closed and handed focus back to the row,
 // so an item that opens an inline editor starts it on the next tick — otherwise
 // that returning focus would blur (and commit) the new editor at once.
-const afterMenu = (action: () => void) => () => window.setTimeout(action, 0);
+export const afterMenu = (action: () => void) => () => window.setTimeout(action, 0);
 
 /** "Move to project" (the other projects, and a new one) and "Remove from
  *  project": the session menu's move, also the session panel's Project row.
@@ -95,10 +97,45 @@ export function projectMoveItems({
   return items;
 }
 
+export function copyMenuItem(id: string, label: string, value: string): Omit<ScmContextMenuItem, 'children'> {
+  return {
+    id,
+    label,
+    onSelect: () =>
+      void copyTextToClipboard(value).then(
+        () => showDesktopToast(t('Copied'), 'success'),
+        (error: unknown) => showErrorToast(t('Copy failed'), error)
+      ),
+  };
+}
+
+/** "Copy ›": the session's name as its row shows it, its id, and its project's
+ *  sidebar name when it belongs to one (archived sessions included). */
+function sessionCopyItem(
+  session: DesktopSessionSummary,
+  shownTitle: string,
+  projectGroups: readonly ProjectSessionGroup[],
+  separatorBefore: boolean
+): ScmContextMenuItem {
+  const projectKey = sessionProjectKey(
+    session,
+    projectGroups.map((group) => group.key)
+  );
+  const project = projectGroups.find((group) => group.key === projectKey);
+  const children = [
+    copyMenuItem('copy-session-name', t('Session name'), shownTitle),
+    copyMenuItem('copy-session-id', t('Session ID'), session.id),
+  ];
+  if (project) children.push(copyMenuItem('copy-project-name', t('Project name'), project.name));
+  return { id: 'copy', label: t('Copy'), separatorBefore, children };
+}
+
+/** `shownTitle` is the name as the row shows it (a fork's suffix included). */
 export function sessionMenuItems(
   session: DesktopSessionSummary,
   rowKey: string,
-  actions: SessionMenuActions
+  actions: SessionMenuActions,
+  shownTitle = sessionLabel(session)
 ): ScmContextMenuItem[] {
   const { onOpenSessionInSplit, onInheritSession, onArchiveSession, onFavoriteSession, onAddProject } = actions;
   const { projectGroups, moveSession } = actions;
@@ -114,6 +151,7 @@ export function sessionMenuItems(
       onSelect: () => onOpenSessionInSplit(session.id, label),
     });
   }
+  const renameGroupStart = items.length;
   // A bot's home chat and a room's log are named by the bot / room: a session
   // title edit would be overwritten (and is wrong), so they offer no Rename
   // here — the bot / room rows rename the real thing. Only archived ones list.
@@ -128,6 +166,7 @@ export function sessionMenuItems(
   if (onInheritSession && !archived) {
     items.push({ id: 'inherit', label: t('Fork session'), onSelect: () => onInheritSession(session.id) });
   }
+  items.push(sessionCopyItem(session, shownTitle, projectGroups, items.length === renameGroupStart));
   // A deleted bot's archived chat restores the bot with it (session-sidebar.tsx).
   if (archived) {
     items.push({
@@ -235,10 +274,16 @@ export function useSidebarMenus(actions: SessionMenuActions & ProjectMenuActions
   const [menuOriginId, setMenuOriginId] = useState('');
   const closeContextMenu = useCallback(() => setContextMenu(null), []);
   // One identity for the memoised rows; the menu reads the current actions.
-  const openSessionMenu = useStableEvent((session: DesktopSessionSummary, point: MenuPoint, rowKey: string) => {
-    setMenuOriginId(session.id);
-    setContextMenu({ label: sessionLabel(session), ...point, items: sessionMenuItems(session, rowKey, actions) });
-  });
+  const openSessionMenu = useStableEvent(
+    (session: DesktopSessionSummary, point: MenuPoint, rowKey: string, shownTitle: string) => {
+      setMenuOriginId(session.id);
+      setContextMenu({
+        label: sessionLabel(session),
+        ...point,
+        items: sessionMenuItems(session, rowKey, actions, shownTitle),
+      });
+    }
+  );
   const [projectRename, setProjectRename] = useState<ProjectRename | null>(null);
   const projectRenameRef = useRef(projectRename);
   projectRenameRef.current = projectRename;

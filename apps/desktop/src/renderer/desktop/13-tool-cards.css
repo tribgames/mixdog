@@ -553,6 +553,21 @@
   object-fit: contain;
   user-select: none;
 }
+.image-lightbox-frame {
+  position: relative;
+  display: grid;
+  max-width: 100%;
+  max-height: 100%;
+}
+.image-lightbox-frame > img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+  user-select: none;
+}
 .image-lightbox-nav {
   position: absolute;
   top: 50%;
@@ -753,6 +768,45 @@ html[data-mixdog-mobile-tabs]
 }
 .transcript-browser-peek.is-gone:hover {
   background: transparent;
+}
+/* A terminal run's row ends with its state's dot and "보기" (TerminalRunHeader). */
+.tool-activity-item-end {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+.terminal-run-dot {
+  display: block;
+  flex: 0 0 7px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--mx-accent);
+}
+.terminal-run-dot.is-finished {
+  background: var(--mx-success);
+}
+.tool-activity-item-view {
+  flex: none;
+  min-height: 28px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--mx-radius-md);
+  background: var(--mx-hover);
+  color: var(--mx-text);
+  font-family: var(--mx-font-sans);
+  font-size: var(--mx-font-meta);
+  line-height: 16px;
+  cursor: pointer;
+}
+.tool-activity-item-view:hover {
+  background: var(--mx-pressed);
+}
+.tool-activity-item-view:focus-visible {
+  outline: 2px solid var(--mx-focus);
+  outline-offset: 2px;
 }
 /* "터미널 · <커맨드> · 보기" (terminal-peek-line.tsx): the browser line's shape,
    with the command truncated between the two separators. */
@@ -1400,6 +1454,11 @@ html[data-mixdog-mobile-tabs]
   margin-top: 8px;
   overflow: auto;
   padding: 0 10px;
+}
+.tool-activity-item-output.tool-terminal-output[data-live-tail="true"] {
+  overflow: hidden;
+  white-space: pre-wrap;
+  word-break: break-word;
 }
 /* The copy control of a command stays in view, centred on the command's
    first line inside its box. */

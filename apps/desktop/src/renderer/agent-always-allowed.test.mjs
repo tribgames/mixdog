@@ -24,7 +24,7 @@ const PERMISSIONS = [
 ];
 const TOOLS = [{ connector: 'notion', tool: 'create_page' }];
 
-test('the allowed rows are the bot allows only, each with the call that turns it back to asking', () => {
+test('the allowed rows are the bot allows only, including per-kind browser allows', () => {
   const items = alwaysAllowedItems('marketer', PERMISSIONS, TOOLS);
   assert.deepEqual(
     items.map((item) => [item.label, item.revoke.capability, item.revoke.args]),
@@ -41,10 +41,14 @@ test('the allowed rows are the bot allows only, each with the call that turns it
   assert.deepEqual(alwaysAllowedItems('marketer', null, undefined), []);
 });
 
-test('the card note says exactly what always allow changes', () => {
+test('the card note says exactly what always allow changes per kind', () => {
   assert.equal(
-    alwaysAllowNote('Marketer', ['submit', 'post']),
-    "With Always allow, Marketer's Submit a form in the browser, Click a send or post button in the browser won't ask again"
+    alwaysAllowNote('Marketer', ['submit']),
+    "With Always allow, Marketer's Submit a form in the browser won't ask again"
+  );
+  assert.equal(
+    alwaysAllowNote('Marketer', ['post']),
+    "With Always allow, Marketer's Click a send or post button in the browser won't ask again"
   );
   assert.equal(
     alwaysAllowNote('Marketer', ['upload']),
@@ -52,11 +56,27 @@ test('the card note says exactly what always allow changes', () => {
   );
 });
 
-test('an upload allow is listed in the profile and revoked back to asking', () => {
-  const items = alwaysAllowedItems('marketer', [{ action: 'browser_upload', mode: 'allow', rememberable: true }], []);
+test('both per-kind browser allows and existing saved per-site allows are listed and revocable', () => {
+  const items = alwaysAllowedItems(
+    'marketer',
+    [
+      { action: 'browser_site:https://hackernoon.com', mode: 'allow', rememberable: true },
+      { action: 'browser_upload_site:https://hackernoon.com', mode: 'allow', rememberable: true },
+      { action: 'browser_submit', mode: 'allow', rememberable: true },
+      { action: 'browser_post', mode: 'allow', rememberable: true },
+      { action: 'browser_upload', mode: 'allow', rememberable: true },
+    ],
+    []
+  );
   assert.deepEqual(
     items.map((item) => [item.label, item.revoke.args]),
-    [['Upload files in the browser', ['marketer', 'browser_upload', 'ask']]]
+    [
+      ['Form submits and posts on hackernoon.com', ['marketer', 'browser_site:https://hackernoon.com', 'ask']],
+      ['File uploads to hackernoon.com', ['marketer', 'browser_upload_site:https://hackernoon.com', 'ask']],
+      ['Submit a form in the browser', ['marketer', 'browser_submit', 'ask']],
+      ['Click a send or post button in the browser', ['marketer', 'browser_post', 'ask']],
+      ['Upload files in the browser', ['marketer', 'browser_upload', 'ask']],
+    ]
   );
 });
 
@@ -115,7 +135,6 @@ test('the upload card shows the destination origin, each file with its size, and
   const { dock, prompt, send, unmount } = await mountUploadCard();
   await send(prompt);
   const card = dock.textContent;
-  assert.match(card, /Upload to/);
   assert.match(card, /https:\/\/pay\.other\.example/);
   assert.match(card, /Frame embedded in https:\/\/app\.example/);
   assert.match(card, /in\.txt/);
@@ -132,21 +151,40 @@ test('the upload card shows the destination origin, each file with its size, and
 test('an upload whose receiving frame is the page itself shows that origin with no "embedded" line', async () => {
   const { dock, prompt, send, unmount } = await mountUploadCard();
   await send({ ...prompt, receiverOrigin: 'https://app.example' });
-  assert.equal(dock.querySelector('.browser-approval-destination').textContent, 'https://app.example');
+  const card = dock.textContent;
+  assert.match(card, /https:\/\/app\.example/);
+  assert.match(card, /Upload to/);
+  assert.doesNotMatch(card, /Frame embedded/);
   await unmount();
 });
 
 test('an upload whose receiving site is unconfirmed is never shown as the page origin being the destination', async () => {
   const { dock, prompt, send, unmount } = await mountUploadCard();
   await send({ ...prompt, receiverOrigin: '' });
-  assert.equal(
-    dock.querySelector('.browser-approval-destination').textContent,
-    'Receiving site not confirmedPage: https://app.example'
-  );
+  const row = dock.querySelector('.approval-preview-row');
+  assert.ok(row);
+  assert.equal(row.textContent, 'Receiving site not confirmedPage: https://app.example');
   await unmount();
 });
+function mountInFreshHost() {
+  const container = dom.window.document.createElement('div');
+  dom.window.document.body.append(container);
+  const root = createRoot(container);
+  return {
+    container,
+    root,
+    unmount: async () => {
+      await act(async () => root.unmount());
+      container.remove();
+    },
+  };
+}
+
 test('the profile lists allows and "Ask again" revokes one, leaving the rest', async () => {
-  let permissions = PERMISSIONS.map((row) => ({ ...row }));
+  let permissions = [
+    ...PERMISSIONS,
+    { action: 'browser_site:https://hackernoon.com', mode: 'allow', rememberable: true },
+  ].map((row) => ({ ...row }));
   let tools = TOOLS.map((row) => ({ ...row }));
   const calls = [];
   const api = {
@@ -161,29 +199,34 @@ test('the profile lists allows and "Ask again" revokes one, leaving the rest', a
       return { value: null };
     },
   };
-  const root = createRoot(dom.window.document.getElementById('root'));
-  await act(async () => root.render(React.createElement(AlwaysAllowedList, { api, agentId: 'marketer' })));
-  const names = () =>
-    [...dom.window.document.querySelectorAll('.connector-switch-name')].map((node) => node.textContent);
-  assert.deepEqual(names(), ['Send an email', 'Submit a form in the browser', 'create_page (notion)']);
-  const revoke = (index) =>
-    act(async () =>
-      dom.window.document
-        .querySelectorAll('.connector-switches-link')
-        [index].dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }))
-    );
-  await revoke(1);
-  assert.deepEqual(names(), ['Send an email', 'create_page (notion)']);
-  await revoke(1);
-  assert.deepEqual(names(), ['Send an email']);
-  assert.ok(calls.some(([capability]) => capability === 'setAgentConnectorToolPermission'));
-  await revoke(0);
-  assert.equal(
-    dom.window.document.querySelector('.agent-profile-always-allowed'),
-    null,
-    'the section hides when empty'
-  );
-  await act(async () => root.unmount());
+  const { container, root, unmount } = mountInFreshHost();
+  try {
+    await act(async () => root.render(React.createElement(AlwaysAllowedList, { api, agentId: 'marketer' })));
+    const names = () => [...container.querySelectorAll('.connector-switch-name')].map((node) => node.textContent);
+    assert.deepEqual(names(), [
+      'Send an email',
+      'Submit a form in the browser',
+      'Form submits and posts on hackernoon.com',
+      'create_page (notion)',
+    ]);
+    const revoke = (index) =>
+      act(async () =>
+        container
+          .querySelectorAll('.connector-switches-link')
+          [index].dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }))
+      );
+    await revoke(1);
+    assert.deepEqual(names(), ['Send an email', 'Form submits and posts on hackernoon.com', 'create_page (notion)']);
+    await revoke(1);
+    assert.deepEqual(names(), ['Send an email', 'create_page (notion)']);
+    await revoke(1);
+    assert.deepEqual(names(), ['Send an email']);
+    assert.ok(calls.some(([capability]) => capability === 'setAgentConnectorToolPermission'));
+    await revoke(0);
+    assert.equal(container.querySelector('.agent-profile-always-allowed'), null, 'the section hides when empty');
+  } finally {
+    await unmount();
+  }
 });
 
 /** A host whose permission reads the test answers by hand. */
@@ -201,37 +244,43 @@ function slowPermissionsHost() {
 }
 const allow = (...actions) => ({ value: actions.map((action) => ({ action, mode: 'allow', rememberable: true })) });
 const flush = () => act(async () => new Promise((resolve) => setImmediate(resolve)));
-const listed = () =>
-  [...dom.window.document.querySelectorAll('.connector-switch-name')].map((node) => node.textContent);
+const listed = (container = dom.window.document) =>
+  [...container.querySelectorAll('.connector-switch-name')].map((node) => node.textContent);
 
 test("a warm-up's read in flight is the mounted list's read: the host is asked once", async () => {
   const { api, reads } = slowPermissionsHost();
   const warm = prefetchAlwaysAllowed(api, 'shared-bot');
-  const root = createRoot(dom.window.document.getElementById('root'));
-  await act(async () => root.render(React.createElement(AlwaysAllowedList, { api, agentId: 'shared-bot' })));
-  assert.equal(reads.length, 1);
-  reads[0].resolve(allow('email'));
-  await warm;
-  await flush();
-  assert.deepEqual(listed(), ['Send an email']);
-  await act(async () => root.unmount());
+  const { container, root, unmount } = mountInFreshHost();
+  try {
+    await act(async () => root.render(React.createElement(AlwaysAllowedList, { api, agentId: 'shared-bot' })));
+    assert.equal(reads.length, 1);
+    reads[0].resolve(allow('email'));
+    await warm;
+    await flush();
+    assert.deepEqual(listed(container), ['Send an email']);
+  } finally {
+    await unmount();
+  }
 });
 
 test('a change announced mid-read ends on the newer answer, whatever order the host answers in', async () => {
   const { api, reads } = slowPermissionsHost();
-  const root = createRoot(dom.window.document.getElementById('root'));
-  await act(async () => root.render(React.createElement(AlwaysAllowedList, { api, agentId: 'ordered-bot' })));
-  await act(async () => {
-    dom.window.dispatchEvent(new dom.window.CustomEvent('mixdog:setup-changed'));
-  });
-  // The newer read answers first when both are out; the older one last.
-  if (reads[1]) reads[1].resolve(allow('email', 'browser_submit'));
-  reads[0].resolve(allow('email'));
-  await flush();
-  reads[1].resolve(allow('email', 'browser_submit'));
-  await flush();
-  assert.deepEqual(listed(), ['Send an email', 'Submit a form in the browser']);
-  await act(async () => root.unmount());
+  const { container, root, unmount } = mountInFreshHost();
+  try {
+    await act(async () => root.render(React.createElement(AlwaysAllowedList, { api, agentId: 'ordered-bot' })));
+    await act(async () => {
+      dom.window.dispatchEvent(new dom.window.CustomEvent('mixdog:setup-changed'));
+    });
+    // The newer read answers first when both are out; the older one last.
+    if (reads[1]) reads[1].resolve(allow('email', 'browser_site:https://hackernoon.com'));
+    reads[0].resolve(allow('email'));
+    await flush();
+    reads[1].resolve(allow('email', 'browser_site:https://hackernoon.com'));
+    await flush();
+    assert.deepEqual(listed(container), ['Send an email', 'Form submits and posts on hackernoon.com']);
+  } finally {
+    await unmount();
+  }
 });
 
 test('a grant made while the list is open appears on the settings-changed broadcast, with no reload', async () => {
@@ -241,20 +290,20 @@ test('a grant made while the list is open appears on the settings-changed broadc
       value: capability === 'getAgentPermissions' ? permissions : [],
     }),
   };
-  const root = createRoot(dom.window.document.getElementById('root'));
-  await act(async () => root.render(React.createElement(AlwaysAllowedList, { api, agentId: 'marketer' })));
-  assert.equal(dom.window.document.querySelector('.agent-profile-always-allowed'), null);
-  permissions = [{ action: 'email', mode: 'allow', rememberable: true }];
-  await act(async () => {
-    dom.window.dispatchEvent(
-      new dom.window.CustomEvent('mixdog:setup-changed', { detail: { action: 'settings_changed' } })
-    );
-  });
-  assert.deepEqual(
-    [...dom.window.document.querySelectorAll('.connector-switch-name')].map((node) => node.textContent),
-    ['Send an email']
-  );
-  await act(async () => root.unmount());
+  const { container, root, unmount } = mountInFreshHost();
+  try {
+    await act(async () => root.render(React.createElement(AlwaysAllowedList, { api, agentId: 'marketer' })));
+    assert.equal(container.querySelector('.agent-profile-always-allowed'), null);
+    permissions = [{ action: 'email', mode: 'allow', rememberable: true }];
+    await act(async () => {
+      dom.window.dispatchEvent(
+        new dom.window.CustomEvent('mixdog:setup-changed', { detail: { action: 'settings_changed' } })
+      );
+    });
+    assert.deepEqual(listed(container), ['Send an email']);
+  } finally {
+    await unmount();
+  }
   // Unmounted: the broadcast no longer reads anything.
   let reads = 0;
   api.invokeCapability = async () => {

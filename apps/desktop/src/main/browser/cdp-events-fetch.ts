@@ -21,6 +21,10 @@ export interface RequestPauseHost {
   matchInterceptRule(guest: WebContents, url: string, resourceType: string): BrowserInterceptRule | undefined;
   /** Whether a person refused `origin` a permission (by engine name). */
   permissionRefused?(origin: string, name: string): boolean;
+  /** True while root WebAuthn suppression is still waiting for acknowledgement. */
+  isWebAuthnPending?(guest: WebContents): boolean;
+  /** Wait for pending WebAuthn suppression before releasing a paused Document request. */
+  waitForWebAuthn?(guest: WebContents): Promise<void>;
 }
 
 const originOf = (url: string): string => {
@@ -156,6 +160,23 @@ export function onRequestPaused(
   const bridgeDialog = parseDialogBridgeRequest(requestUrl);
   if (bridgeDialog) {
     holdDialogBridgeRequest(host, guest, cdp, diagnostics, params, bridgeDialog, sessionId);
+    return;
+  }
+  if (!sessionId && host.isWebAuthnPending?.(guest) && host.waitForWebAuthn) {
+    const pausedRequestId = String(params.requestId || '');
+    if (!pausedRequestId) return;
+    void host.waitForWebAuthn(guest).then(
+      () => {
+        if (guest.isDestroyed() || !cdp.isAttached()) return;
+        answerInterceptedRequest(host, guest, cdp, diagnostics, params, requestUrl, sessionId);
+      },
+      () => {
+        if (guest.isDestroyed() || !cdp.isAttached()) return;
+        void host
+          .sendCdp(guest, cdp, 'Fetch.failRequest', { requestId: pausedRequestId, errorReason: 'Aborted' })
+          .catch(() => undefined);
+      }
+    );
     return;
   }
   answerInterceptedRequest(host, guest, cdp, diagnostics, params, requestUrl, sessionId);

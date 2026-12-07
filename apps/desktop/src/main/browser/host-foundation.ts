@@ -406,7 +406,7 @@ export function createBrowserHostFoundation(
     denyActions: process.env.MIXDOG_BROWSER_DENY_ACTIONS,
     confirmSubmit: !/^(?:0|false|no|off)$/i.test(String(process.env.MIXDOG_BROWSER_CONFIRM_SUBMIT || '').trim()),
   });
-  const sessions = new BrowserSessionRegistry();
+  const sessions = new BrowserSessionRegistry(options.onDiagnostic);
   /** Foreground gestures serialize together; named background pages get their
    *  own queues so independent research tabs can actually run concurrently. */
   const commandChains = new Map<string, Promise<unknown>>();

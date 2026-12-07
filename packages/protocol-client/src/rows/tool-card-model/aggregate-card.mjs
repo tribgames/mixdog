@@ -35,10 +35,12 @@ function aggregateLabel(base) {
 }
 
 export function deriveAggregateCardModel(base) {
-  const { args, isError, rt, pending, hasResult, failedCount } = base;
+  const { args, isError, rt, pending, hasResult, failedCount, unknownCount } = base;
   const detailText = hasResult ? safeInlineText(rt) : '';
-  const failedOrCompleted = isError || failedCount > 0 ? 'failed' : 'completed';
-  const terminalStatus = pending ? 'running' : resultTerminalStatus(rt) || failedOrCompleted;
+  let fallbackStatus = 'completed';
+  if (isError || failedCount > 0) fallbackStatus = 'failed';
+  else if (unknownCount > 0) fallbackStatus = 'outcome-unknown';
+  const terminalStatus = pending ? 'running' : resultTerminalStatus(rt) || fallbackStatus;
   return {
     aggregate: true,
     ...commonCardFields(base, terminalStatus),

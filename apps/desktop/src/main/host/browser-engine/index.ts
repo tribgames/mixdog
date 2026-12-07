@@ -59,7 +59,8 @@ export interface BrowserEnginePorts {
     | 'partition'
     | 'engineIntercept'
     | 'engineLane'
-  >;
+  > &
+    Partial<Pick<BrowserHostFoundation, 'pageIdentity'>>;
   tools: Pick<Toolkit, 'dialogs' | 'input' | 'snapshots' | 'screenshots' | 'refPoints'>;
   lifecycle: ReturnType<typeof createBrowserGuestLifecycle>;
   tabs: ReturnType<typeof createBrowserTabs>;
@@ -119,41 +120,9 @@ function liveGuests(sessions: BrowserEnginePorts['base']['sessions']): WebConten
   );
 }
 
-/** The engine methods the core calls as requests (each answers), and as notifications. */
-export const ENGINE_REQUEST_METHODS: readonly string[] = [
-  'host/browser/cdp/send',
-  'host/browser/cookies',
-  'host/browser/credentials/fill',
-  'host/browser/downloads',
-  'host/browser/emulation',
-  'host/browser/initScripts',
-  'host/browser/input/batch',
-  'host/browser/intercept',
-  'host/browser/page/dialog/answer',
-  'host/browser/page/domQuiet',
-  'host/browser/page/eval',
-  'host/browser/page/navigate',
-  'host/browser/page/read',
-  'host/browser/page/renderCheckpoint',
-  'host/browser/page/stop',
-  'host/browser/page/sync',
-  'host/browser/pages/close',
-  'host/browser/pages/list',
-  'host/browser/pages/resolve',
-  'host/browser/pages/surface',
-  'host/browser/performance',
-  'host/browser/ref/call',
-  'host/browser/ref/mint',
-  'host/browser/revision',
-  'host/browser/screenshot',
-  'host/browser/signIn',
-  'host/browser/snapshot',
-  'host/browser/storage',
-  'host/browser/turn',
-  'host/browser/upload',
-  'host/browser/upload/receiver',
-];
-export const ENGINE_NOTIFICATION_METHODS: readonly string[] = ['host/browser/lease/release'];
+import { ENGINE_NOTIFICATION_METHODS, ENGINE_REQUEST_METHODS } from './methods';
+
+export { ENGINE_NOTIFICATION_METHODS, ENGINE_REQUEST_METHODS };
 
 type RequestHandler = Parameters<HostConnection['handleRequest']>[1];
 type NotificationHandler = Parameters<HostConnection['handleNotification']>[1];
@@ -233,7 +202,11 @@ export function createBrowserEngine(
   const facts = createPageFacts({
     connection: volunteered,
     state,
-    source: { background, visible: (guest) => display.isShown(guest) },
+    source: {
+      background,
+      visible: (guest) => display.isShown(guest),
+      favicon: (url) => ports.base.pageIdentity?.store.lookup(url)?.favicon,
+    },
     flushEvents: events.flush,
   });
   const unbindState = bindGuestState(state, facts, events, () => engaged);

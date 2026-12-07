@@ -6,7 +6,9 @@ import test from 'node:test';
 import vm from 'node:vm';
 
 import { waitUntil } from '../bounded-wait.mjs';
+import { failedRequestLine, pageReadyScript } from './export-render.ts';
 import { exportTabBytes } from './host-export-path.ts';
+import { createVisualizeService } from './service.ts';
 import { capturedPng, captureWindowRect, htmlFrames, paneFrames, windowAccess } from './host-frames.ts';
 import { watchFile } from './host-file-watch.ts';
 import { pagePoint, visualizeZoomKey, watchVisualizeZoomInput } from './host-zoom-input.ts';
@@ -164,6 +166,12 @@ test('watchPageProblems judges a request of any window on the session, leaves an
   handlers.onCompleted({ ...mine, url: 'http://y/a.css', statusCode: 404, resourceType: 'stylesheet' });
   handlers.onCompleted({ ...mine, url: 'http://y/', statusCode: 404, resourceType: 'mainFrame' });
   handlers.onErrorOccurred({ ...mine, url: 'http://y/b.js', error: 'net::ERR_ABORTED', resourceType: 'script' });
+  handlers.onErrorOccurred({
+    ...mine,
+    url: 'http://y/font.woff2',
+    error: 'net::ERR_CACHE_MISS',
+    resourceType: 'font',
+  });
   handlers.onErrorOccurred({ ...mine, url: 'http://y/c.js', error: 'net::ERR_FAILED', resourceType: 'script' });
   handlers['did-fail-load']({}, -3, 'superseded', 'http://y/d', false);
   handlers['did-fail-load']({}, -2, 'gone', 'http://y/e', false);
@@ -179,6 +187,31 @@ test('watchPageProblems judges a request of any window on the session, leaves an
     ['load', 'http://y/e', 'gone'],
     ['navigated', 'http://y/g', 200],
   ]);
+
+  // Off-screen failedRequestLine applies the same ERR_CACHE_MISS exclusion so
+  // on-screen and off-screen check agree on Cache-Control: no-store assets.
+  const none = new Set();
+  assert.equal(
+    failedRequestLine(
+      { id: 1, url: 'http://127.0.0.1:1/tok/font.woff2', resourceType: 'font', error: 'net::ERR_CACHE_MISS' },
+      none
+    ),
+    null
+  );
+  assert.equal(
+    failedRequestLine(
+      { id: 2, url: 'http://127.0.0.1:1/tok/missing.woff2', resourceType: 'font', statusCode: 404 },
+      none
+    ),
+    'failed request: HTTP 404 tok/missing.woff2'
+  );
+  assert.equal(
+    failedRequestLine(
+      { id: 3, url: 'http://127.0.0.1:1/tok/c.js', resourceType: 'script', error: 'net::ERR_FAILED' },
+      none
+    ),
+    'failed request: net::ERR_FAILED tok/c.js'
+  );
 });
 
 test('windowAccess hands out only a live window and throws when there is none', () => {
@@ -230,7 +263,7 @@ test('zoom gestures inside a pane frame are forwarded to the renderer, once per 
   const cursor = { x: 40, y: 50 };
   watchVisualizeZoomInput(contents, () => cursor);
   const wired = registrations.length;
-  assert.deepEqual(registrations.map(([name]) => name).sort(), ['before-input-event', 'blur', 'zoom-changed'].sort());
+  assert.deepEqual(registrations.map(([name]) => name).sort(), ['before-input-event', 'zoom-changed'].sort());
   watchVisualizeZoomInput(contents, () => cursor);
   assert.equal(registrations.length, wired, 'a second watch must not register again');
 
@@ -250,10 +283,8 @@ test('zoom gestures inside a pane frame are forwarded to the renderer, once per 
   };
   assert.equal(press(key('=')), false);
   assert.equal(sent.length, 0);
-  contents.focusedFrame = {};
-  // The key is swallowed (the PDF viewer must not zoom too) and forwarded;
-  // Ctrl already went down under the main frame (the panel's document saw it),
-  // so only the zoom is reported.
+  // Focus in a page frame: the key is swallowed (the page must not act on it too) and forwarded.
+  contents.focusedFrame = { url: 'http://127.0.0.1:1/tok/a.html', parent: mainFrame };
   assert.equal(press(key('-')), true);
   assert.deepEqual(
     sent.map(([, event]) => event),
@@ -261,27 +292,17 @@ test('zoom gestures inside a pane frame are forwarded to the renderer, once per 
   );
   sent.length = 0;
   assert.equal(press(key('x')), false);
+  assert.equal(press({ type: 'keyDown', key: 'Control', control: true, meta: false, alt: false }), false);
   assert.equal(sent.length, 0);
-  // Windows reports the release of Ctrl with Ctrl's own flag still set.
-  press({ type: 'keyUp', key: 'Control', control: true, meta: false, alt: false });
-  assert.deepEqual(sent.pop()[1], { sessionId: '', zoomModifier: false });
 
-  // Focus transitions: Ctrl pressed in the frame, window blurs, Ctrl released
-  // elsewhere, and a new press in the frame must be reported again.
-  press({ type: 'keyDown', key: 'Control', control: true, meta: false, alt: false });
-  assert.deepEqual(sent.pop()[1], { sessionId: '', zoomModifier: true });
-  handlers.get('blur')();
-  contents.focusedFrame = mainFrame;
-  press({ type: 'keyUp', key: 'Control', control: true, meta: false, alt: false });
-  contents.focusedFrame = {};
-  press({ type: 'keyDown', key: 'Control', control: true, meta: false, alt: false });
-  assert.deepEqual(sent.pop()[1], { sessionId: '', zoomModifier: true });
-  // Release in the main frame without a blur is tracked too.
-  contents.focusedFrame = mainFrame;
-  press({ type: 'keyUp', key: 'Control', control: true, meta: false, alt: false });
-  contents.focusedFrame = {};
-  press({ type: 'keyDown', key: 'Control', control: true, meta: false, alt: false });
-  assert.deepEqual(sent.pop()[1], { sessionId: '', zoomModifier: true });
+  // Focus inside a PDF / Office viewer (a frame under the preview pane frame):
+  // the viewer zooms itself, so the key reaches it and the panel hears nothing.
+  const viewerPane = { url: 'mixdog-media://preview/tok/a.pdf', parent: mainFrame };
+  contents.focusedFrame = { url: 'chrome-extension://viewer/index.html', parent: viewerPane };
+  assert.equal(press(key('=')), false);
+  contents.focusedFrame = viewerPane;
+  assert.equal(press(key('0')), false);
+  assert.equal(sent.length, 0);
 });
 
 test('a loaded pane page gets the app scrollbar as a layered constructed sheet; other frames get nothing', async () => {
@@ -333,4 +354,170 @@ test('the cursor maps to page CSS px through the window origin and a non-1 zoom 
   // At 150% a page px is 1.5 device px: 300 device px right of the origin is 200 CSS px.
   assert.deepEqual(pagePoint({ x: 400, y: 350 }, { x: 100, y: 50 }, 1.5), { x: 200, y: 200 });
   assert.deepEqual(pagePoint({ x: 400, y: 350 }, { x: 100, y: 50 }, 0), { x: 300, y: 300 });
+});
+
+test('watchPageProblems flags nested child-frame navigations separately from direct pane frames', () => {
+  const navs = [];
+  const mainFrame = { url: 'app://panel/', parent: null, processId: 1, routingId: 1, isDestroyed: () => false };
+  const pane = {
+    url: 'http://127.0.0.1:1/tok/index.html',
+    parent: mainFrame,
+    processId: 2,
+    routingId: 10,
+    isDestroyed: () => false,
+  };
+  const nested = {
+    url: 'http://127.0.0.1:1/tok/child.html',
+    parent: pane,
+    processId: 2,
+    routingId: 11,
+    isDestroyed: () => false,
+  };
+  mainFrame.framesInSubtree = [mainFrame, pane, nested];
+  const { contents, handlers } = fakeContents(9);
+  contents.mainFrame = mainFrame;
+  watchPageProblems(contents, {
+    reportConsole() {},
+    guardNavigation: () => false,
+    guardRequest: () => false,
+    reportAssetFailure() {},
+    reportNavigation: (url, code, opts) => navs.push([url, code, Boolean(opts?.childFrame)]),
+    reportLoadFailure() {},
+  });
+  handlers['did-frame-navigate']({}, pane.url, 200, '', false, 2, 10);
+  handlers['did-frame-navigate']({}, nested.url, 200, '', false, 2, 11);
+  assert.deepEqual(navs, [
+    [pane.url, 200, false],
+    [nested.url, 200, true],
+  ]);
+});
+
+test('on-screen problem reporting records allowed external 404s and preserves errors across child-frame navigation', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'host-parity-'));
+  const html = join(dir, 'index.html');
+  await writeFile(html, '<h1>hi</h1>');
+  const paneUrl = `http://127.0.0.1:4321/${'a'.repeat(32)}/index.html`;
+  const childUrl = `http://127.0.0.1:4321/${'a'.repeat(32)}/child.html`;
+  const events = [];
+  const service = createVisualizeService({
+    windowAvailable: () => true,
+    browserAvailable: () => true,
+    preparePane: async () => paneUrl,
+    publish: (event) => events.push(event),
+    watch: () => () => {},
+    annotate: async () => [],
+    capture: async () => Buffer.from('PNG'),
+    delay: async () => {},
+  });
+  const currentProblems = () => events.at(-1)?.state?.tabs?.[0]?.problems ?? [];
+  try {
+    await service.execute({ sessionId: 's1', cwd: dir, action: 'open', input: { targets: ['index.html'] } });
+    // External stylesheet 404 with outside network allowed (default) is recorded on screen, matching off-screen check.
+    service.reportAssetFailure('https://cdn.example.com/missing.css', '404', [paneUrl]);
+    // Foreign lease on the same loopback server is still rejected.
+    service.reportAssetFailure('http://127.0.0.1:4321/other/x.css', '404', [paneUrl]);
+    assert.deepEqual(
+      currentProblems().map((p) => [p.kind, p.message]),
+      [['asset-failed', 'https://cdn.example.com/missing.css (404)']]
+    );
+
+    // A nested child-frame navigation (200) must NOT clear the pane's earlier real error.
+    service.reportNavigation(childUrl, 200, { childFrame: true });
+    assert.equal(currentProblems().length, 1, 'child-frame 200 preserves earlier pane problems');
+
+    // A nested child-frame 404 adds its own problem without clearing earlier ones.
+    service.reportNavigation(`http://127.0.0.1:4321/${'a'.repeat(32)}/missing-frame.html`, 404, { childFrame: true });
+    assert.equal(currentProblems().length, 2);
+
+    // A direct pane-frame navigation DOES clear stale problems.
+    service.reportNavigation(paneUrl, 200);
+    assert.equal(currentProblems().length, 0);
+
+    // When outside network is blocked, external failures are not double-recorded as asset-failed.
+    await service.command({ sessionId: 's1', tabId: 'v1', action: 'network', allow: false });
+    service.reportAssetFailure('https://cdn.example.com/missing.css', 'net::ERR_BLOCKED_BY_CLIENT', [paneUrl]);
+    assert.equal(currentProblems().length, 0);
+  } finally {
+    service.dispose();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('pageReadyScript skips cross-origin/sandboxed iframes and awaits fonts, same-origin frames, and ready condition', async () => {
+  const runScript = (doc, options, extra = {}) =>
+    vm.runInNewContext(pageReadyScript(options), {
+      document: doc,
+      requestAnimationFrame: (cb) => setImmediate(cb),
+      ...extra,
+    });
+
+  // Cross-origin / sandboxed iframe (contentDocument === null or throws SecurityError) resolves immediately.
+  const crossOriginFrame = {
+    contentDocument: null,
+    addEventListener() {
+      throw new Error('must not wait for load on unreadable iframe');
+    },
+  };
+  const throwingFrame = {
+    get contentDocument() {
+      throw new Error('SecurityError');
+    },
+    addEventListener() {
+      throw new Error('must not wait for load on throwing iframe');
+    },
+  };
+  const fast = await runScript({
+    readyState: 'complete',
+    fonts: { ready: Promise.resolve() },
+    querySelectorAll: () => [crossOriginFrame, throwingFrame],
+  });
+  assert.equal(fast, true);
+
+  // Waits for fonts, loading same-origin iframe, and chart/custom ready attribute via MutationObserver.
+  let resolveFonts;
+  const fontsReady = new Promise((resolve) => {
+    resolveFonts = resolve;
+  });
+  let frameLoadListener = null;
+  const childDoc = { readyState: 'loading', fonts: { ready: Promise.resolve() }, querySelectorAll: () => [] };
+  const sameOriginFrame = {
+    contentDocument: childDoc,
+    addEventListener(event, fn) {
+      if (event === 'load') frameLoadListener = fn;
+    },
+  };
+  let readyAttr = false;
+  let observerCallback = null;
+  class FakeMutationObserver {
+    constructor(cb) {
+      observerCallback = cb;
+    }
+    observe() {}
+    disconnect() {}
+  }
+  let settled = false;
+  const waiting = runScript(
+    {
+      readyState: 'complete',
+      documentElement: { hasAttribute: () => readyAttr },
+      fonts: { ready: fontsReady },
+      querySelectorAll: () => [sameOriginFrame],
+    },
+    { chart: true },
+    { MutationObserver: FakeMutationObserver }
+  ).then((value) => {
+    settled = true;
+    return value;
+  });
+
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(settled, false, 'waits while fonts, child iframe, and chart attribute are pending');
+  resolveFonts();
+  childDoc.readyState = 'complete';
+  frameLoadListener?.();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(settled, false, 'still waits for chart ready attribute');
+  readyAttr = true;
+  observerCallback?.();
+  assert.equal(await waiting, true);
 });

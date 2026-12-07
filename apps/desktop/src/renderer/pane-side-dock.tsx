@@ -905,15 +905,11 @@ export function PaneSideDock(rawProps: PaneSideDockProps) {
       diffPref,
     },
   });
-  const {
-    width: railWidth,
-    reserve: railReserve,
-    presentation: railPresentation,
-    composerReserve: railComposerReserve,
-  } = layout.rail;
-  // A dock open at the pane's side covers the panel (paneDockRailLayout): it
-  // stays mounted under it, so it comes back as the reader left it.
-  const railCovered = openNow && !bottom;
+  const { width: railWidth, reserve: railReserve } = layout.rail;
+  // A dock open at the pane's side covers the panel, and a pane with no room
+  // for it beside the conversation hides it (paneDockRailLayout): it stays
+  // mounted, so it comes back as the reader left it.
+  const railCovered = (openNow && !bottom) || railWidth === 0;
   const { diffDesired, twoDepth, pairShowing, overlay: sideOverlay, baseAsideWidth, diffWidth } = layout.dock;
   const overlay = sideOverlay && !bottom;
   const dockExpanded = expanded && openNow && !mobileSheet;
@@ -968,7 +964,7 @@ export function PaneSideDock(rawProps: PaneSideDockProps) {
   previewPanelWidthRef.current = (next) => applyDockPreview(next, null);
   previewDiffWidthRef.current = (next) => applyDockPreview(null, next);
   const railVisible = railWanted && !railCovered;
-  committedEdge.current = `${placement}|${openNow}|${overlay}|${dockExpanded}|${asideWidth}|${pairShowing ? diffWidth : 0}|${bottom ? dockHeight : 0}|${railVisible}|${railWidth}|${railReserve}|${railPresentation}`;
+  committedEdge.current = `${placement}|${openNow}|${overlay}|${dockExpanded}|${asideWidth}|${pairShowing ? diffWidth : 0}|${bottom ? dockHeight : 0}|${railVisible}|${railWidth}|${railReserve}`;
   const diffContext: DockDiffSurfaceContext = {
     diffShowing: bodyShowing.diffShowing,
     diffView,
@@ -1066,8 +1062,6 @@ export function PaneSideDock(rawProps: PaneSideDockProps) {
           draftId={draftId}
           width={railWidth}
           reserve={railReserve}
-          presentation={railPresentation}
-          composerReserve={railComposerReserve}
           covered={railCovered}
           onFocusPane={focused ? undefined : onFocusPane}
         />

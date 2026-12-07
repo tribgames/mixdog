@@ -1,15 +1,8 @@
-// The session panel: a band at a pane's right edge, beside the conversation,
-// over it, or over the whole pane. How wide it may be there, what the
-// conversation gives up for it, and the slot its body is drawn into.
+// The session panel: a band at a pane's right edge beside the conversation,
+// never over it. How wide it may be there, what the conversation gives up for
+// it, and the slot its body is drawn into.
 import { createContext, useSyncExternalStore } from 'react';
-import {
-  PANE_SIDE_DOCK_MIN_WIDTH,
-  PANE_SIDE_DOCK_SHEET_FRAME_WIDTH,
-  type PaneSidePresentation,
-  paneSidePresentation,
-  paneSideRoom,
-  SESSION_RAIL_WIDTH_KEY,
-} from './pane-side-dock-model';
+import { paneSideRoom, SESSION_RAIL_WIDTH_KEY } from './pane-side-dock-model';
 
 export const SESSION_RAIL_MIN_WIDTH = 300;
 /** Until the user widens it, the panel takes the least room it can. */
@@ -17,64 +10,30 @@ export const SESSION_RAIL_DEFAULT_WIDTH = SESSION_RAIL_MIN_WIDTH;
 export const SESSION_RAIL_MAX_WIDTH = 560;
 /** The panel's two 4px edges beside its width (session-rail.css). */
 export const SESSION_RAIL_GAP = 8;
-/** What the tab strip keeps left of a floating panel: its new task slot
- *  (04-workspace-tabs.css .workspace-tab-new) and its end buttons' zone, the
- *  panel's toggle among them (22-markdown.css .workspace-tabs-trailing). */
-export const SESSION_RAIL_STRIP_CONTROLS_WIDTH = 30 + 116;
 
 export function clampSessionRailWidth(width: number): number {
   const value = Number.isFinite(width) ? width : SESSION_RAIL_DEFAULT_WIDTH;
   return Math.round(Math.max(SESSION_RAIL_MIN_WIDTH, Math.min(SESSION_RAIL_MAX_WIDTH, value)));
 }
 
+/** `width` 0: the panel is not shown and the conversation gives up nothing. */
 export type SessionRailFit = {
   width: number;
   reserve: number;
-  presentation: PaneSidePresentation;
-  composerReserve: number;
 };
 
 /** The panel in a pane cell `cellWidth` wide (the cell's width, not the
- *  window's), on the ladder every side-dock surface takes, with the same room
- *  and floor (paneSidePresentation): its `width`, the `reserve` the
- *  conversation gives up on its right for it, its `presentation`, and the
- *  `composerReserve` the composer alone gives up. Beside the conversation
- *  while the conversation keeps its floor: the panel takes what the
- *  conversation leaves it there, never under its own minimum, which its rows
- *  need and which is above the ladder's floor. Beside it, the conversation
- *  gives up the panel's whole band at every pane width, so its column is
- *  centred between the pane's left edge and the panel's. Without that room it
- *  floats over the conversation at its own width, from the pane's top, short
- *  of the tab strip's controls, which end at its edge: the composer then gives
- *  up the band, so its input and send button end at the panel's edge, while
- *  what is left beside the panel still holds a column (the ladder's floor); in
- *  a narrower pane it keeps its whole row under the panel, where it still
- *  takes typing. In a pane too narrow for floating, or for the strip's
- *  controls beside the panel at its minimum, the panel takes all of it. */
+ *  window's): its `width` and the `reserve` the conversation gives up on its
+ *  right for it, its whole band, so the conversation's column is centred
+ *  between the pane's left edge and the panel's. The panel takes what the
+ *  conversation at its floor (DESKTOP_WORKSPACE_MIN_WIDTH) leaves it, up to
+ *  its preferred width; where that is less than its own minimum it gives way
+ *  (width 0) instead of covering the conversation. */
 export function sessionRailFit({ cellWidth, railPref }: { cellWidth: number; railPref: number }): SessionRailFit {
-  const { presentation } = paneSidePresentation({
-    cellWidth,
-    room: paneSideRoom(cellWidth, PANE_SIDE_DOCK_SHEET_FRAME_WIDTH),
-    columnMin: PANE_SIDE_DOCK_MIN_WIDTH,
-    inlineFloor: PANE_SIDE_DOCK_MIN_WIDTH,
-  });
-  const floatRoom = cellWidth - SESSION_RAIL_STRIP_CONTROLS_WIDTH - SESSION_RAIL_GAP;
-  if (presentation === 'full' || (presentation === 'overlay' && floatRoom < SESSION_RAIL_MIN_WIDTH)) {
-    return { width: Math.max(0, cellWidth - SESSION_RAIL_GAP), reserve: 0, presentation: 'full', composerReserve: 0 };
-  }
-  const pref = clampSessionRailWidth(railPref);
-  if (presentation === 'overlay') {
-    const width = Math.min(pref, floatRoom);
-    const band = width + SESSION_RAIL_GAP;
-    return {
-      width,
-      reserve: 0,
-      presentation,
-      composerReserve: cellWidth - band >= PANE_SIDE_DOCK_MIN_WIDTH ? band : 0,
-    };
-  }
-  const width = Math.max(SESSION_RAIL_MIN_WIDTH, Math.min(pref, paneSideRoom(cellWidth, SESSION_RAIL_GAP)));
-  return { width, reserve: width + SESSION_RAIL_GAP, presentation, composerReserve: 0 };
+  const room = paneSideRoom(cellWidth, SESSION_RAIL_GAP);
+  if (room < SESSION_RAIL_MIN_WIDTH) return { width: 0, reserve: 0 };
+  const width = Math.min(clampSessionRailWidth(railPref), room);
+  return { width, reserve: width + SESSION_RAIL_GAP };
 }
 
 // ── The one width every pane's panel takes, live ─────────────────────────

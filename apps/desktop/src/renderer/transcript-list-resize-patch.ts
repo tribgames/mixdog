@@ -465,6 +465,22 @@ export function useVirtualizerResizePatch({
     },
     [held, clearHeldWatchers, scheduleHeldSettle]
   );
+  /** Follow held at the end (`held`): no shrink lands that would drop the scroll extent under the view, where the
+   *  browser clamps the offset and every row on screen moves; they land as the extent grows or the hold ends. */
+  const holdEndExtent = useCallback(
+    (holding: boolean) => {
+      held.holdEnd(
+        holding
+          ? () => {
+              const element = viewport.current;
+              const instance = patchedVirtualizer.current;
+              return element && instance ? element.scrollTop + viewportSize(instance) - scrollInset.current : 0;
+            }
+          : null
+      );
+    },
+    [held, scrollInset, viewport]
+  );
   useLayoutEffect(() => {
     settleHeldShrinks();
   });
@@ -472,7 +488,17 @@ export function useVirtualizerResizePatch({
   if (patchedVirtualizer.current !== virtualizer) {
     patchedVirtualizer.current = virtualizer;
     const resizeItem = virtualizer.resizeItem;
-    baseResizeItem.current = resizeItem;
+    // The sizes applied past the patch's own rules (a width re-measure, a deferred flush, a landing) still keep a
+    // held end's rows reaching the view's bottom.
+    baseResizeItem.current = (index, size) => {
+      const measured = virtualizer.measurementsCache[index];
+      const previous = measured ? (virtualizer.itemSizeCache.get(measured.key) ?? measured.size) : undefined;
+      if (measured && held.holdUnderEnd(virtualizer, measured.key, size, previous)) {
+        scheduleHeldSettle();
+        return;
+      }
+      resizeItem(index, size);
+    };
     virtualizer.scrollToEnd = () => {
       endPin.request();
     };
@@ -496,7 +522,10 @@ export function useVirtualizerResizePatch({
       }
       pendingResizes.current.delete(measured?.key ?? index);
       const previous = measured ? (virtualizer.itemSizeCache.get(measured.key) ?? measured.size) : undefined;
-      if (measured && held.hold(virtualizer, measured.key, size)) {
+      if (measured && held.hold(virtualizer, measured.key, size, previous)) {
+        if (transcriptScrollDiagnosticsEnabled() && virtualizer.options.anchorTo !== 'end') {
+          logTranscriptScroll('end-held-shrink', { index, prev: previous ?? -1, next: size });
+        }
         scheduleHeldSettle();
         return;
       }
@@ -536,5 +565,5 @@ export function useVirtualizerResizePatch({
     applyingDeferred,
     visibleTop,
   });
-  return { settleHeldShrinks };
+  return { settleHeldShrinks, holdEndExtent };
 }

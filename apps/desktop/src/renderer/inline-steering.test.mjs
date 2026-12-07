@@ -483,12 +483,6 @@ test('several waiting messages keep their order; a slash command is held for the
       ['q3', 'pending'],
     ]
   );
-  const rows = rowsFor([prompt], { steerItems: items });
-  assert.deepEqual(
-    rows.filter((row) => row._tag === 'UserMessage').map((row) => row.item.id),
-    ['p1', 'q1', 'q2', 'q3']
-  );
-  assert.equal(rows.at(-1)._tag, 'Thinking');
 });
 
 test('a failed message stays a bubble until it is sent again or cancelled', () => {
@@ -571,10 +565,7 @@ test('✕ on a coarse pointer is always shown beside Send now as a 44px target',
   assert.equal(window.getComputedStyle(cancel()).height, '44px');
   assert.equal(window.getComputedStyle(line.querySelector('.message-steer-action')).minHeight, '44px');
   assert.equal(cancel().parentElement.nextElementSibling.textContent, 'Send now');
-  // The 44px targets take no extra room: the row occupies the 24px a pointer's line does (the prompt's bottom room).
-  const lineStyle = window.getComputedStyle(line);
-  assert.equal(lineStyle.marginTop, '-6px');
-  assert.equal(lineStyle.marginBottom, '-14px');
+  // That the 44px targets take no extra room is measured in a real layout (user-message-foot.slow.test.mjs).
   assert.equal(window.getComputedStyle(cancel()).justifyItems, 'end', 'the ✕ sits next to Send now');
 });
 
@@ -590,7 +581,7 @@ test('✕ on the phone client shows without a coarse pointer report', async (t) 
   }
 });
 
-test('the steer line keeps one box through every state: waiting, held, failed, sending, read (no row shift)', async (t) => {
+test('the steer line keeps one box through every state: waiting, failed, sending, read (no row shift)', async (t) => {
   const { document, root } = mount(t);
   const style = document.createElement('style');
   style.textContent = readFileSync(new URL('./desktop/12-transcript.css', import.meta.url), 'utf8');
@@ -603,7 +594,6 @@ test('the steer line keeps one box through every state: waiting, held, failed, s
   const states = [
     { ...base, steer: 'pending' },
     { ...base, steer: 'pending', steerLocal: true },
-    { ...base, steer: 'held' },
     { ...base, steer: 'failed' },
     { ...base, steer: 'sending' },
     { ...base, steered: true },
@@ -682,7 +672,7 @@ test('an unread bubble offers Send now and ✕; a read one shows only a muted �
   assert.equal(document.body.textContent, '');
 });
 
-test('a failed bubble reads "Not sent · Send again"; a held slash command reads "Runs after this task"', async (t) => {
+test('a failed bubble reads "Not sent · Send again"', async (t) => {
   const { document, root } = mount(t);
   const calls = [];
   const actions = {
@@ -698,11 +688,6 @@ test('a failed bubble reads "Not sent · Send again"; a held slash command reads
   await act(async () => again.click());
   assert.ok(line.querySelector('.message-steer-cancel'), 'a failed message can be cancelled');
   assert.deepEqual(calls, [['retry', 'f1']]);
-
-  await renderStatus(root, { kind: 'user', id: 'h1', text: '/compact', steer: 'held' }, actions);
-  const held = document.querySelector('.message-steer[data-steer="held"]');
-  assert.equal(held.querySelector('.message-steer-note').textContent, 'Runs after this task');
-  assert.equal(held.querySelector('.message-steer-action'), null, 'no Send now for a held command');
 
   // A read-only view acts on nothing.
   await renderStatus(root, { kind: 'user', id: 'q1', text: 'x', steer: 'pending' }, null);
@@ -937,10 +922,10 @@ test('a message sent now stands first from the press, in the order the core deli
   assert.deepEqual(shown(), ['a:pending', 'c:pending'], 'its row lands above the rest, which stand as they stood');
 });
 
-test('a message the core published as sent now reads as sent in a pane that never pressed it', async (t) => {
+test('a message the core published at `now` reads as an insert first in line in a pane that never pressed it', async (t) => {
   const { show, shown } = mountShownSteer(t, {});
   await show([queueEntry('b', 'now'), queueEntry('a')]);
-  assert.deepEqual(shown(), ['b:sending', 'a:pending']);
+  assert.deepEqual(shown(), ['b:pending', 'a:pending']);
 });
 
 test('a message sent now is still sent after a switch to another session and back', async (t) => {
@@ -1582,10 +1567,7 @@ test('a typed message that reads like runtime text, taken with a completion afte
   const frame = view.frame();
   const bubble = frame.findIndex((row) => row.tag === 'UserMessage' && row.text.includes(typed));
   assert.notEqual(bubble, -1, JSON.stringify(frame));
-  assert.ok(
-    bubble < frame.findIndex((row) => row.tag === 'AssistantPart'),
-    JSON.stringify(frame)
-  );
+  assert.ok(bubble < frame.findIndex((row) => row.tag === 'AssistantPart'), JSON.stringify(frame));
 });
 
 test('the same runtime-looking text is a bubble for the person and hidden for a routine or a 1.5.0 row, as 1.5.0 hid it', async (t) => {

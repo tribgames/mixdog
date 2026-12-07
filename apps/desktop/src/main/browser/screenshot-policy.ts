@@ -16,7 +16,7 @@ export interface BrowserScreenshotRect {
 const DEFAULT_QUALITY = 75;
 const MAX_FULL_PAGE_DIMENSION = 32_768;
 const MAX_FULL_PAGE_PIXELS = 24_000_000;
-const MAX_SCREENSHOT_BYTES = 100 * 1024 * 1024;
+export const MAX_SCREENSHOT_BYTES = 100 * 1024 * 1024;
 
 export function browserScreenshotBytesFitBudget(bytes: number): boolean {
   return Number.isFinite(bytes) && bytes > 0 && bytes <= MAX_SCREENSHOT_BYTES;

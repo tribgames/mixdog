@@ -8,14 +8,43 @@ import {
   subscribeComposerStyle,
   type ComposerStyle,
 } from '../composer-style-preference';
+import { readoutVariants, usageReadoutParts } from '../composer-usage-readout';
 import { t } from '../i18n';
 import { Group } from './capability-controls';
 import type { PanelContext } from './capability-data';
 import { Segmented } from './skin-panel';
 import './composer-style-preview.css';
 
-// Sample figures: the preview shows the layout, not this device's usage.
-const SAMPLE_USAGE = '27.4M · 87 tok/s · 98.1%';
+// Sample figures: the preview shows the layout, not this device's usage
+// (27.4M tokens, 87 tok/s, a 98.1% cache hit).
+const SAMPLE_TOTALS = {
+  input: 518_700,
+  cacheRead: 26_781_300,
+  cacheWrite: 0,
+  output: 100_000,
+  speedOutputTokens: 87_000,
+  speedMs: 1_000_000,
+};
+
+/** The usage readout in the composer's own words, or (`icons`) its narrow
+ *  icon form, which a phone's line takes beside the route label. */
+function UsageSample({ icons = false }: { icons?: boolean }) {
+  const [worded, iconForm] = readoutVariants(usageReadoutParts(SAMPLE_TOTALS));
+  return (
+    <span className="csp-usage">
+      {(icons ? iconForm : worded).map((item) => {
+        const Icon = item.icon === 'dot' ? null : item.icon;
+        return (
+          <span key={item.label} className="csp-usage-item">
+            {Icon && <Icon size={9} aria-hidden="true" />}
+            {item.text}
+            {item.separator && <span className="csp-usage-sep">·</span>}
+          </span>
+        );
+      })}
+    </span>
+  );
+}
 
 // The built-in workflow's own name, which the composer shows untranslated.
 const BUILTIN_WORKFLOW = 'Default';
@@ -41,28 +70,24 @@ function ModelSample() {
   return (
     <span className="csp-model">
       {t('Model')} <span className="csp-effort">High</span>
+      <svg viewBox="0 0 16 16" width="8" height="8" aria-hidden="true">
+        <path d="M4 6l4 4 4-4" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+      </svg>
     </span>
   );
 }
 
-/** The two-row card: the typing band, then +, the model and send. */
-function CardSample({ mic = false }: { mic?: boolean }) {
+/** The two-row card: the typing band (empty in a conversation), then +, the
+ *  model and send. */
+function CardSample() {
   return (
     <div className="csp-card">
-      <div className="csp-band">{t('Message')}</div>
+      <div className="csp-band" />
       <div className="csp-row">
         <span className="csp-plus">＋</span>
         <ModelSample />
         <span className="csp-gauge" />
         <span className="csp-actions">
-          {mic && (
-            <svg className="csp-mic" viewBox="0 0 16 16" width="10" height="10" aria-hidden="true">
-              <g fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round">
-                <rect x="5.5" y="1.5" width="5" height="8.5" rx="2.5" />
-                <path d="M3 7.5a5 5 0 0010 0M8 12.5v2" />
-              </g>
-            </svg>
-          )}
           <span className="csp-send">↑</span>
         </span>
       </div>
@@ -86,7 +111,7 @@ function ComposerStylePreview({ style }: { style: ComposerStyle }) {
             <span className="csp-send">↑</span>
           </div>
           <div className="csp-line">
-            {!simple && <span className="csp-usage">{SAMPLE_USAGE}</span>}
+            {!simple && <UsageSample />}
             <span className="csp-controls">
               {route && <RouteSample />}
               {route && <span className="csp-divider" />}
@@ -101,12 +126,12 @@ function ComposerStylePreview({ style }: { style: ComposerStyle }) {
         <div className="csp-phone">
           <div className="csp-bubble" data-me="true" />
           <div className="csp-bubble" />
-          <CardSample mic />
+          <CardSample />
           {/* Simple's phone card has no line, but keeps its room: the previewed
               style must never change the preview's height, or the style control
               below it would move out from under a hovering pointer. */}
           <div className="csp-under" data-centred={route ? undefined : ''} data-spacer={simple ? '' : undefined}>
-            {!simple && <span className="csp-usage">{SAMPLE_USAGE}</span>}
+            {!simple && <UsageSample icons={route} />}
             {route && <RouteSample />}
           </div>
         </div>
@@ -125,9 +150,7 @@ export function ComposerStyleGroup({ pending }: Pick<PanelContext, 'pending'>) {
       <div className="mixdog-settings__row">
         <div className="mixdog-settings__copy">
           <span className="mixdog-settings__row-title">{t('Composer style')}</span>
-          <span className="mixdog-settings__row-desc">
-            {t('Choose how many controls appear in the composer.')}
-          </span>
+          <span className="mixdog-settings__row-desc">{t('Choose how many controls appear in the composer.')}</span>
         </div>
         <div className="settings-row-control">
           <Segmented<ComposerStyle>

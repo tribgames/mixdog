@@ -14,7 +14,7 @@ import type { IpcHandle as Handle } from './ipc';
 export interface ComputerIpcHost {
   readPermissions(): ComputerPermissions | Promise<ComputerPermissions>;
   /** Shows macOS's own grant prompts for whatever is still undecided. */
-  requestPermissions(): void;
+  requestPermissions(): void | Promise<void>;
 }
 
 interface ComputerIpcOptions {
@@ -70,7 +70,7 @@ export function registerComputerIpc({ handle, shell, computer, invokeDesktopOper
   handle(DESKTOP_IPC.openComputerPermissionSettings, async (_event, pane) => {
     if (process.platform !== 'darwin') return;
     if (pane !== 'screen' && pane !== 'accessibility') throw new TypeError('pane must be screen or accessibility.');
-    computer?.requestPermissions();
+    await computer?.requestPermissions();
     await shell.openExternal(PERMISSION_PANES[pane]);
   });
 }

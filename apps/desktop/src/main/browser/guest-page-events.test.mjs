@@ -146,3 +146,27 @@ test('window.open is denied and recorded once tab capacity is gone', () => {
   assert.deepEqual(guest.openHandler({ url: 'about:blank', disposition: 'new-window' }), { action: 'deny' });
   assert.match(state.for(guest).networkFailures.at(-1), /^Blocked popup navigation: /);
 });
+
+test('native-view window.open adopts the popup synchronously before returning the guest to Electron', () => {
+  const state = new BrowserGuestStateStore();
+  const guest = fakeGuest();
+  const created = { window: 'hosted-window', guest: 'hosted-guest' };
+  const { host, adopted } = openingHost(state, {
+    nativeView: () => true,
+    createPage: (_options, hosted, webContents) => {
+      assert.equal(hosted, true);
+      assert.equal(webContents, 'electron-child');
+      return created;
+    },
+  });
+  handleWindowOpens(guest, host);
+  const answer = guest.openHandler({ url: 'https://signin.test/popup', disposition: 'new-window' });
+  assert.equal(answer.action, 'allow');
+  const returned = answer.createWindow({ webContents: 'electron-child' });
+  assert.equal(returned, 'hosted-guest');
+  assert.deepEqual(
+    adopted,
+    [{ opener: guest, popup: created, select: false }],
+    'adoptPopup must run synchronously before createWindow returns so suppression fences the first document'
+  );
+});

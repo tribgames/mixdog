@@ -18,16 +18,20 @@ function service(rows) {
   };
 }
 
-test('grants read the bot own permission table and write one allow per action', async () => {
+test('grants read and write per-kind browser allows as well as existing site grants', async () => {
   const host = service([
+    { action: 'browser_site:https://hackernoon.com', mode: 'allow', rememberable: true },
     { action: 'browser_submit', mode: 'allow', rememberable: true },
     { action: 'browser_post', mode: 'ask', rememberable: true },
     { action: 'browser_upload', mode: 'allow', rememberable: true },
   ]);
   const grants = createBrowserApprovalGrants(host);
+  assert.equal(await grants.isAllowed('marketer', ['browser_site:https://hackernoon.com']), true);
+  assert.equal(await grants.isAllowed('marketer', ['browser_site:https://other.example']), false);
   assert.equal(await grants.isAllowed('marketer', ['browser_submit']), true);
-  assert.equal(await grants.isAllowed('marketer', ['browser_submit', 'browser_post']), false);
   assert.equal(await grants.isAllowed('marketer', ['browser_upload']), true);
+  assert.equal(await grants.isAllowed('marketer', ['browser_post']), false);
+  assert.equal(await grants.isAllowed('marketer', ['browser_submit', 'browser_post']), false);
   assert.deepEqual(host.calls[0], ['read', 'getAgentPermissions', ['marketer']]);
   await grants.remember('marketer', ['browser_submit', 'browser_post']);
   assert.deepEqual(
@@ -82,5 +86,5 @@ test('a failing capability read is an error, never an allow', async () => {
     readCapabilities: async () => [{ ok: false, error: 'daemon down' }],
     invokeCapability: async () => ({ value: null }),
   });
-  await assert.rejects(grants.isAllowed('marketer', ['browser_submit']), /daemon down/);
+  await assert.rejects(grants.isAllowed('marketer', ['browser_site:https://example.test']), /daemon down/);
 });

@@ -16,7 +16,8 @@ import type {
   SessionSnapshot,
 } from '../shared/contract';
 import { t } from './i18n';
-import { describeError, ErrorMarker, ErrorNotice, errorWithKind } from './ErrorNotice';
+import { describeError, ErrorMarker, ErrorNotice, errorWithKind, WordedError } from './ErrorNotice';
+import { localizeSessionNotice } from './session-notice';
 import { requestOpenModelPicker } from './model-picker-event';
 import { quotaResetLabel } from './quota-continue';
 import type { CommandSurface as CommandSurfaceName, SettingsSection } from './slash-commands';
@@ -31,7 +32,7 @@ import { dropTranscriptScrollDeviation } from './transcript-follow-rules';
 import { ToolActivityGroup } from './transcript-tool-ui';
 import { AskUserRecord, askUserCardKey, questionCardCallId, splitAskUser, toolCallsOf } from './ask-user-record';
 import { PreviewedTurnChangesCard, type TurnPreviewContext } from './transcript-visualize-card';
-import { ToolTurnProvider } from './TurnChangesCard';
+import { ToolTurnProvider, TurnChangesFooterPill } from './TurnChangesCard';
 import { turnRecordOf } from './turn-changes-model';
 import { desktopPromptDisplayText, pendingPromptImages, type PendingPromptItem } from './conversation-prompt-items';
 import { nextComposerSubmissionId } from './composer-draft';
@@ -163,6 +164,7 @@ function optimisticPromptFor(
     submittedAt: trackedSubmittedAt,
     at: trackedSubmittedAt,
     queuedBehindTurn,
+    ...(queuedBehindTurn && options?.priority === 'later' ? { steer: 'held' as const } : {}),
     ...(images.length ? { images } : {}),
   };
 }
@@ -379,6 +381,8 @@ function focusComposerForTyping(event: ReactKeyboardEvent<HTMLElement>, target: 
   if (event.key.length !== 1 && event.key !== 'Process') return;
   if (!target || typeof target.closest !== 'function') return;
   if (target.closest(EDITABLE_SELECTOR)) return;
+  // Space presses the focused button (the send-way chevron, a menu row); it is not typing.
+  if (event.key === ' ' && target.closest('button')) return;
   // Structural hook, not the accessible name: the aria-label is
   // localized, so matching its English copy never found the
   // textarea outside the English UI.
@@ -395,6 +399,8 @@ export type TurnCardsSeat = {
   visualized?: readonly string[];
   /** Unified turn-end reveal decision shared with `ToolVisualizeCards`. */
   revealed?: boolean;
+  /** The row holds its turn's cards (its changes card or visualize opens), shown or still held. */
+  carries?: boolean;
   /** Synchronous preview-exclusion context shared with `ToolVisualizeCards`. */
   previewContext?: TurnPreviewContext;
 };
@@ -476,6 +482,16 @@ function errorRowNode(
       item?.errorKind
     )
   );
+  const failureNotices = row.failures.map(({ item }) =>
+    localizeSessionNotice((item?.errorKind as { failureNotice?: unknown } | undefined)?.failureNotice)
+  );
+  const latestFailureNotice = failureNotices.at(-1);
+  // When every failure in the group carries a coded notice without a separate raw cause,
+  // wrap as WordedError so the English fallback is not exposed under "Show details".
+  const displayErrors =
+    failureNotices.length > 0 && failureNotices.every((entry) => entry != null && !entry.detail)
+      ? failureNotices.map((entry) => new WordedError(entry?.text ?? ''))
+      : errors;
   const presentation = describeError(errors.at(-1));
   const failureKind = presentation.kind;
   const reauth = failureKind === 'reauth' || failureKind === 'authentication';
@@ -485,7 +501,14 @@ function errorRowNode(
   const stopLabel = composerStopLabel(failureKind);
   let notice: ReactNode;
   if (superseded) {
-    notice = <ErrorMarker className="transcript-error-notice" label={stopLabel ?? t('Turn failed')} errors={errors} />;
+    notice = (
+      <ErrorMarker
+        className="transcript-error-notice"
+        label={stopLabel ?? t('Turn failed')}
+        errors={displayErrors}
+        summary={latestFailureNotice?.text}
+      />
+    );
   } else if (stopLabel && typeof stopQuota(row.item)?.provider === 'string') {
     // The composer's stop card owns the remedy; the transcript only marks where the turn stopped.
     const resetAt = Number(stopQuota(row.item)?.resetAt) || Number(presentation.resetAt) || 0;
@@ -497,7 +520,7 @@ function errorRowNode(
             ? t('Usage limit reached · resets at {{time}}', { time: quotaResetLabel(resetAt) })
             : stopLabel
         }
-        errors={errors}
+        errors={displayErrors}
         severity="action"
         expandable={false}
       />
@@ -524,7 +547,8 @@ function errorRowNode(
     notice = (
       <ErrorNotice
         className="transcript-error-notice"
-        errors={errors}
+        errors={displayErrors}
+        summary={latestFailureNotice?.text}
         provider={typeof providerName === 'string' ? providerName : undefined}
         footnote={skipped?.line}
         footnoteTitle={skipped?.title}
@@ -602,6 +626,10 @@ function toolActivityRowNode(
     : undefined;
   const parts = toolActivityParts(row.items, cardKey !== undefined, cardKey);
   const record = turnRecordOf(settledItems, settledTurnKeys, row.turnKey);
+  const liveShellOutput =
+    typeof snapshot.progressHint?.outputTail === 'string' && snapshot.progressHint.outputTail
+      ? snapshot.progressHint.outputTail
+      : undefined;
   if (parts.length === 1 && parts[0]?.tools) {
     return quietTools ? null : (
       <ToolTurnProvider {...record} visualized={turnCards?.visualized}>
@@ -610,6 +638,7 @@ function toolActivityRowNode(
           disclosureScope={disclosureScope}
           turnKey={row.turnKey}
           running={row.open === true}
+          liveOutput={row.open === true ? liveShellOutput : undefined}
         />
       </ToolTurnProvider>
     );
@@ -628,6 +657,7 @@ function toolActivityRowNode(
               disclosureScope={disclosureScope}
               turnKey={row.turnKey}
               running={row.open === true && part === lastPart}
+              liveOutput={row.open === true && part === lastPart ? liveShellOutput : undefined}
             />
           );
         }
@@ -675,12 +705,15 @@ function assistantRowNode(
     animateComplete: hadLiveActivity(sessionId, turnIdentity),
     completionActivityKey: completionActivityKey(sessionId, turnIdentity),
     disclosureScope,
+    ...(row.copyText !== undefined ? { responseCopyText: row.copyText } : {}),
   };
   // Coding mode: a turn's status line is the last thing of the turn, so with
-  // cards the footer follows them instead of sitting inside the message.
+  // cards the footer follows them instead of sitting inside the message, and
+  // shows with them: the turn's end is drawn once, whole. Until then the live
+  // band keeps its place (use-conversation-rows.ts endFooterHeld).
   const footerAfterCards =
     !quietTools &&
-    Boolean(row.turnChanges) &&
+    (Boolean(row.turnChanges) || turnCards?.carries === true) &&
     Boolean(row.completion) &&
     row.item?.kind === 'assistant' &&
     showsResponseFooter(row.item, row.completion);
@@ -702,7 +735,7 @@ function assistantRowNode(
           previewContext={turnCards?.previewContext}
         />
       ) : null}
-      {row.turnChanges && footerAfterCards && row.item && row.completion && (
+      {footerAfterCards && cardsRevealed && row.item && row.completion && (
         <TranscriptResponseFooter
           trailing
           revealKey={assistantProps.revealKey}
@@ -711,6 +744,10 @@ function assistantRowNode(
           animateComplete={assistantProps.animateComplete}
           completionActivityKey={assistantProps.completionActivityKey}
           backgroundWork={assistantProps.backgroundWork}
+          copyText={row.copyText}
+          trailingAction={
+            row.turnChanges ? <TurnChangesFooterPill checkpointId={row.turnChanges.checkpointId} /> : undefined
+          }
         />
       )}
     </>

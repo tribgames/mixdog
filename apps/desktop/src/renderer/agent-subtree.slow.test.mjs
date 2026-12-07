@@ -21,7 +21,6 @@ const PAGE = `
   import { createRoot } from "react-dom/client";
   import { AgentActivityPane } from "./AgentActivityPane";
   import { AgentEditorDialog } from "./workflow-dialogs";
-  import { ApprovalFace } from "./approval-prompt";
   import { MIXY_AGENT_ID } from "../shared/agent-contacts";
   import { resetMixyStatus } from "./mixy-identity";
 
@@ -68,10 +67,6 @@ const PAGE = `
   createRoot(document.getElementById("root")).render(
     view === "?agents" ? (
       <div className="utility-dock" style={{ width: "420px", padding: 12 }}>
-        <div id="faces" style={{ display: "flex", gap: 12, marginBottom: 12 }}>
-          <span style={{ width: 48, height: 48, display: "inline-grid" }}><ApprovalFace agentId="reviewer" /></span>
-          <span style={{ width: 48, height: 48, display: "inline-grid" }}><ApprovalFace agentId="reviewer" /></span>
-        </div>
         <AgentEditorDialog agent={{ id: "reviewer", name: "Reviewer", description: "Reviews PRs", body: "Review changes.", route }} deletable models={[]} busy={false} onCancel={() => {}} onSave={() => {}} onDelete={() => {}} />
       </div>
     ) : (
@@ -378,7 +373,6 @@ test('sub-agent trees under Lead and bot rows, and agent faces, in real CSS', as
   const dialog = await page.evaluate(() => ({
     picker: document.querySelector('.workflows-dialog .agent-avatar-picker') !== null,
     text: /Avatar/.test(document.querySelector('.workflows-dialog').textContent),
-    faces: [...document.querySelectorAll('#faces .agent-contact-mascot, #faces svg')].length,
   }));
   assert.equal(dialog.picker, false);
   assert.equal(dialog.text, false);

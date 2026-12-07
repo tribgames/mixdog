@@ -141,6 +141,7 @@ i18next.addResourceBundle('en', 'translation', {
   'Git remote: Fetch {{name}}': 'Fetch {{name}}',
   'Profile: Title': 'Title',
   'Always allowed: Ask again': 'Ask again',
+  'Approval: Deny': 'Deny',
   'Imported: Starred': 'Starred',
   'Setup: {{current}} of {{total}}': '{{current}} of {{total}}',
   'Effort: None': 'None',
@@ -152,6 +153,8 @@ i18next.addResourceBundle('en', 'translation', {
   'Effort: Max': 'Max',
   'Island: Running': 'Running',
   'Island: Exited': 'Exited',
+  'Island: Exited {{code}}': 'Exited · code {{code}}',
+  'Island: Failed {{code}}': 'Failed · exit code {{code}}',
   'Island: Close all': 'Close all',
   'Island: Git actions': 'Git actions',
   'Island: {{cost}} est. cost': '{{cost}} est. cost',
@@ -159,6 +162,8 @@ i18next.addResourceBundle('en', 'translation', {
   'Preview badge: New': 'New',
   'Session send: Sent to {{name}}': 'Sent to {{name}}',
   'Turn changes: {{count}} files changed_other': '{{count}} files changed',
+  // The undo of a message row and of a turn's changes card: one verb, apart from the editor's generic Undo.
+  'Action: Undo': 'Undo',
   // A settled tool group's past tense where English spells it apart (context "done").
   'Generate media_done': 'Generated media',
   'Generate {{count}} media_done': 'Generated {{count}} media',
@@ -195,7 +200,7 @@ export async function initUiLanguage(
   if (typeof document !== 'undefined') document.documentElement.lang = active;
   void publishUiLanguage(active);
   // The phone app labels an approval notification's actions as the card does.
-  void publishNativeNotificationLabels({ deny: t('Deny'), allowOnce: t('Allow just once') });
+  void publishNativeNotificationLabels({ deny: t('Approval: Deny'), allowOnce: t('Allow just once') });
 }
 
 /** All UI formatting follows the loaded catalog, including its English fallback. */

@@ -7,10 +7,25 @@ import {
   useRef,
   useState,
 } from 'react';
+import {
+  VOICE_CANCELLED,
+  VOICE_CONVERSION_FAILED,
+  VOICE_DISABLED,
+  VOICE_RECORDING_TOO_LARGE,
+  VOICE_RECORDING_TOO_LONG,
+  VOICE_RUNTIME_NOT_INSTALLED,
+  VOICE_TRANSCRIPTION_FAILED,
+  VOICE_TRANSCRIPTION_TIMED_OUT,
+  voiceErrorCode,
+} from '../shared/voice-error-codes';
+import { createVoiceTakeId } from '../shared/voice-take';
 import { stashComposerDraft, stashedComposerDraft } from './composer-draft';
+import { CONNECTION_REATTACHED_EVENT } from './desktop-connection';
 import { t } from './i18n';
+import { localCoreLink, subscribeLocalCoreLink } from './local-core-link';
 import { NativeDictationRecorder, startNativeDictation } from './native-dictation';
-import { REMOTE_CONNECTION_READY_EVENT } from './remote-connection-state';
+import { isRemoteCallTimeoutError } from './remote-call-deadline';
+import { isRemoteConnectionInterruptedError, REMOTE_CONNECTION_READY_EVENT } from './remote-connection-state';
 import { isRemoteHostRenderer } from './remote-ui-projection';
 import { subscribeSetupChanges } from './setup-change-refresh';
 import { useSurfaceActive } from './surface-activity';
@@ -32,6 +47,17 @@ type DictationMeter = {
 };
 type VoiceStatus = { installed?: boolean; enabled?: boolean };
 type DictationRecorder = MediaRecorder | NativeDictationRecorder;
+type DictationNotice = { message: string; tone: 'info' | 'error' };
+
+// Notices for takes that finished empty or failed after the user left that conversation,
+// surfaced the next time the composer opens or switches back to it.
+const parkedDictationNotices = new Map<string, DictationNotice>();
+
+function takeParkedNotice(home: string): DictationNotice | undefined {
+  const parked = parkedDictationNotices.get(home);
+  parkedDictationNotices.delete(home);
+  return parked;
+}
 
 // The recording overlay paints its bars from a ref, never from React state: a
 // per-frame level in state would re-render the whole composer (model pickers
@@ -143,7 +169,12 @@ export function withTranscript(draft: string, text: string): string {
 function blobDataUrl(blob: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
-    reader.onerror = () => reject(reader.error || new Error(t('Recorded audio could not be read.')));
+    reader.onerror = () =>
+      reject(
+        Object.assign(new Error(reader.error?.message || t('Recorded audio could not be read.')), {
+          code: VOICE_CONVERSION_FAILED,
+        })
+      );
     reader.onload = () => resolve(String(reader.result || ''));
     reader.readAsDataURL(blob);
   });
@@ -165,6 +196,32 @@ function microphoneFailureText(reason: unknown): string {
   return reason instanceof Error ? reason.message : String(reason);
 }
 
+function transcriptionFailureText(reason: unknown): string | null {
+  if (isRemoteCallTimeoutError(reason)) return t('Transcription timed out. Try again.');
+  if (isRemoteConnectionInterruptedError(reason)) {
+    return t('Connection lost during transcription. Try again.');
+  }
+  switch (voiceErrorCode(reason)) {
+    case VOICE_TRANSCRIPTION_TIMED_OUT:
+      return t('Transcription timed out. Try again.');
+    case VOICE_RECORDING_TOO_LONG:
+      return t('Recording is too long to transcribe.');
+    case VOICE_RECORDING_TOO_LARGE:
+      return t('Recording is too large to transcribe.');
+    case VOICE_CONVERSION_FAILED:
+      return t('Recorded audio could not be read.');
+    case VOICE_RUNTIME_NOT_INSTALLED:
+      return t('Install voice transcription from Extensions first.');
+    case VOICE_DISABLED:
+      return t('Turn on voice transcription in Extensions to dictate.');
+    case VOICE_CANCELLED:
+      return null;
+    case VOICE_TRANSCRIPTION_FAILED:
+    default:
+      return t('Transcription failed. Try again.');
+  }
+}
+
 /** Tracks whether voice transcription is installed and enabled (on mount, on
  *  setup and runtime changes, on reconnect). Losing it bumps `generation` so
  *  in-flight takes drop their results, and runs `onLost` to end the live take. */
@@ -177,6 +234,7 @@ function useVoiceStatus(
   useEffect(() => {
     let live = true;
     let latest = 0;
+    let applied = 0;
     const adopt = (status?: VoiceStatus) => {
       const available = status?.installed === true && status.enabled === true;
       if (!available && availableRef.current) {
@@ -188,33 +246,41 @@ function useVoiceStatus(
     };
     const refresh = () => {
       const seq = ++latest;
+      // A read that failed says nothing about the voice: only an answer changes what the composer shows.
       void Promise.resolve()
         .then(() => window.mixdogDesktop.invokeCapability<VoiceStatus>({ capability: 'getVoiceStatus', args: [] }))
         .then(
           (answer) => {
-            if (live && seq === latest) adopt(answer?.value);
+            if (!live || seq < applied) return;
+            applied = seq;
+            adopt(answer?.value);
           },
-          () => {
-            if (live && seq === latest) adopt();
-          }
+          () => undefined
         );
     };
     const onRuntimeChanged = (event: Event) => {
       const status = (event as CustomEvent<VoiceStatus>).detail;
       if (typeof status?.installed === 'boolean' && typeof status.enabled === 'boolean') {
-        latest += 1;
+        applied = ++latest;
         adopt(status);
       } else refresh();
     };
+    // The desktop's core link opening again: a read made before then may have failed.
+    const stopCoreLink = subscribeLocalCoreLink(() => {
+      if (localCoreLink() === 'open') refresh();
+    });
     refresh();
     const stopSetup = subscribeSetupChanges(refresh);
     window.addEventListener('mixdog:voice-runtime-changed', onRuntimeChanged);
     window.addEventListener(REMOTE_CONNECTION_READY_EVENT, refresh);
+    window.addEventListener(CONNECTION_REATTACHED_EVENT, refresh);
     return () => {
       live = false;
+      stopCoreLink();
       stopSetup();
       window.removeEventListener('mixdog:voice-runtime-changed', onRuntimeChanged);
       window.removeEventListener(REMOTE_CONNECTION_READY_EVENT, refresh);
+      window.removeEventListener(CONNECTION_REATTACHED_EVENT, refresh);
     };
   }, [availableRef, generation, onLost, setStatus]);
 }
@@ -241,7 +307,6 @@ export function useComposerDictation({
   transitioningRef,
   textarea,
   setDraft,
-  invokeResult,
   showNotice,
   requestVoiceInstall,
   onTranscriptSubmit,
@@ -260,7 +325,6 @@ export function useComposerDictation({
   transitioningRef: MutableRefObject<boolean>;
   textarea: MutableRefObject<HTMLTextAreaElement | null>;
   setDraft: Dispatch<SetStateAction<string>>;
-  invokeResult<T>(action: () => T | Promise<T>): Promise<T | undefined>;
   showNotice(message: string, tone?: 'info' | 'error'): void;
   requestVoiceInstall(): void;
   /** A take ended by `stopDictationAndSend` produced `text`: the composer sends it, joined to its draft, and calls
@@ -293,6 +357,16 @@ export function useComposerDictation({
   const activeProjectScope = useRef(projectScope);
   activeProjectScope.current = projectScope;
   const mounted = useRef(true);
+  const showNoticeRef = useRef(showNotice);
+  showNoticeRef.current = showNotice;
+  const deliverNotice = useCallback((home: string, message: string, tone: 'info' | 'error') => {
+    if (mounted.current && home === conversation.current) {
+      parkedDictationNotices.delete(home);
+      showNoticeRef.current(message, tone);
+    } else {
+      parkedDictationNotices.set(home, { message, tone });
+    }
+  }, []);
   const dictationSession = useRef<{
     recorder: DictationRecorder;
     /** The browser mic; `null` while the phone app records natively. */
@@ -310,9 +384,9 @@ export function useComposerDictation({
   } | null>(null);
   // The latest take, kept until its words land (the recording session above ends when the recorder stops).
   const latestTake = useRef<{ home: string } | null>(null);
-  // The upload and transcription in flight. It is the only phase with nothing local to end it, so cancelling it
-  // drops the result instead of waiting on a daemon that may never answer.
-  const transcription = useRef<{ cancelled: boolean } | null>(null);
+  // The upload and transcription in flight. Cancelling aborts the RPC end-to-end so server inference and
+  // any phone background-grace hold stop immediately instead of running to completion.
+  const transcription = useRef<{ cancelled: boolean; abort(): void } | null>(null);
 
   /** Discards a take whose microphone is still opening; true when one was. */
   const cancelPendingAttempt = useCallback((): boolean => {
@@ -326,6 +400,13 @@ export function useComposerDictation({
 
   const discardTakeOnVoiceLoss = useCallback(() => {
     cancelPendingAttempt();
+    const running = transcription.current;
+    if (running) {
+      running.cancelled = true;
+      transcription.current = null;
+      running.abort();
+      setDictationState('idle');
+    }
     const active = dictationSession.current;
     if (!active) return;
     active.cancelled = true;
@@ -431,11 +512,17 @@ export function useComposerDictation({
           if (own) dictationSession.current = null;
           for (const track of session.stream?.getTracks() ?? []) track.stop();
           // A native take's audio is still being encoded: the state leaves recording now, as a browser take's does.
-          if (session.cancelled || !session.live || (!native && chunks.length === 0)) {
+          if (session.cancelled || !session.live) {
             if (own) setDictationState('idle');
             return;
           }
-          const run = { cancelled: false };
+          if (!native && chunks.length === 0) {
+            if (own) setDictationState('idle');
+            deliverNotice(session.home, t('Recorded audio could not be read.'), 'error');
+            return;
+          }
+          const controller = new AbortController();
+          const run = { cancelled: false, abort: () => controller.abort() };
           if (own) {
             setDictationState('transcribing');
             transcription.current = run;
@@ -453,34 +540,35 @@ export function useComposerDictation({
             if (run.cancelled || generation !== voiceGeneration.current) return;
             // The take was live, so the phone captured audio: none back means its encoding or the reply failed.
             if (!blob) {
-              showNotice(t('Recorded audio could not be read.'), 'error');
+              deliverNotice(session.home, t('Recorded audio could not be read.'), 'error');
               return;
             }
             const dataUrl = await blobDataUrl(blob);
             if (run.cancelled || generation !== voiceGeneration.current) return;
             const base64 = dataUrl.slice(dataUrl.indexOf(',') + 1);
-            const payload: { data: string; mimeType: string; projectPath?: string } = {
+            const payload: { data: string; mimeType: string; takeId: string; projectPath?: string } = {
               data: base64,
               mimeType: blob.type,
+              takeId: createVoiceTakeId(),
               ...(!session.sessionId && session.projectPath ? { projectPath: session.projectPath } : {}),
             };
-            // A discarded take's late failure is not the user's to see: it never reaches the error banner.
-            const result = await invokeResult(() =>
-              window.mixdogDesktop
-                .invokeCapability<string>({
-                  capability: 'transcribeAudio',
-                  args: [payload],
-                  ...(session.sessionId ? { sessionId: session.sessionId } : {}),
-                })
-                .catch((reason: unknown) => {
-                  if (run.cancelled) return undefined;
-                  throw reason;
-                })
+            const result = await window.mixdogDesktop.invokeCapability<string>(
+              {
+                capability: 'transcribeAudio',
+                args: [payload],
+                ...(session.sessionId ? { sessionId: session.sessionId } : {}),
+              },
+              { signal: controller.signal }
             );
             if (run.cancelled || generation !== voiceGeneration.current) return;
             const text = String(result?.value ?? '').trim();
+            if (!text) {
+              deliverNotice(session.home, t('No speech was detected.'), 'info');
+              return;
+            }
+            parkedDictationNotices.delete(session.home);
             // No longer the composer's own take (moved away, closed): the words wait in its draft, and nothing is sent.
-            if (text && transcription.current !== run) {
+            if (transcription.current !== run) {
               land(text);
               return;
             }
@@ -488,7 +576,7 @@ export function useComposerDictation({
             // silent or failed transcription falls back to the ordinary
             // draft, so nothing is ever posted blind. The words of a take sent
             // go to the send, never through the editor first.
-            if (text && session.submitOnStop && onTranscriptSubmit) {
+            if (session.submitOnStop && onTranscriptSubmit) {
               handedOff = true;
               let settled = false;
               onTranscriptSubmit(text, {
@@ -504,7 +592,7 @@ export function useComposerDictation({
                 // Cancelled, moved away from or closed while the send waited.
                 cancelled: () => transcription.current !== run,
               });
-            } else if (text) {
+            } else {
               land(text);
               // Editing a transcript needs the caret; sending it directly does
               // not (and must not reopen the mobile keyboard).
@@ -514,6 +602,11 @@ export function useComposerDictation({
                 }, 0);
               }
             }
+          } catch (reason) {
+            // A discarded or superseded take stays silent; an active or away take tells the user in its composer.
+            if (run.cancelled || generation !== voiceGeneration.current) return;
+            const message = transcriptionFailureText(reason);
+            if (message) deliverNotice(session.home, message, 'error');
           } finally {
             if (!handedOff && transcription.current === run) {
               transcription.current = null;
@@ -541,7 +634,7 @@ export function useComposerDictation({
   }, [
     voiceStatus,
     dictationState,
-    invokeResult,
+    deliverNotice,
     onTranscriptSubmit,
     requestVoiceInstall,
     setDraft,
@@ -565,6 +658,7 @@ export function useComposerDictation({
     if (running) {
       running.cancelled = true;
       transcription.current = null;
+      running.abort();
       setDictationState('idle');
       return;
     }
@@ -593,9 +687,13 @@ export function useComposerDictation({
       conversation.current = next;
       if (sameConversation) {
         if (latestTake.current?.home === left) latestTake.current.home = next;
+        const parked = takeParkedNotice(left);
+        if (parked) parkedDictationNotices.set(next, parked);
         return;
       }
       detachTake();
+      const parked = takeParkedNotice(next);
+      if (parked) showNoticeRef.current(parked.message, parked.tone);
     },
     [detachTake]
   );
@@ -630,9 +728,11 @@ export function useComposerDictation({
     if (session) stopRecorder(session.recorder);
   }, [surfaceActive, cancelPendingAttempt]);
 
-  // A closed composer detaches its take as a switch does.
+  // A closed composer detaches its take as a switch does; mounting drains any notice parked while away.
   useEffect(() => {
     mounted.current = true;
+    const parked = takeParkedNotice(conversation.current);
+    if (parked) showNoticeRef.current(parked.message, parked.tone);
     return () => {
       mounted.current = false;
       detachTake();

@@ -186,21 +186,3 @@ export function workspaceTextWrites(value: unknown) {
     };
   });
 }
-
-/** `requiredWorkspaceFolders`, up to the path's resolution against the host's working folder, which the host does. */
-export function workspaceFolders(value: unknown): Array<{ path: string; name?: string }> {
-  if (!Array.isArray(value) || value.length > 64) throw new TypeError('Workspace folders are invalid.');
-  const seen = new Set<string>();
-  return value.map((row) => {
-    if (!plainObject(row)) throw new TypeError('Workspace folder is invalid.');
-    const path = requiredString(row.path, 'workspace folder path', 16_384);
-    if (!isAbsoluteHostPath(path)) throw new TypeError('Workspace folder path must be absolute.');
-    const key = path.toLocaleLowerCase();
-    if (seen.has(key)) throw new TypeError('Workspace folders must be unique.');
-    seen.add(key);
-    return {
-      path,
-      ...(typeof row.name === 'string' && row.name.trim() ? { name: row.name.trim().slice(0, 200) } : {}),
-    };
-  });
-}

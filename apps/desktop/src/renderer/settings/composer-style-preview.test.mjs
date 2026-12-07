@@ -31,6 +31,15 @@ test('composer style: hover previews a style, a press applies it', async () => {
   assert.equal(preview().dataset.style, 'detail', 'the preview follows the focused style');
   assert.equal(getComposerStyle(), 'basic', 'nothing applied yet');
   assert.ok(host.querySelector('.csp-route'), 'detail shows the workflow and delegation sample');
+  // The sample readout is the composer's own: worded on the PC's one-line bar,
+  // the icon form on the phone's line beside the route label.
+  assert.equal(
+    host.querySelector('.csp-pc .csp-usage').textContent,
+    '27.4M tokens·87 tok/s·Cache hit 98.1%',
+    'the PC line words the readout as the composer does'
+  );
+  assert.equal(host.querySelector('.csp-phone .csp-usage').textContent, '27.4M87/s98.1%');
+  assert.equal(host.querySelectorAll('.csp-phone .csp-usage svg').length, 3, 'each phone item has its icon');
 
   await act(async () => button('detail').blur());
   assert.equal(preview().dataset.style, 'basic', 'leaving restores the applied style');

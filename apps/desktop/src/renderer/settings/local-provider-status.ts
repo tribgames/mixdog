@@ -17,6 +17,14 @@ export function localProviderInstallation(status: RecordValue, phase: string, mo
   );
 }
 
+/** A runtime job the Info runtime line owns (the user's update, the move to the
+ *  pinned build); a first-time `pinned_install` keeps its table row and header progress. */
+export function runtimeLineJob(installation: RecordValue): boolean {
+  return (
+    installation.phase === 'runtime' && (installation.kind === 'user_update' || installation.kind === 'pin_migration')
+  );
+}
+
 /** A running or cancelling job still owns its model and blocks new operations. */
 export function installationActive(installation: RecordValue): boolean {
   return ['running', 'cancelling'].includes(String(installation.state));

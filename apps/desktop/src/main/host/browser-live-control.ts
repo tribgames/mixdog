@@ -41,15 +41,18 @@ function resizeRequest(value: unknown): RemoteWebrtcResize {
   };
 }
 
-export function registerBrowserLiveControlHost(connection: HostConnection, control: () => BrowserLiveControl): void {
+export function registerBrowserLiveControlHost(
+  connection: HostConnection,
+  control: () => BrowserLiveControl | Promise<BrowserLiveControl>
+): void {
   connection.handleRequest(LIVE_CONTROL_METHOD, async (params): Promise<null> => {
     const { sessionId, kind, request } = objectParams<HostBrowserLiveControlParams>(params, LIVE_CONTROL_METHOD);
     if (typeof sessionId !== 'string' || sessionId === '') invalid('needs a sessionId');
     if (kind === 'resize') {
-      await control().resize(sessionId as string, resizeRequest(request));
+      await (await control()).resize(sessionId as string, resizeRequest(request));
     } else if (kind === 'videoLimit') {
       const limit = record(request, 'request');
-      control().widenVideo(sessionId as string, {
+      (await control()).widenVideo(sessionId as string, {
         maxWidth: positive(limit.maxWidth, 'maxWidth'),
         maxHeight: positive(limit.maxHeight, 'maxHeight'),
       });

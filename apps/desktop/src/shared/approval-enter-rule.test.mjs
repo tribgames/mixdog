@@ -1,4 +1,4 @@
-// The decision a notification's Allow records is the decision the card's 한 번만 허용 sends (approval-enter-rule.ts
+// The decision a notification's Allow records is the decision the card's 이번만 허용 sends (approval-enter-rule.ts
 // `approvalAllowOnceDecision`). The core answers a phone's Allow with its own copy of this rule (mixdog-core-session
 // `approval_notification.rs`, tested there against Node's recorded answers, approval_notification_tests.rs
 // `a_notifications_allow_and_deny_answer_as_nodes`); these cases are the JS half, written from the rule, so the two cannot drift

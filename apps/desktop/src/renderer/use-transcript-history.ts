@@ -59,7 +59,8 @@ export function useTranscriptHistoryFill(
   viewport: RefObject<HTMLElement | null>,
   requestEarlier: () => void,
   revision: unknown,
-  ready: boolean
+  ready: boolean,
+  visibleOnly = false
 ): () => boolean {
   const requestRef = useRef(requestEarlier);
   requestRef.current = requestEarlier;
@@ -85,8 +86,9 @@ export function useTranscriptHistoryFill(
       typeof ResizeObserver === 'function'
         ? new ResizeObserver((entries) => {
             // Once the rows overflow the lead, scrolling takes over: only a viewport
-            // resize can make the pane unfilled again.
-            if (overflowing && !entries.some((entry) => entry.target === root)) return;
+            // resize can make the pane unfilled again. In visible-only mode, blank rows
+            // collapsing from estimates to 0px also shrink the spacer and must re-check.
+            if (!visibleOnly && overflowing && !entries.some((entry) => entry.target === root)) return;
             check();
           })
         : null;
@@ -102,6 +104,13 @@ export function useTranscriptHistoryFill(
         if (space) observer.observe(space);
       }
       const extent = transcriptScrollExtent(root);
+      if (visibleOnly) {
+        if (extent.viewportHeight <= 0) return;
+        overflowing = extent.maxScrollTop >= 1;
+        if (overflowing) return;
+        requestRef.current();
+        return;
+      }
       overflowing = extent.maxScrollTop > transcriptHistoryLead(extent.viewportHeight);
       if (overflowing) return;
       if (extent.maxScrollTop > TRANSCRIPT_HISTORY_TOP_PX) {
@@ -119,7 +128,7 @@ export function useTranscriptHistoryFill(
       checkedAt.current = UNCHECKED;
       if (checkRef.current === check) checkRef.current = null;
     };
-  }, [viewport, ready]);
+  }, [viewport, ready, visibleOnly]);
   return useCallback(() => readyRef.current && !Object.is(checkedAt.current, revisionRef.current), []);
 }
 
@@ -237,7 +246,9 @@ export function useTranscriptWindow<T extends { readonly id?: unknown }>(
   /** Its generation (`transcriptGeneration`). */
   liveGeneration?: number,
   /** The window the core holds for this connection, when the transcript is positioned (`transcriptPositioned`). */
-  positioned?: PositionedFacts<T>
+  positioned?: PositionedFacts<T>,
+  /** An agent chat or bot room: enables visible-extent paging past hidden tool rows. */
+  agentMode = false
 ) {
   const legacy = useLegacyTranscriptWindow(
     positioned ? '' : sessionId,
@@ -252,7 +263,8 @@ export function useTranscriptWindow<T extends { readonly id?: unknown }>(
     liveItems,
     liveHasOlder,
     following,
-    positioned
+    positioned,
+    agentMode
   );
   return positioned ? held : legacy;
 }
@@ -451,7 +463,8 @@ function usePositionedTranscriptWindow<T extends { readonly id?: unknown }>(
   liveItems: readonly T[],
   liveHasOlder: boolean | undefined,
   following: boolean,
-  facts: PositionedFacts<T> | undefined
+  facts: PositionedFacts<T> | undefined,
+  agentMode = false
 ) {
   const pane = usePaneKey();
   useReaderPlaceVersion();
@@ -548,21 +561,58 @@ function usePositionedTranscriptWindow<T extends { readonly id?: unknown }>(
     lastId !== null
       ? String(lastId)
       : '';
+  const versionKey = `${sessionId}\n${live}\n${facts?.version}\n${historyActive}`;
+  const olderAsked = useRef('');
+  if (!active || !agentMode) olderAsked.current = '';
+  const olderInFlight = useRef({ sessionId, count: 0 });
+  if (olderInFlight.current.sessionId !== sessionId) olderInFlight.current = { sessionId, count: 0 };
+  const trackOlderRead = useCallback(
+    (read: Promise<void>) => {
+      const state = olderInFlight.current;
+      state.count += 1;
+      const done = read.finally(() => {
+        if (olderInFlight.current === state) state.count = Math.max(0, state.count - 1);
+      });
+      trackOlder(done);
+    },
+    [trackOlder]
+  );
   // The backfill this render owes and has not asked yet counts as a read out from this render on: the pane is not
   // revealed in the frames before its effect asks.
   const backfill = initialBackfillId ? `${sessionId}\n${initialBackfillId}\n${live}\n${facts?.version}` : '';
   const backfillAsked = useRef('');
   const backfillOwed =
-    backfill !== '' && backfillAsked.current !== backfill && Boolean(window.mixdogDesktop?.moveTranscriptWindow);
+    backfill !== '' &&
+    backfillAsked.current !== backfill &&
+    (!agentMode || olderAsked.current !== versionKey) &&
+    Boolean(window.mixdogDesktop?.moveTranscriptWindow);
   // biome-ignore lint/correctness/useExhaustiveDependencies: re-trigger when the session goes live or the window advances.
   useEffect(() => {
     // A place opened in this commit's layout (a search hit's jump) is read around instead: a read of the tail sent
     // first would hold its read back.
     if (!initialBackfillId || pendingReaderPlace(pane, sessionId)) return;
+    if (agentMode && olderAsked.current === versionKey) return;
     backfillAsked.current = backfill;
+    // Only an explicit `older: true` read consumes `olderAsked` for this version: a plain tail probe can be a no-op
+    // when collapsed tool rows already exceed WINDOW_LEAD_ROWS, leaving visible-only fill to ask with `older: true`.
     const read = move({ kind: 'read', first: initialBackfillId, last: initialBackfillId, end: true });
-    if (read) trackOlder(read);
-  }, [initialBackfillId, live, move, sessionId, facts?.version, trackOlder]);
+    if (read) {
+      if (agentMode) trackOlderRead(read);
+      else trackOlder(read);
+    }
+  }, [
+    agentMode,
+    backfill,
+    initialBackfillId,
+    live,
+    move,
+    pane,
+    sessionId,
+    facts?.version,
+    trackOlder,
+    trackOlderRead,
+    versionKey,
+  ]);
   // The window around a record the pane is to open at and has no rows of.
   const wanted = opening && detached && live && facts ? opening.position : '';
   const version = facts?.version;
@@ -595,25 +645,137 @@ function usePositionedTranscriptWindow<T extends { readonly id?: unknown }>(
   }, [move, pane, sessionId, version, wanted]);
   const lost = detached && !opening ? (reader?.position ?? '') : '';
   const placing = opening !== null;
+  // Non-urgent older-page frames wait for `scheduleLayoutFrame` in the lane store while `moveTranscriptWindow` settles
+  // at once; hold `olderReading` until that newer window version commits so reveal does not fire on the stale frame.
+  const storeVersion =
+    active && sessionId && facts && following && !opening && !historyActive && hasOlder === true
+      ? (defaultSessionLaneStore.get(sessionId) as { transcriptWindowVersion?: unknown } | null)
+          ?.transcriptWindowVersion
+      : undefined;
+  const windowVersionPending = typeof storeVersion === 'number' && storeVersion !== facts?.version;
+  const [olderCappedKey, setOlderCappedKey] = useState('');
+  const latestRef = useRef({ sessionId, versionKey, hasOlder });
+  latestRef.current = { sessionId, versionKey, hasOlder };
+  const noteOlderSettled = useCallback((served: boolean, askedKey: string, askedVersion: number | undefined) => {
+    const now = latestRef.current;
+    if (!served || now.versionKey !== askedKey || now.hasOlder !== true) return;
+    const latestStoreVersion = (
+      defaultSessionLaneStore.get(now.sessionId) as { transcriptWindowVersion?: unknown } | null
+    )?.transcriptWindowVersion;
+    if (typeof latestStoreVersion === 'number' && latestStoreVersion !== askedVersion) return;
+    setOlderCappedKey(askedKey);
+  }, []);
+  const requestEarlier = useCallback(() => {
+    if (
+      !agentMode ||
+      !active ||
+      !sessionId ||
+      !facts ||
+      opening ||
+      hasOlder !== true ||
+      windowVersionPending ||
+      pendingReaderPlace(pane, sessionId) ||
+      !window.mixdogDesktop?.moveTranscriptWindow
+    )
+      return;
+    if (olderInFlight.current.count > 0 || olderAsked.current === versionKey) return;
+    // Report only the reader's real single-edge position rather than first..last of the whole stretch so keptNear keeps
+    // held rows within WINDOW_VIEW_MAX_ROWS.
+    const anchor = following && !historyActive ? items.at(-1)?.id : items[0]?.id;
+    if (anchor === undefined || anchor === null) return;
+    olderAsked.current = versionKey;
+    const anchorId = String(anchor);
+    const askedKey = versionKey;
+    const askedVersion = facts.version;
+    const read = move(
+      {
+        kind: 'read',
+        first: anchorId,
+        last: anchorId,
+        ...(following && !historyActive ? { end: true } : {}),
+        older: true,
+      },
+      (served) => noteOlderSettled(served, askedKey, askedVersion)
+    );
+    if (read) trackOlderRead(read);
+  }, [
+    active,
+    agentMode,
+    facts,
+    following,
+    hasOlder,
+    historyActive,
+    items,
+    move,
+    noteOlderSettled,
+    opening,
+    pane,
+    sessionId,
+    trackOlderRead,
+    versionKey,
+    windowVersionPending,
+  ]);
   const readerAt = useCallback(
-    (first: string, last: string) => {
+    (first: string, last: string, older?: boolean) => {
       // A pane still to be put at its place is not where its reader is: it tells nothing.
       if (placing) return;
       // A reader who moves over rows the window let go has it read around the record the reader is on.
-      if (lost) move({ kind: 'at', position: lost });
-      else move({ kind: 'read', first, last, ...(following ? { end: true } : {}) });
+      if (lost) {
+        move({ kind: 'at', position: lost });
+        return;
+      }
+      if (!agentMode) {
+        move({ kind: 'read', first, last, ...(following ? { end: true } : {}) });
+        return;
+      }
+      const askOlder =
+        older === true &&
+        hasOlder === true &&
+        !windowVersionPending &&
+        olderInFlight.current.count === 0 &&
+        olderAsked.current !== versionKey;
+      if (askOlder) olderAsked.current = versionKey;
+      const askedKey = versionKey;
+      const askedVersion = facts?.version;
+      const read = move(
+        {
+          kind: 'read',
+          first,
+          last,
+          ...(following ? { end: true } : {}),
+          ...(askOlder ? { older: true } : {}),
+        },
+        askOlder ? (served) => noteOlderSettled(served, askedKey, askedVersion) : undefined
+      );
+      if (askOlder && read) trackOlderRead(read);
     },
-    [following, lost, move, placing]
+    [
+      agentMode,
+      facts?.version,
+      following,
+      hasOlder,
+      lost,
+      move,
+      noteOlderSettled,
+      placing,
+      trackOlderRead,
+      versionKey,
+      windowVersionPending,
+    ]
   );
   const resetToLive = useCallback(() => void move({ kind: 'follow' }), [move]);
+  const readingOlder = olderReading || backfillOwed || windowVersionPending;
   return {
     items,
     hasOlder,
-    revision: `${facts?.version ?? 0}:${items.length}:${String(hasOlder)}:${String(historyActive)}`,
+    revision: agentMode
+      ? `${facts?.version ?? 0}:${items.length}:${String(hasOlder)}:${String(historyActive)}:${String(readingOlder)}`
+      : `${facts?.version ?? 0}:${items.length}:${String(hasOlder)}:${String(historyActive)}`,
     historyActive,
     /** A read of older rows is out and unanswered: its page would land above the rows shown. */
-    olderReading: olderReading || backfillOwed,
-    requestEarlier: noRequest,
+    olderReading: readingOlder,
+    olderCapped: agentMode && hasOlder === true && olderCappedKey === versionKey,
+    requestEarlier: agentMode ? requestEarlier : noRequest,
     requestLater: noRequest,
     readerAt,
     resetToLive,
@@ -720,6 +882,7 @@ function useLegacyTranscriptWindow<T extends { readonly id?: unknown }>(
     historyActive: held !== null,
     /** A read of older rows is out and unanswered: its page would land above the rows shown. */
     olderReading,
+    olderCapped: false,
     requestEarlier,
     requestLater,
     /** A window read by scroll offsets has no reader's position to follow. */

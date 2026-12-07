@@ -1,8 +1,7 @@
 import { useContext, useEffect, useState } from 'react';
 import { roomIdOfSession } from '../shared/core-src/runtime/agent/orchestrator/session/agent-room.mjs';
 import type { TranscriptItem, TranscriptRoomRow } from './desktop-types';
-import { showDesktopToast } from './desktop-toasts';
-import { errorMessageText } from './ErrorNotice';
+import { showLocalizedErrorToast } from './desktop-toasts';
 import { t } from './i18n';
 import MarkdownBody from './MarkdownBody';
 import { MarkdownSessionContext } from './MarkdownLink';
@@ -95,7 +94,7 @@ function ContinueButton({ blocked = false }: { blocked?: boolean }) {
       onClick={() => {
         setPending(true);
         void Promise.resolve(window.mixdogDesktop?.agentRoomAction?.('continue', [roomId]))
-          .catch((error) => showDesktopToast(errorMessageText(error), 'error'))
+          .catch((error) => showLocalizedErrorToast(error))
           .finally(() => setPending(false));
       }}
     >

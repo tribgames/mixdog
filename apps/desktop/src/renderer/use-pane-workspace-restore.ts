@@ -77,7 +77,6 @@ export function usePaneWorkspaceState(initialSelection: WorkspaceSelection | nul
     };
   }
   const restorePlan = startupRestore.current;
-  const restorePending = false;
   const restoredFromStorage = Boolean(restorePlan.stored);
   const [state, render] = useState<PaneWorkspaceState>(() =>
     initialPaneWorkspaceState(restorePlan.stored, initialSelection)
@@ -135,7 +134,7 @@ export function usePaneWorkspaceState(initialSelection: WorkspaceSelection | nul
     return () => window.clearTimeout(timer);
   }, [persistState]);
 
-  return { state, current, setState, restorePending, restoredFromStorage };
+  return { state, current, setState, restoredFromStorage };
 }
 
 function withoutSessions(prev: PaneWorkspaceState, rejected: ReadonlySet<string>): PaneWorkspaceState {

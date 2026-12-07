@@ -1,5 +1,6 @@
 import type {
   DesktopAgentPoolRow,
+  DesktopApi,
   DesktopBrowserImportProgress,
   DesktopBrowserOpenRequest,
   DesktopRemoteBrowserStreamFrame,
@@ -10,6 +11,7 @@ import type {
   DesktopUpdaterState,
   SessionSnapshot,
 } from '../shared/contract';
+import type { BrowserApprovalAnswer } from './browser-approval-protocol';
 import type { RelayE2EEChannel, RelayE2EEPairingMaterial } from '../shared/remote-e2ee';
 import type { RemoteWebrtcDesktopSignal } from '../shared/remote-webrtc';
 import type { ActivityRailPinsState } from '../shared/activity-rail-pins';
@@ -45,6 +47,13 @@ import type { SendAttempt, SendLink } from './remote-shim-call-watch';
 import { createRelayPayloadLimits, showRemoteToast, type PendingCall } from './remote-shim-payload-limit';
 import type { TerminalSizeOwnerEvent } from '../shared/terminal-size-owner';
 import type { TerminalActivityEvent } from '../shared/terminal-activity';
+
+export type DesktopBrowserApprovalEvent = Parameters<Parameters<NonNullable<DesktopApi['onBrowserApproval']>>[0]>[0];
+
+interface PendingRemoteBrowserApproval {
+  prompt: DesktopBrowserApprovalEvent;
+  answer: BrowserApprovalAnswer;
+}
 
 export const DEVICE_STORAGE_KEY = REMOTE_PAIRING_STORAGE_KEYS.device;
 export const REMOTE_CREDENTIAL_READY_EVENT = 'mixdog:remote-credential-ready';
@@ -215,6 +224,9 @@ export interface RemoteShimCollaborators {
   lspDiagnosticsListeners: Set<(event: DesktopLspDiagnosticEvent) => void>;
   lspStatusListeners: Set<(event: DesktopLspStatusEvent) => void>;
   visualizeListeners: Set<(event: DesktopVisualizeEvent) => void>;
+  browserApprovalListeners: Set<(prompt: DesktopBrowserApprovalEvent) => void>;
+  /** Currently open Browser Use approval prompts offered by the core, keyed by request id. */
+  browserApprovals: Map<string, PendingRemoteBrowserApproval>;
   browserApprovalSessionListeners: Set<(sessionIds: string[]) => void>;
   /** The last browser-approval session list the PC sent (each handshake sends one). */
   browserApprovalSessionIds: string[];
@@ -263,7 +275,7 @@ export interface RemoteShimServices {
   connect: () => Promise<unknown>;
   invoke: <T = unknown>(method: string, params?: unknown[]) => Promise<T>;
   /** `attempt`: the call is one attempt of a send (remote-shim-protocol.ts `call`). */
-  call: <T = unknown>(method: string, params?: unknown[], attempt?: SendAttempt) => Promise<T>;
+  call: <T = unknown>(method: string, params?: unknown[], attempt?: SendAttempt, signal?: AbortSignal) => Promise<T>;
   readCatalog: <T>(
     catalog: ReturnType<typeof createRemoteCatalog<T>>,
     method: 'listSessions' | 'listAgentPool'
@@ -480,6 +492,8 @@ export const createRemoteShimContext = (): RemoteShimContext => {
     lspDiagnosticsListeners: new Set(),
     lspStatusListeners: new Set(),
     visualizeListeners: new Set(),
+    browserApprovalListeners: new Set(),
+    browserApprovals: new Map(),
     browserApprovalSessionListeners: new Set(),
     browserApprovalSessionIds: [],
     activeLanes: new Set(),

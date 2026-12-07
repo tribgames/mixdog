@@ -44,8 +44,10 @@ test('subjects already keyed, single arguments and unpaddable lists are left alo
 // @test-input ../src/renderer/
 const sheets = [new URL('../src/renderer/desktop/', import.meta.url), new URL('../src/renderer/', import.meta.url)];
 
-test('every rewritten arm of the app stylesheets keeps its selector specificity and rule order', () => {
-  let rewritten = 0;
+let cachedSheets = null;
+function parsedSheets() {
+  if (cachedSheets) return cachedSheets;
+  cachedSheets = [];
   for (const directory of sheets) {
     for (const file of readdirSync(directory).filter((name) => name.endsWith('.css'))) {
       const css = readFileSync(new URL(file, directory), 'utf8');
@@ -55,19 +57,27 @@ test('every rewritten arm of the app stylesheets keeps its selector specificity 
       postcss([cssSubjectBuckets()])
         .process(css, { from: undefined })
         .root.walkRules((rule) => after.push(rule.selector));
-      assert.equal(after.length, before.length, file);
-      after.forEach((selector, index) => {
-        if (selector === before[index]) return;
-        rewritten += 1;
-        for (const original of splitTopLevel(before[index])) {
-          const arms = expandSubjectIs(original) ?? [original];
-          for (const arm of arms) {
-            assert.deepEqual(specificity(arm), specificity(original), `${file}: ${arm}`);
-            assert.ok(splitTopLevel(selector).includes(arm), `${file}: ${arm}`);
-          }
-        }
-      });
+      cachedSheets.push({ file, before, after });
     }
+  }
+  return cachedSheets;
+}
+
+test('every rewritten arm of the app stylesheets keeps its selector specificity and rule order', () => {
+  let rewritten = 0;
+  for (const { file, before, after } of parsedSheets()) {
+    assert.equal(after.length, before.length, file);
+    after.forEach((selector, index) => {
+      if (selector === before[index]) return;
+      rewritten += 1;
+      for (const original of splitTopLevel(before[index])) {
+        const arms = expandSubjectIs(original) ?? [original];
+        for (const arm of arms) {
+          assert.deepEqual(specificity(arm), specificity(original), `${file}: ${arm}`);
+          assert.ok(splitTopLevel(selector).includes(arm), `${file}: ${arm}`);
+        }
+      }
+    });
   }
   assert.ok(rewritten > 50, `${rewritten} rules rewritten`);
 });
@@ -108,33 +118,39 @@ function adversarialTree(window, selector, seed) {
     const [name, value] = attribute.split('\u0001');
     if (pick() < 0.7) html.setAttribute(name, value);
   }
-  document.body.replaceChildren();
   const decorate = (element) => {
-    for (const name of classes) if (pick() < 0.3) element.classList.add(name);
+    let className = '';
+    for (const name of classes) if (pick() < 0.3) className = className ? `${className} ${name}` : name;
+    if (className) element.className = className;
     if (pick() < 0.15) element.id = ids[Math.floor(pick() * ids.length)];
     for (const attribute of attributes) {
       const [name, value] = attribute.split('\u0001');
       if (pick() < 0.25) element.setAttribute(name, value);
     }
   };
+  const elements = [html, document.body];
   const grow = (parent, depth) => {
     const count = depth === 0 ? 6 : 1 + Math.floor(pick() * 3);
     for (let index = 0; index < count; index += 1) {
       const child = document.createElement(tags[Math.floor(pick() * tags.length)]);
       decorate(child);
       parent.append(child);
+      elements.push(child);
       if (depth < 4) grow(child, depth + 1);
     }
   };
-  grow(document.body, 0);
+  const fragment = document.createDocumentFragment();
+  grow(fragment, 0);
   // Every padding name on one element, as id, class and tag at once.
   for (const name of ['mx', 'mx-spec-pad']) {
     const element = document.createElement(name);
     element.id = name;
     element.className = 'mx mx-spec-pad';
-    document.body.append(element);
+    fragment.append(element);
+    elements.push(element);
   }
-  return [html, document.body, ...document.body.querySelectorAll('*')];
+  document.body.replaceChildren(fragment);
+  return elements;
 }
 
 /** Pseudo-elements and user-action states do not change which element the
@@ -154,32 +170,23 @@ test('every rewritten rule of the app stylesheets matches exactly the elements i
   const window = new JSDOM('<!doctype html><html><head></head><body></body></html>').window;
   let rules = 0;
   let positives = 0;
-  for (const directory of sheets) {
-    for (const file of readdirSync(directory).filter((name) => name.endsWith('.css'))) {
-      const css = readFileSync(new URL(file, directory), 'utf8');
-      const before = [];
-      postcss.parse(css).walkRules((rule) => before.push(rule.selector));
-      const after = [];
-      postcss([cssSubjectBuckets()])
-        .process(css, { from: undefined })
-        .root.walkRules((rule) => after.push(rule.selector));
-      after.forEach((selector, index) => {
-        if (selector === before[index]) return;
-        const original = matchable(before[index]);
-        const rewritten = matchable(selector);
-        rules += 1;
-        for (let seed = 1; seed <= 6; seed += 1) {
-          for (const attribute of [...window.document.documentElement.attributes]) {
-            window.document.documentElement.removeAttribute(attribute.name);
-          }
-          for (const element of adversarialTree(window, before[index], seed * 7919 + index)) {
-            const was = element.matches(original);
-            if (was) positives += 1;
-            assert.equal(element.matches(rewritten), was, `${file}: ${before[index]}\n -> ${selector}`);
-          }
+  for (const { file, before, after } of parsedSheets()) {
+    after.forEach((selector, index) => {
+      if (selector === before[index]) return;
+      const original = matchable(before[index]);
+      const rewritten = matchable(selector);
+      rules += 1;
+      for (let seed = 1; seed <= 6; seed += 1) {
+        for (const attribute of [...window.document.documentElement.attributes]) {
+          window.document.documentElement.removeAttribute(attribute.name);
         }
-      });
-    }
+        for (const element of adversarialTree(window, before[index], seed * 7919 + index)) {
+          const was = element.matches(original);
+          if (was) positives += 1;
+          assert.equal(element.matches(rewritten), was, `${file}: ${before[index]}\n -> ${selector}`);
+        }
+      }
+    });
   }
   window.close();
   assert.ok(rules > 50, `${rules} rules compared`);

@@ -4,7 +4,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 're
 import type { DesktopApi, DesktopProjectSummary } from '../shared/contract';
 import { t } from './i18n';
 import { InitialSurface } from './InitialSurface';
-import type { ScreenNotice } from './ErrorNotice';
+import { errorMessageText, errorSummary, type ScreenNotice } from './ErrorNotice';
 import {
   AutomationAgentPicker,
   ExecutorAgentPicker,
@@ -20,7 +20,7 @@ import {
   useExecutorAgents,
 } from './automation-agent-picker';
 import { RoomMemberFace } from './agent-room-parts';
-import { showDesktopToast } from './notifications';
+import { showDesktopToast, showLocalizedErrorToast } from './notifications';
 import { OpenSelect } from './OpenSelect';
 import { record, rows } from './record-utils';
 import { RoutineItem, relativeTime } from './routine-list-item';
@@ -185,7 +185,7 @@ function webhookTestError(result: WebhookTestResult): string {
   if (result.code === 'relay-unavailable')
     return t('The endpoint URL is not available yet. Wait for the relay to connect.');
   if (result.code === 'timeout') return t('No response within 15 seconds.');
-  if (result.code === 'network') return t('Could not reach the endpoint: {{error}}', { error });
+  if (result.code === 'network') return t('Could not reach the endpoint.');
   if (error === 'disabled endpoint') return t('This webhook is turned off. Turn it on, then test again.');
   if (error === 'unknown endpoint') return t('The endpoint does not know this webhook yet. Save it, then test again.');
   if (error === 'invalid signature' || error === 'missing signature') {
@@ -193,7 +193,7 @@ function webhookTestError(result: WebhookTestResult): string {
   }
   if (error === 'test requires a signing secret')
     return t('This webhook has no signing secret. Regenerate one and save.');
-  return error;
+  return errorSummary(error);
 }
 
 function webhookTestMessage(result: WebhookTestResult): string {
@@ -223,7 +223,7 @@ function WebhookTestRow({
     try {
       setResult(await onTest());
     } catch (reason) {
-      setResult({ ok: false, status: 0, error: reason instanceof Error ? reason.message : String(reason) });
+      setResult({ ok: false, status: 0, error: errorMessageText(reason) });
     } finally {
       setTesting(false);
     }
@@ -233,7 +233,12 @@ function WebhookTestRow({
       <span>{t('Test delivery')}</span>
       {/* The latest result takes the note's place (status line under the title). */}
       {result && !blockedNote ? (
-        <small className="webhook-test-result" role="status" data-ok={String(result.ok)}>
+        <small
+          className="webhook-test-result"
+          role="status"
+          data-ok={String(result.ok)}
+          title={!result.ok && result.error ? errorMessageText(result.error) : undefined}
+        >
           {webhookTestMessage(result)}
         </small>
       ) : (
@@ -603,8 +608,9 @@ export function WebhooksPane({
       await api.invokeCapability({ capability: 'runWebhookNow', args: [name] });
       showDesktopToast(t('"{{name}}" finished. Its result is in the bot\'s chat.', { name }), 'success');
     } catch (reason) {
-      showDesktopToast(reason instanceof Error ? reason.message : String(reason), 'error', {
+      showLocalizedErrorToast(reason, {
         scope: `webhook:run:${name}`,
+        fallback: t('Couldn\'t run "{{name}}".', { name }),
       });
     } finally {
       setRunningName('');
@@ -665,9 +671,7 @@ export function WebhooksPane({
               try {
                 setEditor({ name: '', draft: webhookDraft(undefined, defaultAgent), secret: generateSigningSecret() });
               } catch (reason) {
-                showDesktopToast(reason instanceof Error ? reason.message : String(reason), 'error', {
-                  scope: 'webhook:secret',
-                });
+                showLocalizedErrorToast(reason, { scope: 'webhook:secret' });
               }
             }}
           />

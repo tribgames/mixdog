@@ -34,12 +34,14 @@ test('lines arrive in call order, with the fields as they were at the call, and 
   ]);
 });
 
-test('an event outside the vocabulary is not written', async () => {
+test('an event outside the vocabulary is not written, while link-silent is', async () => {
   const lines: string[] = [];
   const log = createLinkLog((event) => lines.push(event));
   log('free text with message contents');
   log('core-link-close');
+  log('link-silent', { requestsPending: 1, windowMs: 10_000 });
   await flush();
-  assert.deepEqual(lines, ['core-link-close']);
+  assert.deepEqual(lines, ['core-link-close', 'link-silent']);
   assert.ok(LINK_EVENTS.has('core-link-close'));
+  assert.ok(LINK_EVENTS.has('link-silent'));
 });

@@ -21,7 +21,8 @@ test('a Dreamina connection made in another view reaches the Studio balance', as
   let connected = false;
   window.mixdogDesktop = {
     invokeCapability: async ({ capability }) => ({
-      value: capability === 'getDreaminaConnector' ? { connected, account: connected ? { credits: 58730 } : null } : null,
+      value:
+        capability === 'getDreaminaConnector' ? { connected, account: connected ? { credits: 58730 } : null } : null,
     }),
   };
   let state = null;
@@ -198,7 +199,8 @@ test('DreaminaConnectorRow and DreaminaConnectorDetail show numeric 0 balance, b
         })
       )
     );
-    if (!document.body.textContent.includes('upstream timeout')) {
+    // An unclassified reason (no code, only words) reads as it is.
+    if (!document.body.textContent.includes('Could not read credit balance: upstream timeout')) {
       throw new Error(`Expected accountError to render, got: ${document.body.textContent}`);
     }
 
@@ -232,7 +234,9 @@ test('DreaminaConnectorRow and DreaminaConnectorDetail show numeric 0 balance, b
     if (host.textContent.includes('Connected') || !host.textContent.includes('Reconnect')) {
       throw new Error(`Expected Reconnect state without Connected tag, got: ${host.textContent}`);
     }
-    const reconnectButton = Array.from(host.querySelectorAll('button')).find((b) => b.textContent?.trim() === 'Reconnect');
+    const reconnectButton = Array.from(host.querySelectorAll('button')).find(
+      (b) => b.textContent?.trim() === 'Reconnect'
+    );
     if (!reconnectButton) {
       throw new Error(`Expected direct Reconnect button in row, got: ${host.textContent}`);
     }
@@ -240,7 +244,38 @@ test('DreaminaConnectorRow and DreaminaConnectorDetail show numeric 0 balance, b
       reconnectButton.click();
     });
     if (reconnectCalls.length !== 1 || reconnectCalls[0]?.connected !== true) {
-      throw new Error(`Expected Reconnect button to call update({ connected: true }), got: ${JSON.stringify(reconnectCalls)}`);
+      throw new Error(
+        `Expected Reconnect button to call update({ connected: true }), got: ${JSON.stringify(reconnectCalls)}`
+      );
+    }
+
+    // A computer without the CLI offers Install in the row and the dialog; it connects, which installs first.
+    const installCalls = [];
+    const missingState = {
+      status: { ...baseStatus, installed: false, version: null, signedIn: false, account: null, connected: false },
+      busy: false,
+      error: '',
+      refresh: noop,
+      update: async (input) => {
+        installCalls.push(input);
+      },
+    };
+    for (const component of [DreaminaConnectorRow, DreaminaConnectorDetail]) {
+      await act(async () =>
+        root.render(
+          React.createElement(component, { state: missingState, locked: false, onOpen: () => {}, onClose: () => {} })
+        )
+      );
+      const installButton = Array.from(document.body.querySelectorAll('button')).find(
+        (b) => b.textContent?.trim() === 'Install'
+      );
+      if (!installButton) throw new Error(`Expected an Install button, got: ${document.body.textContent}`);
+      await act(async () => {
+        installButton.click();
+      });
+    }
+    if (installCalls.length !== 2 || installCalls.some((input) => input.connected !== true)) {
+      throw new Error(`Expected Install to call update({ connected: true }), got: ${JSON.stringify(installCalls)}`);
     }
   } finally {
     await act(async () => root.unmount());

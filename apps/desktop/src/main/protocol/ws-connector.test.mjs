@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
+import { createServer as createTcpServer } from 'node:net';
 import test from 'node:test';
 
 import { WebSocketServer } from 'ws';
 
 import { createLinkLog } from '../../../../../packages/protocol-client/src/link-log.mjs';
+import { SOCKET_HANDSHAKE_TIMEOUT_MS } from '../core-port/relay.ts';
 import { createWsConnector } from './ws-connector.ts';
 import { observeSocketProgress, resetSocketProgressNotice } from './socket-progress.ts';
 
@@ -200,6 +202,45 @@ test('a refused upgrade ends its socket at once instead of leaving it to the kee
     assert.equal(await Promise.race([closed, timer]), true);
   } finally {
     server.closeAllConnections();
+    server.close();
+  }
+});
+
+test('a dial to a core that accepts TCP but never upgrades fails at the 5 s opening-handshake limit', async (t) => {
+  t.mock.method(console, 'error', () => {});
+  const accepted = [];
+  const server = createTcpServer((socket) => {
+    accepted.push(socket);
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const lines = [];
+  const log = createLinkLog((event, fields) => lines.push({ event, ...fields }));
+  let guardTimer;
+  try {
+    const connector = createWsConnector(
+      async () => ({ url: `ws://127.0.0.1:${server.address().port}/rpc`, token: 't' }),
+      log
+    );
+    const guard = new Promise((resolve) => {
+      guardTimer = setTimeout(() => resolve('hung'), SOCKET_HANDSHAKE_TIMEOUT_MS + 1_500);
+    });
+    const outcome = await Promise.race([
+      connector.open({ id: 'core' }, { frame() {}, closed() {} }).then(
+        () => 'opened',
+        (error) => error
+      ),
+      guard,
+    ]);
+    assert.ok(outcome instanceof Error, `expected handshake timeout error, got ${String(outcome)}`);
+    assert.match(outcome.message, /Opening handshake has timed out/i);
+    await flush();
+    assert.deepEqual(
+      lines.map((l) => l.event),
+      ['core-socket-open-failed']
+    );
+  } finally {
+    clearTimeout(guardTimer);
+    for (const socket of accepted) socket.destroy();
     server.close();
   }
 });

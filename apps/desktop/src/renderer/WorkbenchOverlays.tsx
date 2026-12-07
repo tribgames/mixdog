@@ -233,10 +233,15 @@ export function WorkbenchQuickAccess({
     getEditorLanguageSnapshot,
     getEditorLanguageSnapshot
   );
+  const comparableProjectPath = (value: string) =>
+    value
+      .replace(/[\\/]+/g, '/')
+      .replace(/\/+$/, '')
+      .toLocaleLowerCase();
   const activeDocument =
     language.active &&
-    language.active.projectPath.replace(/[\\/]+/g, '/').toLocaleLowerCase() ===
-      projectPath.replace(/[\\/]+/g, '/').toLocaleLowerCase()
+    projectPath &&
+    comparableProjectPath(language.active.projectPath) === comparableProjectPath(projectPath)
       ? language.active
       : null;
   const symbolMode = !commandMode && /^\s*@/.test(query);
@@ -279,10 +284,16 @@ export function WorkbenchQuickAccess({
     const generation = ++searchGeneration.current;
     if (projectSymbolMode) {
       const request = window.mixdogDesktop?.lspRequest;
-      if (!activeDocument || !request) {
+      if (!activeDocument) {
         setProjectSymbols([]);
         setLoading(false);
         setError('');
+        return undefined;
+      }
+      if (!request) {
+        setProjectSymbols([]);
+        setLoading(false);
+        setError(t('Project symbols are unavailable.'));
         return undefined;
       }
       setLoading(true);
@@ -456,7 +467,9 @@ export function WorkbenchQuickAccess({
   const emptyListMessage = () => {
     if (commandMode) return t('No commands match.');
     if (projectSymbolMode) {
-      return activeDocument ? t('No project symbols match.') : t('Open a file to search project symbols.');
+      if (!projectPath) return t('Open a project to search project symbols.');
+      if (!activeDocument) return t('Open a file in this project to search project symbols.');
+      return t('No project symbols match.');
     }
     if (symbolMode) return activeDocument ? t('No symbols match.') : t('Open a file to go to a symbol.');
     if (lineMode) return activeDocument ? t('Type a line number.') : t('Open a file to go to a line.');
@@ -502,11 +515,14 @@ export function WorkbenchQuickAccess({
           />
         </div>
         <div className="workbench-quick-results" role="listbox" aria-label={commandMode ? t('Commands') : t('Files')}>
-          {rows.length === 0 && (
-            <p className="mx-empty-state" ref={emptyStateHost} role="status">
-              {listMessage}
-            </p>
-          )}
+          {rows.length === 0 &&
+            (!loading && error && typeof error !== 'string' ? (
+              <ErrorNotice {...screenNoticeProps(error)} role="status" />
+            ) : (
+              <p className="mx-empty-state" ref={emptyStateHost} role="status">
+                {listMessage}
+              </p>
+            ))}
           {rows.map((row, index) => (
             <QuickAccessRowButton key={row.key} row={row} {...optionProps(row, index)} />
           ))}

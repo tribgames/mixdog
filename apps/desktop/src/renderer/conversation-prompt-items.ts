@@ -112,10 +112,23 @@ export function pendingPromptTranscriptItems(
   return rows;
 }
 
-/** Whether the runtime holds this queued text for after the turn: a slash
- *  command never steers a running turn (the runtime's own rule). */
+/** Whether the runtime holds this queued text for after the turn: a prompt
+ *  queued at `later` priority ("Run after this task"), or a slash command,
+ *  which never steers a running turn (the runtime's own rules). */
 function heldForTurnEnd(text: string, entry: Record<string, unknown> | null): boolean {
+  if (entry?.priority === 'later' && (entry.mode ?? 'prompt') === 'prompt') return true;
   return entry?.skipSlashCommands !== true && recognisedSlashToken(text) !== null;
+}
+
+/** A held message the core can still deliver now: a prompt queued for after the turn. A slash command waits for the
+ *  composer it came from, and one not yet in the session queue has nothing to send. */
+export function heldSendableNow(item: PendingPromptItem): boolean {
+  return item.steer === 'held' && !item.steerLocal && asRecord(item.queueEntry)?.priority === 'later';
+}
+
+/** A queued message whose hand-off to an ACP agent could not be confirmed: the core holds it and does not send it again. */
+export function deliveryUncertain(item: PendingPromptItem): boolean {
+  return asRecord(item.queueEntry)?.deliveryUncertain === true;
 }
 
 /** A session runtime queue entry's id: the submission id of the prompt it holds. */

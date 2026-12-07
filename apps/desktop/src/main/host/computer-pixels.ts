@@ -14,7 +14,7 @@ import {
 } from '../computer/pixels/acquire';
 import { type CallCore, uploadBlob } from '../computer/pixels/blob-upload';
 import type { ComputerScopes } from './computer-scope';
-import { encodeImage, type PixelFormat } from '../computer/pixels/encode';
+import { encodeImageAsync, type PixelFormat } from '../computer/pixels/encode';
 import {
   HOST_COMMAND_FAILED,
   HOST_INVALID_PARAMS,
@@ -121,7 +121,7 @@ export function registerComputerPixels(connection: HostConnection, deps: Compute
     const scope = deps.scopes.admit(params, signal);
     try {
       const pixels = await acquirePixels(await sourcesOf(), request, scope.signal, scope.commit);
-      const encoded = encodeImage(pixels.image, format, quality);
+      const encoded = await encodeImageAsync(pixels.image, format, quality, scope.signal);
       const { digest, byteLength } = await uploadBlob(deps.callCore, encoded.bytes, deps.blobChunkBytes?.());
       const size = pixels.image.getSize();
       return {

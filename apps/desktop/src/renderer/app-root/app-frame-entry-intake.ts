@@ -27,7 +27,7 @@ export function useAppFrameEntryIntake({
   setRequestedSessionId: (sessionId: string) => void;
   /** The pane chrome's activatePaneSurface: a revealed tab carries the selection. */
   activatePaneSurfaceRef: RefObject<(selection: WorkspaceSelection) => void>;
-  paneWorkspace: Pick<ReturnType<typeof usePaneWorkspace>, 'layout' | 'activateTab' | 'restorePending'>;
+  paneWorkspace: Pick<ReturnType<typeof usePaneWorkspace>, 'layout' | 'activateTab'>;
 }) {
   usePushNotificationNavigation({
     ready: sessionCatalogReady,
@@ -35,7 +35,6 @@ export function useAppFrameEntryIntake({
     openSession: (sessionId) => {
       void openSessionRef.current(sessionId);
     },
-    desktopReady: !paneWorkspace.restorePending,
     focusDesktopSession: (sessionId) =>
       focusOpenNotificationSession(paneWorkspace, sessionId, (selection) => {
         // The reveal is the newest navigation: a cold open still loading must

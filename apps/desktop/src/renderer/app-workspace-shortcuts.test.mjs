@@ -13,7 +13,11 @@ installTestDom(null, {
   expose: ['navigator', 'HTMLElement', 'HTMLInputElement', 'HTMLTextAreaElement'],
 });
 
-const { useWorkspaceShortcuts } = await import('./app-workspace-shortcuts.ts');
+const { PANE_SPLIT_SHORTCUT, WORKSPACE_SHORTCUT_SPECS, useWorkspaceShortcuts } = await import(
+  './app-workspace-shortcuts.ts'
+);
+const { registerMonacoChordProbe } = await import('./monaco-chord-state.ts');
+const { SHORTCUT_GROUPS } = await import('./settings/capability-panels.tsx');
 
 function Harness({ actions }) {
   useWorkspaceShortcuts(actions);
@@ -527,7 +531,7 @@ test('plain typing never queries the document for dialogs', async (t) => {
   assert.equal(queries, 0);
 });
 
-async function mountZoomKeys(t) {
+async function mountZoomKeys(t, actions = {}) {
   const { getFontSettings, setFontSettings } = await import('./appearance/font-settings.ts');
   const { registerZoomTarget } = await import('./zoom-target.ts');
   const plain = document.createElement('div');
@@ -538,7 +542,7 @@ async function mountZoomKeys(t) {
   const terminal = document.createElement('div');
   terminal.className = 'xterm';
   const preview = document.createElement('div');
-  await mountKeymap(t, {}, [plain, editor, browser, terminal, preview]);
+  await mountKeymap(t, actions, [plain, editor, browser, terminal, preview]);
   t.after(() => window.localStorage.clear());
   const press = async (target, key, init = {}) => {
     const event = new window.KeyboardEvent('keydown', {
@@ -589,7 +593,12 @@ test('the browser pane and the terminal own their zoom keys, and Alt chords are 
 });
 
 test('a zoom host that would take the key keeps it: no second scaling', async (t) => {
-  const { press, scale, registerZoomTarget, plain, preview } = await mountZoomKeys(t);
+  let forward = 0;
+  const { press, scale, registerZoomTarget, plain, preview } = await mountZoomKeys(t, {
+    navigateForward: () => {
+      forward += 1;
+    },
+  });
   let hostZoomed = 0;
   const unregister = registerZoomTarget({
     element: preview,
@@ -600,7 +609,206 @@ test('a zoom host that would take the key keeps it: no second scaling', async (t
     },
   });
   await press(plain, '=');
+  // Ctrl++ on German, Spanish and Italian layouts is the key that elsewhere is Ctrl+].
+  await press(plain, '+', { code: 'BracketRight' });
   unregister();
   assert.equal(scale(), 1);
-  assert.equal(hostZoomed, 1);
+  assert.equal(hostZoomed, 2);
+  assert.equal(forward, 0, 'no other shortcut takes the host zoom key');
+});
+
+test('while a Monaco chord is pending, the global keymap leaves Ctrl+0, Ctrl+J and Ctrl+1-9 to the editor', async (t) => {
+  const { setFontSettings, getFontSettings } = await import('./appearance/font-settings.ts');
+  setFontSettings({ uiScale: 1.1 });
+  const { calls, render, press, plain, editor } = await mountAppKeys(t);
+  await render(THREE_TABS);
+
+  let chordPending = false;
+  const unregister = registerMonacoChordProbe(() => chordPending);
+  t.after(unregister);
+
+  // Ctrl+K passes to the editor and puts Monaco into chord mode.
+  assert.equal(await press(editor, 'k'), false);
+  chordPending = true;
+
+  let delivered = 0;
+  const onEditorKey = () => {
+    delivered += 1;
+  };
+  editor.addEventListener('keydown', onEditorKey);
+  t.after(() => editor.removeEventListener('keydown', onEditorKey));
+
+  for (const key of ['0', 'j', '1', '2', '9']) {
+    assert.equal(await press(editor, key), false, `Ctrl+${key} yields to pending Monaco chord`);
+  }
+  assert.equal(delivered, 5, 'all chord follow-up keys reach the editor');
+  assert.equal(getFontSettings().uiScale, 1.1, 'Ctrl+0 did not reset zoom during a chord');
+  assert.deepEqual(calls, [], 'Ctrl+J and Ctrl+1-9 did not toggle panel or switch tabs during a chord');
+
+  // Outside the editor, the global keymap still runs.
+  assert.equal(await press(plain, 'j'), true);
+  assert.deepEqual(calls, ['panel']);
+
+  // Once Monaco leaves chord mode, global shortcuts work inside the editor again.
+  chordPending = false;
+  calls.length = 0;
+  assert.equal(await press(editor, '0'), true);
+  assert.equal(getFontSettings().uiScale, 1);
+  assert.equal(await press(editor, 'j'), true);
+  assert.equal(await press(editor, '2'), true);
+  assert.deepEqual(calls, ['panel', 'tab:b']);
+});
+
+test('Ctrl+Tab and Ctrl+Shift+Tab inside the code editor drive the tab switcher directly', async (t) => {
+  const { calls, render, press, editor } = await mountAppKeys(t);
+  await render(THREE_TABS);
+  assert.equal(await press(editor, 'Tab', 'Tab', false), true);
+  assert.equal(await press(editor, 'Tab', 'Tab', true), true);
+  assert.deepEqual(calls, ['switcher', 'switcher']);
+});
+
+test('Settings shortcut list matches the live keymap and omits no bound key', async (t) => {
+  const renderedKeys = SHORTCUT_GROUPS.flatMap(([, rows]) => rows.flatMap(([keys]) => [...keys]));
+  const renderedSet = new Set(renderedKeys);
+
+  // Every key label in the live keymap table plus pane-split must appear in Settings.
+  for (const spec of WORKSPACE_SHORTCUT_SPECS) {
+    for (const label of spec.keys) {
+      assert.equal(renderedSet.has(label), true, `Settings shortcut list is missing ${spec.id} (${label})`);
+    }
+  }
+  for (const label of PANE_SPLIT_SHORTCUT.keys) {
+    assert.equal(renderedSet.has(label), true, `Settings shortcut list is missing pane split (${label})`);
+  }
+  assert.equal(renderedSet.has('Alt+Z'), true);
+  assert.equal(renderedSet.has('Ctrl+←'), false, 'stale Ctrl+← must not be listed');
+  assert.equal(renderedSet.has('Ctrl+→'), false, 'stale Ctrl+→ must not be listed');
+
+  // Sweep the live keymap across modifier+key combinations so any key bound by
+  // `useWorkspaceShortcuts` outside Settings fails immediately.
+  const { setFontSettings, getFontSettings } = await import('./appearance/font-settings.ts');
+  const originalScale = getFontSettings().uiScale;
+  t.after(() => setFontSettings({ uiScale: originalScale }));
+
+  const fired = [];
+  const tabs = [
+    { key: 'a', title: 'A', selection: { kind: 'new', draftId: 'a' } },
+    { key: 'b', title: 'B', selection: { kind: 'new', draftId: 'b' } },
+    { key: 'c', title: 'C', selection: { kind: 'new', draftId: 'c' } },
+  ];
+  const makeActions = (tabList) => ({
+    tabs: tabList,
+    activeTabKey: tabList.length ? 'b' : '',
+    navigateTab: (tab) => fired.push(`tab:${tab.key}`),
+    startTask: () => fired.push('newTask'),
+    startProjectlessTask: () => fired.push('newProjectlessTask'),
+    openSettings: () => fired.push('openSettings'),
+    toggleSidebar: () => fired.push('toggleSidebar'),
+    toggleDock: () => fired.push('toggleDock'),
+    togglePanel: () => fired.push('togglePanel'),
+    openQuickAccess: () => fired.push('quickOpen'),
+    openCommandPalette: () => fired.push('commandPalette'),
+    openFindInFiles: () => fired.push('findInFiles'),
+    openTabSwitcher: (offset) => fired.push(`switcher:${offset}`),
+    focusSiblingPane: (offset) => fired.push(`pane:${offset}`),
+    focusVerticalPane: (dir) => fired.push(`vertical:${dir}`),
+    navigateBack: () => fired.push('back'),
+    navigateForward: () => fired.push('forward'),
+  });
+  const { root } = await mountKeymap(t, makeActions(tabs));
+  let closeEvents = 0;
+  const onClose = () => {
+    closeEvents += 1;
+  };
+  window.addEventListener('mixdog:close-active-tab', onClose);
+  t.after(() => window.removeEventListener('mixdog:close-active-tab', onClose));
+
+  const dispatch = async (init) => {
+    let prevented = false;
+    await act(async () => {
+      const event = new window.KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init });
+      window.dispatchEvent(event);
+      prevented = event.defaultPrevented;
+    });
+    return prevented;
+  };
+
+  const displayKey = (init) => {
+    const prefix = [init.ctrlKey ? 'Ctrl' : '', init.altKey ? 'Alt' : '', init.shiftKey ? 'Shift' : '']
+      .filter(Boolean)
+      .join('+');
+    if (init.code === 'BracketLeft') return `${prefix}+[`;
+    if (init.code === 'BracketRight') return `${prefix}+]`;
+    if (init.key === 'ArrowLeft') return `${prefix}+←`;
+    if (init.key === 'ArrowRight') return `${prefix}+→`;
+    if (init.key === 'ArrowUp') return `${prefix}+↑`;
+    if (init.key === 'ArrowDown') return `${prefix}+↓`;
+    if (init.ctrlKey && !init.altKey && (init.key === '=' || init.key === '+')) return 'Ctrl+=';
+    if (init.ctrlKey && !init.altKey && init.key === '-') return 'Ctrl+-';
+    if (init.ctrlKey && !init.altKey && init.key === '0') return 'Ctrl+0';
+    if (init.ctrlKey && !init.altKey && !init.shiftKey && /^[1-8]$/.test(init.key)) return 'Ctrl+1–8';
+    const k = init.key.length === 1 ? init.key.toUpperCase() : init.key;
+    return `${prefix}+${k}`;
+  };
+
+  const sweepKeys = [
+    ...'abcdefghijklmnopqrstuvwxyz'.split('').map((ch) => ({ key: ch, code: `Key${ch.toUpperCase()}` })),
+    ...'0123456789'.split('').map((d) => ({ key: d, code: `Digit${d}` })),
+    { key: '=', code: 'Equal' },
+    { key: '+', code: 'Equal' },
+    { key: '-', code: 'Minus' },
+    { key: '[', code: 'BracketLeft' },
+    { key: ']', code: 'BracketRight' },
+    { key: '\\', code: 'Backslash' },
+    { key: ',', code: 'Comma' },
+    { key: '.', code: 'Period' },
+    { key: '/', code: 'Slash' },
+    { key: '`', code: 'Backquote' },
+    { key: 'Tab', code: 'Tab' },
+    { key: 'PageUp', code: 'PageUp' },
+    { key: 'PageDown', code: 'PageDown' },
+    { key: 'ArrowUp', code: 'ArrowUp' },
+    { key: 'ArrowDown', code: 'ArrowDown' },
+    { key: 'ArrowLeft', code: 'ArrowLeft' },
+    { key: 'ArrowRight', code: 'ArrowRight' },
+    { key: 'Home', code: 'Home' },
+    { key: 'End', code: 'End' },
+  ];
+  const modifiers = [
+    { ctrlKey: true, shiftKey: false, altKey: false },
+    { ctrlKey: true, shiftKey: true, altKey: false },
+    { ctrlKey: true, shiftKey: false, altKey: true },
+    { ctrlKey: false, shiftKey: false, altKey: true },
+  ];
+
+  const liveBound = new Set();
+  for (const tabList of [tabs, []]) {
+    await act(async () => {
+      root.render(React.createElement(Harness, { actions: { ...IDLE_ACTIONS, ...makeActions(tabList) } }));
+    });
+    for (const mod of modifiers) {
+      for (const spec of sweepKeys) {
+        const init = {
+          ...mod,
+          key: mod.shiftKey && spec.key.length === 1 ? spec.key.toUpperCase() : spec.key,
+          code: spec.code,
+        };
+        if (await dispatch(init)) liveBound.add(displayKey(init));
+      }
+    }
+  }
+
+  for (const boundLabel of liveBound) {
+    assert.equal(renderedSet.has(boundLabel), true, `Live keymap handles ${boundLabel} but Settings omits it`);
+  }
+  for (const spec of WORKSPACE_SHORTCUT_SPECS) {
+    for (const label of spec.keys) {
+      assert.equal(
+        liveBound.has(label),
+        true,
+        `Settings lists ${label} (${spec.id}) but live keymap did not handle it`
+      );
+    }
+  }
+  assert.ok(closeEvents >= 2, 'both Ctrl+W and Ctrl+Q fired closeActiveTab');
 });

@@ -49,10 +49,12 @@ function agentDetailLine(
   const line =
     agentSurfaceBrief || truncate(String(agentDetailFallback), Math.min(AGENT_SURFACE_BRIEF_MAX, maxResultChars));
   const agentFailureText = /\b(Cancelled|Canceled|Failed)\b/i.test(agentSurfaceBrief || collapsedDetail || '');
-  const keepAgentDetail = (isError || agentFailureText) && !(agentHeaderFailure && !agentSurfaceBrief);
+  const isOutcomeUnknown = terminalStatus === 'outcome-unknown';
+  const keepAgentDetail =
+    (isError || agentFailureText || isOutcomeUnknown) && !(agentHeaderFailure && !agentSurfaceBrief);
   if (!keepAgentDetail) return '';
-  // A failed call's brief is its cause: say what failed before why.
-  return isError && agentSurfaceBrief ? mergeTerminalDetail(terminalStatus, line) : line;
+  // A failed or outcome-unknown call's brief is its cause or prompt: state the status first.
+  return (isError || isOutcomeUnknown) && agentSurfaceBrief ? mergeTerminalDetail(terminalStatus, line) : line;
 }
 
 export function deriveCardDetail(base, surface, display, status) {
@@ -92,7 +94,7 @@ export function deriveCardDetail(base, surface, display, status) {
   // Collapsed visible detail line (skill/agent gating identical to the TUI).
   let detailLine = collapsedDetail;
   if (isSkillSurface) {
-    detailLine = isError && collapsedDetail ? collapsedDetail : '';
+    detailLine = (isError || status.terminalStatus === 'outcome-unknown') && collapsedDetail ? collapsedDetail : '';
   } else if (display.isBackgroundMetadataResult && status.backgroundMetadataHeaderFailure) {
     detailLine = '';
   } else if (isAgentSurfaceCard) {

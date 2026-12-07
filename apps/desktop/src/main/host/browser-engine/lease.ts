@@ -18,7 +18,7 @@
  * with the page, not the session's queue key, as the unit.
  */
 import { BROWSER_INPUT_EXPIRED, browserTypingInput } from '../../../shared/browser-input-policy';
-import type { DesktopBrowserPageControl } from '../../../shared/contract';
+import type { DesktopBrowserPageAction } from '../../../shared/contract';
 import { COMMAND_TIMEOUT_MS } from '../../browser/host-types';
 import { HOST_INVALID_PARAMS, type HostConnection, HostRpcError, objectParams } from '../connection';
 import type { EngineContext } from './context';
@@ -90,7 +90,7 @@ export interface Leases {
 }
 
 /** The `userInput` reason of a pane input. */
-export function userInputReason(input: DesktopBrowserPageControl): UserInputReason {
+export function userInputReason(input: DesktopBrowserPageAction): UserInputReason {
   if (input.type === 'pointer') return 'pointer';
   if (browserTypingInput(input)) return 'key';
   if (input.type === 'answer-dialog') return 'dialog';

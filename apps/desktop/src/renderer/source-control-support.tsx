@@ -42,11 +42,23 @@ export function leavesStateBehind(key: string): boolean {
 }
 
 export function gitRemoteWebUrl(remoteUrl: string): string {
-  const trimmed = remoteUrl.trim().replace(/\.git$/, '');
+  const trimmed = remoteUrl
+    .trim()
+    .replace(/\/+$/, '')
+    .replace(/\.git$/i, '');
   if (!trimmed) return '';
-  const ssh = /^(?:ssh:\/\/)?(?:git@)?([^:/]+)[:/](.+)$/i.exec(trimmed);
   if (/^https?:\/\//i.test(trimmed)) return trimmed;
-  if (ssh && !trimmed.includes('://')) return `https://${ssh[1]}/${ssh[2]}`;
+  const sshUrl = /^ssh:\/\/(?:[^@/\s]+@)?([^:/\s]+)(?::\d+)?\/(.+)$/i.exec(trimmed);
+  if (sshUrl) {
+    const path = sshUrl[2].replace(/^\/+/, '');
+    return path ? `https://${sshUrl[1]}/${path}` : '';
+  }
+  if (trimmed.includes('://') || /^[A-Za-z]:[\\/]/.test(trimmed)) return '';
+  const scp = /^(?:[^@/\s]+@)?([^:/\s]+)[:/](.+)$/i.exec(trimmed);
+  if (scp) {
+    const path = scp[2].replace(/^\/+/, '');
+    return path ? `https://${scp[1]}/${path}` : '';
+  }
   return '';
 }
 

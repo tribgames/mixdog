@@ -17,7 +17,10 @@ globalThis.window ??= {
   location: { href: 'http://localhost/' },
 };
 
-async function bundledTable() {
+let bundled;
+const bundledTable = () => (bundled ??= buildTable());
+
+async function buildTable() {
   const result = await build({
     configFile: false,
     logLevel: 'silent',

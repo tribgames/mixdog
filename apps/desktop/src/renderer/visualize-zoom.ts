@@ -19,8 +19,6 @@ export const VISUALIZE_ZOOM_RANGE = PREVIEW_ZOOM_RANGE;
 /** 1x is the fit itself (the pill's lead entry), never a second entry. */
 export const VISUALIZE_ZOOM_PRESETS = PREVIEW_ZOOM_PRESETS.filter((preset) => preset !== 1);
 
-const modifierListeners = new Set<(held: boolean) => void>();
-
 /** A zoom gesture seen inside a pane frame (see `VisualizeZoomInput`): the
  *  wheel comes with its `point` in the window, a key without one. */
 export function emitVisualizeZoomInput(input: VisualizeZoomInput, point?: ZoomPoint): void {
@@ -28,10 +26,12 @@ export function emitVisualizeZoomInput(input: VisualizeZoomInput, point?: ZoomPo
   else dispatchZoomKey(input);
 }
 
-/** Main saw Ctrl/Cmd go down or up while a pane frame held focus (the panel's
- *  document gets no key event then). */
-export function emitVisualizeZoomModifier(held: boolean): void {
-  for (const listener of [...modifierListeners]) listener(held);
+/** Whether a pane of `kind` is rendered in Chromium's own document viewer: a
+ *  PDF or Office pane not drawn as page images. It zooms itself and renders
+ *  sharp at its zoom, so the panel's zoom never scales it (a scaled frame
+ *  stretches the viewer's bitmap). */
+export function visualizeViewerFrame(kind: string, asPageImages: boolean): boolean {
+  return !asPageImages && (kind === 'pdf' || kind === 'document');
 }
 
 /** Where a point in `frame`'s own document lands in this window (the panel
@@ -208,8 +208,8 @@ export function useVisualizeZoom({
   return { scale, setScale, pinchBy };
 }
 
-/** Routes the panel's zoom input (commands, Ctrl+wheel, pinch, the Ctrl/Cmd
- *  modifier a document frame needs) to the zoom; returns the teardown. */
+/** Routes the panel's zoom input (commands, Ctrl+wheel, pinch) to the zoom;
+ *  returns the teardown. */
 function watchPanelZoom(
   panel: HTMLElement,
   zoom: {
@@ -239,61 +239,70 @@ function watchPanelZoom(
       y: event.clientY,
     });
   };
-  // A non-passive wheel listener makes Chromium hold every wheel over the element, frames included, until this main thread answers; it is attached only over the panel's own content or while Ctrl/Cmd is held.
-  let overFrame = false;
-  let modifier = false;
+  // A non-passive wheel listener makes Chromium hold every wheel over the element, frames included, until this main thread answers; it is attached only over the panel's own content.
   let listening = false;
-  const listen = () => {
-    const wanted = !overFrame || modifier;
+  const listen = (wanted: boolean) => {
     if (wanted === listening) return;
     listening = wanted;
     if (wanted) panel.addEventListener('wheel', onWheel, { passive: false });
     else panel.removeEventListener('wheel', onWheel);
   };
-  const onOver = (event: Event) => {
-    overFrame = (event.target as Node | null)?.nodeName === 'IFRAME';
-    listen();
-  };
-  // Chromium's PDF viewer zooms itself on Ctrl+wheel and cannot be told not to; while Ctrl/Cmd is held it lets the wheel through to the panel (visualize.css).
-  const hold = (held: boolean) => {
-    if (held) panel.setAttribute('data-zoom-modifier', '');
-    else panel.removeAttribute('data-zoom-modifier');
-    modifier = held;
-    listen();
-  };
-  const onKey = (event: KeyboardEvent) => hold(event.ctrlKey || event.metaKey);
-  const onBlur = () => hold(false);
+  const onOver = (event: Event) => listen((event.target as Node | null)?.nodeName !== 'IFRAME');
   const enter = () => {
     over = true;
   };
   const leave = () => {
     over = false;
   };
-  modifierListeners.add(hold);
   // A pinch over the panel itself (a remote document's pages, an inline
   // render); an image pane takes its own touches (VisualizePane), and one
   // inside a pane frame arrives through dispatchZoomAt instead.
   const unpinch = watchTouchZoom(panel, { pinch: pinchBy });
-  listen();
+  listen(true);
   panel.addEventListener('pointerover', onOver);
   panel.addEventListener('pointerenter', enter);
   panel.addEventListener('pointerleave', leave);
-  document.addEventListener('keydown', onKey, true);
-  document.addEventListener('keyup', onKey, true);
-  window.addEventListener('blur', onBlur);
   return () => {
     unregister();
     unpinch();
-    hold(false);
-    modifierListeners.delete(hold);
     panel.removeEventListener('wheel', onWheel);
     panel.removeEventListener('pointerover', onOver);
     panel.removeEventListener('pointerenter', enter);
     panel.removeEventListener('pointerleave', leave);
-    document.removeEventListener('keydown', onKey, true);
-    document.removeEventListener('keyup', onKey, true);
-    window.removeEventListener('blur', onBlur);
   };
+}
+
+/** Claims the zoom gestures made over a document viewer pane (`content`):
+ *  Chromium's viewer zooms itself, so a wheel over it never scales the
+ *  neighbouring panes, and a key with no focused zoom target, the pointer
+ *  over it, does not fall through to the window's UI scale. */
+export function useViewerZoomOwner(content: HTMLElement | null, enabled: boolean): void {
+  useEffect(() => {
+    if (!content || !enabled) return undefined;
+    // Each element the pointer enters in this document (a pane frame stands
+    // for its inside) says whether it is over the viewer, so a pointer that
+    // left the window from inside the frame is set right where it comes back.
+    let over = false;
+    const enter = (event: Event) => {
+      over = content.contains(event.target as Node | null);
+    };
+    const leave = () => {
+      over = false;
+    };
+    const unregister = registerZoomTarget({
+      element: content,
+      enabled: () => true,
+      hovered: () => over,
+      command() {},
+    });
+    document.addEventListener('pointerover', enter, true);
+    content.addEventListener('pointerleave', leave);
+    return () => {
+      unregister();
+      document.removeEventListener('pointerover', enter, true);
+      content.removeEventListener('pointerleave', leave);
+    };
+  }, [content, enabled]);
 }
 
 export function useImagePaneTouch(

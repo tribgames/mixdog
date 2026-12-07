@@ -145,7 +145,6 @@ export function useAppPaneSurfaces(
     onboardingReady,
     updaterStateReady,
     startupSettled,
-    restorePending: paneWorkspace.restorePending,
   });
   useAppWorkspaceWarmup({
     ready: desktopBootReady,

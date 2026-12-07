@@ -368,3 +368,50 @@ test('attachment cards draw content thumbnails over a name bar, with no gradient
     restore();
   }
 });
+
+test('a composer PDF chip reuses its existing content digest without hashing again', async () => {
+  const [{ AttachmentChips }, { withContentDigest }] = await Promise.all([
+    import('./composer-surfaces.tsx'),
+    import('./composer-draft.ts'),
+  ]);
+  const subtle = globalThis.crypto.subtle;
+  const originalDigest = subtle.digest.bind(subtle);
+  let digestCalls = 0;
+  subtle.digest = (...args) => {
+    digestCalls += 1;
+    return originalDigest(...args);
+  };
+  const { dom, root, restore } = mount({});
+  try {
+    const data = Buffer.from('%PDF-1.4 reused-digest').toString('base64');
+    const attachment = withContentDigest({
+      id: 1,
+      name: 'reused.pdf',
+      kind: 'pdf',
+      mimeType: 'application/pdf',
+      data,
+      token: '[PDF #1: reused.pdf]',
+      chipOnly: true,
+    });
+    const digest = await attachment.contentDigest.sha256;
+    assert.equal(digestCalls, 1, 'withContentDigest hashes the PDF payload once');
+    pdfPages.set(`sha256:${digest}`, Promise.resolve('data:image/png;base64,REUSED'));
+    await act(async () =>
+      root.render(
+        React.createElement(AttachmentChips, {
+          attachments: [attachment],
+          onRemove() {},
+          onEdit() {},
+          onError() {},
+        })
+      )
+    );
+    await settleUntil(() => pageSrc(dom) !== null);
+    assert.equal(pageSrc(dom), 'data:image/png;base64,REUSED');
+    assert.equal(digestCalls, 1, 'rendering the PDF chip must not hash the payload a second time');
+  } finally {
+    subtle.digest = originalDigest;
+    await act(async () => root.unmount());
+    restore();
+  }
+});

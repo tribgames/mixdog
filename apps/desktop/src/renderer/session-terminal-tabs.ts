@@ -7,6 +7,8 @@ export interface SessionTerminalTab {
    *  workspace move opens a new tab instead of reusing this PTY. Absent only
    *  until the tab is first bound. */
   cwd?: string;
+  /** The user's name for the tab; it replaces the shell name. */
+  name?: string;
 }
 
 export interface SessionTerminalTabsState {
@@ -63,6 +65,7 @@ function parseState(sessionId: string, raw: unknown): SessionTerminalTabsState |
       n,
       shell: typeof item.shell === 'string' ? item.shell : '',
       ...(typeof item.cwd === 'string' && item.cwd ? { cwd: item.cwd } : {}),
+      ...(typeof item.name === 'string' && item.name.trim() ? { name: item.name.trim() } : {}),
     });
   }
   const activeId = tabs.some((tab) => tab.id === value.activeId) ? (value.activeId as string) : (tabs[0]?.id ?? '');
@@ -112,10 +115,12 @@ export function openSessionTerminalTab(sessionId: string, shell = '', cwd = ''):
   return tab;
 }
 
-/** Adds a tab for each listed terminal this device lacks; the active tab is unchanged. */
+/** Adds a tab for each listed terminal this device lacks; the active tab is
+ *  unchanged. An existing tab keeps its shell: a changed shell respawns the
+ *  tab's process (TerminalPane), and the core only reports the one it runs. */
 export function adoptSessionTerminalTabs(
   sessionId: string,
-  listed: readonly { id: string; tab: number; cwd?: string | null }[]
+  listed: readonly { id: string; tab: number; shell?: string | null; cwd?: string | null }[]
 ): void {
   const state = getSessionTerminalTabs(sessionId);
   const added: SessionTerminalTab[] = [];
@@ -123,7 +128,8 @@ export function adoptSessionTerminalTabs(
     const n = entry.tab;
     if (!Number.isInteger(n) || n < 1 || entry.id !== sessionTerminalTabId(sessionId, n)) continue;
     if (state.tabs.some((tab) => tab.n === n) || added.some((tab) => tab.n === n)) continue;
-    added.push({ id: entry.id, n, shell: '', ...(entry.cwd ? { cwd: entry.cwd } : {}) });
+    const shell = typeof entry.shell === 'string' ? entry.shell : '';
+    added.push({ id: entry.id, n, shell, ...(entry.cwd ? { cwd: entry.cwd } : {}) });
   }
   if (!added.length) return;
   const tabs = [...state.tabs, ...added].sort((a, b) => a.n - b.n);
@@ -138,6 +144,17 @@ export function selectSessionTerminalTab(sessionId: string, id: string): void {
   const state = getSessionTerminalTabs(sessionId);
   if (state.activeId === id || !state.tabs.some((tab) => tab.id === id)) return;
   commit(sessionId, { ...state, activeId: id });
+}
+
+/** Name a tab; a blank name gives the tab its shell name back. */
+export function renameSessionTerminalTab(sessionId: string, id: string, name: string): void {
+  const state = getSessionTerminalTabs(sessionId);
+  const trimmed = name.trim();
+  const tab = state.tabs.find((candidate) => candidate.id === id);
+  if (!tab || (tab.name ?? '') === trimmed) return;
+  const { name: _previous, ...rest } = tab;
+  const renamed: SessionTerminalTab = trimmed ? { ...rest, name: trimmed } : rest;
+  commit(sessionId, { ...state, tabs: state.tabs.map((candidate) => (candidate.id === id ? renamed : candidate)) });
 }
 
 /** Remove a tab; closing the last one leaves no tabs (the caller closes the

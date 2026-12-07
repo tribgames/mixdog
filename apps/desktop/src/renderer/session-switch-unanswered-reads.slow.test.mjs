@@ -1,7 +1,15 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { paneFrames } from './test-support/session-switch-rig.mjs';
-import { assertAtEnd, assertHandover, assertPainted, assertStill, one, open, rig } from './test-support/session-switch-transcript.mjs';
+import {
+  assertAtEnd,
+  assertHandover,
+  assertPainted,
+  assertStill,
+  one,
+  open,
+  rig,
+} from './test-support/session-switch-transcript.mjs';
 
 // ───────────────────────────── reads of the core that never answer ─────────────────────────────
 
@@ -58,7 +66,7 @@ test("a search hit on turns whose changed files are never read: each card is dra
   assert.equal(filled.recorded, 0, 'each card now shows what the core read');
 });
 
-test('a cold return to a session whose changed files are no longer held, left in old history: its end comes back once its cards are read, with the cards the core lists', async (t) => {
+test('a cold return to a session whose changed files are no longer held never blocks on unanswered reads, and fills in place when they answer', async (t) => {
   const p = await rig(t);
   await p.act(withChanges);
   await p.act(() => window.rig.ws.open(window.rig.ws.session('A')));
@@ -70,7 +78,7 @@ test('a cold return to a session whose changed files are no longer held, left in
       window.rig.ws.open(window.rig.ws.session(id));
     }, `M${n}`);
   }
-  // Nothing of A's cards is held, and the core answers them only after minutes.
+  // Nothing of A's cards is held, and the core answers them only later.
   await p.run(() => {
     window.rig.reclaim();
     window.rig.forgetChanges();
@@ -88,10 +96,16 @@ test('a cold return to a session whose changed files are no longer held, left in
     })
   );
   const arrived = assertHandover(frames, before, 'A', 'cold return, changes read late');
-  assert.ok(arrived >= 18, `no elapsed time presents the return, its reads do (frame ${arrived + 1})`);
+  assert.ok(
+    arrived >= 0 && arrived < 8,
+    `cold return reveals immediately without blocking on changes reads (frame ${arrived + 1})`
+  );
   assertAtEnd(frames.slice(arrived), 'A:A-r300', 'cold return, changes read late');
   const drawn = await cards(p);
-  assert.ok(drawn.count > 0 && drawn.recorded === 0, `the cards are the core's (${JSON.stringify(drawn)})`);
+  assert.ok(
+    drawn.count > 0 && drawn.recorded === 0,
+    `once answered, cards hold the core's reply in place (${JSON.stringify(drawn)})`
+  );
 });
 
 // A read whose card would change the row's height: what the turn's records named and what the core lists differ.
@@ -179,7 +193,7 @@ const cardsInView = (p) =>
         ])
       )
   );
-test("a session entered at its end whose last turn's read lists more files than its records: it is shown once the read answers, with the core's card from its first frame, and no row moves", async (t) => {
+test("a session entered at its end whose last turn's read lists more files than its records: reveals without blocking, moves no row when the read answers, and exposes an inline update control", async (t) => {
   const p = await rig(t);
   await p.act(() => {
     window.rig.core.seed('B', 12);
@@ -188,14 +202,18 @@ test("a session entered at its end whose last turn's read lists more files than 
   const before = await one(p);
   await p.run(() => {
     window.rig.core.seed('A', 300, { tools: 1, writes: { 300: ['src/app.ts'] } });
-    window.rig.core.changes('A-u300', ['src/app.ts', 'build/out.js']);
+    window.rig.core.changes('A-u300', ['src/app.ts', { path: 'build/out.js', outsideTools: true }]);
     window.rig.core.holdReads();
   });
   const frames = paneFrames(await p.frames(open('A'), { count: 24, at: { 8: ({ core }) => core.answerReads() } }));
   const arrived = assertHandover(frames, before, 'A', 'entry with its last card unread');
-  assert.ok(arrived >= 8, `A is shown once the read answered (frame ${arrived + 1})`);
-  assert.deepEqual((await cardsInView(p)).at(-1), [2, ''], 'the card the core read, its actions free');
-  assert.equal((await cards(p)).recorded, 0, 'no card is drawn from the records');
+  assert.ok(arrived >= 0 && arrived < 8, `A is shown without blocking on unread changes (frame ${arrived + 1})`);
+  assert.deepEqual((await cardsInView(p)).at(-1), [1, 'updating'], 'kept at frame-1 height while visible');
+  assert.equal(
+    await p.run(() => document.querySelector('.pane-cell .turn-changes-card .turn-changes-update')?.textContent),
+    'Show 1 more file',
+    'inline update control exposes the extra shell-made file'
+  );
   const view = await one(p);
   assert.deepEqual(view.shown, frames.at(-1).shown, 'nothing moved after the entry');
   assert.equal(view.following, true);
@@ -205,22 +223,22 @@ test("a session entered at its end whose last turn's read lists more files than 
       document.querySelector('.pane-cell .turn-changes-card .turn-changes-action').matches(':disabled, [aria-disabled]')
     ),
     false,
-    "Undo is the reader's"
+    "Undo is the reader's on the first press"
   );
 });
 
 /** Session A shown at its end, where its last turn then runs and ends, writing one file where the core lists two;
  *  the read is held, so the card the turn's end shows is drawn from its records. */
-async function lastTurnEndsReadDiffering(p) {
+async function lastTurnEndsReadDiffering(p, extra = { path: 'build/out.js', outsideTools: true }) {
   await p.act(() => {
     window.rig.core.seed('A', 299, { tools: 1 });
     window.rig.ws.open(window.rig.ws.session('A'));
   });
-  await p.act(() => {
-    window.rig.core.changes('A-u300', ['src/app.ts', 'build/out.js']);
+  await p.act((extra) => {
+    window.rig.core.changes('A-u300', ['src/app.ts', extra]);
     window.rig.core.holdReads();
     window.rig.core.turn('A', { tools: 1, writes: { 300: ['src/app.ts'] } });
-  });
+  }, extra);
   const view = await one(p);
   assert.equal(view.following, true);
   assert.deepEqual((await cardsInView(p)).at(-1), [1, ''], "the last turn's card, from its records");
@@ -246,7 +264,7 @@ test('the card of a turn that ended in view, the reader scrolled up from the end
   assert.ok(Math.abs(back.gap) <= 1, `the view is on the end (${back.gap})`);
 });
 
-test("a press on Undo of a card kept back gives the read's card and does nothing else: no undo, no diff pane", async (t) => {
+test('a card with a held read shows an inline update control and lets the first press on Undo act without swallowing it', async (t) => {
   const p = await rig(t);
   await lastTurnEndsReadDiffering(p);
   await p.act(() => window.rig.wheel('pane-1', -40));
@@ -256,28 +274,112 @@ test("a press on Undo of a card kept back gives the read's card and does nothing
     p.run(() => ({
       calls: window.rig.core.capabilityCalls().filter((name) => name !== 'getTurnChanges'),
       panes: document.querySelectorAll('.pane-cell').length,
-      // The rig's core answers an undo with a turn that changed nothing: the card is gone after it.
-      tip: document.querySelector('.pane-cell .turn-changes-card .turn-changes-action')?.dataset.tooltip,
-      title: document.querySelector('.pane-cell .turn-changes-card')?.title,
+      update: document.querySelector('.pane-cell .turn-changes-card .turn-changes-update')?.textContent ?? null,
+      undoDisabled:
+        document
+          .querySelector('.pane-cell .turn-changes-card .turn-changes-action')
+          ?.matches(':disabled, [aria-disabled]') ?? true,
     }));
   const before = await state();
-  assert.match(before.tip, /being updated.*Click it to update it now/);
-  assert.match(before.title, /being updated.*Click it to update it now/);
-  await p.act(() => document.querySelector('.pane-cell .turn-changes-card .turn-changes-action').click());
-  assert.deepEqual((await cardsInView(p)).at(-1), [2, ''], 'the card the core read');
-  const after = await state();
-  // A read the pane started earlier may land between the two looks; only a call that changes something is the press's.
-  const changing = (calls) => calls.filter((name) => /revert|reapply|undo/i.test(name));
-  assert.deepEqual(changing(after.calls), changing(before.calls), 'nothing was asked of the core: no undo');
-  assert.equal(after.panes, before.panes, 'no pane opened');
-  // The same press on the card as it now stands does act.
+  assert.equal(before.update, 'Show 1 more file', 'visible inline update control is shown');
+  assert.equal(before.undoDisabled, false, 'Undo is immediately enabled once the read answered');
+  // The VERY FIRST press on Undo acts immediately (never swallowed).
   await p.act(() => document.querySelector('.pane-cell .turn-changes-card .turn-changes-action').click());
   const acted = await state();
   const asked = acted.calls.slice(before.calls.length);
   assert.equal(
     asked.filter((name) => /revert/i.test(name)).length,
     1,
-    `Undo on the read's card asks the core (${asked})`
+    `first click on Undo asks the core immediately (${asked})`
+  );
+  assert.equal(acted.panes, before.panes, 'no diff pane opened');
+});
+
+test('a held card with an unshown revertable file blocks whole-turn Undo until revealed via Show 1 more file', async (t) => {
+  const p = await rig(t);
+  await lastTurnEndsReadDiffering(p, 'src/extra.ts');
+  await p.act(() => window.rig.wheel('pane-1', -40));
+  await p.frames(({ core }) => core.answerReads(), { count: 12 });
+  assert.deepEqual((await cardsInView(p)).at(-1), [1, 'updating']);
+  const state = () =>
+    p.run(() => ({
+      reverts: window.rig.core.capabilityCalls().filter((name) => /revert/i.test(name)).length,
+      update: document.querySelector('.pane-cell .turn-changes-card .turn-changes-update')?.textContent ?? null,
+      undoDisabled:
+        document
+          .querySelector('.pane-cell .turn-changes-card .turn-changes-action')
+          ?.matches(':disabled, [aria-disabled]') ?? true,
+      fileCount: Number(document.querySelector('.pane-cell .turn-changes-card')?.dataset.fileCount ?? 0),
+    }));
+  const before = await state();
+  assert.equal(before.update, 'Show 1 more file');
+  assert.equal(before.undoDisabled, true, 'whole-turn Undo is blocked while a hidden revertable file is unshown');
+  await p.act(() => document.querySelector('.pane-cell .turn-changes-card .turn-changes-update').click());
+  const revealed = await state();
+  assert.equal(revealed.fileCount, 2, 'clicking Show 1 more file reveals the hidden revertable file');
+  assert.equal(revealed.undoDisabled, false, 'whole-turn Undo unlocks once every covered file is visible');
+  await p.act(() => document.querySelector('.pane-cell .turn-changes-card .turn-changes-action').click());
+  assert.equal((await state()).reverts, before.reverts + 1, 'whole-turn Undo acts once all files are shown');
+});
+
+test('session switch and cold return on turns carrying turnEnd.changes with shell-made files: frame-1 complete, zero shift, shell-made never blocks turn Undo', async (t) => {
+  const p = await rig(t);
+  await p.act(() => {
+    // Turn 299: shell-only (view-only, not undoable). Turn 300: tool edit + shell-made file (Undo enabled for tool edit).
+    window.rig.core.changes('A-u299', [
+      { path: 'build/gen.js', status: 'A', outsideTools: true },
+      { path: 'dist/bundle.js', status: 'M', outsideTools: true },
+    ]);
+    window.rig.core.changes('A-u300', [{ path: 'build/out.js', status: 'A', outsideTools: true }, 'src/app.ts']);
+    window.rig.core.seed('A', 300, {
+      tools: 1,
+      writes: { 300: ['src/app.ts'] },
+      turnEndChanges: { 299: true, 300: true },
+    });
+    window.rig.ws.open(window.rig.ws.session('A'));
+  });
+  for (let n = 0; n < 4; n += 1) {
+    await p.act((id) => {
+      window.rig.core.seed(id, 12);
+      window.rig.ws.open(window.rig.ws.session(id));
+    }, `M${n}`);
+  }
+  await p.run(() => {
+    window.rig.reclaim();
+    window.rig.forgetChanges();
+    window.rig.core.holdReads();
+  });
+  const before = await one(p);
+  const frames = paneFrames(
+    await p.frames(open('A'), {
+      count: 28,
+      at: { 12: ({ core }) => core.answerReads() },
+    })
+  );
+  const arrived = assertHandover(frames, before, 'A', 'cold return with turnEnd.changes shell-made files');
+  assert.ok(arrived >= 0 && arrived < 12, `revealed before reads answered (frame ${arrived + 1})`);
+  assertAtEnd(frames.slice(arrived), 'A:A-r300', 'cold return with turnEnd.changes shell-made files');
+  const readSummary = await p.run(() =>
+    [...document.querySelectorAll('.pane-cell .turn-changes-card')].map((card) => ({
+      files: Number(card.dataset.fileCount),
+      read: card.dataset.read ?? '',
+      update: card.querySelector('.turn-changes-update')?.textContent ?? null,
+      undoDisabled: card.querySelector('.turn-changes-action')?.disabled ?? null,
+      fileUndoDisabled: [...card.querySelectorAll('.turn-changes-file .turn-review-revert')].map((btn) => btn.disabled),
+    }))
+  );
+  assert.ok(readSummary.length >= 2, `both sealed turns rendered cards (${JSON.stringify(readSummary)})`);
+  const shellOnly = readSummary.at(-2);
+  const mixed = readSummary.at(-1);
+  assert.deepEqual(
+    shellOnly,
+    { files: 2, read: '', update: null, undoDisabled: true, fileUndoDisabled: [true, true] },
+    'shell-only turn is view-only (not undoable) with zero update/pill'
+  );
+  assert.deepEqual(
+    mixed,
+    { files: 2, read: '', update: null, undoDisabled: false, fileUndoDisabled: [true, false] },
+    'mixed turn keeps turn Undo enabled over tool edit while shell-made row stays view-only'
   );
 });
 
@@ -293,13 +395,21 @@ test("two panes on one session: each pane's preview and changes cards stand on w
   // page: no card can take that read without a preview going.
   await p.act(() => {
     const { core } = window.rig;
-    core.changes('A-u31', ['src/app.ts', 'build/out.js']);
+    core.changes('A-u31', ['src/app.ts', { path: 'build/out.js', outsideTools: true }]);
     core.holdReads();
     core.prompt('A');
     core.tool('A', 'A-w31', { name: 'write', input: { path: 'src/page.html', content: '<h1>hi</h1>\n' } });
     core.tool('A', 'A-w31.1', { name: 'write', input: { path: 'src/app.ts', content: 'one\ntwo\n' } });
     core.reply('A', { body: 'Open [the page](src/page.html) to see it.' });
-    core.end('A');
+    core.end('A', {
+      changes: {
+        root: 'C:/repo',
+        files: [
+          { path: 'src/page.html', status: 'A', additions: 1, deletions: 0, state: 'applied' },
+          { path: 'src/app.ts', status: 'M', additions: 2, deletions: 0, state: 'applied' },
+        ],
+      },
+    });
   });
   const cardsOf = (pane) =>
     p.run(

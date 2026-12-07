@@ -3,6 +3,8 @@ import { type ReactNode, useEffect, useRef, useState } from 'react';
 import type { ConnectorCatalogEntry } from '../../shared/core-src/runtime/shared/connector-catalog.mjs';
 import {
   cancelConnectorLogin,
+  connectorLoginErrorText,
+  connectorLoginRawError,
   finishConnectorLogin,
   reenableConnector,
   retireConnectorLogin,
@@ -17,6 +19,7 @@ import {
   connectorRowView,
 } from '../connectors-model';
 import { ConnectorStep } from '../connector-step';
+import { errorMessageText } from '../ErrorNotice';
 import { t } from '../i18n';
 import { record } from '../record-utils';
 import { SidebarResourceTitle, type SidebarResourceTag } from '../sidebar-resource-row';
@@ -30,6 +33,7 @@ export function ConnectorRow({
   title,
   tag,
   line,
+  lineTitle,
   step,
   action,
   expanded,
@@ -43,6 +47,7 @@ export function ConnectorRow({
   title: string;
   tag?: SidebarResourceTag | null;
   line?: string;
+  lineTitle?: string;
   step?: ReactNode;
   action?: ReactNode;
   /** A package row: the chevron shows its open state. */
@@ -53,6 +58,7 @@ export function ConnectorRow({
   onOpen(): void;
 }) {
   const Chevron = expanded ? ChevronDown : ChevronRight;
+  const tooltip = [line, lineTitle && lineTitle !== line ? lineTitle : ''].filter(Boolean).join('\n') || undefined;
   return (
     <div
       className="connectors-row"
@@ -66,14 +72,14 @@ export function ConnectorRow({
         className="schedules-row utilities-row extensions-row extensions-row-open"
         aria-label={title}
         aria-expanded={expanded}
-        title={!tag?.label && line ? line : undefined}
+        title={!tag?.label ? tooltip : undefined}
         onClick={onOpen}
       >
         <span className="extensions-row-icon sidebar-resource-icon" aria-hidden="true">
           {icon}
         </span>
         <span className="schedules-row-copy utilities-row-copy">
-          <SidebarResourceTitle label={title} tag={tag?.label ? { ...tag, title: line || undefined } : null}>
+          <SidebarResourceTitle label={title} tag={tag?.label ? { ...tag, title: tooltip } : null}>
             {step}
           </SidebarResourceTitle>
         </span>
@@ -172,7 +178,8 @@ function useRowState({
         line: identity,
         action: <ExtensionAction onClick={onOpen}>{t('Manage')}</ExtensionAction>,
       };
-    case 'failed':
+    case 'failed': {
+      const errorText = view.error || view.reason ? connectorLoginErrorText(view.error, view.reason) : '';
       return {
         view,
         tag: {
@@ -181,15 +188,18 @@ function useRowState({
         },
         line:
           view.reason === 'scopeNotGranted'
-            ? view.error
-            : [t("Couldn't connect"), view.error].filter(Boolean).join(' · '),
+            ? errorText
+            : [t("Couldn't connect"), errorText].filter(Boolean).join(' · '),
+        lineTitle: connectorLoginRawError(view.error),
         action: button(t('Try again'), retryOf(view, actions, null)),
       };
+    }
     case 'disabled':
       return {
         view,
         tag: serverTag(server),
         line: server ? mcpReason(server) : '',
+        lineTitle: server?.error ? errorMessageText(server.error) : '',
         action: button(t('Turn back on'), actions.reenable),
       };
     case 'needs-reauth':
@@ -197,6 +207,7 @@ function useRowState({
         view,
         tag: serverTag(server),
         line: t('The sign-in expired or was revoked.'),
+        lineTitle: '',
         action: button(t('Re-authenticate'), actions.reauth),
       };
     default:
@@ -206,6 +217,7 @@ function useRowState({
         // unconnected one, with 연결 alone.
         tag: view.status === 'needs-connect' ? null : serverTag(server),
         line: server ? mcpReason(server) : '',
+        lineTitle: server?.error ? errorMessageText(server.error) : '',
         action: button(t('Connect'), actions.connect),
       };
   }
@@ -244,6 +256,7 @@ export function CatalogRow({
       title={entry.name}
       tag={state.tag}
       line={state.line}
+      lineTitle={'lineTitle' in state ? state.lineTitle : undefined}
       step={state.step}
       action={state.action}
       status={state.view.status}
@@ -304,6 +317,7 @@ export function CustomServerRow({
       title={name}
       tag={state.tag}
       line={state.line}
+      lineTitle={'lineTitle' in state ? state.lineTitle : undefined}
       step={state.step}
       action={state.action}
       status={state.view.status}

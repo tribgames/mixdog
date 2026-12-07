@@ -1,6 +1,7 @@
 // What main does with the core's pushes that no window shows: a change of the settings it applies itself (keep-awake,
-// tray, computer and browser switches) and a deleted thread whose browser session it holds.
-import type { DesktopSettings } from '../shared/contract';
+// tray, computer and browser switches), a deleted thread whose browser session it holds, and the agent pool it reads a
+// sub-agent's owner conversation from.
+import type { DesktopAgentPoolRow, DesktopSettings } from '../shared/contract';
 import type { ProtocolConnection } from './protocol/connection';
 import { hasConfigStub, readSettings, withPagedConfig } from './protocol/section-reads';
 
@@ -8,16 +9,22 @@ import { hasConfigStub, readSettings, withPagedConfig } from './protocol/section
 const SETTINGS_SUBTREES: ReadonlySet<string> = new Set(['desktop', 'agent']);
 
 export interface CoreObserversOptions {
-  connection: Pick<ProtocolConnection, 'onStoreChange' | 'onEvent' | 'snapshot' | 'call'>;
+  connection: Pick<ProtocolConnection, 'onStoreChange' | 'onEvent' | 'snapshot' | 'call' | 'watchSection'>;
   applyDesktopSettings(settings: DesktopSettings): void;
+  /** The core's agent pool, whole, after each change of its `agentPool` section. */
+  agentPool(rows: DesktopAgentPoolRow[]): void;
+  /** The pool's rows by request: a pool over the inline limit arrives as a count-only stub. */
+  listAgentPool(): Promise<DesktopAgentPoolRow[]>;
   releaseBrowserSession(sessionId: string): void;
   forgetSuspendedBrowserSession?(sessionId: string): void;
 }
 
-/** Returns the removal of both observers. */
+/** Returns the removal of the observers. */
 export function observeCoreForMain({
   connection,
   applyDesktopSettings,
+  agentPool,
+  listAgentPool,
   releaseBrowserSession,
   forgetSuspendedBrowserSession,
 }: CoreObserversOptions): () => void {
@@ -53,9 +60,24 @@ export function observeCoreForMain({
       forgetSuspendedBrowserSession?.(threadId);
     }
   });
+  // Each pool change supersedes the list read still in flight.
+  let poolSeen = 0;
+  const offPool = connection.watchSection('agentPool', (entry) => {
+    const mine = ++poolSeen;
+    if (!entry) return agentPool([]);
+    if (Array.isArray(entry.value)) return agentPool(entry.value as DesktopAgentPoolRow[]);
+    // The stub of a pool over the inline limit: the rows held meanwhile stay.
+    void listAgentPool().then(
+      (rows) => {
+        if (!closed && mine === poolSeen && Array.isArray(rows)) agentPool(rows);
+      },
+      () => undefined
+    );
+  });
   return () => {
     closed = true;
     offStore();
     offEvent();
+    offPool();
   };
 }

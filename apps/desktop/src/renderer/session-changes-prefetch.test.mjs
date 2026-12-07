@@ -14,7 +14,30 @@ import {
 const h = React.createElement;
 const patchOf = (path) => `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n@@ -1 +1 @@\n-a\n+b\n`;
 // Landed file patches are announced in one batch per 100ms.
-const settle = () => act(async () => new Promise((resolve) => setTimeout(resolve, 150)));
+let activeMockTimers = null;
+const settle = async () => {
+  if (!activeMockTimers) {
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 150)));
+    return;
+  }
+  await act(async () => {
+    await new Promise((resolve) => setImmediate(resolve));
+  });
+  await act(async () => {
+    activeMockTimers.tick(150);
+    await new Promise((resolve) => setImmediate(resolve));
+  });
+};
+
+function installTimedDom(t, options) {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  activeMockTimers = t.mock.timers;
+  t.after(() => {
+    activeMockTimers = null;
+    t.mock.timers.reset();
+  });
+  return installTestDom(t, options);
+}
 
 function Chip({ cwd, sessionId }) {
   useSessionChanges({ cwd, sessionId, active: true });
@@ -22,7 +45,7 @@ function Chip({ cwd, sessionId }) {
 }
 
 async function setup(t, sessionId, cwd) {
-  const view = installTestDom(t, {
+  const view = installTimedDom(t, {
     expose: ['navigator', 'HTMLElement', 'Node', 'Event', 'MouseEvent'],
     rootId: 'root',
   });
@@ -115,7 +138,7 @@ test('without intent the open reads the set as one batch and lifts the placehold
 });
 
 test('intent retries a failed list read as the open does, once however often it is signalled', async (t) => {
-  const view = installTestDom(t, {
+  const view = installTimedDom(t, {
     expose: ['navigator', 'HTMLElement', 'Node', 'Event', 'MouseEvent'],
     rootId: 'root',
   });
@@ -153,7 +176,7 @@ test('intent retries a failed list read as the open does, once however often it 
 /** A 130-file set (capped: one file drawn) behind one workspace, with the
  *  source preference readable by intents without telling the readers. */
 function cappedSetup(t, cwd) {
-  const view = installTestDom(t, {
+  const view = installTimedDom(t, {
     expose: ['navigator', 'HTMLElement', 'Node', 'Event', 'MouseEvent'],
     rootId: 'root',
   });
@@ -316,7 +339,7 @@ test("the chip menu opens its own pane's dock: it names the pane from context", 
   unpublish();
 });
 test('intent follows the readers: an unmounted or moved reader leaves no workspace to read', async (t) => {
-  const view = installTestDom(t, {
+  const view = installTimedDom(t, {
     expose: ['navigator', 'HTMLElement', 'Node', 'Event', 'MouseEvent'],
     rootId: 'root',
   });
@@ -388,7 +411,12 @@ function countingDesktop(view, cwd, failing) {
   return calls;
 }
 
-const flushReads = () => act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
+const flushReads = () =>
+  act(async () => {
+    await new Promise((resolve) => setImmediate(resolve));
+    activeMockTimers?.tick(0);
+    await new Promise((resolve) => setImmediate(resolve));
+  });
 
 /** The descriptors a dock element hands its children, rendered once. */
 async function descriptorsOf(view, element) {
@@ -412,7 +440,7 @@ async function descriptorsOf(view, element) {
 }
 test("a session pane's Changes rail entry prefetches through the descriptor's onPrefetch", async (t) => {
   const { renderPaneSideDockView } = await import('./app-shell-side-dock.tsx');
-  const view = installTestDom(t, {
+  const view = installTimedDom(t, {
     expose: ['navigator', 'HTMLElement', 'Node', 'Event', 'MouseEvent'],
     rootId: 'root',
   });
@@ -515,7 +543,7 @@ test('each pane’s rail and strip entry requests the pick of its own pane, for 
 });
 test('the Changes chip menu prefetches on open and again on pressing or focusing View changes', async (t) => {
   const { TurnReviewFilesMenu } = await import('./turn-review-files-menu.tsx');
-  const view = installTestDom(t, {
+  const view = installTimedDom(t, {
     expose: ['navigator', 'HTMLElement', 'Node', 'Event', 'MouseEvent', 'KeyboardEvent'],
     rootId: 'root',
   });

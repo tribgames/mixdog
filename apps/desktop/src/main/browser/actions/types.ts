@@ -78,6 +78,9 @@ export interface BrowserActionContext {
   /** An approved upload's receiving frame (see action-approval.ts); the handler
    *  checks it again right before the files are handed over. */
   approvedReceiver?: string;
+  /** Per-document node identity key bound by the approval; verified immediately
+   *  before dispatch so a DOM swap or ref recovery can never substitute another node. */
+  approvedElementKey?: string;
 }
 
 export type BrowserActionHandler = (context: BrowserActionContext) => Promise<BrowserCommandResult>;

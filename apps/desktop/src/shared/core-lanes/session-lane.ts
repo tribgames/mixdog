@@ -11,8 +11,12 @@ import type {
   DesktopSessionStateUpdate,
   DesktopSessionSummary,
   DesktopTranscriptMove,
+  DesktopUndoPreview,
+  DesktopUndoRequest,
+  DesktopUndoResult,
   SessionSnapshot,
 } from '../contract';
+import { undoParams } from '../contract-session';
 import { remoteSessionIdOf, withRemoteSession } from '../blank-snapshot';
 import { createChatHostApi, type ChatHostApi } from '../../renderer/remote-chat-host';
 import {
@@ -59,6 +63,12 @@ export interface SessionLane {
     sessionId: string,
     options?: { cursor?: string; limit?: number }
   ): Promise<{ data: DesktopRewindTarget[]; nextCursor?: string }>;
+  /** `thread/undo/preview`: preview an "undo to this point" operation for a canonical prompt occurrence. */
+  previewUndo(sessionId: string, position: string): Promise<DesktopUndoPreview>;
+  /** `thread/undo`: commit an idempotent "undo to this point" operation. */
+  undoToPoint(sessionId: string, request: DesktopUndoRequest): Promise<DesktopUndoResult>;
+  /** `thread/undo/abandon`: give up a pending undo before the conversation is cut. */
+  abandonUndo(sessionId: string, opId: string): Promise<DesktopUndoResult>;
   /** Whether an attach still owes a usable transcript; held projections must not be delivered meanwhile. */
   transcriptPending(sessionId: string): boolean;
   /** The threads whose changes this lane's listeners use (a window's shown sessions and its reads): a change of any other
@@ -310,6 +320,18 @@ export function createSessionLane({
         ...(options?.limit ? { limit: options.limit } : {}),
       })) as { data?: DesktopRewindTarget[]; nextCursor?: string };
       return { data: page.data ?? [], ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}) };
+    },
+    async previewUndo(sessionId, position) {
+      return (await call('thread/undo/preview', {
+        threadId: sessionId,
+        position,
+      })) as DesktopUndoPreview;
+    },
+    async undoToPoint(sessionId, request) {
+      return (await call('thread/undo', undoParams(sessionId, request))) as DesktopUndoResult;
+    },
+    async abandonUndo(sessionId, opId) {
+      return (await call('thread/undo/abandon', { threadId: sessionId, opId })) as DesktopUndoResult;
     },
     transcriptPending,
     setInterest(next) {

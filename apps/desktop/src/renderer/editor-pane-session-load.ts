@@ -20,6 +20,61 @@ import { useBlobPreviewLease, useMediaSessionEpoch } from './remote-file-preview
 import { reportEditorLoadStage } from './renderer-load-metrics';
 import type { ScreenNotice } from './ErrorNotice';
 import { t } from './i18n';
+// @ts-expect-error Monaco publishes no types for its core modules; this is the Selection class its editor API exports.
+import { Selection as MonacoSelection } from 'monaco-editor/esm/vs/editor/common/core/selection.js';
+
+type EditorInstance = import('monaco-editor').editor.IStandaloneCodeEditor;
+type EditorModel = import('monaco-editor').editor.ITextModel;
+
+const Selection: typeof import('monaco-editor').Selection = MonacoSelection;
+
+/** A position on the shortened text keeps its column on the last line left: `validatePosition` alone sends a line past
+ *  the end to the end of the file. */
+function clampPosition(model: EditorModel, { lineNumber, column }: import('monaco-editor').IPosition) {
+  return model.validatePosition({ lineNumber: Math.min(lineNumber, model.getLineCount()), column });
+}
+
+function clampSelection(model: EditorModel, selection: import('monaco-editor').Selection) {
+  const start = clampPosition(model, selection.getSelectionStart());
+  const end = clampPosition(model, selection.getPosition());
+  return new Selection(start.lineNumber, start.column, end.lineNumber, end.column);
+}
+
+/** Replaces a loaded buffer's text as an undoable edit while keeping the
+ *  editor's cursor, selection, and scroll position (clamped if shorter). */
+export function replaceEditorModelText(model: EditorModel, text: string, editor?: EditorInstance | null): void {
+  if (model.getValue() === text) return;
+  const view =
+    editor?.getModel() === model
+      ? {
+          editor,
+          selections: editor.getSelections() ?? [],
+          position: editor.getPosition(),
+          scrollTop: editor.getScrollTop(),
+          scrollLeft: editor.getScrollLeft(),
+        }
+      : null;
+  const selections = view?.selections ?? [];
+
+  model.pushStackElement();
+  // An edit is inserted with the buffer's line endings; the text's own must be adopted first.
+  const crlf = text.split('\r\n').length - 1;
+  const breaks = text.split('\n').length - 1;
+  if (breaks > 0) {
+    const eol = crlf > breaks / 2 ? '\r\n' : '\n';
+    if (model.getEOL() !== eol)
+      model.pushEOL((eol === '\r\n' ? 1 : 0) as import('monaco-editor').editor.EndOfLineSequence);
+  }
+  const nextSelections = model.pushEditOperations(selections, [{ range: model.getFullModelRange(), text }], () =>
+    selections.length ? selections.map((selection) => clampSelection(model, selection)) : null
+  );
+  model.pushStackElement();
+
+  if (!view) return;
+  if (nextSelections?.length) view.editor.setSelections(nextSelections);
+  else if (view.position) view.editor.setPosition(clampPosition(model, view.position));
+  view.editor.setScrollPosition({ scrollTop: view.scrollTop, scrollLeft: view.scrollLeft });
+}
 
 export function useEditorSessionLoad({
   api,
@@ -27,6 +82,7 @@ export function useEditorSessionLoad({
   relPath,
   accessToken,
   notifyReady,
+  editorRef,
   readModel,
   markDirty,
   deleteBackup,
@@ -62,6 +118,7 @@ export function useEditorSessionLoad({
   relPath: string;
   accessToken?: string;
   notifyReady(): void;
+  editorRef?: RefObject<EditorInstance | null>;
   readModel: () => import('monaco-editor').editor.ITextModel | null;
   markDirty: (next: boolean) => void;
   deleteBackup: () => Promise<unknown>;
@@ -129,6 +186,7 @@ export function useEditorSessionLoad({
             void deleteBackup().catch(() => undefined);
           }
         }
+        const wasLoaded = loadedRef.current;
         loadedRef.current = true;
         savedMtime.current = result.mtimeMs;
         savedDiskText.current = result.content;
@@ -137,7 +195,10 @@ export function useEditorSessionLoad({
         setRecovery(nextRecovery);
         setDiskChanged(false);
         const model = readModel();
-        if (model && model.getValue() !== content) model.setValue(content);
+        if (model && model.getValue() !== content) {
+          if (wasLoaded) replaceEditorModelText(model, content, editorRef?.current ?? null);
+          else model.setValue(content);
+        }
         markDirty(content !== resolution.savedContent);
         setContentRevision((revision) => revision + 1);
       })
@@ -151,6 +212,7 @@ export function useEditorSessionLoad({
     api,
     deleteBackup,
     documentGeneration,
+    editorRef,
     held,
     readModel,
     markDirty,

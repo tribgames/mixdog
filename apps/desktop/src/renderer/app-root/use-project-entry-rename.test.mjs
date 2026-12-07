@@ -12,7 +12,7 @@ installTestDom(null, {
   expose: ['navigator', 'HTMLElement', 'Event', 'CustomEvent'],
 });
 
-const { useProjectEntryRename } = await import('./use-project-entry-rename.ts');
+const { useProjectEntryMove, useProjectEntryRename } = await import('./use-project-entry-rename.ts');
 const { navigationKey } = await import('../text-format.ts');
 const { sideFileDirtyKey, sideFileKey } = await import('../side-file-tabs.ts');
 const { withPaneDockFilesRetargeted } = await import('../pane-side-dock-model.ts');
@@ -22,6 +22,7 @@ const file = (rel) => ({ kind: 'file', project, rel });
 
 async function mountRename(t, { leaves, docks = {}, dirty = [], dirtySide = [] }) {
   const renamed = [];
+  const moved = [];
   const promoted = [];
   const registered = [];
   const retargets = [];
@@ -29,11 +30,15 @@ async function mountRename(t, { leaves, docks = {}, dirty = [], dirtySide = [] }
     renameProjectEntry: async (...args) => {
       renamed.push(args);
     },
+    moveProjectEntry: async (...args) => {
+      moved.push(args);
+    },
   };
   let rename = null;
+  let move = null;
   const dirtyKeys = new Set([...dirty.map(navigationKey), ...dirtySide.map(sideFileDirtyKey)]);
   function Harness() {
-    rename = useProjectEntryRename({
+    const options = {
       paneWorkspace: {
         leaves,
         promoteInLeaf: (leafId, selection, replaceKey) => promoted.push([leafId, selection.rel, replaceKey]),
@@ -41,7 +46,9 @@ async function mountRename(t, { leaves, docks = {}, dirty = [], dirtySide = [] }
       paneSideDocks: { docks, retargetFiles: (retarget) => retargets.push(retarget) },
       dirtyFileKeys: dirtyKeys,
       registerWorkspaceSelection: (selection, title, replaceKey) => registered.push([selection.rel, title, replaceKey]),
-    });
+    };
+    rename = useProjectEntryRename(options);
+    move = useProjectEntryMove(options);
     return null;
   }
   const root = createRoot(document.getElementById('root'));
@@ -50,7 +57,16 @@ async function mountRename(t, { leaves, docks = {}, dirty = [], dirtySide = [] }
     await act(async () => root.unmount());
     delete window.mixdogDesktop;
   });
-  return { rename: (...args) => rename(...args), renamed, promoted, registered, retargets, dirtyKeys };
+  return {
+    rename: (...args) => rename(...args),
+    move: (...args) => move(...args),
+    renamed,
+    moved,
+    promoted,
+    registered,
+    retargets,
+    dirtyKeys,
+  };
 }
 
 test('renaming an open file retargets its tab to the new name', async (t) => {
@@ -125,4 +141,63 @@ test('a path with unsaved edits is refused before anything moves on disk', async
   await assert.rejects(view.rename(project, 'src', 'lib'), /a\.ts/);
   assert.deepEqual(view.renamed, []);
   assert.deepEqual(view.promoted, []);
+});
+
+test('moving an open file retargets its tab to the destination folder', async (t) => {
+  const view = await mountRename(t, {
+    leaves: [{ id: 'left', tabs: [file('src/a.ts'), file('src/b.ts')] }],
+  });
+  await view.move(project, 'src/a.ts', 'lib');
+  assert.deepEqual(view.moved, [[project, 'src/a.ts', 'lib']]);
+  assert.deepEqual(view.promoted, [['left', 'lib/a.ts', navigationKey(file('src/a.ts'))]]);
+  assert.deepEqual(view.registered, [['lib/a.ts', 'a.ts', navigationKey(file('src/a.ts'))]]);
+});
+
+test('moving a folder retargets every open pane and side-dock tab inside it, and refuses unsaved edits', async (t) => {
+  const sideFile = (rel) => ({ project, rel, nonce: 1, openedAt: 1 });
+  const sideOpen = sideFile('src/x/side.ts');
+  const sideHeld = sideFile('src/x/sub/held.ts');
+  const entry = {
+    open: true,
+    view: null,
+    surface: 'file',
+    diff: null,
+    files: [sideOpen],
+    activeFile: sideFileKey(sideOpen),
+    owner: 's1',
+    held: { s2: { open: true, surface: 'file', diff: null, files: [sideHeld], activeFile: sideFileKey(sideHeld) } },
+  };
+  const view = await mountRename(t, {
+    leaves: [
+      { id: 'left', tabs: [file('src/x/a.ts'), file('src/xy.ts')] },
+      { id: 'right', tabs: [{ kind: 'file', project: 'c:/work/demo/', rel: 'src/x/y/b.ts' }] },
+    ],
+    docks: { right: entry },
+    dirty: [file('src/x/a.ts')],
+  });
+  await assert.rejects(view.move(project, 'src/x', 'dest'), /a\.ts/);
+  assert.deepEqual(view.moved, [], 'nothing moves on disk while an open tab under the folder is dirty');
+  assert.deepEqual(view.promoted, []);
+  assert.deepEqual(view.retargets, []);
+
+  view.dirtyKeys.clear();
+  await view.move(project, 'src/x', 'dest');
+  assert.deepEqual(view.moved, [[project, 'src/x', 'dest']]);
+  assert.deepEqual(
+    view.promoted.map(([leafId, rel]) => [leafId, rel]),
+    [
+      ['left', 'dest/x/a.ts'],
+      ['right', 'dest/x/y/b.ts'],
+    ]
+  );
+  assert.equal(view.retargets.length, 1);
+  const next = withPaneDockFilesRetargeted(entry, view.retargets[0]);
+  assert.deepEqual(
+    next.files.map((f) => f.rel),
+    ['dest/x/side.ts']
+  );
+  assert.deepEqual(
+    next.held.s2.files.map((f) => f.rel),
+    ['dest/x/sub/held.ts']
+  );
 });

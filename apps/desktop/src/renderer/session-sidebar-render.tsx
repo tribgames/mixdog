@@ -64,7 +64,12 @@ export interface SessionRowContext {
   requestDelete(sessionId: string): void;
   onArchiveSession(sessionId: string, archived: boolean): Promise<void>;
   onFavoriteSession(sessionId: string, favorite: boolean): Promise<void>;
-  openSessionMenu(session: DesktopSessionSummary, point: { x: number; y: number }, rowKey: string): void;
+  openSessionMenu(
+    session: DesktopSessionSummary,
+    point: { x: number; y: number },
+    rowKey: string,
+    shownTitle: string
+  ): void;
   onToggleFork(sessionId: string): void;
   /** The dragged session and the list key its drag started in ('' = none). */
   setDraggedSession(sessionId: string, listKey?: string): void;

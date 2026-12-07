@@ -50,7 +50,8 @@ import {
 import { TerminalPeekLines } from './terminal-peek-line';
 import { ChildSurfacePeekLines, childSurfacePeeksAt, useChildSurfacePeeks } from './child-surface-peeks';
 import { desktopToolActivityTerminalRuns } from './transcript-tool-core';
-import { ConnectorChatCard, connectorCardIds } from './connector-card';
+import { ConnectorChatCard } from './connector-card';
+import { connectorCardIds } from './connectors-model';
 import { useRoomContacts } from './agent-room-parts';
 import type { DesktopPromptContent, DesktopSubmitOptions } from '../shared/contract';
 import type { ConversationProps } from './conversation-pane-props';
@@ -114,6 +115,7 @@ function turnCards(
   cards: ReactNode;
   visualized: readonly string[] | undefined;
   revealed: boolean;
+  carries: boolean;
   previewContext: TurnPreviewContext | undefined;
 } {
   // The turn's changed-files card (on its reply or error row) lists no file
@@ -126,6 +128,9 @@ function turnCards(
     trailingCheckpointShown: undefined,
   };
   const revealed = row._tag !== 'Thinking' && turnCardsRevealed(turn, index, reveal);
+  const carries = Boolean(
+    turn && turn.cardOwnerRow === index && (changesRef || visualizeCardCalls(turn.toolItems()).length)
+  );
   const rounds = revealed && turn ? turn.toolItems() : NO_TOOL_ITEMS;
   // A turn that changed files gets the card too, tool rounds or not: its
   // previews (the changed files the panel can show) fill it at its end.
@@ -135,7 +140,6 @@ function turnCards(
     tools && turn && changesRef
       ? {
           replyText: turn.replyText,
-          surfacedBefore: turn.surfacedBefore,
           endTurnKey: runningTurnKeyOf(settledItems, settledTurnKeys, row.turnKey),
           endedAt: turn.endedAt,
         }
@@ -146,7 +150,6 @@ function turnCards(
           sessionId: disclosureScope,
           toolItems: turn.toolItems(),
           replyText: turn.replyText,
-          surfacedBefore: turn.surfacedBefore,
         }
       : undefined;
   const cards =
@@ -160,7 +163,7 @@ function turnCards(
           ...turnEnd,
         })
       : null;
-  return { cards, visualized, revealed, previewContext };
+  return { cards, visualized, revealed, carries, previewContext };
 }
 
 /** The hand-off lines `rows[index]` paints (agent-chat-place.ts
@@ -498,14 +501,14 @@ export function useConversationRowRenderer({
           waiting,
         });
       };
-      const { cards, visualized, revealed, previewContext } = turnCards(rows, index, row, {
+      const { cards, visualized, revealed, carries, previewContext } = turnCards(rows, index, row, {
         settledItems: currentSettledItems,
         settledTurnKeys: currentSettledTurnKeys,
         disclosureScope,
         snapshotBusy,
         cardProps: agentMode ? { compact: true, frame: asideRow } : null,
       });
-      const seat: TurnCardsSeat = { cards, placed: false, visualized, revealed, previewContext };
+      const seat: TurnCardsSeat = { cards, placed: false, visualized, revealed, carries, previewContext };
       const waitEnded = taskWaitEndedAt(rows, index);
       const waitPrompt = taskWaitPromptAt(rows, index);
       const renderedNode = renderRow(row, index, rows, seat);

@@ -127,8 +127,12 @@ export function useProvisionalRowResize({
       ) {
         watchProvisional(element);
         // A finished reply's unparsed box is not a size it ever has: only a reply still arriving outgrows its estimate.
-        const grows = fallback || (following && rowIsStreaming(element));
-        coreResizeItem(index, grows ? Math.max(held, size) : held);
+        const streaming = rowIsStreaming(element);
+        const grows = fallback || (following && streaming);
+        // Unfollowed, a reply still arriving keeps the height it already reached: follow stopped since (a selection
+        // holding the end), and its estimate is below what the view now rests on.
+        const reached = streaming ? (virtualizer.itemSizeCache.get(key) ?? held) : held;
+        coreResizeItem(index, grows ? Math.max(held, size) : Math.max(held, reached));
         return;
       }
       if (element && !pending && provisionalRows.current.delete(element)) {

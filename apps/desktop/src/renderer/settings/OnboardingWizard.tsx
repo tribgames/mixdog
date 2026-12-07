@@ -459,7 +459,7 @@ function ProviderStep({
   );
 }
 
-// Settings → Git in onboarding clothes: GitHub CLI status, guided install, and
+// Extensions → Git & GitHub in onboarding clothes: GitHub CLI status, guided install, and
 // the device-flow Connect. A completed Connect adopts the account as the git
 // commit identity — the same rule the settings panel follows.
 function GitStep({ api }: { api: DesktopApi }) {
@@ -482,7 +482,7 @@ function GitStep({ api }: { api: DesktopApi }) {
   useGithubLoginPolling({ host: api, flowId, flowState, setFlow, setStatus, refreshStatus });
   const deviceCode = useGithubDeviceCode(api, flow, (url) => openExternalOn(api, url));
 
-  // No identity UI (same rule as Settings → Git): the commit identity follows
+  // No identity UI (same rule as Extensions → Git & GitHub): the commit identity follows
   // the connected account — on a machine with no identity yet, and after every
   // sign-in completed here.
   const syncIdentity = useCallback(async () => {
@@ -537,7 +537,7 @@ function GitStep({ api }: { api: DesktopApi }) {
   if (!supported) {
     return (
       <p className="onboarding-note">
-        {t('Git and GitHub connect from the desktop app. You can set this up any time in Settings → Git.')}
+        {t('Git and GitHub connect from the desktop app. You can set this up any time in Extensions → Git & GitHub.')}
       </p>
     );
   }
@@ -592,7 +592,7 @@ function GitStep({ api }: { api: DesktopApi }) {
       )}
       {authenticated && (
         <div className="onboarding-card-actions">
-          <small>{t('Manage in Settings → Git.')}</small>
+          <small>{t('Manage in Extensions → Git & GitHub.')}</small>
         </div>
       )}
       {!authenticated && (

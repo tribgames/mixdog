@@ -3,6 +3,8 @@ export interface ProjectWatchTarget {
   readonly recursive: boolean;
   /** Tells every subscriber of this watch that something under it changed. */
   changed(): void;
+  /** Tells the registry that the backing watch is gone so a later ready or subscribe starts a fresh one. */
+  lost(): void;
   /** True once the last subscriber has left: a start that is still under way must not leave anything behind. */
   released(): boolean;
 }
@@ -16,11 +18,15 @@ export interface ProjectWatchRegistryOptions {
   idle?(): void;
 }
 
+interface ListenerSlot {
+  readonly listener: () => void;
+}
+
 interface Entry {
   readonly path: string;
   readonly recursive: boolean;
-  readonly listeners: Set<() => void>;
-  started: Promise<(() => unknown) | void>;
+  readonly listeners: Set<ListenerSlot>;
+  started: Promise<(() => unknown) | void> | null;
   released: boolean;
 }
 
@@ -29,47 +35,79 @@ export interface ProjectWatchRegistry {
   subscribe(path: string, listener: () => void, recursive?: boolean): () => void;
   /** A change reported by path (a carrier that names the watched path, not a watch id). */
   changed(path: string, recursive?: boolean): void;
+  /** Starts every live entry that currently holds no backing watch. */
+  restart(): void;
 }
 
 export function createProjectWatchRegistry({ keyOf, start, idle }: ProjectWatchRegistryOptions): ProjectWatchRegistry {
   const entries = new Map<string, Entry>();
   const entryKey = (path: string, recursive: boolean): string =>
     `${keyOf(path)}\0${recursive ? 'recursive' : 'direct'}`;
+  const ensureStarted = (entry: Entry): void => {
+    if (entry.started || entry.released) return;
+    let attempt: Promise<(() => unknown) | void> | null = null;
+    let isLost = false;
+    let raw: Promise<(() => unknown) | void>;
+    try {
+      raw = start({
+        path: entry.path,
+        recursive: entry.recursive,
+        changed: () => {
+          for (const each of [...entry.listeners]) each.listener();
+        },
+        lost: () => {
+          isLost = true;
+          if (attempt && entry.started === attempt) entry.started = null;
+        },
+        released: () => entry.released,
+      });
+    } catch {
+      return;
+    }
+    attempt = raw.then(
+      (release) => {
+        if ((!release || isLost) && !entry.released && entry.started === attempt) entry.started = null;
+        return release;
+      },
+      () => {
+        if (entry.started === attempt) entry.started = null;
+        return undefined;
+      }
+    );
+    entry.started = attempt;
+  };
   return {
     subscribe(path, listener, recursive = true) {
       const key = entryKey(path, recursive);
       let entry = entries.get(key);
       if (!entry) {
-        const created: Entry = { path, recursive, listeners: new Set(), started: Promise.resolve(), released: false };
-        entries.set(key, created);
-        created.started = start({
-          path,
-          recursive,
-          changed: () => {
-            for (const each of [...created.listeners]) each();
-          },
-          released: () => created.released,
-        }).catch(() => undefined);
-        entry = created;
+        entry = { path, recursive, listeners: new Set(), started: null, released: false };
+        entries.set(key, entry);
       }
-      entry.listeners.add(listener);
+      const slot: ListenerSlot = { listener };
+      entry.listeners.add(slot);
+      ensureStarted(entry);
+      const owned = entry;
       let active = true;
       return () => {
         if (!active) return;
         active = false;
-        const current = entries.get(key);
-        if (!current) return;
-        current.listeners.delete(listener);
-        if (current.listeners.size > 0) return;
-        entries.delete(key);
-        current.released = true;
-        void current.started.then((release) => release?.()).catch(() => undefined);
+        owned.listeners.delete(slot);
+        if (owned.listeners.size > 0) return;
+        if (entries.get(key) === owned) entries.delete(key);
+        owned.released = true;
+        const pending = owned.started;
+        owned.started = null;
+        if (pending) void pending.then((release) => release?.()).catch(() => undefined);
         if (entries.size === 0) idle?.();
       };
     },
     changed(path, recursive = true) {
       const entry = entries.get(entryKey(path, recursive));
-      if (entry) for (const listener of [...entry.listeners]) listener();
+      if (entry) for (const each of [...entry.listeners]) each.listener();
+    },
+    restart() {
+      for (const entry of [...entries.values()]) ensureStarted(entry);
     },
   };
 }

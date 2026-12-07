@@ -15,9 +15,10 @@ installTestDom(null, {
 window.mixdogDesktop = { rendererDiagnostic() {} };
 
 const { useDraftPanePreferences } = await import('./use-draft-pane-preferences.ts');
-const { submittedDraftRoute } = await import('./draft-pane-prefs-store.ts');
+const { leadRouteFrom, submittedDraftRoute } = await import('./draft-pane-prefs-store.ts');
 const { announceSetupChange } = await import('./setup-change-refresh.ts');
-const { effortForModelChoice } = await import('./model-route-utils.ts');
+const { modelChoiceSelection } = await import('./model-controls.tsx');
+const { effortForModelChoice, routeOption } = await import('./model-route-utils.ts');
 
 const PROJECT = 'C:/Project/sample';
 
@@ -338,7 +339,7 @@ test('re-picking a model keeps the effort on screen, then the host saved one, be
   assert.equal(choose({ current: 'medium', saved: 'low', remembered: 'high' }), 'medium');
   assert.equal(choose({ current: '', saved: 'medium', remembered: 'high' }), 'medium', 'saved outranks remembered');
   assert.equal(choose({ current: '', saved: null, remembered: 'high' }), 'high');
-  assert.equal(choose({ current: '', saved: null, remembered: 'xhigh' }), 'high', 'fallback list');
+  assert.equal(choose({ current: '', saved: null, remembered: 'xhigh' }), undefined, 'unchosen effort stays absent');
 });
 
 test('an explicit model choice replaces the next-task model', async (t) => {
@@ -367,7 +368,11 @@ test("a pick named for another pane's draft stages that draft, not the focused o
   assert.deepEqual(other.workflow, { id: 'review', name: 'Review' });
   assert.equal(other.orchestrationMode, 'swarm');
   const focused = drafts.api().draftPanePrefs.current.get('default');
-  assert.deepEqual(focused, { projectPath: null, modelSelection: null, workflow: null }, 'the focused draft is untouched');
+  assert.deepEqual(
+    focused,
+    { projectPath: null, modelSelection: null, workflow: null },
+    'the focused draft is untouched'
+  );
   assert.notEqual(drafts.api().newTaskProjectPath, 'C:/Project/other');
   assert.notEqual(drafts.api().newTaskModelSelection?.model, 'sol');
 });
@@ -387,4 +392,77 @@ test('a projectless new task is No project for that draft only and leaves the ne
     JSON.parse(window.localStorage.getItem('mixdog.desktop-last-new-task-prefs.v2')).projectPath,
     'C:/Project/other'
   );
+});
+
+test('composer modelChoiceSelection stores no effort when unchosen and honors savedEffort', () => {
+  window.localStorage.clear();
+  const baseCurrent = {
+    provider: 'other',
+    model: 'prev',
+    effort: 'low',
+    fast: false,
+    effortAuto: false,
+    modelParameters: {},
+    contextPercent: 100,
+    exactContextField: {},
+  };
+  const levels = (list) => list.map((value) => ({ value, label: value }));
+  const pick = (row) => modelChoiceSelection(routeOption(row), baseCurrent);
+
+  const xaiProviderLow = pick({
+    provider: 'xai',
+    id: 'grok-4',
+    resolvedEffort: 'low',
+    effortOptions: levels(['low', 'high']),
+  });
+  assert.equal(
+    Object.hasOwn(xaiProviderLow, 'effort'),
+    false,
+    'picking an xAI model with provider effort low stores no effort'
+  );
+
+  const geminiBudgetOnly = pick({
+    provider: 'gemini',
+    id: 'gemini-2.5-flash',
+    resolvedEffort: null,
+    effortOptions: levels(['minimal', 'low', 'medium', 'high']),
+  });
+  assert.equal(Object.hasOwn(geminiBudgetOnly, 'effort'), false, 'picking Gemini 2.5 Flash stores no effort');
+
+  for (const row of [
+    {
+      provider: 'openai-oauth',
+      id: 'gpt-6.2-sol',
+      defaultEffort: 'low',
+      effortOptions: levels(['low', 'medium', 'high', 'xhigh']),
+    },
+    { provider: 'openai', id: 'gpt-5.4', effortOptions: levels(['none', 'low', 'medium', 'high', 'xhigh']) },
+    { provider: 'anthropic-oauth', id: 'claude-sonnet-4-6', effortOptions: levels(['low', 'medium', 'high']) },
+    { provider: 'google', id: 'gemini-3.8-flash', effortOptions: levels(['minimal', 'low', 'medium', 'high']) },
+    { provider: 'openai-oauth', id: 'gpt-no-high', defaultEffort: 'low', effortOptions: levels(['low', 'medium']) },
+  ]) {
+    assert.equal(Object.hasOwn(pick(row), 'effort'), false, `${row.id} omits effort when nobody chose one`);
+  }
+
+  assert.equal(
+    pick({
+      provider: 'openai-oauth',
+      id: 'gpt-saved',
+      savedEffort: 'low',
+      effortOptions: levels(['low', 'medium', 'high']),
+    }).effort,
+    'low'
+  );
+});
+
+test('leadRouteFrom carries core effectiveEffort when stored Lead preset has no explicit effort', () => {
+  const unchosenPreset = [{ id: 'workflow-lead', provider: 'openai-oauth', model: 'gpt-6.2-sol' }];
+  const resolved = leadRouteFrom({ provider: 'openai-oauth', model: 'gpt-6.2-sol', effort: 'high' }, unchosenPreset);
+  assert.equal(resolved.effectiveEffort, 'high');
+  assert.equal(resolved.effort, undefined, 'stored preset effort is not invented');
+
+  const explicitPreset = [{ id: 'workflow-lead', provider: 'openai-oauth', model: 'gpt-6.2-sol', effort: 'low' }];
+  const kept = leadRouteFrom({ provider: 'openai-oauth', model: 'gpt-6.2-sol', effort: 'low' }, explicitPreset);
+  assert.equal(kept.effort, 'low');
+  assert.equal(kept.effectiveEffort, undefined);
 });

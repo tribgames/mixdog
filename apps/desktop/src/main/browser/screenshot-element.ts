@@ -2,10 +2,11 @@
  *  element the caller named. */
 import { nativeImage, type Rectangle, type WebContents } from 'electron';
 
+import { encodeBufferOffThread, looksLikeEncodedImage } from '../capture-image-worker';
 import { screenshotClipForElement } from './screenshot-clip';
 import { BrowserScreenshotRestoreError, encodeImage } from './screenshot-engines';
 import type { EncodedBrowserScreenshot, ScreenshotCropInput } from './screenshot-image';
-import { normalizeScreenshotOptions } from './screenshot-policy';
+import { browserScreenshotBytesFitBudget, MAX_SCREENSHOT_BYTES, normalizeScreenshotOptions } from './screenshot-policy';
 
 export type ScreenshotEncoding = { format?: unknown; quality?: unknown };
 
@@ -47,8 +48,30 @@ export function createElementCapture(capture: ScreenshotCapture) {
     );
     // Native and stitched images still crop the encoded source: cropping the
     // original pixels would skip the first JPEG encoding and change the crop.
-    const source = shot.cropSource ?? nativeImage.createFromBuffer(shot.bytes);
-    const cropped = encodeImage(source.crop(rect), options);
+    let cropped: EncodedBrowserScreenshot | null;
+    if (looksLikeEncodedImage(shot.bytes)) {
+      const encoded = await encodeBufferOffThread({
+        bytes: shot.bytes,
+        crop: rect,
+        format: options.format,
+        quality: options.quality,
+        maxBytes: MAX_SCREENSHOT_BYTES,
+        signal,
+      });
+      cropped =
+        encoded && browserScreenshotBytesFitBudget(encoded.bytes.length)
+          ? {
+              bytes: encoded.bytes,
+              width: encoded.width,
+              height: encoded.height,
+              mimeType: options.format === 'png' ? 'image/png' : 'image/jpeg',
+              fullPage: options.fullPage,
+            }
+          : null;
+    } else {
+      const source = shot.cropSource ?? nativeImage.createFromBuffer(shot.bytes);
+      cropped = await encodeImage(source.crop(rect), options, signal);
+    }
     if (!cropped) throw new Error('the element screenshot exceeded the image limits');
     return { ...cropped, partial };
   };

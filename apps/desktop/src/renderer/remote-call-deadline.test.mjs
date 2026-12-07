@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { armRemoteCallDeadline } from './remote-call-deadline.ts';
+import { armRemoteCallDeadline, isRemoteCallTimeoutError } from './remote-call-deadline.ts';
 
 test('an overdue call probes first and fails once only after the probe window', () => {
   const pending = new Map([
@@ -35,6 +35,8 @@ test('an overdue call probes first and fails once only after the probe window', 
   expire();
   assert.equal(failures.length, 1);
   assert.equal(failures[0].message, 'mixdog remote call timed out.');
+  assert.ok(isRemoteCallTimeoutError(failures[0]), 'callers recognise the lapse by its code');
+  assert.ok(!isRemoteCallTimeoutError(new Error('mixdog remote call timed out.')), 'not by its text');
   assert.equal(probes, 1);
   assert.equal(pending.has(2), true);
 });

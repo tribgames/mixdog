@@ -66,6 +66,12 @@ export function clearableAgentTreeRows(nodes: readonly AgentActivityNode[]): Des
     .map((node) => node.agent);
 }
 
+/** The rows whose current run's result the core delivered, or will never deliver; whether one may go at all is the
+ *  clear's own rule. */
+export function concludedAgentRows<T extends { node: { agent: DesktopAgentPoolRow } }>(rows: readonly T[]): T[] {
+  return rows.filter(({ node: { agent } }) => agent.delivered === true || agent.undeliverable === true);
+}
+
 function isDismissedAgentRow(agent: DesktopAgentPoolRow): boolean {
   return clearableAgentRow(agent) && dismissedShellJobs(agentDismissOwner(agent)).has(agentDismissKey(agent));
 }

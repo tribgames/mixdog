@@ -8,23 +8,21 @@ export interface DesktopTerminalRunTab {
   id: string;
   /** Tab number within the session (1 = the session's first terminal). */
   tab: number;
+  /** Shell profile id or label reported by the core; absent/empty = OS default. */
+  shell?: string | null;
   cwd?: string | null;
 }
 
-/** Main → renderer (and paired clients): the agent's `terminal` tool ran a
- *  command in one of a session's terminals, whose process main already runs.
- *  The client lists the terminals, selects `terminalId` and reveals the
- *  session's terminal dock. */
+/** Core → renderer (and paired clients): the agent's `terminal` tool ran a
+ *  command in one of a session's terminals, whose process the core already
+ *  runs. The client adopts any tabs it lacks quietly without opening the dock
+ *  or changing the selected tab. */
 export interface DesktopTerminalRunRequest {
   sessionId: string;
-  /** The terminal the command went to; its tab is selected. */
+  /** The terminal the command went to. */
   terminalId?: string;
-  /** Every terminal main runs for the session: tabs this device lacks are added. */
+  /** Every terminal the core runs for the session: tabs this device lacks are added. */
   tabs?: DesktopTerminalRunTab[];
-  /** Main waits on this: the desktop renderer claims it (`claimTerminalRun`)
-   *  once a pane really shows `terminalId`; unclaimed, the run is reported as
-   *  running in the background. Never sent to paired clients. */
-  requestId?: string;
 }
 
 /** Desktop-service event carrying a DesktopTerminalRunRequest to the relay,
@@ -33,12 +31,9 @@ export const TERMINAL_RUN_REQUESTED_DESKTOP_EVENT = 'terminal-run-requested';
 /** Encrypted relay push carrying a DesktopTerminalRunRequest. */
 export const REMOTE_TERMINAL_RUN_EVENT = 'terminalRunRequested';
 
-/** How long the desktop renderer watches for a pane to show a revealed
- *  terminal before giving up; main waits this long plus the claim's trip back. */
-export const TERMINAL_SHOWN_WAIT_MS = 1500;
-
-/** What paired clients receive: no ack id and no path (a tab's working
- *  directory is a PC path; a phone adopts the tab and binds its own root). */
+/** What paired clients receive: no path (a tab's working directory is a PC
+ *  path; a phone adopts the tab and binds its own root), while preserving the
+ *  shell so tab titles and respawns match the core. */
 export function remoteTerminalRun({
   sessionId,
   terminalId,
@@ -47,11 +42,19 @@ export function remoteTerminalRun({
   return {
     sessionId,
     ...(terminalId ? { terminalId } : {}),
-    ...(tabs ? { tabs: tabs.map(({ id, tab }) => ({ id, tab })) } : {}),
+    ...(tabs
+      ? {
+          tabs: tabs.map(({ id, tab, shell }) => ({
+            id,
+            tab,
+            ...(typeof shell === 'string' && shell ? { shell } : {}),
+          })),
+        }
+      : {}),
   };
 }
 
-/** A relayed terminal reveal, or null when the payload is not one. */
+/** A relayed terminal run notice, or null when the payload is not one. */
 export function readRemoteTerminalRun(value: unknown): DesktopTerminalRunRequest | null {
   if (!value || typeof value !== 'object') return null;
   const input = value as Record<string, unknown>;
@@ -63,6 +66,7 @@ export function readRemoteTerminalRun(value: unknown): DesktopTerminalRunRequest
       tabs.push({
         id: entry.id,
         tab: entry.tab as number,
+        ...(typeof entry.shell === 'string' && entry.shell ? { shell: entry.shell } : {}),
       });
     }
   }

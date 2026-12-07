@@ -3,7 +3,7 @@ import type { ComposerIslandQuotaResume } from './ComposerIsland';
 import type { ComposerQuotaCardModel } from './ComposerQuotaCard';
 import type { Snapshot, TranscriptItem } from './desktop-types';
 import { modelDisplayName } from './provider-display';
-import { latestQuotaFailure, quotaDismissKey, quotaPanelVisible } from './quota-continue';
+import { latestQuotaFailure, quotaDismissKey, quotaPanelVisible, quotaRouteSwitchedAway } from './quota-continue';
 import { record } from './record-utils';
 import { invokeOrHeld } from './section-capabilities';
 import { t } from './i18n';
@@ -51,8 +51,8 @@ function useOtherAccountOffer(provider: string) {
  * The quota banner above the composer: the latest turn stopped on an
  * exhausted provider quota and nothing has begun since. Its resume button
  * toggles the reservation at the reset (spinning while reserved). It leaves
- * by itself when a new turn begins. A changed model offers an immediate
- * retry without removing an existing reservation.
+ * by itself when a new turn begins. A route outside the stop's limit offers
+ * an immediate one-click retry that supersedes any existing reservation.
  */
 export function useConversationQuotaCard({
   draftMode,
@@ -80,12 +80,7 @@ export function useConversationQuotaCard({
   const [toggling, setToggling] = useState(false);
   const live = !draftMode && Boolean(sessionId);
   const stopped = live ? latestQuotaFailure(settledItems, settledTurnKeys) : null;
-  // A changed route can resume immediately; the stopped turn still owns its reservation.
-  const switchedAway = Boolean(
-    stopped &&
-      ((chatProvider && chatProvider !== stopped.quota.provider) ||
-        (chatModel && stopped.quota.model && chatModel !== stopped.quota.model))
-  );
+  const switchedAway = Boolean(stopped && quotaRouteSwitchedAway(stopped, chatProvider, chatModel));
   const waitingResume = live ? (snapshot.quotaResume ?? null) : null;
   const waiting = waitingResume?.state === 'waiting';
   const quotaVisible =
@@ -93,7 +88,7 @@ export function useConversationQuotaCard({
     quotaPanelVisible({
       failure: stopped,
       sessionId,
-      busy: Boolean(snapshot.busy),
+      busy: Boolean(snapshot.busy || snapshot.commandBusy),
       dismissedKey: dismissedQuotaTurn,
     });
 

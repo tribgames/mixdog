@@ -23,6 +23,7 @@ import {
   verifyRemotePayload,
 } from './core-layout.mjs';
 import { hostReportedVersion } from './stage-core.mjs';
+import { assertBuiltOutputPathsInAsar } from './verify-built-paths.mjs';
 
 /** The K1 deletion manifest. This committed file is the single authority for what the cut deletes (see its
  *  header); there is no filtered copy: `parseDeletionList` is the only place that decides which sections delete. */
@@ -106,16 +107,20 @@ function verifyServerManifest({ resources, hostOnly }) {
   const problems = [];
   for (const path of readdirSync(resources, { recursive: true }))
     if (/^mixdog-server-.+\.tgz$|^bundle\.tgz$/.test(basename(path)))
-      problems.push(`${join(resources, path)} is a server bundle: those are release assets, the package carries their manifest`);
+      problems.push(
+        `${join(resources, path)} is a server bundle: those are release assets, the package carries their manifest`
+      );
   if (existsSync(serversDir))
     for (const name of readdirSync(serversDir))
-      if (name !== SERVER_MANIFEST_FILE) problems.push(`${join(serversDir, name)} is packed beside ${SERVER_MANIFEST_FILE}`);
+      if (name !== SERVER_MANIFEST_FILE)
+        problems.push(`${join(serversDir, name)} is packed beside ${SERVER_MANIFEST_FILE}`);
   let manifest = null;
   if (!hostOnly) {
     manifest = JSON.parse(readFileSync(join(serversDir, SERVER_MANIFEST_FILE), 'utf8'));
     problems.push(...serverManifestProblems(manifest).map((problem) => `${SERVER_MANIFEST_FILE}: ${problem}`));
   }
-  if (problems.length) throw new Error(`the package's server runtimes are not its manifest alone:\n- ${problems.join('\n- ')}`);
+  if (problems.length)
+    throw new Error(`the package's server runtimes are not its manifest alone:\n- ${problems.join('\n- ')}`);
   return manifest;
 }
 
@@ -188,10 +193,17 @@ export function verifyStagedResources({
   deleted = defaultDeleted(),
   hostRunnable = platform === process.platform && arch === process.arch,
   reportedVersion = hostReportedVersion,
+  requireAppAsar = false,
 }) {
   verifyCoreResources({ resources, platform, arch });
   const manifest = verifyServerManifest({ resources, hostOnly });
   verifyHostCore({ resources, platform, version: manifest?.version, hostRunnable, reportedVersion });
+  const appArchive = join(resources, 'app.asar');
+  if (existsSync(appArchive)) {
+    assertBuiltOutputPathsInAsar(appArchive);
+  } else if (requireAppAsar) {
+    throw new Error(`${appArchive} is not in the package`);
+  }
   const unpacked = join(resources, UNPACKED_NODE_MODULES, PACKAGE_DIR);
   if (existsSync(unpacked)) {
     const files = readdirSync(unpacked, { recursive: true }).map((path) => path.replaceAll('\\', '/'));
@@ -219,6 +231,7 @@ if (invokedPath === import.meta.url) {
         platform: argument('platform') ?? process.platform,
         arch: argument('arch') ?? process.arch,
         hostOnly: process.argv.includes('--host-only'),
+        requireAppAsar: true,
       });
       console.log(
         `[verify-staged-package] ok: core, unpacked resource root, ONNX Runtime, extension host closure; server manifest ${keys.join(', ') || 'none'}`

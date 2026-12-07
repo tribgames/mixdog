@@ -213,20 +213,25 @@ test("a pool the core publishes as a stub is read through the router: listAgentP
   assert.deepEqual(written, [{ method: 'agent/pool/list', params: {} }]);
 });
 
-// The session calls of the desktop API (DIRECT_KEYS.sessions) that other phone adapters or the page itself serve, not this one.
-const SESSION_CALLS_ELSEWHERE = [
-  'deleteAgentMemory',
-  'listAgentMemory',
-  'previewSession',
-  'readSessionAttachment',
+// The session calls of the desktop API (DIRECT_KEYS.sessions) the remote page answers itself (remote-shim-api.ts), from
+// its own catalogs and state inbox, not over the chat adapter.
+const SESSION_CALLS_ON_PAGE = [
   'resyncSessionState',
   'setVisibleSessions',
   'subscribeAgentPool',
-  'subscribeRelayPayloadRefused',
   'subscribeSessionState',
   'subscribeSessions',
   'subscribeState',
 ];
+// Optional session calls only the desktop window has: the remote page offers none of them.
+const DESKTOP_ONLY_SESSION_CALLS = [
+  'deleteAgentMemory',
+  'listAgentMemory',
+  'previewSession',
+  'readSessionAttachment',
+  'subscribeRelayPayloadRefused',
+];
+const SESSION_CALLS_ELSEWHERE = [...SESSION_CALLS_ON_PAGE, ...DESKTOP_ONLY_SESSION_CALLS];
 // What the chat adapter answers beside the session calls: the secret reply, the capability read, the three start calls, and two calls of
 // its own (a transcript item read, a fresh recovery of a thread's state).
 const CHAT_CALLS_BESIDES = [
@@ -246,7 +251,47 @@ test('the adapter the switch point loads claims exactly the chat calls the deskt
     ...DIRECT_KEYS.sessions.filter((name) => !SESSION_CALLS_ELSEWHERE.includes(name)),
     ...CHAT_CALLS_BESIDES,
   ];
-  assert.equal(expected.length, 43);
   for (const name of expected) assert.equal(typeof adapter.calls[name], 'function', name);
   assert.deepEqual(Object.keys(adapter.calls).sort(), [...expected].sort());
+});
+
+test('each session call the chat adapter leaves out is answered on the remote page, or one the page does not offer', async (t) => {
+  const { adapter } = await import('./remote-protocol-chat.ts');
+  const { createRemoteApi } = await import('./remote-shim-api.ts');
+  // The page listens on its window as it is made.
+  const events = new EventTarget();
+  const previous = { add: window.addEventListener, remove: window.removeEventListener };
+  window.addEventListener = events.addEventListener.bind(events);
+  window.removeEventListener = events.removeEventListener.bind(events);
+  t.after(() => {
+    window.addEventListener = previous.add;
+    window.removeEventListener = previous.remove;
+  });
+  // What the page routes to the phone's adapters, by method.
+  const routed = [];
+  const held = { subscribe: () => () => {} };
+  const page = createRemoteApi({
+    peerRouteEffortAuto: true,
+    stateListeners: new Set(),
+    sessionsCatalog: held,
+    agentsCatalog: held,
+    sessionInbox: held,
+    viewSettledListeners: new Set(),
+    phone: { follows: () => true, setVisibleSessions: async () => true },
+    call: async (method) => {
+      routed.push(method);
+    },
+  });
+  const args = { resyncSessionState: ['s1', { fresh: true }], setVisibleSessions: [['s1']] };
+  for (const name of SESSION_CALLS_ELSEWHERE)
+    assert.ok(DIRECT_KEYS.sessions.includes(name), `${name} is a session call`);
+  for (const name of SESSION_CALLS_ON_PAGE) {
+    routed.length = 0;
+    await page[name](...(args[name] ?? [() => {}]));
+    assert.equal(routed.includes(name), false, `the page answers ${name} itself`);
+    for (const method of routed) {
+      assert.equal(typeof adapter.calls[method], 'function', `${name} routes ${method} to an adapter that serves it`);
+    }
+  }
+  for (const name of DESKTOP_ONLY_SESSION_CALLS) assert.equal(page[name], undefined, `the page offers no ${name}`);
 });

@@ -1,7 +1,32 @@
-import type { DesktopQuotaResume, DesktopSessionWorkspace, ToolApprovalResult } from '../shared/contract';
+import type {
+  DesktopPendingUndoState,
+  DesktopQuotaResume,
+  DesktopSessionWorkspace,
+  ToolApprovalResult,
+} from '../shared/contract';
 
 export type RecordValue = Record<string, unknown>;
 export type Project = string;
+export type TurnEndChangeFile = {
+  path: string;
+  oldPath?: string;
+  status: 'A' | 'M' | 'D' | 'R';
+  additions: number;
+  deletions: number;
+  binary?: boolean;
+  ignored?: true;
+  outside?: true;
+  outsideTools?: true;
+  unmeasured?: boolean;
+  state?: 'applied' | 'reverted';
+  reason?: string;
+};
+
+export type TurnEndChanges = {
+  root?: string;
+  files: readonly TurnEndChangeFile[];
+};
+
 export type TranscriptItem = RecordValue & {
   id?: string | number;
   /** Stable message identity, live and restored (unlike `id` of restored rows). */
@@ -32,6 +57,8 @@ export type TranscriptItem = RecordValue & {
   steer?: 'pending' | 'held' | 'sending' | 'failed';
   /** The turn checkpoint a `user` prompt opened or a `turndone` closed. */
   checkpointId?: string;
+  /** Sealed changed-file summary carried on `turndone` from the core's turn-review seal. */
+  changes?: TurnEndChanges;
   /** A row a compaction took out of the model context: display-only. */
   archived?: boolean;
   name?: string;
@@ -51,6 +78,8 @@ export type TranscriptItem = RecordValue & {
   /** A tool row from an imported conversation: the calls are counted by name; their results were never imported. */
   imported?: boolean;
   detail?: string;
+  code?: string;
+  params?: Record<string, string>;
   label?: string;
   status?: string;
   tone?: string;
@@ -115,6 +144,9 @@ export type Toast = RecordValue & {
   text?: string;
   message?: string;
   tone?: string;
+  code?: string;
+  params?: Record<string, string>;
+  detail?: string;
   /** The raw error behind a fixed headline (`text`); shown only under "Show details". */
   details?: string;
   /** `text` is the app's own sentence: an error toast heads with it as written. */
@@ -193,6 +225,9 @@ export type Snapshot = RecordValue & {
    *  the answered card the asking session keeps, and is never answered. */
   handoffQuestions?: Array<Approval & { record?: string }>;
   promptRestore?: { id: string; ids: string[]; text: string; device: string; at: number } | null;
+  pendingUndo?: DesktopPendingUndoState | null;
+  /** What an undo preview's token covers on the thread (`thread/undoScope/updated`). */
+  undoScope?: string;
   cwd?: string;
   /** The Lead's live workspace (execution root, worktree binding, revision). */
   workspace?: DesktopSessionWorkspace | null;
@@ -232,6 +267,12 @@ export type Snapshot = RecordValue & {
   goal?: GoalSnapshot | null;
   todo?: TodoSnapshot | null;
   quotaResume?: DesktopQuotaResume | null;
+  progressHint?: {
+    text?: string;
+    percent?: number;
+    processHandle?: string;
+    outputTail?: string;
+  } | null;
   promptHistoryList?: unknown[];
   desktopSessionTitle?: string;
   stats?: RecordValue;
@@ -268,6 +309,10 @@ export type Snapshot = RecordValue & {
       status?: string;
       exitCode?: number | null;
       finishedAt?: number | string | null;
+      /** The core delivered the job's result to the conversation. */
+      delivered?: true;
+      /** No completion notice is pending and none will ever be sent. */
+      undeliverable?: true;
     }>;
   };
   workflow?: RecordValue | null;

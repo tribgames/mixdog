@@ -116,6 +116,8 @@ export interface DesktopGitStatus {
   upstream: boolean;
   upstreamName: string;
   remote: boolean;
+  /** Resolved remote name for the current branch (configured remote or sole remote; absent when none or ambiguous). */
+  remoteName?: string;
   /** Primary remote URL (origin preferred) for hosted-review/PR links. */
   remoteUrl?: string;
   ahead: number;
@@ -167,6 +169,7 @@ export interface DesktopGitLogEntry {
   when: string;
   author: string;
   authoredAt: string;
+  isHead?: boolean;
   pushed: boolean;
   parents: string[];
   refs: string[];

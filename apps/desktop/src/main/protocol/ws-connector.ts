@@ -3,6 +3,7 @@
 // ladder without the connection being rebuilt.
 import WebSocket from 'ws';
 import type { SentClaim, TransportSink, TransportWriter } from '../../../../../packages/protocol-client/src/api';
+import { SOCKET_HANDSHAKE_TIMEOUT_MS } from '../core-port/relay';
 import { observeSocketProgress } from './socket-progress';
 
 export interface WsEndpoint {
@@ -32,17 +33,46 @@ export function createWsConnector(
       const endpoint = await resolve(target);
       const socket = new WebSocket(endpoint.url, {
         headers: { Authorization: `Bearer ${endpoint.token}` },
+        handshakeTimeout: SOCKET_HANDSHAKE_TIMEOUT_MS,
         maxPayload: MAX_INBOUND_BYTES,
         perMessageDeflate: false,
       });
+      // An error always precedes a close event that carries the code; keeping one listener from the start also absorbs
+      // the close-before-open error `terminate()` emits on a refused upgrade.
+      let socketError = '';
+      socket.on('error', (error) => {
+        socketError = (error instanceof Error ? error.message : String(error)).slice(0, 200);
+      });
       try {
         await new Promise<void>((resolveOpen, rejectOpen) => {
-          socket.once('open', () => resolveOpen());
-          socket.once('error', rejectOpen);
-          socket.once('unexpected-response', (_request, response) => {
+          const cleanup = (): void => {
+            socket.off('open', onOpen);
+            socket.off('error', onError);
+            socket.off('close', onClose);
+            socket.off('unexpected-response', onUnexpectedResponse);
+          };
+          const onOpen = (): void => {
+            cleanup();
+            resolveOpen();
+          };
+          const onError = (error: Error): void => {
+            cleanup();
+            rejectOpen(error);
+          };
+          const onClose = (code: number, reason: Buffer): void => {
+            cleanup();
+            const text = reason ? reason.toString('utf8') : '';
+            rejectOpen(new Error(`The core socket closed before opening (code ${code}${text ? `: ${text}` : ''}).`));
+          };
+          const onUnexpectedResponse = (_request: unknown, response: { statusCode?: number }): void => {
+            cleanup();
             socket.terminate();
             rejectOpen(new Error(`The core refused the connection (HTTP ${response.statusCode}).`));
-          });
+          };
+          socket.once('open', onOpen);
+          socket.once('error', onError);
+          socket.once('close', onClose);
+          socket.once('unexpected-response', onUnexpectedResponse);
         });
       } catch (error) {
         log('core-socket-open-failed', {
@@ -64,7 +94,6 @@ export function createWsConnector(
       // The one close line of this socket: who asked for it (this side's `close`) or that the peer or the network ended it.
       let ended = false;
       let requested = false;
-      let socketError = '';
       socket.on('close', (code, reason) => {
         if (ended) return;
         ended = true;
@@ -81,10 +110,6 @@ export function createWsConnector(
           `[mixdog] core socket closed code=${code} reason=${JSON.stringify(reason.toString('utf8').slice(0, 300))}`
         );
         sink.closed(code, reason.toString('utf8'));
-      });
-      // An error always precedes a close event that carries the code; the library reconnects on `closed` only.
-      socket.on('error', (error) => {
-        socketError = (error instanceof Error ? error.message : String(error)).slice(0, 200);
       });
       return {
         // The departure receipt is the `ws` send callback: the write of this frame completed locally. A failed write, or a socket that

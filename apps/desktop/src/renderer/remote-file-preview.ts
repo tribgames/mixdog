@@ -4,9 +4,21 @@ import {
   type VisualizePaneSource,
   type VisualizePaneText,
   type VisualizeRemotePaneFile,
+  type VisualizeResourceFailure,
 } from '../shared/visualize';
-import { bytesFromBase64, concat, readRemoteFile, type Call, type RangeResult } from './remote-file-range';
-import { buildPageSrcdoc, resolvePageReference } from './remote-page-inliner';
+import {
+  bytesFromBase64,
+  concat,
+  createRemoteByteBudget,
+  readRemoteFile,
+  REMOTE_PREVIEW_MAX_BYTES,
+  RemoteFileChangedError,
+  RemoteFileTooLargeError,
+  type Call,
+  type RangeResult,
+} from './remote-file-range';
+import { t } from './i18n';
+import { buildPageSrcdoc, buildPageSrcdocDetailed, resolvePageReference } from './remote-page-inliner';
 import { registerIdleReclaim } from './idle-reclaim';
 import { enforceRendererCacheBudget, registerBudgetedCache } from './renderer-cache-budget';
 import type { RemotePageCache } from './remote-page-cache';
@@ -173,12 +185,18 @@ export function useBlobPreviewLease(url: string, onRevoked: () => void): BlobPre
   return useMemo(() => ({ hold, releasePending }), [hold, releasePending]);
 }
 
-/** Largest file previewed whole in the browser; blob URLs hold it in memory. */
-const REMOTE_PREVIEW_MAX_FILE_BYTES = 64 * 1024 * 1024;
-/** Largest file one page `fetch`/XHR may read through the bridge. */
-const PAGE_FETCH_MAX_BYTES = 16 * 1024 * 1024;
 const BLOB_CACHE_LIMIT = 48;
 const BLOB_CACHE_MAX_CHARS = 24 * 1024 * 1024;
+
+function translateRangeError(error: unknown): never {
+  if (error instanceof RemoteFileTooLargeError) {
+    throw new RemoteFileTooLargeError(t('This file is too large to preview over remote access.'));
+  }
+  if (error instanceof RemoteFileChangedError) {
+    throw new RemoteFileChangedError(t('This file changed while it was being read.'));
+  }
+  throw error;
+}
 
 /** A visualize pane's content for a paired client (main/remote-visualize.ts):
  *  the same bounded range reads and caps as file previews, addressed by tab
@@ -212,24 +230,34 @@ export async function readRemoteVisualizePane(
     // open, a reconnect) reuses the page this connection already built; only
     // the host's content identity keys it.
     const { contentId } = meta;
-    const srcdoc =
+    const built =
       pages && contentId
         ? await pages.page([sessionId, tabId, index, meta.rel, contentId].join('\0'), () =>
             buildKeptPage(paneCall, meta.rel, contentId)
           )
-        : await buildPageSrcdoc(paneCall, '', meta.rel, null);
+        : await (async () => {
+            const resourceFailures: VisualizeResourceFailure[] = [];
+            const srcdoc = await buildPageSrcdoc(paneCall, '', meta.rel, null, {
+              onFailure: (failure) => resourceFailures.push(failure),
+            });
+            return { srcdoc, resourceFailures };
+          })();
+    const fetchBudget = createRemoteByteBudget(REMOTE_PREVIEW_MAX_BYTES);
     return {
       kind: 'html',
-      srcdoc,
+      srcdoc: built.srcdoc,
       page: meta.rel,
       ...(contentId ? { contentId } : {}),
-      // The page's own fetch/XHR, over this load's call (never a cached
-      // one): resolved against the page here, contained
-      // and typed by the host exactly like an inlined asset.
+      ...(built.resourceFailures.length ? { resourceFailures: [...built.resourceFailures] } : {}),
+      // The page's own fetch/XHR, over this load's call (never a cached one):
+      // resolved against the page here, contained and typed by the host
+      // exactly like an inlined asset, with all in-flight reads bounded together.
       fetch: async (reference) => {
         const path = resolvePageReference(meta.rel, reference);
-        if (!path) throw new Error('The page may only read its own project files.');
-        const file = await readRemoteFile(paneCall, ['', path, null], PAGE_FETCH_MAX_BYTES);
+        if (!path) throw new Error(t('The page may only read its own project files.'));
+        const file = await readRemoteFile(paneCall, ['', path, null], REMOTE_PREVIEW_MAX_BYTES, {
+          byteBudget: fetchBudget,
+        }).catch(translateRangeError);
         return { bytes: concat(file.parts), mime: file.mime };
       },
     };
@@ -239,40 +267,54 @@ export async function readRemoteVisualizePane(
       ? laneUrl?.(meta.mediaAssetId, 'original')
       : '';
   if (streamUrl && (await mediaLaneAnswers(streamUrl))) return { kind: meta.kind, url: streamUrl };
-  if (meta.size > REMOTE_PREVIEW_MAX_FILE_BYTES)
-    throw new Error('This file is too large to preview over remote access.');
-  const file = await readRemoteFile(paneCall, ['', meta.rel, null], REMOTE_PREVIEW_MAX_FILE_BYTES);
+  if (meta.size > REMOTE_PREVIEW_MAX_BYTES)
+    throw new RemoteFileTooLargeError(t('This file is too large to preview over remote access.'));
+  const file = await readRemoteFile(paneCall, ['', meta.rel, null], REMOTE_PREVIEW_MAX_BYTES).catch(
+    translateRangeError
+  );
   return { kind: meta.kind, url: URL.createObjectURL(new Blob(file.parts as BlobPart[], { type: meta.mime })) };
 }
 
-/** A page built for the cache: kept only when it inlined no other file (it
- *  is only as fresh as those) and was built from exactly the bytes the host
- *  hashed into `contentId`. */
+/** A page built for the cache: kept when it inlined no other file (it is only
+ *  as fresh as those), any failures were final (over budget, missing, or
+ *  containment), and it was built from exactly the bytes the host hashed into
+ *  `contentId`. */
 async function buildKeptPage(
   paneCall: Call,
   rel: string,
   contentId: string
-): Promise<{ srcdoc: string; keep: boolean }> {
+): Promise<{ srcdoc: string; resourceFailures: VisualizeResourceFailure[]; keep: boolean }> {
   const parts: Uint8Array[] = [];
   let read = 0;
-  let exact = true;
+  let mainExact = true;
+  const resourceFailures: VisualizeResourceFailure[] = [];
   const recording: Call = async <T>(method: string, params: unknown[] = []) => {
     const value = await paneCall<T>(method, params);
-    if (params[1] !== rel || params[3] !== read) {
-      exact = false;
-    } else {
-      const bytes = bytesFromBase64((value as RangeResult).data);
-      parts.push(bytes);
-      read += bytes.length;
+    if (params[1] === rel) {
+      if (params[3] !== read) {
+        mainExact = false;
+      } else {
+        const bytes = bytesFromBase64((value as RangeResult).data);
+        parts.push(bytes);
+        read += bytes.length;
+      }
     }
     return value;
   };
-  const srcdoc = await buildPageSrcdoc(recording, '', rel, null);
+  const built = await buildPageSrcdocDetailed(recording, '', rel, null, {
+    onFailure: (failure) => resourceFailures.push(failure),
+  });
   const subtle = globalThis.crypto?.subtle;
-  if (!exact || !subtle) return { srcdoc, keep: false };
+  if (!mainExact || built.inlinedSibling || !built.allFailuresFinal || !subtle) {
+    return { srcdoc: built.html, resourceFailures, keep: false };
+  }
   const digest = new Uint8Array(await subtle.digest('SHA-256', new Uint8Array(concat(parts))));
   const hex = Array.from(digest, (byte) => byte.toString(16).padStart(2, '0')).join('');
-  return { srcdoc, keep: hex === contentId.slice(contentId.lastIndexOf(':') + 1) };
+  return {
+    srcdoc: built.html,
+    resourceFailures,
+    keep: hex === contentId.slice(contentId.lastIndexOf(':') + 1),
+  };
 }
 
 /** An HTML pane's source for a paired client's source view: the start of the
@@ -285,7 +327,7 @@ export async function readRemoteVisualizePaneText(
   index: number
 ): Promise<VisualizePaneText> {
   const meta = await call<VisualizeRemotePaneFile>('visualizePaneFile', [sessionId, tabId, index]);
-  if (meta.kind !== 'html') throw new Error('Only HTML pages have a source view.');
+  if (meta.kind !== 'html') throw new Error(t('Only HTML pages have a source view.'));
   const range = await call<RangeResult>('visualizePaneRange', [
     sessionId,
     tabId,
@@ -637,25 +679,32 @@ export function createRemotePreviewApi(
         if (streamUrl && (await mediaLaneAnswers(streamUrl))) {
           return { url: streamUrl, kind: meta.kind, mime: meta.mime, mtimeMs: meta.mtimeMs, size: meta.size };
         }
-        if (meta.size > REMOTE_PREVIEW_MAX_FILE_BYTES) {
-          throw new Error('This file is too large to preview over remote access.');
+        if (meta.size > REMOTE_PREVIEW_MAX_BYTES) {
+          throw new RemoteFileTooLargeError(t('This file is too large to preview over remote access.'));
         }
         const key = `${target.join('\0')}\0${meta.mtimeMs}:${meta.size}`;
         const url = await blobCache.getOrCreate(key, meta.size, () =>
-          readRemoteFile(call, target, REMOTE_PREVIEW_MAX_FILE_BYTES).then(({ parts }) => {
-            const totalBytes = parts.reduce((sum, part) => sum + part.byteLength, 0);
-            return {
-              url: URL.createObjectURL(new Blob(parts as BlobPart[], { type: meta.mime })),
-              bytes: totalBytes,
-            };
-          })
+          readRemoteFile(call, target, REMOTE_PREVIEW_MAX_BYTES)
+            .catch(translateRangeError)
+            .then(({ parts }) => {
+              const totalBytes = parts.reduce((sum, part) => sum + part.byteLength, 0);
+              return {
+                url: URL.createObjectURL(new Blob(parts as BlobPart[], { type: meta.mime })),
+                bytes: totalBytes,
+              };
+            })
         );
         return { url, kind: meta.kind, mime: meta.mime, mtimeMs: meta.mtimeMs, size: meta.size };
       } finally {
         finishPreview();
       }
     },
-    localPageSource: (projectPath, relPath, accessToken) =>
-      buildPageSrcdoc(call, projectPath, relPath, accessToken ?? null),
+    localPageSource: async (projectPath, relPath, accessToken) => {
+      const resourceFailures: VisualizeResourceFailure[] = [];
+      const html = await buildPageSrcdoc(call, projectPath, relPath, accessToken ?? null, {
+        onFailure: (failure) => resourceFailures.push(failure),
+      });
+      return resourceFailures.length ? { html, resourceFailures } : { html };
+    },
   };
 }

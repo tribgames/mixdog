@@ -32,7 +32,7 @@ interface BrowserNativeViewHost {
   shell: BrowserWindow;
   currentGuest(sessionId: string): WebContents | null;
   /** A person pressed, dragged, scrolled or typed on a presented page. */
-  humanInput(guest: WebContents, typing: boolean): void;
+  humanInput(guest: WebContents, typing: boolean): Promise<void> | void;
 }
 
 export function createBrowserNativeViews(host: BrowserNativeViewHost) {
@@ -147,8 +147,12 @@ export function createBrowserNativeViews(host: BrowserNativeViewHost) {
         const pressed = input.modifiers?.some((modifier) => modifier.endsWith('buttondown'));
         if (TAKEOVER_INPUT.has(input.type) || (input.type === 'mouseMove' && pressed)) {
           const key = (input as { keyCode?: string }).keyCode;
-          const chord = input.modifiers?.some((modifier) => modifier === 'control' || modifier === 'meta') ? 'control+' : '';
-          host.humanInput(guest, TYPING_INPUT.has(input.type) && browserEditingKey(`${chord}${key ?? ''}`));
+          const chord = input.modifiers?.some((modifier) => modifier === 'control' || modifier === 'meta')
+            ? 'control+'
+            : '';
+          void Promise.resolve(
+            host.humanInput(guest, TYPING_INPUT.has(input.type) && browserEditingKey(`${chord}${key ?? ''}`))
+          ).catch(() => undefined);
         }
       });
     },

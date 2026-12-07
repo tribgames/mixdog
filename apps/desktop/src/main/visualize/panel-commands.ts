@@ -35,8 +35,11 @@ export function createPanelCommands(
   const { sessions } = ctx;
   /** The user selected `tab` with no turn running. */
   const select = (sessionId: string, state: SessionState, tab: TabState): void => {
-    // Activating the tab already shown changes nothing: no publish, no job.
-    if (state.active === tab.id) return;
+    // Activating the tab already shown publishes nothing, but still captures a missing picture.
+    if (state.active === tab.id) {
+      ctx.thumbnails.whenMissing(sessionId, tab);
+      return;
+    }
     state.active = tab.id;
     ctx.publish(sessionId);
     ctx.thumbnails.whenMissing(sessionId, tab);
@@ -138,6 +141,10 @@ export function createPanelCommands(
       ctx.problems.reportInlineRender(command.sessionId, tab, command.pane, command.renderId, command.error);
       return;
     }
+    if (command.action === 'ready') {
+      ctx.thumbnails.onTabReady(command.sessionId, tab, command.revision);
+      return;
+    }
     if (command.action === 'blocked') {
       ctx.problems.reportRemoteBlockedNetwork(command.sessionId, tab, command.pane, command.url, command.resource);
       return;
@@ -150,7 +157,8 @@ export function createPanelCommands(
       ctx.leases.updatePolicy(command.sessionId, tab);
       // Inline pages are held in memory, not reloaded from files: remount them.
       if (tab.shown || tab.inline) {
-        // A kept version is on screen: remount its pages under the new policy.
+        // A kept version is on screen: remount its pages under the new policy;
+        // the thumbnail is captured once the renderer reports the new revision ready.
         ctx.thumbnails.invalidate(tab);
         tab.problems = [];
         tab.problemSeq += 1;
@@ -178,7 +186,11 @@ export function createPanelCommands(
       // No command lifts a running turn's hold. A pane's own reports name the tab the page was drawn from, and a
       // reopen is decided where its file is resolved (open-actions.ts).
       const hold = ctx.holds.get(command.sessionId);
-      const reports = command.action === 'render' || command.action === 'blocked' || command.action === 'reopen';
+      const reports =
+        command.action === 'render' ||
+        command.action === 'ready' ||
+        command.action === 'blocked' ||
+        command.action === 'reopen';
       return hold && !reports ? held(command, hold) : run(command);
     },
   };

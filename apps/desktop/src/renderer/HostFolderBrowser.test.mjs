@@ -89,6 +89,71 @@ test('HostFolderBrowser lists through listHostDirectories with no project and se
   await act(async () => root.unmount());
 });
 
+test('HostFolderBrowser Cancel and Select read as live buttons with a touch-sized target on the phone', async (t) => {
+  const { installTestDom } = await import('./test-support/test-dom.mjs');
+  installTestDom(t, { actEnvironment: false });
+  const { fileURLToPath } = await import('node:url');
+  const puppeteer = (await import('puppeteer-core')).default;
+  const React = (await import('react')).default;
+  const { renderToStaticMarkup } = await import('react-dom/server');
+  const { appStyles, measureIds, paintState } = await import('./test-support/app-styles.mjs');
+  const { HostFolderBrowser } = await import('./HostFolderBrowser.tsx');
+  const browserMarkup = renderToStaticMarkup(
+    React.createElement(HostFolderBrowser, { startPath: '/home/me', onSelect() {}, onCancel() {} })
+  );
+  const browser = await puppeteer.launch({
+    ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : { channel: 'chrome' }),
+    headless: true,
+  });
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.setViewport({ width: 412, height: 915 });
+  // The add-project dialog's body around the browser (ProjectAddDialogHost.tsx, extension-detail.tsx).
+  await page.setContent(
+    `<!doctype html><html><head><style>${await appStyles()}</style></head><body>
+      <section class="schedules-dialog extensions-dialog projects-add-dialog" data-dialog-width="compact" role="dialog">
+        <form class="extensions-dialog-form"><div class="extensions-dialog-body">
+          <div class="schedules-field"><span>Folder</span>${browserMarkup}</div>
+        </div></form>
+      </section></body></html>`
+  );
+  await page.addStyleTag({ path: fileURLToPath(new URL('./desktop/extension-dialog.css', import.meta.url)) });
+  // The dialog's entry scale is not the resting size.
+  await page.addStyleTag({ content: '* { animation: none !important; transition: none !important; }' });
+  await page.evaluate(() => {
+    const buttons = [...document.querySelectorAll('.host-folder-browser button')];
+    for (const [id, label] of [
+      ['browse-cancel', 'Cancel'],
+      ['browse-select', 'Select this folder'],
+    ]) {
+      const button = buttons.find((entry) => entry.textContent === label);
+      if (button) button.id = id;
+    }
+  });
+  const ids = ['browse-cancel', 'browse-select'];
+  for (const theme of ['dark', 'light']) {
+    await paintState(page, { theme, phone: true });
+    const boxes = await page.evaluate(
+      (ids) => ({
+        touch: Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--mx-touch')),
+        buttons: ids.map((id) => {
+          const button = document.getElementById(id);
+          return { id, height: button?.getBoundingClientRect().height, opacity: getComputedStyle(button).opacity };
+        }),
+      }),
+      ids
+    );
+    assert.ok(boxes.touch > 0, 'the phone defines its touch target size');
+    for (const button of boxes.buttons) {
+      assert.ok(button.height >= boxes.touch, `${theme} ${button.id}: ${button.height}px tall, under ${boxes.touch}px`);
+      assert.equal(button.opacity, '1', `${theme} ${button.id} is not dimmed like a disabled control`);
+    }
+    for (const [id, probe] of Object.entries(await measureIds(page, ids))) {
+      assert.ok(probe.ratio >= 4.5, `${theme} ${id}: ink ${probe.ink} on ${probe.background} is ${probe.ratio}:1`);
+    }
+  }
+});
+
 test('joinHostPath keeps the base separator style', () => {
   assert.equal(joinHostPath('/home/me', 'app'), '/home/me/app');
   assert.equal(joinHostPath('/', 'etc'), '/etc');

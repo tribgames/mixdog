@@ -6,6 +6,8 @@ import {
   cancelConnectorLogin,
   CONNECTORS_CHANGED_EVENT,
   connectCatalogConnector,
+  connectorLoginErrorText,
+  connectorLoginRawError,
   finishConnectorLogin,
   needsOwnGoogleClient,
   openConnectorsTab,
@@ -18,29 +20,14 @@ import { ConnectorIcon } from './connector-icon';
 import { ConnectorLoginDialogs } from './connector-login-dialogs';
 import { connectorIdentity, connectorRowView } from './connectors-model';
 import { ConnectorStep } from './connector-step';
-import { flattenedToolActivityItems } from './transcript-tool-core';
-import type { TranscriptItem } from './desktop-types';
-import { errorMessage } from './editor-pane-session-errors';
 import { t } from './i18n';
-import { showDesktopToast } from './notifications';
+import { showDesktopToast, showLocalizedErrorToast } from './notifications';
 import { subscribeSetupChanges } from './setup-change-refresh';
 import { capabilityBlockedRemotely, manageOnHostNote } from './settings/remote-capability-guard';
 import './starter-guide.css';
 import './desktop/extension-dialog.css';
 
 type Row = Record<string, unknown>;
-
-/** The catalog ids a tool round asks to connect (setup connect_connector). */
-export function connectorCardIds(items: readonly TranscriptItem[]): string[] {
-  const ids: string[] = [];
-  for (const item of flattenedToolActivityItems(items)) {
-    if (item.name !== 'setup') continue;
-    const args = (item.args && typeof item.args === 'object' ? item.args : {}) as Row;
-    const id = typeof args.connector === 'string' ? args.connector : '';
-    if (args.action === 'connect_connector' && connectorById(id) && !ids.includes(id)) ids.push(id);
-  }
-  return ids;
-}
 
 /** The host's MCP rows, re-read whenever a connector or setup change lands. */
 function useMcpServers(): Row[] | null {
@@ -102,12 +89,15 @@ export function ConnectorChatCard({ id }: { id: string }) {
       openConnectorsTab();
       return;
     }
-    connectCatalogConnector(entry).catch((reason) => showDesktopToast(errorMessage(reason), 'error'));
+    connectCatalogConnector(entry).catch((reason) =>
+      showLocalizedErrorToast(reason, { fallback: t("Couldn't connect {{name}}.", { name: entry.name }) })
+    );
   };
   let line: ReactNode;
+  const rawError = view.status === 'failed' ? connectorLoginRawError(view.error) : '';
   if (waiting) line = <ConnectorStep view={view} connector={entry.id} />;
   else if (connected) line = connectorIdentity(server) || name;
-  else if (view.status === 'failed') line = view.error;
+  else if (view.status === 'failed') line = connectorLoginErrorText(view.error, view.reason);
   else if (server?.authRequired === true && !ownClient) line = t('Sign-in required');
   else if (appPasswordOnly) line = t('Connect with an app password on the Connectors tab');
   else if (ownClient) line = ownGoogleClientNote();
@@ -124,7 +114,7 @@ export function ConnectorChatCard({ id }: { id: string }) {
       <ConnectorIcon id={entry.id} name={entry.name} className="connector-tile-card" />
       <span className="connector-chat-copy">
         <b>{t('Connect {{name}}', { name: entry.name })}</b>
-        <small>{line}</small>
+        <small title={rawError || undefined}>{line}</small>
       </span>
       {connected ? (
         <span className="sidebar-resource-tag" data-tone="ok">

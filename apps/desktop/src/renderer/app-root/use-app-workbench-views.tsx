@@ -165,6 +165,7 @@ export interface UseAppWorkbenchViewsOptions {
   /** Phone drawer close (no-op on wide layouts); left-drawer results close it. */
   closeSidebarForNavigation?: () => void;
   renameProjectEntry: (projectPath: string, relPath: string, newName: string) => Promise<void>;
+  moveProjectEntry?: (projectPath: string, relPath: string, targetDirRel: string) => Promise<void>;
 
   paneSideDocks: ReturnType<typeof useAppSideDocks>['paneSideDocks'];
   setSidebarDiff: ReturnType<typeof useAppSideDocks>['setSidebarDiff'];
@@ -291,6 +292,7 @@ export function useAppWorkbenchViews({
   renderSessionConversation,
   closeSidebarForNavigation,
   renameProjectEntry,
+  moveProjectEntry,
   paneSideDocks,
   setSidebarDiff,
   registeredProjectPath,
@@ -496,6 +498,7 @@ export function useAppWorkbenchViews({
         onOpenFileAt={closingDrawerFirst(closeDrawer, dockOpenFileAt)}
         activeFileKey={dockSelection?.kind === 'file' ? navigationKey(dockSelection) : ''}
         onRenameProjectEntry={renameProjectEntry}
+        onMoveProjectEntry={moveProjectEntry}
         onOpenDiff={
           pane
             ? (project, rel, request) => {
@@ -563,6 +566,7 @@ export function useAppWorkbenchViews({
       openFileTab,
       sideFileGuard,
       renameProjectEntry,
+      moveProjectEntry,
       renderFileProblems: (file) => (
         <WorkbenchProblemsPane
           projectPath={file.project}

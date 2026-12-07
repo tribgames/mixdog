@@ -69,12 +69,8 @@ async function bootWorld(t) {
     useBranchMenuData({ draft: false, projectPath: 'C:/repo', sessionId: 's1', intentKey: 's1', refreshKey: '' });
     return React.createElement('textarea', { 'aria-label': 'Composer' });
   }
-  const render = (restorePending) =>
-    act(async () =>
-      root.render(
-        React.createElement(DesktopBootGate, { ready: !restorePending, restorePending }, React.createElement(Workspace))
-      )
-    );
+  const render = (ready) =>
+    act(async () => root.render(React.createElement(DesktopBootGate, { ready }, React.createElement(Workspace))));
   // Effects flush when `act` ends, so the cover's fade timer lands in a later step.
   const advance = async (ms) => {
     for (let step = 0; step < 4; step += 1) await act(async () => clock.advance(ms / 4));
@@ -85,10 +81,10 @@ async function bootWorld(t) {
 
 test('at start usage statistics, quota history and the branch menu are read only after the restored transcript shows and the composer takes input', async (t) => {
   const { requests, render, advance, paintTranscript } = await bootWorld(t);
-  await render(true);
-  await advance(10_000);
-  assert.deepEqual(requests, [], 'nothing is read while the last session is restored');
   await render(false);
+  await advance(500);
+  assert.deepEqual(requests, [], 'nothing is read before boot prerequisites are ready');
+  await render(true);
   await advance(500);
   assert.deepEqual(requests, [], 'nothing is read before the restored transcript paints');
 
@@ -108,8 +104,8 @@ test('at start usage statistics, quota history and the branch menu are read only
 
 test('a boot cover that times out on a transcript that never paints still releases the held reads', async (t) => {
   const { requests, render, advance } = await bootWorld(t);
-  await render(true);
   await render(false);
+  await render(true);
   await advance(10_000);
   assert.equal(document.querySelector('textarea').closest('[inert]'), null, 'the timed-out cover hands off');
   assert.deepEqual(

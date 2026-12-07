@@ -5,7 +5,6 @@ import { routeDesktopNotification, routeDesktopOperation } from '../../shared/co
 import { termActivity } from '../../shared/core-lanes/section-reads';
 import { readTerminalActivityEvent, type TerminalActivityEvent } from '../../shared/terminal-activity';
 import { terminalActivityChanges, terminalReply, terminalSizeOwnerChanges } from '../../shared/terminal-protocol';
-import { requiredString } from '../../shared/scm-input';
 import type { TerminalSizeOwner, TerminalSizeOwnerEvent } from '../../shared/terminal-size-owner';
 import type { TerminalDataEvent } from './terminal-data-buffer';
 import {
@@ -17,8 +16,6 @@ import {
 } from './terminal-feed';
 import type { DirectContext } from './context';
 
-/** The notification that tells the core the pane showing a run's terminal claimed its reveal. */
-const TERMINAL_RUN_CLAIMED = 'ui/terminalRun/claimed';
 /** Maximum time a deferred termDetach waits for an in-flight ensure/attach before detaching anyway. */
 export const DEFERRED_DETACH_TIMEOUT_MS = 10_000;
 
@@ -387,16 +384,6 @@ export function createTerminalApi(
       return termActivity(await connection.whenAppSnapshot())
         .map(readTerminalActivityEvent)
         .filter((event): event is TerminalActivityEvent => event !== null);
-    },
-    claimTerminalRun: async (requestId: unknown): Promise<boolean> => {
-      const claimed = { requestId: requiredString(requestId, 'terminal run request id', 128) };
-      // No open link to the core: nothing is sent and the pane is told the claim did not go (the page ignores the answer).
-      try {
-        connection.notify(TERMINAL_RUN_CLAIMED, claimed);
-      } catch {
-        return false;
-      }
-      return true;
     },
     subscribeTermData,
     subscribeTabTermData: (id: unknown, listener: (event: TerminalDataEvent, gen?: number) => void) => {

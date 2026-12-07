@@ -10,8 +10,10 @@ import { createRendererConnection } from './renderer-connection.ts';
 
 function fakeClient(answer) {
   const calls = [];
+  const notifies = [];
   return {
     calls,
+    notifies,
     status: { state: 'ready' },
     store: {
       sections: () => [],
@@ -23,7 +25,9 @@ function fakeClient(answer) {
       calls.push({ method, params });
       return answer(method, params);
     },
-    notify: () => undefined,
+    notify: (method, params) => {
+      notifies.push({ method, params });
+    },
     subscribeApp: async () => undefined,
     respond: () => undefined,
     pendingServerRequests: () => [],
@@ -159,4 +163,113 @@ test('failure_is_mapped_as_the_ipc_path_returned_it', async () => {
     },
   });
   await assert.rejects(api.invokeCapability({ capability: 'setModel', args: ['a', 'b'], sessionId: 's1' }), TypeError);
+});
+
+test('image_attachment_capabilities_send_no_thread_read', async () => {
+  const ref = 'a'.repeat(64);
+  const { client, api } = await setup({
+    answer: async (method) => {
+      if (method === 'thread/start') return { thread: { id: 'control-1' } };
+      if (method === 'thread/resizeImage') return { data: 'BBBB', mimeType: 'image/webp', originalRef: ref };
+      if (method === 'thread/stageAttachmentOriginal') return { originalRef: ref };
+      if (method === 'thread/read') return { thread: { id: 'control-1' }, items: [] };
+      return { ok: true };
+    },
+  });
+  const resized = await api.invokeCapability({
+    capability: 'resizeImage',
+    args: [{ data: 'AAAA', mimeType: 'image/png', filename: 'shot.png' }],
+  });
+  const staged = await api.invokeCapability({
+    capability: 'stageAttachmentOriginal',
+    args: [{ data: 'AAAA', mimeType: 'image/png' }],
+  });
+  assert.equal(resized.value.data, 'BBBB');
+  assert.equal(staged.value.originalRef, ref);
+  assert.deepEqual(
+    client.calls.filter((call) => call.method === 'thread/read'),
+    [],
+    'resizeImage and stageAttachmentOriginal must not trigger thread/read'
+  );
+});
+
+// Defect caught: aborting transcribeAudio on desktop direct mode left the server RPC running without sending voice/transcription/cancel,
+// or omitted the takeId needed to avoid cancelling another concurrent take on the same window connection.
+test('transcribe_audio_abort_rejects_and_notifies_server_cancel_with_take_id', async () => {
+  let resolveSeen;
+  const seen = new Promise((resolve) => {
+    resolveSeen = resolve;
+  });
+  let finishTranscribe;
+  const { client, api } = await setup({
+    answer: async (method, params) => {
+      if (method === 'thread/start') return { thread: { id: 'control-1' } };
+      if (method === 'voice/transcribeAudio') {
+        resolveSeen(params);
+        return new Promise((resolve) => {
+          finishTranscribe = resolve;
+        });
+      }
+      return { ok: true };
+    },
+  });
+  const controller = new AbortController();
+  const pending = api.invokeCapability(
+    { capability: 'transcribeAudio', args: [{ data: 'YWJj', mimeType: 'audio/webm' }] },
+    { signal: controller.signal }
+  );
+  const sentParams = await seen;
+  const takeId = sentParams?.input?.takeId;
+  assert.equal(typeof takeId, 'string');
+  assert.ok(takeId.length > 0, 'transcribeAudio carries a non-empty takeId');
+  controller.abort();
+  await assert.rejects(pending, { name: 'AbortError' });
+  assert.deepEqual(client.notifies, [{ method: 'voice/transcription/cancel', params: { takeId } }]);
+  finishTranscribe?.('');
+});
+
+// Defect caught: aborting one of two concurrent direct-mode transcribeAudio calls sent an unscoped cancel.
+test('transcribe_audio_concurrent_abort_sends_only_the_aborted_take_id', async () => {
+  const seen = new Map();
+  const finishers = new Map();
+  const { client, api } = await setup({
+    answer: async (method, params) => {
+      if (method === 'thread/start') return { thread: { id: 'control-1' } };
+      if (method === 'voice/transcribeAudio') {
+        const takeId = params?.input?.takeId;
+        seen.get(takeId)?.();
+        return new Promise((resolve) => {
+          finishers.set(takeId, resolve);
+        });
+      }
+      return { ok: true };
+    },
+  });
+  const seenA = new Promise((resolve) => seen.set('take-a', resolve));
+  const seenB = new Promise((resolve) => seen.set('take-b', resolve));
+  const ctrlA = new AbortController();
+  const ctrlB = new AbortController();
+  const callA = api.invokeCapability(
+    {
+      capability: 'transcribeAudio',
+      args: [{ data: 'YWJj', mimeType: 'audio/webm', takeId: 'take-a' }],
+      sessionId: 'sess-a',
+    },
+    { signal: ctrlA.signal }
+  );
+  const callB = api.invokeCapability(
+    {
+      capability: 'transcribeAudio',
+      args: [{ data: 'ZGVm', mimeType: 'audio/webm', takeId: 'take-b' }],
+      sessionId: 'sess-b',
+    },
+    { signal: ctrlB.signal }
+  );
+  await Promise.all([seenA, seenB]);
+  ctrlA.abort();
+  await assert.rejects(callA, { name: 'AbortError' });
+  assert.deepEqual(client.notifies, [{ method: 'voice/transcription/cancel', params: { takeId: 'take-a' } }]);
+  finishers.get('take-b')?.('words from b');
+  assert.equal((await callB).value, 'words from b');
+  finishers.get('take-a')?.('');
 });

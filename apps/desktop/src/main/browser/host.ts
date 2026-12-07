@@ -43,6 +43,7 @@ import type { BrowserCredentialFillResult } from './credential-autofill';
 import { createBrowserHostAgent } from './host-agent';
 import type { SavedLoginWorkerPort } from './saved-login-host';
 import { createBrowserHostFoundation } from './host-foundation';
+import type { CoreRequest } from './bridge-forward';
 import { createBrowserEmulationOwner } from './host-policy';
 import type { BrowserPermissionPolicyStore } from './permissions';
 import {
@@ -349,6 +350,8 @@ export function createBrowserHost(
     hostId: string;
     onDiagnostic?: (event: string, data: Record<string, unknown>) => void;
     requestApproval?: (request: BrowserApprovalRequest, signal?: AbortSignal) => Promise<boolean>;
+    /** When given, the loopback bridge forwards commands to the core (`browser/bridge/run`, `turn`, `abort`). */
+    forwardBridgeCommand?: CoreRequest;
     chooseBrowserFiles?: (multiple: boolean) => Promise<{ canceled: boolean; filePaths: string[] }>;
     /** Every page (guest) the host creates, as it appears. */
     onGuest?: (guest: WebContents) => void;
@@ -407,7 +410,13 @@ export function createBrowserHost(
       shown.remoteTabs.observe(guest);
       base.engineLane.guestAppeared(guest);
     },
-    interruptForLocal: (command) => agent.interruptForLocal(command),
+    interruptForLocal: (command, reason) => {
+      if (base.engineLane.localPage.isEngineMode() && command.tab) {
+        base.engineLane.localPage.leases.onUserInput(command.tab, reason);
+      } else {
+        agent.interruptForLocal(command);
+      }
+    },
   });
   const tools = createBrowserCommandToolkit({
     state,
@@ -456,6 +465,7 @@ export function createBrowserHost(
     autoSignInEnabled: options.autoSignIn,
     savedLoginWorker: options.savedLoginWorker,
     engine: base.engineLane.fill,
+    forwardBridgeCommand: options.forwardBridgeCommand,
   });
 
   const userReclaimTimer = setInterval(() => {
@@ -554,13 +564,15 @@ export function createBrowserHost(
     stopRemoteScreens: () => screens?.stopForQuit() ?? Promise.resolve(),
     browserPanelShown: (sessionId, shown, sender, pane) => lifecycle.panelShown(sessionId, shown, sender, pane),
     captureTakeoverPage: (sessionId, id, tab) => {
-      handedOver.capture(sessionId, id, tab);
+      const guest = handedOver.capture(sessionId, id, tab);
+      if (guest) void cdp.stopDriving(guest).catch(() => undefined);
     },
     endTakeoverPage: (sessionId, current) => handedOver.end(sessionId, current),
     openForTakeover: (sessionId, id) => {
       // The request names the handed-over page (never a guessed tab), so a
       // child session's takeover opens it in the delegating conversation.
       const guest = handedOver.show(sessionId, id);
+      if (guest) void cdp.stopDriving(guest).catch(() => undefined);
       lifecycle.requestBrowserSurface(
         sessionId,
         'handoff',
@@ -590,7 +602,14 @@ export function createBrowserHost(
       remote: shown.remote,
       remoteTabs: shown.remoteTabs,
       display,
-      executeSerialized: agent.executeSerialized,
+      sessions,
+      state,
+      queue: {
+        executeSerialized: agent.executeSerialized,
+        executeLocal: agent.executeLocal,
+        interruptForLocal: agent.interruptForLocal,
+      },
+      engine: base.engineLane.localPage,
       host: () => browserHost,
     }),
     /** The command path the loopback bridge serves, for the protocol host channel. */

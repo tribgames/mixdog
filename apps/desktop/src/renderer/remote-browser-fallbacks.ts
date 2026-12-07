@@ -26,7 +26,6 @@ type RemoteBrowserFallbacks = Pick<
   | 'chooseFiles'
   | 'openProjectInExplorer'
   | 'openExternal'
-  | 'chooseWorkspace'
   | 'folderPathForFile'
   | 'rendererReady'
   | 'openAttachmentImage'
@@ -54,7 +53,6 @@ export const REMOTE_BROWSER_FALLBACKS: RemoteBrowserFallbacks = {
     }
     return Promise.resolve();
   },
-  chooseWorkspace: () => Promise.resolve(null),
   // Only Electron's webUtils can name an OS-dropped file. A browser drop
   // carries the File itself, which the composer reads without a path.
   folderPathForFile: () => '',

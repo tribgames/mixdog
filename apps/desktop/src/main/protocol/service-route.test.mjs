@@ -197,6 +197,12 @@ const CASES = [
   ['cancelQuotaResume', ['t1'], [['thread/quotaResume/cancel', { threadId: 't1' }]]],
   ['stopShellJob', ['t1', 'j1'], [['thread/backgroundTerminals/terminate', { threadId: 't1', taskId: 'j1' }]]],
   ['releaseShellJob', ['t1', 'j1'], [['thread/backgroundTerminals/release', { threadId: 't1', taskId: 'j1' }]]],
+  [
+    'readShellJobOutput',
+    ['t1', 'j1', 12, 2000],
+    [['thread/backgroundTerminals/output', { threadId: 't1', taskId: 'j1', offset: 12, waitMs: 2000 }]],
+  ],
+  ['readShellJobOutput', ['t1', 'j1'], [['thread/backgroundTerminals/output', { threadId: 't1', taskId: 'j1' }]]],
   ['setQuotaAutoResume', [false], [['config/value/write', { path: 'quotaAutoResume', value: false }]]],
   ['readSessionFinalAnswer', ['t1', 123], [['thread/finalAnswer/read', { threadId: 't1', startedAt: 123 }]]],
   ['prefetchSession', ['t1', 64, 'trace'], [['thread/read', { threadId: 't1', window: { lastItems: 64 } }]]],

@@ -24,7 +24,10 @@ export function ZoomPill({
   step = (current, direction) => stepZoom(current, direction, range),
   lead,
   before,
+  steps = true,
 }: {
+  /** False: only `before` shows (nothing the zoom would change is shown). */
+  steps?: boolean;
   /** Controls ahead of the zoom steps (Visualize's pane switcher); a
    *  separator follows them. */
   before?: ReactNode;
@@ -153,49 +156,49 @@ export function ZoomPill({
       onWheel={(event) => event.stopPropagation()}
       onKeyDown={onKeyDown}
     >
-      {before ? (
+      {before}
+      {before && steps ? <span className="browser-zoom-separator" aria-hidden="true" /> : null}
+      {steps ? (
         <>
-          {before}
-          <span className="browser-zoom-separator" aria-hidden="true" />
+          <button
+            type="button"
+            className="browser-zoom-step"
+            disabled={level <= range.min}
+            onMouseDown={keepFocus}
+            onClick={() => onChange(step(level, -1))}
+            aria-label={t('Zoom out')}
+          >
+            <Minus size={14} aria-hidden="true" />
+          </button>
+          <div className="browser-zoom-percent-wrap">
+            <button
+              ref={percentRef}
+              type="button"
+              className="browser-zoom-percent"
+              aria-haspopup="menu"
+              aria-expanded={open}
+              aria-label={`${t('Zoom options')}: ${percent}%`}
+              onMouseDown={keepFocus}
+              onClick={() => setOpen((current) => !current)}
+            >
+              <span>{percent}%</span>
+              <ChevronDown size={12} aria-hidden="true" />
+            </button>
+            {/* The pill floats inside its pane: a sheet goes to the body to span the screen. */}
+            {open && (sheet ? createPortal(menu, document.body) : menu)}
+          </div>
+          <button
+            type="button"
+            className="browser-zoom-step"
+            disabled={level >= range.max}
+            onMouseDown={keepFocus}
+            onClick={() => onChange(step(level, 1))}
+            aria-label={t('Zoom in')}
+          >
+            <Plus size={14} aria-hidden="true" />
+          </button>
         </>
       ) : null}
-      <button
-        type="button"
-        className="browser-zoom-step"
-        disabled={level <= range.min}
-        onMouseDown={keepFocus}
-        onClick={() => onChange(step(level, -1))}
-        aria-label={t('Zoom out')}
-      >
-        <Minus size={14} aria-hidden="true" />
-      </button>
-      <div className="browser-zoom-percent-wrap">
-        <button
-          ref={percentRef}
-          type="button"
-          className="browser-zoom-percent"
-          aria-haspopup="menu"
-          aria-expanded={open}
-          aria-label={`${t('Zoom options')}: ${percent}%`}
-          onMouseDown={keepFocus}
-          onClick={() => setOpen((current) => !current)}
-        >
-          <span>{percent}%</span>
-          <ChevronDown size={12} aria-hidden="true" />
-        </button>
-        {/* The pill floats inside its pane: a sheet goes to the body to span the screen. */}
-        {open && (sheet ? createPortal(menu, document.body) : menu)}
-      </div>
-      <button
-        type="button"
-        className="browser-zoom-step"
-        disabled={level >= range.max}
-        onMouseDown={keepFocus}
-        onClick={() => onChange(step(level, 1))}
-        aria-label={t('Zoom in')}
-      >
-        <Plus size={14} aria-hidden="true" />
-      </button>
     </div>
   );
 }

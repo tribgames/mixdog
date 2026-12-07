@@ -425,6 +425,107 @@ test('a plain switch away from an idle draft parks its chips with it', async () 
   }
 });
 
+/** An image whose read waits until the test lets it land, or fail. */
+function heldImage(name) {
+  const gate = Promise.withResolvers();
+  const file = image(name);
+  const read = file.arrayBuffer.bind(file);
+  file.arrayBuffer = () => gate.promise.then(read);
+  return { file, land: () => gate.resolve(), fail: () => gate.reject(new Error('read failed')) };
+}
+
+const loadingToast = /still loading/i;
+
+test('a send pressed while a picked file loads goes out once it lands, with the chip and the paths the load added', async (t) => {
+  const mounted = mountComposer('load-send');
+  t.after(mounted.cleanup);
+  // An oversized text file goes by its path, which the load writes into the draft as it ends.
+  window.mixdogDesktop.folderPathForFile = (file) => (file.name === 'big.log' ? 'C:/files/big.log' : '');
+  t.after(() => delete window.mixdogDesktop.folderPathForFile);
+  await mounted.start();
+  await typeText('look');
+  const held = heldImage('photo.png');
+  const big = new File(['a'.repeat(800_000)], 'big.log', { type: 'text/plain' });
+  await paste(clipboardOf({ files: [held.file, big] }));
+  submitted.length = 0;
+  toasts.length = 0;
+  await sendForm();
+  await settle();
+  assert.equal(submitted.length, 0, 'nothing goes out before the file lands');
+  assert.equal(input().value, 'look');
+
+  await act(async () => held.land());
+  await settle();
+  assert.equal(submitted.length, 1, toasts.join('\n'));
+  const text = submitted[0].find((part) => part.type === 'text')?.text ?? '';
+  assert.match(text, /look/);
+  assert.match(text, /C:\/files\/big\.log/, 'the path the load added is sent');
+  assert.ok(
+    submitted[0].some((part) => part.type === 'image'),
+    'the chip that landed is sent'
+  );
+  assert.equal(input().value, '', 'nothing the load added is left behind');
+  assert.equal(chipCount(), 0);
+  assert.ok(!toasts.some((toast) => loadingToast.test(toast)), toasts.join('\n'));
+});
+
+test('a load that fails drops the waiting send: nothing is sent, the draft stays, the failure shows', async (t) => {
+  const mounted = mountComposer('load-fail');
+  t.after(mounted.cleanup);
+  await mounted.start();
+  await typeText('look');
+  const held = heldImage('broken.png');
+  await paste(clipboardOf({ files: [held.file] }));
+  submitted.length = 0;
+  toasts.length = 0;
+  await sendForm();
+  await act(async () => held.fail());
+  await settle();
+  assert.equal(submitted.length, 0);
+  assert.equal(input().value, 'look');
+  assert.ok(
+    toasts.some((toast) => toast.includes('broken.png')),
+    `the failure is shown: ${toasts.join('\n')}`
+  );
+  assert.ok(!toasts.some((toast) => loadingToast.test(toast)), toasts.join('\n'));
+});
+
+test('a composer that leaves view drops its waiting send; the draft and the chip stay', async (t) => {
+  const { SurfaceActiveContext } = await import('./surface-activity.ts');
+  const host = document.createElement('main');
+  document.body.append(host);
+  const root = createRoot(host);
+  t.after(async () => {
+    await act(async () => root.unmount());
+    host.remove();
+  });
+  const render = (active) =>
+    act(async () =>
+      root.render(
+        React.createElement(
+          SurfaceActiveContext.Provider,
+          { value: active },
+          React.createElement(Composer, { ...baseProps, ...scopeProps('load-hidden') })
+        )
+      )
+    );
+  await render(true);
+  await typeText('look');
+  const held = heldImage('late.png');
+  await paste(clipboardOf({ files: [held.file] }));
+  submitted.length = 0;
+  await sendForm();
+  // Retained while another conversation shows: mounted, not on screen.
+  await render(false);
+  await act(async () => held.land());
+  await settle();
+  await render(true);
+  await settle();
+  assert.equal(submitted.length, 0);
+  assert.equal(input().value, 'look');
+  assert.deepEqual(chipNames(), ['late.png']);
+});
+
 test('a fresh New task opens clean even while the previous draft is sending', async () => {
   const acknowledge = Promise.withResolvers();
   const mounted = mountComposer('draft:carry-d', { draftMode: true, submit: () => acknowledge.promise });
@@ -439,4 +540,28 @@ test('a fresh New task opens clean even while the previous draft is sending', as
     acknowledge.resolve(true);
     await mounted.cleanup();
   }
+});
+
+test('attaching and removing a file syncs the transcript dock inset synchronously before paint', async (t) => {
+  const { registerTranscriptWidthSync } = await import('./transcript-list-resize-patch.ts');
+  const calls = [];
+  const unregister = registerTranscriptWidthSync((options) => calls.push(options));
+  t.after(unregister);
+  const mounted = mountComposer('dock-sync-drop');
+  t.after(() => mounted.cleanup());
+  await mounted.start();
+  calls.length = 0;
+  await attachImage('drop.png');
+  assert.equal(chipCount(), 1);
+  assert.ok(
+    calls.some((options) => options?.dockInset === true),
+    'attaching a file must trigger syncTranscriptWidths({ dockInset: true }) in layout before paint'
+  );
+  calls.length = 0;
+  await act(async () => document.querySelector('.attachment-card-remove').click());
+  assert.equal(chipCount(), 0);
+  assert.ok(
+    calls.some((options) => options?.dockInset === true),
+    'removing an attachment must trigger syncTranscriptWidths({ dockInset: true }) in layout before paint'
+  );
 });

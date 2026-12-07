@@ -18,7 +18,6 @@ test('a server window rejects the conversation import picker with a localized lo
     app: {},
     connectionKind: 'ssh',
     dialog: { showOpenDialog: async () => void opened++ },
-    host: {},
     handle: (channel, fn) => handlers.set(channel, fn),
     invokeDesktopOperation: async () => undefined,
     nativeT: (key) => `[ko] ${key}`,
@@ -44,7 +43,6 @@ test('the conversation import picker offers compressed Codex rollouts as well as
         return { canceled: true, filePaths: [] };
       },
     },
-    host: {},
     handle: (channel, fn) => handlers.set(channel, fn),
     invokeDesktopOperation: async () => undefined,
     nativeT: (key) => key,
@@ -73,20 +71,18 @@ test('dialogs start in the folder used last instead of the Electron 43+ Download
         return { canceled: false, filePath: saved };
       },
     },
-    host: {},
     handle: (channel, fn) => handlers.set(channel, fn),
     invokeDesktopOperation: async () => undefined,
     nativeT: (key) => key,
     describeLocalPaths: async () => [],
+    core: {
+      call: async (method) => (method === 'blob/put' ? { digest: 'sha256:0' } : { bytes: 2 }),
+    },
   });
   await handlers.get(DESKTOP_IPC.chooseProject)({});
-  await handlers.get(DESKTOP_IPC.saveWorkspace)({}, '', [{ path: project }]);
+  await handlers.get(DESKTOP_IPC.saveFileAs)({}, 'data:text/plain;base64,aGk=', 'notes.txt');
   await handlers.get(DESKTOP_IPC.chooseProject)({});
-  assert.deepEqual(seen, [
-    undefined,
-    join(tmpdir(), 'mixdog-projects', 'project.code-workspace'),
-    join(tmpdir(), 'mixdog-saves'),
-  ]);
+  assert.deepEqual(seen, [undefined, join(tmpdir(), 'mixdog-projects', 'notes.txt'), join(tmpdir(), 'mixdog-saves')]);
 });
 
 async function withServer(handler, run) {

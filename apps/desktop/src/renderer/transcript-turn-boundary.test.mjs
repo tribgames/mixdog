@@ -5,6 +5,7 @@ import React, { act } from 'react';
 import { mountTranscriptPane } from './test-support/transcript-pane.mjs';
 import { turnOf } from './conversation-turn-index.ts';
 import { isRowVisuallyStreaming } from './transcript-row.tsx';
+import { preloadMarkdownBody } from './markdown-body-loader.ts';
 import { claimTurnPreviewEnd, turnPreviewOpenPending } from './turn-preview-model.ts';
 import { resyncVisualizeStates, setVisualizePanelOnScreen } from './visualize-store.ts';
 
@@ -149,7 +150,7 @@ test('a wake that closes the same checkpoint again keeps the card standing throu
   // The wake's end names the same checkpoint and the session still reports it busy: the card moves to that end, shown
   // from the reply held of the earlier end while the newer one is read.
   await act(async () =>
-    view.root.render(h(view.Pane, { items: [...settled, wakeDone], busy: true, activityAt: 9_000 }))
+    view.root.render(view.pane({ items: [...settled, wakeDone], busy: true, activityAt: 9_000 }))
   );
   assert.equal(view.cards(), 1, 'never hidden between the two ends, nor while it is read again');
   await settle();
@@ -173,13 +174,13 @@ test('a wake’s end written before its reply settles leaves the card on the end
   assert.equal(view.cards(), 1);
   await act(async () =>
     view.root.render(
-      h(view.Pane, { items: [prompt, reply, done, wakeDone], busy: true, liveItem: arriving, activityAt: 9_000 })
+      view.pane({ items: [prompt, reply, done, wakeDone], busy: true, liveItem: arriving, activityAt: 9_000 })
     )
   );
   assert.equal(view.cards(), 1, 'the end is not shown before its reply: the card has not moved');
   assert.deepEqual(view.tags(), before);
   await act(async () =>
-    view.root.render(h(view.Pane, { items: [prompt, reply, done, wakeDone, wakeReply], busy: true }))
+    view.root.render(view.pane({ items: [prompt, reply, done, wakeDone, wakeReply], busy: true }))
   );
   assert.equal(view.cards(), 1, 'moved with the reply, shown from the reply held');
   await view.render({ items: [prompt, reply, done, wakeDone, wakeReply], busy: false });
@@ -285,9 +286,10 @@ test('a reply that settles after the end that names it stays in its turn, under 
   const late = shape();
   assert.deepEqual(
     view.tags(),
-    ['UserMessage', 'AssistantPart'],
-    'no gap above the reply and no band under its footer'
+    ['UserMessage', 'AssistantPart', 'Thinking'],
+    'no gap above the reply; the band keeps the place of the footer held with the card'
   );
+  assert.equal(view.document.querySelector('.response-footer'), null, 'the footer waits with the card');
   assert.equal(late[1][2], true, 'the reply carries the end as its footer');
   assert.equal(view.reads, 0, 'the card still waits for idle');
   // The same turn in order reads the same.
@@ -481,12 +483,16 @@ test('synchronous preview-path exclusion prevents first-render TurnChangesCard f
     checkpointId: 'cp-prev',
     finalAssistantId: 'a-prev',
     at: 1_350,
+    changes: {
+      root: 'C:/Project/app',
+      files: [{ path: 'report.html', status: 'A', additions: 10, deletions: 0, state: 'applied' }],
+    },
   };
 
-  // Synchronous Render 1 while getTurnChanges is still pending (uses recordedTurnChanges):
+  // Synchronous Render 1 while getTurnChanges is still pending (uses turndone.changes):
   // report.html is excluded synchronously so TurnChangesCard never flashes.
   view.renderSync({ items: [p1, writeTool, r1, d1], busy: false });
-  assert.equal(view.cards(), 0, 'render 1 (pending read / recordedTurnChanges): zero diff-card flash');
+  assert.equal(view.cards(), 0, 'render 1 (pending read / turndone.changes): zero diff-card flash');
 
   // Once getTurnChanges resolves: still zero diff card, and the automatic preview card renders with Undo.
   await view.releaseReads();
@@ -560,6 +566,8 @@ test('turndone diff and visualize cards render immediately even while background
 
 test('two consecutive turndones with distinct checkpointIds keep separate fixed cards while a subsequent wake streams and completes', async (t) => {
   const view = await mountTranscriptPane(t);
+  // A reply's card waits on its body: loaded here, not by whichever test ran first.
+  await preloadMarkdownBody();
   view.files = (cp) => [
     {
       path: cp === 'cp1' ? 'src/first.ts' : 'src/second.ts',
@@ -814,6 +822,8 @@ test('tool-ending turn [assistant, tool, turndone] holds diff card until its ass
 
 test('revealing a checkpointless visualize card preserves the exact .transcript-live-part DOM node', async (t) => {
   const view = await mountTranscriptPane(t);
+  // A reply's card waits on its body: loaded here, not by whichever test ran first.
+  await preloadMarkdownBody();
   setVisualizePanelOnScreen('s1', true);
   resyncVisualizeStates([
     {
@@ -854,7 +864,19 @@ test('revealing a checkpointless visualize card preserves the exact .transcript-
   const livePartBefore = view.document.querySelector('[data-row-key="s1:a-nocp"] .transcript-live-part');
   assert.ok(livePartBefore, 'captured .transcript-live-part before reveal');
 
+  // The end is recorded while the session winds down: the band keeps the place of the footer held with the preview.
+  await view.render({ items: [visOpen, a1Settled, d1], busy: true, activityAt: 1_000 });
+  assert.equal(view.rows.at(-1)._tag, 'Thinking', 'the band stands while the footer waits');
+  assert.equal(view.document.querySelector('.response-footer'), null, 'no footer yet');
+  assert.equal(view.visualizeCards(), 0, 'no preview yet');
+
   await view.render({ items: [visOpen, a1Settled, d1], busy: false });
+  // The band and the footer never stand together, and one of them always holds the place.
+  assert.equal(
+    view.rows.at(-1)._tag === 'Thinking',
+    view.document.querySelector('.response-footer') === null,
+    'the band leaves in the commit the footer shows'
+  );
   const settledRow = view.rows.find((row) => row.key === 's1:a-nocp');
   assert.equal(settledRow?.turnChanges, undefined, 'row has no turnChanges (checkpointless)');
   assert.equal(view.visualizeCards(), 1, 'checkpointless visualize card revealed');
@@ -862,7 +884,7 @@ test('revealing a checkpointless visualize card preserves the exact .transcript-
   assert.equal(livePartAfter, livePartBefore, '.transcript-live-part DOM node is preserved without remount');
 });
 
-test('rejected getTurnChanges for a linked auto-preview file still renders the retryable error card and recovers on retry', async (t) => {
+test('rejected getTurnChanges for a linked auto-preview file keeps the preview tile and retries from its Undo control', async (t) => {
   const view = await mountTranscriptPane(t);
   view.holdReads = true;
   view.failReads = new Error('disk offline');
@@ -894,30 +916,38 @@ test('rejected getTurnChanges for a linked auto-preview file still renders the r
     checkpointId: 'cp-fail',
     finalAssistantId: 'a-fail',
     at: 1_350,
+    changes: {
+      root: 'C:/Project/app',
+      files: [{ path: 'report.html', status: 'A', additions: 2, deletions: 0, state: 'applied' }],
+    },
   };
 
-  // While read is pending, synchronous preview exclusion still prevents a diff-card flash.
+  // Frame 1 (read pending): preview tile is painted immediately; zero diff card.
   view.renderSync({ items: [p1, writeTool, r1, d1], busy: false });
+  assert.equal(view.visualizeCards(), 1, 'pending read: preview card painted on frame 1');
   assert.equal(view.cards(), 0, 'pending read: zero diff-card flash');
 
-  // Once getTurnChanges rejects, auto-preview cannot render, so the fallback TurnChangesCard
-  // must stay visible with data-read="failed" so the user sees the artifact and can retry.
+  // Once getTurnChanges rejects, the visible preview MUST stay a preview (never swap for a changes card),
+  // and its Undo action surfaces the retryable failed read state.
   await view.releaseReads();
-  assert.equal(view.visualizeCards(), 0, 'failed read: no auto-preview card');
-  assert.equal(view.cards(), 1, 'failed read: retryable TurnChangesCard renders');
-  const failedCard = view.card();
-  assert.equal(failedCard?.dataset.read, 'failed', 'card reports failed read state');
-  assert.ok(failedCard?.textContent?.includes('report.html'), 'failed card names report.html');
+  assert.equal(view.visualizeCards(), 1, 'failed read: preview card stays visible without swapping');
+  assert.equal(view.cards(), 0, 'failed read: no changes card replaces the visible preview');
+  const failedUndo = view.document.querySelector('.transcript-visualize-turn .turn-changes-action');
+  assert.ok(failedUndo, 'preview card keeps Undo control');
+  assert.equal(failedUndo?.dataset.read, 'failed', 'Undo control reports failed read state');
 
-  // Clicking the failed card retries getTurnChanges and recovers into the auto-preview card.
+  // Clicking the failed Undo control retries getTurnChanges and enables Undo in place without swapping cards.
   view.failReads = null;
   view.holdReads = false;
   await act(async () => {
-    failedCard.dispatchEvent(new view.dom.window.MouseEvent('click', { bubbles: true, cancelable: true }));
+    failedUndo.dispatchEvent(new view.dom.window.MouseEvent('click', { bubbles: true, cancelable: true }));
   });
   await view.settleReads();
-  assert.equal(view.cards(), 0, 'after retry succeeds: diff card yields back to auto-preview');
-  assert.equal(view.visualizeCards(), 1, 'after retry succeeds: auto-preview card renders');
+  assert.equal(view.cards(), 0, 'after retry succeeds: still zero diff cards');
+  assert.equal(view.visualizeCards(), 1, 'after retry succeeds: preview card stayed in place');
+  const recoveredUndo = view.document.querySelector('.transcript-visualize-turn .turn-changes-action');
+  assert.equal(recoveredUndo?.dataset.read, undefined, 'failed read state clears after retry');
+  assert.equal(recoveredUndo?.disabled, false, 'Undo becomes enabled in place');
 });
 
 test('late-settled named reply after d1 does not erase d1 or cp1 card while a2 (cp2) streams', async (t) => {

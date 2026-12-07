@@ -3,6 +3,7 @@ import { ChevronDown, ChevronRight, Pause, Pencil, Play, Square, X } from 'lucid
 import { Fragment, type ReactNode, useEffect, useRef, useState } from 'react';
 import { CapabilityIcon } from './CapabilityIcon';
 import { ComposerGoalDialog } from './ComposerGoalDialog';
+import { ErrorNotice } from './ErrorNotice';
 import type { GoalSnapshot } from './desktop-types';
 import { t } from './i18n';
 import type { useSessionRailFolds } from './session-rail-folds';
@@ -164,11 +165,7 @@ export function GoalSection({ model, open, onToggle }: { model: GoalModel; open:
   }
   let noteNode: ReactNode = null;
   if (error) {
-    noteNode = (
-      <p className="session-rail-note" data-tone="error" role="alert">
-        {error}
-      </p>
-    );
+    noteNode = <ErrorNotice error={error} className="session-rail-note" />;
   } else if (goal.blocker) {
     noteNode = (
       <p className="session-rail-note" data-tone={model.noteTone === 'blocked' ? 'warning' : undefined}>

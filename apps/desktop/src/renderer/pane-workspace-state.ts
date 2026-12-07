@@ -7,6 +7,8 @@ import { usePaneWorkspaceState } from './use-pane-workspace-restore';
 import { navigationKey } from './text-format';
 import { isAgentChatSession } from './agent-chat-mode';
 import { isMobileRemoteSurface } from './mobile-surface';
+import { composerScopeHasContent } from './composer-draft';
+import { getSessionTabMode } from './session-tab-mode';
 import {
   activateTabInPaneLeaf,
   canSplitPaneSize,
@@ -65,11 +67,83 @@ function isSoleNewTaskPane(layout: PaneNode, leafId: string): boolean {
 // The workspace commands as pure state transitions; usePaneWorkspace applies
 // each through setState.
 
-function openInFocusedState(
+type DraftSelection = Extract<WorkspaceSelection, { kind: 'new' }>;
+
+/** A draft someone typed into: single-tab mode keeps it open behind. */
+function draftHasComposerText(draft: DraftSelection): boolean {
+  return composerScopeHasContent(`draft:${draft.draftId || 'default'}`);
+}
+
+/** Single-tab mode: the conversation in front of `leaf` (its session, or a
+ *  draft with nothing typed) that a session or draft opened there takes the
+ *  place of, so the pane keeps one conversation; with another kind of tab in
+ *  front, the conversation behind it. '' when `leaf` already holds the view or
+ *  has no such conversation (only a typed draft, which stays open behind).
+ *  A replaced session keeps running. */
+function singleTabFrontConversation(
+  leaf: PaneLeaf,
+  selection: WorkspaceSelection,
+  draftHasContent: (draft: DraftSelection) => boolean = draftHasComposerText
+): string {
+  if (selection.kind !== 'session' && selection.kind !== 'new') return '';
+  const key = navigationKey(selection);
+  if (leaf.tabs.some((tab) => navigationKey(tab) === key)) return '';
+  const replaceable = (tab: WorkspaceSelection | null | undefined): tab is WorkspaceSelection =>
+    tab?.kind === 'session' || (tab?.kind === 'new' && !draftHasContent(tab));
+  const active = paneActiveSelection(leaf);
+  if (replaceable(active)) return navigationKey(active);
+  // Something else is in front (Studio, a pull request): the conversation behind it is still the pane's one.
+  const behind = leaf.tabs.findLast((tab) => replaceable(tab));
+  return behind ? navigationKey(behind) : '';
+}
+
+/** Single-tab mode: the tab a conversation opened in the focused pane takes
+ *  the place of; '' when the view is already open in some pane (it is shown
+ *  there instead). */
+export function singleTabReplaceKey(
+  leaves: readonly PaneLeaf[],
+  focusedLeafId: string,
+  selection: WorkspaceSelection,
+  draftHasContent: (draft: DraftSelection) => boolean = draftHasComposerText
+): string {
+  const key = navigationKey(selection);
+  if (leaves.some((leaf) => leaf.tabs.some((tab) => navigationKey(tab) === key))) return '';
+  const focused = leaves.find((leaf) => leaf.id === focusedLeafId);
+  return focused ? singleTabFrontConversation(focused, selection, draftHasContent) : '';
+}
+
+/** The tab a conversation opened in the focused pane replaces under the
+ *  session-tab setting ('' with multiple tabs, where `now` is not read). */
+export function sessionOpenReplaceKey(
+  now: () => { leaves: readonly PaneLeaf[]; focusedLeafId: string },
+  selection: WorkspaceSelection
+): string {
+  if (getSessionTabMode() !== 'single') return '';
+  const { leaves, focusedLeafId } = now();
+  return singleTabReplaceKey(leaves, focusedLeafId, selection);
+}
+
+/** Single-tab mode's pane ✕: the pane leaves the split and every tab it held
+ *  joins its neighbor behind the neighbor's own tab, so nothing it held (a
+ *  running session, an unsaved file, a terminal) closes. Focus moves to the
+ *  neighbor only when the closed pane had it. */
+export function closePaneKeepingTabsState(prev: PaneWorkspaceState, leafId: string): PaneWorkspaceState {
+  const neighborId = neighborPaneLeafId(prev.layout, leafId);
+  const neighbor = neighborId ? findPaneLeaf(prev.layout, neighborId) : null;
+  if (!neighbor) return prev;
+  const merged = mergeGroupState(prev, leafId, neighbor.id);
+  if (merged === prev) return prev;
+  return {
+    layout: activateTabInPaneLeaf(merged.layout, neighbor.id, neighbor.activeKey),
+    focusedLeafId: prev.focusedLeafId === leafId ? neighbor.id : prev.focusedLeafId,
+  };
+}
+
+export function openInFocusedState(
   prev: PaneWorkspaceState,
   selection: WorkspaceSelection,
   replaceKey: string,
-  options: { preview?: boolean }
+  options: { preview?: boolean; front?: boolean }
 ): PaneWorkspaceState {
   if (!replaceKey) {
     const key = navigationKey(selection);
@@ -91,7 +165,7 @@ function openInFocusedState(
     isMobileRemoteSurface() &&
     agentChatSlotKey(findPaneLeaf(prev.layout, prev.focusedLeafId), selection);
   let layout = openTabInPaneLeaf(prev.layout, prev.focusedLeafId, selection, slot || replaceKey, options);
-  if (slot) layout = activateTabInPaneLeaf(layout, prev.focusedLeafId, navigationKey(selection));
+  if (slot || options.front) layout = activateTabInPaneLeaf(layout, prev.focusedLeafId, navigationKey(selection));
   return layout === prev.layout ? prev : { ...prev, layout };
 }
 
@@ -108,9 +182,12 @@ function openInLeafState(
   prev: PaneWorkspaceState,
   leafId: string,
   selection: WorkspaceSelection,
-  index?: number
+  index?: number,
+  single = false
 ): PaneWorkspaceState {
-  if (!findPaneLeaf(prev.layout, leafId)) return prev;
+  const target = findPaneLeaf(prev.layout, leafId);
+  if (!target) return prev;
+  const replaceKey = single ? singleTabFrontConversation(target, selection) : '';
   const key = navigationKey(selection);
   const owner = paneLeafContainingKey(prev.layout, key);
   let layout: PaneNode = prev.layout;
@@ -120,7 +197,9 @@ function openInLeafState(
     if (!removed || !findPaneLeaf(removed, leafId)) return prev;
     layout = rebalancePaneAxes(removed, collapseDirection);
   }
-  const next = openTabInPaneLeaf(layout, leafId, selection, '', { index });
+  let next = openTabInPaneLeaf(layout, leafId, selection, replaceKey, { index });
+  // A replaced tab that was behind another keeps its place; the opened conversation is still what the user asked to see.
+  if (replaceKey) next = activateTabInPaneLeaf(next, leafId, key);
   if (next === prev.layout && prev.focusedLeafId === leafId) return prev;
   return { layout: next, focusedLeafId: leafId };
 }
@@ -307,7 +386,7 @@ function moveTabToEdgeState(
   return { layout, focusedLeafId: paneLeafContainingKey(layout, key)?.id ?? prev.focusedLeafId };
 }
 export function usePaneWorkspace(initialSelection: WorkspaceSelection | null = null) {
-  const { setState, state, current, restorePending, restoredFromStorage } = usePaneWorkspaceState(initialSelection);
+  const { setState, state, current, restoredFromStorage } = usePaneWorkspaceState(initialSelection);
 
   /** The groups and the focused one as they are now, for a handler that may
    *  run before the render of the command before it. */
@@ -336,17 +415,19 @@ export function usePaneWorkspace(initialSelection: WorkspaceSelection | null = n
   );
 
   const openInFocused = useCallback(
-    (selection: WorkspaceSelection, replaceKey = '', options: { preview?: boolean } = {}) => {
+    (selection: WorkspaceSelection, replaceKey = '', options: { preview?: boolean; front?: boolean } = {}) => {
       setState((prev) => openInFocusedState(prev, selection, replaceKey, options));
     },
     [setState]
   );
 
   /** Explicit pane drop: open a closed view in the target group, or MOVE its
-   *  existing tab there so one live surface per session remains invariant. */
+   *  existing tab there so one live surface per session remains invariant.
+   *  With a single tab it takes the place of the group's conversation. */
   const openInLeaf = useCallback(
     (leafId: string, selection: WorkspaceSelection, index?: number) => {
-      setState((prev) => openInLeafState(prev, leafId, selection, index));
+      const single = getSessionTabMode() === 'single';
+      setState((prev) => openInLeafState(prev, leafId, selection, index, single));
     },
     [setState]
   );
@@ -469,6 +550,13 @@ export function usePaneWorkspace(initialSelection: WorkspaceSelection | null = n
     [setState]
   );
 
+  const closePaneKeepingTabs = useCallback(
+    (leafId: string) => {
+      setState((prev) => closePaneKeepingTabsState(prev, leafId));
+    },
+    [setState]
+  );
+
   const splitLeafAt = useCallback(
     (leafId: string, zone: PaneDropZone, selection: WorkspaceSelection, sourceLeafId = '') => {
       setState((prev) => splitLeafAtState(prev, leafId, zone, selection, sourceLeafId));
@@ -553,7 +641,6 @@ export function usePaneWorkspace(initialSelection: WorkspaceSelection | null = n
     () => ({
       layout: state.layout,
       restoredFromStorage,
-      restorePending,
       leaves,
       focusedLeaf,
       focusedLeafId: focusedLeaf?.id ?? '',
@@ -579,12 +666,12 @@ export function usePaneWorkspace(initialSelection: WorkspaceSelection | null = n
       moveTabToRootEdge,
       moveTabToNodeEdge,
       closeLeaf,
+      closePaneKeepingTabs,
       setRatio,
     }),
     [
       state.layout,
       restoredFromStorage,
-      restorePending,
       leaves,
       focusedLeaf,
       now,
@@ -609,6 +696,7 @@ export function usePaneWorkspace(initialSelection: WorkspaceSelection | null = n
       moveTabToRootEdge,
       moveTabToNodeEdge,
       closeLeaf,
+      closePaneKeepingTabs,
       setRatio,
     ]
   );

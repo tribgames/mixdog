@@ -16,7 +16,7 @@ export function useConversationViewport({
   const scrollToEndRef = useRef<(behavior?: ScrollBehavior) => void>(() => {});
   // Reader intent must reach the virtual timeline's anchor in the same task it
   // is decided in; React state gets there a render later.
-  const setTranscriptAnchorBottomRef = useRef<(bottom: boolean) => void>(() => {});
+  const setTranscriptAnchorBottomRef = useRef<(bottom: boolean, held?: boolean) => void>(() => {});
   // Latched once this identity has painted its timeline. A promotion whose
   // Markdown-readiness flag lags one tick must not unmount measured rows.
   const timelineMounted = useRef(false);

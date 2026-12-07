@@ -16,7 +16,7 @@ export interface ComputerPermissionReads {
   /** `readComputerPermissions`. */
   read(): ComputerPermissions | Promise<ComputerPermissions>;
   /** `requestComputerPermissions`. */
-  request(): void;
+  request(): void | Promise<void>;
 }
 
 export function registerComputerPermissions(connection: HostConnection, reads: ComputerPermissionReads): void {
@@ -25,7 +25,7 @@ export function registerComputerPermissions(connection: HostConnection, reads: C
     if (request !== undefined && request !== null && typeof request !== 'boolean') {
       throw new HostRpcError(HOST_INVALID_PARAMS, `${HOST_COMPUTER_PERMISSIONS} request must be a boolean.`);
     }
-    if (request === true) reads.request();
+    if (request === true) await reads.request();
     const grants = await reads.read();
     return {
       screenCapture: grants.screen_capture,

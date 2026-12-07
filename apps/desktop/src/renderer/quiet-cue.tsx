@@ -1,9 +1,8 @@
-import { errorMessage } from './editor-pane-session-errors';
 import type React from 'react';
 import { useCallback, useRef, useSyncExternalStore } from 'react';
 import type { QuietProgressParts } from '../../../../packages/protocol-client/src/rows/quiet-progress.mjs';
 import { t } from './i18n';
-import { showDesktopToast } from './notifications';
+import { showLocalizedErrorToast } from './notifications';
 import { defaultSessionLaneStore } from './session-lane-store';
 import { asRecord } from './text-format';
 import { uiTimeUnit } from './ui-format';
@@ -54,7 +53,7 @@ export function quietCueText(parts: QuietProgressParts): string {
 
 function stopSession(sessionId: string): void {
   void window.mixdogDesktop.abortSession(sessionId).catch((reason: unknown) => {
-    showDesktopToast(errorMessage(reason), 'error');
+    showLocalizedErrorToast(reason);
   });
 }
 

@@ -107,6 +107,22 @@ test('whenSynced settles with the connect handshake: after the app subscription,
   await assert.rejects(failedRead, /initialize refused/);
 });
 
+test('a section watcher gets the section as an app snapshot holds it, not only its later changes', async () => {
+  const client = fakeClient();
+  const connection = createProtocolConnection({ open: async () => client });
+  const seen = [];
+  connection.watchSection('agentPool', (entry) => seen.push(entry?.value));
+  await connection.start();
+  await connection.whenSynced();
+  const pool = [{ sessionId: 'child' }];
+  client.store.set('agentPool', null, 4, pool);
+  seen.length = 0;
+  client.store.emit({ type: 'appSnapshot' });
+  assert.deepEqual(seen, [pool]);
+  client.store.set('agentPool', null, 5, []);
+  assert.deepEqual(seen, [pool, []]);
+});
+
 test('whenAppSnapshot waits past subscribeApp until the first appSnapshot folds on start and reopen, and settles on failure/close', async () => {
   const first = fakeClient();
   const second = fakeClient();
@@ -1052,9 +1068,7 @@ test('a second window joining a pending watchFeed learns the feed is absent when
   rejectSubscribe(absent);
   assert.deepEqual(await first, { absent: true });
   assert.deepEqual(pushesA, [], 'first window learns absence from its watchFeed answer');
-  assert.deepEqual(pushesB, [
-    { kind: 'sections', changes: [], scopedFeed: { feedId: 'media:jobs', event: 'absent' } },
-  ]);
+  assert.deepEqual(pushesB, [{ kind: 'sections', changes: [], scopedFeed: { feedId: 'media:jobs', event: 'absent' } }]);
 });
 
 test('a second window joining a pending watchFeed learns the feed is gone when the subscribe fails', async () => {
@@ -1083,7 +1097,5 @@ test('a second window joining a pending watchFeed learns the feed is gone when t
   rejectSubscribe(new Error('core unreachable'));
   await assert.rejects(first, /core unreachable/);
   assert.deepEqual(pushesA, [], 'first window learns of the failure from its watchFeed answer');
-  assert.deepEqual(pushesB, [
-    { kind: 'sections', changes: [], scopedFeed: { feedId: 'media:jobs', event: 'absent' } },
-  ]);
+  assert.deepEqual(pushesB, [{ kind: 'sections', changes: [], scopedFeed: { feedId: 'media:jobs', event: 'absent' } }]);
 });

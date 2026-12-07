@@ -12,6 +12,8 @@ interface BrowserBackgroundPagesHost {
   state: BrowserGuestStateStore;
   /** A background page mid-command must not be reclaimed as idle. */
   isBackgroundBusy(sessionId: string, name: string): boolean;
+  /** Runs before the popup's debugger attaches (e.g. inherit agent drive). */
+  beforePopupInit?(opener: WebContents, popup: WebContents, selected: boolean): void;
   /** `selected`: a person's gesture opened it, and it is now their selected tab. */
   onPopup?(opener: WebContents, popup: WebContents, selected: boolean): void;
 }
@@ -141,6 +143,7 @@ export function createBrowserBackgroundPages(
       return;
     }
     const popupName = nextPopupTabName(sessions, nextPopupIdsBySession, ownerSessionId);
+    host.beforePopupInit?.(opener, popup.guest, select);
     trackBackgroundPage(ownerSessionId, popupName, popup, 'popup', opener);
     pushBounded(state.for(opener).openedPopups, popupName);
     // The facts of the opener list the popup: an engine lane publishes them when this fires.

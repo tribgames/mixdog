@@ -21,9 +21,12 @@ import {
   normalizeWheelDelta,
   scrollMetrics,
   distanceFromBottom,
+  standsAtEnd,
+  END_TOLERANCE_PX,
   transcriptScrollDeviation,
 } from './transcript-follow-rules';
 import { usePaneKey } from './pane-key-context';
+import { TRANSCRIPT_DISCLOSURE_TOGGLE_EVENT, type TranscriptDisclosureToggle } from './transcript-disclosure-toggle';
 import { useSurfaceActive } from './surface-activity';
 import { pendingReaderPlace } from './transcript-list-reader-place';
 import { useFollowContentObserver } from './use-follow-content-observer';
@@ -86,6 +89,11 @@ interface TranscriptFollow {
   markProgrammaticScroll(top: number, intended?: number): void;
 }
 
+/** A row's laid-out height; nothing once it left the page. */
+function rowHeight(row: Element): number {
+  return row.isConnected ? row.getBoundingClientRect().height : 0;
+}
+
 /** Calls `onRelease` once: at the first pointerup, pointercancel, primary-button mouseup, contextmenu, dragend,
  *  returning pointer move without the primary button held, or window blur. Returns what stops listening unheard. */
 function awaitPointerRelease(onRelease: () => void): () => void {
@@ -133,7 +141,7 @@ export function useTranscriptFollow({
    *  reader's intent. React state reaches the timeline a render later, and the
    *  core's end anchor rolls back every frame it still owns — a wheel notch
    *  inside the core's end band was reversed before the release could land. */
-  setAnchorBottomRef?: MutableRefObject<(bottom: boolean) => void>;
+  setAnchorBottomRef?: MutableRefObject<(bottom: boolean, held?: boolean) => void>;
   /** Bottom correction requests cross this boundary; the hook never writes
    *  scrollTop itself. TranscriptList resolves them through virtual-core. */
   scrollToEndRef?: MutableRefObject<(behavior?: ScrollBehavior) => void>;
@@ -173,7 +181,16 @@ export function useTranscriptFollow({
   // A press on the scrollbar, held from its pointerdown until its pointer release.
   const barPressed = useRef(false);
   const pressHeld = useCallback(() => barPressed.current, []);
-  const endHeld = useCallback(() => selectionHolds() || pressHeld(), [pressHeld, selectionHolds]);
+  // Disclosures the reader opened while the end was kept: `pending` of them still opening, and each opened row's height
+  // when it was opened.
+  const disclosureHold = useRef<{ pending: number; rows: Map<Element, number> } | null>(null);
+  // Reader toggles whose change has not landed yet (each row's height as the timeline last took it in): a view with
+  // follow off they bring to the end takes follow back once they land, not on the way there.
+  const togglesLanding = useRef(new Set<{ row: Element; seen: number; released: boolean }>());
+  const endHeld = useCallback(
+    () => selectionHolds() || pressHeld() || disclosureHold.current !== null,
+    [pressHeld, selectionHolds]
+  );
   const settleAtEnd = useRef<() => boolean>(() => false);
   const arrived = useCallback(() => signals.current.arrived, [signals]);
   const session = useCallback(() => sessionKeyRef.current, []);
@@ -187,6 +204,7 @@ export function useTranscriptFollow({
   const { cancelJumpPin, startJumpPin } = useJumpPin({ viewport, followingRef, scrollToEndRef });
   const publish = useCallback(
     (next: boolean) => {
+      disclosureHold.current = null;
       followingRef.current = next;
       // Follow taken back clears prior arrival and stale upward-input windows so a
       // pre-rearm wheel/key/touch timestamp cannot immediately unpin on a clamp.
@@ -203,7 +221,7 @@ export function useTranscriptFollow({
       // The timeline anchor is part of the same decision, not a consequence of
       // the re-render that follows it. A held selection or scrollbar press keeps the end unwritten, and follow says so with it.
       const kept = next && !endHeld();
-      setAnchorBottomRef?.current?.(kept);
+      setAnchorBottomRef?.current?.(kept, next && !kept);
       setFollowing((current) => (current === kept ? current : kept));
       // The jump control follows the pinned flag.
       if (viewport.current) scheduleScrollState(viewport.current);
@@ -274,7 +292,7 @@ export function useTranscriptFollow({
     nativeAt.current = Date.now();
     nativeMotionAt.current = 0;
     if (followingRef.current && !wasHeld) {
-      setAnchorBottomRef?.current?.(false);
+      setAnchorBottomRef?.current?.(false, true);
       setFollowing(false);
       if (viewport.current) scheduleScrollState(viewport.current);
     }
@@ -328,6 +346,79 @@ export function useTranscriptFollow({
 
   const pause = useCallback(() => stop('pause'), [stop]);
 
+  // A disclosure opened at the kept end keeps its place on screen: the end is not kept while it opens. The room the
+  // opened rows themselves took pushes the end out of view and lets go of follow where the view stands; anything else
+  // growing meanwhile (a streaming reply) does not, and with every row landed without taking room follow goes on.
+  const settleDisclosure = useCallback(
+    (landed: boolean) => {
+      const hold = disclosureHold.current;
+      if (!hold) return;
+      let grown = 0;
+      for (const [row, height] of hold.rows) {
+        if (row.isConnected) grown += rowHeight(row) - height;
+      }
+      if (grown > END_TOLERANCE_PX) {
+        stop('disclosure');
+        return;
+      }
+      if (!landed || hold.pending > 0) return;
+      disclosureHold.current = null;
+      if (endHeld()) return;
+      setAnchorBottomRef?.current?.(true);
+      setFollowing(true);
+      restore();
+      if (viewport.current) scheduleScrollState(viewport.current);
+    },
+    [endHeld, restore, scheduleScrollState, setAnchorBottomRef, stop, viewport]
+  );
+  const contentResized = useRef<() => void>(() => {});
+  contentResized.current = () => {
+    for (const toggle of togglesLanding.current) {
+      toggle.seen = rowHeight(toggle.row);
+      if (toggle.released) togglesLanding.current.delete(toggle);
+    }
+    settleDisclosure(false);
+  };
+  // biome-ignore lint/correctness/useExhaustiveDependencies: contentMounted and sessionKey are re-attach triggers
+  useEffect(() => {
+    const element = viewport.current;
+    if (!element) return undefined;
+    const holdForToggle = (event: Event) => {
+      const toggle = (event as CustomEvent<TranscriptDisclosureToggle>).detail;
+      const row = event.target;
+      if (!(row instanceof Element)) return;
+      const landing = { row, seen: rowHeight(row), released: false };
+      togglesLanding.current.add(landing);
+      // A closing at the kept end is followed as it is: the end it keeps is where the closed row leaves the view.
+      let hold = toggle.opening ? disclosureHold.current : null;
+      if (toggle.opening && !hold && followingRef.current && !endHeld()) {
+        hold = { pending: 0, rows: new Map() };
+        disclosureHold.current = hold;
+        setAnchorBottomRef?.current?.(false);
+        setFollowing(false);
+        scheduleScrollState(element);
+      }
+      const held = hold;
+      if (held) {
+        if (!held.rows.has(row)) held.rows.set(row, landing.seen);
+        held.pending += 1;
+      }
+      toggle.release = () => {
+        // Landed once the timeline has taken in the row's last size: a change it has not seen yet lands with the
+        // resize that brings it.
+        landing.released = true;
+        if (!row.isConnected || rowHeight(row) === landing.seen) togglesLanding.current.delete(landing);
+        if (held && disclosureHold.current === held) {
+          held.pending -= 1;
+          settleDisclosure(true);
+        }
+        if (viewport.current) scheduleScrollState(viewport.current);
+      };
+    };
+    element.addEventListener(TRANSCRIPT_DISCLOSURE_TOGGLE_EVENT, holdForToggle);
+    return () => element.removeEventListener(TRANSCRIPT_DISCLOSURE_TOGGLE_EVENT, holdForToggle);
+  }, [contentMounted, endHeld, scheduleScrollState, sessionKey, setAnchorBottomRef, settleDisclosure, viewport]);
+
   // A finger lift judges the scroll it ended; the judge is built after the
   // touch hook (it needs the finger), so the lift reaches it through a ref.
   const liftRef = useRef<() => void>(() => {});
@@ -378,21 +469,29 @@ export function useTranscriptFollow({
       const element = viewport.current;
       if (element) scheduleScrollState(element);
       if (was === nowHeld || !followingRef.current) return;
-      setAnchorBottomRef?.current?.(!nowHeld);
+      // Output that streamed under a held selection left the view above the end: the click that ends the selection
+      // moves nothing, so the view stays there with follow off. A view still at the end goes on following.
+      if (!nowHeld && element && !standsAtEnd(scrollMetrics(element))) {
+        stop('selection');
+        return;
+      }
+      setAnchorBottomRef?.current?.(!nowHeld, nowHeld);
       setFollowing(!nowHeld);
       if (!nowHeld) restore();
     },
-    [endHeld, restore, scheduleScrollState, setAnchorBottomRef, viewport]
+    [endHeld, restore, scheduleScrollState, setAnchorBottomRef, stop, viewport]
   );
   const resetSessionKey = useRef(sessionKey);
   useEffect(() => {
     if (resetSessionKey.current === sessionKey) return;
     resetSessionKey.current = sessionKey;
+    // A toggle still landing in the session left holds nothing in the one entered.
+    if (disclosureHold.current && followingRef.current) publish(true);
     cancelJumpPin();
     forgetWrites();
     clearReaderGesture();
     reseedBaselines(viewport.current);
-  }, [cancelJumpPin, clearReaderGesture, forgetWrites, reseedBaselines, sessionKey, viewport]);
+  }, [cancelJumpPin, clearReaderGesture, forgetWrites, publish, reseedBaselines, sessionKey, viewport]);
   const judge = useFollowScrollJudge({
     keptTop,
     viewport,
@@ -565,7 +664,14 @@ export function useTranscriptFollow({
   activeRef.current = active;
   settleAtEnd.current = () => {
     if (!activeRef.current) return false;
-    if (hasReaderScroll() || pressHeld() || pendingReaderPlace(pane, sessionKeyRef.current)) return true;
+    if (
+      hasReaderScroll() ||
+      pressHeld() ||
+      togglesLanding.current.size > 0 ||
+      pendingReaderPlace(pane, sessionKeyRef.current)
+    ) {
+      return true;
+    }
     rearm('end');
     // What streamed in while the reader's input ended is the end's now.
     scrollToBottom(false);
@@ -575,7 +681,14 @@ export function useTranscriptFollow({
     if (active && viewport.current) scheduleScrollState(viewport.current);
   }, [active, scheduleScrollState, viewport]);
 
-  useFollowContentObserver({ viewport, content, contentMounted, sessionKey, scheduleScrollState });
+  useFollowContentObserver({
+    viewport,
+    content,
+    contentMounted,
+    sessionKey,
+    scheduleScrollState,
+    onResize: contentResized,
+  });
   return {
     following,
     followingRef,

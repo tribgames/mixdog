@@ -44,7 +44,9 @@ export function modulesTree(modules, platform, arch) {
   for (const dir of CORE_READS.dirs) put(join(mixdog, dir, 'file.md'));
   put(join(modules, 'alpha/package.json'), JSON.stringify({ name: 'alpha', dependencies: { beta: '1' } }));
   put(join(modules, 'beta/package.json'), JSON.stringify({ name: 'beta' }));
-  // The desktop on Linux routes sharp to its WebAssembly build by name (desktopExtraRoots).
+  // Desktop main loads sharp directly from runtime.asar.unpacked/node_modules (desktopExtraRoots),
+  // and on Linux routes sharp to its WebAssembly build by name.
+  put(join(modules, 'sharp/package.json'), JSON.stringify({ name: 'sharp' }));
   if (platform === 'linux')
     put(join(modules, '@img/sharp-wasm32/package.json'), JSON.stringify({ name: '@img/sharp-wasm32' }));
   put(join(modules, CLOSURE_RECORD), JSON.stringify({ skippedOptional: [] }));

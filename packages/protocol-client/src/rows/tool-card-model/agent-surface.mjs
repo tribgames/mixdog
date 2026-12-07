@@ -1,6 +1,6 @@
 import { displayModelName } from '../tool-surface.mjs';
 import { titleWord } from '../tool-primitives.mjs';
-import { backgroundTaskFailureStatusLabel } from '../err-text.mjs';
+import { backgroundTaskFailureStatusParts } from '../err-text.mjs';
 import { parseTaskNotification } from '../../shared/task-notification-envelope.mjs';
 import { leadingResultBlock } from '../tool-status.mjs';
 
@@ -169,8 +169,12 @@ export function hasAgentResponseResult(value) {
   return envelopeHasResponseLine(text);
 }
 
+export function agentTerminalFailureInfo(status, isError, error = '') {
+  return isError && error ? backgroundTaskFailureStatusParts(status, error, { surface: 'agent' }) : null;
+}
+
 export function agentTerminalDetail(status, isError, elapsed, error = '') {
-  const failureDetail = isError && error ? backgroundTaskFailureStatusLabel(status, error, { surface: 'agent' }) : '';
+  const failureDetail = agentTerminalFailureInfo(status, isError, error)?.label ?? '';
   if (failureDetail) return failureDetail;
   const s = String(status || '').toLowerCase();
   let word = '';

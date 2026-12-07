@@ -12,8 +12,7 @@ import { useAgentRoom } from './agent-room-store';
 import { closeRoomTabs, resetConversation } from './agent-profile-actions';
 import { usePublishDockPanelActions } from './dock-panel-actions';
 import type { DockAction } from './pane-dock-chrome';
-import { showDesktopToast } from './desktop-toasts';
-import { errorMessageText } from './ErrorNotice';
+import { showLocalizedErrorToast } from './desktop-toasts';
 import { t } from './i18n';
 import { InitialSurface } from './InitialSurface';
 import { CompactSwitch } from './settings/capability-controls';
@@ -71,7 +70,7 @@ function useRoomPanelActions(room: DesktopAgentRoomSummary, leafId: string | und
       await window.mixdogDesktop?.agentRoomAction?.(action, args);
       return true;
     } catch (error) {
-      showDesktopToast(errorMessageText(error), 'error');
+      showLocalizedErrorToast(error);
       return false;
     } finally {
       setBusy(false);

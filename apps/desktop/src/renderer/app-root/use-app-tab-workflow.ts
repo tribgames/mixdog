@@ -7,6 +7,7 @@ import { useSideFileGuardOpeners } from './use-side-file-guard';
 import { bindAppFrameSideFileGuard } from './app-frame-side-file-guard';
 import { useAppTabActions } from './use-app-tab-actions';
 import { LAST_SESSION_KEY } from './use-app-task-lifecycle';
+import { getSessionTabMode } from '../session-tab-mode';
 import type { AppWorkspaceShell } from './use-app-workspace-shell';
 import type { AppNavigationShell } from './use-app-navigation-shell';
 import type { AppSessionLifecycle } from './use-app-session-lifecycle';
@@ -41,6 +42,19 @@ export function useAppTabWorkflow(
   const sessionAvailable = useStableEvent((sessionId: string) =>
     sessionStillExists(sessionId, nav.sessions, paneWorkspace.leaves)
   );
+  // Single tab: files and diffs open in the focused pane's side dock, when
+  // the layout gives panes one.
+  const singleTabLeaf = useStableEvent(() =>
+    getSessionTabMode() === 'single' && sideDocks.workbenchSideLayout.layout.right.length > 0
+      ? paneWorkspace.now().focusedLeafId
+      : ''
+  );
+  // Runs on a quick fix or a history step, after this render bound the guard.
+  const openInSingleTabDock = useStableEvent((project: string, rel: string, line?: number, accessToken?: string) => {
+    const leafId = singleTabLeaf();
+    if (leafId) sideFileGuardRef.current?.openFileInSideDock(leafId, project, rel, line, accessToken);
+    return Boolean(leafId);
+  });
 
   const {
     fileReveal,
@@ -55,6 +69,7 @@ export function useAppTabWorkflow(
     navigationHistory: nav.navigationHistory,
     openSession,
     sessionAvailable,
+    openInSideDock: openInSingleTabDock,
   });
   // Every main-tab open passes the side-file guard (bound below).
   const { sideFileGuardRef, openFileTab, openFileInSideDock, openPreviewToSide } =
@@ -87,6 +102,7 @@ export function useAppTabWorkflow(
     activeProjectPath,
     openQuickOpen: () => setQuickAccessMode('files'),
     sessions: nav.sessions,
+    singleTabLeaf,
   });
 
   const { focusPaneTypingSurface, navigateTab } = usePaneTabNavigation({
@@ -134,6 +150,7 @@ export function useAppTabWorkflow(
     handleFileDirty,
     confirmSideFileExit,
     openFileTabRaw,
+    singleTabLeaf,
   });
 
   return {

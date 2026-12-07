@@ -2,7 +2,7 @@ import type { WebContents } from 'electron';
 
 import type { EmulationSpec } from '../../../../../packages/protocol/src/index.ts';
 import { BROWSER_INPUT_WAIT_MS, browserTypingInput } from '../../shared/browser-input-policy';
-import type { DesktopBrowserPageControl, DesktopBrowserViewportConfig } from '../../shared/contract';
+import type { DesktopBrowserPageAction, DesktopBrowserViewportConfig } from '../../shared/contract';
 import type { BrowserCommand } from './host-types';
 import type { BrowserUrlPolicy } from './url-policy';
 
@@ -143,7 +143,7 @@ export function pendingSessionWork(
 /** How a queued human input competes with agent commands: releases must still
  *  finish an already-sent press, even after a slow command. Typing retains its
  *  order behind that input; only pointer gestures expire while queued. */
-export function browserLocalInputOptions(input: DesktopBrowserPageControl): {
+export function browserLocalInputOptions(input: DesktopBrowserPageAction): {
   takeover: boolean;
   dropIfBusy?: boolean;
   held?: boolean;

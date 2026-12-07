@@ -5,10 +5,7 @@ import { localizedFailureHeadline } from './transcript-failure-text';
 // them even though the failure classifier itself runs outside the renderer.
 const copy = new Map<string, () => string>([
   ['An attached image exceeds the provider limit.', () => t('An attached image exceeds the provider limit.')],
-  [
-    'Use smaller or fewer images, then try again.',
-    () => t('Use smaller or fewer images, then try again.'),
-  ],
+  ['Use smaller or fewer images, then try again.', () => t('Use smaller or fewer images, then try again.')],
   ['The request exceeds the size limit.', () => t('The request exceeds the size limit.')],
   [
     'Remove some attachments or shorten the message, then try again.',
@@ -29,10 +26,7 @@ const copy = new Map<string, () => string>([
   ['Try again.', () => t('Try again.')],
   ['The provider is busy right now.', () => t('The provider is busy right now.')],
   ['Try again in a moment, or switch to another model.', () => t('Try again in a moment, or switch to another model.')],
-  [
-    'The provider is temporarily limiting requests.',
-    () => t('The provider is temporarily limiting requests.'),
-  ],
+  ['The provider is temporarily limiting requests.', () => t('The provider is temporarily limiting requests.')],
   ['Try again in a moment.', () => t('Try again in a moment.')],
   ["This model isn't included in your plan.", () => t("This model isn't included in your plan.")],
   [
@@ -189,50 +183,6 @@ export function localizeToolSurfaceError(details: string): { summary: string; re
   return { summary: `${headline} (${TOOL_SURFACE_CODE})`, recovery, body: body.join('\n') };
 }
 
-const ROUTE_FALLBACK_REASONS = new Map<string, () => string>([
-  ['usage limit reached', () => t('usage limit reached')],
-  ['not included in the plan', () => t('not included in the plan')],
-  ['out of credits', () => t('out of credits')],
-  ['rate-limited', () => t('rate-limited')],
-  ['unavailable', () => t('unavailable')],
-  ['sign-in failed', () => t('sign-in failed')],
-  ['access denied', () => t('access denied')],
-  ['model not available', () => t('model not available')],
-  ['context too long', () => t('context too long')],
-]);
-const ROUTE_FALLBACK_NOTICE_RE = new RegExp(
-  `^(.+) (${[...ROUTE_FALLBACK_REASONS.keys()].join('|')}) — switched to (.+)\\.$`
-);
-
-/** The runtime's model-fallback notice (`<from> <reason> — switched to <to>.`)
- *  in the UI language; null for any other notice. */
-export function localizeRouteFallbackNotice(text: string): string | null {
-  const match = ROUTE_FALLBACK_NOTICE_RE.exec(text);
-  if (!match) return null;
-  const reason = ROUTE_FALLBACK_REASONS.get(match[2])?.() ?? match[2];
-  return t('{{from}} {{reason}} — switched to {{to}}.', { from: match[1], reason, to: match[3] });
-}
-
-const HEARTBEAT_BREAKER_NOTICE_RE =
-  /^Heartbeat: the Maintainer model gave (\d+) (unusable replies|failed calls) in a row, so heartbeat checks no longer ask it until (?:Mixdog|the app) restarts or its model changes\. Only failing routines wake Mixy meanwhile\.$/;
-
-/** The heartbeat's circuit-breaker warning (session-runtime/mixy-heartbeat.mjs,
- *  a notice in Mixy's chat) in the UI language; null for any other notice. */
-export function localizeHeartbeatBreakerNotice(text: string): string | null {
-  const match = HEARTBEAT_BREAKER_NOTICE_RE.exec(text);
-  if (!match) return null;
-  const failures = match[1];
-  return match[2] === 'unusable replies'
-    ? t(
-        'Heartbeat: the Maintainer model gave {{failures}} unusable replies in a row, so heartbeat checks no longer ask it until the app restarts or its model changes. Only failing routines wake Mixy meanwhile.',
-        { failures }
-      )
-    : t(
-        'Heartbeat: the Maintainer model gave {{failures}} failed calls in a row, so heartbeat checks no longer ask it until the app restarts or its model changes. Only failing routines wake Mixy meanwhile.',
-        { failures }
-      );
-}
-
 /** The next-step line of a described error, in the UI language. */
 export function localizeErrorRecovery(presentation: {
   recovery: string;
@@ -261,9 +211,7 @@ const DREAMINA_TRANSPARENT_OVER_LIMIT_RE =
 /** Dreamina's per-run credit-limit refusal (check_credit_limit / credit_limit_failure) in the UI language;
  *  null for any other failure. */
 export function localizeDreaminaCreditLimitError(details: string): { summary: string; recovery: string } | null {
-  const text = details
-    .replace(/^(?:Error invoking remote method ['"][^'"]+['"]:\s*)?(?:Error:\s*)?/i, '')
-    .trim();
+  const text = details.replace(/^(?:Error invoking remote method ['"][^'"]+['"]:\s*)?(?:Error:\s*)?/i, '').trim();
   const recovery = () => t('Raise the limit in Extensions → Connectors → Dreamina.');
   const withCost = DREAMINA_OVER_LIMIT_WITH_COST_RE.exec(text);
   if (withCost) {

@@ -4,7 +4,6 @@ import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 import puppeteer from 'puppeteer-core';
 import { DESKTOP_WORKSPACE_MIN_WIDTH } from '../shared/window-layout.ts';
-import { PANE_SIDE_DOCK_MIN_WIDTH, PANE_SIDE_DOCK_SHEET_FRAME_WIDTH } from './pane-side-dock-model.ts';
 import { SESSION_RAIL_GAP, SESSION_RAIL_MIN_WIDTH, sessionRailFit } from './session-rail-layout.ts';
 
 const resolveDir = fileURLToPath(new URL('.', import.meta.url));
@@ -253,14 +252,9 @@ test('the session panel stands right of the reading column: the conversation re-
 
   // The narrowest pane the layout shows it beside the conversation in: the conversation re-centres left of the
   // panel at its floor, and the scroller ends at the panel.
-  const pane = DESKTOP_WORKSPACE_MIN_WIDTH + PANE_SIDE_DOCK_SHEET_FRAME_WIDTH + PANE_SIDE_DOCK_MIN_WIDTH;
+  const pane = DESKTOP_WORKSPACE_MIN_WIDTH + SESSION_RAIL_GAP + SESSION_RAIL_MIN_WIDTH;
   const fit = sessionRailFit({ cellWidth: pane, railPref: 400 });
-  assert.deepEqual(fit, {
-    width: SESSION_RAIL_MIN_WIDTH,
-    reserve: SESSION_RAIL_MIN_WIDTH + SESSION_RAIL_GAP,
-    presentation: 'beside',
-    composerReserve: 0,
-  });
+  assert.deepEqual(fit, { width: SESSION_RAIL_MIN_WIDTH, reserve: SESSION_RAIL_MIN_WIDTH + SESSION_RAIL_GAP });
   const tight = await at(pane, fit.width, fit.reserve);
   near(tight.panel.right, tight.cell.right, "the panel on the pane's edge");
   near(tight.panel.bottom, tight.surface.bottom, "to the surface's bottom");

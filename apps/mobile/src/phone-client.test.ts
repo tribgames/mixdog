@@ -303,6 +303,11 @@ test('initialize refusal preserves which side is out of date without retrying', 
       REMOTE_TOOL_OUTPUT_DISPLAY,
       'the phone says what it shows of a tool output'
     );
+    assert.equal(
+      init.params.capabilities.approvalsInbox,
+      true,
+      'the phone is offered approvals of conversations it has not opened, as a desktop window is'
+    );
     await far.send({
       id: init.id,
       error: {

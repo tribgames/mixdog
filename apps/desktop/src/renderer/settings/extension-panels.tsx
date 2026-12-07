@@ -46,7 +46,14 @@ import {
   ExtensionSection,
   scopeOf,
 } from './extension-detail';
-import { McpEditorDialog, mcpRowDescription, mcpStatus, probeMcpAuth, withLiveMcpStatus } from './mcp-editor-dialog';
+import {
+  McpEditorDialog,
+  mcpErrorSummary,
+  mcpRowDescription,
+  mcpStatus,
+  probeMcpAuth,
+  withLiveMcpStatus,
+} from './mcp-editor-dialog';
 import { useMcpOAuthLogin } from './mcp-oauth-login';
 import { capabilityBlockedRemotely, manageOnHostNote } from './remote-capability-guard';
 
@@ -704,11 +711,14 @@ function PluginDetailDialog({
           })}
         </ExtensionNote>
       )}
-      {mcpProblems.map((problem) => (
-        <ExtensionNote key={problem} tone="danger">
-          {t('MCP problem: {{message}}', { message: problem })}
-        </ExtensionNote>
-      ))}
+      {mcpProblems.map((problem) => {
+        const summary = mcpErrorSummary(problem);
+        return (
+          <ExtensionNote key={problem} tone="danger" title={problem !== summary ? problem : undefined}>
+            {t('MCP problem: {{message}}', { message: summary })}
+          </ExtensionNote>
+        );
+      })}
       <ExtensionSection title={t('Contents')} count={contents}>
         {!pluginOn && servers.length > 0 && (
           <ExtensionNote>{t('Turn the plugin on to connect its MCP servers.')}</ExtensionNote>

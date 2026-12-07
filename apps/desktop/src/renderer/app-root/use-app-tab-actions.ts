@@ -6,7 +6,7 @@ import type { WorkspaceSelection, WorkspaceTab } from '../navigation';
 import { t } from '../i18n';
 import { isRemoteHostRenderer } from '../remote-ui-projection';
 import { isSshConnectionWindow } from '../desktop-connection';
-import { navigationKey, newBrowserSelection, newStudioSelection } from '../text-format';
+import { navigationKey, newBrowserSelection, newStudioSelection, newTerminalSelection } from '../text-format';
 import { onBrowserMainRequested, type BrowserMainRequest } from '../browser-main-request';
 import { canSplitPaneSize, paneActiveSelection, type PaneLeaf } from '../pane-layout';
 import type { usePaneWorkspace } from '../pane-workspace-state';
@@ -24,9 +24,10 @@ import {
 } from '../session-browser-policy';
 import { agentPoolStore } from '../agent-activity-model';
 import { moveChildSurfacePeek, recordChildSurfacePeek } from '../child-surface-peeks';
-import { activeSessionTerminalId } from '../session-terminal-tabs';
+import { activeSessionTerminalId, openSessionTerminalTab } from '../session-terminal-tabs';
 import type { DesktopSessionSummary } from '../../shared/contract';
-import { handleTerminalRunRequest, onTerminalRevealRequested } from '../terminal-command-request';
+import type { DesktopTerminalRunRequest } from '../../shared/terminal-command';
+import { handleTerminalRunRequest, onTerminalRevealRequested, requestTerminalFocus } from '../terminal-command-request';
 import { onVisualizeEmptied, onVisualizeRevealRequested } from '../visualize-store';
 import { useStableEvent } from '../use-stable-event';
 import { desktopFeatureEnabled } from '../desktop-feature-config';
@@ -51,6 +52,9 @@ interface UseAppTabActionsOptions {
     mode?: 'preview' | 'pinned'
   ) => void;
   openSession: (sessionId: string, force?: boolean, title?: string, replaceKey?: string) => Promise<void>;
+  /** Single-tab mode: the pane whose side dock diffs open in ('' or absent:
+   *  main tabs). */
+  singleTabLeaf?: () => string;
   activeProjectPath: string;
   /** Opens the project file search (quick open). */
   openQuickOpen: () => void;
@@ -68,6 +72,7 @@ export function useAppTabActions({
   sessionPaneSurfaces,
   openFileTab,
   openSession,
+  singleTabLeaf,
   activeProjectPath,
   openQuickOpen,
   sessions = [],
@@ -128,9 +133,22 @@ export function useAppTabActions({
     void prefetchTerminalPane().catch(() => {});
     const leaf = paneWorkspace.leaves.find((candidate) => candidate.id === leafId);
     const selection = leaf ? paneActiveSelection(leaf) : null;
-    if (selection?.kind !== 'session') return;
-    setSessionSideSurface(selection.id, 'terminal');
-    paneSideDocks.select(leafId, 'terminal');
+    if (selection?.kind === 'session') {
+      const created = openSessionTerminalTab(selection.id);
+      requestTerminalFocus(selection.id, created.id);
+      setSessionSideSurface(selection.id, 'terminal');
+      paneSideDocks.select(leafId, 'terminal');
+      return;
+    }
+    const cwd =
+      selection?.kind === 'file' || selection?.kind === 'diff' || selection?.kind === 'pull-request'
+        ? selection.project || activeProjectPath
+        : selection?.kind === 'terminal'
+          ? selection.cwd || activeProjectPath
+          : activeProjectPath;
+    const terminalSelection = newTerminalSelection(cwd);
+    requestTerminalFocus('', terminalSelection.id);
+    openUtilityTab(terminalSelection, t('Terminal'), leafId);
   };
 
   const sessionOwners = paneWorkspace.leaves.map((leaf) => {
@@ -163,7 +181,6 @@ export function useAppTabActions({
     paneWorkspace,
     paneSideDocks,
     sessionPaneSurfaces,
-    setSessionSideSurface,
     sessionOwners,
     ownerSources,
   });
@@ -173,6 +190,11 @@ export function useAppTabActions({
     if (!target) return;
     const cleanRel = target.rel;
     void prefetchDiffView().catch(() => {});
+    const dockLeafId = singleTabLeaf?.() ?? '';
+    if (dockLeafId) {
+      paneSideDocks.openDiff(dockLeafId, target.project, cleanRel, request);
+      return;
+    }
     const diffSelection: Extract<WorkspaceSelection, { kind: 'diff' }> = {
       kind: 'diff',
       ...target,
@@ -325,60 +347,55 @@ interface SessionSurfaceRevealOptions {
   paneWorkspace: ReturnType<typeof usePaneWorkspace>;
   paneSideDocks: ReturnType<typeof useAppSideDocks>['paneSideDocks'];
   sessionPaneSurfaces: ReturnType<typeof useSessionPaneSurfaces>;
-  setSessionSideSurface: (sessionId: string, surface: 'terminal' | 'browser') => void;
   sessionOwners: readonly { leafId: string; sessionId: string | null }[];
   ownerSources: () => SurfaceOwnerSources;
 }
 
-/** Terminal and visualize reveals the agent or a chat asks for: shown beside
- *  the pane that owns the session, or parked until one does. */
+/** User-initiated terminal reveals, silent agent terminal tab adoption, and
+ *  visualize reveals. Agent terminal runs never open or park the dock. */
 function useSessionSurfaceReveals({
   paneWorkspace,
   paneSideDocks,
   sessionPaneSurfaces,
-  setSessionSideSurface,
   sessionOwners,
   ownerSources,
 }: SessionSurfaceRevealOptions) {
-  /** `sessionId`'s terminal where its owner chain is on screen (a child's
-   *  terminal opens in the owner conversation's dock); false when none of
-   *  the chain is, the reveal then waiting for the user to return. */
-  const routeSessionTerminal = (sessionId: string, park: boolean): boolean => {
-    const chain = surfaceOwnerChain(sessionId, ownerSources());
-    const target = surfaceRevealTarget(sessionOwners, chain, paneWorkspace.focusedLeafId);
-    if (!target.leafId) {
-      if (park) setSessionSideSurface(sessionId, 'terminal');
-      return false;
-    }
-    sessionPaneSurfaces.showSessionSurface(target.sessionId, sessionId, 'terminal');
-    // The child's line goes where its terminal went (a deferred reveal moves it).
-    moveChildSurfacePeek(sessionId, 'terminal', target.sessionId);
-    paneSideDocks.select(target.leafId, 'terminal');
-    return true;
-  };
+  /** User-initiated reveal: show `sessionId`'s terminal in the dock of the
+   *  pane currently showing its owner chain. Never parks a reveal for later. */
   const revealSessionTerminal = useStableEvent((sessionId: string) => {
     void prefetchTerminalPane().catch(() => {});
-    const sources = ownerSources();
-    const chain = surfaceOwnerChain(sessionId, sources);
+    const chain = surfaceOwnerChain(sessionId, ownerSources());
     const target = surfaceRevealTarget(sessionOwners, chain, paneWorkspace.focusedLeafId);
-    const peekOwner = target.leafId ? target.sessionId : (chain.at(-1) ?? sessionId);
-    if (chain.length > 1 && peekOwner !== sessionId) {
-      recordChildSurfacePeek(peekOwner, {
-        childSessionId: sessionId,
-        childName: surfaceSessionName(sessionId, sources),
-        surface: 'terminal',
-        title: '',
-        tabId: activeSessionTerminalId(sessionId),
-        failed: '',
-        at: Date.now(),
-      });
-    }
-    sessionPaneSurfaces.queueDockReveal(sessionId, routeSessionTerminal(sessionId, true) ? null : 'terminal');
+    if (!target.leafId) return;
+    sessionPaneSurfaces.showSessionSurface(target.sessionId, sessionId, 'terminal');
+    moveChildSurfacePeek(sessionId, 'terminal', target.sessionId);
+    paneSideDocks.select(target.leafId, 'terminal');
   });
   useEffect(() => onTerminalRevealRequested(revealSessionTerminal), [revealSessionTerminal]);
-  // The agent's `terminal` run: main reveals the dock (and opens a tab when the
-  // session has none) through the same path as the Run button.
-  useEffect(() => window.mixdogDesktop?.onTerminalRunRequested?.(handleTerminalRunRequest), []);
+
+  // Agent `terminal` runs: adopt tabs quietly and record a sub-agent's
+  // "Terminal · View" peek line on its owner conversation without opening the
+  // dock, changing the selected surface/tab, or parking a reveal.
+  const observeTerminalRun = useStableEvent((request: DesktopTerminalRunRequest) => {
+    handleTerminalRunRequest(request);
+    if (!request.sessionId) return;
+    const sources = ownerSources();
+    const chain = surfaceOwnerChain(request.sessionId, sources);
+    if (chain.length <= 1) return;
+    const target = surfaceRevealTarget(sessionOwners, chain, paneWorkspace.focusedLeafId);
+    const peekOwner = target.leafId ? target.sessionId : (chain.at(-1) ?? request.sessionId);
+    if (peekOwner === request.sessionId) return;
+    recordChildSurfacePeek(peekOwner, {
+      childSessionId: request.sessionId,
+      childName: surfaceSessionName(request.sessionId, sources),
+      surface: 'terminal',
+      title: '',
+      tabId: request.terminalId || activeSessionTerminalId(request.sessionId),
+      failed: '',
+      at: Date.now(),
+    });
+  });
+  useEffect(() => window.mixdogDesktop?.onTerminalRunRequested?.(observeTerminalRun), [observeTerminalRun]);
 
   const revealSessionVisualize = useStableEvent((sessionId: string) => {
     sessionPaneSurfaces.setSessionPanelView(sessionId, 'visualize', { agent: true, front: true });
@@ -404,10 +421,6 @@ function useSessionSurfaceReveals({
   useEffect(() => {
     const pending = sessionPaneSurfaces.pendingDockReveals.current;
     for (const [sessionId, view] of [...pending]) {
-      if (view === 'terminal') {
-        if (routeSessionTerminal(sessionId, false)) pending.delete(sessionId);
-        continue;
-      }
       const { leafId } = browserSurfaceRevealPlan(sessionOwners, sessionId, paneWorkspace.focusedLeafId);
       if (!leafId) continue;
       pending.delete(sessionId);

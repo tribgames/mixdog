@@ -6,11 +6,9 @@ import { open, rename, rm } from 'node:fs/promises';
 import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { dirname, join, isAbsolute as pathIsAbsolute, resolve as resolvePath } from 'node:path';
-import { DESKTOP_IPC, type DesktopWorkspace } from '../shared/contract';
-import type { DesktopService } from './desktop-service-contract';
+import { DESKTOP_IPC } from '../shared/contract';
 import { createDialogFolderMemory } from './dialog-folder-memory';
 import type { IpcHandle as Handle } from './ipc';
-import { requiredWorkspaceFolders } from './ipc-workspace-folders';
 import { requiredSaveSource, sanitizedFileName } from './ipc-validation';
 import type { ConnectionKind } from './connections/contract';
 import { remotePickerRequired } from './connections/feature-gates';
@@ -23,7 +21,6 @@ interface FileDialogIpcOptions {
   /** A server (`ssh`) window: its folders live on the server, not this PC. */
   connectionKind?: ConnectionKind;
   dialog: Pick<Dialog, 'showOpenDialog'> & Partial<Pick<Dialog, 'showSaveDialog'>>;
-  host: Pick<DesktopService, 'addProject'>;
   handle: Handle;
   invokeDesktopOperation: <T>(method: string, args: unknown[]) => Promise<T>;
   nativeT: (key: string) => string;
@@ -87,7 +84,6 @@ export function registerFileDialogIpc({
   window,
   connectionKind = 'local',
   dialog,
-  host,
   handle,
   invokeDesktopOperation,
   nativeT,
@@ -172,37 +168,5 @@ export function registerFileDialogIpc({
     if (result.canceled || !result.filePaths.length) return null;
     remember(result.filePaths[0]);
     return describeLocalPaths(result.filePaths.map((file) => resolvePath(file)));
-  });
-  handle(DESKTOP_IPC.chooseWorkspace, async () => {
-    const result = await dialog.showOpenDialog(window, {
-      // User-facing product noun is Project; `.code-workspace` stays as the
-      // on-disk format name only.
-      title: nativeT('Open Project File'),
-      ...startIn(),
-      properties: ['openFile'],
-      filters: [{ name: nativeT('Project file'), extensions: ['code-workspace'] }],
-    });
-    const file = result.canceled ? '' : remember(result.filePaths[0] || '');
-    if (!file) return null;
-    const workspace = await invokeDesktopOperation<DesktopWorkspace>('readWorkspaceFile', [file]);
-    for (const folder of workspace.folders) await host.addProject(folder.path);
-    return workspace;
-  });
-  handle(DESKTOP_IPC.saveWorkspace, async (_event, workspaceFile, rawFolders) => {
-    const folders = requiredWorkspaceFolders(rawFolders);
-    let file = typeof workspaceFile === 'string' && workspaceFile.trim() ? resolvePath(workspaceFile) : '';
-    if (!file) {
-      if (typeof dialog.showSaveDialog !== 'function') {
-        throw new Error('The Project file save dialog is unavailable.');
-      }
-      const result = await dialog.showSaveDialog(window, {
-        title: nativeT('Save Project File As'),
-        ...startIn('project.code-workspace'),
-        filters: [{ name: nativeT('Project file'), extensions: ['code-workspace'] }],
-      });
-      if (result.canceled || !remember(result.filePath)) return null;
-      file = result.filePath;
-    }
-    return invokeDesktopOperation('writeWorkspaceFile', [file, folders]);
   });
 }

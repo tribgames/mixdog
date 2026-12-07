@@ -19,7 +19,7 @@ export function TerminalPeekLines({ items, sessionId }: { items: readonly Transc
     terminalCommandRequestsAvailable,
     terminalCommandRequestsAvailable
   );
-  const runs = desktopToolActivityTerminalRuns(items);
+  const runs = desktopToolActivityTerminalRuns(items, sessionId);
   if (!runs.length || !sessionId || sessionId === DRAFT_SESSION || !available) return null;
   return (
     <>

@@ -13,7 +13,7 @@ import {
   truncateSingleLine,
   truncateToolText,
 } from './tool-primitives.mjs';
-import { isCancelAction } from './tool-status.mjs';
+import { isCancelAction, toolResultTerminalStatus } from './tool-status.mjs';
 import { parseTaskNotification } from '../shared/task-notification-envelope.mjs';
 import { gitResultError, gitResultExitCode } from './tool-card-model/git-result.mjs';
 import { mediaResultSummary } from './tool-card-model/media-result.mjs';
@@ -44,16 +44,16 @@ const COUNT_KEYS = new Map(
 );
 
 const STATUS_KEYS = new Map(
-  ['Completed', 'Failed', 'Cancelled', 'Finished', 'Running', 'Queued', 'Pending', 'Timed out'].map((status) => [
-    status.toLowerCase(),
-    status,
-  ])
+  ['Completed', 'Failed', 'Cancelled', 'Finished', 'Running', 'Queued', 'Pending', 'Timed out', 'Interrupted'].map(
+    (status) => [status.toLowerCase(), status]
+  )
 );
 
 const STATUS_WORD_KEYS = [
   [/^(?:completed?|done|success|succeeded)$/, 'Completed'],
   [/^(?:failed?|error|killed)$/, 'Failed'],
   [/^(?:cancelled|canceled|cancel)$/, 'Cancelled'],
+  [/^outcome_unknown$/, 'Interrupted'],
   [/^(?:timeout|timed_out)$/, 'Timed out'],
   [/^(?:queued|running|pending|finished)$/, null],
 ];
@@ -726,6 +726,9 @@ export function summarizeToolResult(name, args, resultText, isError = false, tra
     }
     if (isError) return notification.error || notification.summary;
     return summarizeToolResult(name, args, notification.result, false, translate);
+  }
+  if (toolResultTerminalStatus(resultText) === 'outcome-unknown') {
+    return localizeStatus('outcome-unknown', translate);
   }
   if (isError) {
     // Errors surface the extracted cause so the collapsed card answers "why"

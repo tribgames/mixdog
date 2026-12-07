@@ -5,7 +5,12 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import i18n from './i18n';
 import { desktopToolActivityItemPresentation } from './transcript-tool-model.ts';
-import { outcomeUnknownPresentation, ToolRowOutcome, toolActivityOutcomeText } from './transcript-tool-ui.tsx';
+import {
+  outcomeUnknownPresentation,
+  ToolCard,
+  ToolRowOutcome,
+  toolActivityOutcomeText,
+} from './transcript-tool-ui.tsx';
 
 i18n.addResourceBundle(
   'ko',
@@ -301,6 +306,70 @@ test('a fetch that failed on its address reads the reason below it', () => {
     isError: true,
   });
   assert.equal(row.resultLabel, 'HTTP 500');
+});
+
+test("a tool row's reason is the tool's own text: no provider copy from an HTTP status or words", () => {
+  const fetch404 = present({
+    id: 'w',
+    name: 'web_fetch',
+    args: { url: 'https://x.example/a' },
+    result: 'Error: [https://x.example/a]',
+    rawResult: 'Error: [https://x.example/a]\n(error: HTTP 404)\nerrorCode: HTTP_ERROR',
+    isError: true,
+  });
+  assert.equal(fetch404.resultLabel, 'HTTP 404');
+  const ghApi = 'gh api: HTTP 404: Not Found (https://api.github.com/repos/a/b)';
+  const github = present({
+    id: 'g',
+    name: 'github',
+    args: { action: 'api' },
+    result: `Error: ${ghApi}`,
+    isError: true,
+  });
+  assert.equal(github.resultLabel, ghApi);
+  const limited = 'API rate limit exceeded for 203.0.113.7.';
+  const rate = present({
+    id: 'r',
+    name: 'github',
+    args: { action: 'issue.list' },
+    result: `Error: ${limited}`,
+    isError: true,
+  });
+  assert.equal(rate.resultLabel, limited);
+  const dns = 'curl: getaddrinfo ENOTFOUND example.com';
+  const shell = present({
+    id: 's',
+    name: 'shell',
+    args: { command: 'curl https://example.com' },
+    result: dns,
+    rawResult: `[exit code: 6]\n\n${dns}`,
+    exitErrorCount: 1,
+  });
+  assert.equal(shell.resultLabel, `Failed · ${dns}`);
+  const task = present({
+    id: 't',
+    name: 'shell',
+    args: { type: 'result', command: 'npm test', task_id: JOB },
+    result: `background task\ntask_id: ${JOB}\nstatus: failed\nerror: HTTP 404\n\n`,
+  });
+  assert.equal(task.resultLabel, 'Failed · HTTP 404');
+});
+
+test("an agent card's header failure reads its short reason, never the whole output", () => {
+  const html = renderToStaticMarkup(
+    React.createElement(ToolCard, {
+      item: {
+        kind: 'tool',
+        id: 'a',
+        name: 'agent',
+        args: { type: 'spawn', agent: 'worker', status: 'failed', error: 'worker crashed' },
+        rawResult: 'Error: worker crashed\n    at run (worker.mjs:10)\n    at main (worker.mjs:20)',
+        isError: true,
+        completedAt: 1,
+      },
+    })
+  );
+  assert.equal(/class="tool-state[^"]*"[^>]*>([^<]*)<\/span>/.exec(html)?.[1], 'Failed · worker crashed');
 });
 
 // ── each row names its action in the active language, once ────────────────

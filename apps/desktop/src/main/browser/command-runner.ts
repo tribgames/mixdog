@@ -1,5 +1,22 @@
-import type { createBrowserActionApproval } from './action-approval';
-import { pageHasPaymentEvidence } from './payment-evidence';
+import {
+  type ApprovedSequenceStepBinding,
+  enrichDomWithRefSnapshot,
+  inspectTargetOfStep,
+  PAYMENT_CHECK_FAILED,
+  paymentTargetsOfCommand,
+  stepIsImplicitSubmit,
+  stepProbesPayment,
+  type createBrowserActionApproval,
+} from './action-approval';
+import {
+  approvalInspectRefFunction,
+  inspectApprovalTargets,
+  parseInspectedDomFacts,
+  type StepDomFacts,
+} from './approval-inspect';
+import { captureBoundPageCardContext } from './approval-card-media';
+import type { DesktopBrowserPageIdentity } from '../../shared/contract';
+import { type PaymentEvidenceTarget, type PointFrameResolver, probePagePayment } from './payment-evidence';
 import { type createBrowserAutoSignIn, SAVED_SIGN_IN_DONE, SAVED_SIGN_IN_NEEDS_USER } from './auto-sign-in';
 import { browserActionHandler, type BrowserActionServices } from './actions';
 import { adoptResolvedTargets } from './actions/target';
@@ -52,6 +69,8 @@ interface BrowserCommandRunnerHost {
     ): Promise<void> | void;
     replyLine: ReturnType<typeof createBrowserLinkedSignIns>['replyLine'];
   };
+  /** Page title & favicon cache (host-page-identity.ts), for approval cards. */
+  pageIdentity?: { lookup(url: string): DesktopBrowserPageIdentity | null };
   /** Receives a sanitized diagnostic for a failure the reply carries on past. */
   onDiagnostic?: (event: string, data: Record<string, unknown>) => void;
 }
@@ -211,7 +230,338 @@ export function createBrowserCommandRunner(host: BrowserCommandRunnerHost) {
           });
     try {
       let approvedReceiver: string | undefined;
-      if (!command.internalStep) {
+      let approvedElementKey: string | undefined;
+      const evalInSession = (sessionId: string) => async (expression: string) => {
+        const response = await cdp.call<{
+          result?: { value?: unknown };
+          exceptionDetails?: unknown;
+        }>(guest, 'Runtime.evaluate', { expression, returnByValue: true }, signal, { sessionId });
+        if (response.exceptionDetails) throw new Error('child frame eval failed');
+        return response.result?.value;
+      };
+      const childEvaluators = () =>
+        [...state.for(guest).cdpSessions]
+          .filter(([, entry]) => entry.type === 'iframe')
+          .map(([sessionId]) => evalInSession(sessionId));
+      const quadBounds = (model?: { content?: number[]; border?: number[] }) => {
+        const quad = model?.content || model?.border;
+        if (!quad || quad.length < 8) return null;
+        const xs = [quad[0], quad[2], quad[4], quad[6]];
+        const ys = [quad[1], quad[3], quad[5], quad[7]];
+        if (![...xs, ...ys].every((n) => Number.isFinite(n))) return null;
+        return {
+          minX: Math.min(...xs),
+          minY: Math.min(...ys),
+          maxX: Math.max(...xs),
+          maxY: Math.max(...ys),
+        };
+      };
+      const frameOriginOffset = async (sessionId: string): Promise<{ x: number; y: number } | null> => {
+        const sessions = state.for(guest).cdpSessions;
+        let current: string | undefined = sessionId;
+        let ox = 0;
+        let oy = 0;
+        const seen = new Set<string>();
+        while (current && !seen.has(current)) {
+          seen.add(current);
+          const entry = sessions.get(current);
+          if (!entry?.frameId) return null;
+          const parent = entry.parentSessionId ? { sessionId: entry.parentSessionId } : undefined;
+          const owner = await cdp
+            .call<{ backendNodeId?: number }>(guest, 'DOM.getFrameOwner', { frameId: entry.frameId }, signal, parent)
+            .catch(() => null);
+          if (!owner || !Number.isFinite(owner.backendNodeId)) return null;
+          const box = await cdp
+            .call<{ model?: { content?: number[]; border?: number[] } }>(
+              guest,
+              'DOM.getBoxModel',
+              { backendNodeId: owner.backendNodeId },
+              signal,
+              parent
+            )
+            .catch(() => null);
+          const bounds = quadBounds(box?.model);
+          if (!bounds) return null;
+          ox += bounds.minX;
+          oy += bounds.minY;
+          current = entry.parentSessionId;
+        }
+        return { x: ox, y: oy };
+      };
+      const resolvePointFrame: PointFrameResolver = async (pt) => {
+        const sessions = state.for(guest).cdpSessions;
+        const iframes = [...sessions.entries()].filter(([, entry]) => entry.type === 'iframe' && entry.frameId);
+        if (!iframes.length || !Number.isFinite(pt.x) || !Number.isFinite(pt.y)) return null;
+        const hit = await cdp
+          .call<{ frameId?: string; backendNodeId?: number }>(
+            guest,
+            'DOM.getNodeForLocation',
+            { x: Math.round(pt.x), y: Math.round(pt.y), includeUserAgentShadowDOM: true },
+            signal
+          )
+          .catch(() => null);
+        let matchedSessionId = hit?.frameId
+          ? iframes.find(([, entry]) => entry.frameId === hit.frameId)?.[0]
+          : undefined;
+        if (!matchedSessionId && hit?.backendNodeId) {
+          const desc = await cdp
+            .call<{ node?: { frameId?: string; contentDocument?: { frameId?: string } } }>(
+              guest,
+              'DOM.describeNode',
+              { backendNodeId: hit.backendNodeId },
+              signal
+            )
+            .catch(() => null);
+          const fid = desc?.node?.contentDocument?.frameId || desc?.node?.frameId;
+          if (fid) matchedSessionId = iframes.find(([, entry]) => entry.frameId === fid)?.[0];
+        }
+        if (matchedSessionId) {
+          const offset = await frameOriginOffset(matchedSessionId);
+          if (offset) {
+            return {
+              evaluate: evalInSession(matchedSessionId),
+              point: { x: pt.x - offset.x, y: pt.y - offset.y },
+            };
+          }
+        }
+        for (const [sessionId, entry] of iframes) {
+          if (!entry.frameId) continue;
+          const parent = entry.parentSessionId ? { sessionId: entry.parentSessionId } : undefined;
+          const owner = await cdp
+            .call<{ backendNodeId?: number }>(guest, 'DOM.getFrameOwner', { frameId: entry.frameId }, signal, parent)
+            .catch(() => null);
+          if (!owner || !Number.isFinite(owner.backendNodeId)) continue;
+          const box = await cdp
+            .call<{ model?: { content?: number[]; border?: number[] } }>(
+              guest,
+              'DOM.getBoxModel',
+              { backendNodeId: owner.backendNodeId },
+              signal,
+              parent
+            )
+            .catch(() => null);
+          const bounds = quadBounds(box?.model);
+          if (!bounds) continue;
+          if (
+            hit?.backendNodeId === owner.backendNodeId ||
+            (pt.x >= bounds.minX && pt.x <= bounds.maxX && pt.y >= bounds.minY && pt.y <= bounds.maxY)
+          ) {
+            const offset = await frameOriginOffset(sessionId);
+            if (offset) {
+              return {
+                evaluate: evalInSession(sessionId),
+                point: { x: pt.x - offset.x, y: pt.y - offset.y },
+              };
+            }
+          }
+        }
+        return null;
+      };
+      const scalePoint = (pt: { x: number; y: number }) => {
+        const g = state.peek(guest)?.visualGrounding;
+        if (g && g.imageWidth > 0 && g.imageHeight > 0 && g.viewportWidth > 0 && g.viewportHeight > 0) {
+          return {
+            x: pt.x * (g.viewportWidth / g.imageWidth),
+            y: pt.y * (g.viewportHeight / g.imageHeight),
+          };
+        }
+        return pt;
+      };
+      const readPayment = (targets: PaymentEvidenceTarget[]) =>
+        probePagePayment(
+          (expression) => cdp.evaluate(guest, expression, signal),
+          targets.map((t) => ('point' in t ? { point: scalePoint(t.point) } : t)),
+          childEvaluators(),
+          (ref, declaration) => services.refActions.callRef<unknown>(guest, ref, declaration, [], signal),
+          resolvePointFrame
+        );
+      const inspectRefFn = approvalInspectRefFunction();
+      const enrichWithRefSet = (spec: { ref?: string }, dom: StepDomFacts | null): StepDomFacts | null => {
+        const refs = state.peek(guest)?.refSet;
+        if (!refs || !spec.ref) return dom;
+        const fp = refs.refs.get(spec.ref);
+        if (!fp) return dom;
+        return enrichDomWithRefSnapshot(fp, dom);
+      };
+      const inspectLiveTargets = async (targets: Parameters<typeof inspectApprovalTargets>[1]) => {
+        // Rule 4: ref-addressed targets are inspected directly in their exact frame/realm via callRef
+        // (the same node dispatch acts on); activeElement targets inspect live focus across frames.
+        const out: Array<StepDomFacts | null> = new Array(targets.length).fill(null);
+        const evalSpecs: Parameters<typeof inspectApprovalTargets>[1] = [];
+        const evalIndices: number[] = [];
+        for (let idx = 0; idx < targets.length; idx++) {
+          const spec = targets[idx];
+          if (spec.ref && typeof services.refActions?.callRef === 'function') {
+            try {
+              const raw = await services.refActions.callRef<unknown>(guest, spec.ref, inspectRefFn, [], signal);
+              out[idx] = enrichWithRefSet(spec, parseInspectedDomFacts(raw));
+            } catch {
+              out[idx] = enrichWithRefSet(spec, { resolved: false, unresolved: true });
+            }
+          } else if (spec.useActive || spec.point || spec.selector) {
+            let nextSpec = spec;
+            const g = spec.point ? state.peek(guest)?.visualGrounding : undefined;
+            if (
+              spec.point &&
+              g &&
+              g.imageWidth > 0 &&
+              g.imageHeight > 0 &&
+              g.viewportWidth > 0 &&
+              g.viewportHeight > 0
+            ) {
+              nextSpec = {
+                ...spec,
+                point: {
+                  x: spec.point.x * (g.viewportWidth / g.imageWidth),
+                  y: spec.point.y * (g.viewportHeight / g.imageHeight),
+                },
+              };
+            }
+            evalSpecs.push(nextSpec);
+            evalIndices.push(idx);
+          } else {
+            // Target could not be resolved by the dispatcher's own resolver -> mark unresolved so approval asks.
+            out[idx] = { resolved: false, unresolved: true };
+          }
+        }
+        if (evalSpecs.length) {
+          const inspected = await inspectApprovalTargets(
+            (expression) => cdp.evaluate(guest, expression, signal),
+            evalSpecs,
+            childEvaluators(),
+            resolvePointFrame
+          );
+          for (let i = 0; i < evalIndices.length; i++) {
+            out[evalIndices[i]] = inspected[i];
+          }
+        }
+        return out;
+      };
+      const preResolveApprovalTargets = async () => {
+        if (!services.targets?.resolveTargetRefs) return;
+        const shouldPreResolve = (step: { action?: unknown; submit?: unknown }) => {
+          const act = String(step.action ?? '')
+            .trim()
+            .toLowerCase();
+          return (
+            step.submit === true ||
+            act === 'click' ||
+            act === 'upload' ||
+            act === 'fill' ||
+            act === 'type' ||
+            act === 'select' ||
+            act === 'press'
+          );
+        };
+        if (action === 'sequence' && Array.isArray(command.steps) && command.steps.length) {
+          const hasExplicitRef = command.steps.some((step) => Boolean(step?.ref));
+          const targetSteps = command.steps
+            .map((step, idx) => ({ step, idx }))
+            .filter(({ step }) => !step?.ref && step?.target !== undefined && step?.target !== null);
+          if (!hasExplicitRef && targetSteps.length > 0 && command.steps.some((step) => shouldPreResolve(step))) {
+            try {
+              const resolved = await services.targets.resolveTargetRefs(
+                guest,
+                targetSteps.map(({ step }) => step.target),
+                signal
+              );
+              adoptResolvedTargets({ guest, services, refRecovery, effectBaseline }, resolved);
+              for (let i = 0; i < targetSteps.length; i++) {
+                targetSteps[i].step.ref = resolved[i].ref;
+              }
+            } catch {
+              // Unresolved target leaves ref empty so approval probes mark it unresolved and ask.
+            }
+          }
+          return;
+        }
+        if (action === 'fill' && Array.isArray(command.fields) && command.fields.length) {
+          const hasExplicitRef = command.fields.some((field) => Boolean(field?.ref));
+          const targetFields = command.fields.filter(
+            (field) => !field?.ref && field?.target !== undefined && field?.target !== null
+          );
+          if (!hasExplicitRef && targetFields.length === command.fields.length && command.submit === true) {
+            const resolved = await services.targets.resolveTargetRefs(
+              guest,
+              targetFields.map((field) => field.target),
+              signal
+            );
+            adoptResolvedTargets({ guest, services, refRecovery, effectBaseline }, resolved);
+            for (let i = 0; i < targetFields.length; i++) {
+              targetFields[i].ref = resolved[i].ref;
+            }
+          }
+          return;
+        }
+        if (
+          action !== 'upload' &&
+          !command.ref &&
+          command.target !== undefined &&
+          command.target !== null &&
+          shouldPreResolve(command)
+        ) {
+          const resolved = await services.targets.resolveTargetRefs(guest, [command.target], signal);
+          adoptResolvedTargets({ guest, services, refRecovery, effectBaseline }, resolved);
+          command.ref = resolved[0].ref;
+        }
+      };
+      const internalCmd = command as BrowserCommand & {
+        _approvedStepBinding?: ApprovedSequenceStepBinding;
+        _approvedStepKey?: string;
+        _approvedSequenceSteps?: Array<ApprovedSequenceStepBinding | null>;
+      };
+      const rawBinding = internalCmd._approvedStepBinding;
+      const approvedStepBinding: ApprovedSequenceStepBinding | undefined =
+        rawBinding && typeof rawBinding === 'object' ? rawBinding : undefined;
+      const approvedStepKey =
+        typeof internalCmd._approvedStepKey === 'string' ? String(internalCmd._approvedStepKey) : undefined;
+      delete internalCmd._approvedStepBinding;
+      delete internalCmd._approvedStepKey;
+      if (command.internalStep === true && (approvedStepBinding !== undefined || approvedStepKey !== undefined)) {
+        // A step whose target was not resolved when the person was asked (an empty
+        // key) binds no node: it was shown by what the command names.
+        const expectedKey = approvedStepBinding ? approvedStepBinding.key : approvedStepKey || '';
+        let liveDom: StepDomFacts | null = null;
+        if (!approvedStepBinding?.focusBound && expectedKey) {
+          const spec = inspectTargetOfStep(command);
+          if (!spec) throw new Error('Browser Use approval target changed; nothing was dispatched');
+          const [dom] = await inspectLiveTargets([spec]);
+          if (!dom?.resolved || (dom.elementKey || '') !== expectedKey) {
+            throw new Error('Browser Use approval target changed; nothing was dispatched');
+          }
+          liveDom = dom;
+        } else if (!approvedStepBinding?.focusBound) {
+          // A control an earlier step brought up had no node to check for
+          // payment when the person was asked: it is resolved and read now.
+          await preResolveApprovalTargets();
+          const spec = command.ref ? inspectTargetOfStep(command) : null;
+          if (spec) liveDom = (await inspectLiveTargets([spec]))[0] ?? null;
+        }
+        // Rule 5: re-evaluate payment before dispatching an approved sequence step.
+        const stepWithDom = { ...command, dom: liveDom };
+        if (approvedStepBinding && !approvedStepBinding.payment && stepProbesPayment(stepWithDom)) {
+          const targets: PaymentEvidenceTarget[] = approvedStepBinding.focusBound
+            ? [
+                stepIsImplicitSubmit(command)
+                  ? { focused: true as const }
+                  : { focused: true as const, implicitSubmit: false },
+              ]
+            : paymentTargetsOfCommand(stepWithDom);
+          const probe = targets.length ? await readPayment(targets) : { payment: false, failed: true };
+          if (probe.payment) {
+            throw new Error('Browser Use approval target changed; nothing was dispatched');
+          }
+          if (probe.failed) {
+            throw new Error(
+              command.unattended_run === true
+                ? PAYMENT_CHECK_FAILED
+                : 'Browser Use approval target changed; nothing was dispatched'
+            );
+          }
+        }
+        approvedElementKey = expectedKey || undefined;
+      } else {
+        await preResolveApprovalTargets();
         // An upload resolves its real target before the person is asked: a
         // `target` spec becomes the ref the handler will then use, and the
         // frame document that ref (or the open chooser) belongs to is bound.
@@ -223,6 +573,7 @@ export function createBrowserCommandRunner(host: BrowserCommandRunnerHost) {
           }
           return services.refActions.uploadReceiver(guest, command.ref ? String(command.ref) : undefined, signal);
         };
+        const initialDocumentId = browserDocumentId(state, guest);
         const approved = await approvals.approve(
           command,
           () => ({
@@ -232,9 +583,34 @@ export function createBrowserCommandRunner(host: BrowserCommandRunnerHost) {
           signal,
           action === 'upload' ? uploadReceiver : undefined,
           userWait,
-          () => pageHasPaymentEvidence((expression) => cdp.evaluate(guest, expression, signal))
+          readPayment,
+          inspectLiveTargets,
+          (targetBox, isPayment) =>
+            captureBoundPageCardContext({
+              guest,
+              background: targetIsBackground,
+              expectedDocumentId: initialDocumentId,
+              currentDocumentId: () => browserDocumentId(state, guest),
+              pageIdentity: host.pageIdentity,
+              captureScreenshot: services.screenshots.capture,
+              evaluateFrames: (expression, evalSignal) =>
+                typeof services.documents?.collect === 'function'
+                  ? services.documents.collect(guest, expression, evalSignal)
+                  : Promise.all([
+                      cdp.evaluate(guest, expression, evalSignal),
+                      ...childEvaluators().map((run) => run(expression)),
+                    ]),
+              payment: isPayment,
+              targetRect: targetBox?.rect,
+              viewport: targetBox?.viewport,
+              signal,
+            })
         );
         approvedReceiver = approved?.receiver;
+        approvedElementKey = approved?.elementKey;
+        if (approved?.approvedSequenceSteps) {
+          internalCmd._approvedSequenceSteps = approved.approvedSequenceSteps;
+        }
       }
       await host.linkedSignIn?.beforeAction(guest, action, command, signal);
       const result = await handler({
@@ -252,6 +628,7 @@ export function createBrowserCommandRunner(host: BrowserCommandRunnerHost) {
         actionSnapshot,
         services,
         approvedReceiver,
+        approvedElementKey,
       });
       // A page that asks for a sign-in the profile has a saved login for.
       // On `open` it runs first, so the reveal shows the page as it ends up.

@@ -16,7 +16,14 @@ import { ConnectorIcon } from '../connector-icon';
 import { type ConnectorSourceKind, detectConnectorSource, uniqueServerName } from '../connectors-model';
 import { errorMessage } from '../editor-pane-session-errors';
 import { applyGoogleOwnKey, parseGoogleClientJson, revertGoogleOwnKey } from '../google-own-key';
-import { caughtNotice, ErrorNotice, rawNotice, type ScreenNotice, screenNoticeProps } from '../ErrorNotice';
+import {
+  caughtNotice,
+  ErrorNotice,
+  rawNotice,
+  type ScreenNotice,
+  screenNoticeProps,
+  WordedError,
+} from '../ErrorNotice';
 import { t } from '../i18n';
 import { showDesktopToast, showErrorToast, showNoticeToast } from '../notifications';
 import { record } from '../record-utils';
@@ -29,7 +36,8 @@ import {
   ExtensionNote,
   ExtensionSection,
 } from './extension-detail';
-import { mcpErrorWording, mcpRowDescription, mcpStatus } from './mcp-editor-dialog';
+import { MCP_PROBE_NO_OAUTH, MCP_PROBE_UNREACHABLE } from '../../shared/mcp-error-codes';
+import { mcpErrorWording, mcpRowDescription, mcpStatus, probeMcpAuth } from './mcp-editor-dialog';
 import { PluginInfo } from './plugin-info';
 import { label, text, type PanelContext, type RecordValue as Row } from './capability-data';
 import { mcpReason } from './connector-rows';
@@ -60,12 +68,18 @@ export function GoogleOwnKeyDialog({
         showDesktopToast(done, 'success');
         onClose();
       })
-      .catch((reason) => setError(t(errorMessage(reason))))
+      .catch((reason) => setError(caughtNotice(reason)))
       .finally(() => setBusy(false));
   };
   const apply = (source: string) =>
     finish(async () => {
-      const added = await applyGoogleOwnKey(invokeCapability, parseGoogleClientJson(source), newAccountOf?.id);
+      let parsed: ReturnType<typeof parseGoogleClientJson>;
+      try {
+        parsed = parseGoogleClientJson(source);
+      } catch (reason) {
+        throw new WordedError(t(errorMessage(reason)));
+      }
+      const added = await applyGoogleOwnKey(invokeCapability, parsed, newAccountOf?.id);
       // The new account's server runs on the key now: its sign-in may start.
       if (added && newAccountOf) {
         connectCatalogConnector(newAccountOf, '', null, { server: added }).catch((reason) =>
@@ -387,6 +401,17 @@ export function CustomConnectorDialog({
         onClose();
         return;
       }
+      if (kind === 'mcp-url') {
+        // An address that cannot be reached, or answers 401 with no OAuth sign-in, is told here, before it is added and a
+        // sign-in it cannot finish is started. A server only slow to answer, or a host without the probe, is still added.
+        const probe = record(await probeMcpAuth(run, { type: 'http', url: detected.url }));
+        const code = typeof probe.errorCode === 'string' ? probe.errorCode : '';
+        if (code === MCP_PROBE_UNREACHABLE || code === MCP_PROBE_NO_OAUTH) {
+          const cause = { message: String(probe.error || ''), code };
+          setError({ summary: mcpErrorWording(cause) || t('Connection failed'), error: cause });
+          return;
+        }
+      }
       const name = uniqueServerName(detected.name, taken);
       const input =
         kind === 'mcp-url'
@@ -400,7 +425,7 @@ export function CustomConnectorDialog({
       else if (row?.connected === true) showDesktopToast(t('Connected to {{name}}', { name }), 'success');
       else if (row?.error) {
         const worded = mcpErrorWording(row.error);
-        if (worded) showDesktopToast(worded, 'error', { headline: true });
+        if (worded) showErrorToast(worded, row.error);
         else showErrorToast(t("Couldn't connect {{name}}.", { name }), row.error);
       }
     } catch (reason) {

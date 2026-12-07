@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import type {
   DesktopGitCliStatus,
   DesktopLibreOfficeStatus,
@@ -19,7 +20,10 @@ export function featureRequirement(id: BuiltInFeatureId): string {
   return '';
 }
 
-function localProviderFacts(status: RecordValue): Array<readonly [string, string]> {
+function localProviderFacts(
+  status: RecordValue,
+  renderRuntime?: (label: string) => ReactNode
+): Array<readonly [string, ReactNode]> {
   const runtime = record(status.runtime);
   const hardware = record(status.hardware);
   const gpus = Array.isArray(hardware.gpus) ? hardware.gpus.map(record) : [];
@@ -29,12 +33,12 @@ function localProviderFacts(status: RecordValue): Array<readonly [string, string
   const total = memory(gpu.memoryBytes);
   const models = Array.isArray(status.models) ? status.models.map(record) : [];
   const activeModel = models.find((entry) => entry.id === status.activeModel);
+  const runtimeLabel = [String(runtime.version || ''), fileSize(runtime.downloadBytes)].filter(Boolean).join(' · ');
   return [
     ['Engine', 'llama.cpp'],
-    [
-      runtime.installed ? 'Runtime' : 'Available runtime',
-      [String(runtime.version || ''), fileSize(runtime.downloadBytes)].filter(Boolean).join(' · '),
-    ],
+    runtime.installed
+      ? ['Runtime', renderRuntime ? renderRuntime(runtimeLabel) : runtimeLabel]
+      : ['Available runtime', runtimeLabel],
     ['Acceleration', String(runtime.backend || '')],
     ['Active model', String(activeModel?.name || '')],
     ['Context window', activeModel?.contextWindow ? String(activeModel.contextWindow) : ''],
@@ -83,8 +87,11 @@ export function BuiltInFeatureInfo({
   gitStatus,
   officeDependency,
   linux,
+  renderRuntime,
 }: {
   linux?: DesktopLinuxComputerReadiness;
+  /** Local Provider: the installed runtime's line, given its version label. */
+  renderRuntime?: (label: string) => ReactNode;
   state: {
     feature: BuiltInFeatureDefinition;
     ready: boolean;
@@ -102,7 +109,7 @@ export function BuiltInFeatureInfo({
   let dependency: DesktopGitCliStatus | DesktopLibreOfficeStatus | null = null;
   if (feature.id === 'git') dependency = gitStatus;
   else if (feature.id === 'office') dependency = officeDependency;
-  const facts: Array<readonly [string, string]> = [];
+  const facts: Array<readonly [string, ReactNode]> = [];
   if (feature.id === 'voice')
     facts.push(
       ['Engine', [String(info.engine || 'whisper.cpp'), String(info.runtimeVersion || '')].filter(Boolean).join(' · ')],
@@ -152,7 +159,7 @@ export function BuiltInFeatureInfo({
       ),
     ]);
   }
-  if (feature.id === 'localProvider') facts.push(...localProviderFacts(state.localProvider));
+  if (feature.id === 'localProvider') facts.push(...localProviderFacts(state.localProvider, renderRuntime));
   if (feature.id === 'autoEffort') {
     facts.push(
       // Mixdog's own judge, fine-tuned from the backbone calibration.json names.

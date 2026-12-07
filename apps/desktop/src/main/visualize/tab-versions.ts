@@ -52,6 +52,10 @@ export function createTabVersions(ctx: Pick<VisualizeServiceContext, 'versions' 
         tab.liveUnkept = true;
       }
     }
+    if (tab.liveUnkept || tab.historyFull) {
+      tab.thumbnail = undefined;
+      tab.thumbnailVersion = undefined;
+    }
     syncVersions(sessionId);
   }
 

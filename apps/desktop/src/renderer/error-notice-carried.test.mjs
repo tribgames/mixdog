@@ -52,6 +52,14 @@ test('ErrorNotice shows a carried error, summary and expanded details, without t
   }
 });
 
+test('a coded refusal that crosses twice still shows without the trailer', () => {
+  const refusal = Object.assign(new Error('MCP OAuth login failed, cancelled, or timed out'), {
+    code: 'MCP_LOGIN_NOT_COMPLETED',
+  });
+  const twice = bridged(bridged(refusal));
+  assert.equal(errorMessageText(twice), 'MCP OAuth login failed, cancelled, or timed out');
+});
+
 test('the helpers other surfaces call show a carried error without the trailer', () => {
   for (const error of [scheduleRefusal(), roomRefusal()]) {
     assert.doesNotMatch(errorMessageText(error), MARKER);

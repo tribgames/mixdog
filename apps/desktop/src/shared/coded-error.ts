@@ -6,13 +6,21 @@
 // on the message text.
 import { appendCodedTrailer, carriedErrorDetails, readCodedTrailer } from './error-trailer';
 import { fileErrorCode } from './file-error-codes';
+import { MCP_CODES, mcpErrorCode } from './mcp-error-codes';
 import { MEMORY_RUNTIME_CODES, memoryErrorCode } from './memory-error-codes';
 import { remoteErrorCode } from './remote-error-codes';
 import { ROOM_CODE_PARAMS, ROOM_CODES, roomErrorCode } from './room-error-codes';
 import { SCHEDULE_CODE_PARAMS, SCHEDULE_CODES, scheduleErrorCode } from './schedule-error-codes';
+import { VOICE_CODES, voiceErrorCode } from './voice-error-codes';
 
 /** The codes a page translates, so the only ones whose message carries a trailer. */
-const TRAILER_CODES: ReadonlySet<string> = new Set([...ROOM_CODES, ...SCHEDULE_CODES, ...MEMORY_RUNTIME_CODES]);
+const TRAILER_CODES: ReadonlySet<string> = new Set([
+  ...ROOM_CODES,
+  ...SCHEDULE_CODES,
+  ...MEMORY_RUNTIME_CODES,
+  ...VOICE_CODES,
+  ...MCP_CODES,
+]);
 
 /** The display params each code declares public; only these codes forward
  *  params, and only these names. Params travel in clear and nothing here
@@ -35,9 +43,17 @@ export function codedErrorParams(code: unknown, value: unknown): CodedErrorParam
   return Object.keys(params).length ? params : undefined;
 }
 
-/** The structured code an error carries (file, room, remote, schedule or memory runtime), or undefined. */
+/** The structured code an error carries (file, room, remote, schedule, memory runtime, voice or MCP), or undefined. */
 export function codedErrorCode(error: unknown): string | undefined {
-  return fileErrorCode(error) ?? roomErrorCode(error) ?? remoteErrorCode(error) ?? scheduleErrorCode(error) ?? memoryErrorCode(error);
+  return (
+    fileErrorCode(error) ??
+    roomErrorCode(error) ??
+    remoteErrorCode(error) ??
+    scheduleErrorCode(error) ??
+    memoryErrorCode(error) ??
+    voiceErrorCode(error) ??
+    mcpErrorCode(error)
+  );
 }
 
 /** The params an error carries in `details`, whitelisted. */
@@ -57,10 +73,12 @@ export function ipcErrorEnvelope(error: unknown): IpcErrorEnvelope | null {
   const code = codedErrorCode(error);
   if (!code) return null;
   const params = errorParams(error);
+  // An error that already crossed once carries its trailer: the envelope holds the bare message, so the page gets one.
+  const carried = readCodedTrailer(error, TRAILER_CODES);
   return {
     [IPC_ERROR_KEY]: {
       code,
-      message: error instanceof Error ? error.message : String(error),
+      message: carried ? carried.message : error instanceof Error ? error.message : String(error),
       ...(params ? { params } : {}),
     },
   };
@@ -88,7 +106,11 @@ export function ipcErrorFromEnvelope(value: unknown): (Error & { code: string; d
 export function displayErrorMessage(reason: unknown): string {
   const trailer = readCodedTrailer(reason, TRAILER_CODES);
   if (trailer) return trailer.message;
-  return reason instanceof Error ? reason.message : String(reason);
+  if (reason instanceof Error) return reason.message;
+  if (reason && typeof reason === 'object' && typeof (reason as { message?: unknown }).message === 'string') {
+    return (reason as { message: string }).message;
+  }
+  return String(reason);
 }
 
 /** `reason` as a page should display it: an Error with such a trailer becomes

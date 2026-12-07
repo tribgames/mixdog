@@ -20,6 +20,8 @@ function rig() {
       eventListeners.add(listener);
       return () => eventListeners.delete(listener);
     },
+    pendingServerRequests: () => [],
+    respond: () => {},
     store: {
       appFeed: () => ({ id: 'app', epoch: 'e1', seq: 1 }),
       section: (section, key) =>
@@ -39,6 +41,8 @@ function rig() {
     remoteBrowserTabListeners: listeners('tabs'),
     browserImportProgressListeners: listeners('import'),
     browserOpenListeners: listeners('open'),
+    browserApprovalListeners: listeners('approval'),
+    browserApprovals: new Map(),
     browserApprovalSessionIds: [],
     desktopNoticeListeners: listeners('notice'),
     fanOut: (set, value) => fanned.push([set.name, value]),

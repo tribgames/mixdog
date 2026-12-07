@@ -606,7 +606,10 @@ test('a price that could not be checked opens its reason by press and checks aga
   assert.equal(why.getAttribute('aria-label'), "Couldn't check cost");
   await act(async () => why.click());
   const popover = document.querySelector('.studio-price-popover');
-  assert.match(popover.textContent, /Dreamina did not answer\./);
+  assert.match(popover.textContent, /Couldn't check cost/);
+  assert.doesNotMatch(popover.textContent, /Dreamina did not answer\./);
+  await act(async () => popover.querySelector('[aria-expanded]').click());
+  assert.match(popover.querySelector('pre').textContent, /Dreamina did not answer\./);
   await act(async () => [...popover.querySelectorAll('button')].find((b) => b.textContent === 'Check again').click());
   assert.equal(rechecks, 1);
 });

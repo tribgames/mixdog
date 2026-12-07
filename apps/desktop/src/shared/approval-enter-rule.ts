@@ -40,6 +40,9 @@ function permissionScopesOf(approval: unknown): Record<string, unknown>[] {
 export function approvalAllowIsPointerOnly(approval: unknown): boolean {
   const request = recordOf(approval);
   if (!request) return false;
+  if (request.payment === true) {
+    return true;
+  }
   if (request.kind === 'connector') return true;
   const category = request.kind === 'outbound' ? String(recordOf(request.outbound)?.category || '') : '';
   if (category === 'payment' || category === 'delete') return true;
@@ -47,7 +50,7 @@ export function approvalAllowIsPointerOnly(approval: unknown): boolean {
   return String(request.name || '').toLowerCase() === 'office' && (action === 'rollback' || action === 'discard');
 }
 
-/** A bare Enter on this PC's card allows the approval once (its 한 번만 허용). */
+/** A bare Enter on this PC's card allows the approval once (its 이번만 허용). */
 export function approvalEnterAllowsOnce(approval: unknown): boolean {
   const request = recordOf(approval);
   if (!request || approvalAllowIsPointerOnly(request)) return false;
@@ -69,7 +72,7 @@ export function approveClickDecision(): ToolApprovalDecision {
   return { approved: true, response: 'approve' };
 }
 
-/** The decision the card's 한 번만 허용 (the one a bare Enter presses) sends for
+/** The decision the card's 이번만 허용 (the one a bare Enter presses) sends for
  *  this request, so a notification's Allow records the same answer: a
  *  permission's once option as its scope, an Office commit as 'approve', any
  *  other tool or outbound approval bare. Null where Enter does not allow once. */

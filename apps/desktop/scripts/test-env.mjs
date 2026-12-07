@@ -9,7 +9,8 @@ import { installBoundedAssertions } from './bounded-assert.mjs';
 // A fixture must never write diagnostic history into the signed-in app's store.
 // Each test process owns its directory, including when the caller set a live path.
 const TEST_DATA_PREFIX = 'mixdog-desktop-tests-';
-pruneStaleTempDirs([TEST_DATA_PREFIX]);
+// Under run-node-tests, tmpdir() is a fresh per-run scratch dir already pruned by the parent.
+if (process.env.MIXDOG_TEST_FRESH_TMP !== '1') pruneStaleTempDirs([TEST_DATA_PREFIX]);
 const testDataDir = mkdtempSync(join(tmpdir(), TEST_DATA_PREFIX));
 process.env.MIXDOG_DATA_DIR = testDataDir;
 // One directory per test process; without this every run left one behind.
@@ -83,6 +84,18 @@ registerHooks({
   },
 });
 
-const reactModule = await import('react');
-globalThis.React = reactModule.default ?? reactModule;
+// Avoid eagerly loading react in non-React tests; expose it lazily for classic JSX or bare globalThis.React reads.
+Object.defineProperty(globalThis, 'React', {
+  configurable: true,
+  enumerable: true,
+  get() {
+    const reactModule = reactRequire('react');
+    const value = reactModule?.default ?? reactModule;
+    Object.defineProperty(globalThis, 'React', { configurable: true, writable: true, enumerable: true, value });
+    return value;
+  },
+  set(value) {
+    Object.defineProperty(globalThis, 'React', { configurable: true, writable: true, enumerable: true, value });
+  },
+});
 installBoundedAssertions();

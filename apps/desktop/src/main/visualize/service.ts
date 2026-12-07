@@ -12,6 +12,7 @@ import type {
   VisualizeSessionState,
   VisualizeTabView,
 } from '../../shared/visualize';
+import { isOutsideNetworkUrl } from '../../shared/visualize-network-policy';
 import type { ActStepOutcome, VisualizeActStep } from './act-steps';
 import type { VisualizeServiceContext } from './context';
 import { createExportActions } from './export-actions';
@@ -54,6 +55,14 @@ export type VisualizeSessionReach = 'shown' | 'background' | 'hidden' | 'not-ope
 function visualizeOwnerNote(ownerSessionId: string): string {
   return `Shown in the side panel of session ${ownerSessionId} (the conversation this agent works for).`;
 }
+
+/** Outcome of a card thumbnail capture: a plain Buffer, null (unavailable now),
+ *  or a structured result carrying a typed privacy refusal or off-screen fallback.
+ *  `provisional`: the page was still loading or moving when pictured; a later capture replaces it. */
+export type VisualizeThumbnailResult =
+  | Buffer
+  | { png: Buffer | null; refused?: boolean; fallbackOffscreen?: boolean; provisional?: boolean }
+  | null;
 
 export interface VisualizeServiceDeps {
   /** False while no desktop window can show the panel. */
@@ -170,7 +179,7 @@ export interface VisualizeServiceDeps {
     tab: VisualizeTabView,
     targets: FileTarget[],
     signal: AbortSignal
-  ): Promise<Buffer | null>;
+  ): Promise<VisualizeThumbnailResult>;
   /** The same picture drawn without the panel (a turn's end, when the panel
    *  still shows what it showed before): `files` is the file behind each
    *  displayed pane. Null (or a rejection) when it cannot be drawn or must
@@ -180,7 +189,7 @@ export interface VisualizeServiceDeps {
     tab: VisualizeTabView,
     files: readonly string[],
     signal: AbortSignal
-  ): Promise<Buffer | null>;
+  ): Promise<VisualizeThumbnailResult>;
   /** The session's working directory, for reopening a closed tab from its
    *  chat card when this run never saw the session. */
   sessionCwd?(sessionId: string): Promise<string | null>;
@@ -464,14 +473,53 @@ export function createVisualizeService(deps: VisualizeServiceDeps) {
     reportConsole: problems.reportConsole,
     reportNavigation: problems.reportNavigation,
     /** A request of a displayed page's lease failed (`detail`: HTTP status or
-     *  network error): a missing local stylesheet, script, image or font. */
+     *  network error): a missing local or allowed external stylesheet, script,
+     *  image or font. */
     reportAssetFailure(url: string, detail: string, requester: RequesterFrame[]): void {
-      // Only a frame of the same lease may have made the request.
-      const lease = leasePrefixOf(url);
-      if (!lease || leases.ownerLease(requester) !== lease) return;
+      const owner = leases.ownerLease(requester);
+      if (!owner) return;
+      let target: URL;
+      let ownerUrl: URL;
+      try {
+        target = new URL(url);
+        ownerUrl = new URL(owner);
+      } catch {
+        return;
+      }
+      const sameHost = target.host === ownerUrl.host;
+      if (sameHost) {
+        // On the page server's host, only assets under the requester's own lease belong to it.
+        if (leasePrefixOf(url) !== owner) return;
+      } else if (!isOutsideNetworkUrl(target)) {
+        return;
+      }
+      const found = problems.paneOfUrl([owner]);
+      if (!found) return;
+      // Requests to the outside network while network is blocked are already recorded as `blocked-network`.
+      if (!sameHost && !found.tab.allowNetwork) return;
+      problems.recordPageProblem(found, { kind: 'asset-failed', message: `${url} (${detail})`, source: '', line: 0 });
+    },
+    /** A displayed pane reported ready: takes at most one ready-driven capture for its current revision. */
+    reportPaneReady(url: string): void {
       const found = problems.paneOfUrl([url]);
-      if (found)
-        problems.recordPageProblem(found, { kind: 'asset-failed', message: `${url} (${detail})`, source: '', line: 0 });
+      if (found) thumbnails.onTabReady(found.sessionId, found.tab, found.tab.revision);
+    },
+    /** A displayed tab finished loading or swapping its buffered frame(s) for
+     *  `revision`: takes at most one ready-driven capture for that revision. */
+    reportTabReady(sessionId: string, tabId: string, revision?: number): void {
+      const tab = sessions.get(sessionId)?.tabs.find((candidate) => candidate.id === tabId);
+      if (tab) thumbnails.onTabReady(sessionId, tab, revision ?? tab.revision);
+    },
+    /** Whether the renderer has already reported `revision` ready for `tabId`. */
+    isTabReady(sessionId: string, tabId: string, revision: number): boolean {
+      const tab = sessions.get(sessionId)?.tabs.find((candidate) => candidate.id === tabId);
+      return tab ? thumbnails.isReady(tab, revision) : false;
+    },
+    /** Resolves `true` once the renderer reports `revision` ready for `tabId`,
+     *  or `false` if the tab is gone, moves to another revision, or `signal` aborts. */
+    waitForTabReady(sessionId: string, tabId: string, revision: number, signal?: AbortSignal): Promise<boolean> {
+      const tab = sessions.get(sessionId)?.tabs.find((candidate) => candidate.id === tabId);
+      return tab ? thumbnails.waitForReady(tab, revision, signal) : Promise.resolve(false);
     },
     /** See `createLeaseGuard`. */
     guardNavigation: leases.guardNavigation,
@@ -509,6 +557,7 @@ export function createVisualizeService(deps: VisualizeServiceDeps) {
     },
     /** See `createPanelCommands`. */
     command: async (command: DesktopVisualizeTabCommand) => {
+      if (command.action === 'ready' && !sessions.has(command.sessionId)) return undefined;
       if (command.action === 'thumbnail') {
         const parked = await sessionParking.tryReadParkedThumbnail(command.sessionId, command.tabId, command.version);
         if (parked !== null) return parked;

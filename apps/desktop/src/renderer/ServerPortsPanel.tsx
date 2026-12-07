@@ -13,7 +13,7 @@ import {
   subscribeServerPorts,
 } from './connections-core-api';
 import { desktopConnection } from './desktop-connection';
-import { errorMessageText } from './ErrorNotice';
+import { errorMessageText, errorSummary } from './ErrorNotice';
 import { t } from './i18n';
 import { SidebarPanelAction } from './session-sidebar-sections';
 import { emptyStateHost } from './empty-state-host';
@@ -26,13 +26,16 @@ const EMPTY_VIEW: DesktopServerPortsView = { detected: null, forwards: [], sugge
 function serverPortErrorText(reason: unknown): string {
   const message = errorMessageText(reason).replace(/^\w*Error:\s*/, '');
   const code = message.match(/^([a-z-]+):\s*/)?.[1] ?? '';
-  const port = message.match(/\b(\d{1,5})\b/)?.[1] ?? '';
+  // The port the core names first in its sentence; none when no port on this PC was free at all.
+  const port = message.match(/^[a-z-]+:\s*Port (\d{1,5})\b/)?.[1] ?? '';
   if (code === 'port-privileged') return t('Ports below 1024 on this PC are not used for forwarding.');
-  if (code === 'port-busy') return t('Port {{port}} on this PC is already in use.', { port });
+  if (code === 'port-busy') {
+    return port ? t('Port {{port}} on this PC is already in use.', { port }) : t('No free port on this PC.');
+  }
   if (code === 'port-invalid') return t('Enter a port between 1 and 65535.');
   if (code === 'port-not-active') return t('This port is not forwarded right now.');
   if (code === 'ssh-unsupported') return t('Port forwarding is only available in server windows.');
-  return code ? message.slice(code.length + 1).trim() : message;
+  return errorSummary(code ? message.slice(code.length + 1).trim() : reason);
 }
 
 function forwardStatusText(forward: DesktopPortForward): string {
@@ -75,9 +78,15 @@ function useServerPorts(active: boolean, down: boolean) {
   return { view, scan, scanning };
 }
 
-function ForwardRow({ forward, onError }: { forward: DesktopPortForward; onError(message: string): void }) {
+type PortError = { text: string; raw: string };
+
+function serverPortError(reason: unknown): PortError {
+  return { text: serverPortErrorText(reason), raw: errorMessageText(reason) };
+}
+
+function ForwardRow({ forward, onError }: { forward: DesktopPortForward; onError(error: PortError): void }) {
   const act = (run: () => Promise<unknown> | undefined) => {
-    void Promise.resolve(run()).catch((reason: unknown) => onError(serverPortErrorText(reason)));
+    void Promise.resolve(run()).catch((reason: unknown) => onError(serverPortError(reason)));
   };
   return (
     <div className="conn-row server-port-row server-port-row--forward" data-status={forward.status}>
@@ -199,7 +208,12 @@ function DetectedList({
   forwarded: Set<number>;
   onForward(port: number): void;
 }) {
-  if (view.scanError) return <p className="conn-field-msg conn-field-msg--error">{view.scanError}</p>;
+  if (view.scanError)
+    return (
+      <p className="conn-field-msg conn-field-msg--error" title={errorMessageText(view.scanError) || undefined}>
+        {errorSummary(view.scanError)}
+      </p>
+    );
   if (!view.detected)
     return (
       <p className="conn-empty mx-empty-state" ref={emptyStateHost}>
@@ -224,17 +238,17 @@ function DetectedList({
 function ManualForwardForm({ onDone }: { onDone(): void }) {
   const [remote, setRemote] = useState('');
   const [local, setLocal] = useState('');
-  const [error, setError] = useState('');
+  const [error, setError] = useState<PortError | null>(null);
   const [busy, setBusy] = useState(false);
   const submit = (event: FormEvent) => {
     event.preventDefault();
     const remotePort = Number(remote);
     const localPort = local.trim() ? Number(local) : null;
     setBusy(true);
-    setError('');
+    setError(null);
     void Promise.resolve(forwardServerPort(remotePort, localPort))
       .then(() => onDone())
-      .catch((reason: unknown) => setError(serverPortErrorText(reason)))
+      .catch((reason: unknown) => setError(serverPortError(reason)))
       .finally(() => setBusy(false));
   };
   return (
@@ -261,7 +275,14 @@ function ManualForwardForm({ onDone }: { onDone(): void }) {
           placeholder={remote || t('Same as the server')}
         />
       </label>
-      {error && <p className="conn-field-msg conn-field-msg--error">{error}</p>}
+      {error && (
+        <p
+          className="conn-field-msg conn-field-msg--error"
+          title={error.raw && error.raw !== error.text ? error.raw : undefined}
+        >
+          {error.text}
+        </p>
+      )}
       <div className="conn-toolbar">
         <button type="button" className="conn-btn conn-btn--sm" onClick={onDone}>
           {t('Cancel')}
@@ -278,17 +299,17 @@ export function ServerPortsPanel({ active }: { active: boolean }) {
   const link = useConnectionLink();
   const down = isConnectionDown(link);
   const { view, scan, scanning } = useServerPorts(active, down);
-  const [error, setError] = useState('');
+  const [error, setError] = useState<PortError | null>(null);
   const [adding, setAdding] = useState(false);
   const serverName = desktopConnection()?.name ?? '';
   const forwarded = new Set(view.forwards.map((forward) => forward.remotePort));
   const forward = (port: number) => {
-    setError('');
-    void Promise.resolve(forwardServerPort(port)).catch((reason: unknown) => setError(serverPortErrorText(reason)));
+    setError(null);
+    void Promise.resolve(forwardServerPort(port)).catch((reason: unknown) => setError(serverPortError(reason)));
   };
   const dismiss = (port: number) => {
-    setError('');
-    void Promise.resolve(dismissServerPort(port)).catch((reason: unknown) => setError(serverPortErrorText(reason)));
+    setError(null);
+    void Promise.resolve(dismissServerPort(port)).catch((reason: unknown) => setError(serverPortError(reason)));
   };
   const detected = view.detected ?? [];
   return (
@@ -305,8 +326,12 @@ export function ServerPortsPanel({ active }: { active: boolean }) {
       {down && <p className="conn-note">{t('Ports are checked again once the server is connected.')}</p>}
       {adding && <ManualForwardForm onDone={() => setAdding(false)} />}
       {error && (
-        <p className="conn-field-msg conn-field-msg--error" role="alert">
-          {error}
+        <p
+          className="conn-field-msg conn-field-msg--error"
+          role="alert"
+          title={error.raw && error.raw !== error.text ? error.raw : undefined}
+        >
+          {error.text}
         </p>
       )}
       {view.suggested.length > 0 && (

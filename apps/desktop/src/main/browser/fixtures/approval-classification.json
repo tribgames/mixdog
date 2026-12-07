@@ -38,7 +38,9 @@
       "paymentEvidence": false,
       "expect": {
         "outcome": "ask",
-        "kinds": ["post"],
+        "kinds": [
+          "post"
+        ],
         "payment": false
       }
     },
@@ -54,7 +56,9 @@
       "paymentEvidence": false,
       "expect": {
         "outcome": "ask",
-        "kinds": ["post"],
+        "kinds": [
+          "post"
+        ],
         "payment": false
       }
     },
@@ -84,12 +88,14 @@
       "paymentEvidence": false,
       "expect": {
         "outcome": "ask",
-        "kinds": ["post"],
+        "kinds": [
+          "post"
+        ],
         "payment": false
       }
     },
     {
-      "name": "reply asks as post",
+      "name": "reply asks as post (conservative send words)",
       "policy": {},
       "command": {
         "action": "click",
@@ -100,12 +106,14 @@
       "paymentEvidence": false,
       "expect": {
         "outcome": "ask",
-        "kinds": ["post"],
+        "kinds": [
+          "post"
+        ],
         "payment": false
       }
     },
     {
-      "name": "comment asks as post",
+      "name": "comment asks as post (conservative send words)",
       "policy": {},
       "command": {
         "action": "click",
@@ -116,8 +124,131 @@
       "paymentEvidence": false,
       "expect": {
         "outcome": "ask",
-        "kinds": ["post"],
+        "kinds": [
+          "post"
+        ],
         "payment": false
+      }
+    },
+    {
+      "name": "New post without positive opener DOM evidence still asks as post",
+      "policy": {},
+      "command": {
+        "action": "click",
+        "target": {
+          "name": "New post"
+        }
+      },
+      "paymentEvidence": false,
+      "expect": {
+        "outcome": "ask",
+        "kinds": [
+          "post"
+        ],
+        "payment": false
+      }
+    },
+    {
+      "name": "a confirmed popup or expander opener named Post still asks as post (opener exemption never applies to send words)",
+      "policy": {},
+      "command": {
+        "action": "click",
+        "target": {
+          "name": "Post"
+        },
+        "dom": {
+          "resolved": true
+        }
+      },
+      "paymentEvidence": false,
+      "expect": {
+        "outcome": "ask",
+        "kinds": [
+          "post"
+        ],
+        "payment": false
+      }
+    },
+    {
+      "name": "a real navigating http(s) link named Send still asks as post",
+      "policy": {},
+      "command": {
+        "action": "click",
+        "target": {
+          "role": "link",
+          "name": "Send"
+        },
+        "dom": {
+          "resolved": true,
+          "isNavigatingLink": true
+        }
+      },
+      "paymentEvidence": false,
+      "expect": {
+        "outcome": "ask",
+        "kinds": [
+          "post"
+        ],
+        "payment": false
+      }
+    },
+    {
+      "name": "a link named Send without positive navigating-link proof asks as post",
+      "policy": {},
+      "command": {
+        "action": "click",
+        "target": {
+          "role": "link",
+          "name": "Send"
+        }
+      },
+      "paymentEvidence": false,
+      "expect": {
+        "outcome": "ask",
+        "kinds": [
+          "post"
+        ],
+        "payment": false
+      }
+    },
+    {
+      "name": "an unresolved non-send click target does not ask when payment is clear",
+      "policy": {},
+      "command": {
+        "action": "click",
+        "target": {
+          "name": "Open menu"
+        },
+        "dom": {
+          "resolved": false,
+          "unresolved": true
+        }
+      },
+      "paymentEvidence": false,
+      "expect": {
+        "outcome": "none"
+      }
+    },
+    {
+      "name": "a native DOM submit button asks as submit regardless of label language",
+      "policy": {},
+      "command": {
+        "action": "click",
+        "dom": {
+          "resolved": true,
+          "label": "제출",
+          "text": "제출",
+          "isSubmitControl": true
+        }
+      },
+      "paymentEvidence": false,
+      "expect": {
+        "outcome": "ask",
+        "kinds": [
+          "submit"
+        ],
+        "payment": false,
+        "target": "제출"
       }
     },
     {
@@ -132,7 +263,9 @@
       "paymentEvidence": false,
       "expect": {
         "outcome": "ask",
-        "kinds": ["post"],
+        "kinds": [
+          "post"
+        ],
         "payment": false
       }
     },
@@ -172,7 +305,9 @@
       "paymentEvidence": false,
       "expect": {
         "outcome": "ask",
-        "kinds": ["submit"],
+        "kinds": [
+          "submit"
+        ],
         "payment": false
       }
     },
@@ -186,12 +321,14 @@
       "paymentEvidence": false,
       "expect": {
         "outcome": "ask",
-        "kinds": ["submit"],
+        "kinds": [
+          "submit"
+        ],
         "payment": false
       }
     },
     {
-      "name": "pressing Enter asks as submit",
+      "name": "plain Enter with no DOM proof asks as submit",
       "policy": {},
       "command": {
         "action": "press",
@@ -200,7 +337,261 @@
       "paymentEvidence": false,
       "expect": {
         "outcome": "ask",
-        "kinds": ["submit"],
+        "kinds": [
+          "submit"
+        ],
+        "payment": false
+      }
+    },
+    {
+      "name": "pressing Enter always asks as submit (no cannotSendOnEnter exemption)",
+      "policy": {},
+      "command": {
+        "action": "press",
+        "key": "Enter",
+        "dom": {
+          "resolved": true,
+          "role": "textarea"
+        }
+      },
+      "paymentEvidence": false,
+      "expect": {
+        "outcome": "ask",
+        "kinds": [
+          "submit"
+        ],
+        "payment": false
+      }
+    },
+    {
+      "name": "pressing Ctrl+Enter chord asks as submit",
+      "policy": {},
+      "command": {
+        "action": "press",
+        "key": "Ctrl+Enter",
+        "dom": {
+          "resolved": true,
+          "role": "textarea"
+        }
+      },
+      "paymentEvidence": false,
+      "expect": {
+        "outcome": "ask",
+        "kinds": [
+          "submit"
+        ],
+        "payment": false
+      }
+    },
+    {
+      "name": "typing text with a newline asks as submit",
+      "policy": {},
+      "command": {
+        "action": "type",
+        "text": "hello\n",
+        "dom": {
+          "resolved": true,
+          "role": "textbox",
+          "nonSecret": true,
+          "label": "Message"
+        }
+      },
+      "paymentEvidence": false,
+      "expect": {
+        "outcome": "ask",
+        "kinds": [
+          "submit"
+        ],
+        "payment": false
+      }
+    },
+    {
+      "name": "a button-like non-send click probes payment and stays silent when clear",
+      "policy": {},
+      "command": {
+        "action": "click",
+        "target": {
+          "name": "Continue"
+        },
+        "dom": {
+          "resolved": true,
+          "text": "Continue",
+          "isButtonLike": true
+        }
+      },
+      "paymentEvidence": false,
+      "expect": {
+        "outcome": "none"
+      }
+    },
+    {
+      "name": "a button-like non-send click asks with payment wording when payment is certain",
+      "policy": {},
+      "command": {
+        "action": "click",
+        "target": {
+          "name": "Continue"
+        },
+        "dom": {
+          "resolved": true,
+          "text": "Continue",
+          "isButtonLike": true
+        }
+      },
+      "paymentEvidence": true,
+      "expect": {
+        "outcome": "ask",
+        "kinds": [
+          "post"
+        ],
+        "payment": true
+      }
+    },
+    {
+      "name": "fill with top-level sensitive flag masks every entry in fields batch even when DOM says nonSecret",
+      "policy": {},
+      "command": {
+        "action": "fill",
+        "submit": true,
+        "sensitive": true,
+        "fields": [
+          {
+            "target": {
+              "name": "Code 1"
+            },
+            "text": "1234",
+            "dom": {
+              "resolved": true,
+              "nonSecret": true,
+              "label": "Code 1"
+            }
+          },
+          {
+            "target": {
+              "name": "Code 2"
+            },
+            "text": "5678",
+            "dom": {
+              "resolved": true,
+              "nonSecret": true,
+              "label": "Code 2"
+            }
+          }
+        ]
+      },
+      "paymentEvidence": false,
+      "expect": {
+        "outcome": "ask",
+        "kinds": [
+          "submit"
+        ],
+        "payment": false,
+        "detailsExcludes": [
+          "1234",
+          "5678"
+        ],
+        "steps": [
+          {
+            "verb": "fill",
+            "label": "Code 1",
+            "fallback": "field",
+            "value": "••••",
+            "masked": true
+          },
+          {
+            "verb": "fill",
+            "label": "Code 2",
+            "fallback": "field",
+            "value": "••••",
+            "masked": true
+          }
+        ]
+      }
+    },
+    {
+      "name": "code-point truncation keeps multi-byte emoji intact identically on both sides",
+      "policy": {},
+      "command": {
+        "action": "fill",
+        "submit": true,
+        "text": "🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀",
+        "dom": {
+          "resolved": true,
+          "nonSecret": true,
+          "label": "Bio"
+        }
+      },
+      "paymentEvidence": false,
+      "expect": {
+        "outcome": "ask",
+        "kinds": [
+          "submit"
+        ],
+        "payment": false,
+        "steps": [
+          {
+            "verb": "fill",
+            "label": "Bio",
+            "fallback": "field",
+            "value": "🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀…",
+            "submit": true
+          }
+        ]
+      }
+    },
+    {
+      "name": "pressing Enter inside an iframe asks as submit even if cannotSendOnEnter were set",
+      "policy": {},
+      "command": {
+        "action": "press",
+        "key": "Enter",
+        "dom": {
+          "resolved": false,
+          "inIframe": true,
+          "cannotSendOnEnter": true
+        }
+      },
+      "paymentEvidence": false,
+      "expect": {
+        "outcome": "ask",
+        "kinds": [
+          "submit"
+        ],
+        "payment": false,
+        "receiverUnconfirmed": true
+      }
+    },
+    {
+      "name": "pressing Enter in a submitting form asks as submit",
+      "policy": {},
+      "command": {
+        "action": "press",
+        "key": "Enter",
+        "dom": {}
+      },
+      "paymentEvidence": false,
+      "expect": {
+        "outcome": "ask",
+        "kinds": [
+          "submit"
+        ],
+        "payment": false
+      }
+    },
+    {
+      "name": "pressing Enter in a search control asks as submit",
+      "policy": {},
+      "command": {
+        "action": "press",
+        "key": "Enter",
+        "dom": {}
+      },
+      "paymentEvidence": false,
+      "expect": {
+        "outcome": "ask",
+        "kinds": [
+          "submit"
+        ],
         "payment": false
       }
     },
@@ -209,12 +600,15 @@
       "policy": {},
       "command": {
         "action": "press",
-        "key": "ENTER"
+        "key": "ENTER",
+        "dom": {}
       },
       "paymentEvidence": false,
       "expect": {
         "outcome": "ask",
-        "kinds": ["submit"],
+        "kinds": [
+          "submit"
+        ],
         "payment": false
       }
     },
@@ -223,7 +617,8 @@
       "policy": {},
       "command": {
         "action": "press",
-        "key": "Tab"
+        "key": "Tab",
+        "dom": {}
       },
       "paymentEvidence": false,
       "expect": {
@@ -244,14 +639,17 @@
           },
           {
             "action": "press",
-            "key": "Enter"
+            "key": "Enter",
+            "dom": {}
           }
         ]
       },
       "paymentEvidence": false,
       "expect": {
         "outcome": "ask",
-        "kinds": ["submit"],
+        "kinds": [
+          "submit"
+        ],
         "payment": false
       }
     },
@@ -272,7 +670,9 @@
       "paymentEvidence": false,
       "expect": {
         "outcome": "ask",
-        "kinds": ["post"],
+        "kinds": [
+          "post"
+        ],
         "payment": false
       }
     },
@@ -303,7 +703,10 @@
       "paymentEvidence": false,
       "expect": {
         "outcome": "ask",
-        "kinds": ["post", "submit"],
+        "kinds": [
+          "post",
+          "submit"
+        ],
         "payment": false
       }
     },
@@ -340,7 +743,9 @@
       "paymentEvidence": false,
       "expect": {
         "outcome": "ask",
-        "kinds": ["upload"],
+        "kinds": [
+          "upload"
+        ],
         "payment": false
       }
     },
@@ -351,7 +756,8 @@
       },
       "command": {
         "action": "press",
-        "key": "Enter"
+        "key": "Enter",
+        "dom": {}
       },
       "paymentEvidence": false,
       "expect": {
@@ -399,7 +805,9 @@
       "paymentEvidence": false,
       "expect": {
         "outcome": "ask",
-        "kinds": ["confirm"],
+        "kinds": [
+          "confirm"
+        ],
         "payment": false
       }
     },
@@ -432,7 +840,9 @@
       "paymentEvidence": false,
       "expect": {
         "outcome": "ask",
-        "kinds": ["confirm"],
+        "kinds": [
+          "confirm"
+        ],
         "payment": false
       }
     },
@@ -447,7 +857,9 @@
       "paymentEvidence": false,
       "expect": {
         "outcome": "ask",
-        "kinds": ["confirm"],
+        "kinds": [
+          "confirm"
+        ],
         "payment": false
       }
     },
@@ -466,7 +878,9 @@
       "paymentEvidence": false,
       "expect": {
         "outcome": "ask",
-        "kinds": ["confirm"],
+        "kinds": [
+          "confirm"
+        ],
         "payment": false
       }
     },
@@ -477,12 +891,16 @@
       },
       "command": {
         "action": "press",
-        "key": "Enter"
+        "key": "Enter",
+        "dom": {}
       },
       "paymentEvidence": false,
       "expect": {
         "outcome": "ask",
-        "kinds": ["submit", "confirm"],
+        "kinds": [
+          "submit",
+          "confirm"
+        ],
         "payment": false
       }
     },
@@ -498,7 +916,10 @@
       "paymentEvidence": false,
       "expect": {
         "outcome": "ask",
-        "kinds": ["upload", "confirm"],
+        "kinds": [
+          "upload",
+          "confirm"
+        ],
         "payment": false
       }
     },
@@ -513,7 +934,9 @@
       "paymentEvidence": false,
       "expect": {
         "outcome": "ask",
-        "kinds": ["confirm"],
+        "kinds": [
+          "confirm"
+        ],
         "payment": false
       }
     },
@@ -581,7 +1004,9 @@
       "paymentEvidence": false,
       "expect": {
         "outcome": "ask",
-        "kinds": ["post"],
+        "kinds": [
+          "post"
+        ],
         "payment": false
       }
     },
@@ -633,12 +1058,15 @@
       "policy": {},
       "command": {
         "action": "press",
-        "key": "Enter"
+        "key": "Enter",
+        "dom": {}
       },
       "paymentEvidence": true,
       "expect": {
         "outcome": "ask",
-        "kinds": ["submit"],
+        "kinds": [
+          "submit"
+        ],
         "payment": true
       }
     },
@@ -654,7 +1082,9 @@
       "paymentEvidence": true,
       "expect": {
         "outcome": "ask",
-        "kinds": ["post"],
+        "kinds": [
+          "post"
+        ],
         "payment": true
       }
     },
@@ -682,7 +1112,9 @@
       "paymentEvidence": true,
       "expect": {
         "outcome": "ask",
-        "kinds": ["upload"],
+        "kinds": [
+          "upload"
+        ],
         "payment": false
       }
     },
@@ -697,7 +1129,9 @@
       "paymentEvidence": true,
       "expect": {
         "outcome": "ask",
-        "kinds": ["confirm"],
+        "kinds": [
+          "confirm"
+        ],
         "payment": false
       }
     },
@@ -708,12 +1142,16 @@
       },
       "command": {
         "action": "press",
-        "key": "Enter"
+        "key": "Enter",
+        "dom": {}
       },
       "paymentEvidence": true,
       "expect": {
         "outcome": "ask",
-        "kinds": ["submit", "confirm"],
+        "kinds": [
+          "submit",
+          "confirm"
+        ],
         "payment": true
       }
     },
@@ -722,14 +1160,881 @@
       "policy": {},
       "command": {
         "action": "press",
-        "key": "Enter"
+        "key": "Enter",
+        "dom": {}
       },
       "paymentEvidence": false,
       "expect": {
         "outcome": "ask",
-        "kinds": ["submit"],
+        "kinds": [
+          "submit"
+        ],
         "payment": false
       }
+    },
+    {
+      "name": "certain payment floor still asks even when confirmSubmit is false",
+      "policy": {
+        "confirmSubmit": false
+      },
+      "command": {
+        "action": "click",
+        "target": {
+          "name": "Send"
+        }
+      },
+      "paymentEvidence": true,
+      "expect": {
+        "outcome": "ask",
+        "kinds": [
+          "post"
+        ],
+        "payment": true
+      }
+    },
+    {
+      "name": "non-payment submit does not ask on its own when confirmSubmit is false",
+      "policy": {
+        "confirmSubmit": false
+      },
+      "command": {
+        "action": "press",
+        "key": "Enter"
+      },
+      "paymentEvidence": false,
+      "expect": {
+        "outcome": "none"
+      }
+    },
+    {
+      "name": "value is shown only when probe positively proves nonSecret; otherwise masked in steps and details",
+      "policy": {},
+      "command": {
+        "action": "fill",
+        "submit": true,
+        "fields": [
+          {
+            "target": {
+              "name": "Title"
+            },
+            "text": "Public Heading",
+            "dom": {
+              "resolved": true,
+              "label": "Title",
+              "nonSecret": true
+            }
+          },
+          {
+            "target": {
+              "name": "Notes"
+            },
+            "text": "unverified-value"
+          },
+          {
+            "target": {
+              "selector": "input[name='secret'][value='leaked-inline']"
+            },
+            "text": "leaked-inline",
+            "dom": {
+              "resolved": true,
+              "label": "API Token",
+              "nonSecret": true
+            }
+          },
+          {
+            "target": {
+              "name": "Reference"
+            },
+            "text": "4111 1111 1111 1111",
+            "dom": {
+              "resolved": true,
+              "label": "Reference",
+              "nonSecret": true
+            }
+          }
+        ]
+      },
+      "paymentEvidence": false,
+      "expect": {
+        "outcome": "ask",
+        "kinds": [
+          "submit"
+        ],
+        "payment": false,
+        "target": "Title",
+        "steps": [
+          {
+            "verb": "fill",
+            "label": "Title",
+            "fallback": "field",
+            "value": "Public Heading"
+          },
+          {
+            "verb": "fill",
+            "label": "Notes",
+            "fallback": "field",
+            "value": "••••",
+            "masked": true
+          },
+          {
+            "verb": "fill",
+            "label": "API Token",
+            "fallback": "field",
+            "value": "••••",
+            "masked": true
+          },
+          {
+            "verb": "fill",
+            "label": "Reference",
+            "fallback": "field",
+            "value": "••••",
+            "masked": true
+          }
+        ],
+        "detailsContains": [
+          "Public Heading",
+          "[value=\"••••\"]"
+        ],
+        "detailsExcludes": [
+          "unverified-value",
+          "leaked-inline",
+          "4111"
+        ]
+      }
+    },
+    {
+      "name": "unnamed control and field use generic control/field fallback and never raw selectors",
+      "policy": {},
+      "command": {
+        "action": "sequence",
+        "steps": [
+          {
+            "action": "fill",
+            "target": {
+              "selector": "div > input.css-123"
+            },
+            "text": "hello",
+            "dom": {
+              "resolved": true,
+              "nonSecret": true
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "selector": "button.primary"
+            },
+            "dom": {
+              "resolved": true,
+              "isSubmitControl": true
+            }
+          }
+        ]
+      },
+      "paymentEvidence": false,
+      "expect": {
+        "outcome": "ask",
+        "kinds": [
+          "submit"
+        ],
+        "payment": false,
+        "target": "field",
+        "steps": [
+          {
+            "verb": "fill",
+            "label": "",
+            "fallback": "field",
+            "value": "hello"
+          },
+          {
+            "verb": "click",
+            "label": "",
+            "fallback": "button"
+          }
+        ]
+      }
+    },
+    {
+      "name": "receiverOrigin uses the form or frame receiver instead of the top page",
+      "policy": {},
+      "command": {
+        "action": "click",
+        "dom": {
+          "resolved": true,
+          "label": "Submit",
+          "isSubmitControl": true,
+          "receiverUrl": "https://api.receiver.example/submit?token=secret"
+        }
+      },
+      "paymentEvidence": false,
+      "expect": {
+        "outcome": "ask",
+        "kinds": [
+          "submit"
+        ],
+        "payment": false,
+        "receiverOrigin": "https://api.receiver.example",
+        "receiverUnconfirmed": false
+      }
+    },
+    {
+      "name": "conflicting receiving sites across sequence steps mark receiverUnconfirmed",
+      "policy": {},
+      "command": {
+        "action": "sequence",
+        "steps": [
+          {
+            "action": "click",
+            "dom": {
+              "resolved": true,
+              "label": "Send A",
+              "isSubmitControl": true,
+              "receiverUrl": "https://a.one.example/post"
+            }
+          },
+          {
+            "action": "click",
+            "dom": {
+              "resolved": true,
+              "label": "Send B",
+              "isSubmitControl": true,
+              "receiverUrl": "https://b.two.example/post"
+            }
+          }
+        ]
+      },
+      "paymentEvidence": false,
+      "expect": {
+        "outcome": "ask",
+        "kinds": [
+          "submit"
+        ],
+        "payment": false,
+        "receiverOrigin": "",
+        "receiverUnconfirmed": true
+      }
+    },
+    {
+      "name": "trimmed and mixed-case action and key normalize identically on both sides",
+      "policy": {},
+      "command": {
+        "action": "  SEQUENCE  ",
+        "steps": [
+          {
+            "action": "  Click ",
+            "target": {
+              "name": "Reply"
+            }
+          },
+          {
+            "action": "  PRESS\t",
+            "key": "  EnTeR "
+          }
+        ]
+      },
+      "paymentEvidence": false,
+      "expect": {
+        "outcome": "ask",
+        "kinds": [
+          "post",
+          "submit"
+        ],
+        "payment": false,
+        "steps": [
+          {
+            "verb": "click",
+            "label": "Reply"
+          },
+          {
+            "verb": "press",
+            "label": "",
+            "key": "EnTeR"
+          }
+        ]
+      }
+    },
+    {
+      "name": "rule 8: command sensitive carries through to every field of a fields batch and masks values",
+      "policy": {},
+      "command": {
+        "action": "fill",
+        "submit": true,
+        "sensitive": true,
+        "fields": [
+          {
+            "target": {
+              "name": "Code 1"
+            },
+            "text": "111",
+            "dom": {
+              "resolved": true,
+              "label": "Code 1",
+              "nonSecret": true
+            }
+          },
+          {
+            "target": {
+              "name": "Code 2"
+            },
+            "text": "222",
+            "dom": {
+              "resolved": true,
+              "label": "Code 2",
+              "nonSecret": true
+            }
+          }
+        ]
+      },
+      "paymentEvidence": false,
+      "expect": {
+        "outcome": "ask",
+        "kinds": [
+          "submit"
+        ],
+        "payment": false,
+        "steps": [
+          {
+            "verb": "fill",
+            "label": "Code 1",
+            "fallback": "field",
+            "value": "••••",
+            "masked": true
+          },
+          {
+            "verb": "fill",
+            "label": "Code 2",
+            "fallback": "field",
+            "value": "••••",
+            "masked": true
+          }
+        ],
+        "detailsExcludes": [
+          "111",
+          "222"
+        ]
+      }
+    },
+    {
+      "name": "rule 8: astral code-point truncation is identical on both sides (80 code points)",
+      "policy": {},
+      "command": {
+        "action": "fill",
+        "submit": true,
+        "text": "🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥",
+        "dom": {
+          "resolved": true,
+          "label": "Message",
+          "nonSecret": true
+        }
+      },
+      "paymentEvidence": false,
+      "expect": {
+        "outcome": "ask",
+        "kinds": [
+          "submit"
+        ],
+        "payment": false,
+        "steps": [
+          {
+            "verb": "fill",
+            "label": "Message",
+            "fallback": "field",
+            "value": "🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥🔥…",
+            "submit": true
+          }
+        ]
+      }
+    },
+    {
+      "name": "rule 1: resolved plain native submit has submitRisk clear",
+      "policy": {},
+      "command": {
+        "action": "click",
+        "dom": {
+          "resolved": true,
+          "label": "Next",
+          "text": "Next",
+          "isSubmitControl": true,
+          "isButtonLike": true
+        }
+      },
+      "paymentEvidence": false,
+      "expect": {
+        "outcome": "ask",
+        "kinds": [
+          "submit"
+        ],
+        "submitRisk": "clear",
+        "payment": false
+      }
+    },
+    {
+      "name": "rule 1: credential form submit has submitRisk credential",
+      "policy": {},
+      "command": {
+        "action": "click",
+        "dom": {
+          "resolved": true,
+          "label": "Sign in",
+          "text": "Sign in",
+          "isSubmitControl": true,
+          "isButtonLike": true,
+          "hasCredentialField": true
+        }
+      },
+      "paymentEvidence": false,
+      "expect": {
+        "outcome": "ask",
+        "kinds": [
+          "submit"
+        ],
+        "submitRisk": "credential",
+        "payment": false
+      }
+    },
+    {
+      "name": "rule 1: delete form submit has submitRisk delete",
+      "policy": {},
+      "command": {
+        "action": "click",
+        "dom": {
+          "resolved": true,
+          "label": "Delete",
+          "text": "Delete",
+          "isSubmitControl": true,
+          "isButtonLike": true,
+          "isDeleteForm": true
+        }
+      },
+      "paymentEvidence": false,
+      "expect": {
+        "outcome": "ask",
+        "kinds": [
+          "submit"
+        ],
+        "submitRisk": "delete",
+        "payment": false
+      }
+    },
+    {
+      "name": "rule 2: native submit labelled post/publish/tweet/reply/comment classifies as post on both core and Node",
+      "policy": {},
+      "command": {
+        "action": "click",
+        "dom": {
+          "resolved": true,
+          "label": "Post comment",
+          "text": "Post comment",
+          "isSubmitControl": true,
+          "isButtonLike": true
+        }
+      },
+      "paymentEvidence": false,
+      "expect": {
+        "outcome": "ask",
+        "kinds": [
+          "post"
+        ],
+        "payment": false
+      }
+    },
+    {
+      "name": "rule 2: native submit labelled Save stays submit",
+      "policy": {},
+      "command": {
+        "action": "click",
+        "dom": {
+          "resolved": true,
+          "label": "Save",
+          "text": "Save",
+          "isSubmitControl": true,
+          "isButtonLike": true
+        }
+      },
+      "paymentEvidence": false,
+      "expect": {
+        "outcome": "ask",
+        "kinds": [
+          "submit"
+        ],
+        "submitRisk": "clear",
+        "payment": false
+      }
+    },
+    {
+      "name": "unattended plain non-send button click without payment does not ask",
+      "policy": {},
+      "command": {
+        "action": "click",
+        "unattended_run": true,
+        "dom": {
+          "resolved": true,
+          "label": "Help",
+          "text": "Help",
+          "isButtonLike": true
+        }
+      },
+      "paymentEvidence": false,
+      "expect": {
+        "outcome": "none"
+      }
+    },
+    {
+      "name": "plain native submit without payment keeps submitRisk clear",
+      "policy": {},
+      "command": {
+        "action": "click",
+        "dom": {
+          "resolved": true,
+          "label": "Next",
+          "text": "Next",
+          "isSubmitControl": true,
+          "isButtonLike": true
+        }
+      },
+      "paymentEvidence": false,
+      "expect": {
+        "outcome": "ask",
+        "kinds": [
+          "submit"
+        ],
+        "submitRisk": "clear",
+        "payment": false
+      }
+    },
+    {
+      "name": "unattended plain non-send button click with certain payment still gates",
+      "policy": {},
+      "command": {
+        "action": "click",
+        "unattended_run": true,
+        "dom": {
+          "resolved": true,
+          "label": "Continue",
+          "text": "Continue",
+          "isButtonLike": true
+        }
+      },
+      "paymentEvidence": true,
+      "expect": {
+        "outcome": "ask",
+        "kinds": [
+          "post"
+        ],
+        "payment": true
+      }
+    },
+    {
+      "name": "right click on a send/submit control does not ask",
+      "policy": {},
+      "command": {
+        "action": "click",
+        "button": "right",
+        "target": {
+          "name": "Send"
+        },
+        "dom": {
+          "resolved": true,
+          "label": "Send",
+          "text": "Send",
+          "isSubmitControl": true,
+          "isButtonLike": true
+        }
+      },
+      "paymentEvidence": true,
+      "expect": {
+        "outcome": "none"
+      }
+    }
+  ],
+  "paymentLabelCases": [
+    {
+      "name": "Place your order asks without card evidence",
+      "label": "Place your order",
+      "expectCommitLabel": true,
+      "expectPayment": true
+    },
+    {
+      "name": "ISO currency code amount (NZD) asks without card evidence",
+      "label": "Pay NZD 49.00",
+      "expectCommitLabel": true,
+      "expectPayment": true
+    },
+    {
+      "name": "currency-free decimal amount asks without card evidence",
+      "label": "Pay 10.00",
+      "expectCommitLabel": true,
+      "expectPayment": true
+    },
+    {
+      "name": "hybrid checkout-entry plus commit label (English with amount) is a commit",
+      "label": "Checkout and pay $25",
+      "expectCommitLabel": true,
+      "expectPayment": true
+    },
+    {
+      "name": "hybrid checkout-entry plus commit label (English without amount) is a commit",
+      "label": "Checkout and pay",
+      "expectCommitLabel": true,
+      "expectPayment": true
+    },
+    {
+      "name": "hybrid checkout-entry plus commit label (Korean) is a commit",
+      "label": "장바구니 결제하기",
+      "expectCommitLabel": true,
+      "expectPayment": true
+    },
+    {
+      "name": "Korean imperative 결제하기 asks without card evidence",
+      "label": "결제하기",
+      "expectCommitLabel": true,
+      "expectPayment": true
+    },
+    {
+      "name": "Korean imperative 주문하기 asks without card evidence",
+      "label": "주문하기",
+      "expectCommitLabel": true,
+      "expectPayment": true
+    },
+    {
+      "name": "Korean imperative 바로 결제 asks without card evidence",
+      "label": "바로 결제",
+      "expectCommitLabel": true,
+      "expectPayment": true
+    },
+    {
+      "name": "Korean imperative 지금 결제 asks without card evidence",
+      "label": "지금 결제",
+      "expectCommitLabel": true,
+      "expectPayment": true
+    },
+    {
+      "name": "Korean amount plus 결제 asks without card evidence",
+      "label": "49,000원 결제",
+      "expectCommitLabel": true,
+      "expectPayment": true
+    },
+    {
+      "name": "completion wording 결제 완료 is not a payment attempt",
+      "label": "결제 완료",
+      "pageCard": true,
+      "expectCommitLabel": false,
+      "expectPayment": false
+    },
+    {
+      "name": "completion wording 결제 승인 is not a payment attempt",
+      "label": "결제 승인",
+      "pageCard": true,
+      "expectCommitLabel": false,
+      "expectPayment": false
+    },
+    {
+      "name": "completion wording 주문 완료 is not a payment attempt",
+      "label": "주문 완료",
+      "pageCard": true,
+      "expectCommitLabel": false,
+      "expectPayment": false
+    },
+    {
+      "name": "completion wording 주문 확정 is not a payment attempt",
+      "label": "주문 확정",
+      "pageCard": true,
+      "expectCommitLabel": false,
+      "expectPayment": false
+    },
+    {
+      "name": "completion wording 구매 확정 is not a payment attempt",
+      "label": "구매 확정",
+      "pageCard": true,
+      "expectCommitLabel": false,
+      "expectPayment": false
+    },
+    {
+      "name": "completion wording 구매 완료 is not a payment attempt",
+      "label": "구매 완료",
+      "pageCard": true,
+      "expectCommitLabel": false,
+      "expectPayment": false
+    },
+    {
+      "name": "role=tab with commit wording is not an order-commit control",
+      "label": "Place your order",
+      "tag": "div",
+      "role": "tab",
+      "pageCard": true,
+      "expectCommitLabel": false,
+      "expectPayment": false
+    },
+    {
+      "name": "role=option with commit wording is not an order-commit control",
+      "label": "결제하기",
+      "tag": "div",
+      "role": "option",
+      "pageCard": true,
+      "expectCommitLabel": false,
+      "expectPayment": false
+    },
+    {
+      "name": "checkout-entry Proceed to checkout is not payment even with card fields in the same form",
+      "label": "Proceed to checkout",
+      "submit": true,
+      "sameFormCard": true,
+      "pageCard": true,
+      "expectCommitLabel": false,
+      "expectPayment": false
+    },
+    {
+      "name": "checkout-entry Check out is not payment even with card fields in the same form",
+      "label": "Check out",
+      "submit": true,
+      "sameFormCard": true,
+      "pageCard": true,
+      "expectCommitLabel": false,
+      "expectPayment": false
+    },
+    {
+      "name": "checkout-entry 주문서 작성 is not payment even with card fields in the same form",
+      "label": "주문서 작성",
+      "submit": true,
+      "sameFormCard": true,
+      "pageCard": true,
+      "expectCommitLabel": false,
+      "expectPayment": false
+    },
+    {
+      "name": "non-pay Apply coupon submit inside a card form is not payment",
+      "label": "Apply coupon",
+      "submit": true,
+      "sameFormCard": true,
+      "pageCard": true,
+      "expectCommitLabel": false,
+      "expectPayment": false
+    },
+    {
+      "name": "non-pay Update shipping submit inside a card form is not payment",
+      "label": "Update shipping",
+      "submit": true,
+      "sameFormCard": true,
+      "pageCard": true,
+      "expectCommitLabel": false,
+      "expectPayment": false
+    },
+    {
+      "name": "non-pay Continue to review submit inside a card form is not payment",
+      "label": "Continue to review",
+      "submit": true,
+      "sameFormCard": true,
+      "pageCard": true,
+      "expectCommitLabel": false,
+      "expectPayment": false
+    },
+    {
+      "name": "generic Pay submit inside a card form is payment via payLabel and card evidence",
+      "label": "Pay",
+      "submit": true,
+      "sameFormCard": true,
+      "expectCommitLabel": false,
+      "expectPayment": true
+    },
+    {
+      "name": "checkout-entry Buy now beside page card/processor evidence is not payment",
+      "label": "Buy now",
+      "pageCard": true,
+      "expectCommitLabel": false,
+      "expectPayment": false
+    },
+    {
+      "name": "checkout-entry 장바구니 beside page card/processor evidence is not payment",
+      "label": "장바구니",
+      "pageCard": true,
+      "expectCommitLabel": false,
+      "expectPayment": false
+    },
+    {
+      "name": "generic Pay without card evidence is not payment",
+      "label": "Pay",
+      "expectCommitLabel": false,
+      "expectPayment": false
+    },
+    {
+      "name": "generic Pay alongside card evidence is payment",
+      "label": "Pay",
+      "pageCard": true,
+      "expectCommitLabel": false,
+      "expectPayment": true
+    },
+    {
+      "name": "neutral Search button beside card evidence is not payment",
+      "label": "Search",
+      "pageCard": true,
+      "expectCommitLabel": false,
+      "expectPayment": false
+    },
+    {
+      "name": "whole amount without a currency asks",
+      "label": "Pay 50",
+      "expectCommitLabel": true,
+      "expectPayment": true
+    },
+    {
+      "name": "decimal-comma amount without a currency asks",
+      "label": "Pay 49,99",
+      "expectCommitLabel": true,
+      "expectPayment": true
+    },
+    {
+      "name": "a count of things to pay is not an amount",
+      "label": "Pay 3 invoices",
+      "expectCommitLabel": false,
+      "expectPayment": false
+    },
+    {
+      "name": "a reminder about a payment places nothing",
+      "label": "Send payment reminder",
+      "expectCommitLabel": false,
+      "expectPayment": false
+    },
+    {
+      "name": "feedback about an order places nothing",
+      "label": "Submit order feedback",
+      "expectCommitLabel": false,
+      "expectPayment": false
+    },
+    {
+      "name": "reviewing order details places nothing",
+      "label": "Confirm your order details",
+      "expectCommitLabel": false,
+      "expectPayment": false
+    },
+    {
+      "name": "the German order-confirming button asks",
+      "label": "Zahlungspflichtig bestellen",
+      "expectCommitLabel": true,
+      "expectPayment": true
+    },
+    {
+      "name": "the Japanese order-confirming button asks",
+      "label": "注文を確定する",
+      "expectCommitLabel": true,
+      "expectPayment": true
+    },
+    {
+      "name": "the Chinese order-confirming button asks",
+      "label": "提交订单",
+      "expectCommitLabel": true,
+      "expectPayment": true
+    },
+    {
+      "name": "the Spanish order-confirming button asks",
+      "label": "Realizar pedido",
+      "expectCommitLabel": true,
+      "expectPayment": true
+    },
+    {
+      "name": "a Korean buy button that opens the order sheet is not payment",
+      "label": "구매하기",
+      "expectCommitLabel": false,
+      "expectPayment": false
     }
   ]
 }

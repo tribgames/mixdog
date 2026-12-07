@@ -128,6 +128,8 @@ export function createSessionsApi(ctx: DirectContext): SessionsApi {
     stopShellJob: (sessionId, taskId) => withDirectErrors(capability.stopShellJob(trimmed(sessionId), trimmed(taskId))),
     releaseShellJob: (sessionId, taskId) =>
       withDirectErrors(capability.releaseShellJob(trimmed(sessionId), trimmed(taskId))),
+    readShellJobOutput: (sessionId, taskId, offset, waitMs) =>
+      withDirectErrors(capability.readShellJobOutput(trimmed(sessionId), trimmed(taskId), offset, waitMs)),
     getTaskWorkspace: () => svc('getTaskWorkspace'),
     // The device the core stamps this window's actions with (`connection.device` of the initialize reply).
     async viewerDevice() {
@@ -218,6 +220,9 @@ export function createSessionsApi(ctx: DirectContext): SessionsApi {
       withDirectErrors((await session.chat()).readTranscriptHistory(trimmed(sessionId), request, true)),
     moveTranscriptWindow: (sessionId, move) => withDirectErrors(session.moveTranscriptWindow(trimmed(sessionId), move)),
     listRewindTargets: (sessionId, options) => withDirectErrors(session.listRewindTargets(trimmed(sessionId), options)),
+    previewUndo: (sessionId, position) => withDirectErrors(session.previewUndo(trimmed(sessionId), position)),
+    undoToPoint: (sessionId, request) => withDirectErrors(session.undoToPoint(trimmed(sessionId), request)),
+    abandonUndo: (sessionId, opId) => withDirectErrors(session.abandonUndo(trimmed(sessionId), opId)),
     setVisibleSessions: (sessionIds) => states.setVisible(sessionIds),
 
     // ── the states ──

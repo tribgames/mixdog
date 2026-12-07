@@ -1,6 +1,11 @@
 /** A window-owned surface rendered by the PowerShell worker (PrintWindow or
  *  Windows Graphics Capture), accepted only when it is provably that window. */
-import { nativeImage } from 'electron';
+import { nativeImage, type NativeImage } from 'electron';
+import {
+  createBitmapNativeImage,
+  decodeBufferToBitmapOffThread,
+  looksLikeEncodedImage,
+} from '../../capture-image-worker';
 import {
   NATIVE_CAPTURE_TIMEOUT_MS,
   captureCleanup,
@@ -21,11 +26,11 @@ type WorkerReply = Awaited<ReturnType<NativeSurfaceHost['callPowerShell']>>;
 
 /** The worker's reply, checked to be the exact window-owned surface with
  *  self-consistent geometry and a confirmed release. */
-function nativeSurfaceFromReply(
+async function nativeSurfaceFromReply(
   reply: WorkerReply,
   windowId: string,
   backend: NativeCaptureBackend
-): Surface & { bounds: Bounds } {
+): Promise<Surface & { bounds: Bounds }> {
   const value = reply.result;
   const cleanup = captureCleanup(value?.capture_cleanup);
   if (!reply.ok)
@@ -52,7 +57,25 @@ function nativeSurfaceFromReply(
   if (!Object.values(bounds).every(Number.isSafeInteger) || bounds.width <= 0 || bounds.height <= 0) {
     throw new CaptureSourceError('capture_geometry_invalid: native window bounds are invalid', cleanup);
   }
-  const image = nativeImage.createFromBuffer(Buffer.from(value.image_base64, 'base64'));
+  const rawBytes = Buffer.from(value.image_base64, 'base64');
+  let image: NativeImage;
+  if (looksLikeEncodedImage(rawBytes)) {
+    const decoded = await decodeBufferToBitmapOffThread({ bytes: rawBytes });
+    const isPng =
+      rawBytes.byteLength >= 24 &&
+      rawBytes[0] === 0x89 &&
+      rawBytes[1] === 0x50 &&
+      rawBytes[2] === 0x4e &&
+      rawBytes[3] === 0x47;
+    image = createBitmapNativeImage({
+      bitmap: decoded.bitmap,
+      width: decoded.width,
+      height: decoded.height,
+      ...(isPng ? { encodedPng: rawBytes } : {}),
+    });
+  } else {
+    image = nativeImage.createFromBuffer(rawBytes);
+  }
   const size = image.getSize();
   if (size.width !== bounds.width || size.height !== bounds.height) {
     throw new CaptureSourceError('capture_geometry_invalid: native pixels do not match their window bounds', cleanup);

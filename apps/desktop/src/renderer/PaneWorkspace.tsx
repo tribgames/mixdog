@@ -126,13 +126,6 @@ function renderPaneSurface(
   focused: boolean,
   handoff: boolean
 ) {
-  if (workspace.restorePending) {
-    return (
-      <div className="pane-placeholder" data-restoring="true" role="status">
-        <span className="pane-placeholder-title">{t('Restoring layout…')}</span>
-      </div>
-    );
-  }
   const active = paneActiveSelection(surfaceLeaf);
   const interactive = focused && !handoff;
   const focusPane = (): void => {
@@ -298,20 +291,16 @@ export function PaneWorkspace({
     : [...new Set([...paneSessionIds, ...keptSessionIds, ...dockSessionIds, ...petSessionIds])];
   useVisibleSessions(visibleSessionIds);
   // A reader's place lives as long as its pane holds a tab of the session.
-  const paneTabs = workspace.restorePending
-    ? null
-    : new Map(
-        workspace.leaves.map((leaf) => [
-          leaf.id,
-          new Set(leaf.tabs.flatMap((tab) => (tab.kind === 'session' ? [tab.id] : []))),
-        ])
-      );
-  const paneTabsKey = paneTabs
-    ? [...paneTabs].map(([leaf, ids]) => `${leaf}\0${[...ids].join('\0')}`).join('\x01')
-    : null;
+  const paneTabs = new Map(
+    workspace.leaves.map((leaf) => [
+      leaf.id,
+      new Set(leaf.tabs.flatMap((tab) => (tab.kind === 'session' ? [tab.id] : []))),
+    ])
+  );
+  const paneTabsKey = [...paneTabs].map(([leaf, ids]) => `${leaf}\0${[...ids].join('\0')}`).join('\x01');
   // biome-ignore lint/correctness/useExhaustiveDependencies: paneTabsKey is the content signature of paneTabs
   useLayoutEffect(() => {
-    if (paneTabs) keepReaderPlaces(paneTabs);
+    keepReaderPlaces(paneTabs);
   }, [paneTabsKey]);
   const presentations = useRef(new Map<string, PanePresentation>());
   const presentationFor = (owner: string, preparing: boolean, visit: number): PanePresentation => {

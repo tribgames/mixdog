@@ -943,6 +943,7 @@ test('right-click menus offer per-target actions for sessions and project folder
       'Open in split pane',
       'Rename',
       'Fork session',
+      'Copy',
       'Add to favorites',
       'Archive',
       'Delete',
@@ -965,7 +966,7 @@ test('right-click menus offer per-target actions for sessions and project folder
     });
     const parkedRow = document.querySelector('.session-row[data-session-id="parked"]');
     await act(async () => rightClick(parkedRow));
-    assert.deepEqual(menuLabels(), ['Open', 'Open in split pane', 'Rename', 'Restore', 'Delete']);
+    assert.deepEqual(menuLabels(), ['Open', 'Open in split pane', 'Rename', 'Copy', 'Restore', 'Delete']);
     await act(async () => choose('Restore'));
     assert.deepEqual(calls.pop(), ['archive', 'parked', false]);
 
@@ -999,6 +1000,106 @@ test('right-click menus offer per-target actions for sessions and project folder
     });
     assert.deepEqual(calls.pop(), ['rename-project', 'C:/Work/Alpha', 'Alpha App']);
     assert.equal(folder.querySelector('.project-folder-rename'), null);
+  } finally {
+    await act(async () => root.unmount());
+    restore();
+  }
+});
+
+test('the session menu copies the session name, its id and its project name', async () => {
+  const { restore } = installDom();
+  const { SessionSidebar } = await import('./session-sidebar.tsx');
+  const root = createRoot(document.getElementById('root'));
+  const row = (id, fields = {}) => ({
+    id,
+    title: `${id} title`,
+    preview: '',
+    updatedAt: 1,
+    activityAt: 1,
+    messageCount: 1,
+    cwd: 'C:/Work/Alpha',
+    classification: 'task',
+    projectPath: null,
+    working: false,
+    ...fields,
+  });
+  const writes = [];
+  let writeText = async (value) => {
+    writes.push(value);
+  };
+  Object.defineProperty(navigator, 'clipboard', {
+    configurable: true,
+    value: { writeText: (value) => writeText(value) },
+  });
+  const toasts = [];
+  window.addEventListener('mixdog:desktop-toast', (event) => toasts.push(event.detail));
+  const rightClick = (element) =>
+    element.dispatchEvent(
+      new window.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 5, clientY: 5 })
+    );
+  const menuItem = (menu, label) =>
+    [...document.querySelectorAll(`${menu} [role="menuitem"]`)].find((item) => item.textContent === label);
+  const copyLabels = () =>
+    [...document.querySelectorAll('[role="menu"][aria-label="Copy"] [role="menuitem"]')].map(
+      (item) => item.textContent
+    );
+  /** Opens the row's Copy submenu; returns its labels, then picks `label` from it. */
+  const copyFrom = async (sessionId, label) => {
+    await act(async () => rightClick(document.querySelector(`.session-row[data-session-id="${sessionId}"]`)));
+    await act(async () => menuItem('[role="menu"]', 'Copy').click());
+    const labels = copyLabels();
+    await act(async () => {
+      menuItem('[role="menu"][aria-label="Copy"]', label).click();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    return labels;
+  };
+  try {
+    await act(async () =>
+      root.render(
+        React.createElement(SessionSidebar, {
+          open: true,
+          sessions: [row('live'), row('loose', { cwd: 'D:/elsewhere' }), row('parked', { archived: true })],
+          sessionsReady: true,
+          projects: [{ name: 'Alpha', path: 'C:/Work/Alpha', alias: 'Alpha App' }],
+          selection: { kind: 'new' },
+          onNewTask() {},
+          onResumeSession() {},
+          async onRenameSession() {},
+          async onArchiveSession() {},
+          async onFavoriteSession() {},
+          async onDeleteSession() {},
+        })
+      )
+    );
+    // A project session: its name, id and the project's sidebar name.
+    assert.deepEqual(await copyFrom('live', 'Session name'), ['Session name', 'Session ID', 'Project name']);
+    await copyFrom('live', 'Session ID');
+    await copyFrom('live', 'Project name');
+    assert.deepEqual(writes, ['live title', 'live', 'Alpha App']);
+    assert.deepEqual(
+      toasts.map((toast) => [toast.tone, toast.text]),
+      Array(3).fill(['success', 'Copied'])
+    );
+    // A session outside every project has no project name to copy.
+    assert.deepEqual(await copyFrom('loose', 'Session ID'), ['Session name', 'Session ID']);
+    assert.equal(writes.at(-1), 'loose');
+    // An archived session still belongs to its project.
+    await act(async () => {
+      document.querySelector('section[aria-label="Archived sessions"] .sidebar-heading-toggle').click();
+    });
+    assert.deepEqual(await copyFrom('parked', 'Project name'), ['Session name', 'Session ID', 'Project name']);
+    assert.equal(writes.at(-1), 'Alpha App');
+    // A refused clipboard write reports the failure, not "Copied".
+    toasts.length = 0;
+    writeText = async () => {
+      throw new Error('Document is not focused.');
+    };
+    await copyFrom('live', 'Session ID');
+    assert.deepEqual(
+      toasts.map((toast) => [toast.tone, toast.text]),
+      [['error', 'Copy failed']]
+    );
   } finally {
     await act(async () => root.unmount());
     restore();

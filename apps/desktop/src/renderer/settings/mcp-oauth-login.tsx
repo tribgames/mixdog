@@ -4,11 +4,11 @@ import { useEffect, useState } from 'react';
 
 import { isSshConnectionWindow } from '../desktop-connection';
 import { t } from '../i18n';
-import { showDesktopToast } from '../notifications';
+import { showLocalizedErrorToast } from '../notifications';
 import { record } from '../record-utils';
 import { isRemoteHostRenderer } from '../remote-ui-projection';
 import type { PanelContext, RecordValue } from './capability-data';
-import { OAuthLoginDialog, pasteErrorText, useOAuthLoginFlow } from './oauth-login-flow';
+import { OAuthLoginDialog, pasteErrorNotice, useOAuthLoginFlow } from './oauth-login-flow';
 
 export function useMcpOAuthLogin({ run, refreshExtensions }: Pick<PanelContext, 'run' | 'refreshExtensions'>) {
   const [name, setName] = useState('');
@@ -29,11 +29,11 @@ export function useMcpOAuthLogin({ run, refreshExtensions }: Pick<PanelContext, 
       return undefined;
     },
   });
-  const { flow, error, mergeFlow, pasteError, setPasteError } = login;
+  const { flow, error, errorCause, mergeFlow, pasteError, setPasteError } = login;
   // A login that never started has no wait dialog to show its error in.
   useEffect(() => {
-    if (!flow && error) showDesktopToast(error, 'error');
-  }, [flow, error]);
+    if (!flow && errorCause) showLocalizedErrorToast(errorCause);
+  }, [flow, errorCause]);
   const connect = (serverName: string) => {
     setName(serverName);
     return login.start((away) =>
@@ -78,7 +78,7 @@ export function useMcpOAuthLogin({ run, refreshExtensions }: Pick<PanelContext, 
                     if (next) mergeFlow(record(next));
                     else setPasteError(t('Sign-in could not be completed with this authorization code.'));
                   })
-                  .catch((reason) => setPasteError(pasteErrorText(reason)));
+                  .catch((reason) => setPasteError(pasteErrorNotice(reason)));
               },
             }
           : undefined

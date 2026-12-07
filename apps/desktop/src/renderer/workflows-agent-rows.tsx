@@ -1,12 +1,12 @@
 // The Workflows panel's agent rows (WorkflowsView.tsx): each agent's model
 // route summarized, its leading mark, and the row itself.
-import { Bot, ChevronRight, Globe } from 'lucide-react';
+import { Bot, ChevronRight, Globe, PencilOff } from 'lucide-react';
 import type { CSSProperties } from 'react';
 import type { DesktopModelOption } from '../shared/contract';
 import { isContactAgentRow } from '../shared/agent-contacts';
 import type { RecordValue } from './desktop-types';
 import { t } from './i18n';
-import { preferredModelEffort } from './model-route-utils';
+import { modelOffersUltrafast, preferredModelEffort } from './model-route-utils';
 import { readEffortAuto } from './route-auto-effort';
 import { ModelRouteLabel, ProviderIcon, modelDisplayName, routeDaybreakBlue } from './provider-display';
 import { record } from './record-utils';
@@ -42,7 +42,14 @@ export function agentRouteSummary(
   const pinned = model !== '' && !(provider === 'default' && model === 'default');
   const unpinnedLabel = webSearch ? t('Follows Main') : t('Default');
   const modelLabel = pinned ? modelDisplayName(model, provider, selected?.display || '') : unpinnedLabel;
-  const effortValue = String(route.effort || preferredModelEffort(selected) || '');
+  const effortValue = String(
+    'effectiveEffort' in route
+      ? route.effectiveEffort || ''
+      : route.effort ||
+          record(route.modelParameters).thinkingLevel ||
+          preferredModelEffort(selected, { includeSaved: false }) ||
+          ''
+  );
   const effortOption = selected?.effortOptions.find((entry) => entry.value === effortValue);
   const rawEffortLabel = effortOption?.label || effortValue;
   const fastCapable = selected?.fastCapable === true || typeof route.fast === 'boolean';
@@ -51,7 +58,12 @@ export function agentRouteSummary(
     model: modelLabel,
     effort: effortValue,
     fast: fastCapable && fast,
-    ultra: fastCapable && fast && record(route.modelParameters).serviceTier === 'ultrafast',
+    ultra:
+      fastCapable &&
+      fast &&
+      // A model the catalog has not listed yet keeps its saved tier; only a listed one can deny it.
+      (!selected || modelOffersUltrafast(selected)) &&
+      record(route.modelParameters).serviceTier === 'ultrafast',
     blue:
       pinned &&
       routeDaybreakBlue(record(route.modelParameters) as Record<string, string>, selected?.modelParameterOptions),
@@ -108,6 +120,8 @@ export interface AgentSummary {
   userOverride: boolean;
   /** A bot (agent-mode contact), listed on the Bots page instead. */
   contact: boolean;
+  /** Its sessions get no file-editing tools (`agent.json` `noFileEdits`). */
+  noFileEdits: boolean;
 }
 
 // Shared services, not delegation targets: they run behind a tool (web_search,
@@ -125,6 +139,7 @@ export function agentRosterOf(agents: readonly RecordValue[]): AgentSummary[] {
       custom: agent.custom === true,
       userOverride: agent.userOverride === true,
       contact: isContactAgentRow(agent),
+      noFileEdits: record(agent.definition).noFileEdits === true,
     }))
     .filter((agent) => agent.id);
 }
@@ -172,7 +187,13 @@ export function AgentRouteRow({
     >
       <AgentRowIcon route={route} />
       <span className="schedules-row-copy utilities-row-copy">
-        <SidebarResourceTitle label={agent.label} tag={disabled ? { label: t('Disabled'), tone: 'muted' } : null} />
+        <SidebarResourceTitle label={agent.label} tag={disabled ? { label: t('Disabled'), tone: 'muted' } : null}>
+          {agent.noFileEdits && (
+            <span className="workflows-agent-no-edits" role="img" aria-label={t('Read-only')} title={t('Read-only')}>
+              <PencilOff size={12} aria-hidden="true" />
+            </span>
+          )}
+        </SidebarResourceTitle>
         <AgentRouteSummaryView summary={agentRouteSummary(route, models)} />
       </span>
       <ChevronRight className="utilities-row-chevron" size={16} aria-hidden="true" />

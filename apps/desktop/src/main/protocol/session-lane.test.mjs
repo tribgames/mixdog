@@ -26,7 +26,12 @@ const snapshotOf = (threadId, items, hasOlder = false) => ({
   items,
   hasOlder,
 });
-const userRow = (id, text) => ({ type: 'userMessage', id, content: [{ type: 'text', text }], meta: { at: 1 } });
+const userRow = (id, text) => ({
+  type: 'userMessage',
+  id,
+  content: [{ type: 'text', text }],
+  meta: { at: 1, ext: { historyPosition: `pos-${id}` } },
+});
 
 /** A connection whose client folds what the test hands it: `follow` is the fold a `thread/resume` brings. */
 function connection(answer = async () => ({})) {
@@ -198,13 +203,8 @@ async function mountedSelector(t, store) {
     const userMessages = useComposerUserMessages(snapshot?.items ?? []);
     dock.selector = useComposerMessageSelector({
       userMessages,
-      restoring: false,
-      setRestoring: () => undefined,
-      invokeCapability: async () => undefined,
-      setDraft: () => undefined,
-      textarea: { current: null },
-      historyNavigation: { current: { index: -1, seed: '' } },
       showNotice: (message) => dock.notices.push(message),
+      onPick: () => undefined,
     });
     return null;
   };
@@ -236,9 +236,9 @@ test('an early prompt the core shows again changes once, in its place, and the r
   assert.deepEqual(
     dock.selector.messages.map((message) => [message.id, message.text]),
     [
-      ['p0', 'prompt 0 (amended)'],
-      ['p1', 'prompt 1'],
-      ['p2', 'prompt 2'],
+      ['pos-p0', 'prompt 0 (amended)'],
+      ['pos-p1', 'prompt 1'],
+      ['pos-p2', 'prompt 2'],
     ]
   );
   // The frames after it are carried on as before.

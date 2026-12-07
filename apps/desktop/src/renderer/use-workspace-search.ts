@@ -7,7 +7,11 @@ import type {
 import { t } from './i18n';
 import { useSurfaceNavigationReset } from './surface-activity';
 
-export type SearchNameResults = Array<{ project: string; paths: string[] }>;
+/** Display cap; fetches one extra (200, protocol max) to tell an exact match from truncation. */
+export const NAME_SEARCH_LIMIT = 199;
+const NAME_SEARCH_FETCH_LIMIT = NAME_SEARCH_LIMIT + 1;
+
+export type SearchNameResults = Array<{ project: string; paths: string[]; limitHit: boolean }>;
 export type SearchContentResults = Array<{
   project: string;
   files: DesktopWorkspaceTextFileResult[];
@@ -15,15 +19,15 @@ export type SearchContentResults = Array<{
   limitHit: boolean;
 }>;
 
-/** File-name matches per project; a project whose search failed contributes none. */
+/** File-name matches per project; failures reject instead of looking like empty results. */
 async function searchNames(projects: readonly string[], query: string): Promise<SearchNameResults> {
-  const results = await Promise.allSettled(
-    projects.map(async (project) => ({
-      project,
-      paths: await window.mixdogDesktop.searchProjectFiles(project, query, 200),
-    }))
+  return Promise.all(
+    projects.map(async (project) => {
+      const rawPaths = await window.mixdogDesktop.searchProjectFiles(project, query, NAME_SEARCH_FETCH_LIMIT);
+      const limitHit = rawPaths.length > NAME_SEARCH_LIMIT;
+      return { project, paths: limitHit ? rawPaths.slice(0, NAME_SEARCH_LIMIT) : rawPaths, limitHit };
+    })
   );
-  return results.flatMap((result) => (result.status === 'fulfilled' ? [result.value] : []));
 }
 
 async function searchContents(
@@ -36,11 +40,13 @@ async function searchContents(
       if (window.mixdogDesktop.searchWorkspaceText) {
         return { project, ...(await window.mixdogDesktop.searchWorkspaceText(project, options)) };
       }
-      const paths = await window.mixdogDesktop.searchProjectFiles(project, query, 200);
+      const rawPaths = await window.mixdogDesktop.searchProjectFiles(project, query, NAME_SEARCH_FETCH_LIMIT);
+      const limitHit = rawPaths.length > NAME_SEARCH_LIMIT;
+      const paths = limitHit ? rawPaths.slice(0, NAME_SEARCH_LIMIT) : rawPaths;
       return {
         project,
         matchCount: paths.length,
-        limitHit: false,
+        limitHit,
         files: paths.map((relPath) => ({
           relPath,
           matches: [{ line: 1, column: 1, endColumn: 1, preview: relPath, matchText: '' }],
@@ -136,7 +142,9 @@ export function useWorkspaceSearch(projectPath: string, active: boolean) {
     }
     const timer = window.setTimeout(() => {
       if (searchMode === 'names') {
-        void searchNames(searchProjects, trimmed).then((names) => settle({ names }));
+        searchNames(searchProjects, trimmed)
+          .then((names) => settle({ names }))
+          .catch((reason) => settle({ error: reason instanceof Error ? reason.message : String(reason) }));
         return;
       }
       searchContents(searchProjects, trimmed, searchOptions)

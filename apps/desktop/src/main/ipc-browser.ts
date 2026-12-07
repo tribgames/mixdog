@@ -9,8 +9,7 @@ import {
 import { requiredSessionId } from './desktop-state';
 import type { BrowserHost } from './browser/host-types';
 import type { BrowserLoginPopup } from './browser/login-popup';
-import { decideBrowserApproval } from './browser/approval-dialog';
-import { normalizeSignedInSite } from './browser/signed-in-sites';
+import { normalizeSignedInSite } from './browser/signed-in-site-name';
 import type { IpcHandle as Handle } from './ipc';
 import { normalizeBrowserPageControl } from '../shared/browser-page-control';
 import {
@@ -19,38 +18,56 @@ import {
   normalizeBrowserImportRequest,
 } from '../shared/remote-browser';
 
+type MaybePromise<T> = T | Promise<T>;
+
+export type BrowserIpcHost = Pick<
+  BrowserHost,
+  | 'browserImportSources'
+  | 'browserImport'
+  | 'browserCookieAutoImportStatus'
+  | 'browserCookieAutoImportConfigure'
+  | 'browserCookieAutoImportForgetKey'
+  | 'browserHistorySearch'
+  | 'configureGuestViewport'
+  | 'browserCredentialSuggestions'
+  | 'browserCredentialFill'
+  | 'browserPageFrame'
+  | 'browserPageControl'
+  | 'browserPageMetadata'
+  | 'browserSignedInSites'
+  | 'browserSignOutSite'
+  | 'browserClearSignIns'
+  | 'browserVaultLogins'
+  | 'browserVaultSave'
+  | 'browserVaultDelete'
+  | 'browserLinkedSignIns'
+  | 'browserLinkedSignInDelete'
+> & {
+  releaseSession: (...args: Parameters<BrowserHost['releaseSession']>) => MaybePromise<void>;
+  setGuestActive: (...args: Parameters<BrowserHost['setGuestActive']>) => MaybePromise<void>;
+  browserPanelShown: (...args: Parameters<BrowserHost['browserPanelShown']>) => MaybePromise<void>;
+  browserPresentNative: (
+    ...args: Parameters<BrowserHost['browserPresentNative']>
+  ) => MaybePromise<ReturnType<BrowserHost['browserPresentNative']>>;
+  browserPageIdentity: (
+    ...args: Parameters<BrowserHost['browserPageIdentity']>
+  ) => MaybePromise<ReturnType<BrowserHost['browserPageIdentity']>>;
+};
+
+export type BrowserLoginIpcHost = {
+  open: (
+    ...args: Parameters<BrowserLoginPopup['open']>
+  ) => MaybePromise<Awaited<ReturnType<BrowserLoginPopup['open']>>>;
+  status: (...args: Parameters<BrowserLoginPopup['status']>) => MaybePromise<ReturnType<BrowserLoginPopup['status']>>;
+};
+
 interface BrowserIpcOptions {
   handle: Handle;
-  browserHost?: Pick<
-    BrowserHost,
-    | 'browserImportSources'
-    | 'browserImport'
-    | 'browserCookieAutoImportStatus'
-    | 'browserCookieAutoImportConfigure'
-    | 'browserCookieAutoImportForgetKey'
-    | 'browserHistorySearch'
-    | 'setGuestActive'
-    | 'browserPanelShown'
-    | 'releaseSession'
-    | 'configureGuestViewport'
-    | 'browserCredentialSuggestions'
-    | 'browserCredentialFill'
-    | 'browserPageFrame'
-    | 'browserPageControl'
-    | 'browserPageMetadata'
-    | 'browserPresentNative'
-    | 'browserPageIdentity'
-    | 'browserSignedInSites'
-    | 'browserSignOutSite'
-    | 'browserClearSignIns'
-    | 'browserVaultLogins'
-    | 'browserVaultSave'
-    | 'browserVaultDelete'
-    | 'browserLinkedSignIns'
-    | 'browserLinkedSignInDelete'
-  >;
+  browserHost?: BrowserIpcHost;
   /** Login takeovers' sign-in windows (browser/login-popup.ts). */
-  browserLogin?: Pick<BrowserLoginPopup, 'open' | 'status'>;
+  browserLogin?: BrowserLoginIpcHost;
+  /** Resolves an in-app browser approval dialog (defaults to lazily loading `browser/approval-dialog`). */
+  decideApproval?: (sender: WebContents, id: unknown, decision: unknown, reason: unknown) => MaybePromise<void>;
 }
 
 /** The automatic cookie import setting from 설정 › 인증 관리: on/off and one Chrome profile directory name. */
@@ -133,7 +150,7 @@ function requiredGuestId(value: unknown): number {
   return Number(value);
 }
 
-export function registerBrowserIpc({ handle, browserHost, browserLogin }: BrowserIpcOptions): void {
+export function registerBrowserIpc({ handle, browserHost, browserLogin, decideApproval }: BrowserIpcOptions): void {
   // Main-tab page ids are unique per tab instance. Once released, a late frame
   // or control request (still queued in the renderer, or already awaiting page
   // creation) must not recreate the page, so the id stays closed.
@@ -299,7 +316,12 @@ export function registerBrowserIpc({ handle, browserHost, browserLogin }: Browse
     };
     return browserHost.configureGuestViewport(ownerSessionId, guestId, config);
   });
-  handle(DESKTOP_IPC.browserApprovalDecide, (event, id, decision, reason) => {
+  handle(DESKTOP_IPC.browserApprovalDecide, async (event, id, decision, reason) => {
+    if (decideApproval) {
+      await decideApproval(event.sender, id, decision, reason);
+      return;
+    }
+    const { decideBrowserApproval } = await import('./browser/approval-dialog');
     decideBrowserApproval(event.sender, id, decision, reason);
   });
   handle(DESKTOP_IPC.browserProfileImportSources, () => {

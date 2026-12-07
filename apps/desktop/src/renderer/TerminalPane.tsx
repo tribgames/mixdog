@@ -2,13 +2,14 @@
 // releases xterm, its addons, write pump and DOM on unmount while keeping
 // the core PTY alive; reopening restores output from the core's PTY replay.
 import { FitAddon } from '@xterm/addon-fit';
+import { SearchAddon } from '@xterm/addon-search';
 import { WebglAddon } from '@xterm/addon-webgl';
-import { Terminal } from '@xterm/xterm';
+import { type IBufferLine, Terminal } from '@xterm/xterm';
 import '@xterm/xterm/css/xterm.css';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { beginBootSurface, reportBootSurfaceStage } from './boot-metrics';
 import { reportRendererFailure } from './RendererRecovery';
-import { errorSummary } from './ErrorNotice';
+import { errorMessageText, errorSummary } from './ErrorNotice';
 import { TerminalLocalEcho } from './terminal-local-echo';
 import { discardUnopenedView } from './terminal-view-discard';
 import { TerminalImeGuard } from './terminal-ime-guard';
@@ -21,7 +22,11 @@ import { attachTerminalOutput, detachTerminalOutput } from './terminal-output-su
 import { applyTerminalActivity, StableTerminalFitScheduler } from './terminal-fit';
 import { dataTransferHasLocalFiles, droppedLocalPaths, terminalPathText } from './file-drag';
 import { isRemoteHostRenderer } from './remote-ui-projection';
-import { markTerminalShown, onTerminalCommandRequested } from './terminal-command-request';
+import {
+  consumeTerminalFocus,
+  onTerminalCommandRequested,
+  registerActiveTerminalFocus,
+} from './terminal-command-request';
 import {
   CONNECTION_REATTACHED_EVENT,
   connectionLinkView,
@@ -45,6 +50,17 @@ import {
   sendSizeOwnerRelease,
 } from './terminal-size-owner';
 import { emptyStateHost } from './empty-state-host';
+import { getTerminalScrollback, subscribeTerminalScrollback } from './terminal-scrollback-preference';
+import { isTerminalFindChord, TerminalFindBar, type TerminalSearch } from './TerminalFindBar';
+import {
+  openTerminalPath,
+  type TerminalLink,
+  terminalLinksIn,
+  terminalPathsOpenable,
+  terminalSessionId,
+} from './terminal-links';
+import { openWebLink, reportOpenFailure } from './web-link-open';
+import { ScmContextMenu, pointerMenuPoint, type ScmContextMenuState } from './ScmContextMenu';
 
 const IS_LINUX =
   typeof navigator !== 'undefined' && /Linux/.test(navigator.userAgent) && !/Android/.test(navigator.userAgent);
@@ -63,6 +79,7 @@ type TerminalView = {
   shell?: string;
   term: Terminal;
   fit: FitAddon;
+  search: SearchAddon;
   webgl: WebglAddon | null;
   webglContextLoss: { dispose(): void } | null;
   webglUnavailable: boolean;
@@ -404,22 +421,39 @@ function acknowledgeTerminalOutput(id: string, charCount: number, gen?: number):
   (window.mixdogDesktop as AbortableTerminalDesktop).termAcknowledge?.(id, charCount, gen);
 }
 
+let scrollbackFollowed = false;
+/** Settings → Terminal → Scrollback reaches terminals already open. */
+function followScrollbackSetting(): void {
+  if (scrollbackFollowed) return;
+  scrollbackFollowed = true;
+  subscribeTerminalScrollback(() => {
+    const lines = getTerminalScrollback();
+    for (const view of terminalViews.values()) view.term.options.scrollback = lines;
+  });
+}
+
 function terminalView(key: string): TerminalView {
   const existing = terminalViews.get(key);
   if (existing) return existing;
   armTerminalMonoRefresh();
+  followScrollbackSetting();
   const term = new Terminal({
     fontFamily: '"JetBrains Mono Variable", "JetBrains Mono", Consolas, monospace',
     fontSize: 13,
     lineHeight: 1.35,
+    scrollback: getTerminalScrollback(),
     cursorBlink: true,
     cursorStyle: 'bar',
     cursorInactiveStyle: 'bar',
     theme: terminalTheme(),
+    // Find's match highlights are xterm decorations, a proposed API.
+    allowProposedApi: true,
   });
   attachTerminalClipboardKeys(term, IS_MAC, copyTextToClipboard);
   const fit = new FitAddon();
   term.loadAddon(fit);
+  const search = new SearchAddon();
+  term.loadAddon(search);
   const writer = new TerminalWritePump((data, complete) => term.write(data, complete), acknowledgeTerminalOutput);
   // Relay-served browsers pay a full round trip per echoed keystroke; the
   // predictor paints validated keystrokes immediately. Electron's local PTY
@@ -449,6 +483,7 @@ function terminalView(key: string): TerminalView {
     feedGen: null,
     term,
     fit,
+    search,
     webgl: null,
     webglContextLoss: null,
     webglUnavailable: false,
@@ -561,7 +596,24 @@ export function prewarmTerminal(terminalId: string): Promise<boolean> {
   return view.warming;
 }
 
+/** Tabs asked to clear before their pane showed their screen. */
+const pendingClears = new Set<string>();
+
+/** "Clear": empties this window's screen and scrollback of `id`, after any
+ *  replay still being written; the shell and its process are untouched. */
+export function clearTerminal(id: string): void {
+  const view = terminalViews.get(id);
+  if (!view?.id) {
+    pendingClears.add(id);
+    return;
+  }
+  void (view.replayPending ?? Promise.resolve()).then(() => {
+    if (terminalViews.get(id) === view) view.term.clear();
+  });
+}
+
 export async function disposeTerminalPane(id: string): Promise<void> {
+  pendingClears.delete(id);
   const view = terminalViews.get(id);
   if (view) view.ptyDisposed = true;
   const inflight = inflightViews.get(id);
@@ -574,6 +626,107 @@ export async function disposeTerminalPane(id: string): Promise<void> {
   const ptyId = view?.id || id;
   if (view) releaseTerminalView(id, view, false);
   await window.mixdogDesktop.termDispose?.(ptyId);
+}
+
+/** Terminal ink stays dark in every theme (01-tokens.css), so the match colors
+ *  are fixed: --mx-yellow-500 at 32% over --mx-terminal-bg, and solid for the current one. */
+const FIND_DECORATIONS = {
+  matchBackground: '#5a4e34',
+  matchOverviewRuler: '#f2cf76',
+  activeMatchBackground: '#f2cf76',
+  activeMatchColorOverviewRuler: '#f2cf76',
+};
+
+function validPattern(query: string, regex: boolean): boolean {
+  if (!regex) return true;
+  try {
+    new RegExp(query);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Find over the terminal `key` this window shows. */
+function terminalSearch(key: string): TerminalSearch {
+  const listeners = new Set<(results: { index: number; count: number }) => void>();
+  return {
+    find(query, options, step) {
+      const addon = terminalViews.get(key)?.search;
+      if (!addon) return;
+      // A pattern still being typed matches nothing.
+      if (!validPattern(query, options.regex)) {
+        addon.clearDecorations();
+        for (const listener of listeners) listener({ index: -1, count: 0 });
+        return;
+      }
+      const searchOptions = { ...options, decorations: FIND_DECORATIONS };
+      if (step < 0) addon.findPrevious(query, searchOptions);
+      else addon.findNext(query, { ...searchOptions, incremental: step === 0 });
+    },
+    clear() {
+      terminalViews.get(key)?.search.clearDecorations();
+    },
+    onResults(listener) {
+      listeners.add(listener);
+      const subscription = terminalViews
+        .get(key)
+        ?.search.onDidChangeResults(({ resultIndex, resultCount }) =>
+          listener({ index: resultIndex, count: resultCount })
+        );
+      return () => {
+        listeners.delete(listener);
+        subscription?.dispose();
+      };
+    },
+  };
+}
+
+/** A buffer line's text with the cell each character sits in (wide characters take two cells). */
+function terminalLineCells(line: IBufferLine): { text: string; cells: number[] } {
+  let text = '';
+  const cells: number[] = [];
+  for (let x = 0; x < line.length; x += 1) {
+    const cell = line.getCell(x);
+    if (!cell || cell.getWidth() === 0) continue;
+    const chars = cell.getChars() || ' ';
+    for (let i = 0; i < chars.length; i += 1) cells.push(x);
+    text += chars;
+  }
+  return { text, cells };
+}
+
+function openTerminalLink(terminalId: string, link: TerminalLink): void {
+  if (link.kind === 'url') {
+    // A new tab of the dock's own browser; the system browser where there is none.
+    void openWebLink(terminalSessionId(terminalId) || undefined, link.url, false, true).catch(reportOpenFailure);
+    return;
+  }
+  openTerminalPath(terminalId, { path: link.path, line: link.line, column: link.column });
+}
+
+function terminalLinkMenu(
+  terminalId: string,
+  link: TerminalLink,
+  point: { x: number; y: number }
+): ScmContextMenuState {
+  const url = link.kind === 'url';
+  return {
+    label: link.text,
+    ...point,
+    items: [
+      {
+        id: 'open',
+        label: url ? t('Open link') : t('Open in editor'),
+        onSelect: () => openTerminalLink(terminalId, link),
+      },
+      {
+        id: 'copy',
+        label: url ? t('Copy link') : t('Copy path'),
+        onSelect: () => void copyTextToClipboard(link.text).catch(() => undefined),
+      },
+    ],
+  };
 }
 
 function cssVar(name: string, fallback: string): string {
@@ -615,6 +768,7 @@ export default function TerminalPane({
   shell = '',
   active = true,
   attachOnly = false,
+  revealed = true,
   onReady,
 }: {
   cwd: string | null;
@@ -626,6 +780,9 @@ export default function TerminalPane({
    *  (termAttach), never start, respawn or dispose one. The first render
    *  without it (the real open) runs the usual ensure (terminal-connect-gate). */
   attachOnly?: boolean;
+  /** False while a loading cover hides the pane: a hidden element cannot take
+   *  focus, so a requested focus waits until the pane shows. */
+  revealed?: boolean;
   onReady?: () => void;
 }) {
   const host = useRef<HTMLDivElement>(null);
@@ -635,6 +792,8 @@ export default function TerminalPane({
   onReadyRef.current = onReady;
   const attachOnlyRef = useRef(attachOnly);
   attachOnlyRef.current = attachOnly;
+  const revealedRef = useRef(revealed);
+  revealedRef.current = revealed;
   /** The real open of a warm-up mount (set by the mount effect). */
   const openRef = useRef<(() => void) | null>(null);
   // The mount effect's ensure pipeline outlives renders; a stale captured
@@ -644,6 +803,11 @@ export default function TerminalPane({
   activeRef.current = active;
   const key = terminalId || DOCK_TERMINAL_KEY;
   const [droppingPaths, setDroppingPaths] = useState(false);
+  const [find, setFind] = useState({ open: false, nonce: 0 });
+  const hoveredLink = useRef<TerminalLink | null>(null);
+  const [linkHint, setLinkHint] = useState<{ kind: TerminalLink['kind']; x: number; y: number } | null>(null);
+  const [linkMenu, setLinkMenu] = useState<ScmContextMenuState | null>(null);
+  const search = useMemo(() => terminalSearch(key), [key]);
   const phoneLayout = useMobileRemoteSurface();
   beginBootSurface('terminal', key);
   reportBootSurfaceStage('terminal', key, 'module');
@@ -742,8 +906,9 @@ export default function TerminalPane({
     else term.open(container);
     if (activeRef.current || view.warmed) tryEnableWebglRenderer(view);
     view.warmed = false;
-    // A phone raises its keypad only for a focus inside the opening tap's activation window.
-    if (activeRef.current) {
+    // A phone raises its keypad only for a focus inside the opening tap's activation window,
+    // and only when an explicit user action requested focus.
+    if (activeRef.current && !attachOnlyRef.current && revealedRef.current && consumeTerminalFocus(key)) {
       try {
         term.focus();
       } catch {
@@ -915,6 +1080,7 @@ export default function TerminalPane({
       });
       if (replayWrite) await replayWrite;
       if (disposed) return;
+      if (pendingClears.delete(key)) term.clear();
       // A command a chat code block sent to this terminal is entered once the
       // PTY is attached, including one sent before the pane existed.
       stopCommands ??= onTerminalCommandRequested(key, (input) => {
@@ -948,7 +1114,6 @@ export default function TerminalPane({
           observer.observe(persistentRoot);
         }
       }
-      if (activeRef.current) term.focus();
     };
     // The PTY host can be down (worker exit, ensure timeout, spawn failure).
     // Surface it once, reveal the pane, and keep retrying: TerminalHost
@@ -963,11 +1128,14 @@ export default function TerminalPane({
           noticeShown = true;
           // Name the concrete failure. A bare "unavailable" hid a missing
           // native PTY binding behind an endless retry loop.
-          const detail = errorSummary(error);
+          const summary = errorSummary(error);
+          const raw = errorMessageText(error);
+          const detail = raw && raw !== summary ? `${summary} (${raw})` : summary;
+          const line = detail
+            ? t('Terminal service unavailable ({{detail}}). Retrying…', { detail })
+            : t('Terminal service unavailable. Retrying…');
           try {
-            term.write(
-              `\r\n\x1b[31mterminal service unavailable${detail ? ` — ${detail}` : ''} — retrying…\x1b[0m\r\n`
-            );
+            term.write(`\r\n\x1b[31m${line}\x1b[0m\r\n`);
           } catch {
             /* xterm disposed mid-failure */
           }
@@ -1042,14 +1210,51 @@ export default function TerminalPane({
       if (viewRef.current === view) viewRef.current = null;
     };
   }, [cwd, key, shell, terminalId]);
+  // Declared after the mount effect, whose view it links; the same inputs remake both.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: cwd, shell and terminalId remake the view this registers on.
+  useEffect(() => {
+    const view = terminalViews.get(key);
+    if (!view) return undefined;
+    const surface = host.current?.parentElement ?? null;
+    const provider = view.term.registerLinkProvider({
+      provideLinks(y, callback) {
+        const line = view.term.buffer.active.getLine(y - 1);
+        if (!line) return callback(undefined);
+        const { text, cells } = terminalLineCells(line);
+        const links = terminalLinksIn(text).filter((link) => link.kind === 'url' || terminalPathsOpenable(key));
+        if (!links.length) return callback(undefined);
+        callback(
+          links.map((link) => ({
+            range: { start: { x: cells[link.start] + 1, y }, end: { x: cells[link.end - 1] + 1, y } },
+            text: link.text,
+            decorations: { pointerCursor: true, underline: true },
+            activate: (event) => {
+              if (event.ctrlKey || event.metaKey) openTerminalLink(key, link);
+            },
+            hover: (event) => {
+              hoveredLink.current = link;
+              const box = surface?.getBoundingClientRect();
+              setLinkHint({ kind: link.kind, x: event.clientX - (box?.left ?? 0), y: event.clientY - (box?.top ?? 0) });
+            },
+            leave: () => {
+              hoveredLink.current = null;
+              setLinkHint(null);
+            },
+          }))
+        );
+      },
+    });
+    return () => {
+      provider.dispose();
+      hoveredLink.current = null;
+      setLinkHint(null);
+    };
+  }, [cwd, key, shell, terminalId]);
   // The warm-up ends (the real open): the ensure runs whatever the warm-up
   // found, since a shell it attached to can have exited since.
   useEffect(() => {
     if (!attachOnly) openRef.current?.();
   }, [attachOnly]);
-  // A pane showing this terminal is how the agent's `terminal` run learns it
-  // is on screen; the process itself never depends on the pane.
-  useEffect(() => (active && !attachOnly ? markTerminalShown(key) : undefined), [active, attachOnly, key]);
   useEffect(() => {
     const view = terminalViews.get(key);
     applyTerminalActivity(active, {
@@ -1061,15 +1266,21 @@ export default function TerminalPane({
       },
       scheduleFit: () => fitSchedulerRef.current?.schedule(),
       pauseFit: () => fitSchedulerRef.current?.pause(),
-      focus: () => {
-        try {
-          view?.term.focus();
-        } catch {
-          /* disposed mid-activation */
-        }
-      },
     });
   }, [active, attachOnly, key]);
+  useEffect(() => {
+    if (!active || attachOnly || !revealed) return undefined;
+    const focusTerm = () => {
+      try {
+        terminalViews.get(key)?.term.focus();
+      } catch {
+        /* disposed mid-focus */
+      }
+    };
+    const stop = registerActiveTerminalFocus(key, focusTerm);
+    if (consumeTerminalFocus(key)) focusTerm();
+    return stop;
+  }, [active, attachOnly, key, revealed]);
   const serverLink = useConnectionLink();
   const modifiers = terminalModifiers(key);
   const sendBarKey = (barKey: TerminalBarKey) => {
@@ -1100,6 +1311,18 @@ export default function TerminalPane({
     <div
       className="dock-terminal-surface"
       data-dropping={droppingPaths ? 'true' : undefined}
+      onKeyDownCapture={(event) => {
+        if (!isTerminalFindChord(event.nativeEvent, IS_MAC)) return;
+        event.preventDefault();
+        event.stopPropagation();
+        setFind((current) => ({ open: true, nonce: current.nonce + 1 }));
+      }}
+      onContextMenu={(event) => {
+        const link = hoveredLink.current;
+        if (!link) return;
+        event.preventDefault();
+        setLinkMenu(terminalLinkMenu(key, link, pointerMenuPoint(event)));
+      }}
       onDragEnter={(event) => {
         if (!dataTransferHasLocalFiles(event.dataTransfer)) return;
         event.preventDefault();
@@ -1131,6 +1354,26 @@ export default function TerminalPane({
       }}
     >
       <div className="dock-terminal" ref={host} />
+      {linkHint && !linkMenu && (
+        <span className="terminal-link-hint" style={{ left: linkHint.x, top: linkHint.y }} aria-hidden="true">
+          {`${linkHint.kind === 'url' ? t('Open link') : t('Open in editor')} (${IS_MAC ? t('Cmd+click') : t('Ctrl+click')})`}
+        </span>
+      )}
+      <ScmContextMenu state={linkMenu} onClose={() => setLinkMenu(null)} />
+      {find.open && (
+        <TerminalFindBar
+          search={search}
+          focusNonce={find.nonce}
+          onClose={() => {
+            setFind((current) => ({ ...current, open: false }));
+            try {
+              terminalViews.get(key)?.term.focus();
+            } catch {
+              /* disposed meanwhile */
+            }
+          }}
+        />
+      )}
       {connectionNote}
       {phoneLayout && active ? <TerminalKeyBar modifiers={modifiers} onKey={sendBarKey} /> : null}
     </div>

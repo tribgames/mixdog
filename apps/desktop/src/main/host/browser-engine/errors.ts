@@ -1,4 +1,4 @@
-/** The same numbers as `BROWSER_ENGINE_ERR_*` in mixdog-app-protocol `v2/browser_engine.rs`. */
+/** The same numbers as `BROWSER_ENGINE_ERR_*` in mixdog-app-protocol-host `v2/browser_engine.rs`. */
 import type { PageFacts } from '../../../../../../packages/protocol/src/index.ts';
 import { HOST_COMMAND_FAILED, HostRpcError } from '../connection';
 

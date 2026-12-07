@@ -5,19 +5,13 @@ export function desktopBootPrerequisitesReady({
   onboardingReady,
   updaterStateReady,
   startupSettled,
-  restorePending,
 }: {
   snapshotHydrated: boolean;
   onboardingReady: boolean;
   updaterStateReady: boolean;
   startupSettled: boolean;
-  restorePending: boolean;
 }): boolean {
-  return snapshotHydrated && onboardingReady && updaterStateReady && startupSettled && !restorePending;
-}
-
-export function desktopBootCoverTimeoutAllowed(restorePending: boolean): boolean {
-  return !restorePending;
+  return snapshotHydrated && onboardingReady && updaterStateReady && startupSettled;
 }
 
 interface BootMetricEntry {

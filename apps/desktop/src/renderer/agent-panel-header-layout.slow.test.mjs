@@ -48,7 +48,7 @@ const PAGE = `
     title: tag, provider: 'anthropic', model: 'claude-opus-4-5', effort: 'auto',
     status: 'idle', stage: 'idle', startedAt: NOW - 50_000, idleSince: iso(NOW - 10_000), ...overrides,
   });
-  // 17 agents like the report: 1 running, 1 queued, 15 resting (clearable).
+  // 17 agents like the report: 1 running, 1 queued, 15 resting.
   const build = () => {
   const own = [
     { tag: 'lead:' + LEAD, agent: 'lead', sessionId: LEAD, ownerSessionId: LEAD, status: 'running', stage: 'running', startedAt: NOW - 60_000 },
@@ -166,7 +166,7 @@ const PAGE = `
     };
   };
   // Opens the panel with getSessionUsage held, records the footer's geometry
-  // (Clean up alone, no usage line yet), releases the answer and records it again.
+  // (empty, no usage line yet), releases the answer and records it again.
   window.__renderHeld = async (language) => {
     let release;
     window.__usageGate = new Promise((r) => { release = r; });
@@ -198,8 +198,7 @@ const PAGE = `
     await until('the usage figures', loaded);
     await calm();
   };
-  // The foot at the pane's width: its usage line and Clean up on one row, Clean up in its last slot at the row's end,
-  // the line clear of it.
+  // The foot at the pane's width: its usage line alone on one row, from the foot's start, inside its end inset.
   window.__footRow = async (width) => {
     document.querySelector('#host').style.width = width + 'px';
     await calm();
@@ -207,19 +206,16 @@ const PAGE = `
     const panel = document.querySelector('.composer-island-panel');
     const foot = panel.querySelector('.composer-island-panel-foot');
     const summary = foot.querySelector('.composer-island-summary');
-    const end = foot.querySelector('.composer-island-panel-foot-end');
-    const [s, e, f] = [box(summary), box(end), box(foot)];
-    const centre = (b) => (b.top + b.bottom) / 2;
+    const [s, f] = [box(summary), box(foot)];
+    const style = getComputedStyle(foot);
     return {
       panel: box(panel).width,
       shown: !summary.hidden,
       text: summary.textContent,
-      parts: summary.children.length,
-      sameRow: Math.abs(centre(s) - centre(e)) <= 1,
       footHeight: f.height,
-      last: foot.lastElementChild === end,
-      atEnd: Math.abs(e.right - (f.right - Number.parseFloat(getComputedStyle(foot).paddingRight))) <= 0.5,
-      clear: s.right <= e.left + 0.5,
+      alone: foot.children.length === 1 && !foot.querySelector('button'),
+      atStart: Math.abs(s.left - (f.left + Number.parseFloat(style.paddingLeft))) <= 0.5,
+      inside: s.right <= f.right - Number.parseFloat(style.paddingRight) + 0.5,
     };
   };
   window.__measure = () => {
@@ -252,7 +248,6 @@ const PAGE = `
       return r.width > 0 && (r.left < p.left - 0.5 || r.right > p.right + 0.5);
     }).map(name);
     const foot = panel.querySelector('.composer-island-panel-foot');
-    const action = foot.querySelector('.composer-island-panel-foot-end [data-kind="clear-finished"]');
     const close = head.querySelector('.composer-island-close');
     const size = (node) => node ? { w: box(node).width, h: box(node).height } : null;
     const items = [...panel.querySelectorAll('.composer-island-agent-item')];
@@ -375,25 +370,15 @@ const PAGE = `
     for (let i = 0; i < parts.length; i++) for (let j = i + 1; j < parts.length; j++) {
       if (overlap(box(parts[i]), box(parts[j]))) summaryOverlaps.push(name(parts[i]) + ' × ' + name(parts[j]));
     }
-    // "Clean up" keeps the footer row's right end beside the usage line.
-    const a = action && box(action);
-    const f = box(foot);
-    const footAction = action && {
-      visible: a.width > 0 && a.height > 0,
-      inside: a.left >= f.left - 0.5 && a.right <= f.right + 0.5 && a.top >= f.top - 0.5 && a.bottom <= f.bottom + 0.5,
-      overSummary: !summary.hidden && overlap(a, box(summary)),
-      sameRow: summary.hidden || Math.abs((a.top + a.bottom) / 2 - (box(summary).top + box(summary).bottom) / 2) <= 4,
-    };
     return {
       viewport: innerWidth,
       pageOverflow: document.documentElement.scrollWidth - innerWidth,
       panel: { width: p.width, frame: frame.width, left: p.left, overflow: panel.scrollWidth - panel.clientWidth },
       head: { height: box(head).height, overflow: head.scrollWidth - head.clientWidth },
       headParts: leaves.map((node) => node.className),
-      actionLabel: action?.textContent ?? null,
       overlaps, clipped, outside,
       brands, shortRows, type, spacing,
-      footAction,
+      footButtons: foot.querySelectorAll('button').length,
       close: size(close),
       rows: items.length,
       rowOverlaps,
@@ -454,11 +439,7 @@ function problems(label, m, phone) {
   );
   expect(m.cutRows.length === 0 && m.moreBelow, `the list ends mid-row or without its shadow: ${m.cutRows}`);
   expect(m.summary.overflow <= 0 && m.summary.overlaps.length === 0, `footer overflow/overlap ${m.summary.overlaps}`);
-  const a = m.footAction;
-  expect(
-    a?.visible && a.inside && !a.overSummary && a.sameRow,
-    `Clean up is not at the footer row's end beside the usage line: ${JSON.stringify(a)}`
-  );
+  expect(m.footButtons === 0, `the foot holds ${m.footButtons} buttons; Clean up is gone`);
   if (phone) {
     expect(m.close && m.close.w >= 44 && m.close.h >= 44, `Close is ${JSON.stringify(m.close)}, not a 44px target`);
     expect(m.shortRows.length === 0, `heads or rows under the 44px touch floor: ${m.shortRows}`);
@@ -466,8 +447,8 @@ function problems(label, m, phone) {
   return found;
 }
 
-/** The footer is laid out before getSessionUsage answers: Clean up alone in
- *  it, no usage line and no placeholder; the answer adds the line in the same
+/** The footer is laid out before getSessionUsage answers: empty, no usage
+ *  line and no placeholder; the answer adds the line in the same
  *  footer box, nothing moves, and nothing overflows sideways. */
 function stabilityProblems(label, { loading, data }) {
   const found = [];
@@ -660,29 +641,24 @@ test('figures that are lower bounds stand plain, their tooltips saying so, and k
   assert.deepEqual(errors, []);
 });
 
-test("the foot's usage line and Clean up share one row at every pane width, Clean up in the row's last slot, the line fitted to the room it leaves and its cost the amount alone", async () => {
+test("the foot's usage line stands alone on one row at every pane width, from the foot's start, fitted to its room and its cost the amount alone", async () => {
   const failures = [];
   const tab = await sized(900);
   await tab.evaluate(() => window.__large(true));
   try {
     await freshLead(tab);
     await tab.evaluate(() => window.__render('en'));
-    const forms = new Set();
-    // Down to a pane's floor (PANE_MIN_WIDTH in pane-layout.ts): only there does the three-part line outgrow its room.
+    // Down to a pane's floor (PANE_MIN_WIDTH in pane-layout.ts).
     for (let width = 900; width >= 320; width -= 10) {
       const row = await tab.evaluate((next) => window.__footRow(next), width);
       const at = `@${width} (panel ${row.panel}px, "${row.text}")`;
-      forms.add(row.parts);
       if (!row.shown) failures.push(`${at}: no usage line`);
-      if (!row.sameRow || row.footHeight > 44.5) {
-        failures.push(`${at}: the line and Clean up on two rows (${row.footHeight}px)`);
-      }
-      if (!row.last || !row.atEnd) failures.push(`${at}: Clean up not in the row's last slot at its end`);
-      if (!row.clear) failures.push(`${at}: the line runs under Clean up`);
+      if (row.footHeight > 44.5) failures.push(`${at}: the foot grew to ${row.footHeight}px`);
+      if (!row.alone) failures.push(`${at}: the foot holds more than the usage line`);
+      if (!row.atStart || !row.inside) failures.push(`${at}: the line is off the foot's start or past its end inset`);
       if (/est\. cost/.test(row.text)) failures.push(`${at}: the cost is labelled`);
     }
-    // Wide, the whole line of the agents' own figures (the Lead's 5.1B and $4,000 are its readout's); narrow, parts dropped.
-    assert.ok(forms.size > 1, `the line keeps one form at every width: ${[...forms]}`);
+    // Wide, the whole line of the agents' own figures (the Lead's 5.1B and $4,000 are its readout's).
     const wide = await tab.evaluate(() => window.__footRow(900));
     assert.match(wide.text, /^23B tokens.*\$8,724\.54$/);
     assert.doesNotMatch(wide.text, /Lead|5\.1B|12,724/);
@@ -721,7 +697,7 @@ test('on a 412px phone, agents whose usage is a floor get their figures on one l
   assert.deepEqual(errors, []);
 });
 
-test("the agents panel's type on the session panel's tiers: each role (title, kind line, row name at rest and at work, state and clock, foot line, button) one size, line height and weight token", async () => {
+test("the agents panel's type on the session panel's tiers: each role (title, kind line, row name at rest and at work, state and clock, foot line) one size, line height and weight token", async () => {
   const tab = await sized(560);
   await freshLead(tab);
   await tab.evaluate(() => window.__render('en'));
@@ -732,7 +708,6 @@ test("the agents panel's type on the session panel's tiers: each role (title, ki
     working: '.composer-island-panel .agent-pool-row[data-working] .agent-pool-name',
     state: '.composer-island-panel .agent-pool-row .agent-activity-elapsed',
     foot: '.composer-island-panel .composer-island-summary',
-    button: '.composer-island-panel-foot .composer-island-button',
   });
   assert.deepEqual(off, []);
   assert.deepEqual(errors, []);

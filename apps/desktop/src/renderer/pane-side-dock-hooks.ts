@@ -347,6 +347,7 @@ export function useDockCellWidth(
       if (frame !== null && cancelRaf) cancelRaf(frame);
     };
   }, [hostRef, active]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `measureSignal` is not read inside; its change must re-measure the cell
   useLayoutEffect(() => {
     if (!active) return;
     const cell = hostRef.current?.parentElement;
@@ -496,10 +497,16 @@ export function useSessionPanelShown(): boolean {
 
 /** The cell rows that share the chat's column and never yield to the dock:
  *  everything in flow except the chat stack itself and the dock (or its
- *  expanded spacer) — the tab strip, the Problems panel, the footer slot. */
+ *  expanded spacer) — the tab strip, the Problems panel, the footer slot.
+ *  The session rail is a column beside the chat, not a row above the dock. */
 function isFixedPaneRow(child: Element, host: Element): child is HTMLElement {
   if (child === host || !(child instanceof HTMLElement)) return false;
-  if (child.classList.contains('pane-surface-stack') || child.classList.contains('pane-side-dock-spacer')) return false;
+  if (
+    child.classList.contains('pane-surface-stack') ||
+    child.classList.contains('pane-side-dock-spacer') ||
+    child.classList.contains('session-rail')
+  )
+    return false;
   const position = window.getComputedStyle(child).position;
   return position !== 'absolute' && position !== 'fixed';
 }

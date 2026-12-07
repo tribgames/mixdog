@@ -92,7 +92,6 @@ function fileDialogIpc(core) {
       showOpenDialog: async () => ({ canceled: true, filePaths: [] }),
       showSaveDialog: async () => ({ canceled: false, filePath: '/home/me/out.txt' }),
     },
-    host: {},
     invokeDesktopOperation: async () => null,
     nativeT: (key) => key,
     describeLocalPaths: async () => [],

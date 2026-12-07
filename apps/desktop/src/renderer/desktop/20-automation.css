@@ -824,6 +824,13 @@
   flex: 1;
   min-width: 0;
 }
+.host-folder-actions {
+  justify-content: flex-end;
+}
+html[data-mixdog-mobile-tabs] .host-folder-actions > button {
+  min-height: var(--mx-touch);
+  padding-inline: 16px;
+}
 .host-folder-list {
   display: flex;
   flex-direction: column;
@@ -1281,6 +1288,32 @@ html[data-mixdog-mobile-tabs] .settings-oauth-code button {
 .schedules-field > small.workflows-route-required {
   margin-top: 6px;
   color: var(--mx-warning);
+}
+
+/* The agent editor's one checkbox ("Read-only"): box and words on one line. */
+.workflows-dialog-check {
+  justify-self: start;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--mx-text);
+  font-size: var(--mx-font-minor);
+  cursor: pointer;
+}
+.workflows-dialog-check > input {
+  width: 16px;
+  height: 16px;
+  flex: 0 0 16px;
+  margin: 0;
+}
+.workflows-dialog-check:has(> input:disabled) {
+  cursor: default;
+}
+/* The agent row's "Read-only" mark, right after its name. */
+.workflows-agent-no-edits {
+  flex: none;
+  display: inline-flex;
+  color: var(--mx-text-muted);
 }
 
 /* New agent (the Agents pane "+"): the face and name on top, then the model

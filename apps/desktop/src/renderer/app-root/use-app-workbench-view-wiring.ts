@@ -1,6 +1,6 @@
 import { useStableEvent } from '../use-stable-event';
 import { useAppWorkbenchViews } from './use-app-workbench-views';
-import { useProjectEntryRename } from './use-project-entry-rename';
+import { useProjectEntryMove, useProjectEntryRename } from './use-project-entry-rename';
 import type { AppWorkspaceShell } from './use-app-workspace-shell';
 import type { AppNavigationShell } from './use-app-navigation-shell';
 import type { AppSessionLifecycle } from './use-app-session-lifecycle';
@@ -121,12 +121,14 @@ export function useAppWorkbenchViewWiring(
     moveWorkbenchSideView,
   } = hubs;
 
-  const renameProjectEntry = useProjectEntryRename({
+  const entryTabSync = {
     paneWorkspace,
     paneSideDocks,
     dirtyFileKeys,
     registerWorkspaceSelection: lifecycle.taskLifecycle.registerWorkspaceSelection,
-  });
+  };
+  const renameProjectEntry = useProjectEntryRename(entryTabSync);
+  const moveProjectEntry = useProjectEntryMove(entryTabSync);
 
   const {
     sidebarNewProjectTask,
@@ -180,6 +182,7 @@ export function useAppWorkbenchViewWiring(
     renderSessionConversation,
     closeSidebarForNavigation,
     renameProjectEntry,
+    moveProjectEntry,
     paneSideDocks,
     setSidebarDiff,
     registeredProjectPath,

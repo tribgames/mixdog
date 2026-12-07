@@ -10,18 +10,20 @@ import {
 } from '../shared/common';
 import type { PixelUnavailable } from '../shared/types';
 
-export function frameQualityIssue(
-  image: NativeImage,
+export function frameQualityIssueFromBitmap(
+  bitmap: Buffer,
+  size: { width: number; height: number },
   expectedWidth: number,
   expectedHeight: number,
-  contentRegion?: { x: number; y: number; width: number; height: number }
+  contentRegion?: { x: number; y: number; width: number; height: number },
+  aspectSize?: { width: number; height: number }
 ): PixelUnavailable | undefined {
-  const size = image.getSize();
-  if (!size.width || !size.height || image.isEmpty()) {
+  if (!size.width || !size.height) {
     return pixelUnavailable('empty_frame', 'capture returned an empty pixel frame');
   }
+  const checkedSize = aspectSize ?? size;
   const expectedAspectRatio = expectedWidth / Math.max(1, expectedHeight);
-  const actualAspectRatio = size.width / Math.max(1, size.height);
+  const actualAspectRatio = checkedSize.width / Math.max(1, checkedSize.height);
   const aspectError = Math.abs(actualAspectRatio - expectedAspectRatio) / Math.max(0.0001, expectedAspectRatio);
   if (!Number.isFinite(aspectError) || aspectError > 0.05) {
     return pixelUnavailable('coordinate_mismatch', 'capture dimensions do not match the target coordinate space', {
@@ -29,7 +31,6 @@ export function frameQualityIssue(
       actual_aspect_ratio: Number(actualAspectRatio.toFixed(4)),
     });
   }
-  const bitmap = image.toBitmap();
   const totalPixels = Math.floor(bitmap.length / 4);
   if (!totalPixels) {
     return pixelUnavailable('empty_frame', 'capture returned no readable pixel data');
@@ -98,4 +99,17 @@ export function frameQualityIssue(
     });
   }
   return undefined;
+}
+
+export function frameQualityIssue(
+  image: NativeImage,
+  expectedWidth: number,
+  expectedHeight: number,
+  contentRegion?: { x: number; y: number; width: number; height: number }
+): PixelUnavailable | undefined {
+  const size = image.getSize();
+  if (!size.width || !size.height || image.isEmpty()) {
+    return pixelUnavailable('empty_frame', 'capture returned an empty pixel frame');
+  }
+  return frameQualityIssueFromBitmap(image.toBitmap(), size, expectedWidth, expectedHeight, contentRegion);
 }

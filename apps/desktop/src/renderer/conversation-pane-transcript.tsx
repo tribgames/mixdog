@@ -1,10 +1,12 @@
 import { type ReactNode, useCallback, useMemo, useRef } from 'react';
+import { undoCutOf, useMessageUndo } from './message-undo';
 import { roomIdOfSession } from '../shared/core-src/runtime/agent/orchestrator/session/agent-room.mjs';
 import { useAgentRoom } from './agent-room-store';
 import { MarkdownMentionNamesContext } from './markdown-mentions';
 import { collapseSelectionOnPress, JumpToLatestButton } from './conversation-support';
 import { t } from './i18n';
 import { ImageCheckStatus } from './ImageRefusalActions';
+import { MessageUndoMarker } from './MessageUndoBand';
 import {
   MarkdownOpenFileContext,
   MarkdownOpenFolderContext,
@@ -140,6 +142,41 @@ function TranscriptRowContexts({
   );
 }
 
+type RenderRow = (row: TranscriptRowModel, index: number, rows: readonly TranscriptRowModel[]) => ReactNode;
+
+function rowHoldsItem(row: TranscriptRowModel, itemId: string): boolean {
+  if (row._tag === 'ToolActivity') return row.items.some((item) => item.id === itemId);
+  if (row._tag === 'AssistantPart') return row.item.id === itemId || row.completion?.id === itemId;
+  if (row._tag === 'UserMessage' || row._tag === 'Error') return row.item?.id === itemId;
+  return false;
+}
+
+/** Where a committed undo's line stands: after the row that holds the item the conversation now ends at (the receipt's
+ *  `cutPosition`), else, with the rows held reaching the end, after the last one (a cut back to nothing, or an item
+ *  no row paints). */
+function useUndoCutRows(
+  rows: readonly TranscriptRowModel[],
+  renderRow: RenderRow,
+  historyActive: boolean
+): { renderRow: RenderRow; atEnd: boolean } {
+  const cut = undoCutOf(useMessageUndo()?.pending);
+  const itemId = cut?.afterItemId;
+  const held = itemId ? rows.some((row) => rowHoldsItem(row, itemId)) : false;
+  const cutRow = useMemo<RenderRow>(() => {
+    if (!itemId || !held) return renderRow;
+    return (row, index, all) =>
+      rowHoldsItem(row, itemId) ? (
+        <>
+          {renderRow(row, index, all)}
+          <MessageUndoMarker />
+        </>
+      ) : (
+        renderRow(row, index, all)
+      );
+  }, [renderRow, itemId, held]);
+  return { renderRow: cutRow, atEnd: Boolean(cut) && !held && !historyActive };
+}
+
 /** The scrollable transcript log: welcome watermark, the virtual timeline and
  *  the jump-to-latest control. */
 export function ConversationTranscript({
@@ -188,7 +225,7 @@ export function ConversationTranscript({
     | 'jumpToLatest'
     | 'shouldAnchorTranscriptBottom'
     | 'reportTranscriptReader'
-  >;
+  > & { olderHistoryCapped?: boolean };
   links: { openFile?: OpenFile; openFolder?: OpenFolder; turnChangesSurface: TurnChangesSurface | null };
   sessionKey: string;
   busy: boolean;
@@ -210,6 +247,7 @@ export function ConversationTranscript({
   useScrollProgress(viewport, ':scope > .transcript-scroll-fade');
   const { requestEarlierTranscript, requestLaterTranscript, transcriptHistoryActive } = source;
   const revealed = timeline.transcriptRevealed;
+  const rowsWithCut = useUndoCutRows(timeline.transcriptRows, renderRow, transcriptHistoryActive);
   const agentSurface = roomIdOfSession(routeSessionId) ? 'room' : 'agent';
   const showWelcome = conversationShowsWelcome({
     draftMode,
@@ -272,6 +310,11 @@ export function ConversationTranscript({
       >
         <div className="thread">
           {showWelcome && welcomeWatermark(visibleWarmPaintHandoff)}
+          {agentMode && timeline.olderHistoryCapped && (
+            <p className="conversation-deleted-notice transcript-history-cap-notice" role="status">
+              {t("Earlier messages are further back past this turn's activity.")}
+            </p>
+          )}
           {intro &&
             itemCount === 0 &&
             pendingPromptCount === 0 &&
@@ -308,21 +351,17 @@ export function ConversationTranscript({
                 onSelectionHold={follow.handleSelectionHold}
                 setAnchorBottomRef={view.setTranscriptAnchorBottomRef}
                 scrollToEndRef={view.scrollToEndRef}
-                renderRow={renderRow}
+                renderRow={rowsWithCut.renderRow}
                 surface={agentMode ? agentSurface : 'coding'}
               />
             )}
           </TranscriptRowContexts>
           {!draftMode && routeSessionId && <ImageCheckStatus key={routeSessionId} sessionId={routeSessionId} />}
+          {!draftMode && routeSessionId && rowsWithCut.atEnd && <MessageUndoMarker />}
         </div>
       </div>
       {!draftMode && routeSessionId && (
-        <ReplySelectionMenu
-          key={routeSessionId}
-          viewport={viewport}
-          sessionId={routeSessionId}
-          sideChat={!agentMode}
-        />
+        <ReplySelectionMenu key={routeSessionId} viewport={viewport} sessionId={routeSessionId} sideChat={!agentMode} />
       )}
       {itemCount > 0 && <JumpToLatestButton visible={follow.showJump} onJump={timeline.jumpToLatest} />}
       {cover}

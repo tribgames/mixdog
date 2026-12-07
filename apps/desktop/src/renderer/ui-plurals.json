@@ -60,5 +60,15 @@
   "{{count}} could not be imported": "{{count}} could not be imported",
   "Import {{count}}": "Import {{count}}",
   "{{kind}}: {{count}} agents, {{active}} not finished": "{{kind}}: {{count}} agent, {{active}} not finished",
-  "Retained changes and Undo/Reapply for {{count}} turns will be permanently removed. Current files, conversation and Git history stay unchanged.": "Retained changes and Undo/Reapply for {{count}} turn will be permanently removed. Current files, conversation and Git history stay unchanged."
+  "Retained changes and Undo/Reapply for {{count}} turns will be permanently removed. Current files, conversation and Git history stay unchanged.": "Retained changes and Undo/Reapply for {{count}} turn will be permanently removed. Current files, conversation and Git history stay unchanged.",
+  "{{count}} conversation turns": "{{count}} conversation turn",
+  "Partly undone · {{count}} files left alone": "Partly undone · {{count}} file left alone",
+  "Partly reapplied · {{count}} files left alone": "Partly reapplied · {{count}} file left alone",
+  "Nothing undone · {{count}} files left alone": "Nothing undone · {{count}} file left alone",
+  "Nothing reapplied · {{count}} files left alone": "Nothing reapplied · {{count}} file left alone",
+  "{{count}} more files": "{{count}} more file",
+  "{{count}} turns removed": "{{count}} turn removed",
+  "{{count}} removed": "{{count}} removed",
+  "{{count}} reverted": "{{count}} reverted",
+  "{{count}} kept": "{{count}} kept"
 }

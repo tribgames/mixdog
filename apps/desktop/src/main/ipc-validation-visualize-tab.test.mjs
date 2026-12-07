@@ -133,9 +133,14 @@ test('visualize blocked-network report from a remote page frame', () => {
   }
 });
 
-test('visualize network, history, simple actions and gesture target', () => {
+test('visualize network, ready, history, simple actions and gesture target', () => {
   assert.deepEqual(cmd({ action: 'network', allow: true }), { ...ids, action: 'network', allow: true });
   assert.throws(() => cmd({ action: 'network', allow: 1 }), TypeError);
+  assert.deepEqual(cmd({ action: 'ready', revision: 0 }), { ...ids, action: 'ready', revision: 0 });
+  assert.deepEqual(cmd({ action: 'ready', revision: 42 }), { ...ids, action: 'ready', revision: 42 });
+  for (const bad of [-1, 1.5, '1', 1_000_000_001, undefined, null]) {
+    assert.throws(() => cmd({ action: 'ready', revision: bad }), TypeError);
+  }
   assert.deepEqual(cmd({ action: 'activate' }), { ...ids, action: 'activate' });
   assert.deepEqual(cmd({ action: 'close' }), { ...ids, action: 'close' });
   assert.throws(() => cmd({ action: 'bogus' }), TypeError);

@@ -1,4 +1,5 @@
 import { BrowserWindow, type NativeImage } from 'electron';
+import { encodeBitmapOffThread, isRealNativeImage } from '../../capture-image-worker';
 import { tagRendererSurface } from '../../process-memory-diagnostics';
 
 const OVERLAY_RENDER_TIMEOUT_MS = 5_000;
@@ -89,11 +90,30 @@ export async function renderSomOverlay(
       );
     });
     const renderedSize = rendered.getSize();
-    const sized =
-      renderedSize.width === width && renderedSize.height === height
-        ? rendered
-        : rendered.resize({ width, height, quality: 'best' });
-    const jpeg = sized.toJPEG(quality);
+    let jpeg: Buffer | undefined;
+    if (typeof rendered.toBitmap === 'function' && renderedSize.width > 0 && renderedSize.height > 0) {
+      const bitmap = rendered.toBitmap();
+      if (bitmap.length === renderedSize.width * renderedSize.height * 4) {
+        const needsResize = renderedSize.width !== width || renderedSize.height !== height;
+        const encoded = await encodeBitmapOffThread({
+          bitmap,
+          width: renderedSize.width,
+          height: renderedSize.height,
+          ...(needsResize ? { resize: { width, height, kernel: 'lanczos3' as const } } : {}),
+          format: 'jpeg',
+          quality,
+          transfer: isRealNativeImage(rendered),
+        });
+        jpeg = encoded?.bytes;
+      }
+    }
+    if (!jpeg) {
+      const sized =
+        renderedSize.width === width && renderedSize.height === height
+          ? rendered
+          : rendered.resize({ width, height, quality: 'best' });
+      jpeg = sized.toJPEG(quality);
+    }
     if (!jpeg.length) return { image, rendered: false };
     return {
       image: { mimeType: 'image/jpeg', data: jpeg.toString('base64') },

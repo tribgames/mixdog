@@ -90,3 +90,9 @@ test('the agent watchdog has its own wording, distinct from provider timeouts', 
     'Timeout · Agent watchdog stopped the run: no model response in 481s'
   );
 });
+
+test('a timeout stated in milliseconds is not read as minutes', () => {
+  const label = backgroundTaskFailureStatusLabel('failed', 'No first response from the agent within 500ms.');
+  assert.match(label, /^Timeout · No first response /);
+  assert.doesNotMatch(label, /500m(?!s)/);
+});

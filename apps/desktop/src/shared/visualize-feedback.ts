@@ -72,12 +72,17 @@ export interface VisualizePagePick extends VisualizePageNode {
 }
 
 /** Where a dragged area lies in the page: the smallest element whose border
- *  box wholly holds it, the area as fractions (0-1) of that box, and the
- *  element's human path (its ancestors, then itself; empty for body/html). */
+ *  box wholly holds it and holds some of what is on top under it, the area
+ *  as fractions (0-1) of that box, and the
+ *  element's human path (its ancestors, then itself; empty for body/html).
+ *  `seen`: what was on top under the area, the view its mark belongs to;
+ *  `seenKey`: the page's name for those very elements while it stays loaded. */
 export interface VisualizePageAnchor {
   selector: string;
   rect: VisualizeFeedbackRect;
   path: VisualizePageNode[];
+  seen?: string[];
+  seenKey?: string;
 }
 
 /** What lies in a dragged area of the page: how many elements sit wholly
@@ -90,13 +95,16 @@ export interface VisualizePageMeasure {
   anchor: VisualizePageAnchor | null;
 }
 
-/** A pin number the page draws: an element pin's on its element, or an
- *  anchored region's (`region`: its pin id and its area as fractions of the
- *  element's border box) on that area. */
+/** A pin number the page draws: an element pin's on its element while that
+ *  element is on top there, or an anchored region's (`region`: its pin id and
+ *  its area as fractions of the element's border box) on that area while what
+ *  was on top under it when it was made (`seen`) is on top there again. */
 export interface VisualizePageMarker {
   n: number;
   selector: string;
   region?: { pin: string; rect: VisualizeFeedbackRect };
+  seen?: string[];
+  seenKey?: string;
 }
 
 /** Page → renderer. */
@@ -105,7 +113,8 @@ export type VisualizeFeedbackPageMessage =
   /** `pin`: the pick landed on that anchored region's number. */
   | { type: 'picked'; id: string; pick: VisualizePagePick; pin?: string }
   | ({ type: 'measured'; id: string } & VisualizePageMeasure)
-  | { type: 'choice'; group: string; choice: string; label: string; selected: boolean }
+  /** `selector`: the picked element, for its thumbnail. */
+  | { type: 'choice'; group: string; choice: string; label: string; selected: boolean; selector?: string }
   | { type: 'exit-comment' }
   /** A web link the user clicked; `external`: Ctrl/Cmd asked for the system browser. */
   | { type: 'link'; url: string; external: boolean }
@@ -165,6 +174,8 @@ export const MAX_VISUALIZE_PATH = 4;
 /** Most secret-field masks one crop carries; more and the crop is dropped. */
 export const MAX_VISUALIZE_MASKS = 16;
 const MAX_MEASURE_COUNT = 10_000;
+/** Distinct elements a mark's sample points (5×5) can see. */
+const MAX_VISUALIZE_SEEN = 25;
 
 /** Send `message` to a pane's page script. */
 export function postToPage(
@@ -226,12 +237,14 @@ export function visualizeFeedbackPageMessage(value: unknown): VisualizeFeedbackP
   if (data.type === 'choice') {
     const choice = clip(data.choice, MAX_LABEL);
     if (!choice) return null;
+    const selector = clip(data.selector, MAX_SELECTOR);
     return {
       type: 'choice',
       group: clip(data.group, MAX_LABEL),
       choice,
       label: clip(data.label, MAX_LABEL),
       selected: data.selected === true,
+      ...(selector ? { selector } : {}),
     };
   }
   if (data.type === 'measured') {
@@ -275,6 +288,13 @@ export function visualizeFeedbackPageMessage(value: unknown): VisualizeFeedbackP
   };
 }
 
+/** `seen` selectors, bounded; nothing when there are none. */
+function seenList(value: unknown): { seen?: string[] } {
+  const raw = Array.isArray(value) ? value.slice(0, MAX_VISUALIZE_SEEN) : [];
+  const seen = [...new Set(raw.map((entry) => clip(entry, MAX_SELECTOR)).filter(Boolean))];
+  return seen.length ? { seen } : {};
+}
+
 function pageNode(value: unknown): VisualizePageNode | null {
   if (!value || typeof value !== 'object') return null;
   const raw = value as Record<string, unknown>;
@@ -295,7 +315,16 @@ function pageAnchor(value: unknown): VisualizePageAnchor | null {
   const numbers = [area.x, area.y, area.width, area.height];
   if (!selector || !numbers.every((n) => typeof n === 'number' && Number.isFinite(n))) return null;
   const rect = visualizeUnitRect(area as unknown as VisualizeFeedbackRect);
-  return rect ? { selector, rect, path: pageNodes(raw.path, MAX_VISUALIZE_PATH + 1) } : null;
+  const seenKey = clip(raw.seenKey, 40);
+  return rect
+    ? {
+        selector,
+        rect,
+        path: pageNodes(raw.path, MAX_VISUALIZE_PATH + 1),
+        ...seenList(raw.seen),
+        ...(seenKey ? { seenKey } : {}),
+      }
+    : null;
 }
 
 /** Fail closed: a crop is only ever taken with every secret field masked. */
@@ -449,6 +478,100 @@ const FEEDBACK_SOURCE = String.raw`(function (target) {
     var r = node.getBoundingClientRect();
     return { x: r.left, y: r.top, width: r.width, height: r.height };
   }
+  // The points a mark's area (viewport px) is read at: the same fractions of
+  // it each time, the edge ones 1px inside, so a strip left at an edge counts.
+  var SAMPLE = [0, 0.25, 0.5, 0.75, 1];
+  function inset(fraction, size) {
+    return size < 2 ? size / 2 : Math.min(size - 1, Math.max(1, fraction * size));
+  }
+  function samplePoints(left, top, width, height) {
+    var points = [];
+    for (var i = 0; i < SAMPLE.length; i++) {
+      for (var j = 0; j < SAMPLE.length; j++) points.push({ x: left + inset(SAMPLE[i], width), y: top + inset(SAMPLE[j], height) });
+    }
+    return points;
+  }
+  // What is on top under a dragged area as its mark is made: the view the mark belongs to.
+  function seenUnder(area) {
+    var seen = [];
+    var points = samplePoints(area.x, area.y, area.width, area.height);
+    for (var i = 0; i < points.length; i++) {
+      var hit = topAt(points[i].x, points[i].y);
+      if (hit && seen.indexOf(hit) < 0) seen.push(hit);
+    }
+    return seen;
+  }
+  // The seen elements themselves, under a key the region's anchor carries:
+  // while they stay in the page they are the view, whatever a later sibling
+  // does to a selector. Once one has left the page (a view drawn again), the
+  // selectors name its successors: at each selector an element of the tag, id,
+  // classes and attribute names seen there, that was not already there unseen. A key from before a reload names
+  // nothing here. Kept for the marks the panel holds and the newest measure.
+  var seenNodes = new Map();
+  var seenKeys = 0;
+  var newestSeen = '';
+  function nodeKind(node) {
+    var names = [];
+    for (var i = 0; i < node.attributes.length; i++) {
+      var name = node.attributes[i].name;
+      if (name !== 'id' && name !== 'class' && name !== 'style') names.push(name);
+    }
+    return node.tagName + '#' + node.id + '.' + (node.getAttribute('class') || '') + '[' + names.sort().join(' ') + ']';
+  }
+  function keepSeen(nodes) {
+    seenKeys += 1;
+    var key = 'k' + seenKeys + '-' + Math.random().toString(36).slice(2, 10);
+    var present = new WeakSet();
+    var all = document.querySelectorAll('*');
+    for (var i = 0; i < all.length; i++) present.add(all[i]);
+    var kinds = new Map();
+    for (var n = 0; n < nodes.length; n++) {
+      var selector = selectorFor(nodes[n]);
+      kinds.set(selector, (kinds.get(selector) || []).concat(nodeKind(nodes[n])));
+    }
+    seenNodes.set(key, { nodes: nodes, present: present, kinds: kinds });
+    newestSeen = key;
+    return key;
+  }
+  function dropUnmarkedSeen(markers) {
+    var held = new Map();
+    for (var i = 0; i < markers.length; i++) {
+      var key = markers[i] && markers[i].seenKey;
+      if (typeof key === 'string' && seenNodes.has(key)) held.set(key, seenNodes.get(key));
+    }
+    if (newestSeen && seenNodes.has(newestSeen)) held.set(newestSeen, seenNodes.get(newestSeen));
+    seenNodes = held;
+  }
+  function seenElements(selectors, key) {
+    var kept = typeof key === 'string' ? seenNodes.get(key) || null : null;
+    if (kept) {
+      var whole = true;
+      for (var i = 0; i < kept.nodes.length; i++) {
+        if (!kept.nodes[i].isConnected) {
+          whole = false;
+          break;
+        }
+      }
+      if (whole) return kept.nodes;
+    }
+    var found = [];
+    for (var s = 0; s < selectors.length; s++) {
+      var node = find(selectors[s]);
+      if (!node) continue;
+      var kinds = kept ? kept.kinds.get(selectors[s]) || [] : [];
+      if (kept && kept.nodes.indexOf(node) < 0 && (kept.present.has(node) || kinds.indexOf(nodeKind(node)) < 0)) continue;
+      found.push(node);
+    }
+    return found;
+  }
+  function selectorsOf(nodes) {
+    var out = [];
+    for (var i = 0; i < nodes.length; i++) {
+      var selector = selectorFor(nodes[i]);
+      if (out.indexOf(selector) < 0) out.push(selector);
+    }
+    return out;
+  }
   function describe(node) {
     var view = rectOf(node);
     var masks = [];
@@ -508,9 +631,14 @@ const FEEDBACK_SOURCE = String.raw`(function (target) {
     return { count: count, masks: overflow ? [] : masks, masksOverflow: overflow, anchor: anchorOf(area) };
   }
   function fraction(value) { return Math.round(Math.min(1, Math.max(0, value)) * 10000) / 10000; }
+  function holdsAny(node, nodes) {
+    for (var i = 0; i < nodes.length; i++) if (node === nodes[i] || node.contains(nodes[i])) return true;
+    return false;
+  }
   function anchorOf(area) {
     var right = area.x + area.width;
     var bottom = area.y + area.height;
+    var seen = seenUnder(area);
     var best = null;
     var bestBox = null;
     var walked = 0;
@@ -520,7 +648,9 @@ const FEEDBACK_SOURCE = String.raw`(function (target) {
       walked += 1;
       var r = node.getBoundingClientRect();
       // Parents come before their children: an equal box goes to the child.
+      // A box holding none of what is seen there (a closed layer) is not it.
       if (r.width && r.height && r.left <= area.x && r.top <= area.y && r.right >= right && r.bottom >= bottom &&
+        (!seen.length || holdsAny(node, seen)) &&
         (!bestBox || r.width * r.height <= bestBox.width * bestBox.height)) {
         best = node;
         bestBox = r;
@@ -540,7 +670,9 @@ const FEEDBACK_SOURCE = String.raw`(function (target) {
         width: fraction(area.width / bestBox.width),
         height: fraction(area.height / bestBox.height)
       },
-      path: root ? [] : pathOf(best).concat([nodeInfo(best)])
+      path: root ? [] : pathOf(best).concat([nodeInfo(best)]),
+      seen: selectorsOf(seen),
+      seenKey: keepSeen(seen)
     };
   }
   function post(message) {
@@ -611,6 +743,58 @@ const FEEDBACK_SOURCE = String.raw`(function (target) {
     for (var i = 0; i < numbers.length; i++) if (typeof numbers[i] !== 'number' || !isFinite(numbers[i])) return null;
     return { left: r.left + area.x * r.width, top: r.top + area.y * r.height, width: area.width * r.width, height: area.height * r.height };
   }
+  // What a marker names as on top under it when it was made (null: a mark
+  // stored without it).
+  function seenOf(marker) {
+    var list = marker && Array.isArray(marker.seen) ? marker.seen : [];
+    var out = [];
+    for (var i = 0; i < list.length; i++) if (typeof list[i] === 'string' && list[i]) out.push(list[i]);
+    return out.length ? out : null;
+  }
+  // Points (viewport px) along a drawn SVG shape: a line of a chart paints
+  // only its stroke, which a grid over its box misses.
+  function outlinePoints(node) {
+    var out = [];
+    if (typeof node.getTotalLength !== 'function' || typeof node.getScreenCTM !== 'function') return out;
+    var matrix = node.getScreenCTM();
+    var length = node.getTotalLength();
+    if (!matrix || !(length > 0)) return out;
+    for (var i = 0; i <= 16; i++) {
+      var at = node.getPointAtLength((length * i) / 16);
+      out.push({ x: matrix.a * at.x + matrix.c * at.y + matrix.e, y: matrix.b * at.x + matrix.d * at.y + matrix.f });
+    }
+    return out;
+  }
+  // Whether a mark's area (viewport px) shows its view now. An element's mark:
+  // at one of its points the element, or something inside it, is on top. A
+  // region's: what is on top is content seen there when it was made, or lies
+  // inside such content below its anchor (the anchor itself holds every
+  // view); one stored without that counts like an element's.
+  // Hit testing leaves out what is scrolled, clipped or painted over.
+  function inView(node, area, seen, seenKey) {
+    // Only the part of the area on screen is read: a tall element scrolled
+    // part-way still fills the viewport.
+    var left = Math.max(0, area.left);
+    var top = Math.max(0, area.top);
+    var right = Math.min(window.innerWidth, area.left + area.width);
+    var bottom = Math.min(window.innerHeight, area.top + area.height);
+    if (right < left || bottom < top) return false;
+    var own = seen ? seenElements(seen, seenKey) : [];
+    var points = samplePoints(left, top, right - left, bottom - top);
+    if (!seen) points = points.concat(outlinePoints(node));
+    for (var i = 0; i < points.length; i++) {
+      var hit = topAt(points[i].x, points[i].y);
+      if (!hit) continue;
+      if (!seen) {
+        if (hit === node || node.contains(hit)) return true;
+        continue;
+      }
+      for (var k = 0; k < own.length; k++) {
+        if (hit === own[k] || (own[k] !== node && node.contains(own[k]) && own[k].contains(hit))) return true;
+      }
+    }
+    return false;
+  }
   // "Button · Save  120×32" under the hovered element (above it near the bottom).
   function addTag(node, r) {
     var info = nodeInfo(node);
@@ -632,6 +816,8 @@ const FEEDBACK_SOURCE = String.raw`(function (target) {
     if (!host.isConnected) document.documentElement.appendChild(host);
     while (layer.firstChild) layer.removeChild(layer.firstChild);
     var selected = state.comment && state.selected ? find(state.selected) : null;
+    var selectedBox = selected ? selected.getBoundingClientRect() : null;
+    var shownSelected = selected && inView(selected, selectedBox, null) ? selected : null;
     for (var i = 0; i < state.markers.length; i++) {
       var marker = state.markers[i];
       var node = marker && typeof marker.selector === 'string' ? find(marker.selector) : null;
@@ -641,15 +827,16 @@ const FEEDBACK_SOURCE = String.raw`(function (target) {
       if (marker.region && typeof marker.region === 'object') {
         var pin = typeof marker.region.pin === 'string' ? marker.region.pin : '';
         var area = regionBox(r, marker.region.rect);
-        if (!pin || !area) continue;
+        if (!pin || !area || !inView(node, area, seenOf(marker), marker.seenKey)) continue;
         addBox(area, state.comment && pin === state.selectedPin ? 'sel' : 'pin');
         addNumber(area, marker.n, marker.selector, pin);
         continue;
       }
-      if (node !== selected) addBox(r, 'pin');
+      if (!inView(node, r, null)) continue;
+      if (node !== shownSelected) addBox(r, 'pin');
       addNumber(r, marker.n, marker.selector);
     }
-    if (selected) addBox(selected.getBoundingClientRect(), 'sel');
+    if (shownSelected) addBox(selectedBox, 'sel');
     var hovered = state.comment && !selected && state.lifted && state.lifted.isConnected ? state.lifted : null;
     if (hovered) {
       var h = hovered.getBoundingClientRect();
@@ -676,9 +863,14 @@ const FEEDBACK_SOURCE = String.raw`(function (target) {
     schedule();
   }
   function elementAt(x, y) {
+    var node = topAt(x, y);
+    return node !== document.documentElement ? node : null;
+  }
+  // What paints on top at a point, the page background included (a pick never takes that).
+  function topAt(x, y) {
     if (typeof x !== 'number' || typeof y !== 'number' || !document.elementFromPoint) return null;
     var node = document.elementFromPoint(x, y);
-    return node && node.nodeType === 1 && node !== host && node !== document.documentElement ? node : null;
+    return node && node.nodeType === 1 && node !== host ? node : null;
   }
 
   // Tweaks: the page reports its 'mx-tweaks' block; the panel parses it and
@@ -725,7 +917,7 @@ const FEEDBACK_SOURCE = String.raw`(function (target) {
     var all = document.querySelectorAll('[data-choice]');
     for (var i = 0; i < all.length; i++) if (groupOf(all[i]) === group) all[i].removeAttribute('data-choice-selected');
     if (selected) node.setAttribute('data-choice-selected', '');
-    post({ type: 'choice', group: group, choice: choice, label: choiceLabel(node), selected: selected });
+    post({ type: 'choice', group: group, choice: choice, label: choiceLabel(node), selected: selected, selector: selectorFor(node) });
   }
   function markChoices(list) {
     var all = document.querySelectorAll('[data-choice]');
@@ -798,6 +990,9 @@ const FEEDBACK_SOURCE = String.raw`(function (target) {
       return;
     }
     if (message.type === 'pick') {
+      // The numbers as the page shows now: a view change may not have been drawn yet.
+      cancelAnimationFrame(state.frame);
+      draw();
       var at = elementAt(message.x, message.y);
       var badge = badgeAt(message.x, message.y);
       var badged = badge ? find(badge.selector) : null;
@@ -860,6 +1055,7 @@ const FEEDBACK_SOURCE = String.raw`(function (target) {
     if (!state.comment) { state.hover = null; state.lifted = null; }
     if (message.nouns && typeof message.nouns === 'object') state.nouns = message.nouns;
     state.markers = Array.isArray(message.markers) ? message.markers : [];
+    dropUnmarkedSeen(state.markers);
     if (Array.isArray(message.choices)) markChoices(message.choices);
     schedule();
   };
@@ -880,6 +1076,10 @@ const FEEDBACK_SOURCE = String.raw`(function (target) {
     addSheet(document, '@layer mixdog-visualize-scroll{body *{overscroll-behavior:auto!important}}', false);
     addEventListener('scroll', schedule, true);
     addEventListener('resize', schedule);
+    // What covers a mark can change with no DOM change: a :target or checkbox
+    // lightbox, a :focus-within menu, a popover, fullscreen, the end of a fade.
+    var cover = ['click', 'focusin', 'focusout', 'hashchange', 'change', 'toggle', 'fullscreenchange', 'transitionend', 'animationend'];
+    for (var c = 0; c < cover.length; c++) addEventListener(cover[c], schedule, true);
     // The document's own scroll (not an inner box's), settled: a reload of the same file restores it.
     var scrollTimer = 0;
     addEventListener('scroll', function () {

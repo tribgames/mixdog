@@ -59,6 +59,7 @@ export function createBrowserRefActions(host: BrowserRefActionsHost) {
 
   return {
     prepareRef,
+    callRef,
     fillRef: text.fillRef,
     typeRef: text.typeRef,
     listSelectOptions: controls.listSelectOptions,

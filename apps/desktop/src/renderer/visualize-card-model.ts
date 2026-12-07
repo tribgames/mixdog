@@ -102,6 +102,8 @@ export interface VisualizeCardCall {
   preview?: true;
   /** The thumbnail's top-left mark (turn-preview-model.ts). */
   badge?: 'new';
+  /** The underlying turn change's current state (applied/reverted/unknown), when known. */
+  changeState?: 'applied' | 'reverted' | 'unknown';
   /** The conversation whose panel the host put the tab in, as it stamped the
    *  result (its `toolMeta`, never its text): a sub-agent's or room member's
    *  open lands in its owner's panel. Absent for a session's own opens. */
@@ -275,8 +277,10 @@ export function noteVisualizeTurnCards(sessionId: string, turnKey: string, calls
 }
 
 /** Whether a later open of the same turn took over `call`'s tab (its card
- *  then shows under that later open only). */
+ *  then shows under that later open only). Preview tiles are never collapsed
+ *  when live panel state happens to group files in one split tab. */
 export function visualizeCardSupersededInTurn(sessionId: string, turnKey: string, call: VisualizeCardCall): boolean {
+  if (call.preview) return false;
   const known = turnKey && call.tabId ? turnCards.get(turnCardsKey(sessionId, turnKey))?.get(call.tabId) : undefined;
   return Boolean(known && known.id !== call.id && known.at >= call.at);
 }
@@ -510,7 +514,9 @@ export function visualizeCardOwnVersion(
     const recordedNewest = newestCards.get(sessionId)?.get(call.tabId)?.id === call.id;
     const versionKey = `${sessionId}\0${call.id}`;
     if (recordedNewest && live && !cardVersions.has(versionKey)) cardVersions.set(versionKey, live);
-    // A closed tab has no live version: the card keeps the one it showed.
+    // An open tab showing unkept live files has version 0: never fall back to a
+    // remembered kept version (only a closed tab keeps the version it showed).
+    if (tab && !live && tab.version == null && tab.liveUnkept) return 0;
     return live || (cardVersions.get(versionKey) ?? call.version ?? 0);
   }
   return (

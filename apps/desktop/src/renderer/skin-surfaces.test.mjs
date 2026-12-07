@@ -10,13 +10,17 @@ import { SKIN_MANIFEST } from './skin-manifest';
 
 const approval = (id) => `
   <section class="approval-prompt" data-tone="need" data-approval="payment">
-    <div class="approval-prompt-top"><span class="approval-queue" id="${id}-queue">1 of 2</span><span class="approval-corner" id="${id}-corner">4:59 left</span></div>
-    <h3 class="approval-title" id="${id}-title">Proceed with this payment?</h3>
-    <div class="approval-who"><span class="approval-chip"><span class="approval-chip-name" id="${id}-who">Mixy</span></span><span class="approval-service" id="${id}-service">shop</span></div>
-    <div class="approval-preview"><div class="approval-amount"><b id="${id}-amount">₩23,100</b><small id="${id}-merchant">ACME Store · KRW</small></div></div>
-    <div class="approval-buttons" data-count="2" style="--approval-columns: 2">
-      <button type="button" class="approval-button" id="${id}-deny"><span class="approval-button-label">Deny</span></button>
-      <button type="button" class="approval-button" data-tone="primary" id="${id}-allow"><span class="approval-button-label">Allow payment</span></button>
+    <div class="approval-title-row"><h3 class="approval-title" id="${id}-title">Proceed with this payment?</h3></div>
+    <div class="approval-preview">
+      <div class="approval-plate-head"><span class="approval-plate-title" id="${id}-service">shop</span></div>
+      <div class="approval-plate-body"><div class="approval-rows"><div class="approval-rows-scroll"><div class="approval-amount"><b id="${id}-amount">₩23,100</b><small id="${id}-merchant">ACME Store · KRW</small></div></div></div></div>
+    </div>
+    <div class="approval-actions">
+      <span class="approval-lead"><span class="approval-queue" id="${id}-queue">1 of 2</span><span class="approval-corner" id="${id}-corner">4:59 left</span><span class="approval-who"><span class="approval-chip"><span class="approval-chip-name" id="${id}-who">Mixy</span></span></span></span>
+      <div class="approval-buttons" data-count="2">
+        <button type="button" class="approval-button" id="${id}-deny"><span class="approval-button-label">Deny</span></button>
+        <button type="button" class="approval-button" data-tone="primary" id="${id}-allow"><span class="approval-button-label">Allow payment</span></button>
+      </div>
     </div>
   </section>`;
 const APPROVAL_SURFACES = ['queue', 'corner', 'title', 'who', 'service', 'amount', 'merchant', 'deny', 'allow'];
@@ -160,9 +164,9 @@ test('skin surfaces: inverted ink, bubble size, pane-width queries', async (t) =
     }
   );
 
-  await t.test("a payment's allow button is the primary fill (not danger) everywhere, docked and stacked", () => {
+  await t.test("a payment's allow button is the primary fill (not danger) everywhere, docked and narrow", () => {
     for (const { label, danger, primary, allow, stacked } of shapes) {
-      assert.ok(stacked, `${label}: the narrow card stacks its buttons`);
+      assert.ok(!stacked, `${label}: the narrow card keeps its buttons in one row at their own width`);
       assert.deepEqual(allow, [primary, primary], label);
       assert.notEqual(primary, danger, `${label}: primary and danger fills differ`);
     }

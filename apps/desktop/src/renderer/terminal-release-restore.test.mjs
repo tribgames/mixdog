@@ -9,6 +9,7 @@ const xtermState = {
   terminals: [],
   fits: [],
   webgls: [],
+  searches: [],
   disposeOrder: [],
 };
 globalThis.__mixdogXtermTestState = xtermState;
@@ -17,12 +18,14 @@ const dataModule = (source) => `data:text/javascript;base64,${Buffer.from(source
 
 const xtermStubUrl = dataModule(`
   export class Terminal {
-    constructor() {
+    constructor(options) {
+      this.options = options ?? {};
       this.cols = 80;
       this.rows = 24;
       this.element = null;
       this.textarea = null;
       this.disposed = false;
+      this.focusCalls = 0;
       this.writes = [];
       this.addons = [];
       this.modes = { applicationCursorKeysMode: false };
@@ -50,7 +53,12 @@ const xtermStubUrl = dataModule(`
     scrollToLine(line) { this.buffer.active.viewportY = line; }
     refresh() {}
     reset() { this.writes.length = 0; }
-    focus() {}
+    clear() { this.cleared = (this.cleared ?? 0) + 1; }
+    registerLinkProvider(provider) {
+      (this.linkProviders ??= []).push(provider);
+      return { dispose: () => this.linkProviders.splice(this.linkProviders.indexOf(provider), 1) };
+    }
+    focus() { this.focusCalls += 1; }
     paste(text) { this.writes.push(String(text)); }
     onData() { return { dispose() {} }; }
     onScroll() { return { dispose() {} }; }
@@ -95,6 +103,29 @@ const webglStubUrl = dataModule(`
   }
 `);
 
+const searchStubUrl = dataModule(`
+  export class SearchAddon {
+    constructor() {
+      this.calls = [];
+      this.listeners = new Set();
+      globalThis.__mixdogXtermTestState.searches.push(this);
+    }
+    findNext(query, options) { this.calls.push(['next', query, options]); return true; }
+    findPrevious(query, options) { this.calls.push(['previous', query, options]); return true; }
+    clearDecorations() { this.calls.push(['clear']); }
+    get onDidChangeResults() {
+      return (listener) => {
+        this.listeners.add(listener);
+        return { dispose: () => this.listeners.delete(listener) };
+      };
+    }
+    emitResults(resultIndex, resultCount) {
+      for (const listener of [...this.listeners]) listener({ resultIndex, resultCount });
+    }
+    dispose() {}
+  }
+`);
+
 const emptyCssUrl = dataModule('');
 
 const hooks = registerHooks({
@@ -102,6 +133,7 @@ const hooks = registerHooks({
     if (specifier === '@xterm/xterm') return { url: xtermStubUrl, shortCircuit: true };
     if (specifier === '@xterm/addon-fit') return { url: fitStubUrl, shortCircuit: true };
     if (specifier === '@xterm/addon-webgl') return { url: webglStubUrl, shortCircuit: true };
+    if (specifier === '@xterm/addon-search') return { url: searchStubUrl, shortCircuit: true };
     if (specifier.endsWith('.css')) return { url: emptyCssUrl, shortCircuit: true };
     return nextResolve(specifier, context);
   },
@@ -117,6 +149,9 @@ globalThis.ResizeObserver ??= class {
   observe() {}
   disconnect() {}
 };
+// React watches a field's value through IE's attachEvent when the DOM it loaded with had no input event.
+window.HTMLElement.prototype.attachEvent = () => {};
+window.HTMLElement.prototype.detachEvent = () => {};
 globalThis.requestAnimationFrame = (cb) => setTimeout(() => cb(0), 0);
 globalThis.cancelAnimationFrame = (id) => clearTimeout(id);
 dom.window.requestAnimationFrame = globalThis.requestAnimationFrame;
@@ -2248,5 +2283,402 @@ test('switching terminal tabs on phone releases size-owner before deleting termi
     if (originalNavigator) Object.defineProperty(globalThis, 'navigator', originalNavigator);
     else delete globalThis.navigator;
     if (originalWidth) Object.defineProperty(window, 'innerWidth', originalWidth);
+  }
+});
+
+test('TerminalPane never focuses merely on mount/activate/shell-ready, focuses only on explicit user action, and keeps the scrollback the settings choose', async () => {
+  const { clearTerminalFocusRequest, requestTerminalFocus } = await import('./terminal-command-request.ts');
+  const { setTerminalScrollback } = await import('./terminal-scrollback-preference.ts');
+  window.localStorage.removeItem('mixdog.desktop.terminal-scrollback.v1');
+  clearTerminalFocusRequest();
+  xtermState.terminals.length = 0;
+  window.mixdogDesktop = {
+    termEnsure: async (id) => ({ id: id || 'focus-tab-1', replay: 'hello\r\n' }),
+    termAttach: async () => null,
+    termDetach: () => {},
+    termResize: () => {},
+    termWrite: () => {},
+    termDispose: async () => {},
+    subscribeTermData: () => () => {},
+    subscribeTermExit: () => () => {},
+    subscribeTermSizeOwner: () => () => {},
+    subscribeTermCommands: () => () => {},
+  };
+
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = createRoot(host);
+  try {
+    // 1. Mount inactive then activate without any user focus request: never focuses.
+    await act(async () => {
+      root.render(
+        React.createElement(TerminalPane, {
+          terminalId: 'focus-tab-1',
+          cwd: 'C:/proj',
+          active: false,
+        })
+      );
+    });
+    await flush();
+    await act(async () => {
+      root.render(
+        React.createElement(TerminalPane, {
+          terminalId: 'focus-tab-1',
+          cwd: 'C:/proj',
+          active: true,
+        })
+      );
+    });
+    await flush();
+    const firstTerm = xtermState.terminals.at(-1);
+    assert.ok(firstTerm);
+    assert.equal(firstTerm.focusCalls, 0, 'activating and PTY becoming ready never focuses');
+    // Settings → Terminal → Scrollback: 10,000 lines by default, and a new choice reaches open terminals.
+    assert.equal(firstTerm.options.scrollback, 10_000);
+    assert.equal(setTerminalScrollback(50_000), true);
+    assert.equal(firstTerm.options.scrollback, 50_000);
+    window.localStorage.removeItem('mixdog.desktop.terminal-scrollback.v1');
+
+    // 2. Explicit user action while active focuses synchronously once.
+    requestTerminalFocus('', 'focus-tab-1');
+    assert.equal(firstTerm.focusCalls, 1, 'explicit user action focuses mounted active terminal');
+
+    // 3. Explicit user action before mount focuses once on mount.
+    requestTerminalFocus('', 'focus-tab-2');
+    await act(async () => {
+      root.render(
+        React.createElement(TerminalPane, {
+          key: 'focus-tab-2',
+          terminalId: 'focus-tab-2',
+          cwd: 'C:/proj',
+          active: true,
+        })
+      );
+    });
+    await flush();
+    const secondTerm = xtermState.terminals.at(-1);
+    assert.ok(secondTerm);
+    assert.equal(secondTerm.focusCalls, 1, 'user-opened terminal focuses once on mount');
+  } finally {
+    clearTerminalFocusRequest();
+    await act(async () => root.unmount());
+    host.remove();
+  }
+});
+
+async function untilTrue(check, label) {
+  for (let round = 0; round < 20; round += 1) {
+    if (check()) return;
+    await flush();
+  }
+  assert.fail(label);
+}
+
+test('an agent run reporting the shells of open tabs keeps their xterms and processes, shown now or later', async () => {
+  const { handleTerminalRunRequest } = await import('./terminal-command-request.ts');
+  const { releaseSessionTerminalTabs, sessionTerminalId } = await import('./session-terminal-tabs.ts');
+  xtermState.terminals.length = 0;
+  const desktop = installFakeDesktop();
+  const sid = 'run-keeps-open-tab';
+  const tabId = sessionTerminalId(sid);
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = createRoot(host);
+  try {
+    await act(async () => {
+      root.render(React.createElement(SessionTerminalTabs, { sessionId: sid, cwd: 'C:/proj', active: true }));
+    });
+    await flush();
+    await act(async () => {
+      openSessionTerminalTab(sid, '', 'C:/proj');
+    });
+    await flush();
+    await act(async () => selectSessionTerminalTab(sid, tabId));
+    await flush();
+    const term = xtermState.terminals.at(-1);
+    assert.ok(term);
+    // The notice lists every tab the core runs, and arrives again after a reconnect.
+    const notice = {
+      sessionId: sid,
+      terminalId: tabId,
+      tabs: [
+        { id: tabId, tab: 1, shell: 'pwsh', cwd: 'C:/proj' },
+        { id: `${tabId}:2`, tab: 2, shell: 'pwsh', cwd: 'C:/proj' },
+      ],
+    };
+    await act(async () => handleTerminalRunRequest(notice));
+    await act(async () => handleTerminalRunRequest(notice));
+    await flush();
+    assert.equal(term.disposed, false, 'the open xterm is not torn down');
+    assert.equal(xtermState.terminals.at(-1), term, 'no replacement terminal mounts');
+    // The other default-shell tab, shown after the notice, attaches to its running shell.
+    await act(async () => selectSessionTerminalTab(sid, `${tabId}:2`));
+    await flush();
+    assert.deepEqual(desktop.disposed, [], 'no running process is disposed');
+  } finally {
+    await act(async () => root.unmount());
+    releaseSessionTerminalTabs(sid);
+    host.remove();
+  }
+});
+
+test('a new terminal the user opened takes focus once its loading cover lifts, not while hidden', async () => {
+  const { clearTerminalFocusRequest, requestTerminalFocus } = await import('./terminal-command-request.ts');
+  const { ReadyTerminalPane } = await import('./app-shell-components.tsx');
+  clearTerminalFocusRequest();
+  xtermState.terminals.length = 0;
+  installFakeDesktop();
+  const ensure = window.mixdogDesktop.termEnsure;
+  let release = () => {};
+  const shellReady = new Promise((resolve) => {
+    release = resolve;
+  });
+  window.mixdogDesktop.termEnsure = async (id) => {
+    await shellReady;
+    return ensure(id);
+  };
+  // "Create New Terminal" outside a session: a fresh terminal tab behind the loading cover.
+  const id = 'terminal:new-tab-focus';
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = createRoot(host);
+  const gate = () => host.querySelector('.pane-surface-gate');
+  // Every focus records whether the cover was still up at that moment.
+  const { Terminal } = await import('@xterm/xterm');
+  const focus = Terminal.prototype.focus;
+  const focusedUnder = [];
+  Terminal.prototype.focus = function recordFocus() {
+    focusedUnder.push(gate()?.dataset.ready);
+    focus.call(this);
+  };
+  try {
+    requestTerminalFocus('', id);
+    await act(async () => {
+      root.render(React.createElement(ReadyTerminalPane, { terminalId: id, cwd: 'C:/proj', active: true }));
+    });
+    await flush();
+    const term = xtermState.terminals.at(-1);
+    assert.ok(term);
+    release();
+    await untilTrue(() => term.focusCalls === 1, 'the shown terminal takes the requested focus');
+    assert.deepEqual(focusedUnder, ['true'], 'focus waits for the loading cover to lift');
+  } finally {
+    Terminal.prototype.focus = focus;
+    clearTerminalFocusRequest();
+    await act(async () => root.unmount());
+    host.remove();
+  }
+});
+
+async function mountPane(props) {
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = createRoot(host);
+  await act(async () => root.render(React.createElement(TerminalPane, { cwd: 'C:/proj', active: true, ...props })));
+  await flush();
+  return {
+    host,
+    term: xtermState.terminals.at(-1),
+    async unmount() {
+      await act(async () => root.unmount());
+      host.remove();
+    },
+  };
+}
+
+const keydown = (target, key, init = {}) =>
+  target.dispatchEvent(new window.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...init }));
+
+test('Ctrl+F in the terminal opens find over its output instead of reaching the shell; Esc closes it back to the terminal', async () => {
+  xtermState.terminals.length = 0;
+  xtermState.searches.length = 0;
+  installFakeDesktop();
+  const pane = await mountPane({ terminalId: 'find-tab' });
+  try {
+    const xterm = pane.host.querySelector('.xterm');
+    let reachedShell = false;
+    xterm.addEventListener('keydown', () => {
+      reachedShell = true;
+    });
+    await act(async () => keydown(xterm, 'f', { ctrlKey: true }));
+    assert.equal(reachedShell, false, 'the shell never sees Ctrl+F');
+    const input = pane.host.querySelector('.terminal-find input');
+    assert.ok(input, 'the find bar opens');
+    assert.equal(document.activeElement, input);
+    // React reads a changed field on keyup where the DOM it loaded with had no input event.
+    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set.call(input, 'error');
+    await act(async () => {
+      input.dispatchEvent(new window.Event('input', { bubbles: true }));
+      input.dispatchEvent(new window.KeyboardEvent('keyup', { key: 'r', bubbles: true }));
+    });
+    const search = xtermState.searches.at(-1);
+    const [kind, query, options] = search.calls.at(-1);
+    assert.deepEqual(
+      [kind, query, options.incremental, options.caseSensitive, options.regex],
+      ['next', 'error', true, false, false]
+    );
+    assert.ok(options.decorations, 'every match is highlighted');
+    await act(async () => search.emitResults(1, 4));
+    assert.equal(pane.host.querySelector('.terminal-find-count').textContent, '2 of 4');
+    const focusBefore = pane.term.focusCalls;
+    await act(async () => keydown(input, 'Escape'));
+    assert.equal(pane.host.querySelector('.terminal-find'), null);
+    assert.deepEqual(search.calls.at(-1), ['clear']);
+    assert.equal(pane.term.focusCalls, focusBefore + 1, 'the terminal takes the keyboard back');
+  } finally {
+    await pane.unmount();
+  }
+});
+
+function bufferLine(text) {
+  return {
+    length: text.length,
+    getCell: (x) => ({ getWidth: () => 1, getChars: () => text[x] ?? '' }),
+    translateToString: () => text,
+  };
+}
+
+test('Ctrl+click opens a URL in the dock browser and a path:line:col in the editor; a right-click offers open and copy', async () => {
+  const { registerTerminalPathOpener } = await import('./terminal-links.ts');
+  const { onBrowserPageRevealRequested } = await import('./browser-page-request.ts');
+  xtermState.terminals.length = 0;
+  installFakeDesktop();
+  const sid = 'links-sess';
+  const opened = [];
+  const pages = [];
+  const stopOpener = registerTerminalPathOpener(sid, (request) => opened.push(request));
+  const stopPages = onBrowserPageRevealRequested((request) => pages.push(request));
+  const pane = await mountPane({ terminalId: `session-terminal:${sid}` });
+  try {
+    // The relative hit is not linked: the tab's starting folder (C:/proj) is not known to be the shell's.
+    const text = 'C:/proj/src/a.ts:42:5 src/b.ts:1 http://localhost:5173/';
+    pane.term.buffer.active.getLine = (index) => (index === 0 ? bufferLine(text) : null);
+    let links = [];
+    pane.term.linkProviders.at(-1).provideLinks(1, (found) => {
+      links = found ?? [];
+    });
+    assert.deepEqual(
+      links.map((link) => [link.text, link.range.start.x, link.range.end.x]),
+      [
+        ['C:/proj/src/a.ts:42:5', 1, 21],
+        ['http://localhost:5173/', 34, 55],
+      ]
+    );
+    const [path, url] = links;
+    path.activate(new window.MouseEvent('click'), path.text);
+    assert.deepEqual(opened, [], 'a plain click stays the terminal’s');
+    path.activate(new window.MouseEvent('click', { ctrlKey: true }), path.text);
+    assert.deepEqual(opened, [{ path: 'C:/proj/src/a.ts', line: 42, column: 5 }]);
+    url.activate(new window.MouseEvent('click', { ctrlKey: true }), url.text);
+    await flush();
+    assert.deepEqual(pages, [{ sessionId: sid, url: 'http://localhost:5173/' }]);
+
+    await act(async () => path.hover(new window.MouseEvent('mousemove', { clientX: 10, clientY: 10 }), path.text));
+    assert.equal(pane.host.querySelector('.terminal-link-hint')?.textContent, 'Open in editor (Ctrl+click)');
+    await act(async () =>
+      pane.host
+        .querySelector('.xterm')
+        .dispatchEvent(
+          new window.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 10, clientY: 10 })
+        )
+    );
+    assert.deepEqual(
+      [...document.querySelectorAll('[role="menuitem"]')].map((item) => item.textContent),
+      ['Open in editor', 'Copy path']
+    );
+  } finally {
+    stopOpener();
+    stopPages();
+    await pane.unmount();
+  }
+});
+
+test('the terminal tab menu renames (also by double-click), restarts, clears and closes tabs', async () => {
+  const { releaseSessionTerminalTabs, sessionTerminalId } = await import('./session-terminal-tabs.ts');
+  xtermState.terminals.length = 0;
+  const desktop = installFakeDesktop();
+  const sid = 'tab-menu';
+  const first = sessionTerminalId(sid);
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = createRoot(host);
+  const tab = (id) => host.querySelector(`[data-terminal-id="${id}"]`)?.closest('.browser-tab');
+  const menuItems = () => [...document.querySelectorAll('[role="menuitem"]')];
+  const openMenu = (id) =>
+    act(async () => tab(id).dispatchEvent(new window.MouseEvent('contextmenu', { bubbles: true, cancelable: true })));
+  const pick = (label) =>
+    act(async () =>
+      menuItems()
+        .find((item) => item.textContent === label)
+        .click()
+    );
+  try {
+    await act(async () => {
+      root.render(React.createElement(SessionTerminalTabs, { sessionId: sid, cwd: 'C:/proj', active: true }));
+    });
+    await flush();
+    await act(async () => {
+      openSessionTerminalTab(sid, '', 'C:/proj');
+    });
+    await flush();
+    const second = `${first}:2`;
+
+    await openMenu(second);
+    assert.deepEqual(
+      menuItems().map((item) => [item.textContent, item.disabled]),
+      [
+        ['Rename', false],
+        ['Restart', false],
+        ['Clear', false],
+        ['Close tab', false],
+        ['Close Others', false],
+      ]
+    );
+
+    // Rename in place: Enter keeps the name, which replaces the shell's on the tab.
+    await pick('Rename');
+    let input = host.querySelector('.browser-tab-rename');
+    assert.equal(document.activeElement, input);
+    input.value = 'Build server';
+    await act(async () => keydown(input, 'Enter'));
+    assert.equal(tab(second).textContent, 'Build server');
+    assert.equal(getSessionTerminalTabs(sid).tabs[1].name, 'Build server');
+    // Double-click renames too; Esc keeps the name it had.
+    await act(async () => tab(first).dispatchEvent(new window.MouseEvent('dblclick', { bubbles: true })));
+    input = host.querySelector('.browser-tab-rename');
+    input.value = 'scratch';
+    await act(async () => keydown(input, 'Escape'));
+    assert.equal(host.querySelector('.browser-tab-rename'), null);
+    assert.equal(getSessionTerminalTabs(sid).tabs[0].name, undefined);
+
+    // Clear empties the shown screen; the process stays.
+    await act(async () => selectSessionTerminalTab(sid, second));
+    await flush();
+    const secondTerm = xtermState.terminals.at(-1);
+    await openMenu(second);
+    await pick('Clear');
+    await flush();
+    assert.equal(secondTerm.cleared, 1);
+    assert.deepEqual(desktop.disposed, []);
+
+    // Restart ends the tab's process and starts a fresh shell under the same tab.
+    const ensuresBefore = desktop.ensured.filter((id) => id === second).length;
+    await openMenu(second);
+    await pick('Restart');
+    await untilTrue(() => desktop.ensured.filter((id) => id === second).length > ensuresBefore, 'a new shell starts');
+    assert.deepEqual(desktop.disposed, [second]);
+    assert.equal(xtermState.terminals.at(-1).disposed, false);
+
+    await openMenu(second);
+    await pick('Close Others');
+    await flush();
+    assert.deepEqual(
+      getSessionTerminalTabs(sid).tabs.map((entry) => entry.id),
+      [second]
+    );
+  } finally {
+    await act(async () => root.unmount());
+    releaseSessionTerminalTabs(sid);
+    host.remove();
   }
 });

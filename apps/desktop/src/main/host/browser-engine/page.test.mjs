@@ -193,6 +193,32 @@ test('reload, back and forward act on the guest; a missing history entry is answ
   assert.equal(none.refused.reason, 'Cannot go forward: no later history entry.');
 });
 
+test('back and forward wait on guestDebugger and do not navigate if suppression fails', async () => {
+  for (const kind of ['back', 'forward']) {
+    const h = harness();
+    h.ctx.page('p1').guest.navigationHistory.canGoForward = () => true;
+    const gate = Promise.withResolvers();
+    h.ctx.cdp.guestDebugger = () => gate.promise;
+    const pending = h.call('navigate', { pageId: 'p1', kind, expect: { documentId: DOC } });
+    await Promise.resolve();
+    assert.equal(h.log.includes(kind), false, `${kind} must wait for guestDebugger/WebAuthn fence`);
+    gate.resolve({});
+    await pending;
+    assert.equal(h.log.includes(kind), true);
+
+    const failing = harness();
+    failing.ctx.page('p1').guest.navigationHistory.canGoForward = () => true;
+    failing.ctx.cdp.guestDebugger = async () => {
+      throw new Error('WebAuthn.enable failed');
+    };
+    await assert.rejects(
+      failing.call('navigate', { pageId: 'p1', kind, expect: { documentId: DOC } }),
+      /WebAuthn\.enable failed/
+    );
+    assert.equal(failing.log.includes(kind), false, `${kind} must never navigate when guestDebugger rejects`);
+  }
+});
+
 test('stop stops a loading page', async () => {
   const h = harness();
   h.ctx.page('p1').guest.isLoading = () => true;

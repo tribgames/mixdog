@@ -1,4 +1,22 @@
-import { CONNECTOR_CATALOG, type ConnectorCatalogEntry } from '../shared/core-src/runtime/shared/connector-catalog.mjs';
+import {
+  CONNECTOR_CATALOG,
+  type ConnectorCatalogEntry,
+  connectorById,
+} from '../shared/core-src/runtime/shared/connector-catalog.mjs';
+import type { TranscriptItem } from './desktop-types';
+import { flattenedToolActivityItems } from './transcript-tool-core';
+
+/** The catalog ids a tool round asks to connect (setup connect_connector). */
+export function connectorCardIds(items: readonly TranscriptItem[]): string[] {
+  const ids: string[] = [];
+  for (const item of flattenedToolActivityItems(items)) {
+    if (item.name !== 'setup') continue;
+    const args = (item.args && typeof item.args === 'object' ? item.args : {}) as Record<string, unknown>;
+    const id = typeof args.connector === 'string' ? args.connector : '';
+    if (args.action === 'connect_connector' && connectorById(id) && !ids.includes(id)) ids.push(id);
+  }
+  return ids;
+}
 
 type Row = Record<string, unknown>;
 
@@ -186,7 +204,7 @@ export interface ConnectorRowView {
   mode: ConnectorLoginMode;
   /** The host confirmed it a moment ago (the row's brief highlight). */
   justConnected: boolean;
-  error: string;
+  error: unknown;
   reason: string;
   /** A pending session the server status already shows as connected: the
    *  sign-in is over and its pending state is to be dropped. */
@@ -202,10 +220,10 @@ export interface ConnectorRowView {
  */
 export function connectorRowView(
   server: Row | null,
-  login: { phase: ConnectorLoginPhase; mode?: ConnectorLoginMode; error?: string; reason?: string } | null
+  login: { phase: ConnectorLoginPhase; mode?: ConnectorLoginMode; error?: unknown; reason?: string } | null
 ): ConnectorRowView {
   const mode = login?.mode ?? 'connect';
-  const base = { step: null, mode, justConnected: false, error: '', reason: '', finished: false };
+  const base = { step: null, mode, justConnected: false, error: '' as unknown, reason: '', finished: false };
   const serverConnected = server?.connected === true;
   if (login && PENDING_LOGIN_PHASES.has(login.phase)) {
     if (!serverConnected || mode === 'switch') return { ...base, status: 'pending', step: login.phase };
@@ -222,7 +240,13 @@ export function connectorRowView(
     const signedIn = (server.oauth as Row | undefined)?.signedIn === true;
     return { ...base, status: signedIn ? 'needs-reauth' : 'needs-connect' };
   }
-  if (server.error) return { ...base, status: 'error', error: text(server.error) };
+  if (server.error) {
+    const error =
+      typeof server.errorCode === 'string' && server.errorCode
+        ? { message: text(server.error), code: server.errorCode }
+        : text(server.error);
+    return { ...base, status: 'error', error };
+  }
   return { ...base, status: 'idle' };
 }
 

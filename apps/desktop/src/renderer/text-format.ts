@@ -69,6 +69,10 @@ export function newStudioSelection(): Extract<WorkspaceSelection, { kind: 'studi
   return { kind: 'studio', id: workspaceInstanceId() };
 }
 
+export function newTerminalSelection(cwd?: string): Extract<WorkspaceSelection, { kind: 'terminal' }> {
+  return { kind: 'terminal', id: `terminal:${workspaceInstanceId()}`, ...(cwd ? { cwd } : {}) };
+}
+
 export function newBrowserSelection(url: string, title?: string): Extract<WorkspaceSelection, { kind: 'browser' }> {
   return {
     kind: 'browser',

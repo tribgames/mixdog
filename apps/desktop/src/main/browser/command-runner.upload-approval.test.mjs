@@ -84,7 +84,7 @@ test('an upload by target is resolved before the person is asked; the card shows
   });
   await f.run(upload());
   assert.equal(shown.receiverOrigin, 'https://pay.other.example');
-  assert.equal(shown.target, 'button "Attach"');
+  assert.equal(shown.target, 'Attach', 'the card names the control, never its locator');
   assert.equal(f.log.resolved, 1, 'resolved once, before asking, not again by the handler');
   assert.equal(f.log.uploads.length, 1);
   const [, ref, , , , approved] = f.log.uploads[0];

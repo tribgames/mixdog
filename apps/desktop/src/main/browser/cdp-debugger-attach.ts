@@ -33,6 +33,7 @@ export function createGuestDebuggerAttachment(host: DebuggerAttachmentHost) {
   const { state } = host;
   const debuggerReady = new WeakMap<WebContents, Promise<Electron.Debugger>>();
   const debuggerAttached = new WeakMap<WebContents, Promise<Electron.Debugger>>();
+  const readyDebuggers = new WeakMap<WebContents, Electron.Debugger>();
   const debuggerListeners = new WeakMap<WebContents, (...args: unknown[]) => void>();
   const debuggerLifetime = new WeakMap<WebContents, AbortController>();
   /** Pages window.open created: their first navigation is the opener's. */
@@ -65,6 +66,7 @@ export function createGuestDebuggerAttachment(host: DebuggerAttachmentHost) {
     debuggerListeners.delete(guest);
     debuggerReady.delete(guest);
     debuggerAttached.delete(guest);
+    readyDebuggers.delete(guest);
     state.endTargetSession(guest);
     const record = state.for(guest);
     record.performanceTrace?.resolveComplete();
@@ -79,7 +81,10 @@ export function createGuestDebuggerAttachment(host: DebuggerAttachmentHost) {
     onDestroyed: () => void,
     attached: (debugger_: Electron.Debugger) => void
   ): Promise<Electron.Debugger> {
-    await waitForInitialDocument(guest);
+    if (guest.isDestroyed()) throw new Error('browser page is unavailable');
+    if (!guest.getURL() && !openedPages.has(guest)) {
+      await waitForInitialDocument(guest);
+    }
     lifetime.signal.throwIfAborted();
     const cdp = guest.debugger;
     if (!cdp.isAttached()) cdp.attach('1.3');
@@ -99,6 +104,7 @@ export function createGuestDebuggerAttachment(host: DebuggerAttachmentHost) {
     // dialog itself has suspended. Normal commands still await full setup.
     attached(cdp);
     await host.initializeTargetSession(guest, cdp, lifetime.signal);
+    if (debuggerLifetime.get(guest) === lifetime && cdp.isAttached()) readyDebuggers.set(guest, cdp);
     return cdp;
   }
 
@@ -112,6 +118,7 @@ export function createGuestDebuggerAttachment(host: DebuggerAttachmentHost) {
     if (debuggerReady.get(guest) === ready) {
       debuggerReady.delete(guest);
       debuggerAttached.delete(guest);
+      readyDebuggers.delete(guest);
     }
     guest.removeListener('destroyed', onDestroyed);
     if (debuggerLifetime.get(guest) !== lifetime) return;
@@ -162,6 +169,7 @@ export function createGuestDebuggerAttachment(host: DebuggerAttachmentHost) {
     debuggerLifetime.get(guest)?.abort(new Error('CDP detaching'));
     debuggerReady.delete(guest);
     debuggerAttached.delete(guest);
+    readyDebuggers.delete(guest);
     detachDebugger(guest);
   }
 
@@ -170,6 +178,9 @@ export function createGuestDebuggerAttachment(host: DebuggerAttachmentHost) {
     attachOpenedPage,
     detach,
     waitForInitialDocument,
+    readyDebugger: (guest: WebContents): Electron.Debugger | undefined => readyDebuggers.get(guest),
+    attachedDebugger: (guest: WebContents): Electron.Debugger | undefined =>
+      debuggerLifetime.has(guest) && !guest.isDestroyed() && guest.debugger.isAttached() ? guest.debugger : undefined,
     /** The debugger lifetime of a guest, or undefined once it is gone. */
     lifetimeSignal: (guest: WebContents): AbortSignal | undefined => debuggerLifetime.get(guest)?.signal,
   };

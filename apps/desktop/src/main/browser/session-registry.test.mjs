@@ -229,3 +229,94 @@ test('tab listing and named background targeting cannot cross session owners', (
   assert.doesNotMatch(alphaList, /Beta/);
   assert.equal(tabs.resolveTargetGuest('beta', false, 'research').guest.id, 4);
 });
+
+test('turn-less beginTurn calls after a finished turn never reopen it', () => {
+  const registry = new BrowserSessionRegistry();
+  registry.beginTurn('s', 1);
+  registry.finishTurn('s', 1, 5_000);
+  registry.beginTurn('s', 0);
+  registry.beginTurn('s', -1);
+  assert.equal(registry.turnLive('s'), false);
+  assert.equal(registry.turnFinishedAt('s'), 5_000);
+});
+
+test('unknown turn ends leave running turns live, while known turn ends clear older turns and keep newer ones live', () => {
+  const registry = new BrowserSessionRegistry();
+  const heard = [];
+  registry.onTurnFinished((sessionId, turn) => heard.push([sessionId, turn]));
+
+  // An end for a turn that was never recorded as started is ignored while another turn is live.
+  registry.beginTurn('mismatch', 5);
+  assert.equal(registry.turnLive('mismatch'), true);
+  registry.finishTurn('mismatch', 3, 2_000);
+  assert.equal(registry.turnLive('mismatch'), true);
+  assert.equal(registry.turnFinishedAt('mismatch'), undefined);
+  registry.finishTurn('mismatch', 6, 2_500);
+  assert.equal(registry.turnLive('mismatch'), true);
+  assert.equal(registry.turnFinishedAt('mismatch'), undefined);
+  registry.finishTurn('mismatch', 5, 6_000);
+  assert.equal(registry.turnLive('mismatch'), false);
+  assert.equal(registry.turnFinishedAt('mismatch'), 6_000);
+
+  // End arriving before begin for the same turn keeps it finished.
+  registry.finishTurn('early-end', 2, 3_000);
+  registry.beginTurn('early-end', 2);
+  assert.equal(registry.turnLive('early-end'), false);
+  assert.equal(registry.turnFinishedAt('early-end'), 3_000);
+
+  // Two genuinely overlapping turns: ending the earlier one keeps the newer one live until it ends too.
+  registry.beginTurn('overlap', 1);
+  registry.beginTurn('overlap', 2);
+  registry.finishTurn('overlap', 1, 4_000);
+  assert.equal(registry.turnLive('overlap'), true);
+  assert.equal(registry.turnFinishedAt('overlap'), undefined);
+  registry.finishTurn('overlap', 2, 5_000);
+  assert.equal(registry.turnLive('overlap'), false);
+  assert.equal(registry.turnFinishedAt('overlap'), 5_000);
+
+  // Ending a known turn cleans up every live turn <= N while leaving newer live turns running.
+  registry.beginTurn('cleanup', 1);
+  registry.beginTurn('cleanup', 2);
+  registry.beginTurn('cleanup', 3);
+  registry.finishTurn('cleanup', 2, 7_000);
+  assert.equal(registry.turnLive('cleanup'), true);
+  assert.equal(registry.turnFinishedAt('cleanup'), undefined);
+  registry.finishTurn('cleanup', 1, 7_500);
+  assert.equal(registry.turnLive('cleanup'), true);
+  registry.finishTurn('cleanup', 3, 8_000);
+  assert.equal(registry.turnLive('cleanup'), false);
+  assert.equal(registry.turnFinishedAt('cleanup'), 8_000);
+
+  // Ending the highest known turn clears all older live turns in one step.
+  registry.beginTurn('cleanup-all', 1);
+  registry.beginTurn('cleanup-all', 2);
+  registry.finishTurn('cleanup-all', 2, 9_000);
+  assert.equal(registry.turnLive('cleanup-all'), false);
+  assert.equal(registry.turnFinishedAt('cleanup-all'), 9_000);
+
+  assert.deepEqual(heard, [
+    ['mismatch', 5],
+    ['early-end', 2],
+    ['overlap', 1],
+    ['overlap', 2],
+    ['cleanup', 2],
+    ['cleanup', 3],
+    ['cleanup-all', 2],
+  ]);
+});
+
+test('session registry records each turn begin and finish with its turn number in diagnostics', () => {
+  const events = [];
+  const registry = new BrowserSessionRegistry((event, data) => events.push([event, data]));
+  registry.beginTurn('sess_home_agent-12c3dee5bf', 2);
+  registry.beginTurn('sess_home_agent-12c3dee5bf', 2);
+  registry.finishTurn('sess_home_agent-12c3dee5bf', 2, 10_000);
+  registry.beginTurn('sess_home_agent-12c3dee5bf', 3);
+  registry.endLinkTurns('sess_home_agent-12c3dee5bf', 20_000);
+  assert.deepEqual(events, [
+    ['browser-turn-begin', { session: 'c3dee5bf', turn: 2 }],
+    ['browser-turn-finish', { session: 'c3dee5bf', turn: 2, liveTurns: 0 }],
+    ['browser-turn-begin', { session: 'c3dee5bf', turn: 3 }],
+    ['browser-turn-finish', { session: 'c3dee5bf', turn: 3, reason: 'link-closed' }],
+  ]);
+});

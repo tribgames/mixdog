@@ -21,7 +21,25 @@ globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 const { useEditorMountSession } = await import('./use-editor-mount-session.ts');
 const { useEditorFileSession } = await import('./use-editor-file-session.ts');
 
+const { Position } = await import('monaco-editor/esm/vs/editor/common/core/position.js');
+const { Selection } = await import('monaco-editor/esm/vs/editor/common/core/selection.js');
+
 const flush = () => act(async () => new Promise((resolve) => setImmediate(resolve)));
+/** A buffer with the ITextModel calls a load and a replace without a mounted editor make, over `read` and `write`. */
+function textModel(read, write) {
+  return {
+    getValue: read,
+    setValue: write,
+    getEOL: () => '\n',
+    pushEOL() {},
+    pushStackElement() {},
+    getFullModelRange: () => ({}),
+    pushEditOperations(_before, edits) {
+      write(edits[0].text);
+      return null;
+    },
+  };
+}
 function fakeTimers(t) {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   t.mock.method(window, 'setTimeout', (...args) => globalThis.setTimeout(...args));
@@ -94,12 +112,12 @@ test('a hidden file can format, save and back up its retained model without a mo
   const writes = [];
   const backups = [];
   let text = 'saved';
-  const model = {
-    getValue: () => text,
-    setValue: (value) => {
+  const model = textModel(
+    () => text,
+    (value) => {
       text = value;
-    },
-  };
+    }
+  );
   let session;
   let formats = 0;
   window.mixdogDesktop = {
@@ -192,7 +210,12 @@ test('a tab whose file vanished explains it instead of printing ENOENT', async (
 test('a Rich-held edit is what backups keep, including the final one on unmount', async (t) => {
   const advance = fakeTimers(t);
   let text = 'saved';
-  const model = { getValue: () => text, setValue: (value) => (text = value) };
+  const model = textModel(
+    () => text,
+    (value) => {
+      text = value;
+    }
+  );
   const backups = [];
   let deletes = 0;
   let session;
@@ -260,7 +283,12 @@ test('a Rich-held edit is what backups keep, including the final one on unmount'
 test('releasing a held edit with a clean model removes its backup', async (t) => {
   const advance = fakeTimers(t);
   let text = 'saved';
-  const model = { getValue: () => text, setValue: (value) => (text = value) };
+  const model = textModel(
+    () => text,
+    (value) => {
+      text = value;
+    }
+  );
   const log = [];
   let session;
   window.mixdogDesktop = {
@@ -305,7 +333,12 @@ test('releasing a held edit with a clean model removes its backup', async (t) =>
 
 function heldBackupHarness(api, { active = false } = {}) {
   let text = 'saved';
-  const model = { getValue: () => text, setValue: (value) => (text = value) };
+  const model = textModel(
+    () => text,
+    (value) => {
+      text = value;
+    }
+  );
   const dirty = [];
   let loaded = () => {};
   const state = {
@@ -714,13 +747,13 @@ test('an emptied buffer of a deleted file is saved by creating the file, settled
 function diskWatchHarness(api, { active = true } = {}) {
   let text = 'v1';
   let replaced = () => {};
-  const model = {
-    getValue: () => text,
-    setValue: (value) => {
+  const model = textModel(
+    () => text,
+    (value) => {
       text = value;
       replaced();
-    },
-  };
+    }
+  );
   const watches = [];
   const listeners = new Set();
   let loaded = () => {};
@@ -862,7 +895,12 @@ test('a tab made active again reloads a change made on disk while it was inactiv
 
 test('a Rich-held edit keeps the file dirty and refuses every save until it is resolved', async () => {
   let text = 'saved';
-  const model = { getValue: () => text, setValue: (value) => (text = value) };
+  const model = textModel(
+    () => text,
+    (value) => {
+      text = value;
+    }
+  );
   const writes = [];
   const dirty = [];
   let session;
@@ -908,6 +946,271 @@ test('a Rich-held edit keeps the file dirty and refuses every save until it is r
     assert.equal(dirty.at(-1), false, 'discarding the held edit leaves the file clean');
     await act(async () => assert.equal(await session.save(), true));
   } finally {
+    await act(async () => root.unmount());
+    delete window.mixdogDesktop;
+  }
+});
+
+test('revertFromDisk and restoreConflictingBackup replace text undoably and keep clamped cursor, selection and scroll', async () => {
+  let disk = 'line1\nline2\nline3 longer\nline4';
+  let value = 'line1\nline2\nline3 edited\nline4';
+  let setValueCalls = 0;
+  const undoStack = [{ previous: 'before edit' }];
+  const splitLines = (text) => text.split(/\r\n|\r|\n/);
+  const model = {
+    getValue: () => value,
+    setValue(next) {
+      setValueCalls += 1;
+      value = next;
+      undoStack.length = 0;
+    },
+    getEOL: () => '\n',
+    pushEOL() {},
+    getLineCount: () => splitLines(value).length,
+    // ITextModel.validatePosition: a line past the end clamps to the end of the last line.
+    validatePosition({ lineNumber, column }) {
+      const lines = splitLines(value);
+      if (lineNumber < 1) return new Position(1, 1);
+      if (lineNumber > lines.length) return new Position(lines.length, lines[lines.length - 1].length + 1);
+      return new Position(lineNumber, Math.min(Math.max(1, column), lines[lineNumber - 1].length + 1));
+    },
+    getFullModelRange: () => {
+      const lines = splitLines(value);
+      return {
+        startLineNumber: 1,
+        startColumn: 1,
+        endLineNumber: lines.length,
+        endColumn: lines[lines.length - 1].length + 1,
+      };
+    },
+    pushStackElement() {},
+    pushEditOperations(beforeCursorState, edits, cursorStateComputer) {
+      const previous = value;
+      value = edits[0].text;
+      const after = cursorStateComputer?.([]) ?? null;
+      undoStack.push({ previous, beforeCursorState, after });
+      return after;
+    },
+    undo() {
+      const step = undoStack.pop();
+      if (step) value = step.previous;
+    },
+  };
+  let selections = [new Selection(3, 8, 4, 5)];
+  let scroll = { scrollTop: 220, scrollLeft: 16 };
+  const editor = {
+    getModel: () => model,
+    getSelections: () => selections,
+    setSelections(next) {
+      selections = next;
+    },
+    getPosition: () => selections[0].getPosition(),
+    setPosition(next) {
+      selections = [Selection.fromPositions(next)];
+    },
+    getScrollTop: () => scroll.scrollTop,
+    getScrollLeft: () => scroll.scrollLeft,
+    setScrollPosition(next) {
+      scroll = { ...scroll, ...next };
+    },
+    focus() {},
+  };
+
+  let session;
+  window.mixdogDesktop = {
+    readProjectFile: async () => ({ content: disk, mtimeMs: 2, binary: false, tooLarge: false }),
+    readEditorBackup: async () => ({
+      content: 'backup line 1\nbackup line 2',
+      expectedContent: 'older disk',
+      updatedAt: 1,
+    }),
+    writeProjectFile: async () => ({ mtimeMs: 3 }),
+    writeEditorBackup: async () => {},
+    deleteEditorBackup: async () => {},
+  };
+  function Harness() {
+    const editorRef = useRef(editor);
+    const modelRef = useRef(model);
+    const syncLspRef = useRef(async () => true);
+    session = useEditorFileSession({
+      editorRef,
+      modelRef,
+      syncLspRef,
+      projectPath: 'C:/Project/demo',
+      relPath: 'undo.txt',
+      active: false,
+      editorSettings: { formatOnSave: false },
+      notifyReady() {},
+      onDirty() {},
+    });
+    return null;
+  }
+  const root = createRoot(document.querySelector('main'));
+  try {
+    await act(async () => root.render(React.createElement(Harness)));
+    await flush();
+    assert.ok(session.recovery?.diskChanged, 'conflicting backup is present');
+
+    // Restore conflicting backup: must be undoable and clamp selection to 2 lines while keeping scroll.
+    const setValuesBeforeRestore = setValueCalls;
+    undoStack.push({ previous: 'user work before restore' });
+    selections = [new Selection(3, 8, 4, 5)];
+    scroll = { scrollTop: 220, scrollLeft: 16 };
+    await act(async () => session.restoreConflictingBackup());
+    assert.equal(value, 'backup line 1\nbackup line 2');
+    assert.equal(setValueCalls, setValuesBeforeRestore, 'restoreConflictingBackup must not call setValue');
+    assert.deepEqual(
+      selections.map(({ selectionStartLineNumber, selectionStartColumn, positionLineNumber, positionColumn }) => ({
+        selectionStartLineNumber,
+        selectionStartColumn,
+        positionLineNumber,
+        positionColumn,
+      })),
+      [{ selectionStartLineNumber: 2, selectionStartColumn: 8, positionLineNumber: 2, positionColumn: 5 }],
+      'each end keeps its column on the last line left'
+    );
+    assert.deepEqual(scroll, { scrollTop: 220, scrollLeft: 16 });
+    model.undo();
+    assert.equal(value, disk, 'undoing backup restore returns to pre-restore text');
+
+    // Revert from disk when disk is shorter: must be undoable and preserve/clamp cursor and scroll.
+    disk = 'only one';
+    value = 'line1\nline2\nline3 edited';
+    selections = [new Selection(2, 4, 3, 6)];
+    scroll = { scrollTop: 95, scrollLeft: 12 };
+    const setValuesBeforeRevert = setValueCalls;
+    await act(async () => assert.equal(await session.revertFromDisk(), true));
+    assert.equal(value, 'only one');
+    assert.equal(setValueCalls, setValuesBeforeRevert, 'revertFromDisk must not call setValue');
+    assert.deepEqual(
+      selections.map(({ selectionStartLineNumber, selectionStartColumn, positionLineNumber, positionColumn }) => ({
+        selectionStartLineNumber,
+        selectionStartColumn,
+        positionLineNumber,
+        positionColumn,
+      })),
+      [{ selectionStartLineNumber: 1, selectionStartColumn: 4, positionLineNumber: 1, positionColumn: 6 }],
+      'a selection below the shortened text keeps its columns instead of collapsing to the end of the file'
+    );
+    assert.deepEqual(scroll, { scrollTop: 95, scrollLeft: 12 });
+    model.undo();
+    assert.equal(value, 'line1\nline2\nline3 edited', 'undoing revert restores pre-revert edits');
+  } finally {
+    await act(async () => root.unmount());
+    delete window.mixdogDesktop;
+  }
+});
+
+test('format-on-save errors still save the unformatted text and report that formatting failed', async () => {
+  const writes = [];
+  let text = 'saved';
+  const model = textModel(
+    () => text,
+    (value) => {
+      text = value;
+    }
+  );
+  let session;
+  window.mixdogDesktop = {
+    readProjectFile: async () => ({ content: 'saved', mtimeMs: 1, binary: false, tooLarge: false }),
+    writeProjectFile: async (...args) => {
+      writes.push(args);
+      return { mtimeMs: 2 };
+    },
+    writeEditorBackup: async () => {},
+    deleteEditorBackup: async () => {},
+  };
+  function Harness() {
+    const editorRef = useRef(null);
+    const modelRef = useRef(model);
+    const syncLspRef = useRef(async () => true);
+    session = useEditorFileSession({
+      editorRef,
+      modelRef,
+      syncLspRef,
+      projectPath: 'C:/Project/demo',
+      relPath: 'broken.ts',
+      active: true,
+      editorSettings: { formatOnSave: true },
+      formatDocument: async () => {
+        throw new Error('formatter crashed');
+      },
+      notifyReady() {},
+      onDirty() {},
+    });
+    return null;
+  }
+  const root = createRoot(document.querySelector('main'));
+  try {
+    await act(async () => root.render(React.createElement(Harness)));
+    await flush();
+    text = 'unformatted  text';
+    await act(async () => session.onEditorChange(text));
+    await act(async () => assert.equal(await session.save(), true));
+    assert.equal(writes.length, 1, 'unformatted text is still written to disk');
+    assert.deepEqual(writes[0].slice(0, 4), ['C:/Project/demo', 'broken.ts', 'unformatted  text', 'saved']);
+    assert.equal(session.dirty, false);
+    assert.equal(session.saveError.summary, 'File saved, but formatting failed.');
+    assert.equal(session.saveError.error.message, 'formatter crashed', 'the cause stays behind the notice');
+  } finally {
+    await act(async () => root.unmount());
+    delete window.mixdogDesktop;
+  }
+});
+
+test('a disk change arriving during a tab drag is re-checked as soon as the drag ends', async () => {
+  let disk = 'v1';
+  let mtime = 1;
+  let stats = 0;
+  const watches = [];
+  const listeners = new Set();
+  const { state, Harness } = heldBackupHarness(
+    {
+      sections: {
+        call: async (method, params) => void watches.push([method, params]),
+        subscribeFsChanged: (listener) => {
+          listeners.add(listener);
+          return () => void listeners.delete(listener);
+        },
+      },
+      readProjectFile: async () => ({ content: disk, mtimeMs: mtime, binary: false, tooLarge: false }),
+      statProjectFile: async () => {
+        stats += 1;
+        return { mtimeMs: mtime };
+      },
+      writeEditorBackup: async () => undefined,
+      deleteEditorBackup: async () => undefined,
+    },
+    { active: true }
+  );
+  const root = createRoot(document.querySelector('main'));
+  try {
+    await act(async () => root.render(React.createElement(Harness)));
+    await flush();
+    const watchId = watches.find(([method]) => method === 'fs/watch')?.[1].watchId;
+    assert.ok(watchId, 'the open file is watched');
+
+    // Disk changes while a tab drag is in progress: check is deferred, not dropped.
+    document.body.dataset.tabDragging = '1';
+    const statsBeforeDrag = stats;
+    disk = 'v2';
+    mtime = 2;
+    await act(async () => {
+      for (const listener of [...listeners]) listener({ watchId, changedPaths: ['C:/Project/demo/held.md'] });
+      await new Promise((resolve) => setImmediate(resolve));
+    });
+    assert.equal(stats, statsBeforeDrag, 'does not stat while dragging');
+
+    // Drag ends with no further file events: watch re-checks and reloads the clean buffer.
+    await act(async () => {
+      delete document.body.dataset.tabDragging;
+      await new Promise((resolve) => setImmediate(resolve));
+    });
+    await flush();
+    assert.ok(stats > statsBeforeDrag, 're-checks disk as soon as the drag ends');
+    assert.equal(state.session.load?.content, 'v2', 'reloads the missed disk change');
+  } finally {
+    delete document.body.dataset.tabDragging;
     await act(async () => root.unmount());
     delete window.mixdogDesktop;
   }

@@ -18,10 +18,21 @@ import { cancelledCallWasStopped, toolResultControlStatus } from '../../../../pa
 // @ts-expect-error The shared runtime module is plain ESM and has no declaration file.
 import { isEmptyLookupResult } from '../../../../packages/protocol-client/src/rows/tool-result-summary.mjs';
 
+export interface ToolHeaderFailure {
+  kind: 'failed' | 'timeout' | 'stale' | 'cancelled';
+  head?: string;
+  reasonKind?: 'context_too_large' | 'no_first_response' | 'no_progress' | '';
+  duration?: string;
+  reason?: string;
+  label?: string;
+}
+
 export interface ToolCardModel {
   pending: boolean;
   labelText: string;
   summaryText: string;
+  headerFailure?: ToolHeaderFailure | null;
+  failureInfo?: ToolHeaderFailure | null;
   headerFailureText: string;
   detailLine: string;
   detailIsPlaceholder: boolean;
@@ -92,13 +103,14 @@ function toolOutputBasics(item: TranscriptItem): ToolOutputBasics {
 export function toolOutputBasicsOf(item: TranscriptItem): ToolOutputBasics {
   // Only a failed call can be a denial; its text is read only then.
   const text = item.isError ? toolResultText(item) : '';
+  const resultValue = item.result ?? item.rawResult;
   return {
-    resultStatus: String(resultTerminalStatus(item.result ?? item.rawResult) || ''),
+    resultStatus: String(resultTerminalStatus(resultValue) || ''),
     hookDenied:
       /^Error:\s*tool\s*"[^"]*"\s*(?:denied by hook|was not approved)\b/im.test(text) ||
       /denied by hook:\s*approval required but no approval UI is available/i.test(text),
-    described: desktopToolDescribeResult(item.name, item.args, item.result ?? item.rawResult),
-    foundNothing: isEmptyLookupResult(item.result ?? item.rawResult),
+    described: desktopToolDescribeResult(item.name, item.args, resultValue),
+    foundNothing: isEmptyLookupResult(resultValue),
   };
 }
 
@@ -158,7 +170,7 @@ export type ToolCallTone = 'error' | 'warning' | 'neutral';
 
 /** How one call ended, the one answer its row and its group both read. */
 export interface ToolCallOutcome {
-  state: 'running' | 'done' | 'failed' | 'stopped';
+  state: 'running' | 'done' | 'failed' | 'stopped' | 'unknown';
   tone: ToolCallTone;
 }
 
@@ -167,13 +179,16 @@ const COMMAND_TOOLS = /^(?:shell|bash|bash_session|shell_command|job_wait)$/;
 /** A call's outcome. A stop is its own outcome, never a failure: a call whose
  *  result says "cancelled" was stopped unless the word is a cancel action's
  *  own answer or the status of a job it only reports (`cancelledCallWasStopped`).
+ *  An `outcome-unknown` envelope means no result was saved before a restart and
+ *  the call may have taken effect.
  *  A stored call with no result at all ended with its turn (`stopped`).
  *  A call that neither ran to its end nor was stopped failed: its error flag,
  *  a failing exit, a hook's denial. */
 export function toolCallOutcome(item: TranscriptItem): ToolCallOutcome {
   if (!toolItemDone(item)) return { state: 'running', tone: 'neutral' };
-  if (item.stopped) return { state: 'stopped', tone: 'warning' };
   const basics = toolOutputBasics(item);
+  if (basics.resultStatus === 'outcome-unknown') return { state: 'unknown', tone: 'warning' };
+  if (item.stopped) return { state: 'stopped', tone: 'warning' };
   const errored = Boolean(item.isError) || Number(item.errorCount || 0) > 0;
   const text = String(item.result ?? item.rawResult ?? '');
   let reportedJobStatus = '';
@@ -713,11 +728,22 @@ export interface ToolActivityTerminalRun {
 }
 
 const TERMINAL_RUN_REPLY = /Terminal run: (session-terminal:[^\s·"\\]+)/;
+const TERMINAL_RUN_TAB_REPLY = /Terminal run: tab ([1-9]\d*)(?=\s|·|$)/;
+
+/** The tab of `sessionId`'s terminal a core `Terminal run: tab N` reply names; '' without one or without a session. */
+function replyTabTerminalId(reply: string, sessionId: string): string {
+  const tab = TERMINAL_RUN_TAB_REPLY.exec(reply)?.[1];
+  if (!tab || !sessionId) return '';
+  return tab === '1' ? `session-terminal:${sessionId}` : `session-terminal:${sessionId}:${tab}`;
+}
 
 /** The commands a group's `terminal` calls ran, for the "터미널 · … · 보기" cards.
  *  Only a run whose reply names its terminal leaves a card: a call still
  *  running, a failed run, a read or a list has no tab to reveal. */
-export function desktopToolActivityTerminalRuns(items: readonly TranscriptItem[]): ToolActivityTerminalRun[] {
+export function desktopToolActivityTerminalRuns(
+  items: readonly TranscriptItem[],
+  sessionId = ''
+): ToolActivityTerminalRun[] {
   const runs: ToolActivityTerminalRun[] = [];
   for (const item of flattenedToolActivityItems(items)) {
     if (item.isError) continue;
@@ -727,7 +753,7 @@ export function desktopToolActivityTerminalRuns(items: readonly TranscriptItem[]
     if (!command) continue;
     const value = item.result ?? item.rawResult;
     const reply = typeof value === 'string' ? value : JSON.stringify(value ?? '');
-    const terminalId = TERMINAL_RUN_REPLY.exec(reply)?.[1];
+    const terminalId = TERMINAL_RUN_REPLY.exec(reply)?.[1] ?? replyTabTerminalId(reply, sessionId);
     if (terminalId) runs.push({ id: String(item.id), command, terminalId });
   }
   return runs;
@@ -963,7 +989,8 @@ function emptyLookupPhrase(unitKey: string): string | null {
  *  call still running counts what it set out to do, and a finished one what
  *  it did, though a lookup that returned nothing found none (`empty`). A
  *  failed or stopped call did not do its work (`none`), except a command that
- *  ran to a failing exit. A completion notice is counted under the unit that
+ *  ran to a failing exit. An unknown outcome claims no completed work either.
+ *  A completion notice is counted under the unit that
  *  names how its agent ended ("Agent failures"), whatever that end was. */
 function countedCall(
   item: TranscriptItem,
@@ -1009,18 +1036,26 @@ function changedFiles(name: unknown, args: unknown): string[] {
     );
 }
 
-/** A unit whose every call failed or stopped: the phrase it read while its
- *  calls ran, marked as not having happened. Failures and stops together say
- *  how many of each, apart from the phrase's own count. */
+/** A unit with no confirmed completed work: the phrase it read while its
+ *  calls ran, with failures, stops and unknown outcomes kept separate. */
 function unfinishedPhrase(entry: SummaryEntry): string {
   const label = toolActivitySummaryPhrase(entry.unit, workCount(entry.unit, entry.asked), false);
-  if (entry.failed === 0) return t('{{label}} stopped', { label });
-  if (entry.stopped === 0) return t('{{label}} failed', { label });
+  if (entry.unknown === entry.calls) return t('{{label}}: {{outcome}}', { label, outcome: t('Interrupted') });
+  if (entry.failed === 0 && entry.unknown === 0) return t('{{label}} stopped', { label });
+  if (entry.stopped === 0 && entry.unknown === 0) return t('{{label}} failed', { label });
   const outcome = [
-    t('{{count}} failed', { count: entry.failed }),
-    t('{{count}} stopped', { count: entry.stopped }),
-  ].join(summaryListSeparator());
+    entry.failed ? t('{{count}} failed', { count: entry.failed }) : '',
+    entry.stopped ? t('{{count}} stopped', { count: entry.stopped }) : '',
+    entry.unknown ? unknownOutcomeCount(entry.unknown) : '',
+  ]
+    .filter(Boolean)
+    .join(summaryListSeparator());
   return t('{{label}}: {{outcome}}', { label, outcome });
+}
+
+function unknownOutcomeCount(count: number): string {
+  const label = t('Interrupted');
+  return count === 1 ? label : t('{{label}} ×{{count}}', { label, count });
 }
 
 /** A plain enumeration comma; Japanese and Chinese write theirs as "、". */
@@ -1047,6 +1082,7 @@ interface SummaryEntry {
   calls: number;
   failed: number;
   stopped: number;
+  unknown: number;
   /** What every call set out to do. */
   asked: WorkTally;
   /** What the calls that count cover (`countedCall`). */
@@ -1056,11 +1092,11 @@ interface SummaryEntry {
 }
 
 /** The phrase one unit adds: its work counted over the calls that did it, or,
- *  when none did, what failed or stopped. A settled group claims nothing for a
+ *  when none did, what failed, stopped or remains unknown. A settled group claims nothing for a
  *  lookup that found nothing. */
 function summaryEntryPhrase(entry: SummaryEntry, past: boolean): string {
-  const { unit, calls, failed, stopped } = entry;
-  if (calls > 0 && failed + stopped === calls) return unfinishedPhrase(entry);
+  const { unit, calls, failed, stopped, unknown } = entry;
+  if (calls > 0 && failed + stopped + unknown === calls) return unfinishedPhrase(entry);
   let count = past ? entry.counted.count - entry.empty : entry.counted.count;
   if (unit.category === 'Patch' && entry.counted.files.size) count = workCount(unit, entry.counted);
   if (count === 0) return emptyLookupPhrase(unit.unitKey) ?? '';
@@ -1088,6 +1124,7 @@ export function desktopToolActivitySummary(items: readonly TranscriptItem[], set
         calls: 0,
         failed: 0,
         stopped: 0,
+        unknown: 0,
         asked: { count: 0, files: new Set(), unnamed: 0 },
         counted: { count: 0, files: new Set(), unnamed: 0 },
         empty: 0,
@@ -1106,6 +1143,7 @@ export function desktopToolActivitySummary(items: readonly TranscriptItem[], set
     entry.calls += 1;
     if (state === 'failed') entry.failed += 1;
     if (state === 'stopped') entry.stopped += 1;
+    if (state === 'unknown') entry.unknown += 1;
     tally(entry.asked);
     if (work === 'none') continue;
     if (work === 'empty') {
@@ -1118,11 +1156,13 @@ export function desktopToolActivitySummary(items: readonly TranscriptItem[], set
     (left, right) => changesFiles(left.unit.unitKey) - changesFiles(right.unit.unitKey)
   );
   const phrases = entries.map((entry) => summaryEntryPhrase(entry, settled)).filter(Boolean);
-  const partly = entries.filter((entry) => entry.failed + entry.stopped < entry.calls);
+  const partly = entries.filter((entry) => entry.failed + entry.stopped + entry.unknown < entry.calls);
   const partlyFailed = partly.reduce((total, entry) => total + entry.failed, 0);
   const partlyStopped = partly.reduce((total, entry) => total + entry.stopped, 0);
+  const partlyUnknown = partly.reduce((total, entry) => total + entry.unknown, 0);
   if (partlyFailed > 0) phrases.push(t('{{count}} failed', { count: partlyFailed }));
   if (partlyStopped > 0) phrases.push(t('{{count}} stopped', { count: partlyStopped }));
+  if (partlyUnknown > 0) phrases.push(unknownOutcomeCount(partlyUnknown));
   return phrases.join(summaryListSeparator());
 }
 

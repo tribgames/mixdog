@@ -68,19 +68,6 @@ export function useEditorCommandWiring({
           },
         })
       );
-      const cycle = (offset: number) => window.dispatchEvent(new CustomEvent('mixdog:cycle-tab', { detail: offset }));
-      addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.PageDown, () => cycle(1));
-      addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.PageUp, () => cycle(-1));
-      const switchTab = (offset: number) =>
-        window.dispatchEvent(new CustomEvent('mixdog:tab-switcher', { detail: offset }));
-      addCommand(monaco.KeyMod.WinCtrl | monaco.KeyCode.Tab, () => switchTab(1));
-      addCommand(monaco.KeyMod.WinCtrl | monaco.KeyMod.Shift | monaco.KeyCode.Tab, () => switchTab(-1));
-      addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyW, () =>
-        window.dispatchEvent(new CustomEvent('mixdog:close-active-tab'))
-      );
-      addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyQ, () =>
-        window.dispatchEvent(new CustomEvent('mixdog:close-active-tab'))
-      );
       const onEditorAction = (event: Event) => {
         if (!activeRef.current || !focusedRef.current) return;
         const detail = (event as CustomEvent).detail;

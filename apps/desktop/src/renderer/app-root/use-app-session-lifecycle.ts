@@ -112,7 +112,6 @@ export function useAppSessionLifecycle(shell: AppWorkspaceShell, nav: AppNavigat
     closePaneTab: paneWorkspace.closeTabByKey,
   });
   useAppStartupRestore({
-    restorePending: paneWorkspace.restorePending,
     restoredFromStorage: paneWorkspace.restoredFromStorage,
     startupFocusedPaneSelection,
     startupNavigationSelection,

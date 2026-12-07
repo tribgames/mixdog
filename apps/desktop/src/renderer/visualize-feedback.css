@@ -364,6 +364,11 @@
   text-align: center;
   pointer-events: none;
 }
+.visualize-card-number.is-choice {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
 .visualize-card-open {
   cursor: pointer;
 }

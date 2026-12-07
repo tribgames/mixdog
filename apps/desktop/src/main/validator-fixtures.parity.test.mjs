@@ -30,7 +30,6 @@ import {
   sessionDisplayName,
 } from './ipc-validation.ts';
 import { requiredDesktopCapabilityRequest } from './ipc-capability-request.ts';
-import { requiredWorkspaceFolders } from './ipc-workspace-folders.ts';
 
 // @test-input ../../../../native/core/crates/mixdog-app-protocol/src/boundary/validate/fixtures/
 const FIXTURES = new URL(
@@ -84,6 +83,16 @@ function capabilityRequest(method, params) {
       break;
     case 'thread/name/set':
       args = [params.threadId, params.title];
+      break;
+    case 'thread/undo/preview':
+      args = [params.position];
+      break;
+    case 'thread/undo':
+      // A retry names only its operation: `[null, null, null, opId]`.
+      args = [params.position ?? null, params.previewToken ?? null, params.mode ?? null, params.opId];
+      break;
+    case 'thread/undo/abandon':
+      args = [params.opId];
       break;
     default: {
       const spec = METHOD_ARGS[method];
@@ -199,9 +208,6 @@ const DIRECT = {
     if (params.options !== undefined) requiredWorkspaceSearchOptions(params.options);
   },
   'projectFs/replaceText': (params) => DIRECT['projectFs/searchText'](params),
-  'projectFs/workspaceFile/write': (params) => {
-    if (params.folders !== undefined) requiredWorkspaceFolders(params.folders);
-  },
   'lsp/document': (params) => {
     const input = lspInput(params, params.document);
     if (params.document !== undefined) requiredLspDocumentInput(input);
@@ -334,7 +340,6 @@ diverge('workspace_names', 'open', [
   'projectFs/writeTextBatch|placeholder',
   'projectFs/searchText|placeholder',
   'projectFs/replaceText|placeholder',
-  'projectFs/workspaceFile/write|placeholder',
   'lsp/document|placeholder',
   'lsp/request|placeholder',
 ]);
@@ -415,7 +420,6 @@ const CLIENT_REFUSALS = new Set([
   'desktop project/update: alias must be a string.',
   'desktop projectFs/replaceText: search query must be a string.',
   'desktop projectFs/searchText: search query must be a string.',
-  'desktop projectFs/workspaceFile/write: Workspace folders are invalid.',
   'desktop projectFs/writeTextBatch: Workspace edit files are invalid.',
   'desktop route/set: selection.provider must be a string.',
   'desktop thread/approval/answer: decision is invalid.',
@@ -427,7 +431,6 @@ const CLIENT_REFUSALS = new Set([
   'phone project/update: alias must be a string.',
   'phone projectFs/replaceText: search query must be a string.',
   'phone projectFs/searchText: search query must be a string.',
-  'phone projectFs/workspaceFile/write: Workspace folders are invalid.',
   'phone projectFs/writeTextBatch: Workspace edit files are invalid.',
   'phone route/set: selection.provider must be a string.',
   'phone thread/approval/answer: decision is invalid.',
@@ -463,6 +466,7 @@ const CLIENT_REFUSALS = new Set([
   'protocol-client project/selectProjectBranch: selectProjectBranch input.projectPath must be a non-empty path.',
   'protocol-client project/setProjectConnectorEnabled: capability setProjectConnectorEnabled received an invalid number of arguments.',
   'protocol-client skills/skillsStatus: projectPath must be a string.',
+  'protocol-client thread/approval/answer: decision is invalid.',
   'protocol-client thread/backgroundTerminals/release: capability releaseShellJob received an invalid number of arguments.',
   'protocol-client thread/cancelSide: capability cancelSide received an invalid number of arguments.',
   'protocol-client thread/contextStatus: context inspection requires inspect: true.',

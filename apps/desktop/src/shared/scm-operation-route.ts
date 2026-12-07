@@ -47,7 +47,7 @@ const repoReview =
 export const SCM_OPERATION_ROUTES: Readonly<Record<string, OperationMapper>> = {
   // git
   gitAbortOperation: positional('git/abortOperation', ['cwd']),
-  gitAmend: positional('git/amend', ['cwd', 'message']),
+  gitAmend: positional('git/amend', ['cwd', 'message', 'paths', 'expectedHead']),
   gitApplyPatch: positional('git/applyPatch', ['cwd', 'path', 'patch', 'reverse']),
   gitBranches: positional('git/branches', ['cwd']),
   gitCherryPickCommit: positional('git/cherryPickCommit', ['cwd', 'value']),
@@ -104,7 +104,7 @@ export const SCM_OPERATION_ROUTES: Readonly<Record<string, OperationMapper>> = {
     };
   },
   gitSync: positional('git/sync', ['cwd']),
-  gitUndoLastCommit: positional('git/undoLastCommit', ['cwd']),
+  gitUndoLastCommit: positional('git/undoLastCommit', ['cwd', 'expectedHead']),
   gitUnstage: positional('git/unstage', ['cwd', 'paths']),
   gitCliStatus: positional('git/cliStatus', ['refresh']),
   gitGlobalConfig: positional('git/globalConfig/read', []),

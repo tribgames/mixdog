@@ -8,10 +8,9 @@ import type {
 } from '../../shared/contract';
 
 import { PaneSurfaceGate } from '../PaneSurfaceGate';
-import { preferredModelEffort } from '../model-route-utils';
 import { effortAutoField, readEffortAuto, routeAutoEffortCapable } from '../auto-effort-store';
 import { showDesktopToast, showErrorToast, useErrorToast } from '../notifications';
-import { ErrorNotice } from '../ErrorNotice';
+import { ErrorNotice, errorMessageText, errorSummary } from '../ErrorNotice';
 import { t } from '../i18n';
 import { record } from '../record-utils';
 import { REMOTE_CONNECTION_READY_EVENT } from '../remote-connection-state';
@@ -42,17 +41,25 @@ export { OAuthControl } from './capability-panels';
 // The updater is this PC's: a server window neither reads nor checks it.
 const serverWindow = isSshConnectionWindow();
 
+type ShownFailure = { summary: string; raw?: string };
+const NO_FAILURE: ShownFailure = { summary: '' };
+
+/** A failed settings call for its toast: the cause in the UI language, the raw cause behind its details. */
+function shownFailure(reason: unknown): ShownFailure {
+  const summary = errorSummary(reason);
+  const raw = errorMessageText(reason);
+  return raw && raw !== summary ? { summary, raw } : { summary };
+}
+
 // Read-only provider probes that can run for most of a minute.
 const UNQUEUED_PROBES: ReadonlySet<DesktopCapability> = new Set(['discoverCustomProviderModels', 'testCustomProvider']);
 
-/** The route for a picked model: the active route's effort/fast/auto-effort when it is that model, else the model's saved or preferred ones. */
+/** The route for a picked model: the active route's explicit effort/fast/auto-effort when it is that model, else only the model's saved explicit choices. */
 function modelRouteRequest(model: DesktopModelOption, active: Record<string, unknown>) {
   const isActiveRoute = active.provider === model.provider && active.model === model.model;
-  const activeEffort = String(active.effort || '');
+  const explicitEffort = isActiveRoute ? String(active.effort || '') : model.savedEffort || '';
   const effort =
-    isActiveRoute && model.effortOptions.some((entry) => entry.value === activeEffort)
-      ? activeEffort
-      : preferredModelEffort(model);
+    explicitEffort && model.effortOptions.some((entry) => entry.value === explicitEffort) ? explicitEffort : undefined;
   let fast: boolean | undefined;
   if (model.fastCapable) {
     if (isActiveRoute && typeof active.fast === 'boolean') fast = active.fast;
@@ -88,7 +95,7 @@ export const CapabilitySettings = memo(function CapabilitySettings({
   const [data, setData] = useState<Record<string, unknown>>(() => initialCache?.data || {});
   const [hydrating, setHydrating] = useState(() => !initialCache);
   const [pending, setPending] = useState('');
-  const [error, setError] = useState('');
+  const [error, setError] = useState(NO_FAILURE);
   const [loadError, setLoadError] = useState(() => initialCache?.error || '');
   const [confirmation, setConfirmation] = useState<SettingsConfirmation | null>(null);
   const [liveSnapshot, setLiveSnapshot] = useState<SessionSnapshot>(null);
@@ -109,7 +116,7 @@ export const CapabilitySettings = memo(function CapabilitySettings({
   // Tail of the in-flight mutation chain: capability calls run one after the
   // other so a burst of clicks lands in order instead of being dropped.
   const mutationChain = useRef<Promise<void>>(Promise.resolve());
-  useErrorToast(error, 'settings');
+  useErrorToast(error.summary, 'settings', error.raw);
 
   const load = useCallback(
     async (force = false) => {
@@ -252,7 +259,7 @@ export const CapabilitySettings = memo(function CapabilitySettings({
         }
         if (!silent) {
           setPending(key);
-          setError('');
+          setError(NO_FAILURE);
         }
         try {
           const result = (await invokeOrHeld<T>(api, { capability, args }))!;
@@ -293,7 +300,7 @@ export const CapabilitySettings = memo(function CapabilitySettings({
             showErrorToast(t('Could not install the plugin'), errorMessage(reason));
           }
           if (errorMode === 'throw') throw reason;
-          if (!silent) setError(errorMessage(reason));
+          if (!silent) setError(shownFailure(reason));
           return undefined;
         } finally {
           if (!silent) setPending('');
@@ -313,13 +320,13 @@ export const CapabilitySettings = memo(function CapabilitySettings({
   const checkDesktopUpdate = useCallback(async (): Promise<void> => {
     if (!api.checkForDesktopUpdate || pending || hydrating) return;
     setPending('desktop-update');
-    setError('');
+    setError(NO_FAILURE);
     try {
       const next = await api.checkForDesktopUpdate();
       latestUpdaterState.current = next;
       if (activeRef.current) setUpdaterState(next);
     } catch (reason) {
-      setError(errorMessage(reason));
+      setError(shownFailure(reason));
     } finally {
       setPending('');
     }
@@ -329,13 +336,13 @@ export const CapabilitySettings = memo(function CapabilitySettings({
     async (confirmed?: boolean): Promise<void> => {
       if (!api.showDesktopUpdate || updaterState.status !== 'ready' || pending || hydrating) return;
       setPending('desktop-update');
-      setError('');
+      setError(NO_FAILURE);
       try {
         const next = await api.showDesktopUpdate(confirmed === true);
         latestUpdaterState.current = next;
         if (activeRef.current) setUpdaterState(next);
       } catch (reason) {
-        setError(errorMessage(reason));
+        setError(shownFailure(reason));
       } finally {
         setPending('');
       }
@@ -347,7 +354,7 @@ export const CapabilitySettings = memo(function CapabilitySettings({
     async (model: DesktopModelOption) => {
       if (!api.setModelRoute || pending || hydrating) return;
       setPending('model-route');
-      setError('');
+      setError(NO_FAILURE);
       try {
         const snapshot = await api.setModelRoute(modelRouteRequest(model, record(liveSnapshot)));
         // As Workflows does: no older preset read may replace the answered Lead.
@@ -356,7 +363,7 @@ export const CapabilitySettings = memo(function CapabilitySettings({
         invalidateCapabilitySettings(api);
         setRevision((value) => value + 1);
       } catch (reason) {
-        setError(errorMessage(reason));
+        setError(shownFailure(reason));
       } finally {
         setPending('');
       }
@@ -368,13 +375,13 @@ export const CapabilitySettings = memo(function CapabilitySettings({
     async (enabled: boolean) => {
       if (!api.setFast || pending || hydrating) return;
       setPending('fast');
-      setError('');
+      setError(NO_FAILURE);
       try {
         await api.setFast(enabled);
         invalidateCapabilitySettings(api);
         setRevision((value) => value + 1);
       } catch (reason) {
-        setError(errorMessage(reason));
+        setError(shownFailure(reason));
       } finally {
         setPending('');
       }

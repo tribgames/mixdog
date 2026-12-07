@@ -27,7 +27,7 @@ function headerLabel(base, surface, display, status, detail) {
     formatToolActionHeader(name, args, {
       pending: headerPending,
       count: groupCount,
-      failed: !base.pending && base.failedCount > 0 && base.failedCount >= groupCount,
+      failed: status.callFailed && base.failedCount > 0 && base.failedCount >= groupCount,
     })
   );
 }

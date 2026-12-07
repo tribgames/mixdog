@@ -3,11 +3,14 @@ import test from 'node:test';
 import { JSDOM } from 'jsdom';
 
 import { attachmentFromFile, remoteAttachmentLimitBytes, remoteAttachmentSizeError } from './composer-attachments.ts';
+import { createRelayPayloadLimits } from './remote-shim-payload-limit.ts';
+import { relayUplinkCeilingFields } from '../shared/remote-payload-limit.ts';
 
 const ORIGINAL_REF = 'a'.repeat(64);
 
 function installBrowserImageHarness({ supportsWebp = true, stage = 'ok' } = {}) {
   const staged = [];
+  const stageDeferred = stage === 'hold' ? Promise.withResolvers() : null;
   const dom = new JSDOM('<!doctype html><html><body></body></html>', {
     url: 'https://mixdog.example/',
   });
@@ -36,6 +39,7 @@ function installBrowserImageHarness({ supportsWebp = true, stage = 'ok' } = {}) 
           staged.push(request.args[0]);
           // A link that cannot carry the original refuses the call.
           if (stage === 'refuse') return Promise.reject(new Error('payload too large for the relay'));
+          if (stageDeferred) return stageDeferred.promise;
           return Promise.resolve({ value: { originalRef: ORIGINAL_REF } });
         }
         capabilityCalls += 1;
@@ -83,6 +87,8 @@ function installBrowserImageHarness({ supportsWebp = true, stage = 'ok' } = {}) 
     events,
     capabilityCalls: () => capabilityCalls,
     staged,
+    resolveStage: (value = { value: { originalRef: ORIGINAL_REF } }) => stageDeferred?.resolve(value),
+    rejectStage: (error) => stageDeferred?.reject(error),
     close() {
       dom.window.close();
       for (const [key, descriptor] of previous) {
@@ -174,4 +180,57 @@ test('remote attachment limit derives from the learned uplink ceiling', () => {
   assert.equal(remoteAttachmentSizeError('a.pdf', 1000, null), '');
   assert.equal(remoteAttachmentSizeError('a.pdf', 3000, 8 * 1024 + 4000), '');
   assert.match(remoteAttachmentSizeError('a.pdf', 3001, 8 * 1024 + 4000), /^a\.pdf: .*limit per attachment/);
+});
+
+test('browser image returns immediately while original upload is pending and reports upload failure instead of dropping it', async () => {
+  const held = installBrowserImageHarness({ stage: 'hold' });
+  try {
+    const file = new held.dom.window.File(['original'], 'phone.jpg', { type: 'image/jpeg' });
+    const attachment = await attachmentFromFile(file, { id: 7 });
+    assert.equal(attachment?.data, 'cmVzaXplZA==');
+    assert.equal('originalRef' in attachment, false);
+    assert.ok(attachment?.pendingOriginal, 'chip returns with pendingOriginal while upload is still in flight');
+    held.resolveStage({ value: { originalRef: ORIGINAL_REF } });
+    assert.deepEqual(await attachment.pendingOriginal, {
+      originalRef: ORIGINAL_REF,
+      originalMimeType: 'image/jpeg',
+    });
+  } finally {
+    held.close();
+  }
+
+  const failing = installBrowserImageHarness({ stage: 'hold' });
+  try {
+    const file = new failing.dom.window.File(['original'], 'big.jpg', { type: 'image/jpeg' });
+    const attachment = await attachmentFromFile(file, { id: 8 });
+    failing.rejectStage(new Error('relay refused original'));
+    assert.deepEqual(await attachment?.pendingOriginal, {
+      error: 'big.jpg: relay refused original',
+    });
+  } finally {
+    failing.close();
+  }
+});
+
+test('a phone image whose original exceeds the relay ceiling attaches the resized copy silently without error', async () => {
+  const harness = installBrowserImageHarness();
+  const limits = createRelayPayloadLimits({ pending: new Map(), showToast() {} });
+  try {
+    harness.dom.window.mixdogRemoteServer = 'https://relay.example';
+    // 16 KiB binary ceiling -> ~6 KiB raw limit; the 10 KiB original exceeds it,
+    // while the 7-byte resized WebP fits easily.
+    limits.learnRoutingCaps(relayUplinkCeilingFields({ capacity: 16_384, binary: 16_384, text: 16_384 }));
+    const file = new harness.dom.window.File([new Uint8Array(10_000)], 'oversize-original.jpg', {
+      type: 'image/jpeg',
+    });
+    const attachment = await attachmentFromFile(file, { id: 9 });
+    assert.equal(attachment?.data, 'cmVzaXplZA==');
+    assert.equal(attachment?.originalRef, undefined);
+    assert.equal(harness.staged.length, 0, 'over-ceiling original is skipped before staging');
+    const pendingOutcome = attachment?.pendingOriginal ? await attachment.pendingOriginal : {};
+    assert.deepEqual(pendingOutcome, {}, 'relay ceiling skip stays silent with no error');
+  } finally {
+    limits.resetLearnedCaps();
+    harness.close();
+  }
 });

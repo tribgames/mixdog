@@ -6,7 +6,13 @@ import { DESKTOP_NETWORK_PROXY_CAPABILITIES, DESKTOP_NETWORK_PROXY_READ_CAPABILI
 
 export const DESKTOP_CAPABILITIES = [
   'restoreQueued',
+  // prioritizeQueued(queuedId, turnId): the queued prompt goes into the running turn at its next step
+  // (`turn/steer`), with no interrupt.
+  'prioritizeQueued',
   'rewindToItem',
+  'previewUndo',
+  'undoToPoint',
+  'abandonUndo',
   'retryFailedTurn',
   'setEffort',
   'setToolMode',
@@ -56,6 +62,9 @@ export const DESKTOP_CAPABILITIES = [
   'getLocalProviderModelDetails',
   'startLocalProviderModelMaintenance',
   'deleteLocalProviderModel',
+  'checkLocalProviderRuntimeUpdate',
+  'installLocalProviderRuntimeUpdate',
+  'revertLocalProviderRuntime',
   'getVoiceStatus',
   'toggleVoice',
   'claimSetupRequest',
@@ -323,6 +332,7 @@ export const DESKTOP_READ_CAPABILITIES = [
   'getTurnReviewDiff',
   'getTurnReviewFilePatch',
   'getTurnChanges',
+  'previewUndo',
   'listPresets',
   'getWebSearchRoute',
   'listWebSearchModels',

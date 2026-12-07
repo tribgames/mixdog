@@ -21,6 +21,15 @@ export function browserSessionId(value: unknown): string {
 
 type GuestWaiter = (guest: WebContents) => void;
 
+type SessionTurnState = {
+  /** Turn numbers currently running for this session. */
+  live: Set<number>;
+  /** Highest turn number that has finished on this link (0 after link reset). */
+  finishedTurn: number;
+  /** When the session last had no live turn after a finish; undefined while any turn is live. */
+  finishedAt?: number;
+};
+
 export class BrowserSessionRegistry {
   private readonly visibleOrder: WebContents[] = [];
   private readonly sessionByGuest = new Map<WebContents, string>();
@@ -30,24 +39,55 @@ export class BrowserSessionRegistry {
   /** The turn whose agent page the user stopped the panels from following. */
   private readonly followPausedTurn = new Map<string, number>();
   private readonly backgroundsBySession = new Map<string, Map<string, BackgroundPage>>();
-  /** The newest agent turn a session ran, and when it finished (unset while live). */
-  private readonly turnBySession = new Map<string, { turn: number; finishedAt?: number }>();
+  private readonly turnBySession = new Map<string, SessionTurnState>();
   private readonly turnFinishedListeners = new Set<(sessionId: string, turn: number) => void>();
   private readonly turnForgottenListeners = new Set<(sessionId: string) => void>();
   private readonly lastPageGoneListeners = new Set<(sessionId: string) => void>();
 
-  /** A turn started, or (`turn` 0) a command with no turn id ran: the session
-   *  is live. A turn older than the newest known one changes nothing. */
+  constructor(private readonly onDiagnostic?: (event: string, data: Record<string, unknown>) => void) {}
+
+  /** A turn started: the session is live while it runs. Non-positive turn ids
+   *  (turn-less commands like status/list) never start or reopen a turn, and a
+   *  turn already finished changes nothing. */
   beginTurn(sessionId: string, turn: number): void {
+    if (!Number.isSafeInteger(turn) || turn <= 0) return;
     const current = this.turnBySession.get(sessionId);
-    if (turn > 0 && (!current || turn > current.turn)) this.turnBySession.set(sessionId, { turn });
-    else if (turn <= 0 && current?.finishedAt !== undefined) this.turnBySession.set(sessionId, { turn: current.turn });
+    if (!current) {
+      this.turnBySession.set(sessionId, { live: new Set([turn]), finishedTurn: 0 });
+      this.onDiagnostic?.('browser-turn-begin', { session: sessionId.slice(-8), turn });
+      return;
+    }
+    if (current.live.has(turn) || turn <= current.finishedTurn) return;
+    current.live.add(turn);
+    current.finishedAt = undefined;
+    this.onDiagnostic?.('browser-turn-begin', { session: sessionId.slice(-8), turn });
   }
 
   finishTurn(sessionId: string, turn: number, now = Date.now()): void {
+    if (!Number.isSafeInteger(turn) || turn <= 0) return;
     const current = this.turnBySession.get(sessionId);
-    if (current && current.turn > turn) return;
-    this.turnBySession.set(sessionId, { turn, finishedAt: now });
+    if (!current) {
+      this.turnBySession.set(sessionId, { live: new Set(), finishedTurn: turn, finishedAt: now });
+      this.onDiagnostic?.('browser-turn-finish', { session: sessionId.slice(-8), turn });
+      for (const listener of this.turnFinishedListeners) listener(sessionId, turn);
+      return;
+    }
+    if (current.live.has(turn)) {
+      for (const live of current.live) if (live <= turn) current.live.delete(live);
+      current.finishedTurn = Math.max(current.finishedTurn, turn);
+      if (current.live.size === 0) current.finishedAt = now;
+      this.onDiagnostic?.('browser-turn-finish', {
+        session: sessionId.slice(-8),
+        turn,
+        liveTurns: current.live.size,
+      });
+      for (const listener of this.turnFinishedListeners) listener(sessionId, turn);
+      return;
+    }
+    if (current.live.size > 0 || turn <= current.finishedTurn) return;
+    current.finishedTurn = turn;
+    current.finishedAt = now;
+    this.onDiagnostic?.('browser-turn-finish', { session: sessionId.slice(-8), turn });
     for (const listener of this.turnFinishedListeners) listener(sessionId, turn);
   }
 
@@ -56,9 +96,18 @@ export class BrowserSessionRegistry {
   endLinkTurns(sessionId: string, now = Date.now()): void {
     const current = this.turnBySession.get(sessionId);
     if (!current) return;
-    this.turnBySession.set(sessionId, { turn: 0, finishedAt: current.finishedAt ?? now });
-    if (current.finishedAt !== undefined) return;
-    for (const listener of this.turnFinishedListeners) listener(sessionId, current.turn);
+    const endedLive = [...current.live];
+    current.live.clear();
+    current.finishedTurn = 0;
+    current.finishedAt ??= now;
+    if (!endedLive.length) return;
+    const lastTurn = Math.max(...endedLive);
+    this.onDiagnostic?.('browser-turn-finish', {
+      session: sessionId.slice(-8),
+      turn: lastTurn,
+      reason: 'link-closed',
+    });
+    for (const listener of this.turnFinishedListeners) listener(sessionId, lastTurn);
   }
 
   forgetTurn(sessionId: string): void {
@@ -68,13 +117,14 @@ export class BrowserSessionRegistry {
 
   /** When the session's latest turn finished; undefined while one is live or none is known. */
   turnFinishedAt(sessionId: string): number | undefined {
-    return this.turnBySession.get(sessionId)?.finishedAt;
+    const current = this.turnBySession.get(sessionId);
+    return current && current.live.size === 0 ? current.finishedAt : undefined;
   }
 
   /** Whether a turn of the session has started and not finished. */
   turnLive(sessionId: string): boolean {
     const current = this.turnBySession.get(sessionId);
-    return current !== undefined && current.finishedAt === undefined;
+    return current !== undefined && current.live.size > 0;
   }
 
   /** `turn` is the turn that finished (older turns of the session are over too). */

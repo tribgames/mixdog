@@ -17,6 +17,8 @@ test('a late subscriber gets the PC list at once, then changes and the clearing'
         },
       },
       on: () => () => {},
+      pendingServerRequests: () => [],
+      respond: () => {},
     };
     const detach = browser.install({
       ctx,

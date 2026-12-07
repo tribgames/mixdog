@@ -154,6 +154,33 @@
   flex: none;
   color: var(--mx-text-faint);
 }
+/* A terminal tab renamed in place: the field takes the tab's slot, widened. */
+.browser-tab.is-renaming {
+  flex: 0 0 170px;
+  gap: 4px;
+}
+.browser-tab.is-renaming > svg {
+  width: 15px;
+  height: 15px;
+  flex: 0 0 15px;
+  stroke-width: 1.5px;
+}
+.browser-tab-rename {
+  flex: 1;
+  min-width: 0;
+  height: 26px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: var(--mx-radius-sm);
+  background: var(--mx-bg-base);
+  box-shadow: 0 0 0 1.5px var(--mx-accent);
+  color: var(--mx-text);
+  font-family: inherit;
+  font-size: var(--mx-font-item);
+  font-weight: var(--mx-weight-medium);
+  line-height: var(--mx-line-ui);
+  outline: none;
+}
 /* Another session's page in this panel: its owner leads the title. */
 .browser-tab-owner {
   color: var(--mx-warning);

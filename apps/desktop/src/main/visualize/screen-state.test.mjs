@@ -63,9 +63,89 @@ function fakeWindow() {
   return { window, state };
 }
 
-test('desktopScreenState tells focused from unfocused, covered, and hidden windows or tabs', async () => {
+/** Drives `action` under mocked `setTimeout` by advancing straight to each scheduled timer until `action` settles. */
+async function driveRetries(t, action) {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const mockedSetTimeout = globalThis.setTimeout;
+  const mockedClearTimeout = globalThis.clearTimeout;
+  let now = 0;
+  const pending = new Map();
+  let wake = null;
+  const notify = () => {
+    const fn = wake;
+    wake = null;
+    fn?.();
+  };
+  globalThis.setTimeout = (fn, delay = 0, ...args) => {
+    const ms = Math.max(0, Number(delay) || 0);
+    let id;
+    id = mockedSetTimeout(
+      (...cbArgs) => {
+        pending.delete(id);
+        return fn(...cbArgs);
+      },
+      ms,
+      ...args
+    );
+    pending.set(id, now + ms);
+    notify();
+    return id;
+  };
+  globalThis.clearTimeout = (id) => {
+    pending.delete(id);
+    return mockedClearTimeout(id);
+  };
+  try {
+    let settled = false;
+    let value;
+    let rejection;
+    const promise = Promise.resolve()
+      .then(action)
+      .then(
+        (res) => {
+          settled = true;
+          value = res;
+        },
+        (err) => {
+          settled = true;
+          rejection = err;
+        }
+      );
+    for (let step = 0; !settled && step < 200; step += 1) {
+      await new Promise((resolve) => setImmediate(resolve));
+      if (settled) break;
+      if (pending.size === 0) {
+        await Promise.race([
+          promise,
+          new Promise((resolve) => {
+            wake = resolve;
+          }),
+        ]);
+        if (settled) break;
+        await new Promise((resolve) => setImmediate(resolve));
+        if (settled) break;
+      }
+      if (pending.size > 0) {
+        let nextDue = Infinity;
+        for (const due of pending.values()) if (due < nextDue) nextDue = due;
+        const delta = Math.max(0, nextDue - now);
+        now += delta;
+        t.mock.timers.tick(delta);
+      }
+    }
+    await promise;
+    if (rejection !== undefined) throw rejection;
+    return value;
+  } finally {
+    globalThis.setTimeout = mockedSetTimeout;
+    globalThis.clearTimeout = mockedClearTimeout;
+    t.mock.timers.reset();
+  }
+}
+
+test('desktopScreenState tells focused from unfocused, covered, and hidden windows or tabs', async (t) => {
   const { window, state } = fakeWindow();
-  const screen = () => desktopScreenState(window, 's1', TAB);
+  const screen = () => driveRetries(t, () => desktopScreenState(window, 's1', TAB));
 
   assert.equal(await screen(), 'visible', 'in front with the body uncovered');
   assert.deepEqual(state.queries, ['rect', 'hit'], 'the hit-test is its own query after the rect');
@@ -103,16 +183,7 @@ test('desktopScreenState tells a panel on screen showing another tab from one th
   const { window, state } = fakeWindow();
   // v1 is the panel's displayed tab; the open was of v2. The wait for v2 to
   // appear runs on fake time.
-  t.mock.timers.enable({ apis: ['setTimeout'] });
-  let found;
-  void desktopScreenState(window, 's1', { id: 'v2' }).then((value) => {
-    found = value;
-  });
-  for (let step = 0; found === undefined && step < 100; step += 1) {
-    await new Promise((resolve) => setImmediate(resolve));
-    t.mock.timers.tick(150);
-  }
-  t.mock.timers.reset();
+  const found = await driveRetries(t, () => desktopScreenState(window, 's1', { id: 'v2' }));
   assert.equal(found, 'other-tab');
   state.minimized = true;
   assert.equal(await desktopScreenState(window, 's1', { id: 'v2' }), 'hidden', 'a minimized window shows nothing');
@@ -200,7 +271,7 @@ test('open names what stands between the tab and the user, per screen state', as
   }
 });
 
-test('a paired remote device viewing the session makes every non-visible desktop state visible', async () => {
+test('a paired remote device viewing the session makes every non-visible desktop state visible', async (t) => {
   const root = mkdtempSync(join(tmpdir(), 'mixdog-visualize-screen-'));
   const cwd = join(root, 'project');
   mkdirSync(join(cwd, 'site'), { recursive: true });
@@ -216,7 +287,11 @@ test('a paired remote device viewing the session makes every non-visible desktop
     remoteViewing: async (sessionId) => remote && sessionId === 's1',
   });
   const open = async () =>
-    (await service.execute({ sessionId: 's1', cwd, action: 'open', input: { targets: ['site/index.html'] } })).text;
+    (
+      await driveRetries(t, () =>
+        service.execute({ sessionId: 's1', cwd, action: 'open', input: { targets: ['site/index.html'] } })
+      )
+    ).text;
   const desktopStates = {
     background: () => {
       state.focused = false;
@@ -250,12 +325,14 @@ test('a paired remote device viewing the session makes every non-visible desktop
     reset();
     state.covered = true;
     remote = true;
-    const other = await service.execute({
-      sessionId: 's2',
-      cwd,
-      action: 'open',
-      input: { targets: ['site/index.html'] },
-    });
+    const other = await driveRetries(t, () =>
+      service.execute({
+        sessionId: 's2',
+        cwd,
+        action: 'open',
+        input: { targets: ['site/index.html'] },
+      })
+    );
     assert.doesNotMatch(other.text, /^Showing /);
   } finally {
     service.dispose();

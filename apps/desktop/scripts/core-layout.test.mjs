@@ -119,6 +119,20 @@ test('an incomplete install names what is missing', () => {
   assert.doesNotThrow(() =>
     verify('desktop', install('desktop', 'linux', 'x64'), 'linux', 'x64', { checkProgram: false })
   );
+  // Desktop main depends on sharp directly (capture-image-worker.ts), independent of core entry points.
+  for (const [platform, arch] of [
+    ['win32', 'x64'],
+    ['darwin', 'arm64'],
+    ['linux', 'x64'],
+  ]) {
+    broken(
+      'desktop',
+      platform,
+      arch,
+      ({ modules }) => rmSync(join(modules, 'sharp'), { recursive: true }),
+      /sharp \(reached from the remote entry points\) is not installed/
+    );
+  }
   // The extension host's dependency closure, transitively.
   broken(
     'remote',

@@ -33,14 +33,20 @@
    the same skin, but it fills only the `.pane-cell` that raised the dialog —
    sibling panes stay clear and interactive, and the caption band is not in
    play, so no titlebar reserve is needed. Sits above the pane's dock overlay
-   (30) and below the transient file-drop overlay (240). */
+   (30) and below the transient file-drop overlay (240). The card centres in
+   the room the pane's conversation keeps (--pane-dialog-*, sidebar-dialog.tsx
+   centreOnPaneSurface), clear of the tab strip and the side panels. */
 .pane-dialog-layer {
+  --pane-dialog-gutter: clamp(12px, 3vw, 24px);
   position: absolute;
   inset: 0;
   z-index: 60;
   display: grid;
   place-items: center;
-  padding: clamp(12px, 3vw, 24px);
+  padding: calc(var(--pane-dialog-top, 0px) + var(--pane-dialog-gutter))
+    calc(var(--pane-dialog-right, 0px) + var(--pane-dialog-gutter))
+    calc(var(--pane-dialog-bottom, 0px) + var(--pane-dialog-gutter))
+    calc(var(--pane-dialog-left, 0px) + var(--pane-dialog-gutter));
   background: var(--mx-scrim);
   backdrop-filter: blur(2px);
   animation: mx-scrim-in var(--mx-motion-chrome);

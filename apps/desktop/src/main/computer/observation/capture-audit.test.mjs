@@ -31,6 +31,9 @@ const { createCommandRouter } = await import('../host/command-router.ts');
 const { createWindowReads } = await import('../host/window-reads.ts');
 const { createWindowTargeting } = await import('../input/targeting.ts');
 const { framePoint } = await import('./analysis.ts');
+const { decodeBufferToBitmapOffThread, parseEncodedImageDimensions } = await import('../../capture-image-worker.ts');
+
+const PNG_MAGIC = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
 
 const WINDOWS_PERMISSIONS = {
   screen_capture: 'not_required_on_windows',
@@ -38,20 +41,55 @@ const WINDOWS_PERMISSIONS = {
   input: 'target_integrity_dependent',
 };
 
-function image(width, height, crops = []) {
+function image(width, height, markerRect) {
+  const bitmap = Buffer.alloc(width * height * 4, 128);
+  for (let i = 3; i < bitmap.length; i += 4) bitmap[i] = 255;
+  if (markerRect) {
+    const x0 = Math.max(0, markerRect.x);
+    const y0 = Math.max(0, markerRect.y);
+    const x1 = Math.min(width, markerRect.x + markerRect.width);
+    const y1 = Math.min(height, markerRect.y + markerRect.height);
+    for (let y = y0; y < y1; y++) {
+      for (let x = x0; x < x1; x++) {
+        const off = (y * width + x) * 4;
+        bitmap[off] = 200; // B
+        bitmap[off + 1] = 120; // G
+        bitmap[off + 2] = 40; // R
+        bitmap[off + 3] = 255;
+      }
+    }
+  }
   return {
     getSize: () => ({ width, height }),
     isEmpty: () => false,
-    toBitmap: () => Buffer.alloc(width * height * 4, 128),
+    toBitmap: () => bitmap,
     toJPEG: () => Buffer.from('fixture pixels'),
     toPNG: () => Buffer.from(`lossless ${width}x${height}`),
-    resize: ({ width: next, height: nextHeight }) =>
-      image(next, nextHeight ?? Math.round((height * next) / width), crops),
-    crop: (region) => {
-      crops.push(region);
-      return image(region.width, region.height, crops);
-    },
+    resize: ({ width: next, height: nextHeight }) => image(next, nextHeight ?? Math.round((height * next) / width)),
+    crop: (region) => image(region.width, region.height),
   };
+}
+
+async function assertZoomMatchesMarker(base64Jpeg, expectedWidth, expectedHeight) {
+  const jpeg = Buffer.from(base64Jpeg, 'base64');
+  assert.deepEqual(parseEncodedImageDimensions(jpeg), { width: expectedWidth, height: expectedHeight });
+  const decoded = await decodeBufferToBitmapOffThread({ bytes: jpeg });
+  assert.equal(decoded.width, expectedWidth);
+  assert.equal(decoded.height, expectedHeight);
+  // Check corners and center match the marker color (R=40, G=120, B=200), not background gray (128).
+  for (const [x, y] of [
+    [0, 0],
+    [expectedWidth - 1, 0],
+    [0, expectedHeight - 1],
+    [expectedWidth - 1, expectedHeight - 1],
+    [Math.floor(expectedWidth / 2), Math.floor(expectedHeight / 2)],
+  ]) {
+    const off = (y * expectedWidth + x) * 4;
+    const b = decoded.bitmap[off];
+    const g = decoded.bitmap[off + 1];
+    const r = decoded.bitmap[off + 2];
+    assert.ok(b > 175 && r < 65 && Math.abs(g - 120) < 25, `pixel (${x},${y}) rgb=(${r},${g},${b}) missed marker rect`);
+  }
 }
 
 function fixture(overrides = {}) {
@@ -238,7 +276,9 @@ test('state capture retains lossless source pixels for OCR while keeping the mod
     })
   );
   const ocr = f.requests.find((request) => request.action === 'ocr_image');
-  assert.equal(Buffer.from(ocr.image_base64, 'base64').toString(), 'lossless 2000x1000');
+  const ocrBytes = Buffer.from(ocr.image_base64, 'base64');
+  assert.ok(ocrBytes.subarray(0, 8).equals(PNG_MAGIC), 'OCR image must be lossless PNG');
+  assert.deepEqual(parseEncodedImageDimensions(ocrBytes), { width: 2000, height: 1000 });
   assert.ok(result.payload.width < 2000);
   assert.equal(result.image.mimeType, 'image/jpeg');
   assert.equal(result.payload.ocrImage, undefined);
@@ -246,7 +286,7 @@ test('state capture retains lossless source pixels for OCR while keeping the mod
 
 test('missing compositor sources use an exact window-owned surface, including zoom', async () => {
   const nativeBounds = { x: -8, y: -31, width: 816, height: 631 };
-  const crops = [];
+  const expectedCrop = { x: 10, y: 20, width: 100, height: 100 };
   const f = fixture({
     native: (request) =>
       request.action === 'window_capture'
@@ -262,7 +302,7 @@ test('missing compositor sources use an exact window-owned surface, including zo
         : undefined,
   });
   globalThis.captureFixture.sources = async () => [];
-  globalThis.captureFixture.decode = () => image(816, 631, crops);
+  globalThis.captureFixture.decode = () => image(816, 631, expectedCrop);
   const shot = await f.run(() =>
     f.capture.captureScreenshot({
       action: 'screenshot',
@@ -284,7 +324,7 @@ test('missing compositor sources use an exact window-owned surface, including zo
     })
   );
   assert.ok(zoom.image);
-  assert.deepEqual(crops, [{ x: 10, y: 20, width: 100, height: 100 }]);
+  await assertZoomMatchesMarker(zoom.image.data, expectedCrop.width, expectedCrop.height);
   assert.equal(f.requests.filter((request) => request.action === 'window_capture').length, 2);
 });
 
@@ -313,7 +353,7 @@ test('native fallback rejects screen crops and another window before publishing 
 });
 
 test('unusable PrintWindow pixels fall through to WGC and zoom retains that exact backend', async () => {
-  const crops = [];
+  const expectedCrop = { x: 10, y: 20, width: 100, height: 100 };
   const f = fixture({
     native: (request) =>
       request.action === 'window_capture'
@@ -333,7 +373,7 @@ test('unusable PrintWindow pixels fall through to WGC and zoom retains that exac
   });
   globalThis.captureFixture.sources = async () => [];
   globalThis.captureFixture.decode = (buffer) => {
-    const pixels = image(800, 600, crops);
+    const pixels = image(800, 600, expectedCrop);
     if (buffer.toString() === 'print_window') pixels.toBitmap = () => Buffer.alloc(800 * 600 * 4);
     return pixels;
   };
@@ -363,7 +403,7 @@ test('unusable PrintWindow pixels fall through to WGC and zoom retains that exac
     })
   );
   assert.ok(zoom.image);
-  assert.deepEqual(crops, [{ x: 10, y: 20, width: 100, height: 100 }]);
+  await assertZoomMatchesMarker(zoom.image.data, expectedCrop.width, expectedCrop.height);
   assert.deepEqual(
     f.requests.filter((request) => request.action === 'window_capture').map((request) => request.capture_backend),
     ['print_window', 'wgc', 'wgc']
@@ -672,14 +712,14 @@ test('a Windows composited frame maps clicks onto the rectangle the compositor d
 
 test('client origin zero and app-owned zoom retain the observed surface coordinates', async () => {
   const f = fixture();
-  const crops = [];
+  const expectedCrop = { x: 10, y: 20, width: 100, height: 100 };
   const owned = {
     isDestroyed: () => false,
     webContents: { isDestroyed: () => false },
     getNativeWindowHandle: () => Buffer.from([1, 0, 0, 0]),
     getMediaSourceId: () => 'window:1:0',
     getContentBounds: () => ({ x: 0, y: 0, width: 800, height: 600 }),
-    capturePage: async () => image(800, 600, crops),
+    capturePage: async () => image(800, 600, expectedCrop),
   };
   globalThis.captureFixture.windows = [owned];
   const shot = await f.run(() =>
@@ -699,15 +739,16 @@ test('client origin zero and app-owned zoom retain the observed surface coordina
       session_id: 'a',
     })
   );
-  assert.deepEqual(crops, [{ x: 10, y: 20, width: 100, height: 100 }]);
+  await assertZoomMatchesMarker(zoom.image.data, expectedCrop.width, expectedCrop.height);
   const frame = f.state.framesBySession.get('a').get(zoom.frameId);
   assert.deepEqual([frame.originX, frame.originY, frame.physicalWidth, frame.physicalHeight], [10, 20, 100, 100]);
 });
 
 test('a composited zoom on a macOS Retina display cuts from the backing pixels, not the point-sized frame', async () => {
   const f = fixture({ host: { nativeSurfaceBackends: [] } });
-  const crops = [];
   const requested = [];
+  // Native points are backing pixels / scale on macOS only; elsewhere they are pixels already.
+  const scale = process.platform === 'darwin' ? 2 : 1;
   globalThis.captureFixture.scaleFactor = 2;
   globalThis.captureFixture.sources = async (options) => {
     requested.push(options.thumbnailSize);
@@ -715,7 +756,12 @@ test('a composited zoom on a macOS Retina display cuts from the backing pixels, 
       {
         id: 'window:1:0',
         name: 'fixture',
-        thumbnail: image(options.thumbnailSize.width, options.thumbnailSize.height, crops),
+        thumbnail: image(options.thumbnailSize.width, options.thumbnailSize.height, {
+          x: Math.round(10 * scale),
+          y: Math.round(20 * scale),
+          width: Math.round(100 * scale),
+          height: Math.round(100 * scale),
+        }),
       },
     ];
   };
@@ -724,20 +770,20 @@ test('a composited zoom on a macOS Retina display cuts from the backing pixels, 
       f.capture.captureScreenshot({ action: 'screenshot', window_id: 'hwnd:0x1', session_id: 'a' })
     );
     const parent = f.state.framesBySession.get('a').get(shot.frameId);
-    crops.length = 0;
     const zoom = await f.run(() =>
       f.capture.captureZoom({ action: 'zoom', frame_id: shot.frameId, region: [10, 20, 110, 120], session_id: 'a' })
     );
     assert.ok(zoom.image);
-    // Native points are backing pixels / scale on macOS only; elsewhere they are pixels already.
-    const scale = process.platform === 'darwin' ? 2 : 1;
     assert.deepEqual(requested.at(-1), {
       width: Math.round(parent.windowWidth * scale),
       height: Math.round(parent.windowHeight * scale),
     });
     const frame = f.state.framesBySession.get('a').get(zoom.frameId);
-    assert.equal(crops.at(-1).width, Math.round(frame.physicalWidth * scale));
-    assert.equal(crops.at(-1).height, Math.round(frame.physicalHeight * scale));
+    await assertZoomMatchesMarker(
+      zoom.image.data,
+      Math.round(frame.physicalWidth * scale),
+      Math.round(frame.physicalHeight * scale)
+    );
   } finally {
     delete globalThis.captureFixture.scaleFactor;
   }

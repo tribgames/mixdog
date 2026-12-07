@@ -10,9 +10,8 @@ import type {
   NotificationScope,
   NotificationTarget,
 } from '../shared/contract-notifications';
-import { errorMessageText } from './ErrorNotice';
 import { isSshConnectionWindow } from './desktop-connection';
-import { showDesktopToast } from './notifications';
+import { showLocalizedErrorToast } from './notifications';
 import { subscribeSetupChanges } from './setup-change-refresh';
 
 export interface NotificationSnapshot {
@@ -95,7 +94,7 @@ export async function refreshConversationNotifications(): Promise<void> {
   // the shown settings may be stale.
   for (const read of [overrides, preferences]) {
     if (read.status === 'rejected') {
-      showDesktopToast(errorMessageText(read.reason), 'error', { scope: 'notifications:refresh' });
+      showLocalizedErrorToast(read.reason, { scope: 'notifications:refresh' });
     }
   }
   publish({
@@ -196,7 +195,7 @@ export async function setConversationNotification(
     refreshSeq += 1;
     publish({ overrides: Array.isArray(overrides) ? overrides : snapshot.overrides });
   } catch (reason) {
-    showDesktopToast(errorMessageText(reason), 'error', {
+    showLocalizedErrorToast(reason, {
       scope: `notifications:${target.kind}:${target.id}`,
     });
   }

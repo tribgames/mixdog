@@ -360,6 +360,22 @@ test('a press whose pointer trembles within the slop is a click: it holds nothin
   assert.equal(f.holds.includes(true), false, 'nor after it');
 });
 
+test('a press on the gap between rows keeps a held selection until its release, even one lost outside the window', (t) => {
+  const f = selectionFixture(t);
+  const changed = () => f.document.dispatchEvent(new f.window.Event('selectionchange'));
+  f.selection.setBaseAndExtent(f.rows[1].firstChild, 0, f.rows[1].firstChild, 6);
+  changed();
+  assert.equal(f.holds.at(-1), true, 'the selection holds follow');
+  // The gap starts no drag; Chromium collapses the selection on the press.
+  f.emit('pointerdown', 200, 190, 1, f.root);
+  f.selection.collapse(f.rows[0].firstChild, 3);
+  changed();
+  assert.equal(f.holds.at(-1), true, 'held while pressed');
+  // Released outside the window: the pointer comes back without the button.
+  f.emit('pointermove', 210, 300, 0);
+  assert.equal(f.holds.at(-1), false, 'the click let go of the hold');
+});
+
 test('a double click selecting a word holds as a drag does', (t) => {
   const f = selectionFixture(t);
   const changed = () => f.document.dispatchEvent(new f.window.Event('selectionchange'));

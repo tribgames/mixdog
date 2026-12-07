@@ -179,6 +179,22 @@ test('a real double-click keeps the rename field focused after tab activation as
   }
 });
 
+test("clicking a terminal tab focuses that tab's terminal", async () => {
+  const { registerActiveTerminalFocus, clearTerminalFocusRequest } = await import('./terminal-command-request.ts');
+  const terminalTab = { key: 'terminal:t1', title: 'Terminal', selection: { kind: 'terminal', id: 't1' } };
+  const focused = [];
+  const stop = registerActiveTerminalFocus('t1', () => focused.push('t1'));
+  const view = await mount([sessionTab, terminalTab], { pinned: [], renamed: [] });
+  try {
+    await act(async () => view.tab(terminalTab.key).querySelector('.workspace-tab-main').click());
+    assert.deepEqual(focused, ['t1']);
+  } finally {
+    stop();
+    clearTerminalFocusRequest();
+    await view.unmount();
+  }
+});
+
 test('non-session tabs keep double-click as pin and open no rename field', async () => {
   const calls = { pinned: [], renamed: [] };
   const view = await mount([fileTab, sessionTab], calls);

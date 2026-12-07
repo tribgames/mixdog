@@ -36,7 +36,6 @@ export function buildSourceControlCommitMenu({
   commitUrl,
   conflictCount,
   entry,
-  entryIndex,
   historyBusyReason,
   missingChannel,
   statusUnborn,
@@ -46,22 +45,21 @@ export function buildSourceControlCommitMenu({
   commitUrl: string;
   conflictCount: number;
   entry: DesktopGitLogEntry;
-  entryIndex: number;
   historyBusyReason: string;
   missingChannel(action: string): string;
   statusUnborn: boolean;
 }): ScmContextMenuItem[] {
   const tagsKnown = Array.isArray(entry.tags);
   const tags = entry.tags ?? [];
-  const isTipCommit = entryIndex === 0;
+  const isHeadCommit = entry.isHead === true;
   const busy = Boolean(historyBusyReason);
   const unavailable = (capable: boolean, action: string) =>
     historyBusyReason || (capable ? undefined : missingChannel(action));
   let amendBlocked: string | undefined;
-  if (!isTipCommit) amendBlocked = t('Only the most recent commit can be amended');
+  if (!isHeadCommit) amendBlocked = t('Only the current HEAD commit can be amended');
   else if (conflictCount > 0) amendBlocked = t('Resolve conflicts before amending');
   let undoBlocked: string | undefined;
-  if (!isTipCommit) undoBlocked = t('Only the most recent commit can be undone');
+  if (!isHeadCommit) undoBlocked = t('Only the current HEAD commit can be undone');
   else if (entry.pushed) undoBlocked = t('This commit is already pushed, so it cannot be undone here');
   const noTagTitle = tagsKnown ? t('This commit carries no tag to delete') : t('Tag data is unavailable');
   let copyTagsTitle: string | undefined = t('Tag data is unavailable');
@@ -71,7 +69,7 @@ export function buildSourceControlCommitMenu({
     {
       id: 'amend',
       label: t('Amend commit…'),
-      disabled: busy || !isTipCommit || statusUnborn || conflictCount > 0 || !capabilities.amend,
+      disabled: busy || !isHeadCommit || statusUnborn || conflictCount > 0 || !capabilities.amend,
       title: historyBusyReason || amendBlocked || unavailable(capabilities.amend, t('Amending a commit')),
       onSelect: actions.amend,
     },
@@ -79,7 +77,7 @@ export function buildSourceControlCommitMenu({
       id: 'undo',
       label: t('Undo commit…'),
       danger: true,
-      disabled: busy || !isTipCommit || entry.pushed || !capabilities.undo,
+      disabled: busy || !isHeadCommit || entry.pushed || !capabilities.undo,
       title: historyBusyReason || undoBlocked || unavailable(capabilities.undo, t('Undoing a commit')),
       onSelect: actions.undo,
     },

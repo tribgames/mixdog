@@ -1,5 +1,5 @@
+import { CreditCard, FileText, Globe, KeyRound, Mail, Monitor, Plug, Send, SquareTerminal, Trash2 } from 'lucide-react';
 import {
-  Fragment,
   type KeyboardEvent,
   type ReactNode,
   type Ref,
@@ -15,10 +15,12 @@ import {
   agentHomeSessionId,
 } from '../shared/core-src/runtime/agent/orchestrator/session/agent-home.mjs';
 import type { DesktopBrowserLoginStatus, ToolApprovalDecision } from '../shared/contract';
+import { loginSiteLabel } from '../shared/login-site';
 import { SECRET_SAVE_SUFFIX, SECRET_USERNAME_SUFFIX } from '../shared/secret-slots';
 import { agentHomeTitle } from './agent-contacts-model';
 import { browserPageRequestsAvailable, requestBrowserImport, revealBrowserPane } from './browser-page-request';
 import { showBrowserPage } from './browser-page-view';
+import { clearBorrowedBrowserTab, showBorrowedBrowserTab } from './browser-pane-borrowed-tab';
 import { isMobileRemoteSurface } from './mobile-surface';
 import { openRemoteScreen, remoteScreenAvailable } from './remote-screen-request';
 import { holdBrowserTakeover } from './browser-takeover-input';
@@ -30,14 +32,19 @@ import { ProgressSpinner } from './ProgressSpinner';
 import { useDesktopStatus } from './settings/use-desktop-status';
 import {
   type ApprovalButton,
+  ApprovalPageSnapshot,
+  type ApprovalPlateHead,
   ApprovalPreviewRow,
   ApprovalPrompt,
+  addressOf,
   clock,
   noteApprovalDecision,
+  parseApprovalPageSnapshot,
+  safeApprovalImageUrl,
 } from './approval-prompt';
 import { PixelIcon, type PixelIconName } from './pixel-icon';
 import { carriedLatest } from './list-carry';
-import { asRecord } from './text-format';
+import { asRecord, textOf } from './text-format';
 import { ownedFocus } from './own-scroll-writes';
 import {
   type CardRow,
@@ -60,18 +67,22 @@ import { useSidebarReferences } from './sidebar-reference-cache';
 import { useSurfaceActive } from './surface-activity';
 import { useConversationReleaseHold } from './conversation-release';
 import { useSessionTitle } from './session-glance-store';
-import { approvalAllowIsPointerOnly, type PermissionScope, permissionChoices } from '../shared/approval-enter-rule';
+import { approvalAllowIsPointerOnly, permissionChoices } from '../shared/approval-enter-rule';
 
 export {
   actionLabel,
   actionQuestion,
   alwaysAllowScope,
+  alwaysAllowSiteScope,
+  alwaysAllowUploadSiteScope,
   approvalCardModel,
   approvalCardRows,
   approvalChainLabel,
   approvalReasonText,
   connectorToolLabel,
   sessionAllowScope,
+  sessionAllowSiteScope,
+  sessionAllowUploadSiteScope,
 } from './approval-card-model';
 
 function localPreviewUrl(path: unknown): string {
@@ -115,18 +126,11 @@ function useAgentName(agentId: string): string {
  *  agent the request names is still named. A sub-agent's request names its
  *  chain from the top-level chat down ("사무관 › Worker", "Lead › Reviewer"),
  *  wherever the card shows. */
-export function useRequester(
-  approval: Approval,
-  agentMode: boolean
-): { agentName: string; headAgent: string; faceAgentId: string } {
+export function useRequester(approval: Approval, agentMode: boolean): { agentName: string; headAgent: string } {
   const agentId = String(approval.agentId || '');
   const named = agentMode || (agentId !== '' && agentId !== MIXY_AGENT_ID);
   const name = useAgentName(agentId || MIXY_AGENT_ID);
-  // The face is the bot's own; a coding session's Lead shows the LEAD mark.
-  const faceAgentId = named ? agentId || MIXY_AGENT_ID : '';
-  const requester = named
-    ? { agentName: name, headAgent: name, faceAgentId }
-    : { agentName: t('Lead'), headAgent: '', faceAgentId };
+  const requester = named ? { agentName: name, headAgent: name } : { agentName: t('Lead'), headAgent: '' };
   const chain = approvalChainLabel(approval.chain);
   return chain ? { ...requester, headAgent: chain } : requester;
 }
@@ -343,7 +347,6 @@ function BrowserLoginCard({
   const id = String(approval.id ?? '');
   const browserSessionId = useContext(MarkdownSessionContext);
   const sessionId = String(approval.sessionId || browserSessionId || '');
-  const { faceAgentId } = useRequester(approval, agentMode);
   const owner = useOwnerChip(approval, hostSessionId, approvalChainLabel(approval.chain));
   const model = approvalCardModel(approval);
   // Saved logins are offered only with the page they may be filled into.
@@ -491,36 +494,45 @@ function BrowserLoginCard({
   }));
   const radioName = `approval-account-${id}`;
   const preview = choosing ? (
-    <>
-      <div className="approval-accounts" role="radiogroup" aria-label={t('Saved logins')}>
-        {[...accounts, { id: '', label: t('Use another account') }].map((account) => (
-          <label
-            key={account.id || 'other'}
-            className="approval-account"
-            data-selected={picked === account.id || undefined}
-          >
-            <input
-              type="radio"
-              name={radioName}
-              value={account.id}
-              checked={picked === account.id}
-              disabled={resolving}
-              onChange={() => setPicked(account.id)}
-            />
-            <span className="approval-account-label">{account.label}</span>
-          </label>
-        ))}
-      </div>
-      <small className="approval-lock-line">{t('The agent never sees the password.')}</small>
-    </>
+    <div className="approval-accounts" role="radiogroup" aria-label={t('Saved logins')}>
+      {[...accounts, { id: '', label: t('Use another account') }].map((account) => (
+        <label
+          key={account.id || 'other'}
+          className="approval-account"
+          data-selected={picked === account.id || undefined}
+        >
+          <input
+            type="radio"
+            name={radioName}
+            value={account.id}
+            checked={picked === account.id}
+            disabled={resolving}
+            onChange={() => setPicked(account.id)}
+          />
+          <span className="approval-account-label">{account.label}</span>
+        </label>
+      ))}
+    </div>
   ) : undefined;
+  const loginUrl = model.login?.url ?? '';
+  const takeover = asRecord(approval.takeover);
+  const loginTitle = String(takeover?.pageTitle || '').trim() || site;
+  const loginFavicon = safeApprovalImageUrl(takeover?.favicon);
+  const loginSnapshot = parseApprovalPageSnapshot(takeover?.snapshot);
   return (
     <ApprovalPrompt
       title={title}
-      faceAgentId={faceAgentId}
       tone={done ? 'done' : 'need'}
       requester=""
       target={owner}
+      head={{
+        favicon: loginFavicon,
+        icon: <Globe />,
+        title: loginTitle,
+        address: addressOf(loginUrl),
+        pinAddress: Boolean(loginUrl),
+      }}
+      visual={loginSnapshot ? <ApprovalPageSnapshot snapshot={loginSnapshot} label={loginTitle} /> : undefined}
       preview={preview}
       buttons={buttons}
       focus="primary"
@@ -536,6 +548,72 @@ function BrowserLoginCard({
       {!local && !settled && <ProgressSpinner size={14} aria-hidden="true" />}
     </ApprovalPrompt>
   );
+}
+
+/** The plate header's mark for an outbound action kind. */
+function outboundIcon(action: string): ReactNode {
+  if (['email', 'message'].includes(action)) return <Mail />;
+  if (action === 'payment') return <CreditCard />;
+  if (['delete', 'trash'].includes(action)) return <Trash2 />;
+  if (action === 'form') return <Globe />;
+  return <Send />;
+}
+
+/** The plate's header: what the request touches (a site, the terminal, a
+ *  connector) and where (its address or folder), from the request alone. */
+function plateHead(
+  approval: Approval,
+  model: ApprovalModel,
+  service: string,
+  rawTool: string
+): ApprovalPlateHead | undefined {
+  if (model.kind === 'secret') {
+    const secret = asRecord(approval.secret);
+    const origin = String(secret?.origin || '');
+    const pageTitle = String(secret?.pageTitle || '').trim();
+    const favicon = safeApprovalImageUrl(secret?.favicon);
+    return {
+      favicon,
+      icon: <KeyRound />,
+      title: pageTitle || (origin ? loginSiteLabel(origin) : t('Secret value')),
+      address: origin ? addressOf(origin) : String(secret?.field || secret?.target || ''),
+      pinAddress: Boolean(origin),
+    };
+  }
+  if (model.kind === 'takeover') {
+    const takeover = asRecord(approval.takeover);
+    const url = String(takeover?.url || '');
+    const pageTitle = String(takeover?.pageTitle || '').trim();
+    const favicon = safeApprovalImageUrl(takeover?.favicon);
+    const target = model.takeoverTarget;
+    if (model.surface === 'computer') {
+      return { icon: <Monitor />, title: target?.app || t('This PC'), address: target?.label ?? '' };
+    }
+    return {
+      favicon,
+      icon: <Globe />,
+      title: pageTitle || (url ? loginSiteLabel(url) : t('Browser')),
+      address: url ? addressOf(url) : (target?.label ?? ''),
+      pinAddress: Boolean(url),
+    };
+  }
+  const tooltip = rawTool !== service ? rawTool : undefined;
+  // An outbound action's target is its first row.
+  if (model.kind === 'outbound')
+    return service ? { icon: outboundIcon(model.action), title: service, tooltip } : undefined;
+  const name = model.callName.toLowerCase();
+  const args = asRecord(approval.args);
+  const folder = String(args?.cwd || args?.workdir || '');
+  if (!model.agentLabel && COMMAND_TOOLS.includes(name)) {
+    return { icon: <SquareTerminal />, title: t('Terminal'), tooltip: rawTool, address: folder };
+  }
+  if (!model.agentLabel && EDIT_TOOLS.includes(name)) {
+    return { icon: <FileText />, title: t('Edit files'), tooltip: rawTool, address: folder };
+  }
+  const title = service || toolActionNoun(name) || model.callName;
+  // Nothing to name but the card's own question: no header repeating it.
+  if (!title) return undefined;
+  return { icon: rawTool.startsWith('mcp__') ? <Plug /> : <SquareTerminal />, title, tooltip, address: folder };
 }
 
 /** The preview row's pixel icon for an action kind. */
@@ -667,95 +745,196 @@ function ApprovalTextEditor({
   );
 }
 
-/** An office transaction's fields (document, transaction, change counts,
- *  preview output, visual diff) and up to four preview pages. */
-function OfficeApprovalDetails({ args }: { args: Record<string, unknown> | null | undefined }) {
-  const transaction = asRecord(args?.transaction);
-  const diff = asRecord(transaction?.diff);
-  const summary = asRecord(diff?.summary);
+/** Up to four preview pages of an office transaction: the plate's picture. */
+function officePreviewImages(args: Record<string, unknown> | null | undefined): Record<string, unknown>[] {
   const preview = asRecord(args?.preview);
   const visualDiff = asRecord(preview?.visualDiff);
-  const previewImages = [
+  return [
     ...(Array.isArray(preview?.images) ? preview.images : []),
     ...(Array.isArray(visualDiff?.images) ? visualDiff.images : []),
   ]
     .map(asRecord)
     .filter((image): image is Record<string, unknown> => Boolean(image?.path))
     .slice(0, 4);
+}
+
+function OfficeApprovalPages({ images }: { images: Record<string, unknown>[] }) {
   return (
-    <>
-      <dl className="approval-fields">
-        {Boolean(args?.document) && (
-          <div>
-            <dt>{t('Document')}</dt>
-            <dd>
-              <code>{String(args?.document)}</code>
-            </dd>
-          </div>
-        )}
-        {Boolean(transaction?.id) && (
-          <div>
-            <dt>{t('Transaction')}</dt>
-            <dd>
-              <code>{String(transaction?.id)}</code>
-            </dd>
-          </div>
-        )}
-        {summary && (
-          <div>
-            <dt>{t('Changes')}</dt>
-            <dd>
-              {t('{{total}} paths · +{{added}} −{{removed}} ~{{modified}}', {
-                total: Number(summary.total || 0),
-                added: Number(summary.added || 0),
-                removed: Number(summary.removed || 0),
-                modified: Number(summary.modified || 0),
-              })}
-            </dd>
-          </div>
-        )}
-        {Boolean(preview?.output) && (
-          <div>
-            <dt>{t('Preview')}</dt>
-            <dd>
-              <code>{String(preview?.output)}</code>
-            </dd>
-          </div>
-        )}
-        {visualDiff?.available === true && (
-          <div>
-            <dt>{t('Visual diff')}</dt>
-            <dd>{t('{{percent}}% changed pixels', { percent: Number(visualDiff.changedPercent || 0) })}</dd>
-          </div>
-        )}
-      </dl>
-      {previewImages.length > 0 && (
-        // biome-ignore lint/a11y/useAriaPropsSupportedByRole: the preview strip is a plain container labelled for assistive tech
-        <div className="office-approval-preview" aria-label={t('Document preview')}>
-          {previewImages.map((image, index) => (
-            // biome-ignore lint/suspicious/noArrayIndexKey: preview pages are positional and never reorder
-            <figure key={`${String(image.path)}:${index}`}>
-              <ApprovalPreviewImage
-                path={image.path}
-                alt={
-                  image.kind === 'visual-diff'
-                    ? t('Visual diff page {{page}}', { page: Number(image.page || index + 1) })
-                    : t('Preview page {{page}}', { page: Number(image.page || index + 1) })
-                }
-              />
-              <figcaption>{image.kind === 'visual-diff' ? t('Visual diff') : t('Preview')}</figcaption>
-            </figure>
-          ))}
-        </div>
-      )}
-    </>
+    // biome-ignore lint/a11y/useAriaPropsSupportedByRole: the preview strip is a plain container labelled for assistive tech
+    <div className="office-approval-preview" aria-label={t('Document preview')}>
+      {images.map((image, index) => (
+        // biome-ignore lint/suspicious/noArrayIndexKey: preview pages are positional and never reorder
+        <figure key={`${String(image.path)}:${index}`}>
+          <ApprovalPreviewImage
+            path={image.path}
+            alt={
+              image.kind === 'visual-diff'
+                ? t('Visual diff page {{page}}', { page: Number(image.page || index + 1) })
+                : t('Preview page {{page}}', { page: Number(image.page || index + 1) })
+            }
+          />
+          <figcaption>{image.kind === 'visual-diff' ? t('Visual diff') : t('Preview')}</figcaption>
+        </figure>
+      ))}
+    </div>
   );
 }
 
+/** An office transaction's fields: document, transaction, change counts,
+ *  preview output, visual diff. */
+function OfficeApprovalDetails({ args }: { args: Record<string, unknown> | null | undefined }) {
+  const transaction = asRecord(args?.transaction);
+  const diff = asRecord(transaction?.diff);
+  const summary = asRecord(diff?.summary);
+  const preview = asRecord(args?.preview);
+  const visualDiff = asRecord(preview?.visualDiff);
+  return (
+    <dl className="approval-fields">
+      {Boolean(args?.document) && (
+        <div>
+          <dt>{t('Document')}</dt>
+          <dd>
+            <code>{String(args?.document)}</code>
+          </dd>
+        </div>
+      )}
+      {Boolean(transaction?.id) && (
+        <div>
+          <dt>{t('Transaction')}</dt>
+          <dd>
+            <code>{String(transaction?.id)}</code>
+          </dd>
+        </div>
+      )}
+      {summary && (
+        <div>
+          <dt>{t('Changes')}</dt>
+          <dd>
+            {t('{{total}} paths · +{{added}} −{{removed}} ~{{modified}}', {
+              total: Number(summary.total || 0),
+              added: Number(summary.added || 0),
+              removed: Number(summary.removed || 0),
+              modified: Number(summary.modified || 0),
+            })}
+          </dd>
+        </div>
+      )}
+      {Boolean(preview?.output) && (
+        <div>
+          <dt>{t('Preview')}</dt>
+          <dd>
+            <code>{String(preview?.output)}</code>
+          </dd>
+        </div>
+      )}
+      {visualDiff?.available === true && (
+        <div>
+          <dt>{t('Visual diff')}</dt>
+          <dd>{t('{{percent}}% changed pixels', { percent: Number(visualDiff.changedPercent || 0) })}</dd>
+        </div>
+      )}
+    </dl>
+  );
+}
+
+const COMMAND_TOOLS = ['shell', 'bash', 'powershell', 'exec', 'run_command'];
+const EDIT_TOOLS = ['edit', 'write', 'multi_edit', 'apply_patch', 'patch', 'notebook_edit'];
+
+type EditFile = { path: string; added: number; removed: number; lines: string[] };
+
+/** A file edit's change as the call carries it: a patch's files, or one file
+ *  from its replacements or its new content; null when nothing says. */
+function editFiles(tool: string, args: Record<string, unknown> | null): EditFile[] | null {
+  if (!args || !EDIT_TOOLS.includes(tool)) return null;
+  const text = (value: unknown) => (typeof value === 'string' ? value : '');
+  const patch = text(args.patch) || text(args.diff) || text(args.input);
+  if (patch) {
+    const files: EditFile[] = [];
+    for (const line of patch.split('\n')) {
+      const named = /^(?:\*\*\* (?:Add|Update|Delete) File: |\+\+\+ (?:b\/)?)(.+)$/.exec(line);
+      if (named) {
+        files.push({ path: named[1].trim(), added: 0, removed: 0, lines: [] });
+        continue;
+      }
+      const file = files[files.length - 1];
+      if (!file || /^(?:---|\*\*\*|@@|diff |index )/.test(line)) continue;
+      if (line.startsWith('+')) file.added += 1;
+      else if (line.startsWith('-')) file.removed += 1;
+      else continue;
+      file.lines.push(line);
+    }
+    return files.length ? files : null;
+  }
+  const path = text(args.file_path) || text(args.path) || text(args.notebook_path);
+  const pairs = Array.isArray(args.edits)
+    ? args.edits.map(asRecord).map((edit) => [text(edit?.old_string), text(edit?.new_string)] as const)
+    : [[text(args.old_string), text(args.new_string || args.new_source)] as const];
+  const content = text(args.content);
+  const lines = content
+    ? content.split('\n').map((line) => `+${line}`)
+    : pairs.flatMap(([before, after]) => [
+        ...(before ? before.split('\n').map((line) => `-${line}`) : []),
+        ...(after ? after.split('\n').map((line) => `+${line}`) : []),
+      ]);
+  if (!path || !lines.length) return null;
+  return [
+    {
+      path,
+      added: lines.filter((line) => line.startsWith('+')).length,
+      removed: lines.filter((line) => line.startsWith('-')).length,
+      lines,
+    },
+  ];
+}
+
+/** The edit's diff, in the plate's picture slot. */
+function EditDiff({ files }: { files: EditFile[] }) {
+  return (
+    <div className="approval-diff">
+      {files.map((file) => (
+        <div key={file.path}>
+          <div className="approval-diff-file">{file.path}</div>
+          {file.lines.map((line, index) => (
+            // biome-ignore lint/suspicious/noArrayIndexKey: diff lines are positional and never reorder
+            <div key={index} className="approval-diff-line" data-sign={line[0]}>
+              {line}
+            </div>
+          ))}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/** The edit's files as rows: the folder dimmed, then the name and its counts. */
+function EditFileRows({ files }: { files: EditFile[] }) {
+  return (
+    <ul className="approval-files">
+      {files.map((file) => {
+        const cut = file.path.replace(/\\/g, '/').lastIndexOf('/') + 1;
+        return (
+          <li key={file.path} className="approval-file-row">
+            <FileText aria-hidden="true" />
+            <span className="approval-file" title={file.path}>
+              <span>{file.path.slice(0, cut)}</span>
+              {file.path.slice(cut)}
+            </span>
+            <span className="approval-count">
+              <b>+{file.added}</b>
+              {file.removed > 0 && <s>−{file.removed}</s>}
+            </span>
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
+/** A sign-in's two fields (id, password), else the one field it asks for (a
+ *  password, a secret, a one-time code); each named once, by its placeholder. */
 function SecretFields({
   form,
   length,
-  filled,
   save,
   disabled,
   secretRef,
@@ -766,13 +945,12 @@ function SecretFields({
 }: {
   form: string;
   length: number;
-  /** How many code characters are typed (a count, no characters). */
-  filled: number;
   /** `null` while the save default is unknown: no box is offered. */
   save: boolean | null;
   disabled: boolean;
   secretRef: Ref<HTMLInputElement>;
   usernameRef: Ref<HTMLInputElement>;
+  /** How many code characters are typed (a count, no characters). */
   onFilled(count: number): void;
   onSave(value: boolean): void;
   /** Enter what the fields hold (read from them by the card). */
@@ -783,20 +961,18 @@ function SecretFields({
     event.preventDefault();
     onSubmit();
   };
-  const lock = <small className="approval-lock-line">{t('The agent never sees this.')}</small>;
   if (form === 'otp') {
-    // Typing or a paste: the field keeps only the code's characters, the
-    // boxes learn how many, and a full code is entered at once.
+    // Typing or a paste: the field keeps only the code's characters, and a
+    // full code is entered at once.
     const accept = (field: HTMLInputElement) => {
       const code = field.value.replace(/[^0-9A-Za-z]/g, '').slice(0, length);
       if (code !== field.value) field.value = code;
       onFilled(code.length);
       if (code.length === length) onSubmit();
     };
-    const current = Math.min(filled, length - 1);
     return (
-      <>
-        <label className="approval-otp" data-long={length > 6 || undefined}>
+      <div className="approval-controls">
+        <span className="approval-control" data-code>
           <input
             ref={secretRef}
             className="approval-otp-input"
@@ -805,70 +981,50 @@ function SecretFields({
             autoComplete="one-time-code"
             maxLength={length * 2}
             disabled={disabled}
+            placeholder={t('Verification code')}
             aria-label={t('Verification code')}
             spellCheck={false}
             onInput={(event) => accept(event.currentTarget)}
             onKeyDown={submitOnEnter}
           />
-          {Array.from({ length }, (_, index) => (
-            // biome-ignore lint/suspicious/noArrayIndexKey: one box per position
-            <Fragment key={index}>
-              {index === Math.ceil(length / 2) && <span className="approval-otp-sep" aria-hidden="true" />}
-              <span
-                className="approval-otp-box"
-                data-filled={index < filled || undefined}
-                data-current={index === current || undefined}
-                aria-hidden="true"
-              />
-            </Fragment>
-          ))}
-        </label>
-        {lock}
-      </>
+        </span>
+      </div>
     );
   }
-  const password = (
-    <input
-      ref={secretRef}
-      className="approval-secret"
-      type="password"
-      maxLength={4_096}
-      disabled={disabled}
-      aria-label={form === 'login' ? t('Password') : t('Secret value')}
-      autoComplete="off"
-      spellCheck={false}
-      onKeyDown={submitOnEnter}
-    />
-  );
-  if (form !== 'login') {
-    return (
-      <>
-        {password}
-        {lock}
-      </>
-    );
-  }
+  const passwordLabel = form === 'login' ? t('Password') : t('Secret value');
   return (
-    <>
-      <label className="approval-field">
-        <span className="approval-field-label">{t('Username')}</span>
+    <div className="approval-controls">
+      {form === 'login' && (
+        <span className="approval-control">
+          <input
+            ref={usernameRef}
+            className="approval-secret"
+            type="text"
+            maxLength={4_096}
+            disabled={disabled}
+            placeholder={t('Username or email')}
+            aria-label={t('Username or email')}
+            autoComplete="off"
+            spellCheck={false}
+            onKeyDown={submitOnEnter}
+          />
+        </span>
+      )}
+      <span className="approval-control">
         <input
-          ref={usernameRef}
+          ref={secretRef}
           className="approval-secret"
-          type="text"
+          type="password"
           maxLength={4_096}
           disabled={disabled}
+          placeholder={passwordLabel}
+          aria-label={passwordLabel}
           autoComplete="off"
           spellCheck={false}
           onKeyDown={submitOnEnter}
         />
-      </label>
-      {/* biome-ignore lint/a11y/noLabelWithoutControl: `password` is the password input, built above */}
-      <label className="approval-field">
-        <span className="approval-field-label">{t('Password')}</span>
-        {password}
-      </label>
-      {save !== null && (
+      </span>
+      {form === 'login' && save !== null && (
         <label className="approval-check">
           <input
             type="checkbox"
@@ -879,19 +1035,30 @@ function SecretFields({
           <span>{t("Save as this site's login")}</span>
         </label>
       )}
-      {lock}
-    </>
+    </div>
   );
 }
 
-/** The card's buttons in reading order: the full-width rows, deny, the choices, then the primary. */
+// The one lasting choice 항상 허용 stands for, widest first.
+const LASTING_ORDER = ['always', 'agent', 'session'];
+
+/** The card's buttons in reading order: the page or import rows, deny, the
+ *  choices, then the primary. A plain allow-or-deny card always shows the same
+ *  three, 거부 · 항상 허용 · 이번만 허용; one the request does not offer stays
+ *  shown, disabled. */
 function cardButtons(
   rows: CardRow[],
   {
     clickOnly,
     permission,
+    threeChoices,
     activate,
-  }: { clickOnly: boolean; permission: ReturnType<typeof permissionChoices>; activate: (row: CardRow) => void }
+  }: {
+    clickOnly: boolean;
+    permission: ReturnType<typeof permissionChoices>;
+    threeChoices: boolean;
+    activate: (row: CardRow) => void;
+  }
 ): { buttons: ApprovalButton[]; denyDecision: CardRow['decision'] | undefined } {
   const denyRow = rows.find(
     (row) =>
@@ -909,21 +1076,48 @@ function cardButtons(
       (Boolean(decision?.scope) && decision?.scope === permission.always?.id)
     );
   };
+  // A permission's scope label (the folder, the host) is the tooltip of the button it widens to.
+  const scopeHint = (row: CardRow) => {
+    const scope = typeof row.decision === 'object' ? row.decision.scope : undefined;
+    const shown = [permission.always, permission.once].find((choice) => choice && choice.id === scope);
+    return shown && shown.label !== shown.id ? shown.label : undefined;
+  };
   const toButton = (row: CardRow, tone?: ApprovalButton['tone']): ApprovalButton => ({
     label: row.label,
     tone,
     disabled: row.disabled,
-    hint: row.desc,
+    hint: row.desc ?? scopeHint(row),
     always: isAlways(row) || undefined,
     onClick: () => activate(row),
   });
+  const clickHint = (button: ApprovalButton): ApprovalButton =>
+    clickOnly ? { ...button, hint: t('Allowing takes a click; Enter does not allow.') } : button;
   const denyButton = denyRow && denyRow !== primary ? [{ ...toButton(denyRow), deny: true }] : [];
-  const primaryButton: ApprovalButton = clickOnly
-    ? { ...toButton(primary, 'primary'), hint: t('Allowing takes a click; Enter does not allow.') }
-    : toButton(primary, 'primary');
+  if (threeChoices) {
+    const once = rows.find(
+      (row) => typeof row.decision === 'object' && row.decision.approved === true && !isAlways(row)
+    );
+    const lastingRank = (row: CardRow) => {
+      const remember = typeof row.decision === 'object' ? String(row.decision.remember ?? '') : '';
+      const rank = LASTING_ORDER.indexOf(remember);
+      return rank < 0 ? LASTING_ORDER.length : rank;
+    };
+    const lasting = rows.filter(isAlways).sort((a, b) => lastingRank(a) - lastingRank(b))[0];
+    const always: ApprovalButton = lasting
+      ? { ...toButton(lasting, once ? undefined : 'primary'), label: t('Always allow'), always: true }
+      : { label: t('Always allow'), disabled: true, always: true };
+    const onceButton: ApprovalButton = once
+      ? clickHint(toButton(once, 'primary'))
+      : { label: t('Allow just once'), disabled: true };
+    return {
+      buttons: [...denyButton, once ? always : clickHint(always), onceButton],
+      denyDecision: denyRow?.decision,
+    };
+  }
+  const primaryButton = clickHint(toButton(primary, 'primary'));
   const ownRow = (row: CardRow) => row.decision === 'open' || row.decision === 'reimport';
   const rowButtons = ['open', 'reimport'].flatMap((decision) =>
-    others.filter((row) => row.decision === decision).map((row) => ({ ...toButton(row), wide: true }))
+    others.filter((row) => row.decision === decision).map((row) => toButton(row))
   );
   const choices = others.filter((row) => row !== denyRow && !ownRow(row)).map((row) => toButton(row));
   const buttons: ApprovalButton[] = [...rowButtons, ...denyButton, ...choices, primaryButton];
@@ -984,6 +1178,45 @@ async function provideSecret(secretId: string, value: string, username: string, 
   }
 }
 
+/** One-line cause when a takeover's Open fails, with a PC fallback on remote surfaces and the raw error behind details. */
+function takeoverPageOpenNotice(message: string, remote: boolean): ScreenNotice {
+  const lower = message.toLowerCase();
+  let summary: string;
+  if (
+    lower.includes('desktop app is unavailable') ||
+    lower.includes('noclaimant') ||
+    lower.includes('capabilityunavailable') ||
+    lower.includes('browser use is unavailable')
+  ) {
+    summary = remote ? t('The PC browser is unavailable right now.') : t('Could not open the browser page.');
+  } else if (lower.includes('browser tabs are unavailable')) {
+    summary = remote ? t('Browser tabs are unavailable on this PC.') : t('Could not open the browser page.');
+  } else if (
+    lower.includes('tab id is invalid') ||
+    lower.includes('document token is invalid') ||
+    lower.includes('document id is invalid')
+  ) {
+    summary = t('Could not identify which browser tab to open.');
+  } else if (
+    remote &&
+    (lower.includes('connection') ||
+      lower.includes('disconnected') ||
+      lower.includes('timed out') ||
+      lower.includes('timeout') ||
+      lower.includes('aborted') ||
+      lower.includes('network'))
+  ) {
+    summary = t('Could not reach your PC to open the browser page.');
+  } else {
+    summary = remote ? t('Could not open the PC browser here.') : t('Could not open the browser page.');
+  }
+  return {
+    summary,
+    ...(remote ? { recovery: t('Complete this step on your PC, then press Done.') } : {}),
+    error: message,
+  };
+}
+
 function ToolApprovalCard({
   approval,
   resolve,
@@ -1000,19 +1233,19 @@ function ToolApprovalCard({
   // A session this chat handed work to asks as it does in its own pane (a
   // bot's chat names its bot, a task session is the Lead's), not as this chat.
   const handoff = approvalHandoffTarget(approval, hostSessionId);
-  const { agentName, headAgent, faceAgentId } = useRequester(approval, handoff ? Boolean(handoff.agentId) : agentMode);
+  const { agentName, headAgent } = useRequester(approval, handoff ? Boolean(handoff.agentId) : agentMode);
   const handoffChip = useHandoffChip(handoff);
   const args = asRecord(approval.args);
   const action = String(args?.action || '').toLowerCase();
   let officeLabel = t('Discard recovery');
   if (action === 'commit') officeLabel = t('Commit changes');
   else if (action === 'rollback') officeLabel = t('Roll back');
-  const takeoverSessionId = String(approval.sessionId || browserSessionId || '');
+  const takeoverSessionId = String(approval.sessionId || browserSessionId || hostSessionId || '');
   const { decide, decided, resolving, resolvingRef, error, setError } = useApprovalDecision(id, resolve, settled);
   const controlReady = useControlReady(id, takeoverSessionId, model.kind === 'takeover' && !settled && !decided);
   // The page's owner and the conversation whose panel shows it (they differ
   // when this chat shows a sub-session's takeover).
-  const pageViewer = hostSessionId || browserSessionId || takeoverSessionId;
+  const pageViewer = hostSessionId || browserSessionId || String(approval.surfaceSessionId || '') || takeoverSessionId;
   const pageOwnerTitle = useSessionTitle(
     takeoverSessionId !== pageViewer ? takeoverSessionId : '',
     t('Another session')
@@ -1057,16 +1290,43 @@ function ToolApprovalCard({
   const openTakeoverPage = async () => {
     setError('');
     if (model.surface === 'computer') return openRemoteScreen();
+    const api = desktopApi();
+    const remote =
+      !api?.browserPageControl &&
+      Boolean(api?.remoteBrowserControl || api?.remoteBrowserStream || isMobileRemoteSurface());
     const tabId = model.takeoverTarget?.tab ?? '';
-    if (!tabId) return revealBrowserPane(pageViewer);
+    if (!tabId) {
+      if (remote && !api?.remoteBrowserStream) {
+        setError(takeoverPageOpenNotice('The desktop app is unavailable on this connection.', true));
+        return;
+      }
+      if (takeoverSessionId && takeoverSessionId !== pageViewer) {
+        showBorrowedBrowserTab(pageViewer, {
+          ownerSessionId: takeoverSessionId,
+          ownerName: pageOwnerTitle,
+          tabId: '',
+        });
+      } else {
+        clearBorrowedBrowserTab(pageViewer);
+      }
+      revealBrowserPane(pageViewer);
+      return;
+    }
     const shown = await showBrowserPage({
       viewer: pageViewer,
       owner: takeoverSessionId,
       ownerName: pageOwnerTitle,
       tabId,
     });
-    if (shown.status === 'gone') setError(t('This tab is no longer open'));
-    else if (shown.status === 'failed') setError({ error: shown.message });
+    if (shown.status === 'gone') {
+      setError({
+        summary: t('This tab is no longer open'),
+        ...(remote ? { recovery: t('Complete this step on your PC, then press Done.') } : {}),
+        error: shown.message,
+      });
+    } else if (shown.status === 'failed') {
+      setError(takeoverPageOpenNotice(shown.message, remote));
+    }
   };
 
   const activate = (row: CardRow) => {
@@ -1108,7 +1368,11 @@ function ToolApprovalCard({
 
   const clickOnly = approvalAllowIsPointerOnly(approval);
   const permission = permissionChoices(model.kind === 'permission' ? model.scopes : []);
-  const { buttons, denyDecision } = cardButtons(rows, { clickOnly, permission, activate });
+  const threeChoices =
+    model.kind === 'permission' ||
+    (model.kind === 'approval' && !model.office) ||
+    (model.kind === 'outbound' && model.action !== 'payment' && model.action !== 'delete');
+  const { buttons, denyDecision } = cardButtons(rows, { clickOnly, permission, threeChoices, activate });
   let onDeny: ((reason: string) => void) | undefined;
   if (denyDecision && typeof denyDecision === 'object') {
     onDeny = (reason) => void decide(reason ? { ...denyDecision, reason } : denyDecision);
@@ -1137,75 +1401,74 @@ function ToolApprovalCard({
     <ApprovalTextEditor text={text} payload={model.payload} disabled={disabled} onChange={setText} />
   );
   const office = model.office && <OfficeApprovalDetails args={args} />;
+  const officePages = model.office ? officePreviewImages(args) : [];
+  const edits = model.kind === 'approval' ? editFiles(model.callName.toLowerCase(), args) : null;
   const cardText = model.connector ? connectorChangeText(agentName, model.connector) : model.text;
-  const ownText = model.kind !== 'outbound' && !(model.kind === 'secret' && !secretEntry) && cardText;
+  // The runtime's reason says what the request grants: always the first row.
+  // Without one, a command or an edit is its own line and needs no sentence;
+  // a secret's fields need none either.
+  const reasonGiven = model.kind === 'approval' && Boolean(textOf(approval.reason).trim());
+  const ownText =
+    model.kind !== 'outbound' &&
+    model.kind !== 'secret' &&
+    (reasonGiven || !(model.kind === 'approval' && (model.detail || edits))) &&
+    cardText;
+  const secretFields = model.kind === 'secret' && secretEntry && (
+    <SecretFields
+      form={model.secretForm}
+      length={model.secretLength}
+      save={saveLogin ?? saveDefault}
+      disabled={disabled}
+      secretRef={secretRef}
+      usernameRef={usernameRef}
+      onFilled={setCodeFilled}
+      onSave={setSaveLogin}
+      onSubmit={() => activate(rows[0])}
+    />
+  );
   const previewNode =
-    body ||
-    editor ||
-    office ||
-    ownText ||
-    model.requestAccount ||
-    model.detail ||
-    (model.kind === 'secret' && secretEntry) ? (
+    body || editor || office || ownText || model.requestAccount || model.detail || edits || secretFields ? (
       <>
-        {ownText && (
-          <p className="approval-text" data-centered={model.kind === 'permission' || undefined}>
-            {cardText}
-          </p>
-        )}
-        {model.kind === 'permission' &&
-          [
-            [t('Always allow'), permission.always],
-            [t('Allow just once'), permission.once],
-          ].map(([label, scope]) => {
-            const shown = scope as PermissionScope | undefined;
-            if (!shown || shown.label === shown.id) return null;
-            return (
-              <small key={String(label)} className="approval-preview-more" data-centered>
-                {String(label)} · {shown.label}
-              </small>
-            );
-          })}
+        {ownText && <p className="approval-text">{cardText}</p>}
         {body}
         {editor}
         {model.requestAccount && (
-          <p className="approval-text">
-            {t('Account')}: {model.requestAccount}
-          </p>
+          <dl className="approval-fields">
+            <div>
+              <dt>{t('Account')}</dt>
+              <dd>{model.requestAccount}</dd>
+            </div>
+          </dl>
         )}
-        {model.detail && <pre className="approval-detail">{model.detail}</pre>}
+        {edits ? <EditFileRows files={edits} /> : model.detail && <pre className="approval-detail">{model.detail}</pre>}
         {office}
-        {model.kind === 'secret' && secretEntry && (
-          <SecretFields
-            form={model.secretForm}
-            length={model.secretLength}
-            filled={codeFilled}
-            save={saveLogin ?? saveDefault}
-            disabled={disabled}
-            secretRef={secretRef}
-            usernameRef={usernameRef}
-            onFilled={setCodeFilled}
-            onSave={setSaveLogin}
-            onSubmit={() => activate(rows[0])}
-          />
-        )}
+        {secretFields}
       </>
     ) : null;
+  const pageSnapshot =
+    model.kind === 'secret'
+      ? parseApprovalPageSnapshot(asRecord(approval.secret)?.snapshot)
+      : model.kind === 'takeover' && model.surface === 'browser'
+        ? parseApprovalPageSnapshot(asRecord(approval.takeover)?.snapshot)
+        : undefined;
+  let visual: ReactNode;
+  if (edits) visual = <EditDiff files={edits} />;
+  else if (officePages.length) visual = <OfficeApprovalPages images={officePages} />;
+  else if (pageSnapshot) visual = <ApprovalPageSnapshot snapshot={pageSnapshot} label={model.title} />;
   let title = model.kind === 'outbound' ? actionQuestion(model.action) : model.title;
   if (model.kind === 'secret' && !secretEntry) title = t('Enter it on your PC');
   return (
     <ApprovalPrompt
       title={title}
-      faceAgentId={faceAgentId}
       tone="need"
       requester={requester}
       target={handsOver ? owner : handoffChip}
       deadline={model.kind === 'secret' ? approvalDeadline(approval) : undefined}
-      service={handsOver ? undefined : service}
-      serviceTitle={rawTool !== service ? rawTool : undefined}
       sessionLink={sessionLink}
       queue={queue}
       corner={meta}
+      head={plateHead(approval, model, service, rawTool)}
+      visual={visual}
       preview={previewNode}
       buttons={buttons}
       focus={clickOnly ? 'deny' : 'primary'}
@@ -1216,7 +1479,6 @@ function ToolApprovalCard({
       busy={disabled}
       kind={model.kind}
       agentMode={agentMode}
-      keyChips={model.kind !== 'takeover'}
     />
   );
 }

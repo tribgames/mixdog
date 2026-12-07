@@ -107,11 +107,11 @@ export function HostFolderBrowser({
           </li>
         ))}
       </ul>
-      <div className="projects-folder-row">
-        <button type="button" className="secondary" onClick={onCancel}>
+      <div className="projects-folder-row host-folder-actions">
+        <button type="button" className="extensions-action" onClick={onCancel}>
           {t('Cancel')}
         </button>
-        <button type="button" disabled={!here} onClick={() => onSelect(here)}>
+        <button type="button" className="extensions-action" disabled={!here} onClick={() => onSelect(here)}>
           {t('Select this folder')}
         </button>
       </div>

@@ -48,18 +48,25 @@ export function zoomGeometry(frame: CaptureFrame, region: ZoomRegion): ZoomGeome
   return { region, physical, base: base as Rect };
 }
 
-/** The physical zoom rectangle cut out of `shot`, which covers `base`, then
- *  fitted to the width cap. */
-export function cropZoom(shot: NativeImage, geometry: ZoomGeometry, maxWidth: number): NativeImage {
-  const shotSize = shot.getSize();
+/** The rectangle inside `shot` that covers `geometry.physical`. */
+export function zoomCropRect(
+  shotSize: { width: number; height: number },
+  geometry: ZoomGeometry
+): { x: number; y: number; width: number; height: number } {
   const { physical, base } = geometry;
   const kx = shotSize.width / base.width;
   const ky = shotSize.height / base.height;
-  const cropX = Math.min(shotSize.width - 1, Math.max(0, Math.round((physical.x0 - base.x) * kx)));
-  const cropY = Math.min(shotSize.height - 1, Math.max(0, Math.round((physical.y0 - base.y) * ky)));
-  const cropW = Math.min(shotSize.width - cropX, Math.max(1, Math.round((physical.x1 - physical.x0) * kx)));
-  const cropH = Math.min(shotSize.height - cropY, Math.max(1, Math.round((physical.y1 - physical.y0) * ky)));
-  return fitCaptureImage(shot.crop({ x: cropX, y: cropY, width: cropW, height: cropH }), maxWidth);
+  const x = Math.min(shotSize.width - 1, Math.max(0, Math.round((physical.x0 - base.x) * kx)));
+  const y = Math.min(shotSize.height - 1, Math.max(0, Math.round((physical.y0 - base.y) * ky)));
+  const width = Math.min(shotSize.width - x, Math.max(1, Math.round((physical.x1 - physical.x0) * kx)));
+  const height = Math.min(shotSize.height - y, Math.max(1, Math.round((physical.y1 - physical.y0) * ky)));
+  return { x, y, width, height };
+}
+
+/** The physical zoom rectangle cut out of `shot`, which covers `base`, then
+ *  fitted to the width cap. */
+export function cropZoom(shot: NativeImage, geometry: ZoomGeometry, maxWidth: number): NativeImage {
+  return fitCaptureImage(shot.crop(zoomCropRect(shot.getSize(), geometry)), maxWidth);
 }
 
 export function zoomFrame(

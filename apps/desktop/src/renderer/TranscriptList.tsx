@@ -36,7 +36,7 @@ type TranscriptListProps = {
   scrollToEndRef: MutableRefObject<(behavior?: ScrollBehavior) => void>;
   /** The follow hook flips the anchor here the instant it decides, without
    *  waiting for the render that carries `shouldAnchorBottom`. */
-  setAnchorBottomRef?: MutableRefObject<(bottom: boolean) => void>;
+  setAnchorBottomRef?: MutableRefObject<(bottom: boolean, held?: boolean) => void>;
   /** `index` and `rows` let a row read its neighbours (agent-mode bubble runs). */
   renderRow: (row: TranscriptRowModel, index: number, rows: readonly TranscriptRowModel[]) => ReactNode;
   /** Every offset this list writes is reported to the follow hook, which
@@ -216,7 +216,7 @@ export function TranscriptList({
     anchorHold,
     restoreReadingAnchor,
   };
-  const { settleHeldShrinks } = useVirtualizerResizePatch({
+  const { settleHeldShrinks, holdEndExtent } = useVirtualizerResizePatch({
     virtualizer,
     viewport,
     hasScrollGestureRef,
@@ -251,6 +251,7 @@ export function TranscriptList({
     virtualizerRef,
     anchorOverride,
     settleHeldShrinks,
+    holdEndExtent,
   });
   useSelectionDrag({ viewport, sessionKey, rowsRef, setSelectionPin, onSelectionAutoScroll, onSelectionHold });
 

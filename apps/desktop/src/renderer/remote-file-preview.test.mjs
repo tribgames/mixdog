@@ -376,15 +376,18 @@ test('import-looking text in strings, comments, templates and regexes is not rew
   assert.match(lines[6], /^import \{ a \} from "data:text\/javascript;base64,/);
 });
 
-test('the inlining budget caps how many assets a page may pull', async () => {
+test('buildPageSrcdoc inlines more than 64 sibling assets without a count cap', async () => {
   const files = {
     'index.html': file(Array.from({ length: 70 }, (_, n) => `<img src="i${n}.png">`).join(''), 'text/html'),
   };
   for (let n = 0; n < 70; n += 1) files[`i${n}.png`] = file('x', 'image/png');
   const host = fakeHost(files);
-  const html = await buildPageSrcdoc(host.call, 'p', 'index.html', null);
-  assert.equal((html.match(/src="data:/g) ?? []).length, 64);
-  assert.match(html, /src="i69\.png"/);
+  const failures = [];
+  const html = await buildPageSrcdoc(host.call, 'p', 'index.html', null, {
+    onFailure: (failure) => failures.push(failure),
+  });
+  assert.deepEqual(failures, []);
+  assert.equal((html.match(/src="data:/g) ?? []).length, 70);
 });
 
 test('a remote visualize page carries a fetch for its own files only, read through the pane range', async () => {
@@ -669,7 +672,7 @@ test('remote preview blob URLs pin while leased, revoke on trim/reclaim once unl
     const inflightStarted = new Promise((resolve) => {
       const origCall = host.call;
       host.callWithGate = async (method, params) => {
-        if (method !== 'previewProjectFile' && params?.[1] === 'inflight.bin') {
+        if (method !== 'previewProjectFile' && params?.[1] === 'inflight.bin' && params?.[3] === 0) {
           resolve();
           await new Promise((done) => {
             releaseInflight = done;

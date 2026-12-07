@@ -171,6 +171,8 @@ export interface TranscriptRowHeightStore {
   ): number;
   /** Whether `estimate` would return the row's or its shape's learned height, not a fallback. */
   knows(row: TranscriptRowModel | undefined, width: number, surface?: TranscriptRowSurface, variant?: string): boolean;
+  /** Whether this very row was measured at this width: what it painted then, extras under it included. */
+  remembers(row: TranscriptRowModel, width: number, surface?: TranscriptRowSurface, variant?: string): boolean;
   /** A settled measured height of `row` at this width (0 for a row that paints
    *  nothing). True when it taught a shape something new (a first sample or a
    *  moved median). */
@@ -261,6 +263,9 @@ export function createTranscriptRowHeightStore(
     knows(row, width, surface, variant) {
       if (!row || !(width > 0)) return false;
       return keys.has(keyAt(row, width, surface, variant)) || medians.has(shapeAt(row, width, surface, variant));
+    },
+    remembers(row, width, surface, variant) {
+      return width > 0 && keys.has(keyAt(row, width, surface, variant));
     },
     record(row, width, size, surface, variant) {
       if (!(width > 0) || !(size >= 0)) return false;

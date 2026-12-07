@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 
 import { errorMessage } from '../editor-pane-session-errors';
+import { caughtNotice, ErrorNotice, screenNoticeProps } from '../ErrorNotice';
 import { t } from '../i18n';
 import { sshDiagnosticsCopy, sshDiagnosticsLog, sshServerLog } from '../connections-core-api';
 import { ConnDialog } from './connection-dialogs';
@@ -71,11 +72,7 @@ function LogBody({ loaded, mode }: { loaded: Loaded | null; mode: Mode }) {
     );
   }
   if (loaded.error) {
-    return (
-      <p className="conn-note conn-note--raw" role="alert">
-        {loaded.error}
-      </p>
-    );
+    return <ErrorNotice {...screenNoticeProps(caughtNotice(loaded.error))} />;
   }
   return (
     // biome-ignore lint/a11y/useSemanticElements: the log must stay a <pre> to keep its whitespace and styling.

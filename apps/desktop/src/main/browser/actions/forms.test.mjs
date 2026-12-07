@@ -203,3 +203,38 @@ test('a sensitive fill registers its code before the page sees it; no reply or l
     assert.match(text, /value=\[redacted\]/);
   }
 });
+
+test('type with trailing newline and submit: true dispatches Enter only once', async () => {
+  const runType = async (text, submit) => {
+    const enters = [];
+    const context = {
+      guest: {},
+      command: { action: 'type', ref: 'p1-s1-e1', text, submit },
+      refRecovery: {},
+      services: {
+        state: { invalidateInteraction() {} },
+        reply: { withRefRecovery: async (_guest, _recovery, ref, op) => op(ref), decorateRecovery: (r) => r },
+        input: {
+          pressKey: async (_guest, key) => {
+            if (String(key).toLowerCase() === 'enter') enters.push('afterEdit');
+          },
+        },
+        refActions: {
+          prepareRef: async (_guest, ref) => ref,
+          typeRef: async (_guest, _ref, value) => {
+            for (const ch of value) {
+              if (ch === '\n') enters.push('typeText');
+            }
+          },
+        },
+      },
+      actionSnapshot: async () => ({ text: 'ok' }),
+    };
+    await formActions.type(context);
+    return enters;
+  };
+  assert.deepEqual(await runType('123\n', true), ['typeText']);
+  assert.deepEqual(await runType('123\r\n', true), ['typeText']);
+  assert.deepEqual(await runType('123', true), ['afterEdit']);
+  assert.deepEqual(await runType('123\r', true), ['afterEdit']);
+});

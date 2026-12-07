@@ -201,7 +201,8 @@ export function createBrowserRemoteControl(
   /** A dialog answer is not taken here: it goes the local pane's answer path. */
   async function remoteBrowserControl(
     sessionId: string,
-    control: RemoteControl
+    control: RemoteControl,
+    signal?: AbortSignal
   ): Promise<DesktopBrowserTabControlResult | void> {
     // The client's own viewport is presentation: the page keeps its geometry
     // (keyboard, rotation and pane size never re-lay it out). Only an explicit
@@ -209,13 +210,21 @@ export function createBrowserRemoteControl(
     if (control.type === 'viewport') return;
     if (isSessionTabControl(control)) return controlSessionTab(host.tabs, sessionId, control);
     const guest = await ensureGuest(sessionId, { reveal: false, user: control.type === 'navigate' });
-    host.onUserControl?.(guest);
+    const hover = control.type === 'pointer' && control.phase === 'mouseMoved' && control.buttons === 0;
+    const takeOver = async () => {
+      await host.cdp.stopDriving?.(guest, signal);
+      host.onUserControl?.(guest);
+    };
     if (isPageInputControl(control)) {
+      // Input for a document the page already left takes nothing over.
       const assertCurrent = pageInputGuard(state, host, sessionId, guest, control.documentId);
       assertCurrent();
-      await host.dispatchPageInput(guest, control, assertCurrent);
+      if (!hover) await takeOver();
+      assertCurrent();
+      await host.dispatchPageInput(guest, control, assertCurrent, signal);
       return;
     }
+    await takeOver();
     state.invalidateInteraction(guest);
     // A person on the paired client navigates the same way as at the pane.
     if (control.type === 'navigate') {

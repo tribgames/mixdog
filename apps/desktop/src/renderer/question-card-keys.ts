@@ -5,45 +5,9 @@ const cards = new Set<HTMLElement>();
 let lastPane: Element | null = null;
 const paneOf = (node: EventTarget | null): Element | null =>
   node instanceof Element ? node.closest('.pane-leaf') : null;
-// Cards showing their shortcut chips follow who owns the keyboard: they hear
-// about every change of the owner (a card bound or gone, the pane last used).
-const watchers = new Set<() => void>();
-const ownerChanged = () => {
-  for (const watcher of [...watchers]) watcher();
-};
-/** Tell the watching cards that something their keys depend on changed (a
- *  card was decided: the others settle again). */
-export const cardKeysChanged = ownerChanged;
-
-// A MutationObserver takes one set of options per target: mounts and attribute changes need two.
-let modalWatch: MutationObserver[] | null = null;
-const MODAL_ATTRIBUTES = ['aria-modal', 'aria-hidden', 'inert', 'open', 'data-surface-active'];
-const MODAL_NODE = '[aria-modal], dialog';
-const isModalNode = (node: Node): boolean =>
-  node.nodeType === 1 &&
-  ((node as Element).matches(MODAL_NODE) || (node as Element).querySelector(MODAL_NODE) !== null);
-function modalNodesChanged(records: MutationRecord[]) {
-  for (const record of records) {
-    for (const list of [record.addedNodes, record.removedNodes]) {
-      for (const node of list) {
-        if (isModalNode(node)) return ownerChanged();
-      }
-    }
-  }
-}
 const rememberPane = (event: Event) => {
   lastPane = paneOf(event.target) ?? lastPane;
-  ownerChanged();
 };
-
-/** Call `listener` whenever which card owns the keyboard may have changed;
- *  returns the cleanup. */
-export function watchCardKeyOwner(listener: () => void): () => void {
-  watchers.add(listener);
-  return () => {
-    watchers.delete(listener);
-  };
-}
 
 /** Whether `card` is the one card that answers keys, with focus on `active`. */
 export function ownsKeyboard(card: HTMLElement, active: Element | null = document.activeElement): boolean {
@@ -78,6 +42,13 @@ export function bindCardKeys(card: HTMLElement, onKeyDown: (event: globalThis.Ke
   document.addEventListener('pointerdown', rememberPane, true);
   document.addEventListener('focusin', rememberPane, true);
   const listener = (event: globalThis.KeyboardEvent) => {
+    // A held Enter (one held since before the card appeared included) arrives
+    // as auto-repeats, and each would natively press the card button it lands on.
+    const target = event.target instanceof Element ? event.target : null;
+    if (event.repeat && event.key === 'Enter' && target?.closest('button, a') && card.contains(target)) {
+      event.preventDefault();
+      return;
+    }
     if (isImeKey(event) || event.repeat || event.metaKey || event.ctrlKey || event.altKey) return;
     // Shift+Enter / Shift+Esc are not Enter / Esc (a newline, a different chord).
     if (event.shiftKey && (event.key === 'Enter' || event.key === 'Escape')) return;
@@ -85,23 +56,12 @@ export function bindCardKeys(card: HTMLElement, onKeyDown: (event: globalThis.Ke
     onKeyDown(event);
   };
   document.addEventListener('keydown', listener, true);
-  if (!modalWatch) {
-    const layers = new window.MutationObserver(modalNodesChanged);
-    const attributes = new window.MutationObserver(ownerChanged);
-    layers.observe(document.body, { childList: true, subtree: true });
-    attributes.observe(document.body, { subtree: true, attributes: true, attributeFilter: MODAL_ATTRIBUTES });
-    modalWatch = [layers, attributes];
-  }
-  ownerChanged();
   return () => {
     cards.delete(card);
     document.removeEventListener('keydown', listener, true);
-    ownerChanged();
     if (cards.size === 0) {
       document.removeEventListener('pointerdown', rememberPane, true);
       document.removeEventListener('focusin', rememberPane, true);
-      for (const watch of modalWatch ?? []) watch.disconnect();
-      modalWatch = null;
       lastPane = null;
     }
   };

@@ -1,0 +1,277 @@
+/* While a turn runs the send disc grows into one ink pill: the disc, then a
+   narrow chevron half that opens the two ways to send
+   (composer-send-way-menu.tsx). The pill's ink lies under both buttons, so the
+   disc keeps its own skin rules. No seam: the half under the pointer lights a
+   plate of its own. */
+.send-way {
+  position: relative;
+  isolation: isolate;
+  display: inline-flex;
+  align-items: center;
+  border-radius: var(--mx-radius-pill);
+}
+.send-way::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  background-color: var(--mx-text);
+}
+.send-way > .send-button,
+.send-way-more {
+  position: relative;
+  isolation: isolate;
+}
+.send-way > .send-button:hover:not(:disabled) {
+  background-image: none;
+}
+.send-way-more {
+  width: 22px;
+  height: 28px;
+  /* The chevron's ink ends as far from the pill's right edge as the arrow's
+     starts from its left edge (9.5 against 9.3px). */
+  padding: 0 5px 0 0;
+  border: 0;
+  border-radius: 0 var(--mx-radius-pill) var(--mx-radius-pill) 0;
+  display: grid;
+  place-items: center;
+  color: var(--mx-workspace-sheet);
+  background: transparent;
+  cursor: pointer;
+}
+/* The half stays narrow to the eye; its target runs on past the pill's end
+   and over the bar above and below it, up to the card's edge. */
+.send-way-more::after {
+  content: "";
+  position: absolute;
+  --send-way-reach: calc(-1 * var(--mx-chat-bar-inset));
+  inset: var(--send-way-reach) var(--send-way-reach) var(--send-way-reach) 0;
+}
+/* The chevron takes the arrow's 16px box and line. Its target is the button's
+   box alone: the phone's glyph is shifted, and turning, its box swells past
+   the seam between the halves. */
+.send-way-more > svg {
+  pointer-events: none;
+  width: 16px;
+  height: 16px;
+  stroke-width: 1.75px;
+  transition: transform var(--mx-motion-fast);
+}
+.send-way-more[aria-expanded="true"] > svg {
+  transform: rotate(180deg);
+}
+.send-way > :is(.send-button, .send-way-more)::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: 3px;
+  border-radius: var(--mx-radius-pill);
+}
+.send-way > .send-way-more::before {
+  inset: 3px 5px 3px 0;
+}
+.send-way > :is(.send-button:not(:disabled), .send-way-more):is(:hover, :focus-visible)::before {
+  background-color: rgb(128 128 128 / 22%);
+}
+.send-way > :is(.send-button:not(:disabled), .send-way-more):active::before,
+.send-way > .send-way-more[aria-expanded="true"]::before {
+  background-color: rgb(128 128 128 / 36%);
+}
+.send-way-more:focus-visible {
+  outline: 0;
+  box-shadow: 0 0 0 1px var(--mx-border-strong);
+}
+html:is([data-window-material="mica"], [data-mixdog-skin]) .send-way-more {
+  color: var(--mx-sheet-ink);
+}
+html[data-mixdog-skin] .send-way::before {
+  background-color: var(--mx-skin-accent);
+}
+html[data-mixdog-skin] .send-way-more {
+  color: var(--mx-skin-on-accent);
+}
+/* The phone's disc is a 36px paint in a 44px target: the pill is painted to
+   that disc's height, its chevron half and chevron at the desktop measures
+   over 28. The chevron's 44px target starts where the disc's paint ends (it
+   lies over the disc's 4px padding), so a tap on the visible chevron half
+   never sends. A touch has no hover, so the halves light no plates. */
+html[data-mixdog-mobile-tabs] .send-way::before {
+  inset: 4px calc(44px - 36px * 22 / 28) 4px 4px;
+}
+html[data-mixdog-mobile-tabs] .send-way-more {
+  width: 44px;
+  height: 44px;
+  margin-left: -4px;
+  padding: 0;
+  border-radius: 0;
+}
+html[data-mixdog-mobile-tabs] .send-way-more > svg {
+  width: calc(36px * 16 / 28);
+  height: calc(36px * 16 / 28);
+  stroke-width: calc(1.75px * 36 / 28);
+  translate: calc(36px * 8.5 / 28 - 22px) 0;
+}
+html[data-mixdog-mobile-tabs] .send-way-more::after,
+html[data-mixdog-mobile-tabs] .send-way > :is(.send-button, .send-way-more)::before {
+  content: none;
+}
+
+/* The ways menu: the app's popup skin (row-overflow-menu), the checked way
+   lit, and each way's keys at its end. */
+.row-overflow-menu.send-way-menu {
+  width: 236px;
+  /* Two rows never scroll; the nub stands outside the box. */
+  overflow: visible;
+}
+/* Beside the pill the menu stands 3px further off for its nub, which points at
+   the chevron (--send-way-nub: the chevron's centre from the menu's right
+   edge). */
+.send-way-menu[data-side="above"] {
+  margin-bottom: 3px;
+}
+.send-way-menu[data-side="below"] {
+  margin-top: 3px;
+}
+.send-way-menu[data-side]::after {
+  content: "";
+  position: absolute;
+  right: calc(var(--send-way-nub) - 4px - var(--mx-hairline));
+  width: 8px;
+  height: 8px;
+  border: var(--mx-popup-border);
+  background: var(--mx-popup-bg);
+  transform: rotate(45deg);
+  pointer-events: none;
+}
+.send-way-menu[data-side="above"]::after {
+  bottom: -5px;
+  border-top-color: transparent;
+  border-left-color: transparent;
+}
+.send-way-menu[data-side="below"]::after {
+  top: -5px;
+  border-right-color: transparent;
+  border-bottom-color: transparent;
+}
+.row-overflow-menu.send-way-menu > button[role="menuitemradio"][aria-checked] {
+  padding: 0 8px;
+  color: var(--mx-text);
+  font-size: var(--mx-font-meta);
+  font-weight: var(--mx-weight-regular);
+}
+.row-overflow-menu.send-way-menu > button[role="menuitemradio"][aria-checked="true"] {
+  background: var(--mx-bg-layer-2);
+}
+.send-way-menu kbd {
+  flex: none;
+  color: var(--mx-text-muted);
+  font: inherit;
+  font-size: var(--mx-font-micro);
+  white-space: nowrap;
+}
+
+/* The queue rides on the prompt card: a narrower tray whose foot the card
+   (positioned, z-index 1) covers. */
+.composer-queue {
+  position: relative;
+  margin: 0 14px -22px;
+  padding-bottom: 12px;
+  border-radius: var(--mx-radius-lg) var(--mx-radius-lg) 0 0;
+  background: var(--mx-island-frame);
+  box-shadow: inset 0 0 0 0.5px var(--mx-border);
+}
+.composer-queue-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 6px 6px 12px;
+  color: var(--mx-text);
+  font-size: var(--mx-font-meta);
+}
+.composer-queue-n {
+  width: 14px;
+  flex: none;
+  display: inline-flex;
+  color: var(--mx-text-muted);
+  font-variant-numeric: tabular-nums;
+}
+.composer-queue-body {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* A row whose delivery was not confirmed: its text, and under it the note, which wraps instead of being cut. */
+.composer-queue-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.composer-queue-main > .composer-queue-body {
+  flex: none;
+}
+.composer-queue-note {
+  color: var(--mx-text-muted);
+  font-size: var(--mx-font-micro);
+  overflow-wrap: anywhere;
+}
+.composer-queue[data-touch] .composer-queue-note {
+  padding-bottom: 4px;
+  font-size: var(--mx-font-meta);
+}
+.composer-queue-action {
+  flex: none;
+  min-height: 24px;
+  padding: 1px 6px;
+  border: 0;
+  border-radius: var(--mx-radius-sm);
+  color: var(--mx-text-muted);
+  background: transparent;
+  font: inherit;
+  cursor: pointer;
+}
+.composer-queue-action:hover:not(:disabled),
+.composer-queue-action:focus-visible {
+  color: var(--mx-text);
+  background: var(--mx-hover);
+  outline: 0;
+}
+.composer-queue-action:disabled {
+  opacity: var(--mx-op-disabled);
+  cursor: default;
+}
+.composer-queue-more {
+  color: var(--mx-text);
+}
+.composer-queue-cancel {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+}
+/* Touch: every action is a 44px target, and the card covers only the tray's
+   padding, never a target. */
+.composer-queue[data-touch] {
+  padding-bottom: 22px;
+}
+.composer-queue[data-touch] .composer-queue-row {
+  padding-top: 0;
+  padding-bottom: 0;
+}
+.composer-queue[data-touch] .composer-queue-action {
+  min-height: 44px;
+}
+.composer-queue[data-touch] .composer-queue-cancel {
+  width: 44px;
+  height: 44px;
+}
+/* A read-only pane has no prompt card under the tray: it stands whole. */
+.composer-queue:last-child {
+  margin-bottom: 0;
+  padding-bottom: 0;
+  border-radius: var(--mx-radius-lg);
+}

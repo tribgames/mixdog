@@ -176,3 +176,32 @@ html[data-mixdog-mobile-tabs] .mx-toast .error-notice .error-notice-dismiss {
   justify-content: center;
   margin: -12px -12px -12px 0;
 }
+.notice-detail-disclosure {
+  --error-notice-indent: 0px;
+  display: grid;
+  gap: 4px;
+  margin-top: 4px;
+}
+.notice-detail-disclosure button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 22px;
+  padding: 0 5px;
+  border: 0;
+  border-radius: var(--mx-radius-sm);
+  color: var(--mx-text-muted);
+  background: transparent;
+  font-size: var(--mx-font-meta);
+  cursor: pointer;
+}
+.notice-detail-disclosure button:hover:not(:disabled) {
+  background: var(--mx-hover);
+  color: var(--mx-text);
+}
+@media (pointer: coarse) {
+  .notice-detail-disclosure button {
+    min-height: 36px;
+    min-width: 36px;
+  }
+}

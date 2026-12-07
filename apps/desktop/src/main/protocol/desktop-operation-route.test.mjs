@@ -1,6 +1,6 @@
 // The renderer's desktop operations as core requests (desktop-operation-route.ts): the exact op and params each
 // converted operation sends, the operations that never leave the process, and the lane. Expectations are written from
-// the Rust params structs (`v2/params.rs`) and the spec map (`operations_map.json`), not from the router.
+// the Rust params structs (`mixdog-app-protocol-params` `v2/params.rs`) and the spec map (`operations_map.json`), not from the router.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
@@ -36,6 +36,13 @@ const POLICY = {
 const CASES = [
   ['gitAbortOperation', [R], 'git/abortOperation', { cwd: R }],
   ['gitAmend', [R, 'm'], 'git/amend', { cwd: R, message: 'm' }],
+  ['gitAmend', [R, 'm', ['a.txt']], 'git/amend', { cwd: R, message: 'm', paths: ['a.txt'] }],
+  [
+    'gitAmend',
+    [R, 'm', ['a.txt'], 'deadbeef'],
+    'git/amend',
+    { cwd: R, message: 'm', paths: ['a.txt'], expectedHead: 'deadbeef' },
+  ],
   ['gitAmend', [R], 'git/amend', { cwd: R }],
   ['gitApplyPatch', [R, 'a.txt', 'P', true], 'git/applyPatch', { cwd: R, path: 'a.txt', patch: 'P', reverse: true }],
   ['gitBranches', [R], 'git/branches', { cwd: R }],
@@ -106,6 +113,7 @@ const CASES = [
   ['gitStatus', [R, { reuseLineStats: false, skipLineStats: false }], 'git/status', { cwd: R }],
   ['gitSync', [R], 'git/sync', { cwd: R }],
   ['gitUndoLastCommit', [R], 'git/undoLastCommit', { cwd: R }],
+  ['gitUndoLastCommit', [R, 'deadbeef'], 'git/undoLastCommit', { cwd: R, expectedHead: 'deadbeef' }],
   ['gitUnstage', [R, ['a']], 'git/unstage', { cwd: R, paths: ['a'] }],
   ['gitCliStatus', [true], 'git/cliStatus', { refresh: true }],
   ['gitCliStatus', [], 'git/cliStatus', {}],
@@ -1170,7 +1178,10 @@ for (const [name, state] of Object.entries(recorded.states)) {
     const lane = createOperationLane({
       protocol: {
         notify: () => {},
-        whenAppSnapshot: async () => ({ status: 'ready', entries: [{ section: 'remote', key: null, revision: 1, value: current }] }),
+        whenAppSnapshot: async () => ({
+          status: 'ready',
+          entries: [{ section: 'remote', key: null, revision: 1, value: current }],
+        }),
         call: async (method) => {
           // The relay has not answered a listing yet in `before`: the core's listing finds the same state.
           if (method === 'remoteAccess/state') return current;

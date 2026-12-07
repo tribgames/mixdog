@@ -26,12 +26,11 @@ import {
   objectParams,
 } from './connection';
 
+import { COMPUTER_UNAVAILABLE } from './computer-constants';
+
+export { COMPUTER_UNAVAILABLE };
 export const HOST_COMPUTER_CAPTURE = 'host/computer/capture';
 export const HOST_COMPUTER_DISPLAYS = 'host/computer/displays';
-
-/** What the client says when no desktop serves Computer Use (`computer-bridge/client.mjs` `BRIDGE_UNAVAILABLE_MESSAGE`). */
-export const COMPUTER_UNAVAILABLE =
-  'computer use is unavailable; open the Mixdog desktop app and enable Computer Use in settings';
 
 /** What the host serves from, handed in by the process that owns the computer host (it reaches Electron, which this module does not). */
 export interface ComputerControl {
@@ -44,7 +43,7 @@ export interface ComputerControl {
 }
 
 /** The control while Computer Use is on, else null (the bridge Node would not have published). */
-export type ComputerControlSource = () => ComputerControl | null;
+export type ComputerControlSource = () => ComputerControl | null | Promise<ComputerControl | null>;
 
 /** What the core computer host's handlers need beyond the control (`host/computer/appInput`'s arrow). */
 export interface ComputerHostDeps {
@@ -63,14 +62,14 @@ export function registerComputerHandlers(
   source: ComputerControlSource,
   deps: ComputerHostDeps
 ): void {
-  const running = (): ComputerControl => {
-    const control = source();
+  const running = async (): Promise<ComputerControl> => {
+    const control = await source();
     if (!control) throw new HostRpcError(HOST_COMMAND_FAILED, COMPUTER_UNAVAILABLE);
     return control;
   };
   connection.handleRequest(HOST_COMPUTER_CAPTURE, async (params, signal): Promise<HostComputerCaptureResult> => {
     const { command } = objectParams<HostComputerCaptureParams>(params, HOST_COMPUTER_CAPTURE);
-    const control = running();
+    const control = await running();
     try {
       control.assertPublic(command);
     } catch (error) {
@@ -89,7 +88,7 @@ export function registerComputerHandlers(
   });
   connection.handleRequest(HOST_COMPUTER_DISPLAYS, async (params): Promise<HostComputerDisplay[]> => {
     deps.scopes.admit(params);
-    return running().displays();
+    return (await running()).displays();
   });
   registerComputerLease(connection, deps.scopes);
   registerComputerInternalWindows(connection);

@@ -21,6 +21,7 @@ import type {
   DesktopTranscriptHistoryPage,
   DesktopTranscriptHistoryRequest,
   DesktopSubmitOptions,
+  DesktopShellJobOutput,
   DesktopShellStopResult,
   SessionSnapshot,
   ToolApprovalDecision,
@@ -40,7 +41,6 @@ export interface SessionFinalAnswer {
 export interface DesktopService {
   subscribe(listener: (snapshot: SessionSnapshot) => void): () => void;
   subscribeSessions(listener: (sessions: DesktopSessionSummary[]) => void): () => void;
-  subscribeAgentPool(listener: (agents: DesktopAgentPoolRow[]) => void): () => void;
   getSnapshot(): SessionSnapshot;
   startProject(projectPath: string): Promise<SessionSnapshot>;
   startProjectTask(projectPath: string): Promise<SessionSnapshot>;
@@ -87,6 +87,12 @@ export interface DesktopService {
   cancelQuotaResume(sessionId: string): Promise<boolean>;
   stopShellJob(sessionId: string, taskId: string): Promise<DesktopShellStopResult>;
   releaseShellJob(sessionId: string, taskId: string): Promise<{ released: boolean; error?: string }>;
+  readShellJobOutput(
+    sessionId: string,
+    taskId: string,
+    offset?: number,
+    waitMs?: number
+  ): Promise<DesktopShellJobOutput>;
   getQuotaAutoResume(): Promise<boolean>;
   /** The exact path of the app's "no project" working folder. */
   getTaskWorkspace(): Promise<string>;
@@ -209,6 +215,7 @@ export const DESKTOP_SERVICE_METHODS = [
   'cancelQuotaResume',
   'stopShellJob',
   'releaseShellJob',
+  'readShellJobOutput',
   'getQuotaAutoResume',
   'getTaskWorkspace',
   'setQuotaAutoResume',

@@ -56,9 +56,10 @@ export const officeTemplateProblems = (executableDir) =>
   );
 export const ORT_PACKAGE = 'onnxruntime-node';
 
-/** Roots no entry point names: on Linux Electron's system GLib breaks sharp's native addon, so
- *  `src/runtime/shared/sharp-electron-linux.mjs` loads its WebAssembly build by name. */
-export const desktopExtraRoots = (platform) => (platform === 'linux' ? ['@img/sharp-wasm32'] : []);
+/** Roots no core entry point names: desktop main loads `sharp` directly from `runtime.asar.unpacked/node_modules`
+ *  for off-thread capture/image encoding (`capture-image-worker.ts`), and on Linux Electron's system GLib breaks
+ *  sharp's native addon so it loads `@img/sharp-wasm32` by name (`sharp-electron-linux.mjs`, `capture-image-worker.ts`). */
+export const desktopExtraRoots = (platform) => (platform === 'linux' ? ['sharp', '@img/sharp-wasm32'] : ['sharp']);
 
 /** What `mixdogd` reads from the package root as plain files. Directories must hold at least one file. The
  *  k1-assets slice owns the contents of the shipped directories; this is the one list the packaging checks.

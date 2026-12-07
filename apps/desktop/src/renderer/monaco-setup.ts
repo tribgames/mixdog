@@ -7,6 +7,9 @@ import * as monaco from 'monaco-editor';
 import { IEditorWorkerService } from 'monaco-editor/esm/vs/editor/common/services/editorWorker.js';
 // @ts-expect-error Monaco internal standalone service registry.
 import { StandaloneServices } from 'monaco-editor/esm/vs/editor/standalone/browser/standaloneServices.js';
+// @ts-expect-error Monaco internal keybinding service token used to read pending chord state.
+import { IKeybindingService } from 'monaco-editor/esm/vs/platform/keybinding/common/keybinding.js';
+import { registerMonacoChordProbe } from './monaco-chord-state';
 import { LOG_LANGUAGE_CONFIGURATION, LOG_MONARCH_LANGUAGE } from './monaco-log-language';
 import {
   createMonacoLanguageLoader,
@@ -76,6 +79,11 @@ const workerLifecycle = createMonacoWorkerLifecycle({
   hasLiveModels: hasLiveMonacoModelsForLabel,
 });
 installMonacoWorkerLifecycle(workerLifecycle);
+
+registerMonacoChordProbe(() => {
+  const keybindingService = StandaloneServices.get(IKeybindingService) as { inChordMode?: boolean } | undefined;
+  return Boolean(keybindingService?.inChordMode);
+});
 
 self.MonacoEnvironment = {
   getWorker(_workerId: string, label: string) {

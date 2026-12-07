@@ -58,7 +58,6 @@ const menuFor = (entry) =>
     commitUrl: '',
     conflictCount: 0,
     entry,
-    entryIndex: 0,
     historyBusyReason: '',
     missingChannel: (action) => action,
     statusUnborn: false,

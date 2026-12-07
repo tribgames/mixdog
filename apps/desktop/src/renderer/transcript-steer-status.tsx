@@ -39,8 +39,7 @@ export function SteerStatus({ item }: { item: TranscriptItem }) {
   // No turn runs for the message to take over: it starts as the queue has it.
   const unsendable = unpublished || steer?.canSendNow !== true;
   let lead: ReactNode = null;
-  if (item.steer === 'held') lead = <span className="message-steer-note">{t('Runs after this task')}</span>;
-  else if (item.steer === 'failed') {
+  if (item.steer === 'failed') {
     lead = (
       <>
         <span className="message-steer-note">{t('Not sent')}</span>

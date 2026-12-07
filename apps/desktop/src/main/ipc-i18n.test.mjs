@@ -45,8 +45,6 @@ test('file dialogs use the selected UI language without translating filesystem c
     [DESKTOP_IPC.chooseProject, 'Choose a Mixdog project folder', []],
     [DESKTOP_IPC.chooseFile, 'Open file', []],
     [DESKTOP_IPC.chooseFiles, 'Open files', []],
-    [DESKTOP_IPC.chooseWorkspace, 'Open Project File', []],
-    [DESKTOP_IPC.saveWorkspace, 'Save Project File As', ['', []]],
   ];
   for (const entry of SUPPORTED_UI_LANGUAGES) {
     language = entry.value;
@@ -55,11 +53,6 @@ test('file dialogs use the selected UI language without translating filesystem c
       const options = dialogs.at(-1);
       assert.equal(options.title, translateNativeUi(language, title), `${language}: ${title}`);
       if (language !== 'en') assert.notEqual(options.title, title, language);
-      if (options.filters) {
-        assert.equal(options.filters[0].name, translateNativeUi(language, 'Project file'));
-        assert.deepEqual(options.filters[0].extensions, ['code-workspace']);
-      }
-      if (channel === DESKTOP_IPC.saveWorkspace) assert.equal(options.defaultPath, 'project.code-workspace');
     }
   }
 });

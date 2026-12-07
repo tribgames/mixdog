@@ -6,10 +6,16 @@ import { clockText } from './time-format-preference';
 /** Provider kinds the composer banner speaks to; only the first can be resumed at a reset. */
 type QuotaFailureKind = 'quota_exhausted' | 'entitlement' | 'billing';
 
-type QuotaFailure = {
+export type QuotaLimitScope =
+  | { kind: 'account' }
+  | { kind: 'model'; models?: string[]; except?: string[] }
+  | { kind: 'all'; scopes: QuotaLimitScope[] }
+  | { kind: 'any'; scopes: QuotaLimitScope[] };
+
+export type QuotaFailure = {
   turnKey: string;
   kind: QuotaFailureKind;
-  quota: { provider: string; model: string; resetAt: number | null };
+  quota: { provider: string; model: string; resetAt: number | null; scope?: QuotaLimitScope };
 };
 
 /** Where a transcript's last prompt or turn's end is, carried on from the list a frame made it from. */
@@ -18,6 +24,69 @@ const lastTurnEdge = carriedLast<TranscriptItem>((item) => item?.kind === 'user'
 const finiteTime = (value: unknown): number | null =>
   typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : null;
 
+const MODEL_SEPARATOR = /[-_/.@]/;
+
+function namesModel(model: string, tokens: readonly string[]): boolean {
+  const id = model.toLowerCase();
+  return tokens.some((raw) => {
+    const token = raw.toLowerCase();
+    if (!token) return false;
+    let at = id.indexOf(token);
+    while (at >= 0) {
+      const before = at > 0 ? id[at - 1] : '';
+      const after = at + token.length < id.length ? id[at + token.length] : '';
+      if ((!before || MODEL_SEPARATOR.test(before)) && (!after || MODEL_SEPARATOR.test(after))) return true;
+      at = id.indexOf(token, at + 1);
+    }
+    return false;
+  });
+}
+
+const nonEmptyStrings = (raw: unknown): string[] =>
+  Array.isArray(raw) ? raw.filter((v): v is string => typeof v === 'string' && v.length > 0) : [];
+
+function parseQuotaLimitScope(raw: unknown): QuotaLimitScope | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const obj = raw as { kind?: unknown; models?: unknown; except?: unknown; scopes?: unknown };
+  if (obj.kind === 'account') return { kind: 'account' };
+  if (obj.kind === 'all' || obj.kind === 'any') {
+    if (!Array.isArray(obj.scopes) || obj.scopes.length === 0) return undefined;
+    const scopes: QuotaLimitScope[] = [];
+    for (const item of obj.scopes) {
+      const parsed = parseQuotaLimitScope(item);
+      if (!parsed) return undefined;
+      scopes.push(parsed);
+    }
+    return { kind: obj.kind, scopes };
+  }
+  if (obj.kind !== 'model') return undefined;
+  const models = nonEmptyStrings(obj.models);
+  const except = nonEmptyStrings(obj.except);
+  if (models.length === 0 && except.length === 0) return undefined;
+  return { kind: 'model', ...(models.length ? { models } : {}), ...(except.length ? { except } : {}) };
+}
+
+function quotaScopeCoversModel(scope: QuotaLimitScope | undefined, model: string): boolean {
+  if (!scope || scope.kind === 'account') return true;
+  if (scope.kind === 'all') return scope.scopes.every((inner) => quotaScopeCoversModel(inner, model));
+  if (scope.kind === 'any') return scope.scopes.some((inner) => quotaScopeCoversModel(inner, model));
+  const models = scope.models ?? [];
+  const except = scope.except ?? [];
+  if (models.length === 0 && except.length === 0) return true;
+  if (models.length > 0 && except.length > 0) return namesModel(model, models) && !namesModel(model, except);
+  if (models.length > 0) return namesModel(model, models);
+  return !namesModel(model, except);
+}
+
+/** Whether the chat's current route escapes the stop's limit: another provider always does; a
+ *  same-provider model change counts only when the stop recorded a model-scoped limit that does
+ *  not cover the new model (unknown or account-scoped stops do not). */
+export function quotaRouteSwitchedAway(stopped: QuotaFailure, chatProvider: string, chatModel: string): boolean {
+  if (chatProvider && chatProvider !== stopped.quota.provider) return true;
+  if (!chatModel || (stopped.quota.model && chatModel === stopped.quota.model)) return false;
+  return Boolean(stopped.quota.scope) && !quotaScopeCoversModel(stopped.quota.scope, chatModel);
+}
+
 /** The failed turndone that ended the transcript on an exhausted provider
  *  quota, when no later turn has begun. */
 export function latestQuotaFailure(items: readonly TranscriptItem[], turnKeys: readonly string[]): QuotaFailure | null {
@@ -25,7 +94,10 @@ export function latestQuotaFailure(items: readonly TranscriptItem[], turnKeys: r
   const index = lastTurnEdge(items);
   const item = items[index];
   if (item?.kind !== 'turndone') return null;
-  const quota = item.quota as { provider?: unknown; model?: unknown; resetAt?: unknown } | null | undefined;
+  const quota = item.quota as
+    | { provider?: unknown; model?: unknown; resetAt?: unknown; scope?: unknown }
+    | null
+    | undefined;
   if (String(item.status || '').toLowerCase() !== 'failed' || !quota || typeof quota.provider !== 'string') {
     return null;
   }
@@ -36,6 +108,7 @@ export function latestQuotaFailure(items: readonly TranscriptItem[], turnKeys: r
   const descriptor = item.errorKind as { kind?: unknown; resetAt?: unknown } | null | undefined;
   const kind = descriptor && typeof descriptor.kind === 'string' ? descriptor.kind : 'quota_exhausted';
   if (kind !== 'quota_exhausted' && kind !== 'entitlement' && kind !== 'billing') return null;
+  const scope = parseQuotaLimitScope(quota.scope);
   return {
     turnKey,
     kind,
@@ -43,6 +116,7 @@ export function latestQuotaFailure(items: readonly TranscriptItem[], turnKeys: r
       provider: quota.provider,
       model: typeof quota.model === 'string' ? quota.model : '',
       resetAt: finiteTime(quota.resetAt) ?? finiteTime(descriptor?.resetAt),
+      ...(scope ? { scope } : {}),
     },
   };
 }

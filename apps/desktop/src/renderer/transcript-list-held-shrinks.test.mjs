@@ -91,6 +91,41 @@ test('growing back past the slot ends the hold', () => {
   assert.equal(held.size, 0);
 });
 
+test('held at the end, shrinks of one batch land only while together they leave the rows reaching the view’s bottom', () => {
+  const held = createHeldRowShrinks();
+  const host = virtualHost(
+    held,
+    [
+      { key: 'a', size: 300 },
+      { key: 'b', size: 300 },
+      { key: 'c', size: 200 },
+    ],
+    'start'
+  );
+  host.getTotalSize = () => [...host.itemSizeCache.values()].reduce((sum, size) => sum + size, 0);
+  // The resize path: a size not held is applied at once, before any render writes the spacer out.
+  const measure = (key, size) => {
+    if (!held.hold(host, key, size)) host.itemSizeCache.set(key, size);
+  };
+  const sizes = () => Object.fromEntries(host.itemSizeCache);
+  // The view's bottom needs 700px of the rows' 800.
+  held.holdEnd(() => 700);
+  measure('a', 240);
+  measure('b', 240);
+  assert.deepEqual(sizes(), { a: 240, b: 300, c: 200 }, 'the second shrink would take the rows 20px under the view');
+  const landed = [];
+  const resize = (index, size) => {
+    landed.push([index, size]);
+    host.itemSizeCache.set(host.measurementsCache[index].key, size);
+  };
+  held.settle(host, resize);
+  assert.deepEqual(landed, [], 'still no room for it');
+  measure('c', 230);
+  held.settle(host, resize);
+  assert.deepEqual(landed, [[1, 240]], 'the rows grew below: it lands');
+  assert.equal(held.size, 0);
+});
+
 test('a released tail and a forced settle land holds of rows still streaming', () => {
   for (const [anchorTo, force] of [
     ['start', false],
@@ -242,6 +277,109 @@ test('a provisional estimate is not a slot to hold: the first parsed height belo
   // A later dip below that real measurement IS a held streaming reflow.
   virtualizer.resizeItem(1, 90);
   assert.equal(core.itemSizeCache.get('reply'), 100);
+});
+
+test('held at the end, no size takes the rows under the view: not a parse below its estimate, not a width re-measure', async (t) => {
+  const { root, document, window } = installTestDom(t, { rootId: 'root', expose: ['HTMLElement'] });
+  const frames = [];
+  window.requestAnimationFrame = (cb) => frames.push(cb);
+  window.cancelAnimationFrame = () => {};
+  const { useProvisionalRowResize } = await import('./transcript-list-provisional-resize.ts');
+  const { createTranscriptWidthSync, useVirtualizerResizePatch } = await import('./transcript-list-resize-patch.ts');
+  const reply = pendingReplyElement(document);
+  const keys = ['prompt', 'reply'];
+  const core = {
+    options: { anchorTo: 'start', followOnAppend: false, count: 2, getItemKey: (index) => keys[index] },
+    elementsCache: new Map([['reply', reply.element]]),
+    itemSizeCache: new Map([['prompt', 166]]),
+    scrollRect: { width: 600 },
+    get measurementsCache() {
+      let start = 0;
+      return keys.map((key, index) => {
+        const size = this.itemSizeCache.get(key) ?? 60;
+        const item = { key, index, start, end: start + size, size, lane: 0 };
+        start += size;
+        return item;
+      });
+    },
+    getTotalSize() {
+      return this.measurementsCache.at(-1).end;
+    },
+    getSize: () => 300,
+    indexFromElement: (element) => (element === reply.element ? 1 : -1),
+    resizeItem: (index, size) => void core.itemSizeCache.set(keys[index], size),
+  };
+  // Released and held at the end (a selection): the view's bottom sits 700px into the rows.
+  const viewport = document.createElement('div');
+  Object.defineProperty(viewport, 'scrollTop', { value: 400 });
+  Object.defineProperty(viewport, 'offsetWidth', { value: 500 });
+  document.body.append(viewport);
+  const baseResizeItem = { current: null };
+  let patch = null;
+  function Harness() {
+    const virtualizerRef = useRef(core);
+    const heldEstimates = useRef(new Map([['reply', 600]]));
+    const fallbackEstimates = useRef(new Set());
+    useProvisionalRowResize({ virtualizer: core, virtualizerRef, heldEstimates, fallbackEstimates });
+    patch = useVirtualizerResizePatch({
+      virtualizer: core,
+      viewport: { current: viewport },
+      hasScrollGestureRef: useRef(() => false),
+      visibleTop: () => 0,
+      maxScrollTop: () => 0,
+      endPin: { request() {}, now() {}, cancel() {} },
+      resizePinned: useRef([]),
+      resizePinFrame: useRef(0),
+      pendingResizes: useRef(new Map()),
+      baseResizeItem,
+      applyingDeferred: useRef(false),
+      scheduleResizeFlush() {},
+      pendingAnchor: useRef(null),
+      anchorHold: useRef(null),
+      readingAnchorHeld: () => false,
+      queueAnchorRestore() {},
+      spacer: { current: null },
+      rowsRef: { current: [] },
+      scrollInset: { current: 0 },
+    });
+    return null;
+  }
+  await act(async () => root.render(React.createElement(Harness)));
+  patch.holdEndExtent(true);
+  // The reply's learned 600px estimate stands in while its markdown is pending: the rows are 766px, 66px to spare.
+  core.resizeItem(1, 272);
+  assert.equal(core.itemSizeCache.get('reply'), 600);
+  reply.parse(100);
+  await Promise.resolve();
+  for (const frame of frames.splice(0)) frame();
+  assert.equal(core.itemSizeCache.get('reply'), 600, 'the parsed height 500px under its estimate waits');
+  // The pane widens: the prompt re-measures 106px shorter, through the width sync's own resize.
+  const spacer = document.createElement('div');
+  Object.defineProperty(spacer, 'offsetWidth', { value: 500 });
+  const prompt = document.createElement('div');
+  prompt.dataset.timelineKey = 'prompt';
+  prompt.dataset.index = '0';
+  prompt.getBoundingClientRect = () => ({ top: 0, bottom: 60, height: 60, left: 0, right: 500, width: 500 });
+  spacer.append(prompt);
+  createTranscriptWidthSync({
+    getViewport: () => viewport,
+    getSpacer: () => spacer,
+    getVirtualizer: () => core,
+    rows: () => [],
+    scrollInset: () => 0,
+    indexForPendingKey: (_key, hint) => hint,
+    pendingResizes: { current: new Map() },
+    baseResizeItem,
+    suppressAdjustment: { current: false },
+    endPin: { now() {} },
+    anchorHold: { current: null },
+    restoreReadingAnchor() {},
+  })();
+  assert.equal(core.itemSizeCache.get('prompt'), 166, 'the re-measured prompt waits too');
+  // The hold ends: both land.
+  patch.holdEndExtent(false);
+  patch.settleHeldShrinks(true);
+  assert.deepEqual(Object.fromEntries(core.itemSizeCache), { prompt: 60, reply: 100 });
 });
 
 test('a held shrink kept alive past 350ms by a pending parse stops polling timers and settles via MutationObserver', async (t) => {
@@ -484,6 +622,7 @@ test("the reader's release and the measurement snapshot land held sizes without 
       virtualizerRef,
       anchorOverride,
       settleHeldShrinks,
+      holdEndExtent: () => {},
     });
     handles.setAnchorBottom = setAnchorBottomRef;
     return null;

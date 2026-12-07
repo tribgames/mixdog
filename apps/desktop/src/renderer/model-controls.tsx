@@ -23,6 +23,7 @@ import { catalogProviderNames, customProviderDisplayNames, filterConfiguredModel
 import {
   effortForModelChoice,
   modelOffersUltrafast,
+  preferredModelEffort,
   preferredModelParameters,
   type RouteSpeed,
   speedRouteFields,
@@ -239,34 +240,51 @@ export function useSessionRouteChoices({
   applySnapshot: (snapshot: SessionSnapshot | null) => void;
 }): RouteSessionChoice[] {
   const { options } = useWorkflowOptions();
-  if (!sessionId) return [];
-  const send = (capability: 'setWorkflow' | 'setOrchestrationMode', value: string) =>
-    void invokeResult(() =>
-      window.mixdogDesktop.invokeCapability({ capability, args: [value, { scope: 'session' }], sessionId })
-    ).then((result) => {
-      if (result !== undefined) applySnapshot(result.snapshot);
-    });
-  const choices: RouteSessionChoice[] = [];
-  if (options.length >= 2) {
-    const workflowId = String(workflow?.id || options.find((option) => option.active)?.value || '');
-    choices.push(
-      workflowChoice(options, workflowId, workflow, {
-        pending: pendingWorkflow,
-        disabled,
-        onSelect: (value) => send('setWorkflow', value),
-      })
-    );
-  }
-  if (mode) {
-    choices.push(
-      orchestrationModeChoice(mode, {
-        pending: pendingMode,
-        disabled,
-        onSelect: (value) => send('setOrchestrationMode', value),
-      })
-    );
-  }
-  return choices;
+  // The same rows while what they show is the same: every snapshot of a running turn reaches here, and a new list
+  // would draw the composer and the session panel again.
+  const workflowId = String(workflow?.id || '');
+  const workflowName = String(workflow?.name || '');
+  return useMemo(() => {
+    if (!sessionId) return [];
+    const send = (capability: 'setWorkflow' | 'setOrchestrationMode', value: string) =>
+      void invokeResult(() =>
+        window.mixdogDesktop.invokeCapability({ capability, args: [value, { scope: 'session' }], sessionId })
+      ).then((result) => {
+        if (result !== undefined) applySnapshot(result.snapshot);
+      });
+    const choices: RouteSessionChoice[] = [];
+    if (options.length >= 2) {
+      const selected = workflowId || String(options.find((option) => option.active)?.value || '');
+      choices.push(
+        workflowChoice(options, selected, workflowName ? { name: workflowName } : null, {
+          pending: pendingWorkflow,
+          disabled,
+          onSelect: (value) => send('setWorkflow', value),
+        })
+      );
+    }
+    if (mode) {
+      choices.push(
+        orchestrationModeChoice(mode, {
+          pending: pendingMode,
+          disabled,
+          onSelect: (value) => send('setOrchestrationMode', value),
+        })
+      );
+    }
+    return choices;
+  }, [
+    options,
+    sessionId,
+    workflowId,
+    workflowName,
+    mode,
+    pendingWorkflow,
+    pendingMode,
+    disabled,
+    invokeResult,
+    applySnapshot,
+  ]);
 }
 
 type ChoiceAction = Pick<RouteSessionChoice, 'pending' | 'disabled' | 'onSelect'>;
@@ -461,6 +479,7 @@ export function modelChoiceSelection(
     saved: option.savedEffort,
     remembered: remembered?.effort,
   });
+  const effectiveNextEffort = nextEffort ?? preferredModelEffort(option);
   let requestedFast: boolean | undefined;
   if (option.fastCapable) {
     if (sameModel) requestedFast = current.fast;
@@ -486,7 +505,7 @@ export function modelChoiceSelection(
   const nextFast =
     requestedFast === undefined
       ? undefined
-      : modelFastAvailable(option, nextEffort, nextModelParameters) && requestedFast;
+      : modelFastAvailable(option, effectiveNextEffort, nextModelParameters) && requestedFast;
   return {
     provider: option.provider,
     model: option.model,
@@ -665,8 +684,11 @@ export const ModelSelector = memo(function ModelSelector({
   const routedParameterFields = Object.keys(routedModelParameters).length
     ? { modelParameters: routedModelParameters }
     : {};
+  const displayEffort = notApplicable.has('effort')
+    ? ''
+    : effort || agentTier?.effort || (onDraftModelSelection ? preferredModelEffort(known) || '' : '');
   const fastControlVisible = shouldShowFastControl(fastCapable, known?.fastCapable) && !notApplicable.has('fast');
-  const fastAvailable = fastControlVisible && modelFastAvailable(known, effort, selectedModelParameters);
+  const fastAvailable = fastControlVisible && modelFastAvailable(known, displayEffort, selectedModelParameters);
   const selectableModels = useMemo(
     () =>
       listedModels(
@@ -865,7 +887,7 @@ export const ModelSelector = memo(function ModelSelector({
         provider={provider}
         model={model}
         triggerModel={triggerModel}
-        effort={notApplicable.has('effort') ? '' : effort || agentTier?.effort || ''}
+        effort={displayEffort}
         turnEffort={notApplicable.has('effort') ? '' : turnEffort}
         effortOptions={notApplicable.has('effort') ? [] : known?.effortOptions || []}
         fast={displayedFast && !notApplicable.has('fast')}

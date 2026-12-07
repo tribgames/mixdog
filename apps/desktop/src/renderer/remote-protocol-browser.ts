@@ -5,8 +5,10 @@ import {
   BROWSER_DIALOG_APPROVAL_SESSIONS_KEY,
   readBrowserApprovalSessions,
 } from '../shared/browser-approval-sessions';
+import { subscribeBrowserApprovals } from './browser-approval-protocol';
 import { rpc } from './remote-protocol-files';
 import type { PhoneProtocolAdapter, PhoneProtocolHost } from './remote-shim-protocol';
+import type { DesktopBrowserApprovalEvent } from './remote-shim-state';
 
 type Client = ProtocolClient<SessionFold>;
 
@@ -112,9 +114,28 @@ export const adapter: PhoneProtocolAdapter = {
     const { ctx } = host;
     let unwire: (() => void) | undefined;
     const approvalMarks = createApprovalMarks(ctx);
+    const clearApprovals = (): void => {
+      for (const id of [...ctx.browserApprovals.keys()]) {
+        ctx.browserApprovals.delete(id);
+        ctx.fanOut(ctx.browserApprovalListeners, { id, closed: true });
+      }
+    };
     const wire = (client: Client): void => {
       unwire?.();
+      clearApprovals();
       if (client.store.appFeed()) approvalMarks.read(client, MARK_KEYS);
+      const offApprovals = subscribeBrowserApprovals(
+        client,
+        (prompt, answer) => {
+          const event = prompt as DesktopBrowserApprovalEvent;
+          ctx.browserApprovals.set(prompt.id, { prompt: event, answer });
+          ctx.fanOut(ctx.browserApprovalListeners, event);
+        },
+        (id) => {
+          ctx.browserApprovals.delete(id);
+          ctx.fanOut(ctx.browserApprovalListeners, { id, closed: true });
+        }
+      );
       const offStore = client.store.subscribe((change) => {
         if (change.type === 'appSnapshot') {
           approvalMarks.read(client, MARK_KEYS);
@@ -150,6 +171,7 @@ export const adapter: PhoneProtocolAdapter = {
         }
       });
       unwire = () => {
+        offApprovals();
         offStore();
         offEvents();
       };
@@ -157,6 +179,7 @@ export const adapter: PhoneProtocolAdapter = {
     const off = host.onClient?.(wire);
     const offReset = host.onPairingReset?.(() => {
       unwire?.();
+      clearApprovals();
       approvalMarks.reset();
     });
     if (!off)

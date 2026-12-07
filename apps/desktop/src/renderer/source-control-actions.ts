@@ -336,7 +336,10 @@ function resetConfirmed(ctx: SourceControlActionContext, entry: DesktopGitLogEnt
       // Main refuses a --mixed reset over a dirty worktree (git-cli.ts GIT_RESET_DIRTY_CODE); a confirmed retry sends confirmedDirty.
       if (!isDirtyResetRefusal(reason)) throw reason;
       if (
-        !(await confirmAction(`${errorMessage(reason)}\n\n${entry.shortHash}  ${commitTitle(entry)}`, { danger: true }))
+        !(await confirmAction(
+          `${t('A --mixed reset rewrites the index and will unstage your uncommitted changes. Continue anyway?')}\n\n${entry.shortHash}  ${commitTitle(entry)}`,
+          { danger: true }
+        ))
       )
         return undefined;
       return await reset(true);
@@ -346,7 +349,15 @@ function resetConfirmed(ctx: SourceControlActionContext, entry: DesktopGitLogEnt
 
 export function historyCommitActions(
   ctx: SourceControlActionContext,
-  { commitMessage, clearCommitDraft }: { commitMessage: string; clearCommitDraft: () => void }
+  {
+    commitMessage,
+    clearCommitDraft,
+    prepareAmendPaths,
+  }: {
+    commitMessage: string;
+    clearCommitDraft: () => void;
+    prepareAmendPaths?: (allowEmpty: boolean) => Promise<string[] | null>;
+  }
 ) {
   const { api, projectPath, run, setError } = ctx;
   return {
@@ -402,23 +413,30 @@ export function historyCommitActions(
         true
       );
     },
-    /** `Amend commit…` / `Undo commit…` belong to the MOST RECENT commit
-     *  only, and undo additionally to a local one. */
+    /** `Amend commit…` / `Undo commit…` belong to the HEAD commit only,
+     *  and undo additionally to an unpushed one. */
     amendCommitAt: (entry: DesktopGitLogEntry) => {
-      const question = commitMessage.trim()
+      if (!entry.isHead) return;
+      const trimmed = commitMessage.trim();
+      const question = trimmed
         ? t('Amend this commit with the message in the commit form?')
         : t('Amend this commit with the currently included changes?');
-      ifConfirmed(
-        entry,
-        question,
-        () => void run('amend', () => api?.gitAmend?.(projectPath, commitMessage.trim() || undefined), clearCommitDraft)
-      );
+      ifConfirmed(entry, question, () => {
+        void run('amend', async () => {
+          const prepared = prepareAmendPaths ? await prepareAmendPaths(Boolean(trimmed)) : undefined;
+          if (prepared === null) return;
+          const output = await api?.gitAmend?.(projectPath, trimmed || undefined, prepared, entry.hash);
+          clearCommitDraft();
+          return output;
+        });
+      });
     },
     undoCommitAt: (entry: DesktopGitLogEntry) => {
+      if (!entry.isHead) return;
       ifConfirmed(
         entry,
         t('Undo this commit and keep all of its changes staged?'),
-        () => void run('undo-commit', () => api?.gitUndoLastCommit?.(projectPath))
+        () => void run('undo-commit', () => api?.gitUndoLastCommit?.(projectPath, entry.hash))
       );
     },
     /** `branch-` prefix so run() reloads the branch list too. */

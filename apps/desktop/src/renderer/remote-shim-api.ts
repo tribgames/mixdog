@@ -250,7 +250,6 @@ export const createRemoteApi = (ctx: RemoteShimContext): DesktopApi => {
     lspApplyWorkspaceEdit: (projectPath, writes) => call('lspApplyWorkspaceEdit', [projectPath, writes]),
     subscribeLspDiagnostics: (listener) => laneSubscription('editor', lspDiagnosticsListeners, listener),
     subscribeLspStatus: (listener) => laneSubscription('editor', lspStatusListeners, listener),
-    saveWorkspace: (workspaceFile, folders) => call('saveWorkspace', [workspaceFile ?? null, folders]),
     folderWatch: (dir, recursive) => call('folderWatch', [dir, recursive === true]),
     folderUnwatch: (dir, recursive) => call('folderUnwatch', [dir, recursive === true]),
     subscribeFolderChanges: (listener) => laneSubscription('files', folderChangeListeners, listener),
@@ -274,6 +273,11 @@ export const createRemoteApi = (ctx: RemoteShimContext): DesktopApi => {
     cancelQuotaResume: (sessionId) => call('cancelQuotaResume', [sessionId]),
     stopShellJob: (sessionId, taskId) => call('stopShellJob', [sessionId, taskId]),
     releaseShellJob: (sessionId, taskId) => call('releaseShellJob', [sessionId, taskId]),
+    readShellJobOutput: (sessionId, taskId, offset, waitMs) => {
+      if (waitMs !== undefined) return call('readShellJobOutput', [sessionId, taskId, offset, waitMs]);
+      if (offset !== undefined) return call('readShellJobOutput', [sessionId, taskId, offset]);
+      return call('readShellJobOutput', [sessionId, taskId]);
+    },
     getQuotaAutoResume: () => call('getQuotaAutoResume', []),
     viewerDevice: () => call('viewerDevice', []),
     getTaskWorkspace: () => call('getTaskWorkspace', []),
@@ -305,6 +309,9 @@ export const createRemoteApi = (ctx: RemoteShimContext): DesktopApi => {
     // The window the core holds of a positioned transcript follows the reader; its rows arrive as the session's state.
     moveTranscriptWindow: (sessionId, move) => call<boolean>('moveTranscriptWindow', [sessionId, move]),
     listRewindTargets: (sessionId, options) => call('listRewindTargets', [sessionId, options ?? {}]),
+    previewUndo: (sessionId, position) => call('previewUndo', [sessionId, position]),
+    undoToPoint: (sessionId, request) => call('undoToPoint', [sessionId, request]),
+    abandonUndo: (sessionId, opId) => call('abandonUndo', [sessionId, opId]),
     // What this page paints, apart from the delivery subscription below: the
     // desktop holds a notification back only for a session named here.
     reportScreenSessions: (sessionIds) => {
@@ -372,8 +379,13 @@ export const createRemoteApi = (ctx: RemoteShimContext): DesktopApi => {
     gitIgnore: (cwd, path, scope) => call('gitIgnore', [cwd, path, scope]),
     gitCommit: (cwd, message) => call('gitCommit', [cwd, message]),
     gitCommitPaths: (cwd, message, paths) => call('gitCommitPaths', [cwd, message, paths]),
-    gitAmend: (cwd, message) => call('gitAmend', [cwd, message]),
-    gitUndoLastCommit: (cwd) => call('gitUndoLastCommit', [cwd]),
+    gitAmend: (cwd, message, paths, expectedHead) => {
+      if (expectedHead !== undefined) return call('gitAmend', [cwd, message, paths, expectedHead]);
+      if (paths !== undefined) return call('gitAmend', [cwd, message, paths]);
+      return call('gitAmend', [cwd, message]);
+    },
+    gitUndoLastCommit: (cwd, expectedHead) =>
+      call('gitUndoLastCommit', expectedHead === undefined ? [cwd] : [cwd, expectedHead]),
     gitStash: (cwd, message) => call('gitStash', [cwd, message]),
     gitStashPop: (cwd) => call('gitStashPop', [cwd]),
     gitPush: (cwd) => call('gitPush', [cwd]),
@@ -432,8 +444,27 @@ export const createRemoteApi = (ctx: RemoteShimContext): DesktopApi => {
     // host has remoteParity, and reconnects never re-subscribe. An older host
     // simply never emits the event.
     subscribeUpdaterState: (listener) => listenOn(ctx.updaterListeners, listener),
-    // Marks only: the PC's last list at once, then each change. Nothing here
-    // can see or answer the approval itself.
+    onBrowserApproval: (listener) => {
+      for (const entry of ctx.browserApprovals.values()) {
+        try {
+          listener(entry.prompt);
+        } catch {
+          /* renderer listener fault */
+        }
+      }
+      return listenOn(ctx.browserApprovalListeners, listener);
+    },
+    browserApprovalDecide: async (id, decision, reason) => {
+      const entry = ctx.browserApprovals.get(id);
+      if (!entry) return;
+      if (entry.answer(decision, reason)) {
+        ctx.browserApprovals.delete(id);
+      } else {
+        // Sending failed before leaving the client: restore the card until the core resolves it or the link drops.
+        ctx.fanOut(ctx.browserApprovalListeners, entry.prompt);
+      }
+    },
+    // Host marks for sessions waiting on a Browser Use approval (covers unsubscribed sessions in the drawer).
     onBrowserApprovalSessions: (listener) => {
       listener(ctx.browserApprovalSessionIds);
       return listenOn(ctx.browserApprovalSessionListeners, listener);
@@ -514,8 +545,28 @@ export const createRemoteApi = (ctx: RemoteShimContext): DesktopApi => {
     notifyProviderModelsChanged: (origin) => fire('notifyProviderModelsChanged', [origin]),
     subscribeProviderModelsChanged: (listener) => listenOn(ctx.providerModelsListeners, listener),
     subscribeDesktopNotices: (listener) => listenOn(ctx.desktopNoticeListeners, listener),
-    invokeCapability: <T = unknown>(request: DesktopCapabilityRequest) =>
-      call<DesktopCapabilityResult<T>>('invokeCapability', [hostSelection(request)]),
+    invokeCapability: <T = unknown>(request: DesktopCapabilityRequest, options?: { signal?: AbortSignal }) => {
+      if (request.capability !== 'transcribeAudio') {
+        return call<DesktopCapabilityResult<T>>('invokeCapability', [hostSelection(request)]);
+      }
+      const signal = options?.signal;
+      if (signal?.aborted) {
+        return Promise.reject(new DOMException('The operation was aborted.', 'AbortError'));
+      }
+      const pending = new AbortController();
+      const releasePending = (): void => pending.abort();
+      signal?.addEventListener('abort', releasePending, { once: true });
+      ctx.phone.sendLink?.()?.pending?.(pending.signal);
+      return relayCall<DesktopCapabilityResult<T>>(
+        'invokeCapability',
+        [hostSelection(request)],
+        undefined,
+        signal
+      ).finally(() => {
+        signal?.removeEventListener('abort', releasePending);
+        pending.abort();
+      });
+    },
     readCapabilities: (requests) => call('readCapabilities', [requests]),
     // Always present: settings pages subscribe once at mount, possibly before
     // the handshake. An older host simply never emits the event.

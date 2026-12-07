@@ -6,6 +6,7 @@ import { DesktopSettingsStore, storedPinsState } from '../main/settings-store.ts
 import { DEFAULT_ACTIVITY_RAIL_PINS } from '../shared/activity-rail-pins.ts';
 import { useActivityRailPins } from './use-activity-rail-pins.ts';
 import { DESKTOP_TOAST_EVENT } from './desktop-toasts.tsx';
+import { remoteCallTimeoutError } from './remote-call-deadline.ts';
 import { remoteConnectionInterruptedError } from './remote-connection-state.ts';
 import { installTestDom } from './test-support/test-dom.mjs';
 
@@ -207,10 +208,10 @@ test('a timed-out read stays quiet and a timed-out save asks to check the connec
   let lapse;
   web.readActivityRailPins = () =>
     new Promise((_, reject) => {
-      lapse = () => reject(new Error('mixdog remote call timed out.'));
+      lapse = () => reject(remoteCallTimeoutError());
     });
   web.updateActivityRailPins = async () => {
-    throw new Error('mixdog remote call timed out.');
+    throw remoteCallTimeoutError();
   };
   const values = await mount(t, shared, { web });
   const toasts = [];

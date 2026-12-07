@@ -13,6 +13,7 @@ import {
 } from 'react';
 import { createPortal } from 'react-dom';
 import { anchoredPanelGeometry, anchoredPanelStyle, paneBounds, rectFrom } from './anchored-panel';
+import { ErrorNotice } from './ErrorNotice';
 import { t } from './i18n';
 import { commitImmediateOverlay, useImmediateOverlayClickGuard } from './immediate-overlay';
 import { useMenuDismiss } from './menu-dismiss';
@@ -192,7 +193,7 @@ export function StudioPriceCheck({
         label,
         'studio-price-popover',
         <>
-          <p className="studio-popover-text">{t("Couldn't check cost. {{reason}}", { reason: error })}</p>
+          <ErrorNotice failed={t("Couldn't check cost")} error={error} className="studio-popover-text" />
           {onRecheck && (
             <button type="button" className="studio-popover-button" onClick={recheck}>
               {t('Check again')}

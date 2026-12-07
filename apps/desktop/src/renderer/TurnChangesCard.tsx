@@ -1,4 +1,4 @@
-import { ArrowUpRight, Check, ChevronDown, FileDiff, Redo2, Undo2, X } from 'lucide-react';
+import { ArrowUpRight, Check, ChevronDown, ChevronRight, FileDiff, Redo2, Undo2, X } from 'lucide-react';
 import {
   createContext,
   memo,
@@ -13,7 +13,9 @@ import {
   useState,
 } from 'react';
 import { t } from './i18n';
-import { caughtNotice, ErrorNotice, type ScreenNotice, screenNoticeProps } from './ErrorNotice';
+import { errorMessageText, type ScreenNotice, screenNoticeProps } from './ErrorNotice';
+import { useMessageUndo } from './message-undo';
+import { turnChangesRefusal } from './turn-changes-refusal';
 import { showDesktopToast, showErrorToast, showNoticeToast } from './desktop-toasts';
 import { resolveAbsoluteLocalPath } from './local-link-resolver';
 import { publishReviewInvalidation } from './review-invalidation';
@@ -27,6 +29,8 @@ import { MarkdownProjectContext } from './MarkdownLink';
 import { transcriptDockInset } from './transcript-list-dock-inset';
 import type { TranscriptRowModel } from './transcript-rows';
 import {
+  decodeTurnEndChanges,
+  fileIdentity,
   invokeTurnChanges,
   REAPPLY_TURN_CHANGES_CAPABILITY,
   REVERT_TURN_CHANGES_CAPABILITY,
@@ -39,6 +43,7 @@ import {
   listedTurnChanges,
   recordedTurnChanges,
   useDrawnTurnChanges,
+  usePendingTurnChanges,
   turnCardHeld,
   useTurnChanges,
   visibleTurnChangeRows,
@@ -47,6 +52,9 @@ import {
   type TurnChangesRef,
   type TurnChangesReply,
   type TurnRecord,
+  type TurnUndoSummary,
+  turnUndoSummary,
+  turnUndoToastText,
 } from './turn-changes-model';
 
 /** What the transcript hands every card: its session, whether that session is
@@ -232,18 +240,130 @@ function FileActionControl({
   }
   const fileBlocked = blockedReason || (file.revertable ? '' : file.reason || '');
   return (
-    <button
-      ref={triggerRef}
-      type="button"
-      className={action.reapply ? 'turn-review-revert turn-changes-reapply' : 'turn-review-revert'}
-      aria-label={action.trigger}
-      data-tooltip={fileBlocked || action.tooltip}
-      disabled={disabled && !pressable}
-      aria-disabled={disabled && pressable ? true : undefined}
-      onClick={() => setConfirmFile(file.path)}
+    <>
+      {action.reapply && <span className="turn-changes-state">{t('Undone')}</span>}
+      <button
+        ref={triggerRef}
+        type="button"
+        className={action.reapply ? 'turn-review-revert turn-changes-reapply' : 'turn-review-revert'}
+        aria-label={action.trigger}
+        data-tooltip={fileBlocked || action.tooltip}
+        disabled={disabled && !pressable}
+        aria-disabled={disabled && pressable ? true : undefined}
+        onClick={() => setConfirmFile(file.path)}
+      >
+        {action.reapply ? <Redo2 size={12} /> : <Undo2 size={12} />}
+      </button>
+    </>
+  );
+}
+
+/** Why a turn's undo and reapply wait on its session; '' when nothing there holds them. */
+function sessionBlockedReason(archived: boolean | undefined, undoLocked: boolean, busy: boolean): string {
+  if (archived) return t('Conversation compacted');
+  if (undoLocked) return t('Unavailable while undoing');
+  return busy ? t('Unavailable while the session is busy') : '';
+}
+
+/** The card's state beside its action: every file undone, or how many of them. */
+function undoneLabel(files: readonly TurnChangesFile[]): string {
+  const undone = files.filter((file) => file.state === 'reverted').length;
+  if (undone === 0) return '';
+  return undone === files.length ? t('Undone') : t('{{count}} undone', { count: undone });
+}
+
+/** One line under the card: an undo or reapply the runtime refused, in the reader's language, with the runtime's own
+ *  text behind details; or why the card waits while a message undo runs. */
+function TurnChangesLine({ notice, onDismiss }: { notice: ScreenNotice; onDismiss(): void }) {
+  const [open, setOpen] = useState(false);
+  const { summary, failed, error } = screenNoticeProps(notice);
+  const raw = error ? errorMessageText(error) : '';
+  return (
+    <div className="turn-changes-line" data-tone="warn" role="alert">
+      <div className="turn-changes-line-row">
+        <span>{summary || failed || raw}</span>
+        {raw && (summary || failed) && (
+          <button type="button" className="turn-changes-line-more" aria-expanded={open} onClick={() => setOpen(!open)}>
+            <ChevronRight size={11} aria-hidden="true" data-open={open} />
+            {t('More details')}
+          </button>
+        )}
+        <button type="button" className="turn-changes-line-close" aria-label={t('Dismiss')} onClick={onDismiss}>
+          <X size={12} aria-hidden="true" />
+        </button>
+      </div>
+      {open && raw && <p className="turn-changes-line-detail">{raw}</p>}
+    </div>
+  );
+}
+
+/** One line under the card after an undo or reapply: what it did, and behind a toggle the files it left alone and what
+ *  undo never covers. */
+function TurnUndoResultLine({ summary, onDismiss }: { summary: TurnUndoSummary; onDismiss(): void }) {
+  const [open, setOpen] = useState(false);
+  const hasDetail = summary.leftAlone.length > 0 || Boolean(summary.snapshotFailed || summary.notCovered);
+  return (
+    <div
+      className="turn-changes-line turn-changes-result"
+      data-tone={summary.tone === 'warn' ? 'warn' : undefined}
+      role="status"
     >
-      {action.reapply ? <Redo2 size={12} /> : <Undo2 size={12} />}
-    </button>
+      <div className="turn-changes-line-row">
+        <span>{summary.text}</span>
+        {hasDetail && (
+          <button type="button" className="turn-changes-line-more" aria-expanded={open} onClick={() => setOpen(!open)}>
+            <ChevronRight size={11} aria-hidden="true" data-open={open} />
+            {summary.leftAlone.length > 0 ? t('Show files') : t('More details')}
+          </button>
+        )}
+        <button type="button" className="turn-changes-line-close" aria-label={t('Dismiss')} onClick={onDismiss}>
+          <X size={12} aria-hidden="true" />
+        </button>
+      </div>
+      {open && summary.snapshotFailed && <p className="turn-changes-result-scope">{summary.snapshotFailed}</p>}
+      {open && summary.leftAlone.length > 0 && (
+        <ul className="turn-changes-result-files">
+          {summary.leftAlone.map((entry) => (
+            <li key={entry.path}>
+              <span className="turn-changes-result-path">{entry.path}</span>
+              <span className="turn-changes-result-reason">{entry.reason}</span>
+              {entry.detail && <span className="turn-changes-result-detail">{entry.detail}</span>}
+            </li>
+          ))}
+        </ul>
+      )}
+      {open && summary.notCovered && <p className="turn-changes-result-scope">{summary.notCovered}</p>}
+    </div>
+  );
+}
+
+/** An undo or reapply's outcome as a toast, where no card shows its line. */
+function showTurnUndoToast(summary: TurnUndoSummary): void {
+  showDesktopToast(turnUndoToastText(summary), summary.tone === 'warn' ? 'warn' : 'success');
+}
+
+/** Whether a whole-turn Undo/Reapply on `read` would mutate any file not currently visible on the turn's card or
+ *  visualize tiles. View-only (`revertable: false`) extra files do not trigger this because turn Undo skips them. */
+function hasUnshownActionableFiles(
+  read: TurnChangesReply,
+  visibleFiles: readonly TurnChangesFile[],
+  excluded: readonly string[] | undefined,
+  fallbackRoot: string
+): boolean {
+  if (read.status !== 'ready') return false;
+  const action = turnActionOf(read);
+  if (!action.enabled) return false;
+  const root = read.root || fallbackRoot;
+  const visible = new Set<string>();
+  for (const file of visibleFiles) visible.add(fileIdentity(root, file.path));
+  if (excluded) {
+    for (const target of excluded) visible.add(fileIdentity(root, target));
+  }
+  return read.files.some(
+    (file) =>
+      file.revertable &&
+      (action.reapply ? file.state === 'reverted' : file.state !== 'reverted') &&
+      !visible.has(fileIdentity(root, file.path))
   );
 }
 
@@ -263,7 +383,7 @@ function turnActionOf({ canUndo, canReapply, reason }: Pick<TurnChangesReply, 'c
     reapply: false,
     enabled: canUndo,
     capability: REVERT_TURN_CHANGES_CAPABILITY,
-    label: t('Undo'),
+    label: t('Action: Undo'),
     tooltip: (canUndo ? '' : reason) || t('Undo the changes from this turn'),
     success: t('Changes undone'),
   } as const;
@@ -275,11 +395,13 @@ function TurnActionButton({
   reason,
   blockedReason,
   pressable = false,
+  readState,
   onMutate,
 }: Pick<TurnChangesReply, 'canUndo' | 'canReapply' | 'reason'> & {
   blockedReason: string;
-  /** The card takes a press on a blocked control (it updates the card): the control still sends it. */
+  /** The card takes a press on a blocked control (it retries a failed/stalled read): the control still sends it. */
   pressable?: boolean;
+  readState?: 'failed' | 'stalled';
   onMutate: MutateChanges;
 }) {
   const action = turnActionOf({ canUndo, canReapply, reason });
@@ -290,6 +412,7 @@ function TurnActionButton({
       className="turn-changes-action"
       disabled={blocked && !pressable}
       aria-disabled={blocked && pressable ? true : undefined}
+      data-read={readState}
       data-tooltip={blockedReason || action.tooltip}
       aria-label={action.label}
       onClick={() => onMutate(action.capability, null, action.success)}
@@ -328,7 +451,11 @@ function TurnChangesFileRow({
   const { base, directory } = splitChangePath(file.path);
   const outside = isAbsolutePath(file.path);
   return (
-    <li className="turn-changes-file" data-reverted={file.state === 'reverted' ? 'true' : 'false'}>
+    <li
+      className="turn-changes-file"
+      data-reverted={file.state === 'reverted' ? 'true' : file.state === 'unknown' ? 'unknown' : 'false'}
+      data-outside-tools={file.outsideTools ? 'true' : undefined}
+    >
       <button
         type="button"
         className="turn-changes-file-main"
@@ -399,10 +526,20 @@ function useTurnChangesMutation({
   const [confirmFile, setConfirmFile] = useState('');
   const [mutating, setMutating] = useState(false);
   const [error, setError] = useState<ScreenNotice>('');
+  const [result, setResult] = useState<TurnUndoSummary | null>(null);
+  // An answer landing after the card that asked is gone (the session switched, the row left) still reaches the user.
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   const mutate = (revision: number, capability: TurnChangesCapability, file: string | null, success: string) => {
     if (mutating || busy) return;
     setMutating(true);
     setError('');
+    setResult(null);
     setConfirmFile('');
     void invokeTurnChanges(capability, [checkpointId, file, revision], sessionId)
       .then((next) => {
@@ -410,24 +547,19 @@ function useTurnChangesMutation({
         // The worktree moved: every Git surface (Source Control, the Changes chip) re-reads.
         window.dispatchEvent(new Event('mixdog:git-changed'));
         publishReviewInvalidation(sessionId);
-        showDesktopToast(success, 'success');
+        const summary = turnUndoSummary(next, capability === REAPPLY_TURN_CHANGES_CAPABILITY, success);
+        if (mounted.current) setResult(summary);
+        else showTurnUndoToast(summary);
       })
       .catch((reason: unknown) => {
         // The runtime refuses a stale revision (another client changed the
         // turn): keep the message and reread, so a retry uses the current one.
-        setError(
-          caughtNotice(
-            reason,
-            capability === REVERT_TURN_CHANGES_CAPABILITY
-              ? t("Couldn't undo these changes.")
-              : t("Couldn't reapply these changes.")
-          )
-        );
+        setError(turnChangesRefusal(reason, capability !== REVERT_TURN_CHANGES_CAPABILITY));
         invalidate();
       })
       .finally(() => setMutating(false));
   };
-  return { confirmFile, setConfirmFile, mutating, error, setError, mutate };
+  return { confirmFile, setConfirmFile, mutating, error, setError, result, setResult, mutate };
 }
 
 /** Ctrl/Cmd+click opens the file; a click opens the diff pane on this turn's
@@ -479,6 +611,7 @@ function TurnChangesCardBody({
   trailing,
   reclosed,
   archived,
+  changes,
   frame,
   visualized,
   visualizedFor,
@@ -489,14 +622,14 @@ function TurnChangesCardBody({
   visualizedFor?: (reply: TurnChangesReply) => readonly string[] | undefined;
 } & TurnChangesRef) {
   const { sessionId } = surface;
+  const undoLocked = useMessageUndo()?.locked === true;
   const running = turnCardHeld(
     { checkpointId, boundary, trailing, reclosed },
     surface.turnRunning,
     surface.trailingCheckpointShown
   );
   const {
-    reply: read,
-    reading,
+    reply: answered,
     error,
     stalled,
     adopt,
@@ -507,27 +640,61 @@ function TurnChangesCardBody({
     boundary,
     enabled: !running,
   });
-  // While the read is out, the row is marked pending: a conversation is revealed once the cards it mounts have their
-  // reads (use-transcript-reveal.ts), so its first frame shows each card as the core lists it. A card mounted in a
-  // shown conversation (a turn's end, a row scrolled into view) displaces nothing the reader is looking at. Until
-  // the read answers, the card is the one the turn's own rows describe (the files its edit and write calls name),
-  // drawn in the row's first frame. The read's card is laid out in its place and measured before it is painted: as
-  // tall as what the row showed, it stays. Of another height (more or fewer files, a wrapped line, a card where none
-  // was drawn, none where one was), it stays too unless rows in view would move for it; then the row goes back to
-  // what it showed, in that same frame, until the row is out of view, the reader scrolls the list back to its end, or
-  // presses the card. A list that follows its end keeps that end where it stands, so there a card of another height
-  // moves every row above it as much as one off the end moves the rows below it: one that only grows (or first
-  // appears) is new content arriving below the reply and is taken, as the end takes any; one that would shrink or go
-  // is kept back.
+  // When `turndone` carries the core's sealed change list (`changes`), frame 1 draws the complete card (including
+  // shell-made changes) and `getTurnChanges` only enables Undo/Reapply in place at the exact same height. Until the
+  // core delivers it (or for legacy turns), frame 1 draws from the turn's edit/write rows; if the read answers with
+  // a different height while the row is in view, the row holds its height (zero shift), applies live Undo/file state
+  // in place so the first press on Undo works, and shows a visible inline update control (in the card header, or in
+  // the turn's footer when no card was drawn) so every changed file is reachable without scrolling.
   const rowsOf = useContext(TurnRowsContext);
   const project = useContext(MarkdownProjectContext) || '';
   const withheld = useContext(TurnCardsWithheldContext);
+  // The turn end the row was first drawn from. The core amends a stored end later (a seal that completed late, an
+  // undo on another device, cleared or evicted history): that is read again, so it lands under the same no-shift
+  // rule as any other read instead of redrawing a row in view.
+  const changesKey = useMemo(() => (changes === undefined ? '' : JSON.stringify(changes)), [changes]);
+  const drawnEnd = useRef<{ key: string; changes: typeof changes } | null>(null);
+  if (!running && drawnEnd.current === null) drawnEnd.current = { key: changesKey, changes };
+  const endSource = drawnEnd.current ? drawnEnd.current.changes : changes;
+  const amended = drawnEnd.current !== null && drawnEnd.current.key !== changesKey;
+  const reread = useRef('');
+  // biome-ignore lint/correctness/useExhaustiveDependencies: invalidate forgets this checkpoint's read, whichever render made it
+  useEffect(() => {
+    if (!amended || reread.current === changesKey) return;
+    reread.current = changesKey;
+    invalidate();
+  }, [amended, changesKey]);
+  const endChanges = useMemo(
+    () => (endSource !== undefined ? decodeTurnEndChanges(checkpointId, endSource, project) : null),
+    [checkpointId, endSource, project]
+  );
+  // The record is gone (its age or the session's budget) while the turn end still tells what the turn changed:
+  // the card stays as the turn's history, with nothing left to undo.
+  const read = useMemo(
+    () =>
+      answered?.status === 'missing' && endChanges
+        ? {
+            ...endChanges,
+            files: endChanges.files.map((entry) => ({ ...entry, revertable: false })),
+            canUndo: false,
+            canReapply: false,
+            reason: t('This turn\u2019s change record is no longer kept.'),
+          }
+        : answered,
+    [answered, endChanges]
+  );
   const records = useRef<TurnChangesReply | null | undefined>(undefined);
-  if (records.current === undefined && !running && rowsOf && (read === null || withheld?.has(checkpointId))) {
+  if (
+    endChanges === null &&
+    records.current === undefined &&
+    !running &&
+    rowsOf &&
+    (read === null || withheld?.has(checkpointId))
+  ) {
     records.current = recordedTurnChanges(rowsOf(), checkpointId, project);
   }
-  const recorded = records.current ?? null;
-  /** The read the row shows; null while it shows the records' card (or none). */
+  const recorded = endChanges ?? records.current ?? null;
+  /** The read the row shows; null while it shows the turn-end / records' card (or none). */
   const [given, setGiven] = useState<TurnChangesReply | null>(() => (withheld?.has(checkpointId) ? null : read));
   /** The read kept back from the row. */
   const [held, setHeld] = useState<TurnChangesReply | null>(() => (withheld?.has(checkpointId) ? read : null));
@@ -571,9 +738,7 @@ function TurnChangesCardBody({
     }
     const previews = previewCount(given ?? recorded);
     const same = height === shownHeight.current && previewCount(read) === previews;
-    const following = seat.current?.closest<HTMLElement>('.transcript')?.dataset.following === 'true';
-    const grows = following && height >= (shownHeight.current ?? 0) && previewCount(read) >= previews;
-    if (shownHeight.current === null || same || grows || !displaces(false)) {
+    if (shownHeight.current === null || same || !displaces(false)) {
       shownHeight.current = height;
       take(read);
     } else {
@@ -597,10 +762,12 @@ function TurnChangesCardBody({
     leftView.observe(row);
     // The reader scrolls the list back to its end: the card changes as the reader's own scroll lands.
     const view = row.closest<HTMLElement>('.transcript');
-    const follows = new MutationObserver(() => {
-      if (view?.dataset.following === 'true' || !displaces(true)) give();
-    });
-    if (view) follows.observe(view, { attributes: true, attributeFilter: ['data-following'] });
+    const follows = view
+      ? new MutationObserver(() => {
+          if (view.dataset.following === 'true' || !displaces(true)) give();
+        })
+      : null;
+    if (view && follows) follows.observe(view, { attributes: true, attributeFilter: ['data-following'] });
     // A row left with no box (its pane hidden) takes one again when the pane returns: where it is then decides.
     const boxed = new ResizeObserver(() => {
       if (!displaces(true)) give();
@@ -608,7 +775,7 @@ function TurnChangesCardBody({
     boxed.observe(row);
     return () => {
       leftView.disconnect();
-      follows.disconnect();
+      follows?.disconnect();
       boxed.disconnect();
     };
   }, [superseded, read, withheld, checkpointId]);
@@ -630,12 +797,14 @@ function TurnChangesCardBody({
   });
   // Old records kept no counts for an outside-root file: the transcript's own
   // edit completes them, as in the session pane and the island.
-  const needsCounts = Boolean(reply?.files.some((file) => file.unmeasured));
+  const needsCounts = Boolean(
+    reply?.files.some((file) => file.unmeasured) || read?.files.some((file) => file.unmeasured)
+  );
   const lane = useSessionLane(sessionId, defaultSessionLaneStore, undefined, needsCounts);
-  const unread = fromRecords && Boolean(error || stalled);
-  // An unread card lists every file itself (`excluded` below), so the preview card beside it draws none of them.
+  const unread = fromRecords && !superseded && Boolean(error || stalled);
+  // Drawn classification never flips on a failed or stalled read: visible previews stay previews.
   useLayoutEffect(() => {
-    if (!running && !trying) drawnCards?.note(sessionId, checkpointId, drawer.current, unread ? null : drawn);
+    if (!running && !trying) drawnCards?.note(sessionId, checkpointId, drawer.current, drawn);
   });
   useLayoutEffect(
     () => () => drawnCards?.release(sessionId, checkpointId, drawer.current),
@@ -643,13 +812,10 @@ function TurnChangesCardBody({
   );
   // A file the turn showed as a visualize card stands as that card, not as a
   // diff; Undo still covers the whole turn from this card (or, when every
-  // file was shown, from the visualize card: TurnChangesUndo). When the
-  // authoritative read failed or stalled, automatic visualize previews cannot
-  // render (they require a ready read), so keep auto-preview candidates listed
-  // here so the artifact and retry control stay reachable.
+  // file was shown, from the visualize card: TurnChangesUndo).
   const excluded = useMemo(
-    () => (reply && reply.status === 'ready' && visualizedFor && !unread ? visualizedFor(reply) : visualized),
-    [reply, visualizedFor, visualized, unread]
+    () => (reply && reply.status === 'ready' && visualizedFor ? visualizedFor(reply) : visualized),
+    [reply, visualizedFor, visualized]
   );
   const countItems = needsCounts ? lane?.items : undefined;
   const listed = useMemo(
@@ -657,65 +823,140 @@ function TurnChangesCardBody({
       reply && reply.status === 'ready' ? listedTurnChanges(reply.files, countItems, excluded, reply.root) : NO_FILES,
     [reply, countItems, excluded]
   );
+  const readExcluded = useMemo(
+    () => (superseded && read.status === 'ready' && visualizedFor ? visualizedFor(read) : visualized),
+    [superseded, read, visualizedFor, visualized]
+  );
+  const readListed = useMemo(
+    () =>
+      superseded && read.status === 'ready'
+        ? listedTurnChanges(read.files, countItems, readExcluded, read.root)
+        : NO_FILES,
+    [superseded, read, countItems, readExcluded]
+  );
+  const readPreviewCount = superseded ? previewCount(read) : 0;
+  const drawnPreviewCount = superseded ? previewCount(drawn) : 0;
+  const needsFooterPill =
+    !running && !trying && superseded && listed.length === 0 && (readListed.length > 0 || readPreviewCount > 0);
+  useLayoutEffect(() => {
+    if (running || trying) return;
+    if (!needsFooterPill || !read) {
+      drawnCards?.notePending(sessionId, checkpointId, drawer.current, null);
+      return;
+    }
+    const label = readListed.length > 0 ? turnChangesTitle(readListed) : t('Previews {{n}}', { n: readPreviewCount });
+    drawnCards?.notePending(sessionId, checkpointId, drawer.current, {
+      label,
+      count: readListed.length,
+      previewCount: readPreviewCount,
+      reveal: () => take(read),
+    });
+  });
+  // Overlay live per-file counts and revert state from a held read onto the drawn rows without changing row count.
+  const displayedListed = useMemo(() => {
+    if (!superseded || !read || read.status !== 'ready' || listed.length === 0) return listed;
+    const root = read.root || reply?.root || '';
+    const byId = new Map<string, TurnChangesFile>();
+    for (const entry of read.files) byId.set(fileIdentity(root, entry.path), entry);
+    return listed.map((entry) => {
+      const live = byId.get(fileIdentity(root, entry.path));
+      if (!live) return entry;
+      return {
+        ...entry,
+        additions: live.additions,
+        deletions: live.deletions,
+        state: live.state,
+        revertable: live.revertable,
+        ...(live.outsideTools ? { outsideTools: true as const } : {}),
+        ...(live.reason ? { reason: live.reason } : { reason: undefined }),
+      };
+    });
+  }, [superseded, read, listed, reply?.root]);
   if (running) return null;
-  const pending = reading ? <span hidden data-transcript-pending="read" /> : null;
   // No card shown, and one that may come: the row is found from here.
   if (!reply || listed.length === 0) {
-    return (
-      <>
-        {pending}
-        {superseded || trying ? <span hidden ref={seat} /> : null}
-      </>
-    );
+    return superseded || trying ? <span hidden ref={seat} /> : null;
   }
 
-  const { revision } = reply;
-  /** The card waits on the reader: a press on it updates it. */
-  const waits = superseded || unread;
-  // Why the card's actions wait, said as it is.
-  const waitingReason = turnChangesWaitingReason(superseded, fromRecords, error, stalled);
+  const actionReply = superseded && read ? read : reply;
+  const { revision } = actionReply;
+  const unshownActionable =
+    superseded && read ? hasUnshownActionableFiles(read, displayedListed, excluded, reply.root) : false;
+  // Why the card's actions wait: while reading/failed/stalled, or for whole-turn Undo/Reapply when a held read
+  // includes actionable files not yet shown on the card (the user must reveal them first or act per-file).
+  const waitingReason = superseded ? '' : turnChangesWaitingReason(false, fromRecords, error, stalled);
   const readState = turnChangesReadState(superseded, unread, error);
-  const blockedReason = archived
-    ? t('Conversation compacted')
-    : surface.busy || mutation.mutating
-      ? t('Unavailable while the session is busy')
-      : waitingReason;
+  const blockedReason =
+    sessionBlockedReason(archived, undoLocked, Boolean(surface.busy || mutation.mutating)) || waitingReason;
+  const turnBlockedReason =
+    blockedReason || (unshownActionable ? turnChangesWaitingReason(true, fromRecords, error, stalled) : '');
+  const undone = undoneLabel(displayedListed);
   const mutate: MutateChanges = (capability, file, success) => mutation.mutate(revision, capability, file, success);
   const activate: ActivateChange = (event, file) => {
-    activateTurnChange(event, file, surface, { checkpointId, boundary }, reply.root, excluded);
+    activateTurnChange(event, file, surface, { checkpointId, boundary }, actionReply.root || reply.root, excluded);
   };
-  /** A press on a card that waits. One the read has superseded takes the read's card, and the press does nothing
-   *  else: it never acts on what the old card listed. One whose read failed or stalled asks again; a press on a
-   *  control that waits for the read does only that. */
-  const press = (event: ReactMouseEvent): void => {
+  /** A press on a card whose read failed or stalled asks again; a press on a disabled control does only that. */
+  const pressUnread = (event: ReactMouseEvent): void => {
     const blocked = (event.target as Element).closest?.('[aria-disabled="true"]');
-    if (superseded || blocked) {
+    if (blocked) {
       event.preventDefault();
       event.stopPropagation();
     }
-    if (superseded) take(read);
-    else invalidate();
+    invalidate();
   };
+  const extraFiles = superseded ? readListed.length - listed.length : 0;
+  const updateLabel =
+    extraFiles > 0
+      ? extraFiles === 1
+        ? t('Show 1 more file')
+        : t('Show {{count}} more files', { count: extraFiles })
+      : readPreviewCount > drawnPreviewCount
+        ? t('Previews {{n}}', { n: readPreviewCount })
+        : t('Refresh');
   const card = (
     <section
       ref={seat}
       className="turn-changes-card"
       aria-label={t('Turn changes')}
-      data-file-count={listed.length}
+      data-file-count={displayedListed.length}
       data-source={fromRecords ? 'records' : undefined}
       data-read={readState}
-      title={waits ? waitingReason : undefined}
-      onClickCapture={waits ? press : undefined}
+      title={
+        unread ? waitingReason : superseded ? turnChangesWaitingReason(true, fromRecords, error, stalled) : undefined
+      }
+      onClickCapture={unread ? pressUnread : undefined}
     >
       <div className="turn-changes-head">
-        <TurnChangesSummary files={listed} activate={activate} />
+        <TurnChangesSummary files={displayedListed} activate={activate} />
         <span className="turn-changes-trail">
+          {undone && <span className="turn-changes-state">{undone}</span>}
+          {superseded && read ? (
+            <button
+              type="button"
+              className="turn-changes-update"
+              data-read="updating"
+              title={turnChangesWaitingReason(true, fromRecords, error, stalled)}
+              onClick={() => take(read)}
+            >
+              {updateLabel}
+            </button>
+          ) : unread ? (
+            <button
+              type="button"
+              className="turn-changes-update"
+              data-read={error ? 'failed' : 'stalled'}
+              title={waitingReason}
+              onClick={() => invalidate()}
+            >
+              {t('Retry')}
+            </button>
+          ) : null}
           <TurnActionButton
-            canUndo={reply.canUndo}
-            canReapply={reply.canReapply}
-            reason={reply.reason}
-            blockedReason={blockedReason}
-            pressable={waits}
+            canUndo={actionReply.canUndo}
+            canReapply={actionReply.canReapply}
+            reason={actionReply.reason}
+            blockedReason={turnBlockedReason}
+            pressable={unread}
             onMutate={mutate}
           />
           <button
@@ -729,15 +970,8 @@ function TurnChangesCardBody({
           </button>
         </span>
       </div>
-      {mutation.error && (
-        <ErrorNotice
-          className="turn-changes-error"
-          {...screenNoticeProps(mutation.error)}
-          onDismiss={() => mutation.setError('')}
-        />
-      )}
       <TurnChangesFileList
-        files={listed}
+        files={displayedListed}
         renderRow={(file) => (
           <TurnChangesFileRow
             key={file.path}
@@ -748,7 +982,7 @@ function TurnChangesCardBody({
                 file={file}
                 confirming={mutation.confirmFile === file.path}
                 blockedReason={blockedReason}
-                pressable={waits}
+                pressable={unread}
                 setConfirmFile={mutation.setConfirmFile}
                 onMutate={mutate}
               />
@@ -756,13 +990,39 @@ function TurnChangesCardBody({
           />
         )}
       />
+      {undoLocked ? (
+        <p className="turn-changes-line" role="status">
+          {t('Unavailable while undoing')}
+        </p>
+      ) : mutation.error ? (
+        <TurnChangesLine notice={mutation.error} onDismiss={() => mutation.setError('')} />
+      ) : (
+        mutation.result && <TurnUndoResultLine summary={mutation.result} onDismiss={() => mutation.setResult(null)} />
+      )}
     </section>
   );
+  return frame ? frame(card) : card;
+}
+
+/** Inline 24px footer button shown inside `.response-footer` when a held read found changed files on a row that
+ *  painted no changes card (e.g. shell-only turn before `turndone.changes` arrives): visible immediately, zero shift. */
+export function TurnChangesFooterPill({ checkpointId }: { checkpointId: string }) {
+  const surface = useContext(TurnChangesContext);
+  const drawnCards = useContext(TurnCardsDrawnContext);
+  const pending = usePendingTurnChanges(drawnCards, surface?.sessionId ?? '', checkpointId);
+  if (!pending) return null;
   return (
-    <>
-      {pending}
-      {frame ? frame(card) : card}
-    </>
+    <button
+      type="button"
+      className="turn-changes-footer-pill"
+      data-read="updating"
+      data-file-count={pending.count}
+      data-preview-count={pending.previewCount || undefined}
+      onClick={pending.reveal}
+    >
+      <FileDiff size={12} aria-hidden="true" />
+      <span>{pending.label}</span>
+    </button>
   );
 }
 
@@ -791,6 +1051,7 @@ export const TurnChangesCard = memo(function TurnChangesCard({
       trailing={turnChanges.trailing}
       reclosed={turnChanges.reclosed}
       archived={turnChanges.archived}
+      changes={turnChanges.changes}
       frame={frame}
       visualized={visualized}
       visualizedFor={visualizedFor}
@@ -826,15 +1087,23 @@ function TurnChangesUndoBody({
   trailing,
   reclosed,
   archived,
+  changes,
   visualized,
 }: { surface: TurnChangesSurface; visualized: readonly string[] } & TurnChangesRef) {
   const { sessionId } = surface;
+  const undoLocked = useMessageUndo()?.locked === true;
   const running = turnCardHeld(
     { checkpointId, boundary, trailing, reclosed },
     surface.turnRunning,
     surface.trailingCheckpointShown
   );
-  const { reply, adopt, invalidate } = useTurnChanges({ sessionId, checkpointId, boundary, enabled: !running });
+  const {
+    reply,
+    error: readError,
+    stalled: readStalled,
+    adopt,
+    invalidate,
+  } = useTurnChanges({ sessionId, checkpointId, boundary, enabled: !running });
   const mutation = useTurnChangesMutation({
     sessionId,
     checkpointId,
@@ -842,30 +1111,73 @@ function TurnChangesUndoBody({
     adopt,
     invalidate,
   });
-  const { error, setError } = mutation;
+  const { error, setError, result, setResult } = mutation;
   useEffect(() => {
     if (!error) return;
     showNoticeToast(error);
     setError('');
   }, [error, setError]);
-  // Drawn with the preview card from the reply the turn's cards stand on: its records' until the changes card
-  // takes the read, when only the read can undo.
+  useEffect(() => {
+    if (!result) return;
+    showTurnUndoToast(result);
+    setResult(null);
+  }, [result, setResult]);
+  // Drawn with the preview card from the reply the turn's cards stand on: its turn-end / records' until the read
+  // answers; once the read answers, its live revision enables Undo without waiting for card expansion.
   const drawnReply = useDrawnTurnChanges(useContext(TurnCardsDrawnContext), sessionId, checkpointId);
-  const shown = drawnReply !== undefined ? drawnReply : reply;
+  const rowsOf = useContext(TurnRowsContext);
+  const project = useContext(MarkdownProjectContext) || '';
+  const endChanges = useMemo(
+    () => (changes !== undefined ? decodeTurnEndChanges(checkpointId, changes, project) : null),
+    [checkpointId, changes, project]
+  );
+  const records = useRef<TurnChangesReply | null | undefined>(undefined);
+  if (
+    endChanges === null &&
+    drawnReply === undefined &&
+    !reply &&
+    records.current === undefined &&
+    rowsOf &&
+    !running &&
+    checkpointId
+  ) {
+    records.current = recordedTurnChanges(rowsOf(), checkpointId, project);
+  }
+  const recordedFallback = endChanges ?? records.current ?? null;
+  const shown = drawnReply !== undefined ? drawnReply : (reply ?? recordedFallback);
   if (running || !shown || shown.status !== 'ready' || !allChangesVisualized(shown.files, visualized, shown.root))
     return null;
-  let blockedReason = '';
-  if (archived) blockedReason = t('Conversation compacted');
-  else if (surface.busy || mutation.mutating) blockedReason = t('Unavailable while the session is busy');
-  else if (shown !== reply) blockedReason = t('Reading this turn\u2019s changes');
+  const actionReply = reply?.status === 'ready' ? reply : shown;
+  const unshownActionable = Boolean(
+    reply?.status === 'ready' && hasUnshownActionableFiles(reply, NO_FILES, visualized, shown.root)
+  );
+  const readUnread = !reply && Boolean(readError || readStalled);
+  const readReason = reply
+    ? unshownActionable
+      ? turnChangesWaitingReason(true, true, readError, readStalled)
+      : ''
+    : readUnread
+      ? turnChangesWaitingReason(false, true, readError, readStalled)
+      : t('Reading this turn\u2019s changes');
+  const blockedReason =
+    sessionBlockedReason(archived, undoLocked, Boolean(surface.busy || mutation.mutating)) || readReason;
+  const undone = undoneLabel(actionReply.files);
   return (
-    <TurnActionButton
-      canUndo={shown.canUndo}
-      canReapply={shown.canReapply}
-      reason={shown.reason}
-      blockedReason={blockedReason}
-      onMutate={(capability, file, success) => mutation.mutate(shown.revision, capability, file, success)}
-    />
+    <>
+      {undone && <span className="turn-changes-state">{undone}</span>}
+      <TurnActionButton
+        canUndo={actionReply.canUndo}
+        canReapply={actionReply.canReapply}
+        reason={actionReply.reason}
+        blockedReason={blockedReason}
+        pressable={readUnread}
+        readState={readUnread ? (readError ? 'failed' : 'stalled') : undefined}
+        onMutate={(capability, file, success) => {
+          if (readUnread) invalidate();
+          else mutation.mutate(actionReply.revision, capability, file, success);
+        }}
+      />
+    </>
   );
 }
 
@@ -889,6 +1201,7 @@ export function TurnChangesUndo({
       trailing={turnChanges.trailing}
       reclosed={turnChanges.reclosed}
       archived={turnChanges.archived}
+      changes={turnChanges.changes}
       visualized={visualized}
     />
   );

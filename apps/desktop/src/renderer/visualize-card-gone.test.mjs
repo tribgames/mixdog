@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import React, { act } from 'react';
+import { flushSync } from 'react-dom';
 import { installTestDom } from './test-support/test-dom.mjs';
 import { TurnChangesContext, TurnRowsContext } from './TurnChangesCard.tsx';
 import {
@@ -14,11 +15,13 @@ import { resetVisualizeCardMemory, visualizeCardGone } from './visualize-card-mo
 import {
   applyVisualizeEvent,
   hydrateVisualizeStates,
+  isVisualizeStatePending,
   isVisualizeStateRehydrating,
   releaseVisualizeSession,
   resetVisualizePanelMemory,
   resyncVisualizeStates,
   setVisualizePanelOnScreen,
+  subscribe,
   useVisualizeState,
 } from './visualize-store.ts';
 
@@ -92,21 +95,26 @@ async function mountCards(t, sessions) {
 const state = (sessionId, tabs, extra = {}) => ({ sessionId, tabs, active: tabs[0]?.id ?? null, ...extra });
 const ONE = (sessionId) => [{ sessionId, items: [openItem('o1', 'v4', TARGET, 10, '실제 CSS 확인')] }];
 
-test('deleted in the same turn: the turn end hands over the record and the tile is absent', async (t) => {
+// The cards here stand on turns the transcript shows ended: each open is its tile from then on, whatever the host
+// records of it later (the record only draws it closed, in its place).
+test('deleted in the same turn: the turn end’s record draws the tile closed, in its place', async (t) => {
   const view = await mountCards(t, ONE('gone-deleted'));
   const open = state('gone-deleted', [tabView('v4', '실제 CSS 확인', TARGET)]);
   await view.send('gone-deleted', { state: open, held: true, heldSince: 5 });
-  assert.deepEqual(view.tiles('gone-deleted'), [], 'no card while the turn runs');
+  assert.deepEqual(
+    view.tiles('gone-deleted'),
+    [['실제 CSS 확인', 'open']],
+    'the tile, before the host applies the end'
+  );
   await view.send('gone-deleted', {
     state: state('gone-deleted', [tabView('v4', '실제 CSS 확인', TARGET, { missing: true })], {
       goneOpens: [{ tab: 'v4', call: 'o1' }],
     }),
   });
-  assert.deepEqual(view.tiles('gone-deleted'), []);
-  assert.equal(view.card('gone-deleted'), null, 'every tile removed: no card');
+  assert.deepEqual(view.tiles('gone-deleted'), [['실제 CSS 확인', 'closed']]);
 });
 
-test('opened and closed in the same turn: the tile is absent', async (t) => {
+test('opened and closed in the same turn: the tile stays, closed', async (t) => {
   const view = await mountCards(t, ONE('gone-closed'));
   await view.send('gone-closed', {
     state: state('gone-closed', [tabView('v4', '실제 CSS 확인', TARGET)]),
@@ -116,8 +124,7 @@ test('opened and closed in the same turn: the tile is absent', async (t) => {
   await view.send('gone-closed', {
     state: state('gone-closed', [], { history: historyOf('x'), goneOpens: [{ tab: 'v4', call: 'o1' }] }),
   });
-  assert.deepEqual(view.tiles('gone-closed'), []);
-  assert.equal(view.card('gone-closed'), null);
+  assert.deepEqual(view.tiles('gone-closed'), [['실제 CSS 확인', 'closed']]);
 });
 
 test('the record outlives the card: a remount, and a fresh renderer that never saw the turn, agree', async (t) => {
@@ -129,11 +136,12 @@ test('the record outlives the card: a remount, and a fresh renderer that never s
     heldSince: 5,
   });
   await view.send('gone-fresh', { state: final });
-  assert.deepEqual(view.tiles('gone-fresh'), []);
+  const closed = [['실제 CSS 확인', 'closed']];
+  assert.deepEqual(view.tiles('gone-fresh'), closed);
   // The user left the conversation and came back: the cards mount again.
   await view.unmount();
   await view.mount();
-  assert.deepEqual(view.tiles('gone-fresh'), [], 'a remounted card');
+  assert.deepEqual(view.tiles('gone-fresh'), closed, 'a remounted card');
   // A restarted window, or a phone connecting after the turn: nothing was seen
   // running; the state read from the host carries the record.
   await view.unmount();
@@ -142,8 +150,7 @@ test('the record outlives the card: a remount, and a fresh renderer that never s
   resetVisualizePanelMemory();
   hydrateVisualizeStates([final]);
   await view.mount();
-  assert.deepEqual(view.tiles('gone-fresh'), [], 'a fresh renderer');
-  assert.equal(view.card('gone-fresh'), null);
+  assert.deepEqual(view.tiles('gone-fresh'), closed, 'a fresh renderer');
 });
 
 test('an earlier turn keeps its tile: the record covers only the turn it was made for', async (t) => {
@@ -151,7 +158,7 @@ test('an earlier turn keeps its tile: the record covers only the turn it was mad
   const view = await mountCards(t, [{ sessionId: 'gone-earlier', items }]);
   // The later turn (10000..11000) lost its tab v2, and also v1, which it reopened by another call.
   await view.send('gone-earlier', {
-    state: state('gone-earlier', [], {
+    state: state('gone-earlier', [tabView('v1', 'Earlier', TARGET)], {
       history: historyOf('x'),
       goneOpens: [
         { tab: 'v1', call: 'later-open' },
@@ -159,7 +166,14 @@ test('an earlier turn keeps its tile: the record covers only the turn it was mad
       ],
     }),
   });
-  assert.deepEqual(view.tiles('gone-earlier'), [['Earlier', 'closed']], 'only the later turn’s tile goes');
+  assert.deepEqual(
+    view.tiles('gone-earlier'),
+    [
+      ['Earlier', 'open'],
+      ['Later', 'closed'],
+    ],
+    'only the later turn’s tile is closed'
+  );
 });
 
 test('adjacent turns on one tab: a record names its own open, never an earlier one a moment before', () => {
@@ -187,7 +201,7 @@ test('a file deleted after its turn ended: the earlier tile stays, whatever happ
   assert.deepEqual(view.tiles('gone-later'), [[name, 'closed']]);
 });
 
-test('sessions are isolated: another session’s records never hide, or bring back, a tile', async (t) => {
+test('sessions are isolated: another session’s records never close, or open, a tile', async (t) => {
   const view = await mountCards(t, [...ONE('iso-a'), ...ONE('iso-b')]);
   // Far more records than any shared cap would hold, all in session A.
   const crowd = Array.from({ length: 600 }, (_, index) => ({ tab: `v${index + 10}`, call: `x${index}` }));
@@ -198,7 +212,7 @@ test('sessions are isolated: another session’s records never hide, or bring ba
     }),
   });
   await view.send('iso-b', { state: state('iso-b', [tabView('v4', '실제 CSS 확인', TARGET)]) });
-  assert.deepEqual(view.tiles('iso-a'), []);
+  assert.deepEqual(view.tiles('iso-a'), [['실제 CSS 확인', 'closed']]);
   assert.deepEqual(
     view.tiles('iso-b'),
     [['실제 CSS 확인', 'open']],
@@ -208,7 +222,7 @@ test('sessions are isolated: another session’s records never hide, or bring ba
   await view.send('iso-b', {
     state: state('iso-b', [tabView('v4', '실제 CSS 확인', TARGET)], { history: historyOf('y') }),
   });
-  assert.deepEqual(view.tiles('iso-a'), []);
+  assert.deepEqual(view.tiles('iso-a'), [['실제 CSS 확인', 'closed']]);
 });
 
 test('ToolVisualizeCards holds agent opens while its turn is still running even before held IPC arrives', async (t) => {
@@ -393,7 +407,7 @@ test('isTrailingTurnTools stops at completed turn boundaries and TrailingTurnKey
   );
 });
 
-test('returning to an evicted session with goneOpens does not flash suppressed cards while rehydrating', async (t) => {
+test('returning to an evicted session with goneOpens draws the same tiles while rehydrating and after', async (t) => {
   resetVisualizeCardMemory();
   resyncVisualizeStates([]);
   resetVisualizePanelMemory();
@@ -434,14 +448,97 @@ test('returning to an evicted session with goneOpens does not flash suppressed c
   enforceRendererCacheBudget(0);
 
   await act(async () => root.render(h(ToolVisualizeCards, { items: [goneOpen, keptOpen], sessionId })));
-  const tiles = () => [...document.querySelectorAll('.transcript-visualize-tile b')].map((n) => n.textContent);
-  assert.deepEqual(tiles(), [], 'neither goneOpens nor evicted tiles flash while rehydration IPC is in flight');
+  const tiles = () =>
+    [...document.querySelectorAll('.transcript-visualize-tile')].map((tile) => [
+      tile.querySelector('b').textContent,
+      tile.dataset.visualizeCard,
+    ]);
+  const removed = ['Removed Tab', 'closed'];
+  assert.deepEqual(
+    tiles(),
+    [removed, ['Kept Tab', 'open']],
+    'while rehydrating: gone opens stay closed, other opens are not prematurely marked closed'
+  );
 
+  const hydrated = new Promise((resolve) => {
+    const off = subscribe(() => {
+      if (isVisualizeStateRehydrating(sessionId)) return;
+      off();
+      resolve();
+    });
+  });
   await act(async () => {
     resolveSnapshot([heavyState]);
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await hydrated;
   });
-  assert.deepEqual(tiles(), ['Kept Tab'], 'only live card renders after rehydration settles');
+  assert.deepEqual(tiles(), [removed, ['Kept Tab', 'open']], 'the same tiles: zero closed-to-open flip');
+});
+
+test('clicking a tile while an evicted session rehydrates waits for state and activates the existing tab instead of reopening a duplicate', async (t) => {
+  resetVisualizeCardMemory();
+  resyncVisualizeStates([]);
+  resetVisualizePanelMemory();
+  const { dom, document, root } = installTestDom(t, {
+    expose: ['HTMLElement', 'Node', 'Event', 'MouseEvent', 'CustomEvent'],
+    rootId: 'root',
+  });
+  let resolveSnapshot;
+  const commands = [];
+  dom.window.mixdogDesktop = {
+    visualizeCommand: async (command) => {
+      commands.push(command);
+    },
+    visualizeState: () =>
+      new Promise((resolve) => {
+        resolveSnapshot = resolve;
+      }),
+  };
+  const sessionId = 'evict-click-no-dup';
+  const keptOpen = openItem('o-kept', 'v2', TARGET, 200, 'Kept Tab');
+  const heavyState = state(sessionId, [
+    {
+      ...tabView('v2', 'Kept Tab', TARGET),
+      panes: [{ kind: 'html', target: TARGET, inline: { kind: 'html', source: `<p>${'c'.repeat(120_000)}</p>` } }],
+    },
+  ]);
+  t.after(() => {
+    act(() => root.unmount());
+    releaseVisualizeSession(sessionId);
+    resetVisualizeCardMemory();
+    resyncVisualizeStates([]);
+    resetVisualizePanelMemory();
+  });
+
+  await act(async () => applyVisualizeEvent({ sessionId, state: heavyState }));
+  enforceRendererCacheBudget(0);
+  assert.equal(isVisualizeStateRehydrating(sessionId), true);
+
+  await act(async () => root.render(h(ToolVisualizeCards, { items: [keptOpen], sessionId })));
+  const tile = document.querySelector('.transcript-visualize-tile');
+  assert.equal(tile?.dataset.visualizeCard, 'open', 'tile is not drawn closed while rehydrating');
+
+  // Click BEFORE rehydration finishes.
+  await act(async () => {
+    tile.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true, cancelable: true }));
+  });
+  assert.deepEqual(commands, [], 'no reopen sent before panel state resolves');
+
+  const hydrated = new Promise((resolve) => {
+    const off = subscribe(() => {
+      if (isVisualizeStateRehydrating(sessionId)) return;
+      off();
+      resolve();
+    });
+  });
+  await act(async () => {
+    resolveSnapshot([heavyState]);
+    await hydrated;
+  });
+  assert.equal(
+    commands.some((cmd) => cmd.action === 'reopen'),
+    false,
+    `never sends reopen for an existing tab (${JSON.stringify(commands)})`
+  );
 });
 
 test('failed rehydration mounts transcript tiles without resetting retries or looping without navigation', async (t) => {
@@ -535,4 +632,299 @@ test('failed rehydration mounts transcript tiles without resetting retries or lo
   });
   assert.equal(calls, 4);
   assert.equal(isVisualizeStateRehydrating(sessionId), false);
+});
+
+test('a failed panel-state reload never draws an existing tab tile as closed and never sends reopen on click while unknown', async (t) => {
+  resetVisualizeCardMemory();
+  resyncVisualizeStates([]);
+  resetVisualizePanelMemory();
+  const flushMicrotasks = async () => {
+    for (let i = 0; i < 8; i += 1) await Promise.resolve();
+  };
+  const { dom, document, root } = installTestDom(t, {
+    expose: ['HTMLElement', 'Node', 'Event', 'MouseEvent', 'CustomEvent'],
+    rootId: 'root',
+  });
+  const sessionId = 'evict-failed-not-closed';
+  const keptOpen = openItem('o-kept', 'v2', TARGET, 200, 'Kept Tab');
+  const heavyState = state(sessionId, [
+    {
+      ...tabView('v2', 'Kept Tab', TARGET),
+      panes: [{ kind: 'html', target: TARGET, inline: { kind: 'html', source: `<p>${'d'.repeat(120_000)}</p>` } }],
+    },
+  ]);
+  const commands = [];
+  let failReload = true;
+  let reloadCalls = 0;
+  dom.window.mixdogDesktop = {
+    visualizeCommand: async (cmd) => {
+      commands.push(cmd);
+    },
+    visualizeState: () => {
+      reloadCalls += 1;
+      if (failReload) return Promise.reject(new Error(`ipc reload failed #${reloadCalls}`));
+      return Promise.resolve([heavyState]);
+    },
+  };
+  t.after(() => {
+    act(() => root.unmount());
+    releaseVisualizeSession(sessionId);
+    resetVisualizeCardMemory();
+    resyncVisualizeStates([]);
+    resetVisualizePanelMemory();
+  });
+
+  await act(async () => applyVisualizeEvent({ sessionId, state: heavyState }));
+  enforceRendererCacheBudget(0);
+
+  // Mount triggers rehydration, which fails.
+  await act(async () => {
+    root.render(h(ToolVisualizeCards, { items: [keptOpen], sessionId }));
+    await flushMicrotasks();
+  });
+  assert.equal(reloadCalls, 1);
+  assert.equal(isVisualizeStateRehydrating(sessionId), false, 'rehydration attempt settled as failed');
+  const tile = document.querySelector('.transcript-visualize-tile');
+  assert.equal(tile?.dataset.visualizeCard, 'open', 'unknown state after failed reload is never drawn as closed');
+  assert.equal(tile?.classList.contains('is-closed'), false, 'tile does not get is-closed styling');
+
+  // Clicking while state reload continues to fail retries the read and NEVER sends `reopen`.
+  await act(async () => {
+    tile.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true, cancelable: true }));
+    await flushMicrotasks();
+  });
+  assert.equal(reloadCalls, 2, 'click retried panel-state reload');
+  assert.deepEqual(commands, [], 'never sends reopen when panel state stays unknown');
+  assert.equal(tile?.dataset.visualizeCard, 'open', 'tile remains not closed while unknown');
+
+  // Once the host recovers, clicking rehydrates the existing tab and focuses it without sending `reopen`.
+  failReload = false;
+  await act(async () => {
+    tile.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true, cancelable: true }));
+    await flushMicrotasks();
+  });
+  assert.equal(reloadCalls, 3);
+  assert.equal(
+    commands.some((cmd) => cmd.action === 'reopen'),
+    false,
+    `never sends reopen for an existing tab (${JSON.stringify(commands)})`
+  );
+  assert.equal(tile?.dataset.visualizeCard, 'open');
+});
+
+test('cold start: before any subscriber starts hydration, an existing tab commits open from render 1 (never closed -> open)', async (t) => {
+  resetVisualizeCardMemory();
+  resyncVisualizeStates([]);
+  resetVisualizePanelMemory();
+  const { dom, document, root } = installTestDom(t, {
+    expose: ['HTMLElement', 'Node', 'Event', 'MouseEvent', 'CustomEvent', 'MutationObserver'],
+    rootId: 'root',
+  });
+  const sessionId = 'cold-start-open';
+  const keptOpen = openItem('o-cold', 'v2', TARGET, 200, 'Cold Tab');
+  const existingState = state(sessionId, [tabView('v2', 'Cold Tab', TARGET)]);
+  let resolveInitial;
+  let hydrateCalls = 0;
+  const commands = [];
+  dom.window.mixdogDesktop = {
+    onVisualizeChanged: () => () => {},
+    visualizeCommand: async (cmd) => {
+      commands.push(cmd);
+    },
+    visualizeState: () => {
+      hydrateCalls += 1;
+      return new Promise((resolve) => {
+        resolveInitial = resolve;
+      });
+    },
+  };
+  t.after(() => {
+    act(() => root.unmount());
+    releaseVisualizeSession(sessionId);
+    resetVisualizeCardMemory();
+    resyncVisualizeStates([]);
+    resetVisualizePanelMemory();
+  });
+
+  // Before any component subscribes or calls connect(): state is unknown, never closed.
+  assert.equal(
+    isVisualizeStatePending(sessionId),
+    true,
+    'cold start reports pending before any subscriber starts hydration'
+  );
+  assert.equal(hydrateCalls, 0, 'hydration has not even started yet');
+
+  // Observe every committed state on the tile from the very first synchronous commit onward.
+  const seenStates = [];
+  const recordTile = () => {
+    const tile = document.querySelector('.transcript-visualize-tile');
+    if (tile) seenStates.push([tile.dataset.visualizeCard, tile.classList.contains('is-closed')]);
+  };
+  const observer = new dom.window.MutationObserver(() => recordTile());
+  observer.observe(document.getElementById('root'), {
+    subtree: true,
+    childList: true,
+    attributes: true,
+    attributeFilter: ['data-visualize-card', 'class'],
+  });
+  t.after(() => observer.disconnect());
+
+  // First commit happens synchronously before passive subscribe effects run connect().
+  flushSync(() => {
+    root.render(h(ToolVisualizeCards, { items: [keptOpen], sessionId }));
+  });
+  recordTile();
+  assert.deepEqual(
+    seenStates[0],
+    ['open', false],
+    'very first commit draws tile as open (unknown), never closed'
+  );
+
+  // Flush effects so useSyncExternalStore subscribes and starts initial visualizeState().
+  await act(async () => {});
+  assert.equal(hydrateCalls, 1, 'subscriber started startup hydration');
+  assert.equal(isVisualizeStatePending(sessionId), true, 'still pending while host answer is in flight');
+  recordTile();
+
+  // Clicking before host answers waits for hydration and never sends reopen.
+  const tile = document.querySelector('.transcript-visualize-tile');
+  await act(async () => {
+    tile.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true, cancelable: true }));
+    resolveInitial([existingState]);
+  });
+  recordTile();
+
+  assert.equal(isVisualizeStatePending(sessionId), false, 'settled after first host answer');
+  assert.ok(
+    seenStates.every(([cardState, isClosed]) => cardState === 'open' && !isClosed),
+    `tile never committed as closed on cold start (${JSON.stringify(seenStates)})`
+  );
+  assert.equal(
+    commands.some((cmd) => cmd.action === 'reopen'),
+    false,
+    `never sends reopen for existing tab on cold start (${JSON.stringify(commands)})`
+  );
+});
+
+test('cold start: a tab that actually is closed transitions to closed only after the first host answer arrives', async (t) => {
+  resetVisualizeCardMemory();
+  resyncVisualizeStates([]);
+  resetVisualizePanelMemory();
+  const { dom, document, root } = installTestDom(t, {
+    expose: ['HTMLElement', 'Node', 'Event', 'MouseEvent', 'CustomEvent'],
+    rootId: 'root',
+  });
+  const sessionId = 'cold-start-closed';
+  const goneOpen = openItem('o-cold-closed', 'v9', TARGET, 200, 'Gone Tab');
+  let resolveInitial;
+  dom.window.mixdogDesktop = {
+    onVisualizeChanged: () => () => {},
+    visualizeCommand: async () => {},
+    visualizeState: () =>
+      new Promise((resolve) => {
+        resolveInitial = resolve;
+      }),
+  };
+  t.after(() => {
+    act(() => root.unmount());
+    releaseVisualizeSession(sessionId);
+    resetVisualizeCardMemory();
+    resyncVisualizeStates([]);
+    resetVisualizePanelMemory();
+  });
+
+  flushSync(() => {
+    root.render(h(ToolVisualizeCards, { items: [goneOpen], sessionId }));
+  });
+  assert.equal(
+    document.querySelector('.transcript-visualize-tile')?.dataset.visualizeCard,
+    'open',
+    'unknown before host answer: not drawn closed on commit 1'
+  );
+  await act(async () => {});
+  assert.equal(
+    document.querySelector('.transcript-visualize-tile')?.dataset.visualizeCard,
+    'open',
+    'still not drawn closed while host read is in flight'
+  );
+  await act(async () => {
+    resolveInitial([]);
+  });
+  assert.equal(isVisualizeStatePending(sessionId), false);
+  assert.equal(
+    document.querySelector('.transcript-visualize-tile')?.dataset.visualizeCard,
+    'closed',
+    'drawn closed only once host confirms no live tab exists'
+  );
+});
+
+test('an unkept live reload keeps the newest card on its placeholder until its own v0 picture exists', async (t) => {
+  const sessionId = 'unkept-card-tile';
+  const item = openItem('o-unkept', 'v1', TARGET, 100, 'Live Page');
+  const { card, send } = await mountCards(t, [{ sessionId, items: [item] }]);
+  const picV1 =
+    'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==';
+  const picV0 =
+    'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGBgAAAABQABpfZFQAAAAABJRU5ErkJggg==';
+
+  // Initially showing kept version 1 with its thumbnail.
+  await send(sessionId, {
+    state: {
+      sessionId,
+      active: 'v1',
+      tabs: [
+        tabView('v1', 'Live Page', TARGET, {
+          revision: 1,
+          version: null,
+          versions: [{ n: 1, at: 1 }],
+          thumbnail: picV1,
+          thumbnailVersion: 1,
+        }),
+      ],
+    },
+  });
+  assert.equal(card(sessionId)?.querySelector('.transcript-visualize-thumb img')?.getAttribute('src'), picV1);
+
+  // Unkept live reload arrives (liveUnkept: true) before its v0 capture finishes: must show placeholder, never v1.
+  await send(sessionId, {
+    state: {
+      sessionId,
+      active: 'v1',
+      tabs: [
+        tabView('v1', 'Live Page', TARGET, {
+          revision: 2,
+          version: null,
+          liveUnkept: true,
+          versions: [{ n: 1, at: 1 }],
+          thumbnail: picV1,
+          thumbnailVersion: 1,
+        }),
+      ],
+    },
+  });
+  assert.equal(
+    card(sessionId)?.querySelector('.transcript-visualize-thumb img'),
+    null,
+    'never shows v1 picture for an unkept live reload'
+  );
+  assert.equal(card(sessionId)?.querySelector('.transcript-visualize-tile')?.dataset.version, undefined);
+
+  // Once the unkept reload gets its own v0 picture, the card shows it.
+  await send(sessionId, {
+    state: {
+      sessionId,
+      active: 'v1',
+      tabs: [
+        tabView('v1', 'Live Page', TARGET, {
+          revision: 2,
+          version: null,
+          liveUnkept: true,
+          versions: [{ n: 1, at: 1 }],
+          thumbnail: picV0,
+          thumbnailVersion: 0,
+        }),
+      ],
+    },
+  });
+  assert.equal(card(sessionId)?.querySelector('.transcript-visualize-thumb img')?.getAttribute('src'), picV0);
 });

@@ -238,7 +238,23 @@ html:is([data-window-material="mica"], [data-mixdog-skin]) .jump-to-latest {
   background: transparent;
 }
 .pane-dock-toggle {
+  position: relative;
   cursor: pointer;
+}
+/* The agent's unseen terminal runs: running (accent) or finished (success). */
+.pane-dock-dot {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--mx-accent);
+  box-shadow: 0 0 0 2px var(--mx-window-band);
+  pointer-events: none;
+}
+.pane-dock-dot.is-finished {
+  background: var(--mx-success);
 }
 .pane-dock-toggle svg.lucide,
 .workspace-tab-new > .workspace-tab-new-mark svg.lucide {

@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 
 import { DESKTOP_IPC, MAIN_BROWSER_PAGE_PREFIX } from '../../shared/contract';
+import { type Leases, userInputReason } from '../host/browser-engine/lease';
 import type { createBrowserAgentBridge } from './agent-bridge';
 import type { createBrowserGuestCdp } from './cdp';
 import type { createBrowserCommandQueue } from './command-queue';
@@ -8,6 +9,9 @@ import type { createBrowserCookieJar } from './cookie-jar';
 import type { createBrowserDisplayTracking } from './display-tracking';
 import type { createBrowserDisplayTextures } from './display-textures';
 import type { createBrowserGuestLifecycle } from './guest-lifecycle';
+import type { BrowserGuestStateStore } from './host-state';
+import { isPageInputControl, pageInputGuard } from './remote-input';
+import { browserLocalInputOptions } from './host-policy';
 import type { BrowserHost } from './host-types';
 import type { createBrowserHostPageIdentity } from './host-page-identity';
 import type { createBrowserHostPresentation } from './host-presentation';
@@ -104,7 +108,12 @@ export function createBrowserRemoteHostMethods(options: {
   remote: Presentation['remote'];
   remoteTabs: Presentation['remoteTabs'];
   display: Display;
-  executeSerialized: CommandQueue['executeSerialized'];
+  sessions: BrowserSessionRegistry;
+  state: BrowserGuestStateStore;
+  queue: Pick<CommandQueue, 'executeSerialized' | 'executeLocal' | 'interruptForLocal'>;
+  /** Present when the core drives the browser through the engine lane: paired-client
+   *  input shares the same page lease takeover as local PC input. */
+  engine?: { isEngineMode(): boolean; leases: Leases };
   /** The finished host, whose own methods these delegate to. */
   host: () => BrowserHost;
 }): Pick<
@@ -119,19 +128,49 @@ export function createBrowserRemoteHostMethods(options: {
       return remote.remoteBrowserStream(owner, streamOptions);
     },
     remoteBrowserControl(sessionId, control) {
+      const owner = browserSessionId(sessionId);
       // Sizing the view is presentation, like the pane's own resize: it neither
       // waits behind nor interrupts an agent command. Tab chrome is the same,
       // as the local pane's tab controls are.
       if (control.type === 'viewport' || isSessionTabControl(control)) {
-        return remote.remoteBrowserControl(browserSessionId(sessionId), control);
+        return remote.remoteBrowserControl(owner, control);
       }
       // A dialog answer takes the pane's own path: bound to the shown
       // document and prompt, and never queued behind the command it blocks.
       if (control.type === 'answer-dialog') return options.host().browserPageControl(sessionId, control);
-      return options.executeSerialized(
-        { action: 'remote_control', session_id: browserSessionId(sessionId) },
-        undefined,
-        () => remote.remoteBrowserControl(browserSessionId(sessionId), control)
+      const guest = options.sessions.currentGuest(owner);
+      if (!guest || guest.isDestroyed()) {
+        return options.queue.executeSerialized({ action: 'remote_control', session_id: owner }, undefined, (signal) =>
+          remote.remoteBrowserControl(owner, control, signal)
+        );
+      }
+      const engine = options.engine?.isEngineMode() ? options.engine.leases : undefined;
+      const pageId = options.state.pageId(guest);
+      const command = { action: 'remote_control', session_id: owner, tab: pageId };
+      if (control.type === 'reload' || control.type === 'stop') {
+        if (engine) engine.onUserInput(pageId, userInputReason(control));
+        else options.queue.interruptForLocal(command);
+        return remote.remoteBrowserControl(owner, control);
+      }
+      if (isPageInputControl(control)) {
+        // Input for a document the page already left must not take the page
+        // from the agent working on the new one.
+        try {
+          pageInputGuard(options.state, options.sessions, owner, guest, control.documentId)();
+        } catch (error) {
+          return Promise.reject(error);
+        }
+      }
+      if (engine) {
+        return engine.executeLocal(pageId, (signal) => remote.remoteBrowserControl(owner, control, signal), {
+          ...browserLocalInputOptions(control),
+          reason: userInputReason(control),
+        });
+      }
+      return options.queue.executeLocal(
+        command,
+        (signal) => remote.remoteBrowserControl(owner, control, signal),
+        browserLocalInputOptions(control)
       );
     },
     remoteTabs: () => remoteTabs.list(),

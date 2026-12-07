@@ -366,14 +366,16 @@ for (const [label, reply, text] of [
   [
     'network',
     { ok: false, status: 0, code: 'network', error: 'ECONNREFUSED' },
-    'Test failed: Could not reach the endpoint: ECONNREFUSED',
+    'Test failed: Could not reach the endpoint.',
   ],
 ]) {
   test(`Send test localizes the ${label} failure`, async (t) => {
     const { host } = await mountForTest(t, reply);
     await act(async () => host.querySelector('.routines-open').click());
     await act(async () => buttonByText('Send test').click());
-    assert.equal(document.querySelector('.webhook-test-result').textContent, text);
+    const result = document.querySelector('.webhook-test-result');
+    assert.equal(result.textContent, text);
+    assert.equal(result.title, reply.error, 'the raw cause stays on the line');
   });
 }
 

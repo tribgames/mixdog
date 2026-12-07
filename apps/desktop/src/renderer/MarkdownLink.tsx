@@ -1,5 +1,5 @@
 import { createContext, isValidElement, useCallback, useContext, useEffect, useState, type ReactNode } from 'react';
-import { showDesktopToast, showErrorToast } from './desktop-toasts';
+import { showErrorToast, showLocalizedErrorToast } from './desktop-toasts';
 import { LinkKindIcon } from './link-kind-icon';
 import { errorMessageText } from './ErrorNotice';
 import { t } from './i18n';
@@ -459,7 +459,9 @@ function useLocalLinkTarget(target: string, verify = false): LocalLinkTarget {
       // arrives as a self-contained document for a sandboxed frame instead.
       const pageSource = window.mixdogDesktop?.localPageSource;
       if (!directory && pageLink && pageSource) {
-        openSandboxedPagePreview(await pageSource(project, file, accessToken), file);
+        const result = await pageSource(project, file, accessToken);
+        if (typeof result === 'string') openSandboxedPagePreview(result, file);
+        else openSandboxedPagePreview(result.html, file, result.resourceFailures);
         return;
       }
       if (openFolder && !accessToken) {
@@ -741,7 +743,7 @@ export function MarkdownLink({
     // A paired phone has no hover for the reason (a secret, a missing file):
     // a tap says it instead.
     const explain =
-      link.missingReason && isRemoteHostRenderer() ? () => showDesktopToast(link.missingReason, 'error') : undefined;
+      link.missingReason && isRemoteHostRenderer() ? () => showLocalizedErrorToast(link.missingReason) : undefined;
     return link.missing ? (
       // biome-ignore lint/a11y/useKeyWithClickEvents lint/a11y/noStaticElementInteractions: the tap only repeats the tooltip for touch surfaces; the text itself is no control.
       <span

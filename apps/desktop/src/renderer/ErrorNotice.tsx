@@ -2,7 +2,7 @@ import { AlertCircle, ChevronDown, ExternalLink, RotateCcw, X } from 'lucide-rea
 import { type ReactNode, useState } from 'react';
 // @ts-expect-error Shared runtime module is plain ESM.
 import { describeError, safeErrorDetails } from '../../../../packages/protocol-client/src/rows/error-presentation.mjs';
-import { codedErrorCode, displayErrorMessage, withoutErrorTrailer } from '../shared/coded-error';
+import { displayErrorMessage, withoutErrorTrailer } from '../shared/coded-error';
 import { t } from './i18n';
 import {
   localizeDreaminaCreditLimitError,
@@ -10,6 +10,7 @@ import {
   localizeErrorRecovery,
   localizeToolSurfaceError,
 } from './error-notice-copy';
+import { classifyGeneralError, localizeCodedError } from './localized-error';
 import { localizeOAuthFailure } from './oauth-failure-copy';
 import { WordedError } from './worded-error';
 
@@ -33,9 +34,14 @@ export function errorMessageText(reason: unknown): string {
  *  sentence with the raw cause behind details, or (no sentence) a raw failure
  *  that heads with the copy for its type, or with `failed` (the action that
  *  failed) when its type is unknown. */
-export type ScreenNotice = string | { summary?: string; failed?: string; error: unknown };
+export type ScreenNotice = string | { summary?: string; recovery?: string; failed?: string; error: unknown };
 
-export function screenNoticeProps(notice: ScreenNotice): { summary?: string; failed?: string; error?: unknown } {
+export function screenNoticeProps(notice: ScreenNotice): {
+  summary?: string;
+  recovery?: string;
+  failed?: string;
+  error?: unknown;
+} {
   return typeof notice === 'string' ? { summary: notice } : notice;
 }
 
@@ -52,10 +58,13 @@ export function rawNotice(error: unknown): ScreenNotice {
 export { WordedError };
 
 /** A caught failure as a notice: a WordedError's sentence, else the raw
- *  failure, headed by `failed` when its type is unknown. */
+ *  failure, headed by `failed` when its type is unknown; an unknown type with
+ *  no `failed` reads its own text as it is. */
 export function caughtNotice(reason: unknown, failed?: string): ScreenNotice {
   if (reason instanceof WordedError) return reason.message;
-  return reason ? { error: reason, ...(failed ? { failed } : {}) } : '';
+  if (!reason) return '';
+  if (!failed && !errorWording(reason)) return errorMessageText(reason) || { error: reason };
+  return { error: reason, ...(failed ? { failed } : {}) };
 }
 
 /** A failure as one line, for a surface with no details to expand. */
@@ -70,6 +79,9 @@ export function errorSummary(reason: unknown): string {
 
 /** A classified failure's line in the UI language; '' for an unclassified one. */
 export function errorWording(reason: unknown): string {
+  if (reason instanceof WordedError) return reason.message;
+  const coded = localizeCodedError(reason);
+  if (coded) return coded;
   const { kind, summary, details } = describeError(withoutErrorTrailer(reason));
   const creditLimit = localizeDreaminaCreditLimitError(details);
   const localized =
@@ -77,7 +89,8 @@ export function errorWording(reason: unknown): string {
     localizeOAuthFailure(details)?.summary ??
     (creditLimit ? `${creditLimit.summary} ${creditLimit.recovery}` : undefined);
   if (localized) return localized;
-  return kind === 'unknown' ? '' : localizeErrorCopy(summary);
+  if (kind !== 'unknown') return localizeErrorCopy(summary);
+  return classifyGeneralError(reason);
 }
 
 // Google answers an account check with a one-time verification link buried in
@@ -129,7 +142,8 @@ export function ErrorNotice({
   retryDisabled?: boolean;
   onDismiss?: () => void;
   action?: ReactNode;
-  role?: 'alert' | 'status';
+  /** `none` where the caller announces the notice through a live region of its own. */
+  role?: 'alert' | 'status' | 'none';
 }) {
   const reasons = noticeReasons(error, errors);
   const [open, setOpen] = useState(false);
@@ -231,7 +245,13 @@ function presentReasons(
   failed?: string,
   provider?: string
 ) {
-  const latest = describeError(reasons.at(-1));
+  const latestReason = reasons.at(-1);
+  if (latestReason instanceof WordedError) {
+    const summary = summaryOverride || latestReason.message;
+    const recovery = recoveryOverride ?? '';
+    return { summary, recovery, details: [], hasDetails: false, severity: undefined };
+  }
+  const latest = describeError(latestReason);
   // The fixed tool-surface overflow carries its own sizes and remedy: shown as
   // written, in the UI language, never as a generic "too large".
   const toolSurface = localizeToolSurfaceError(latest.details);
@@ -239,23 +259,25 @@ function presentReasons(
   const oauthFailure = localizeOAuthFailure(latest.details);
   // A Dreamina per-run credit limit refusal states its limit and remedy in the UI language.
   const dreaminaCreditLimit = localizeDreaminaCreditLimitError(latest.details);
-  // A coded refusal from the app's own host (room, schedule, file…) is worded for the user.
-  const refusal = codedErrorCode(reasons.at(-1)) ? errorMessageText(reasons.at(-1)) : '';
+  // A coded refusal from the app's own host (room, schedule, file, MCP…) is localized by its code.
+  const refusal = localizeCodedError(reasons.at(-1));
   const headline = summaryOverride || refusal;
-  const failedAction = latest.kind === 'unknown' ? failed : '';
+  const general = !headline && latest.kind === 'unknown' ? classifyGeneralError(reasons.at(-1)) : '';
+  const failedAction = latest.kind === 'unknown' && !general ? failed : '';
   const named = provider ? PROVIDER_NAMED_SUMMARY[latest.kind]?.(provider) : '';
   const summary =
     headline ||
     toolSurface?.summary ||
     oauthFailure?.summary ||
     dreaminaCreditLimit?.summary ||
+    general ||
     failedAction ||
     named ||
     localizeErrorCopy(latest.summary);
   const recovery =
     recoveryOverride !== undefined
       ? recoveryOverride
-      : headline
+      : headline || general
         ? ''
         : toolSurface?.recovery ||
           oauthFailure?.recovery ||
@@ -270,7 +292,7 @@ function presentReasons(
     .filter(Boolean);
   // A caller's own headline, or a type whose body explains more than its headline.
   const explains = Boolean(
-    headline || toolSurface || oauthFailure || failedAction || (!dreaminaCreditLimit && latest.showDetails)
+    headline || general || toolSurface || oauthFailure || failedAction || (!dreaminaCreditLimit && latest.showDetails)
   );
   const hasDetails = explains && (details.length > 1 || Boolean(details[0] && details[0] !== summary));
   // Only a classified failure knows whether retrying helps; others keep their role's mark.
@@ -305,6 +327,7 @@ function NoticeDetails({ details, total }: { details: readonly string[]; total: 
 export function ErrorMarker({
   label,
   errors,
+  summary: summaryOverride,
   severity,
   expandable = true,
   className = '',
@@ -312,6 +335,8 @@ export function ErrorMarker({
   /** Past-tense line naming the failure, with any value it carries. */
   label: string;
   errors: readonly unknown[];
+  /** Coded summary override so superseded failures match their active notice copy. */
+  summary?: string;
   /** Set for a stop still in force; an older failure stays muted. */
   severity?: 'action' | 'transient';
   expandable?: boolean;
@@ -320,7 +345,7 @@ export function ErrorMarker({
   const reasons = noticeReasons(undefined, errors);
   const [open, setOpen] = useState(false);
   if (!reasons.length) return null;
-  const { summary, recovery, details, hasDetails } = presentReasons(reasons);
+  const { summary, recovery, details, hasDetails } = presentReasons(reasons, summaryOverride);
   return (
     <section
       className={`error-notice error-marker ${className}`}
@@ -353,6 +378,23 @@ export function ErrorMarker({
         </>
       )}
     </section>
+  );
+}
+
+export function NoticeDetailDisclosure({ details, total }: { details: readonly string[]; total?: number }) {
+  const [open, setOpen] = useState(false);
+  const items = details.filter(Boolean);
+  if (!items.length) return null;
+  return (
+    <div className="notice-detail-disclosure">
+      <div className="error-notice-actions">
+        <button type="button" aria-expanded={open} onClick={() => setOpen((value) => !value)}>
+          <ChevronDown size={12} aria-hidden="true" data-open={open} />
+          {t('Show details')}
+        </button>
+      </div>
+      {open && <NoticeDetails details={items} total={total ?? items.length} />}
+    </div>
   );
 }
 

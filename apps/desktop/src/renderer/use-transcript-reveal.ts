@@ -8,9 +8,8 @@ import { transcriptScrollPosition } from './use-transcript-follow';
 // The island slot easing its height: a transition, which ends by itself. A slot that keeps room for a segment still
 // reading (`data-reserved`) is not waited for: the read is the core's to answer, and may never be.
 const DOCK_MOTION = '.composer-island-slot[data-motion]';
-const ROW_PENDING = '[data-transcript-pending]';
-// A turn's changes read (TurnChangesCard.tsx), which the phone does not wait on: the row draws its card from the turn's
-// own records in its first frame.
+// A turn's changes read never blocks session reveal (desktop or phone): frame 1 draws from `turndone.changes` or the
+// turn's own records, and a late read never resizes or swaps a visible row.
 const BODY_PENDING = '[data-transcript-pending]:not([data-transcript-pending="read"])';
 const ROW = '.transcript-virtual-row';
 // A reply still streaming: its box and what it parses change for as long as it streams, and are never waited for.
@@ -37,9 +36,9 @@ function chromeUnsettled(scope: Element | null | undefined, entry: boolean): boo
   return false;
 }
 
-/** Whether a visible row (or a marker outside any row) under `root` that is not streaming still holds a pending body or card. */
-function settlingPending(root: Element, visibleRows: ReadonlySet<HTMLElement>, selector = ROW_PENDING): boolean {
-  for (const marker of root.querySelectorAll(selector)) {
+/** Whether a visible row (or a marker outside any row) under `root` that is not streaming still holds a pending body. */
+function settlingPending(root: Element, visibleRows: ReadonlySet<HTMLElement>): boolean {
+  for (const marker of root.querySelectorAll(BODY_PENDING)) {
     const row = marker.closest<HTMLElement>(ROW);
     if (row) {
       if (!visibleRows.has(row)) continue;
@@ -62,11 +61,10 @@ const notAsking = () => false;
  * exactly the extents the list gave them, else in the first frame they
  * agree across two samples. What is waited for is work that ends by itself
  * inside the renderer, from data it holds: a body parsed (or failed, which
- * shows its text), a module loaded, a motion ended, the fonts; and the one
- * read of the core whose answer sizes a mounted row, a turn's changes read
- * (TurnChangesCard.tsx), which an eager reveal does not wait on. No elapsed
- * time presents a view. No scroll is
- * written here.
+ * shows its text), a module loaded, a motion ended, the fonts. Neither a
+ * turn's changes read nor the visualize panel's state is waited on: each
+ * turn's cards are drawn from its own record on frame 1, and late reads never
+ * move visible rows. No elapsed time presents a view. No scroll is written here.
  */
 export function useTranscriptReveal({
   identity,
@@ -99,7 +97,7 @@ export function useTranscriptReveal({
   enabled: boolean;
   draft: boolean;
   /** The phone: reveal in the first frame the rows in view hold their content (no pending body) at the extents
-   *  the list gave them, without waiting on a changes read, dock chrome or a stable frame. */
+   *  the list gave them, without waiting on dock chrome or a stable frame. */
   eager?: boolean;
   viewport: RefObject<HTMLDivElement | null>;
   content: RefObject<HTMLDivElement | null>;
@@ -181,7 +179,7 @@ export function useTranscriptReveal({
         if (row.querySelector(STREAMING)) return;
         signature.push(Number(row.dataset.index), start, end);
       });
-      const rowsPending = settlingPending(space, visibleRowSet, eager ? BODY_PENDING : ROW_PENDING);
+      const rowsPending = settlingPending(space, visibleRowSet);
       return {
         position,
         visible,

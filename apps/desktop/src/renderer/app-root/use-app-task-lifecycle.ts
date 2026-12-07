@@ -4,7 +4,7 @@ import type { DesktopModelSelection, DesktopWorkflowState, SessionSnapshot } fro
 import { sessionDisplayTitle } from '../session-display-title';
 import type { NavigationSelection, WorkspaceTab } from '../navigation';
 import { canSplitPaneSize, type PaneLeaf } from '../pane-layout';
-import type { usePaneWorkspace } from '../pane-workspace-state';
+import { sessionOpenReplaceKey, type usePaneWorkspace } from '../pane-workspace-state';
 import { defaultSessionLaneStore } from '../session-lane-store';
 import { t } from '../i18n';
 import { asRecord, displayProject, navigationKey, newDraftSelection } from '../text-format';
@@ -24,6 +24,8 @@ import { paneSize } from './workspace-targets';
 import { setBranchIntent } from '../worktree-branch-model';
 import { NEW_TASK_IN_WORKTREE_EVENT, type NewTaskInWorktreeDetail } from '../worktree-session-events';
 import { recordNavigationVisit, type NavigationHistory } from '../navigation-history';
+import { PANE_SPLIT_SHORTCUT } from '../app-workspace-shortcuts';
+import { modalDialogPresented } from '../surface-input-focus';
 
 export const LAST_SESSION_KEY = 'mixdog.desktop-last-session.v1';
 
@@ -165,6 +167,7 @@ export function useAppTaskLifecycle({
   const [tabs, setTabs] = useState<WorkspaceTab[]>([]);
 
   const {
+    now: paneNow,
     openInFocused: openSelectionInFocusedPane,
     promoteInLeaf: promoteSelectionInLeaf,
     splitFocused: splitFocusedPane,
@@ -206,11 +209,15 @@ export function useAppTaskLifecycle({
       viewedSessionRef.current = nextSelection.kind === 'session' ? nextSelection.id : '';
       unreadViewedSessionRef.current = viewedSessionRef.current;
       setSelection(nextSelection);
-      openSelectionInFocusedPane(nextSelection, replaceKey);
-      registerWorkspaceSelection(nextSelection, title, replaceKey);
+      const singleKey = replaceKey ? '' : sessionOpenReplaceKey(paneNow, nextSelection);
+      const placeKey = replaceKey || singleKey;
+      // Single tab replaces the pane's conversation even from behind another tab, and shows what was opened.
+      openSelectionInFocusedPane(nextSelection, placeKey, { front: Boolean(singleKey) });
+      registerWorkspaceSelection(nextSelection, title, placeKey);
     },
     [
       navigationHistory,
+      paneNow,
       openSelectionInFocusedPane,
       registerWorkspaceSelection,
       selectionRef,
@@ -222,7 +229,9 @@ export function useAppTaskLifecycle({
 
   useEffect(() => {
     const onPaneSplitKey = (event: globalThis.KeyboardEvent) => {
-      if (!(event.ctrlKey || event.metaKey) || event.key !== '\\') return;
+      if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
+      if (!PANE_SPLIT_SHORTCUT.matches(event)) return;
+      if (modalDialogPresented()) return;
       event.preventDefault();
       const fresh = newDraftSelection();
       const direction = event.shiftKey ? 'column' : 'row';

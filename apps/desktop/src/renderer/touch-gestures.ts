@@ -276,8 +276,12 @@ function ownsHorizontalDrag(win: Window, start: Element): boolean {
 const declaresRest = (win: Window, element: Element): boolean =>
   win.getComputedStyle(element).getPropertyValue('--mx-drawer-open-transform').trim() !== '';
 const LIVE_PAINT_ATTRIBUTE = 'data-drawer-live';
+const DRAG_OPTIONS: AddEventListenerOptions = { capture: true, passive: true };
 interface Drag {
   id: number;
+  /** Where the touch began. Its later events are dispatched here even once a
+   *  render has taken it out of the document, where no document listener sees them. */
+  target: Element;
   x: number;
   y: number;
   /** Both null until a swipe with every drawer closed shows its direction. */
@@ -422,11 +426,25 @@ export function installEdgeSwipe(
     const id = drag.id;
     return Array.from(event.changedTouches).find((touch) => touch.identifier === id);
   };
-  const onDown = (event: TouchEvent): void => {
-    // A second finger ends the drag: the sheet goes back where it started.
-    const previous = drag;
+  const follow = (current: Drag): void => {
+    for (const [type, listener] of dragListeners) current.target.addEventListener(type, listener, DRAG_OPTIONS);
+  };
+  const release = (): Drag | null => {
+    const current = drag;
     drag = null;
-    if (previous?.locked && isBound(previous)) settle(previous, previous.base === 1);
+    if (current) {
+      for (const [type, listener] of dragListeners) current.target.removeEventListener(type, listener, DRAG_OPTIONS);
+    }
+    return current;
+  };
+  /** The drag ends with no release of its own: the sheet goes back where it started. */
+  const abandon = (): void => {
+    const current = release();
+    if (current?.locked && isBound(current)) settle(current, current.base === 1);
+  };
+  const onDown = (event: TouchEvent): void => {
+    // A second finger ends the drag.
+    abandon();
     const touch = event.touches[0];
     if (!touch || event.touches.length > 1) return;
     if (!doc.documentElement.hasAttribute(PHONE_MARKER)) return;
@@ -440,6 +458,7 @@ export function installEdgeSwipe(
     clearLivePaint();
     drag = {
       id: touch.identifier,
+      target: start,
       x: touch.clientX,
       y: touch.clientY,
       drawer: picked.drawer,
@@ -451,6 +470,7 @@ export function installEdgeSwipe(
       position: picked.base,
       samples: [{ v: touch.clientX, t: now() }],
     };
+    follow(drag);
   };
   const onMove = (event: TouchEvent): void => {
     const touch = tracked(event);
@@ -467,7 +487,7 @@ export function installEdgeSwipe(
         bind(current, dx) &&
         (current.base === 0 ? dx * sign(current.drawer) > 0 : dx * sign(current.drawer) < 0);
       if (!toward) {
-        drag = null;
+        release();
         return;
       }
       current.locked = true;
@@ -482,35 +502,49 @@ export function installEdgeSwipe(
     const current = drag;
     const touch = tracked(event);
     if (!current || !touch) return;
-    drag = null;
+    release();
     if (!current.locked || !isBound(current)) return;
     // The release is a sample too: a finger held still has no speed left.
     pushSample(current.samples, touch.clientX, now());
     const speed = velocityOf(current.samples) * sign(current.drawer);
     settle(current, Math.abs(speed) >= FLING_PX_PER_MS ? speed > 0 : current.position > 0.5);
   };
-  // The platform took the gesture (its back swipe): put the sheet back.
+  // The platform took the gesture (its back swipe).
   const onCancel = (event: TouchEvent): void => {
-    const current = drag;
-    if (!current || !tracked(event)) return;
-    drag = null;
-    if (current.locked && isBound(current)) settle(current, current.base === 1);
+    if (tracked(event)) abandon();
+  };
+  // Locked or backgrounded mid-drag, a page may get no touch end at all.
+  const onVisibility = (): void => {
+    if (doc.visibilityState === 'hidden') abandon();
   };
 
-  const listeners: Array<[string, EventListener]> = [
-    ['touchstart', onDown as EventListener],
-    ['touchmove', onMove as EventListener],
-    ['touchend', onUp as EventListener],
-    ['touchcancel', onCancel as EventListener],
+  // WebKit may send a detached node's touch events to the document element
+  // instead (bug 203232), so the drag listens on both; each event counts once.
+  const handled = new WeakSet<Event>();
+  const once =
+    (handler: (event: TouchEvent) => void): EventListener =>
+    (event) => {
+      if (handled.has(event)) return;
+      handled.add(event);
+      handler(event as TouchEvent);
+    };
+  const dragListeners: Array<[string, EventListener]> = [
+    ['touchmove', once(onMove)],
+    ['touchend', once(onUp)],
+    ['touchcancel', once(onCancel)],
   ];
-  for (const [type, listener] of listeners) doc.addEventListener(type, listener, { capture: true, passive: true });
+  doc.addEventListener('touchstart', onDown as EventListener, DRAG_OPTIONS);
+  for (const [type, listener] of dragListeners) doc.addEventListener(type, listener, DRAG_OPTIONS);
+  doc.addEventListener('visibilitychange', onVisibility);
   doc.addEventListener(DRAWER_COMMITTED_EVENT, onCommitted);
   return () => {
     doc.removeEventListener(DRAWER_COMMITTED_EVENT, onCommitted);
+    doc.removeEventListener('visibilitychange', onVisibility);
     win.clearTimeout(settleTimer);
-    drag = null;
+    release();
     clearLivePaint();
-    for (const [type, listener] of listeners) doc.removeEventListener(type, listener, { capture: true });
+    doc.removeEventListener('touchstart', onDown as EventListener, DRAG_OPTIONS);
+    for (const [type, listener] of dragListeners) doc.removeEventListener(type, listener, DRAG_OPTIONS);
   };
 }
 // ── Flick to dismiss the keyboard ───────────────────────────────────────────

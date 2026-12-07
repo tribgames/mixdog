@@ -1,7 +1,8 @@
 // Presentational pieces of the composer: the three palettes, attachment
 // chips, the dictation overlay and the mic/send discs. State stays in the
 // composer hooks; these only paint what they are handed.
-import { ArrowUp, Mic, X } from 'lucide-react';
+import { ArrowUp, Clock, Mic, X } from 'lucide-react';
+import type { SendWay } from './composer-send-way';
 import React, { useEffect, useRef, type CSSProperties, type MutableRefObject, type RefObject } from 'react';
 import { composerAttachmentSource } from './attachment-menu';
 import { AttachmentCard, composerCardKind, composerCardMeta } from './attachment-card';
@@ -348,6 +349,9 @@ export function AttachmentChips({
             name={attachment.name}
             imageUrl={image ? `data:${attachment.mimeType};base64,${attachment.data}` : undefined}
             content={image ? undefined : attachment.data}
+            contentDigest={
+              attachment.contentDigest?.of === attachment.data ? attachment.contentDigest.sha256 : undefined
+            }
             meta={composerCardMeta(attachment)}
             menu={menuProps(composerAttachmentSource(attachment))}
             onOpen={
@@ -519,11 +523,14 @@ export const SendButton = React.memo(function SendButton({
   hasConversation,
   dictationState,
   sendable,
+  way = null,
   onStop,
   onStopDictationAndSend,
 }: {
   stopOnly: boolean;
   voiceSend: boolean;
+  /** While a turn runs: the way the disc sends (into the turn, or after it), shown by its label and glyph. */
+  way?: SendWay | null;
   submitting: boolean;
   transitioning: boolean;
   hasConversation: boolean;
@@ -543,12 +550,17 @@ export const SendButton = React.memo(function SendButton({
   if (stopOnly) label = t('Stop generation');
   else if (voiceSend) label = t('Stop dictation and send');
   else if (submitting) label = hasConversation ? t('Sending message') : t('Starting session');
+  else if (way === 'later') label = t('Run after this task');
+  else if (way === 'now') label = t('Insert now');
   let tooltip = t('Send · Enter');
   if (stopOnly) tooltip = t('Stop');
   else if (voiceSend) tooltip = t('Stop and send');
+  else if (way === 'later') tooltip = t('Run after this task · Enter');
+  else if (way === 'now') tooltip = t('Insert now · Enter');
   let glyph = <ArrowUp size={16} />;
   if (stopOnly) glyph = <MxIcon name="stop" size={16} />;
   else if (submitting) glyph = <ProgressSpinner className="composer-mic-spinner" size={16} />;
+  else if (way === 'later') glyph = <Clock size={16} />;
   return (
     <button
       type={stopOnly || voiceSend ? 'button' : 'submit'}

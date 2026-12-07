@@ -10,6 +10,7 @@ import { record } from '../record-utils';
 import { useMobileBack } from '../mobile-back';
 import { acquireTitleBarDim } from '../titlebar-dim';
 import { errorMessage } from '../editor-pane-session-errors';
+import { ErrorNotice, WordedError } from '../ErrorNotice';
 import { pairRecord, pairRows, type PairRow } from './pair-list-rows';
 import {
   blockedModelHeader,
@@ -139,7 +140,7 @@ export function CustomModelEditor({
   // Top-level patch and reasoning patch; a null value means "reset".
   const [patch, setPatch] = useState<Patch>({});
   const [reasoning, setReasoning] = useState<Patch>({});
-  const [error, setError] = useState('');
+  const [error, setError] = useState<unknown>(null);
   const [saving, setSaving] = useState(false);
   const storedBody = requestBodyText(ov.requestBody);
   const storedHeaders = pairRows(ov.requestHeaders);
@@ -274,7 +275,7 @@ export function CustomModelEditor({
       storedHeaders,
     });
     if ('error' in built) {
-      setError(built.error);
+      setError(new WordedError(built.error));
       return;
     }
     const out = built.out;
@@ -295,7 +296,7 @@ export function CustomModelEditor({
       onSaved?.(record(saved));
       onClose();
     } catch (reason) {
-      setError(errorMessage(reason));
+      setError(reason);
       setSaving(false);
     }
   };
@@ -443,13 +444,7 @@ export function CustomModelEditor({
               }}
             />
           </RequestOptionsSection>
-          <div aria-live="polite">
-            {error && (
-              <p className="settings-error" role="alert">
-                {error}
-              </p>
-            )}
-          </div>
+          <div aria-live="polite">{error ? <ErrorNotice error={error} /> : null}</div>
         </div>
         <footer>
           <button type="button" className="secondary" disabled={saving} onClick={close}>

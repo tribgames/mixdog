@@ -1,7 +1,6 @@
 // The one line on the composer's top edge: why Generate cannot run (a missing input, the models still
 // loading, no provider, a Dreamina price over its limit) or what went wrong in the Studio pane.
 import { AlertCircle, X } from 'lucide-react';
-import { codedErrorCode } from '../shared/coded-error';
 import { errorMessageText, errorSummary, errorWording, type ScreenNotice } from './ErrorNotice';
 import { t } from './i18n';
 import { studioWayMissing } from './studio-attachments';
@@ -54,16 +53,11 @@ export function StudioNoticeLine({ notice }: { notice: StudioNotice }) {
   );
 }
 
-/** A screen notice as one line: its sentence, a coded refusal as written, else the failure's headline. */
+/** A screen notice as one line: its sentence, a coded/classified headline, else the failure's fallback. */
 export function studioNoticeText(notice: ScreenNotice): { text: string; details?: string } {
   if (typeof notice === 'string') return { text: notice };
   const raw = errorMessageText(notice.error);
-  const text =
-    notice.summary ||
-    (codedErrorCode(notice.error) ? raw : '') ||
-    errorWording(notice.error) ||
-    notice.failed ||
-    errorSummary(notice.error);
+  const text = notice.summary || errorWording(notice.error) || notice.failed || errorSummary(notice.error);
   return raw && raw !== text ? { text, details: raw } : { text };
 }
 

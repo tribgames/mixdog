@@ -1,6 +1,6 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from 'react';
 import { itemPlacesById, type PendingPromptItem } from './conversation-prompt-items';
-import { noteTurnRowsReveal } from './conversation-turn-index';
+import { noteTurnRowsReveal, turnCardsRevealed, turnOf } from './conversation-turn-index';
 import type { TranscriptItem } from './desktop-types';
 import { isRoomTypingItem } from './agent-chat-place';
 import { carriedLast, keptFrom, noteCarried, sharedPrefix } from './list-carry';
@@ -13,9 +13,15 @@ import {
   createSettledProjector,
   type TranscriptRowModel,
 } from './transcript-rows';
-import { isRowVisuallyStreaming, isVisibleTranscriptItem, subscribeRowStreaming } from './transcript-row';
+import {
+  isRowVisuallyStreaming,
+  isVisibleTranscriptItem,
+  showsResponseFooter,
+  subscribeRowStreaming,
+} from './transcript-row';
 import { transcriptRowNamespace } from './transcript-virtual-cache';
 import type { TurnChangesRef } from './turn-changes-model';
+import { visualizeCardCalls } from './visualize-card-model';
 
 const NO_PLACES: readonly number[] = [];
 
@@ -517,7 +523,10 @@ export function useTranscriptRows({
   commandActivityStartedAt = 0,
   optimisticActivityStartedAt,
   room = false,
+  footerFollowsCards = false,
 }: {
+  /** The pane draws a reply's footer after its turn's cards and with them (the coding transcript). */
+  footerFollowsCards?: boolean;
   /** When the visible activity began (ms; transcript-status.tsx commandActivityStartedAt); 0: not known. */
   commandActivityStartedAt?: number;
   identity: string;
@@ -691,8 +700,22 @@ export function useTranscriptRows({
     !turnPastEnd &&
     (settledProjection.endsWithCompletion || !isTakenOverTurnEnd(end)) &&
     (!commandActivityVisible || activityOfEndedTurn);
+  // A reply's footer held back with its turn's cards leaves the band its place until both show: the footer is as tall
+  // as the band, so the rows above never drop by one and rise again by the other.
+  // The same owner and reveal the row renderer reads (conversation-support.tsx footerAfterCards, cardsRevealed).
+  const closingAt = settledProjection.rows.length - 1;
+  const closingRow = settledProjection.rows[closingAt];
+  const endFooterHeld = (() => {
+    if (!footerFollowsCards || !turnSettled || closingRow?._tag !== 'AssistantPart') return false;
+    if (!showsResponseFooter(closingRow.item, closingRow.completion)) return false;
+    const turn = turnOf(settledProjection.rows, closingRow.turnKey);
+    if (turn?.cardOwnerRow !== closingAt) return false;
+    const carries = Boolean(closingRow.turnChanges || turn.changes) || visualizeCardCalls(turn.toolItems()).length > 0;
+    return carries && !turnCardsRevealed(turn, closingAt, { trailingTurnRunning, trailingCheckpointShown });
+  })();
   const thinking = Boolean(
     (busy && !turnSettled) ||
+      endFooterHeld ||
       (commandBusy && commandActivityVisible) ||
       replyArriving ||
       closingRowStreaming ||

@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const sourceCall = /\bloadComputerSource\('([A-Za-z][A-Za-z0-9-]*\.(?:cs|ps1|cjs))'\)/g;
 const backendModule = /[/\\]computer[/\\]backend[/\\](?:native-source|ps-[\w-]+)\.ts$/;
@@ -8,7 +9,16 @@ const backendModule = /[/\\]computer[/\\]backend[/\\](?:native-source|ps-[\w-]+)
 // node_modules to read it from, so the bytes travel inside the bundle.
 const fontCall = /\bloadOverlayFont\('(pretendard\/[\w./-]+\.woff2)'\)/g;
 const overlayModule = /[/\\]computer[/\\]overlay[/\\]content\.ts$/;
-const embeddedModule = new RegExp(`(?:${backendModule.source})|(?:${overlayModule.source})`);
+// Browser approval page scripts live once in native/core and are inlined into
+// desktop bundles so Rust and desktop never drift on injected page code.
+const browserPageCall = /\bloadBrowserPageAsset\('([a-z0-9-]+\.(?:js|json))'\)/g;
+const browserPageModule = /[/\\]main[/\\]browser[/\\](?:approval-inspect|payment-evidence|action-approval)\.ts$/;
+const browserPageAssetsRoot = fileURLToPath(
+  new URL('../../../native/core/crates/mixdog-browser-engine/assets/page', import.meta.url)
+);
+const embeddedModule = new RegExp(
+  `(?:${backendModule.source})|(?:${overlayModule.source})|(?:${browserPageModule.source})`
+);
 const packageRequire = createRequire(import.meta.url);
 
 /** Each embedded call becomes the literal its source-execution loader returns. */
@@ -27,6 +37,13 @@ function embed(source, id, watch = () => {}) {
       const path = packageRequire.resolve(specifier);
       watch(path);
       return readFileSync(path).toString('base64');
+    };
+  } else if (browserPageModule.test(id)) {
+    call = browserPageCall;
+    read = (name) => {
+      const path = resolve(browserPageAssetsRoot, name);
+      watch(path);
+      return readFileSync(path, 'utf8').replace(/\r\n/g, '\n');
     };
   } else return null;
   let changed = false;

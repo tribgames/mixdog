@@ -3,7 +3,16 @@ import { createPortal } from 'react-dom';
 import { Check, Sparkles, X } from 'lucide-react';
 import { t } from './i18n';
 import type { Toast, ToastAction } from './desktop-types';
-import { ErrorNotice, errorMessageText, safeErrorDetails, type ScreenNotice } from './ErrorNotice';
+import {
+  ErrorNotice,
+  errorMessageText,
+  errorWording,
+  NoticeDetailDisclosure,
+  safeErrorDetails,
+  type ScreenNotice,
+  WordedError,
+} from './ErrorNotice';
+import { localizeSessionNotice } from './session-notice';
 import { groupToasts, reduceToasts, TOAST_LIFETIME_MS } from './desktop-toast-state';
 import { reportRendererNotice } from './RendererRecovery';
 import { presentedModalDialog } from './surface-input-focus';
@@ -21,8 +30,6 @@ function toastTitle(tone: string): string {
   return tone === 'warn' || tone === 'warning' ? t('Attention') : t('Notice');
 }
 
-/** Shown (translated) when an always-allow choice was applied once but not saved. */
-const ALLOW_NOT_SAVED_TEXT = 'Allowed this once. The setting could not be saved.';
 export const DESKTOP_TOAST_EVENT = 'mixdog:desktop-toast';
 export const DESKTOP_TOAST_DISMISS_EVENT = 'mixdog:desktop-toast-dismiss';
 type DesktopToastTone = 'info' | 'success' | 'warn' | 'error';
@@ -60,6 +67,23 @@ export function showErrorToast(
 ): string | undefined {
   const details = error === undefined ? '' : errorMessageText(error);
   return showDesktopToast(headline, 'error', { ...options, headline: true, ...(details ? { details } : {}) });
+}
+
+/** An error toast headed by its classification (a structured code or error kind) or `fallback`, the raw error
+ *  behind "Show details"; an unclassified error with no fallback reads its raw text as it is. */
+export function showLocalizedErrorToast(
+  error: unknown,
+  options: Omit<DesktopToastOptions, 'details' | 'headline'> & { fallback?: string } = {}
+): string | undefined {
+  const { fallback, ...rest } = options;
+  if (error instanceof WordedError) {
+    return showDesktopToast(error.message, 'error', { ...rest, headline: true });
+  }
+  const headline = errorWording(error) || fallback;
+  if (headline) return showErrorToast(headline, error, rest);
+  const raw = errorMessageText(error);
+  if (raw) return showDesktopToast(raw, 'error', { ...rest, headline: true });
+  return showErrorToast(t('Something went wrong.'), error, rest);
 }
 
 /** A screen notice as an error toast: its sentence as the headline, a raw cause behind "Show details". */
@@ -294,16 +318,22 @@ export function DesktopToastRegion({
   const hostToasts = [
     // The main process owns the lasting-outage toast and sends its English key.
     ...toasts.map((toast) => {
+      const coded = localizeSessionNotice(toast);
+      if (coded) {
+        return {
+          ...toast,
+          text: coded.text,
+          headline: true,
+          ...(coded.detail ? { details: coded.detail } : {}),
+        };
+      }
       if (
         toast.id === 'service-connection-stopped' &&
         toast.text === 'The service connection has been lost for a while. Still retrying automatically.'
       ) {
         return { ...toast, text: t('The service connection has been lost for a while. Still retrying automatically.') };
       }
-      // The runtime sends its English key when a "항상 허용" could not be saved.
-      return toast.text === ALLOW_NOT_SAVED_TEXT
-        ? { ...toast, text: t('Allowed this once. The setting could not be saved.') }
-        : toast;
+      return toast;
     }),
     ...(bridgeError ? [{ id: 'desktop-bridge', text: bridgeError, tone: 'error', lifetime: 'state' }] : []),
   ];
@@ -319,15 +349,15 @@ export function DesktopToastRegion({
     window.addEventListener(DESKTOP_TOAST_EVENT, receive);
     window.addEventListener(DESKTOP_TOAST_DISMISS_EVENT, dismiss);
     const unsubscribe = window.mixdogDesktop?.subscribeRelayPayloadRefused?.((detail) => {
-      showDesktopToast(
+      showErrorToast(
+        t('This message or file is too large to send over the relay.'),
         relayPayloadTooLargeMessage({
           bytes: detail?.bytes ?? null,
           limit: detail?.limit ?? null,
           callId: null,
           scope: 'unknown',
         }),
-        'error',
-        { scope: 'relay', headline: true }
+        { scope: 'relay' }
       );
     });
     const unsubscribeNotices = window.mixdogDesktop?.subscribeDesktopNotices?.((notice) => {
@@ -396,6 +426,9 @@ export function DesktopToastRegion({
                 <span className="mx-toast-copy" role="status">
                   <b>{toastTitle(entry.tone)}</b>
                   <span>{entry.text}</span>
+                  {entry.rawDetails.length > 0 ? (
+                    <NoticeDetailDisclosure details={entry.rawDetails} total={entry.detailCount} />
+                  ) : null}
                 </span>
                 {action ? (
                   <Button className="mx-toast-action" onClick={runAction}>

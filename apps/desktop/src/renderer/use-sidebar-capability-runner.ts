@@ -2,10 +2,9 @@ import { useRef, useState } from 'react';
 
 import type { DesktopApi, DesktopCapability } from '../shared/contract';
 import { t } from './i18n';
-import { showDesktopToast, showErrorToast, showNoticeToast } from './notifications';
-import { scheduleErrorText } from './schedule-error-text';
-import type { ScreenNotice } from './ErrorNotice';
-import { codedErrorCode } from '../shared/coded-error';
+import { localizeCodedError } from './localized-error';
+import { showErrorToast, showLocalizedErrorToast, showNoticeToast } from './notifications';
+import { errorSummary, type ScreenNotice } from './ErrorNotice';
 
 /** A save whose editor can close before it settles: its failure shows inline
  *  only while `showErrorInline()` holds, as a toast otherwise. */
@@ -33,10 +32,12 @@ const FAILED_ACTION: Partial<Record<DesktopCapability, () => string>> = {
   setWebSearchRoute: () => t("Couldn't save the route."),
 };
 
-/** A failed panel call: a coded refusal in its own words, else the raw
- *  failure headed by the call that failed. */
+/** A failed panel call: a coded refusal in its own words (with the raw
+ *  failure behind details), else the raw failure headed by the call that
+ *  failed. */
 function capabilityNotice(capability: DesktopCapability, reason: unknown): ScreenNotice {
-  if (codedErrorCode(reason)) return scheduleErrorText(reason);
+  const coded = localizeCodedError(reason);
+  if (coded) return { summary: coded, error: reason };
   const failed = FAILED_ACTION[capability]?.();
   return failed ? { failed, error: reason } : { error: reason };
 }
@@ -81,9 +82,11 @@ export function useSidebarCapabilityRunner({
       const notice = capabilityNotice(capability, reason);
       if (settlement === 'toast' || (save && !save.showErrorInline())) {
         const scope = `${toastScope}:${capability}`;
-        if (typeof notice !== 'string' && !notice.failed)
-          showDesktopToast(scheduleErrorText(reason), 'error', { scope });
-        else showNoticeToast(notice, { scope });
+        if (typeof notice !== 'string' && !notice.summary) {
+          showLocalizedErrorToast(reason, { scope, fallback: notice.failed });
+        } else {
+          showNoticeToast(notice, { scope });
+        }
       } else {
         setError(notice);
       }
@@ -98,8 +101,8 @@ export function useSidebarCapabilityRunner({
       save.onSaved(result?.value);
       void completeMutation(capability).catch((reason) => {
         showErrorToast(
-          t('Schedule saved, but the list could not be refreshed: {{error}}', { error: scheduleErrorText(reason) }),
-          undefined,
+          t('Schedule saved, but the list could not be refreshed: {{error}}', { error: errorSummary(reason) }),
+          reason,
           { scope: `${toastScope}:${capability}:refresh` }
         );
       });

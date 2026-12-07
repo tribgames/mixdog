@@ -15,6 +15,10 @@ type RequestDetails = {
 };
 
 const isAsset = (type: string) => type !== 'mainFrame' && type !== 'subFrame';
+// An aborted request is a navigation or removed element; ERR_CACHE_MISS fires
+// before Chromium's network fetch for Cache-Control: no-store assets (e.g. fonts
+// from the local page server), whose real outcome arrives onCompleted / later error.
+export const IGNORED_REQUEST_ERRORS: ReadonlySet<string> = new Set(['net::ERR_ABORTED', 'net::ERR_CACHE_MISS']);
 
 /** The URLs of a frame and its ancestors, nearest first. */
 function frameChain(start: WebFrameMain | null | undefined): RequesterFrame[] {
@@ -82,17 +86,34 @@ export function watchPageRequests(
     }
   });
   requests.onErrorOccurred({ urls: ['http://*/*', 'https://*/*'] }, (details) => {
-    // An aborted request is a navigation or a removed element, not a missing file.
-    if (isAsset(details.resourceType) && details.error !== 'net::ERR_ABORTED') {
+    if (isAsset(details.resourceType) && !IGNORED_REQUEST_ERRORS.has(details.error)) {
       service.reportAssetFailure(details.url, details.error, requesterOrigins(details));
     }
   });
 }
 
+/** Whether the frame identified by `(processId, routingId)` is nested inside a
+ *  pane frame rather than being a direct child pane frame of `contents.mainFrame`. */
+function isNestedPaneChild(contents: WebContents, processId?: number, routingId?: number): boolean {
+  if (typeof processId !== 'number' || typeof routingId !== 'number') return false;
+  const main = contents.mainFrame;
+  if (!main?.framesInSubtree) return false;
+  const target = main.framesInSubtree.find(
+    (frame) => !frame.isDestroyed() && frame.processId === processId && frame.routingId === routingId
+  );
+  return Boolean(target?.parent && target.parent !== main);
+}
+
 function watchLoads(contents: WebContents, service: Pick<PageProblemSink, 'reportNavigation' | 'reportLoadFailure'>) {
-  contents.on('did-frame-navigate', (_event, url, httpResponseCode, _statusText, isMainFrame) => {
-    if (!isMainFrame) service.reportNavigation(url, httpResponseCode);
-  });
+  contents.on(
+    'did-frame-navigate',
+    (_event, url, httpResponseCode, _statusText, isMainFrame, frameProcessId, frameRoutingId) => {
+      if (isMainFrame) return;
+      const childFrame = isNestedPaneChild(contents, frameProcessId, frameRoutingId);
+      if (childFrame) service.reportNavigation(url, httpResponseCode, { childFrame: true });
+      else service.reportNavigation(url, httpResponseCode);
+    }
+  );
   contents.on('did-fail-load', (_event, code, description, url, isMainFrame) => {
     // -3 is a navigation that was superseded, not a failure.
     if (!isMainFrame && code !== -3) service.reportLoadFailure(url, description);

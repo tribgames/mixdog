@@ -60,7 +60,7 @@ export function isMobileDeviceSurface(): boolean {
 }
 
 /** Subscribe to anything that can flip the phone/tablet layout at runtime. */
-function subscribeMobileSurface(listener: () => void): () => void {
+export function subscribeMobileSurface(listener: () => void): () => void {
   const visual = window.visualViewport;
   window.addEventListener('resize', listener);
   window.addEventListener('orientationchange', listener);

@@ -13,6 +13,94 @@ import { releaseTranscriptRowLifecycle, useTranscriptRows } from '../use-convers
 
 const h = React.createElement;
 
+/** The pane of `view`: its rows, their renderer and the changed-files card. */
+function Pane({
+  view,
+  items,
+  busy = false,
+  shellJobs,
+  agentWorkers,
+  agentJobs,
+  liveItem = null,
+  activityAt = 0,
+  steerItems = [],
+  pendingItems = [],
+  questionCard = null,
+  failedTurnKeys = [],
+}) {
+  const { transcriptRows, settledTurnKeys, turnPastEnd, trailingTurnRunning, trailingCheckpointShown } =
+    useTranscriptRows({
+      identity: 's1',
+      sessionKey: 's1',
+      settledItems: items,
+      settledRowItems: items,
+      failedTurnKeys,
+      precomputedTurnKeys: null,
+      pendingItems,
+      steerItems,
+      liveItem,
+      busy,
+      commandBusy: false,
+      commandActivityVisible: activityAt > 0,
+      commandActivityStartedAt: activityAt,
+      optimisticActivityStartedAt: 0,
+      footerFollowsCards: true,
+    });
+  const links = useConversationLinkSurfaces(
+    {},
+    {
+      turnChangesSessionId: 's1',
+      turnChangesBusy: busy,
+      turnChangesRunning: trailingTurnRunning,
+      trailingCheckpointShown,
+      runningTurnKey: trailingTurnRuns(busy, 0, turnPastEnd)
+        ? runningTurnKeyOf(items, settledTurnKeys, settledTurnKeys.at(-1) ?? '')
+        : '',
+    }
+  );
+  const { renderTranscriptRow } = useConversationRowRenderer({
+    snapshot: {
+      sessionId: 's1',
+      busy,
+      ...(shellJobs ? { shellJobs } : {}),
+      ...(agentWorkers ? { agentWorkers } : {}),
+      ...(agentJobs ? { agentJobs } : {}),
+    },
+    disclosureScope: 's1',
+    readOnly: false,
+    transitioning: false,
+    onOpenSettings() {},
+    settledItems: items,
+    settledTurnKeys,
+    optimisticActivityStartedAt: 0,
+    submit: async () => true,
+    questionCard,
+    agentMode: false,
+  });
+  const drawnCards = React.useMemo(createDrawnTurnChanges, []);
+  view.rows = transcriptRows;
+  const rowsOf = () => view.rows;
+  return h(
+    MarkdownProjectContext.Provider,
+    { value: view.rootDir },
+    h(
+      TurnChangesContext.Provider,
+      { value: links.turnChangesSurface },
+      h(
+        TurnRowsContext.Provider,
+        { value: rowsOf },
+        h(
+          TurnCardsDrawnContext.Provider,
+          { value: drawnCards },
+          transcriptRows.map((row, index) =>
+            h('div', { key: row.key, 'data-row-key': row.key }, renderTranscriptRow(row, index, transcriptRows))
+          )
+        )
+      )
+    )
+  );
+}
+
 /** Mounts a pane over `props` (`items`, `busy`, `liveItem`, `steerItems`, `pendingItems`, `activityAt`, `questionCard`).
  *  The record of a turn's changes answers `pending` until `view.sealed`. Every render is kept as a frame. */
 export async function mountTranscriptPane(t) {
@@ -21,7 +109,7 @@ export async function mountTranscriptPane(t) {
   releaseTranscriptRowLifecycle('s1');
   t.after(() => releaseTranscriptRowLifecycle('s1'));
   const { dom, document, root } = installTestDom(t, {
-    expose: ['HTMLElement', 'Node', 'Event', 'MouseEvent', 'CustomEvent'],
+    expose: ['HTMLElement', 'Node', 'Event', 'MouseEvent', 'CustomEvent', 'MutationObserver'],
     rootId: 'root',
   });
   const defaultFiles = [
@@ -56,6 +144,14 @@ export async function mountTranscriptPane(t) {
       if (failure) throw failure instanceof Error ? failure : new Error(String(failure));
     }
     const files = typeof view.files === 'function' ? view.files(checkpointId) : view.files;
+    const toolFiles = files.filter((entry) => !entry.outsideTools && !entry.outside);
+    const appliedTools = toolFiles.filter((entry) => entry.state !== 'reverted');
+    const canUndo = view.sealed && appliedTools.length > 0 && appliedTools.every((entry) => entry.revertable !== false);
+    const canReapply = view.sealed && toolFiles.some((entry) => entry.state === 'reverted' && entry.revertable !== false);
+    const reason =
+      view.sealed && toolFiles.length === 0 && files.some((entry) => entry.outsideTools)
+        ? 'changed during this turn, outside file tools'
+        : undefined;
     return {
       value: {
         status: view.sealed ? 'ready' : 'pending',
@@ -63,8 +159,9 @@ export async function mountTranscriptPane(t) {
         revision: 1,
         root: view.rootDir,
         files: view.sealed ? files : [],
-        canUndo: true,
-        canReapply: false,
+        canUndo,
+        canReapply,
+        ...(reason ? { reason } : {}),
       },
     };
   };
@@ -92,100 +189,17 @@ export async function mountTranscriptPane(t) {
     for (const resolve of queued) resolve();
     await settle();
   };
-  function Pane({
-    items,
-    busy = false,
-    shellJobs,
-    agentWorkers,
-    agentJobs,
-    liveItem = null,
-    activityAt = 0,
-    steerItems = [],
-    pendingItems = [],
-    questionCard = null,
-    failedTurnKeys = [],
-  }) {
-    const { transcriptRows, settledTurnKeys, turnPastEnd, trailingTurnRunning, trailingCheckpointShown } =
-      useTranscriptRows({
-        identity: 's1',
-        sessionKey: 's1',
-        settledItems: items,
-        settledRowItems: items,
-        failedTurnKeys,
-        precomputedTurnKeys: null,
-        pendingItems,
-        steerItems,
-        liveItem,
-        busy,
-        commandBusy: false,
-        commandActivityVisible: activityAt > 0,
-        commandActivityStartedAt: activityAt,
-        optimisticActivityStartedAt: 0,
-      });
-    const links = useConversationLinkSurfaces(
-      {},
-      {
-        turnChangesSessionId: 's1',
-        turnChangesBusy: busy,
-        turnChangesRunning: trailingTurnRunning,
-        trailingCheckpointShown,
-        runningTurnKey: trailingTurnRuns(busy, 0, turnPastEnd)
-          ? runningTurnKeyOf(items, settledTurnKeys, settledTurnKeys.at(-1) ?? '')
-          : '',
-      }
-    );
-    const { renderTranscriptRow } = useConversationRowRenderer({
-      snapshot: {
-        sessionId: 's1',
-        busy,
-        ...(shellJobs ? { shellJobs } : {}),
-        ...(agentWorkers ? { agentWorkers } : {}),
-        ...(agentJobs ? { agentJobs } : {}),
-      },
-      disclosureScope: 's1',
-      readOnly: false,
-      transitioning: false,
-      onOpenSettings() {},
-      settledItems: items,
-      settledTurnKeys,
-      optimisticActivityStartedAt: 0,
-      submit: async () => true,
-      questionCard,
-      agentMode: false,
-    });
-    const drawnCards = React.useMemo(createDrawnTurnChanges, []);
-    view.rows = transcriptRows;
-    const rowsOf = () => view.rows;
-    return h(
-      MarkdownProjectContext.Provider,
-      { value: view.rootDir },
-      h(
-        TurnChangesContext.Provider,
-        { value: links.turnChangesSurface },
-        h(
-          TurnRowsContext.Provider,
-          { value: rowsOf },
-          h(
-            TurnCardsDrawnContext.Provider,
-            { value: drawnCards },
-            transcriptRows.map((row, index) =>
-              h('div', { key: row.key, 'data-row-key': row.key }, renderTranscriptRow(row, index, transcriptRows))
-            )
-          )
-        )
-      )
-    );
-  }
   view.root = root;
-  view.Pane = Pane;
+  /** The pane element for `props`. */
+  view.pane = (props) => h(Pane, { ...props, view });
   view.render = async (props) => {
-    await act(async () => root.render(h(Pane, props)));
+    await act(async () => root.render(view.pane(props)));
     if (!view.holdReads) await settle();
     view.frames.push(view.frame());
   };
   view.renderSync = (props) => {
     act(() => {
-      root.render(h(Pane, props));
+      root.render(view.pane(props));
     });
   };
   /** What the user sees now: each row's tag, key and drawn text. */

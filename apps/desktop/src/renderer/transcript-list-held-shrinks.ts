@@ -2,7 +2,7 @@ import { ceilRowHeight, type TranscriptVirtualizer } from './transcript-list-geo
 
 type HeldShrinkHost = Pick<
   TranscriptVirtualizer,
-  'elementsCache' | 'itemSizeCache' | 'measurementsCache' | 'options' | 'indexFromElement'
+  'elementsCache' | 'itemSizeCache' | 'measurementsCache' | 'options' | 'indexFromElement' | 'getTotalSize'
 >;
 
 /** Maximum duration a streaming row's shrink is held without an active pending
@@ -58,6 +58,26 @@ export function createHeldRowShrinks(now: () => number = () => Date.now()) {
   const real = new Map<unknown, number>();
   // A size being landed by settle() goes straight through the resize path.
   let landing = false;
+  /** While follow is held at the end (a selection, the scrollbar thumb): the total size the rows must keep for the
+   *  extent to reach the view's bottom, under which the browser would clamp the view down. Null when nothing holds
+   *  the end. */
+  let endFloor: (() => number) | null = null;
+  /** How far the rows may still shrink, read from the sizes as applied so far: shrinks landed earlier in the same
+   *  batch count before any render writes them out. */
+  const endRoom = (host: HeldShrinkHost, floor: () => number) => host.getTotalSize() - floor();
+  /** While the end is held: whether row `key` shrinking from `previous` to `size` would take the rows under the
+   *  view's bottom, whatever set `previous` (a measurement or an estimate). Such a size is recorded and lands once the
+   *  rows have room for it or the hold ends. */
+  const holdUnderEnd = (host: HeldShrinkHost, key: unknown, size: number, previous: number | undefined) => {
+    if (!endFloor) return false;
+    if (landing || previous === undefined || size >= previous || previous - size <= endRoom(host, endFloor)) {
+      latest.delete(key);
+      return false;
+    }
+    const prior = latest.get(key);
+    latest.set(key, { size, heldAt: prior?.heldAt ?? now(), sawReparsing: prior?.sawReparsing ?? false });
+    return true;
+  };
   const elementOf = (host: HeldShrinkHost, key: unknown) => host.elementsCache.get(key as never);
   const holdWindowOpen = (
     host: HeldShrinkHost,
@@ -80,18 +100,30 @@ export function createHeldRowShrinks(now: () => number = () => Date.now()) {
     get size() {
       return latest.size;
     },
+    /** Follow is held at the end (`floor` reads the total size the view's bottom needs), or is no longer (null). */
+    holdEnd(floor: (() => number) | null) {
+      endFloor = floor;
+    },
+    holdUnderEnd,
     /** Whether `size` is a followed streaming row's dip within an active
-     *  markdown-reparse window. A held size is recorded instead of applied;
+     *  markdown-reparse window, or, while the end is held, a shrink from
+     *  `previous` (the row's slot, measured or estimated) the rows have no
+     *  room for (`holdUnderEnd`). A held size is recorded instead of applied;
      *  any other size or an expired window ends the row's hold. */
-    hold(host: HeldShrinkHost, key: unknown, size: number): boolean {
+    hold(host: HeldShrinkHost, key: unknown, size: number, previous?: number): boolean {
+      if (endFloor) return holdUnderEnd(host, key, size, previous ?? host.itemSizeCache.get(key as never));
       const slot = host.itemSizeCache.get(key as never);
-      if (landing || slot === undefined || real.get(key) !== slot || size >= slot || host.options.anchorTo !== 'end') {
+      if (landing || slot === undefined || real.get(key) !== slot || size >= slot) {
         latest.delete(key);
         return false;
       }
       const currentNow = now();
       const prior = latest.get(key);
       const heldAt = prior?.heldAt ?? currentNow;
+      if (host.options.anchorTo !== 'end') {
+        latest.delete(key);
+        return false;
+      }
       const probe = { heldAt, sawReparsing: prior?.sawReparsing ?? false };
       if (!holdWindowOpen(host, key, probe, currentNow)) {
         latest.delete(key);
@@ -104,7 +136,8 @@ export function createHeldRowShrinks(now: () => number = () => Date.now()) {
      *  already expired, null if no holds are waiting on the timer — e.g. only
      *  held by an active pending markdown parse marker). */
     nextExpiryMs(host?: HeldShrinkHost): number | null {
-      if (latest.size === 0) return null;
+      // Held under the view, a shrink waits for the extent to grow or the end hold to end, not for a clock.
+      if (latest.size === 0 || endFloor) return null;
       const currentNow = now();
       let soonest = Number.POSITIVE_INFINITY;
       for (const [key, entry] of latest) {
@@ -154,8 +187,14 @@ export function createHeldRowShrinks(now: () => number = () => Date.now()) {
         const live = readLiveElementHeight(element);
         if (live.kind === 'hidden') continue;
         const nextSize = live.kind === 'size' ? live.size : entry.size;
-        if (live.kind === 'size' && host.itemSizeCache.get(key as never) === nextSize) {
+        const slot = host.itemSizeCache.get(key as never);
+        if (live.kind === 'size' && slot === nextSize) {
           real.set(key, nextSize);
+          continue;
+        }
+        const from = slot ?? host.measurementsCache[index]?.size;
+        if (!force && endFloor && from !== undefined && from - nextSize > endRoom(host, endFloor)) {
+          latest.set(key, entry);
           continue;
         }
         landing = true;

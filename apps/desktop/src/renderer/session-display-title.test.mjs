@@ -132,7 +132,6 @@ test('after a restart the restored [Image] session registers under the localized
     resetNewTaskDraft() {},
     lastSessionStorageKey: 'restore-session',
     lastProjectStorageKey: 'restore-project',
-    restorePending: false,
   };
   // The stored session restored from the catalog row known at startup.
   function Restore() {

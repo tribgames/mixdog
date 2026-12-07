@@ -326,33 +326,184 @@ async function ask(grants, sessionId, kinds, decision, extra = {}) {
   return { shown: true, card, outcome, window };
 }
 
-test('always allow is kept for that bot and kind, and its next use runs without a card', async () => {
+test('always allow is kept per bot and kind across sites, and honours both old kind rows and saved site rows', async () => {
   const grants = memoryGrants();
-  const first = await ask(grants, 'sess_home_marketer', ['submit'], 'always');
+  const first = await ask(grants, 'sess_home_marketer', ['submit'], 'always', {
+    url: 'https://app.hackernoon.com/mobile/draft',
+    details: '1. fill ref=p1-s1-e1 value="hello"',
+  });
   assert.deepEqual(first.card.remember, { kinds: ['submit'] });
   assert.equal(first.card.requester, 'marketer');
+  assert.equal(first.card.details, '1. fill ref=p1-s1-e1 value="hello"');
   assert.equal(first.outcome, true);
   assert.deepEqual([...grants.allowed], ['marketer\nbrowser_submit']);
-  const second = await ask(grants, 'sess_home_marketer', ['submit'], 'deny');
+  // Same kind on another site runs unasked.
+  const second = await ask(grants, 'sess_home_marketer', ['submit'], 'deny', {
+    url: 'https://brand-new.example/form',
+  });
   assert.deepEqual({ shown: second.shown, outcome: second.outcome }, { shown: false, outcome: true });
   assert.equal(second.window.sent.length, 0, 'no card, no window noise');
+  // Another kind still asks.
+  const otherKind = await ask(grants, 'sess_home_marketer', ['post'], 'deny', {
+    url: 'https://app.hackernoon.com/publish',
+  });
+  assert.equal(otherKind.shown, true, 'a different kind still asks');
+  // Pre-existing saved site-key row keeps working for its site.
+  const siteGrants = memoryGrants();
+  siteGrants.allowed.add('marketer\nbrowser_site:https://hackernoon.com');
+  const savedSite = await ask(siteGrants, 'sess_home_marketer', ['post'], 'deny', {
+    url: 'https://sub.hackernoon.com/publish',
+  });
+  assert.deepEqual({ shown: savedSite.shown, outcome: savedSite.outcome }, { shown: false, outcome: true });
+  const offSite = await ask(siteGrants, 'sess_home_marketer', ['post'], 'deny', {
+    url: 'https://other.example/publish',
+  });
+  assert.equal(offSite.shown, true, 'saved site row stays scoped to its site');
   setBrowserApprovalHooks({});
 });
 
-test('another bot, another kind, a mixed command and a revoked allow are all asked again', async () => {
+test('another bot, another kind, a mixed command, and a revoked kind allow ask again', async () => {
   const grants = memoryGrants();
-  await ask(grants, 'sess_home_marketer', ['submit'], 'always');
-  const other = await ask(grants, 'sess_home_clerk', ['submit'], 'deny');
-  assert.deepEqual({ shown: other.shown, outcome: other.outcome }, { shown: true, outcome: false });
-  const post = await ask(grants, 'sess_home_marketer', ['post'], 'deny');
-  assert.equal(post.shown, true, 'a send/post click is a different kind from a form submit');
-  const mixed = await ask(grants, 'sess_home_marketer', ['submit', 'post'], 'once');
-  assert.equal(mixed.shown, true, 'every kind in the command must be allowed');
+  await ask(grants, 'sess_home_marketer', ['submit'], 'always', { url: 'https://app.hackernoon.com/draft' });
+  const otherBot = await ask(grants, 'sess_home_clerk', ['submit'], 'deny', {
+    url: 'https://app.hackernoon.com/draft',
+  });
+  assert.deepEqual({ shown: otherBot.shown, outcome: otherBot.outcome }, { shown: true, outcome: false });
+  const otherKind = await ask(grants, 'sess_home_marketer', ['post'], 'deny', {
+    url: 'https://app.hackernoon.com/draft',
+  });
+  assert.equal(otherKind.shown, true, 'a submit grant does not cover post');
+  const mixed = await ask(grants, 'sess_home_marketer', ['submit', 'post'], 'once', {
+    url: 'https://app.hackernoon.com/draft',
+  });
+  assert.equal(mixed.shown, true, 'every kind of the command must be allowed');
   assert.equal(grants.allowed.size, 1, 'once stores nothing');
   grants.allowed.clear(); // turned back to ask in the profile
-  const revoked = await ask(grants, 'sess_home_marketer', ['submit'], 'deny');
+  const revoked = await ask(grants, 'sess_home_marketer', ['submit'], 'deny', {
+    url: 'https://app.hackernoon.com/draft',
+  });
   assert.equal(revoked.shown, true);
+  // Pre-existing per-kind rows work without migration across every site.
+  grants.allowed.add('marketer\nbrowser_submit');
+  const oldKind = await ask(grants, 'sess_home_marketer', ['submit'], 'deny', {
+    url: 'https://brand-new.example/form',
+  });
+  assert.deepEqual({ shown: oldKind.shown, outcome: oldKind.outcome }, { shown: false, outcome: true });
   setBrowserApprovalHooks({});
+});
+
+test('always allow is offered regardless of receiver while existing saved site rows stay same-site', async () => {
+  const grants = memoryGrants();
+  grants.allowed.add('marketer\nbrowser_site:https://top-site.example');
+  grants.allowed.add('marketer\nbrowser_site:https://receiver.example');
+
+  // Same-site subdomain receiver honours an existing saved site row.
+  const sameSiteAgain = await ask(grants, 'sess_home_marketer', ['post'], 'deny', {
+    url: 'https://sub.top-site.example/other',
+    receiverOrigin: 'https://forms.top-site.example',
+  });
+  assert.deepEqual({ shown: sameSiteAgain.shown, outcome: sameSiteAgain.outcome }, { shown: false, outcome: true });
+
+  // Cross-site receiver NEVER borrows either site's saved site row, AND offers Always allow (storing the kind).
+  const cross = await ask(grants, 'sess_home_marketer', ['submit'], 'always', {
+    url: 'https://app.top-site.example/page',
+    receiverOrigin: 'https://api.receiver.example',
+  });
+  assert.equal(cross.shown, true);
+  assert.deepEqual(cross.card.remember, { kinds: ['submit'] });
+  assert.ok(grants.allowed.has('marketer\nbrowser_submit'), 'always allow stores the kind');
+
+  // Unconfirmed receiver asks once/deny only and never stores a global grant.
+  const fresh = memoryGrants();
+  const unconfirmed = await ask(fresh, 'sess_home_marketer', ['post'], 'always', {
+    url: 'https://app.top-site.example/page',
+    receiverUnconfirmed: true,
+  });
+  assert.equal(unconfirmed.shown, true);
+  assert.equal(unconfirmed.card.remember, null);
+  assert.deepEqual([...fresh.allowed], []);
+  setBrowserApprovalHooks({});
+});
+
+test('a saved block on submit or post applies only to its own kind', async () => {
+  const blocked = new Set();
+  const grants = {
+    ...memoryGrants(),
+    allowAllActions: async () => true,
+    isBlocked: async (agentId, actions) => actions.some((action) => blocked.has(`${agentId}\n${action}`)),
+  };
+  // Blocking submit blocks submit, not post.
+  blocked.add('marketer\nbrowser_submit');
+  setBrowserApprovalHooks(grants);
+  await assert.rejects(
+    requestBrowserApproval(fakeWindow(true), asRequest('sess_home_marketer', ['submit'])),
+    /blocked by this bot's permission/
+  );
+  assert.equal(
+    await requestBrowserApproval(fakeWindow(true), asRequest('sess_home_marketer', ['post'])),
+    true,
+    'blocking submit must not block post'
+  );
+  // Blocking post blocks post, not submit (including unattended runs).
+  blocked.clear();
+  blocked.add('marketer\nbrowser_post');
+  await assert.rejects(
+    requestBrowserApproval(fakeWindow(true), asRequest('sess_home_marketer', ['post'])),
+    /blocked by this bot's permission/
+  );
+  assert.equal(
+    await requestBrowserApproval(fakeWindow(true), {
+      ...asRequest('sess_home_marketer', ['submit']),
+      unattended: true,
+      unattendedAgent: 'marketer',
+    }),
+    true,
+    'blocking post must not block unattended submit'
+  );
+  // Upload stays independent of submit/post block.
+  assert.equal(await requestBrowserApproval(fakeWindow(true), asRequest('sess_home_marketer', ['upload'])), true);
+  setBrowserApprovalHooks({});
+});
+
+test('plain risk-free submits run unasked on Node while risky or uncertain submits ask and honour grants', async () => {
+  const blocked = new Set();
+  const audits = [];
+  const grants = {
+    ...memoryGrants(),
+    isBlocked: async (agentId, actions) => actions.some((action) => blocked.has(`${agentId}\n${action}`)),
+    audit: (entry) => audits.push(entry),
+  };
+  const session = 'sess_home_submitrisk';
+  // Structurally risk-free submit runs without a card and writes no grant audit.
+  const clear = await ask(grants, session, ['submit'], 'deny', { ...LIFE, submitRisk: 'clear' });
+  assert.deepEqual({ shown: clear.shown, outcome: clear.outcome }, { shown: false, outcome: true });
+  assert.deepEqual(audits, []);
+
+  // A blocked bot still sees a card on a clear submit (attended block falls through to a card).
+  blocked.add('submitrisk\nbrowser_submit');
+  const blockedClear = await ask(grants, session, ['submit'], 'deny', { ...LIFE, submitRisk: 'clear' });
+  assert.equal(blockedClear.shown, true);
+  blocked.clear();
+
+  // Structurally uncertain submit asks and Always allow stores kind.
+  const riskySubmit = await ask(grants, session, ['submit'], 'always', {
+    ...LIFE,
+    submitRisk: 'uncertain',
+  });
+  assert.equal(riskySubmit.shown, true);
+  assert.deepEqual(riskySubmit.card.remember, { kinds: ['submit'], session: true });
+  assert.ok(grants.allowed.has('submitrisk\nbrowser_submit'));
+
+  // Standing allow covers risky submits (credential/delete/uncertain).
+  for (const submitRisk of ['credential', 'delete', 'uncertain']) {
+    const allowed = await ask(grants, session, ['submit'], 'deny', { ...LIFE, submitRisk });
+    assert.deepEqual({ shown: allowed.shown, outcome: allowed.outcome }, { shown: false, outcome: true }, submitRisk);
+  }
+  grants.allowed.clear();
+  for (const submitRisk of ['credential', 'delete', 'uncertain']) {
+    const risky = await ask(grants, session, ['submit'], 'deny', { ...LIFE, submitRisk });
+    assert.equal(risky.shown, true, `${submitRisk} submit must ask without a grant`);
+  }
 });
 
 test('operator-confirmed actions ask once for a bot; a non-bot session runs every kind with no card', async () => {
@@ -704,7 +855,17 @@ test('an upload card carries the destination origin, each file, and marks files 
         ['secret.txt', files[2].path, 7, true],
       ]
     );
+    // Per-kind Always allow is offered on uploads regardless of receiver origin.
     assert.deepEqual(card.remember, { kinds: ['upload'] });
+    const sameSite = await askUpload(
+      grants,
+      'sess_home_marketer',
+      ['upload'],
+      'deny',
+      files,
+      'https://files.app.example'
+    );
+    assert.deepEqual(sameSite.card.remember, { kinds: ['upload'] });
     // Without a known working directory nothing is marked.
     const unknown = await askUpload(memoryGrants(), 'sess_home_marketer', ['upload'], 'deny', files);
     assert.deepEqual(
@@ -717,31 +878,82 @@ test('an upload card carries the destination origin, each file, and marks files 
   }
 });
 
-test('always allow for uploads is kept per bot, runs the next upload unasked, and covers no other kind', async () => {
+test('always allow on an upload stores browser_upload per kind while existing site grants stay separated', async () => {
   const audits = [];
   const grants = {
     ...memoryGrants(),
     audit: async (agent, actions, decision) => audits.push([agent, actions, decision]),
   };
-  const first = await askUpload(grants, 'sess_home_marketer', ['upload'], 'always');
+  const files = [{ path: join(tmpdir(), 'a.txt'), size: 12 }];
+  // Always allow stores browser_upload and covers uploads across sites (even without receiverOrigin).
+  const first = await askUpload(grants, 'sess_home_marketer', ['upload'], 'always', files, '');
+  assert.deepEqual(first.card.remember, { kinds: ['upload'] });
   assert.equal(first.outcome, true);
   assert.deepEqual([...grants.allowed], ['marketer\nbrowser_upload']);
-  const next = await askUpload(grants, 'sess_home_marketer', ['upload'], 'deny');
+  const next = await askUpload(grants, 'sess_home_marketer', ['upload'], 'deny', files, 'https://files.other.example');
   assert.deepEqual({ shown: next.shown, outcome: next.outcome }, { shown: false, outcome: true });
   assert.deepEqual(audits.at(-1), ['marketer', ['browser_upload'], 'remembered']);
-  const other = await askUpload(grants, 'sess_home_clerk', ['upload'], 'deny');
-  assert.deepEqual({ shown: other.shown, outcome: other.outcome }, { shown: true, outcome: false }, 'another bot');
-  const submit = await ask(grants, 'sess_home_marketer', ['submit'], 'deny');
-  assert.equal(submit.shown, true, 'an upload allow is not a submit allow');
-  const post = await ask(grants, 'sess_home_marketer', ['post'], 'deny');
-  assert.equal(post.shown, true, 'nor a post allow');
-  await ask(grants, 'sess_home_marketer', ['submit'], 'always');
-  const reverse = await askUpload(memoryGrants(), 'sess_home_marketer', ['upload'], 'deny');
-  assert.equal(reverse.shown, true);
+  // An upload kind grant NEVER covers a submit or post.
+  const sameSitePost = await ask(grants, 'sess_home_marketer', ['post'], 'deny', {
+    url: 'https://sub.app.example/send',
+  });
+  assert.equal(sameSitePost.shown, true, 'upload kind grant must never cover submit/post');
+  // Existing saved site grants keep working for their own site and stay separated between submit/post and upload.
+  const submitOnlyGrants = memoryGrants();
+  submitOnlyGrants.allowed.add('marketer\nbrowser_site:https://app.example');
+  const submitCovered = await ask(submitOnlyGrants, 'sess_home_marketer', ['submit'], 'deny', {
+    url: 'https://sub.app.example/form',
+  });
+  assert.deepEqual(
+    { shown: submitCovered.shown, outcome: submitCovered.outcome },
+    { shown: false, outcome: true },
+    'existing stored browser_site grant still covers submit/post'
+  );
+  const uploadBlockedBySeparation = await askUpload(
+    submitOnlyGrants,
+    'sess_home_marketer',
+    ['upload'],
+    'deny',
+    files,
+    'https://files.app.example'
+  );
   assert.equal(
-    (await askUpload(grants, 'sess_home_marketer', ['upload', 'submit'], 'once')).shown,
-    false,
-    'both allowed'
+    uploadBlockedBySeparation.shown,
+    true,
+    'submit/post site grant must never cover an upload on the same site'
+  );
+  const uploadSiteGrants = memoryGrants();
+  uploadSiteGrants.allowed.add('marketer\nbrowser_upload_site:https://app.example');
+  const uploadSiteCovered = await askUpload(
+    uploadSiteGrants,
+    'sess_home_marketer',
+    ['upload'],
+    'deny',
+    files,
+    'https://files.app.example'
+  );
+  assert.deepEqual(
+    { shown: uploadSiteCovered.shown, outcome: uploadSiteCovered.outcome },
+    { shown: false, outcome: true },
+    'existing stored browser_upload_site grant still covers uploads on its site'
+  );
+  // Mixed submit + upload offers Always allow for both kinds.
+  const mixedGrants = memoryGrants();
+  const mixed = await askUpload(
+    mixedGrants,
+    'sess_home_marketer',
+    ['submit', 'upload'],
+    'always',
+    files,
+    'https://files.app.example'
+  );
+  assert.deepEqual(mixed.card.remember, { kinds: ['submit', 'upload'] });
+  assert.deepEqual([...mixedGrants.allowed], ['marketer\nbrowser_submit', 'marketer\nbrowser_upload']);
+  const otherBot = await askUpload(grants, 'sess_home_clerk', ['upload'], 'deny', files, 'https://files.app.example');
+  assert.deepEqual(
+    { shown: otherBot.shown, outcome: otherBot.outcome },
+    { shown: true, outcome: false },
+    'another bot'
   );
   setBrowserApprovalHooks({});
 });
@@ -760,34 +972,48 @@ test('an operator-listed upload (confirm) always asks and is never remembered', 
 
 const LIFE = { sessionLife: '5:0' };
 
-test('allow for this session: one card per kind, any page, ended by reset/expiry, never for confirm or runs', async (t) => {
+test('allow for this session: one card per kind across sites, not another kind, ended by reset/expiry', async (t) => {
   t.mock.timers.enable({ apis: ['Date'], now: 9_000_000 });
   const audits = [];
   const grants = { ...memoryGrants(), isBlocked: async () => false, audit: async (a, k, d) => audits.push([a, k, d]) };
   const session = 'sess_home_sessiontest';
-  const first = await ask(grants, session, ['submit'], 'session', LIFE);
+  const first = await ask(grants, session, ['submit'], 'session', {
+    ...LIFE,
+    url: 'https://app.hackernoon.com/draft',
+  });
   assert.equal(first.shown, true);
   assert.deepEqual(first.card.remember, { kinds: ['submit'], session: true });
   assert.equal(first.outcome, true);
   assert.equal(grants.allowed.size, 0, 'nothing is saved for always');
-  // Another page, same kind and session: no card.
+  // Same kind on another site: no card.
   setBrowserApprovalHooks(grants);
-  const otherPage = await requestBrowserApproval(fakeWindow(true), {
+  const otherSiteSubmit = await requestBrowserApproval(fakeWindow(true), {
     ...asRequest(session, ['submit'], LIFE),
     url: 'https://elsewhere.example/other',
   });
-  assert.equal(otherPage, true);
+  assert.equal(otherSiteSubmit, true);
   assert.deepEqual(
     audits.filter(([, , d]) => d.startsWith('session')).map(([, , d]) => d),
     ['session-granted', 'session-remembered']
   );
   // Another kind, another session, an operator confirm: still asked.
-  assert.equal((await ask(grants, session, ['post'], 'deny', LIFE)).shown, true);
-  assert.equal((await ask(grants, 'sess_home_other', ['submit'], 'deny', LIFE)).shown, true);
-  const confirm = await ask(grants, session, ['submit', 'confirm'], 'session', LIFE);
+  assert.equal(
+    (await ask(grants, session, ['post'], 'deny', { ...LIFE, url: 'https://app.hackernoon.com/draft' })).shown,
+    true
+  );
+  assert.equal(
+    (await ask(grants, 'sess_home_other', ['submit'], 'deny', { ...LIFE, url: 'https://app.hackernoon.com/draft' }))
+      .shown,
+    true
+  );
+  const confirm = await ask(grants, session, ['submit', 'confirm'], 'session', {
+    ...LIFE,
+    url: 'https://app.hackernoon.com/draft',
+  });
   assert.equal(confirm.card.remember, null);
   assert.equal(
-    (await ask(grants, session, ['submit', 'confirm'], 'deny', LIFE)).shown,
+    (await ask(grants, session, ['submit', 'confirm'], 'deny', { ...LIFE, url: 'https://app.hackernoon.com/draft' }))
+      .shown,
     true,
     'a confirm card grants nothing'
   );
@@ -795,6 +1021,7 @@ test('allow for this session: one card per kind, any page, ended by reset/expiry
   setBrowserApprovalHooks({ ...grants, isBlocked: async () => false });
   const run = await requestBrowserApproval(fakeWindow(true), {
     ...asRequest(session, ['submit'], LIFE),
+    url: 'https://app.hackernoon.com/draft',
     unattended: true,
     unattendedAgent: 'sessiontest',
   });
@@ -802,11 +1029,19 @@ test('allow for this session: one card per kind, any page, ended by reset/expiry
   assert.equal(audits.at(-1)[2], 'run-allowed');
   // Expires after 12 h.
   t.mock.timers.tick(12 * 60 * 60_000 + 1);
-  assert.equal((await ask(grants, session, ['submit'], 'deny', LIFE)).shown, true, 'expired');
+  assert.equal(
+    (await ask(grants, session, ['submit'], 'deny', { ...LIFE, url: 'https://app.hackernoon.com/draft' })).shown,
+    true,
+    'expired'
+  );
   // Granted again, then the session is reset (here and in the runtime).
-  await ask(grants, session, ['submit'], 'session', LIFE);
+  await ask(grants, session, ['submit'], 'session', { ...LIFE, url: 'https://app.hackernoon.com/draft' });
   endBrowserApprovalSession(session);
-  assert.equal((await ask(grants, session, ['submit'], 'deny', LIFE)).shown, true, 'reset');
+  assert.equal(
+    (await ask(grants, session, ['submit'], 'deny', { ...LIFE, url: 'https://app.hackernoon.com/draft' })).shown,
+    true,
+    'reset'
+  );
 });
 
 test('a browser session allowance is bound to the session life mark and needs one', async () => {
@@ -853,7 +1088,7 @@ test('a payment step is a floor: once only, no grant of any kind, not skipped by
     (await ask({ ...grants, allowAllActions: async () => false }, session, ['submit'], 'deny', LIFE)).shown,
     true
   );
-  // A run never does a payment.
+  // Unattended run refuses certain payment.
   setBrowserApprovalHooks(grants);
   await assert.rejects(
     requestBrowserApproval(fakeWindow(true), {
@@ -862,7 +1097,23 @@ test('a payment step is a floor: once only, no grant of any kind, not skipped by
       unattendedAgent: 'payfloor',
       payment: true,
     }),
-    /payments aren't allowed/
+    /payments aren't allowed/,
+    'unattended run refuses certain payment'
+  );
+  // Certain payment holds in non-bot sessions (e.g. coding session) and never allows grants.
+  const codingCertain = await ask(grants, 'sess_coding', ['submit'], 'deny', {
+    ...LIFE,
+    payment: true,
+  });
+  assert.equal(codingCertain.shown, true, 'coding session asks for certain payment');
+  assert.equal(codingCertain.card.remember, null, 'no grant offered for certain payment');
+  assert.equal(codingCertain.card.payment, true);
+  // Non-payment post in a non-bot session does not raise a card.
+  const codingPlain = await ask(grants, 'sess_coding', ['post'], 'deny', { ...LIFE });
+  assert.deepEqual(
+    { shown: codingPlain.shown, outcome: codingPlain.outcome },
+    { shown: false, outcome: true },
+    'non-payment post does not gate a non-bot session'
   );
 });
 
@@ -877,4 +1128,111 @@ test('a denied card or one that goes away stores no session allowance', async ()
   window.emit('closed');
   assert.equal(await pending, false);
   assert.equal((await ask(grants, session, ['submit'], 'deny', LIFE)).shown, true);
+});
+
+test('approval dialog captures page metadata/snapshot lazily only when shown and degrades if capture fails', async () => {
+  const grants = { ...memoryGrants(), isBlocked: async () => false };
+  const session = 'sess_home_cardmedia';
+  const favicon = 'data:image/png;base64,iVBORw0KGgo=';
+  const snapshot = {
+    dataUrl: 'data:image/jpeg;base64,/9j/4AAQ',
+    width: 640,
+    height: 360,
+    targetBox: { x: 40, y: 50, width: 120, height: 32 },
+  };
+  const formFields = [
+    { label: 'Subject', value: 'Order #42' },
+    { label: 'Password', value: '••••', masked: true },
+  ];
+  let captureCalls = 0;
+
+  const first = await ask(grants, session, ['submit'], 'always', {
+    ...LIFE,
+    formFields,
+    captureCard: async () => {
+      captureCalls += 1;
+      return { pageTitle: 'Checkout', favicon, snapshot };
+    },
+  });
+  assert.equal(first.shown, true);
+  assert.equal(captureCalls, 1);
+  assert.equal(first.card.pageTitle, 'Checkout');
+  assert.equal(first.card.favicon, favicon);
+  assert.deepEqual(first.card.snapshot, snapshot);
+  assert.deepEqual(first.card.formFields, formFields);
+
+  // Standing allow skips raising the card and never invokes captureCard.
+  const second = await ask(grants, session, ['submit'], 'deny', {
+    ...LIFE,
+    captureCard: async () => {
+      captureCalls += 1;
+      return { pageTitle: 'Should Not Run' };
+    },
+  });
+  assert.equal(second.shown, false);
+  assert.equal(captureCalls, 1, 'standing allow must not invoke ask-time snapshot capture');
+
+  // A failing captureCard does not fail or block the approval ask.
+  const failing = await ask(grants, 'sess_home_cardmedia_fail', ['submit'], 'once', {
+    ...LIFE,
+    captureCard: async () => {
+      throw new Error('capture failed');
+    },
+  });
+  assert.equal(failing.shown, true);
+  assert.equal(failing.outcome, true);
+  assert.equal(failing.card.pageTitle, undefined);
+  assert.equal(failing.card.favicon, undefined);
+  assert.equal(failing.card.snapshot, undefined);
+});
+
+test('card request strips query string and fragment from the URL and drops URL-as-pageTitle before sending', async () => {
+  const grants = memoryGrants();
+  const rawUrl = 'http://127.0.0.1:55322/signin/callback?email=a%40b.com&code=secret123#frag';
+  const result = await ask(grants, 'sess_home_marketer', ['submit'], 'once', {
+    url: rawUrl,
+    pageTitle: '127.0.0.1:55322/signin/callback?email=a%40b.com&code=secret123#frag',
+    receiverOrigin: 'http://127.0.0.1:55322/post?leak=1#h',
+    captureCard: async () => ({
+      pageTitle: '127.0.0.1:55322/signin/callback?email=a%40b.com&code=secret123#frag',
+    }),
+  });
+  assert.equal(result.shown, true);
+  assert.equal(result.card.url, 'http://127.0.0.1:55322/signin/callback');
+  assert.equal(result.card.pageTitle, undefined, 'pageTitle equal to page URL must be omitted');
+  assert.equal(result.card.receiverOrigin, 'http://127.0.0.1:55322');
+  const serialized = JSON.stringify(result.card);
+  assert.ok(!serialized.includes('secret123'), 'query secret must not appear in any card field');
+  assert.ok(!serialized.includes('#frag'), 'fragment must not appear in any card field');
+  assert.ok(!serialized.includes('leak=1'), 'receiverOrigin query must not leak');
+  setBrowserApprovalHooks({});
+});
+
+test('unconfirmed receiver never offers or stores a global standing or session grant', async () => {
+  const grants = memoryGrants();
+  const first = await ask(grants, 'sess_home_marketer', ['post'], 'always', {
+    ...LIFE,
+    url: 'https://news.example/article',
+    receiverUnconfirmed: true,
+  });
+  assert.equal(first.shown, true);
+  assert.equal(first.outcome, true);
+  assert.equal(first.card.remember, null, 'unconfirmed receiver must only ask once/deny');
+  assert.deepEqual([...grants.allowed], [], 'always on unconfirmed receiver must not store a global grant');
+
+  const second = await ask(grants, 'sess_home_marketer', ['post'], 'session', {
+    ...LIFE,
+    url: 'https://news.example/article',
+    receiverUnconfirmed: true,
+  });
+  assert.equal(second.shown, true);
+  assert.equal(second.card.remember, null);
+
+  // A real Send/Publish click on another site still asks.
+  const realPost = await ask(grants, 'sess_home_marketer', ['post'], 'deny', {
+    ...LIFE,
+    url: 'https://mail.other.example/compose',
+  });
+  assert.equal(realPost.shown, true, 'real Send/Publish on another site must still ask');
+  setBrowserApprovalHooks({});
 });

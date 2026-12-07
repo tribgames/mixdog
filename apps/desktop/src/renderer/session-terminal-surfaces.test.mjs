@@ -461,20 +461,19 @@ test('a rejected terminal dispose is reported, not left unhandled', async () => 
   assert.deepEqual(reports, [['unhandled-rejection', failure]]);
 });
 
-test('parked terminal activity releases its renderer and pauses fitting', () => {
+test('parked terminal activity releases its renderer, pauses fitting, and never takes focus on activate', () => {
   const calls = [];
   const handlers = {
     enableRenderer: () => calls.push('enable'),
     releaseRenderer: () => calls.push('release'),
     scheduleFit: () => calls.push('schedule'),
     pauseFit: () => calls.push('pause'),
-    focus: () => calls.push('focus'),
   };
 
   applyTerminalActivity(false, handlers);
   applyTerminalActivity(true, handlers);
 
-  assert.deepEqual(calls, ['pause', 'release', 'enable', 'schedule', 'focus']);
+  assert.deepEqual(calls, ['pause', 'release', 'enable', 'schedule']);
 });
 
 test('stable fitting coalesces changing grids and suppresses duplicate PTY resizes', () => {

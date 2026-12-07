@@ -15,9 +15,6 @@ import type { VersionRestore } from './version-restore';
 import type { VersionSelection } from './version-select';
 import type { VisualizeVersionStore } from './versions';
 
-/** How long a newly shown tab gets to mount and load. */
-export const ACTIVATE_SETTLE_MS = 500;
-
 export type TabVersions = TabVersionRecords & VersionSelection & VersionRestore;
 
 export interface VisualizeServiceContext {

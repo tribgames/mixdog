@@ -5,6 +5,7 @@ import { app, BrowserWindow } from 'electron';
 import { makeTempDirSync, removeTempDir } from '../../../../../scripts/lib/scoped-temp.mjs';
 import { createBrowserGuestCdp } from './cdp';
 import { BrowserGuestStateStore } from './host-state';
+import { createBrowserNativeViews } from './native-view';
 
 // This process owns only disposable windows/profile; never attach to the live app.
 const profile = makeTempDirSync('cdp-lifecycle');
@@ -18,6 +19,50 @@ const server = createServer((req, res) => {
   }
   res.setHeader('Content-Type', 'text/html');
   const port = (server.address() as { port: number }).port;
+  if (req.url === '/webauthn-frame') {
+    res.end(`<script>window.parent.postMessage({ type: 'ready' }, '*');</script>`);
+    return;
+  }
+  if (req.url === '/webauthn-popup-first-doc') {
+    res.end(`<!doctype html><h1>first-doc</h1><script>
+      window.__firstDocOutcome = (async () => {
+        const started = performance.now();
+        try {
+          await navigator.credentials.get({
+            publicKey: {
+              challenge: new Uint8Array(32),
+              rpId: location.hostname,
+              userVerification: 'discouraged',
+              timeout: 15000,
+            },
+          });
+          return { ok: true, elapsedMs: performance.now() - started };
+        } catch (e) {
+          return { ok: false, name: e.name, elapsedMs: performance.now() - started };
+        }
+      })();
+    </script>`);
+    return;
+  }
+  if (req.url === '/webauthn-takeover') {
+    res.end(`<!doctype html><body style="margin:0"><button id="btn" style="width:200px;height:200px">Go</button><script>
+      window.__clicks = 0;
+      document.getElementById('btn').addEventListener('click', () => {
+        window.__clicks += 1;
+        console.log('TAKEOVER_CLICKED');
+      });
+    </script></body>`);
+    return;
+  }
+  if (
+    req.url === '/webauthn' ||
+    req.url === '/webauthn-outer' ||
+    req.url === '/webauthn-nav' ||
+    req.url === '/webauthn-popup'
+  ) {
+    res.end(`<h1>${req.url}</h1>`);
+    return;
+  }
   res.end(
     req.url === '/frame'
       ? `<iframe src="http://127.0.0.1:${port}/slow"></iframe>`
@@ -60,7 +105,249 @@ async function run() {
     await navigation;
   }
   assert.ok(observedFrame, 'exercise a real out-of-process iframe');
-  const message = 'CDP lifecycle integration passed (12 navigation/detach/tab-close cycles)\n';
+
+  // Driven pages suppress OS WebAuthn UI across navigations, cross-origin frames and opened popups.
+  // Each probe uses a 15 s WebAuthn timeout and asserts immediate (< 1.5 s) NotAllowedError so
+  // unsuppressed requests (which wait for the OS prompt or time out at 15 s) and accidental
+  // virtual-credential creation on uv=discouraged both fail this check.
+  {
+    const window = new BrowserWindow({ show: false, focusable: false, webPreferences: { sandbox: true } });
+    const guest = window.webContents;
+    let resolvePopup!: (child: BrowserWindow) => void;
+    const popupReady = new Promise<BrowserWindow>((resolve) => {
+      resolvePopup = resolve;
+    });
+    guest.setWindowOpenHandler(() => ({
+      action: 'allow',
+      overrideBrowserWindowOptions: { show: false, focusable: false, webPreferences: { sandbox: true } },
+    }));
+    guest.on('did-create-window', (child) => {
+      cdp.inheritDrive(guest, child.webContents);
+      void cdp.attachOpenedPage(child.webContents);
+      resolvePopup(child);
+    });
+    const release = cdp.drive(guest);
+    await cdp.guestDebugger(guest);
+    await guest.loadURL(`http://localhost:${port}/webauthn`);
+
+    type ProbeOutcome = { ok: boolean; name?: string; elapsedMs: number };
+    const evalWithGesture = async <T>(
+      target: Electron.WebContents,
+      expression: string,
+      sessionId?: string
+    ): Promise<T> => {
+      const response = await cdp.call<{ result?: { value?: T }; exceptionDetails?: { text?: string } }>(
+        target,
+        'Runtime.evaluate',
+        { expression, returnByValue: true, awaitPromise: true, userGesture: true },
+        undefined,
+        sessionId ? { sessionId } : {}
+      );
+      if (response.exceptionDetails) throw new Error(response.exceptionDetails.text || 'evaluate failed');
+      return response.result?.value as T;
+    };
+    const assertImmediateNotAllowed = (outcome: ProbeOutcome, label: string): void => {
+      assert.equal(outcome.ok, false, `${label}: WebAuthn call must never succeed`);
+      assert.equal(outcome.name, 'NotAllowedError', `${label}: expected NotAllowedError`);
+      assert.ok(
+        outcome.elapsedMs < 1500,
+        `${label}: expected immediate rejection (< 1500ms, got ${Math.round(outcome.elapsedMs)}ms)`
+      );
+    };
+    const measureExpr = (callExpr: string) => `(async () => {
+      const started = performance.now();
+      try {
+        await ${callExpr};
+        return { ok: true, elapsedMs: performance.now() - started };
+      } catch (e) {
+        return { ok: false, name: e.name, elapsedMs: performance.now() - started };
+      }
+    })()`;
+    const getDiscoverableExpr = measureExpr(
+      `navigator.credentials.get({ publicKey: { challenge: new Uint8Array(32), rpId: location.hostname, userVerification: 'discouraged', timeout: 15000 } })`
+    );
+    const getHybridAllowExpr = measureExpr(
+      `navigator.credentials.get({ publicKey: { challenge: new Uint8Array(32), rpId: location.hostname, userVerification: 'discouraged', allowCredentials: [{ type: 'public-key', id: new Uint8Array(16), transports: ['hybrid'] }], timeout: 15000 } })`
+    );
+    const createDiscouragedExpr = measureExpr(
+      `navigator.credentials.create({ publicKey: { rp: { id: location.hostname, name: 'Test' }, user: { id: new Uint8Array(8), name: 'u', displayName: 'U' }, challenge: new Uint8Array(32), pubKeyCredParams: [{ type: 'public-key', alg: -7 }], authenticatorSelection: { userVerification: 'discouraged', residentKey: 'discouraged' }, timeout: 15000 } })`
+    );
+    const createCrossPlatformDiscouragedExpr = measureExpr(
+      `navigator.credentials.create({ publicKey: { rp: { id: location.hostname, name: 'Test' }, user: { id: new Uint8Array(8), name: 'u', displayName: 'U' }, challenge: new Uint8Array(32), pubKeyCredParams: [{ type: 'public-key', alg: -7 }], authenticatorSelection: { authenticatorAttachment: 'cross-platform', userVerification: 'discouraged' }, timeout: 15000 } })`
+    );
+    const getConditionalExpr = measureExpr(
+      `navigator.credentials.get({ mediation: 'conditional', publicKey: { challenge: new Uint8Array(32), rpId: location.hostname, userVerification: 'discouraged', timeout: 15000 } })`
+    );
+
+    assertImmediateNotAllowed(await evalWithGesture<ProbeOutcome>(guest, getDiscoverableExpr), 'root get');
+    assertImmediateNotAllowed(await evalWithGesture<ProbeOutcome>(guest, getHybridAllowExpr), 'root hybrid get');
+    assertImmediateNotAllowed(await evalWithGesture<ProbeOutcome>(guest, getConditionalExpr), 'root conditional get');
+    assertImmediateNotAllowed(await evalWithGesture<ProbeOutcome>(guest, createDiscouragedExpr), 'root create uv=disc');
+    assertImmediateNotAllowed(
+      await evalWithGesture<ProbeOutcome>(guest, createCrossPlatformDiscouragedExpr),
+      'root create xplat uv=disc'
+    );
+
+    // Cross-site OOPIF: 127.0.0.1 embeds localhost so --site-per-process isolates the iframe in its own
+    // process while localhost remains a valid WebAuthn rpId.
+    await guest.loadURL(`http://127.0.0.1:${port}/webauthn-outer`);
+    let resolveFrameSession!: (sessionId: string) => void;
+    const frameSessionReady = new Promise<string>((resolve) => {
+      resolveFrameSession = resolve;
+    });
+    const onDebuggerMessage = (
+      _event: Electron.Event,
+      method: string,
+      params: { sessionId?: string; targetInfo?: { type?: string } }
+    ) => {
+      if (method === 'Target.attachedToTarget' && params.targetInfo?.type === 'iframe' && params.sessionId) {
+        guest.debugger.removeListener('message', onDebuggerMessage);
+        resolveFrameSession(params.sessionId);
+      }
+    };
+    guest.debugger.on('message', onDebuggerMessage);
+    await evalWithGesture<void>(
+      guest,
+      `new Promise((resolve) => {
+        const frame = document.createElement('iframe');
+        frame.allow = 'publickey-credentials-get *; publickey-credentials-create *';
+        const onMessage = (e) => {
+          if (e.source !== frame.contentWindow || e.data?.type !== 'ready') return;
+          window.removeEventListener('message', onMessage);
+          resolve();
+        };
+        window.addEventListener('message', onMessage);
+        frame.src = 'http://localhost:${port}/webauthn-frame';
+        document.body.appendChild(frame);
+      })`
+    );
+    const frameSessionId = await frameSessionReady;
+    const frameChild = state.for(guest).cdpSessions.get(frameSessionId);
+    assert.ok(frameChild, 'cross-site iframe must attach as its own OOPIF session');
+    await frameChild.ready;
+    assertImmediateNotAllowed(
+      await evalWithGesture<ProbeOutcome>(guest, getDiscoverableExpr, frameSessionId),
+      'cross-site OOPIF iframe get'
+    );
+    assertImmediateNotAllowed(
+      await evalWithGesture<ProbeOutcome>(guest, createDiscouragedExpr, frameSessionId),
+      'cross-site OOPIF iframe create uv=disc'
+    );
+
+    await evalWithGesture<void>(guest, `void window.open('http://localhost:${port}/webauthn-popup-first-doc')`);
+    const popup = await popupReady;
+    await cdp.attachOpenedPage(popup.webContents);
+    if (popup.webContents.isLoading()) {
+      await new Promise<void>((resolve) => popup.webContents.once('did-finish-load', () => resolve()));
+    }
+    const firstDocOutcome = await evalWithGesture<ProbeOutcome>(popup.webContents, `window.__firstDocOutcome`);
+    assertImmediateNotAllowed(firstDocOutcome, 'popup first-document get');
+    assertImmediateNotAllowed(await evalWithGesture<ProbeOutcome>(popup.webContents, getDiscoverableExpr), 'popup get');
+    assertImmediateNotAllowed(
+      await evalWithGesture<ProbeOutcome>(popup.webContents, createDiscouragedExpr),
+      'popup create uv=disc'
+    );
+    await cdp.detach(popup.webContents);
+    popup.destroy();
+
+    await guest.loadURL(`http://sub.localhost:${port}/webauthn-nav`);
+    assertImmediateNotAllowed(await evalWithGesture<ProbeOutcome>(guest, getDiscoverableExpr), 'post-nav get');
+    assertImmediateNotAllowed(
+      await evalWithGesture<ProbeOutcome>(guest, createDiscouragedExpr),
+      'post-nav create uv=disc'
+    );
+
+    release();
+    await cdp.detach(guest);
+    window.destroy();
+
+    // Idle agent tab after diagnostic-domain linger expires must still suppress WebAuthn (no timer removal).
+    {
+      const idleWindow = new BrowserWindow({ show: false, focusable: false, webPreferences: { sandbox: true } });
+      const idleGuest = idleWindow.webContents;
+      const idleState = new BrowserGuestStateStore();
+      const idleCdp = createBrowserGuestCdp({
+        state: idleState,
+        interceptFetchPatterns: () => [],
+        matchInterceptRule: () => undefined,
+        lingerMs: 50,
+      });
+      const origSend = idleGuest.debugger.sendCommand.bind(idleGuest.debugger);
+      let resolveRuntimeDisabled!: () => void;
+      const runtimeDisabled = new Promise<void>((resolve) => {
+        resolveRuntimeDisabled = resolve;
+      });
+      idleGuest.debugger.sendCommand = ((method: string, params?: Record<string, unknown>, sessionId?: string) => {
+        if (method === 'Runtime.disable') resolveRuntimeDisabled();
+        return origSend(method, params, sessionId);
+      }) as typeof idleGuest.debugger.sendCommand;
+      const idleRelease = idleCdp.drive(idleGuest);
+      await idleCdp.guestDebugger(idleGuest);
+      await idleGuest.loadURL(`http://localhost:${port}/webauthn`);
+      idleRelease();
+      await runtimeDisabled;
+      assert.equal(idleCdp.isWebAuthnSuppressed(idleGuest), true, 'suppression must survive diagnostic-domain linger');
+      const idleGet = await idleCdp.call<{ result?: { value?: ProbeOutcome } }>(idleGuest, 'Runtime.evaluate', {
+        expression: getDiscoverableExpr,
+        returnByValue: true,
+        awaitPromise: true,
+        userGesture: true,
+      });
+      assertImmediateNotAllowed(idleGet.result?.value as ProbeOutcome, 'idle post-linger get');
+      const idleCreate = await idleCdp.call<{ result?: { value?: ProbeOutcome } }>(idleGuest, 'Runtime.evaluate', {
+        expression: createDiscouragedExpr,
+        returnByValue: true,
+        awaitPromise: true,
+        userGesture: true,
+      });
+      assertImmediateNotAllowed(idleCreate.result?.value as ProbeOutcome, 'idle post-linger create uv=disc');
+      await idleCdp.detach(idleGuest);
+      idleWindow.destroy();
+    }
+
+    // Live Electron native-view takeover while agent drive hold is still live:
+    // the click reaches the page as Chromium delivered it, once, and suppression is removed.
+    {
+      const shellWindow = new BrowserWindow({ show: false, focusable: false, webPreferences: { sandbox: true } });
+      const pageWindow = new BrowserWindow({ show: false, focusable: false, webPreferences: { sandbox: true } });
+      const takeoverGuest = pageWindow.webContents;
+      let resolveClicked!: () => void;
+      const pageClicked = new Promise<void>((resolve) => {
+        resolveClicked = resolve;
+      });
+      takeoverGuest.on('console-message', (details) => {
+        if (details.message === 'TAKEOVER_CLICKED') resolveClicked();
+      });
+      let resolveRemoved!: () => void;
+      let rejectRemoved!: (error: unknown) => void;
+      const removed = new Promise<void>((resolve, reject) => {
+        resolveRemoved = resolve;
+        rejectRemoved = reject;
+      });
+      const nativeViews = createBrowserNativeViews({
+        shell: shellWindow,
+        currentGuest: () => takeoverGuest,
+        humanInput: (g) => cdp.stopDriving(g).then(resolveRemoved, rejectRemoved),
+      });
+      nativeViews.watch(takeoverGuest);
+      const heldRelease = cdp.drive(takeoverGuest);
+      await cdp.guestDebugger(takeoverGuest);
+      await takeoverGuest.loadURL(`http://localhost:${port}/webauthn-takeover`);
+      assert.equal(cdp.isWebAuthnSuppressed(takeoverGuest), true);
+      // Do NOT call heldRelease(): takeover must succeed with the drive hold still live.
+      takeoverGuest.sendInputEvent({ type: 'mouseDown', x: 50, y: 50, button: 'left', clickCount: 1 });
+      takeoverGuest.sendInputEvent({ type: 'mouseUp', x: 50, y: 50, button: 'left', clickCount: 1 });
+      await Promise.all([pageClicked, removed]);
+      assert.equal(await takeoverGuest.executeJavaScript('window.__clicks'), 1, 'the click must reach the page once');
+      assert.equal(cdp.isWebAuthnSuppressed(takeoverGuest), false, 'suppression must be removed after takeover');
+      heldRelease();
+      await cdp.detach(takeoverGuest);
+      pageWindow.destroy();
+      shellWindow.destroy();
+    }
+  }
+
+  const message = 'CDP lifecycle integration passed (12 navigation/detach/tab-close cycles + WebAuthn suppression)\n';
   if (process.env.MIXDOG_BROWSER_INTEGRATION_LOG) appendFileSync(process.env.MIXDOG_BROWSER_INTEGRATION_LOG, message);
   console.log(message);
 }

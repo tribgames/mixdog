@@ -9,6 +9,7 @@ export function normalizeToolTerminalStatus(value) {
   // Task control answers `cancel-unconfirmed` when a delivered cancel's process exit is unconfirmed.
   if (/^(cancelled|canceled|cancel|cancel[-_ ]unconfirmed|cancel[-_ ]pending|cancelling|canceling)$/.test(raw))
     return 'cancelled';
+  if (/^outcome[-_ ]unknown$/.test(raw)) return 'outcome-unknown';
   if (/^(denied|deny|refused|rejected)$/.test(raw)) return 'denied';
   return '';
 }

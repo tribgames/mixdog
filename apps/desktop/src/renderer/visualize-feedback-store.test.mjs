@@ -8,13 +8,13 @@ import { installTestDom } from './test-support/test-dom.mjs';
 import { useComposerSubmission, withFeedbackText } from './use-composer-submission.ts';
 import {
   addVisualizePin,
-  clearVisualizeChoices,
   consumeVisualizeFeedback,
   MAX_VISUALIZE_CHOICE_GROUPS,
   MAX_VISUALIZE_PINS,
   removeVisualizePin,
   resetVisualizeFeedback,
   setVisualizeChoice,
+  setVisualizeChoiceImage,
   setVisualizePinImage,
   setVisualizeTweakSet,
   updateVisualizePinNote,
@@ -210,6 +210,23 @@ test('a stored anchor round-trips with its fractions normalized', () => {
   resetVisualizeFeedback();
 });
 
+test('what was on top under a region when it was made is kept and handed to its page marker', () => {
+  resetVisualizeFeedback();
+  const anchor = { ...anchoredRegionAnchor, seen: ['#i1', 'body', '#i2'] };
+  const region = addVisualizePin(
+    's1',
+    elementPin({ label: 'Region', target: { type: 'region', view: { x: 0, y: 0, width: 1, height: 1 }, anchor } })
+  );
+  const element = addVisualizePin('s1', elementPin({ target: elementTarget({ selector: '#i1' }) }));
+  assert.deepEqual(visualizePaneMarkers(visualizeFeedbackFor('s1'), 'v1', 0).markers, [
+    { n: 1, selector: '#card', region: { pin: region.id, rect: anchor.rect }, seen: ['#i1', 'body', '#i2'] },
+    { n: 2, selector: '#i1' },
+  ]);
+  assert.deepEqual(visualizeStoredPin(region), region);
+  assert.deepEqual(visualizeStoredPin(element), element);
+  resetVisualizeFeedback();
+});
+
 test('a broken stored anchor is dropped and the pin kept', () => {
   resetVisualizeFeedback();
   const { region } = queueAnchoredRegions();
@@ -253,7 +270,7 @@ test('choices queue one pick per tab, pane and group', () => {
     { group: 'layout', choice: 'b' },
     { group: 'theme', choice: 'dark' },
   ]);
-  assert.equal(visualizeChoicesChip(queued.slice(0, 2)), '☑ layout: Two columns, theme: Dark');
+  assert.equal(visualizeChoicesChip(queued.slice(0, 2)), '☑ Two columns, Dark', 'no group id is shown');
 
   setVisualizeChoice('s1', choice(), false);
   queued = visualizeFeedbackFor('s1').choices;
@@ -264,8 +281,7 @@ test('choices queue one pick per tab, pane and group', () => {
       [1, 'layout'],
     ]
   );
-  clearVisualizeChoices('s1');
-  assert.deepEqual(visualizeFeedbackFor('s1'), { pins: [], choices: [], tweaks: [] });
+  resetVisualizeFeedback();
 });
 
 test('the message carries every pin field, the crops as numbered images, and the choices', () => {
@@ -373,7 +389,7 @@ test('the message carries every pin field, the crops as numbered images, and the
       '2 · Image · Region — Crop tighter',
       '3 · Region · 2 elements — Tighter rows',
       '4 · Video 0:12 · Region — Move the subtitle up',
-      '☑ layout: Two columns',
+      '☑ Two columns',
     ].join('\n')
   );
 });
@@ -455,6 +471,29 @@ test('a sent message consumes exactly what it carried', () => {
     left.choices.map((entry) => entry.choice),
     ['c']
   );
+});
+
+test("a pick's thumbnail lands on that pick only, leaves the message as it was, and does not outlive its send", () => {
+  resetVisualizeFeedback();
+  const thumbnail = { data: 'CHOICEPNG', mimeType: 'image/png', width: 40, height: 20 };
+  setVisualizeChoice('s1', choice(), true);
+  const before = visualizeFeedbackPrompt(visualizeFeedbackFor('s1'), 1);
+  setVisualizeChoiceImage('s1', choice(), thumbnail);
+  assert.deepEqual(visualizeFeedbackFor('s1').choices[0].image, thumbnail);
+  assert.deepEqual(visualizeFeedbackPrompt(visualizeFeedbackFor('s1'), 1), before, 'the model reads the same message');
+  assert.match(before.text, /group: "layout" → choice: "b"/, 'the group stays in what the model reads');
+
+  // A thumbnail for a pick since replaced in its group is dropped.
+  setVisualizeChoice('s1', choice({ choice: 'a', label: 'One column' }), true);
+  setVisualizeChoiceImage('s1', choice(), thumbnail);
+  assert.equal(visualizeFeedbackFor('s1').choices[0].image, undefined);
+
+  // One arriving while its message travels: the send still takes that pick.
+  const sent = visualizeFeedbackFor('s1');
+  setVisualizeChoiceImage('s1', choice({ choice: 'a', label: 'One column' }), thumbnail);
+  consumeVisualizeFeedback('s1', sent);
+  assert.deepEqual(visualizeFeedbackFor('s1').choices, []);
+  resetVisualizeFeedback();
 });
 
 test('a note edited while its message travels stays queued with the new note', () => {
@@ -578,6 +617,12 @@ test('queued feedback survives a renderer reload, crops dropped only when storag
   };
   try {
     setVisualizeChoice('s1', choice({ choice: 'a', label: 'One column' }), true);
+    setVisualizeChoiceImage('s1', choice({ choice: 'a' }), {
+      data: 'PNGDATA',
+      mimeType: 'image/png',
+      width: 40,
+      height: 20,
+    });
   } finally {
     storage.setItem = setItem;
   }
@@ -586,6 +631,7 @@ test('queued feedback survives a renderer reload, crops dropped only when storag
   assert.equal(restored.pins[0].note, 'Make this bigger');
   assert.equal(restored.pins[0].image, undefined);
   assert.equal(restored.choices[0].choice, 'a');
+  assert.equal(restored.choices[0].image, undefined, 'a pick keeps its place, its thumbnail goes');
 
   // Sent or cleared feedback is gone after a reload too.
   consumeVisualizeFeedback('s1', visualizeFeedbackFor('s1'));
@@ -826,7 +872,7 @@ test('queued feedback alone is sendable and rides with the message', async () =>
       { type: 'text', text: '[Image: visualize pin 1 · Button · Rename, 80x28]' },
       { type: 'image', data: 'PNGDATA', mimeType: 'image/png' },
     ]);
-    assert.equal(first.options.displayText, '1 · Button · Rename — Make this bigger\n☑ layout: Two columns');
+    assert.equal(first.options.displayText, '1 · Button · Rename — Make this bigger\n☑ Two columns');
     assert.equal(Object.keys(first.options.pastedImages).length, 1);
   } finally {
     await composer.unmount();

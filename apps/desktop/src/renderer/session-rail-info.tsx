@@ -16,13 +16,12 @@ import { ComposerRouteChoices } from './composer-route-choices';
 import { ComposerRoutineReadout } from './composer-routine-readout';
 import { compactTokens, contextMix, isAgentSession, rankContextCategories } from './ContextBody';
 import { projectContextChoice } from './composer-support';
-import { FittedReadout, usageWithCostVariants } from './composer-usage-readout';
+import { FittedReadout, liveTokensPerSecond, usageWithCostVariants } from './composer-usage-readout';
 import type { Snapshot } from './desktop-types';
-import { errorMessageText } from './ErrorNotice';
 import { t } from './i18n';
 import { BranchChip } from './BranchChip';
 import { ModelSelector, useDraftRouteChoices } from './model-controls';
-import { showDesktopToast } from './notifications';
+import { showLocalizedErrorToast } from './notifications';
 import { OpenSelect } from './OpenSelect';
 import { projectIdentity } from './project-catalog-cache';
 import { RendererLruCache } from './renderer-lru-cache';
@@ -30,6 +29,7 @@ import type { RouteSessionChoice } from './route-editor-panes';
 import { openOnArrow, RailPickMark, RailSection } from './session-rail-parts';
 import { groupProjectSessions } from './session-sidebar-sections';
 import { sessionProjectMove } from './session-project-move';
+import { defaultSessionLaneStore, useSessionLane } from './session-lane-store';
 import { useContextUsage } from './transcript-status';
 import { BranchIslandSegment } from './WorktreeIslandSegment';
 import type { ComposerIslandFlash } from './ComposerIsland';
@@ -123,9 +123,7 @@ function ProjectRow({
   const nameOf = (path: string | null) =>
     path ? (groups.find((group) => group.key === projectIdentity(path))?.name ?? path) : t('No project');
   const move = (path: string) => {
-    void onMoveSessionToProject(sessionId, path).catch((reason: unknown) =>
-      showDesktopToast(errorMessageText(reason), 'error')
-    );
+    void onMoveSessionToProject(sessionId, path).catch((reason: unknown) => showLocalizedErrorToast(reason));
   };
   return (
     <>
@@ -373,7 +371,6 @@ export function InfoSection({
   // a room's members each run their own model (no model, no context).
   const routines = Boolean(agentIdOfHomeSession(sessionId) || roomIdOfSession(sessionId));
   const room = Boolean(roomIdOfSession(sessionId));
-  const usage = usageWithCostVariants(snapshot);
   return (
     <RailSection
       category="info"
@@ -427,21 +424,28 @@ export function InfoSection({
           <ComposerRoutineReadout sessionId={sessionId} hidden={!open} />
         </div>
       ) : (
-        // A session that has not run yet has no usage to read.
-        usage.some((items) => items.length > 0) && (
-          <button
-            type="button"
-            className="session-rail-row session-rail-usage"
-            title={t('Open usage')}
-            onClick={() => onOpenCommandSurface('stats')}
-          >
-            <Activity size={14} className="session-rail-ic" aria-hidden="true" />
-            <span className="sr-only">{t('Usage')}</span>
-            <FittedReadout variants={usage} title={t('Session usage')} gap={4} />
-          </button>
-        )
+        <RailUsageRow snapshot={snapshot} sessionId={sessionId} onOpen={() => onOpenCommandSurface('stats')} />
       )}
     </RailSection>
+  );
+}
+
+const sameLiveRate = (left: Snapshot, right: Snapshot) =>
+  liveTokensPerSecond(left.spinner) === liveTokensPerSecond(right.spinner);
+
+/** Info's Usage row: the session's totals from the panel's snapshot, and the streaming call's live rate, which only
+ *  this row hears (the rest of the panel reads no spinner). */
+function RailUsageRow({ snapshot, sessionId, onOpen }: { snapshot: Snapshot; sessionId: string; onOpen(): void }) {
+  const lane = useSessionLane(sessionId, defaultSessionLaneStore, sameLiveRate, Boolean(sessionId));
+  const usage = usageWithCostVariants(lane ? { ...snapshot, spinner: lane.spinner } : snapshot);
+  // A session that has not run yet has no usage to read.
+  if (!usage.some((items) => items.length > 0)) return null;
+  return (
+    <button type="button" className="session-rail-row session-rail-usage" title={t('Open usage')} onClick={onOpen}>
+      <Activity size={14} className="session-rail-ic" aria-hidden="true" />
+      <span className="sr-only">{t('Usage')}</span>
+      <FittedReadout variants={usage} title={t('Session usage')} gap={4} />
+    </button>
   );
 }
 

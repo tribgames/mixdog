@@ -1,4 +1,5 @@
 import { isSearchable } from '../../session-secrets';
+import { READ_REF_NODE_IDENTITY_FN } from '../approval-inspect';
 import { redactBrowserText } from '../redaction';
 import { mutateRef } from './ref-mutation';
 import { actionRef, adoptResolvedTargets } from './target';
@@ -59,7 +60,7 @@ async function fillFields(
   // Targets are resolved against ONE fresh observation before any field
   // changes; refs and targets cannot mix because that observation would
   // retire the caller's refs.
-  const targeted = fields.filter((field) => field?.target !== undefined && field?.target !== null);
+  const targeted = fields.filter((field) => !field?.ref && field?.target !== undefined && field?.target !== null);
   if (targeted.length && targeted.length !== fields.length) {
     throw new Error('fill.fields must address every item by ref or every item by target, not a mix');
   }
@@ -130,12 +131,15 @@ export const formActions = defineBrowserActions({
     // fields also spell one value in order (a code typed one character per
     // box is that code). Only searchable values are registered: the page's
     // registry replaces each value it holds wherever it appears.
-    if (command.sensitive === true) {
-      const entered = fields
+    const sensitiveFields = fields.filter(
+      (field) => command.sensitive === true || (field as { sensitive?: boolean })?.sensitive === true
+    );
+    if (command.sensitive === true || sensitiveFields.length > 0) {
+      const entered = sensitiveFields
         .map((field) => (typeof field?.text === 'string' ? field.text : field?.value))
         .filter((value): value is string => typeof value === 'string' && value !== '');
-      const joined = entered.length > 1 ? [entered.join('')] : [];
-      for (const value of [command.text, ...entered, ...joined]) {
+      const joined = command.sensitive === true && entered.length > 1 ? [entered.join('')] : [];
+      for (const value of [command.sensitive === true ? command.text : undefined, ...entered, ...joined]) {
         if (typeof value === 'string' && isSearchable(value)) refActions.rememberSecret(guest, value);
       }
     }
@@ -167,13 +171,18 @@ export const formActions = defineBrowserActions({
     const ref = await actionRef(context);
     if (!ref) throw new Error('type requires ref (from snapshot) or target');
     if (typeof command.text !== 'string') throw new Error('type requires text');
+    if (command.sensitive === true && isSearchable(command.text)) {
+      services.refActions.rememberSecret(guest, command.text);
+    }
     await mutateRef(
       context,
       ref,
       (recovered) => services.refActions.typeRef(guest, recovered, command.text as string, signal),
       true
     );
-    return afterEdit(context, Boolean(command.submit));
+    // typeText already dispatches Enter for a trailing '\n'; avoid sending Enter twice on one approval.
+    const submitAfter = Boolean(command.submit) && !/\n\r*$/.test(command.text);
+    return afterEdit(context, submitAfter);
   },
 
   async select(context) {
@@ -207,10 +216,17 @@ export const formActions = defineBrowserActions({
   },
 
   async upload(context) {
-    const { guest, command, signal, refRecovery, actionSnapshot, services, approvedReceiver } = context;
+    const { guest, command, signal, refRecovery, actionSnapshot, services, approvedReceiver, approvedElementKey } =
+      context;
     const ref = await actionRef(context);
     if (ref && !refRecovery.source?.refs.has(ref)) {
       throw new Error('upload requires a ref from the latest snapshot; upload refs are never auto-recovered');
+    }
+    if (ref && approvedElementKey) {
+      const liveKey = await services.refActions.callRef<string>(guest, ref, READ_REF_NODE_IDENTITY_FN, [], signal);
+      if (!liveKey || liveKey !== approvedElementKey) {
+        throw new Error('Browser Use approval target changed; nothing was dispatched');
+      }
     }
     await services.refActions.uploadRef(
       guest,

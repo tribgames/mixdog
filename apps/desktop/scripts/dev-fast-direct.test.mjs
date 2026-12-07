@@ -9,8 +9,10 @@ import { createAsarPackage } from './asar-pack.mjs';
 
 import {
   asarPath,
+  assertBuiltOutputPathsInAsar,
   assertPackagedProductionDependencyClosure,
   changedPlanGroups,
+  decideNeedsCoreBuild,
   decidePlan,
   extractStagedShell,
   fastDirectAsarOptions,
@@ -555,4 +557,95 @@ test('FastDirect staging still fails when a file it keeps is unreadable', async 
   const { root, archive } = await packStagedShellFixture(context);
   await rm(join(`${archive}.unpacked`, 'node_modules', 'keep', 'native.node'));
   await assert.rejects(() => extractStagedShell(archive, join(root, 'staged')), /native\.node/);
+});
+
+test('packagingManifestForFingerprint ignores synthetic snapshot packageManager while keeping real ones', () => {
+  const plain = packagingManifestForFingerprint({ name: 'mixdog', scripts: { a: '1' } });
+  const snapshot = packagingManifestForFingerprint({
+    name: 'mixdog',
+    packageManager: 'traversal@0.0.0',
+    scripts: { a: '2' },
+  });
+  const realPm = packagingManifestForFingerprint({ name: 'mixdog', packageManager: 'npm@10.0.0' });
+  assert.deepEqual(plain, snapshot);
+  assert.notDeepEqual(plain, realPm);
+});
+
+test('decideNeedsCoreBuild skips early cargo on renderer-only changes and starts it when core or full inputs change', () => {
+  const installDir = resolve('C:/fake/mixdog-desktop');
+  const state = {
+    schemaVersion: 4,
+    installDir,
+    installed: { coreExe: 'exe-1' },
+    groups: {
+      core: { hash: 'core-1' },
+      package: { hash: 'pkg-1' },
+      runtimeDependencies: { hash: 'deps-1' },
+    },
+  };
+  const base = {
+    previous: state,
+    installDir,
+    installedCoreExe: 'exe-1',
+    coreHash: 'core-1',
+    packageHash: 'pkg-1',
+    runtimeDependenciesHash: 'deps-1',
+    forceFull: false,
+  };
+  assert.deepEqual(decideNeedsCoreBuild(base), { needsCoreBuild: false, reason: 'core-unchanged' });
+  assert.deepEqual(decideNeedsCoreBuild({ ...base, coreHash: 'core-2' }), {
+    needsCoreBuild: true,
+    reason: 'core-sources-changed',
+  });
+  assert.deepEqual(decideNeedsCoreBuild({ ...base, installedCoreExe: 'exe-old' }), {
+    needsCoreBuild: true,
+    reason: 'installed-core-changed',
+  });
+  assert.deepEqual(decideNeedsCoreBuild({ ...base, packageHash: 'pkg-2' }), {
+    needsCoreBuild: true,
+    reason: 'full-deploy-required',
+  });
+  assert.deepEqual(decideNeedsCoreBuild({ ...base, forceFull: true }), {
+    needsCoreBuild: true,
+    reason: 'force-full',
+  });
+  assert.deepEqual(decideNeedsCoreBuild({ ...base, previous: null }), {
+    needsCoreBuild: true,
+    reason: 'no-matching-state',
+  });
+});
+
+test('assertBuiltOutputPathsInAsar passes on complete built output and rejects chunk-relative preload paths', async (context) => {
+  const validFiles = {
+    'out/main/index.js':
+      "const p = join(import.meta.dirname, '../preload/index.js'); const r = join(import.meta.dirname, '../renderer/index.html');",
+    'out/main/chunks/browser.js': "const p = builtPreloadPath('browser-page.js');",
+    'out/main/chunks/visualize.js': "const a = resolveVisualizeVendorAssetPath('mermaid.min.js', 'mermaid');",
+    'out/preload/index.js': '',
+    'out/preload/computer-overlay.js': '',
+    'out/preload/remote-window.js': '',
+    'out/preload/browser-login.js': '',
+    'out/preload/browser-page.js': '',
+    'out/preload/desktop-pet.js': '',
+    'out/preload/host-confirm.js': '',
+    'out/preload/remote-webrtc-sender.js': '',
+    'out/renderer/index.html': '',
+    'out/renderer/desktop-pet.html': '',
+    'out/renderer/remote-webrtc-sender.html': '',
+    'out/main/assets/echarts.min.js': '',
+    'out/main/assets/mermaid.min.js': '',
+  };
+  const valid = await packProductionDependencyFixture(context, validFiles);
+  const report = assertBuiltOutputPathsInAsar(valid.archive);
+  assert.equal(report.chunksChecked, 2);
+
+  // A chunk resolving ../preload via __dirname lands in out/main/preload and must fail verification.
+  const brokenChunk = await packProductionDependencyFixture(context, {
+    ...validFiles,
+    'out/main/chunks/overlay.js': "const bad = join(__dirname, '../preload', 'computer-overlay.js');",
+  });
+  assert.throws(
+    () => assertBuiltOutputPathsInAsar(brokenChunk.archive),
+    /out\/main\/chunks\/overlay\.js.*out\/main\/preload\/computer-overlay\.js/
+  );
 });

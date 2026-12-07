@@ -45,6 +45,15 @@ const {
   svgDataUrl,
 } = await import('./editor-delimited.ts');
 const { EditorDelimitedTable, EditorMarkdownPreview, EditorSvgPreview } = await import('./EditorTextViews.tsx');
+const { preloadMarkdownBody } = await import('./markdown-body-loader.ts');
+const { preloadSyncMarkdownParser } = await import('./markdown-worker-client.ts');
+await preloadMarkdownBody();
+await preloadSyncMarkdownParser();
+
+const flush = () => act(async () => new Promise((resolve) => setImmediate(resolve)));
+const waitFor = async (ready) => {
+  for (let attempt = 0; attempt < 50 && !ready(); attempt += 1) await flush();
+};
 
 async function render(element) {
   const host = document.createElement('div');
@@ -94,9 +103,7 @@ test('the markdown preview renders formatting and keeps raw HTML as text', async
     })
   );
   try {
-    for (let attempt = 0; attempt < 50 && !host.querySelector('h1'); attempt += 1) {
-      await act(async () => new Promise((resolve) => setTimeout(resolve, 20)));
-    }
+    await waitFor(() => host.querySelector('h1'));
     assert.equal(host.querySelector('h1')?.textContent, 'Title');
     assert.equal(host.querySelector('strong')?.textContent, 'bold');
     assert.equal(host.querySelector('b'), null, 'raw HTML is not injected');
@@ -126,17 +133,28 @@ test('the markdown preview resolves sibling images and links from a nested folde
   const files = ['docs/guide/logo.png', 'docs/shared/pic.png', 'docs/guide/notes/b.md'];
   const previewed = [];
   const opened = [];
+  let pendingCalls = 0;
+  const track =
+    (fn) =>
+    async (...args) => {
+      pendingCalls += 1;
+      try {
+        return await fn(...args);
+      } finally {
+        pendingCalls -= 1;
+      }
+    };
   window.mixdogDesktop = {
-    listProjects: async () => [{ path: project, name: 'demo' }],
-    statProjectFile: async (_project, path) => {
+    listProjects: track(async () => [{ path: project, name: 'demo' }]),
+    statProjectFile: track(async (_project, path) => {
       if (files.includes(path)) return { size: 1, mtimeMs: 1 };
       throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
-    },
-    searchProjectFiles: async () => [],
-    previewProjectFile: async (_project, path) => {
+    }),
+    searchProjectFiles: track(async () => []),
+    previewProjectFile: track(async (_project, path) => {
       previewed.push(path);
       return { url: `mixdog-media://preview/${path}`, kind: 'image', mime: 'image/png' };
-    },
+    }),
   };
   const { host, root } = await render(
     React.createElement(EditorMarkdownPreview, {
@@ -147,15 +165,22 @@ test('the markdown preview resolves sibling images and links from a nested folde
     })
   );
   try {
-    for (let attempt = 0; attempt < 50 && !host.querySelector('a'); attempt += 1) {
-      await act(async () => new Promise((resolve) => setTimeout(resolve, 20)));
-    }
-    await act(async () => new Promise((resolve) => setTimeout(resolve, 20)));
+    await waitFor(
+      () =>
+        host.querySelector('a') &&
+        host.querySelectorAll('img[src^="mixdog-media://preview/"]').length === 2 &&
+        pendingCalls === 0
+    );
+    // Flush one post-commit effect pass so any duplicate preview request triggered after state update lands before asserting.
+    await flush();
+    await waitFor(() => pendingCalls === 0);
     assert.deepEqual(previewed.sort(), ['docs/guide/logo.png', 'docs/shared/pic.png']);
     await act(async () => {
       host.querySelector('a').dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }));
     });
-    await act(async () => new Promise((resolve) => setTimeout(resolve, 20)));
+    await waitFor(() => opened.length > 0 && pendingCalls === 0);
+    await flush();
+    await waitFor(() => pendingCalls === 0);
     assert.deepEqual(opened, [[project, 'docs/guide/notes/b.md', undefined]]);
   } finally {
     await act(async () => root.unmount());
@@ -176,13 +201,24 @@ test('documentRelativePath keeps encoded characters for the resolver single deco
 
 test('the markdown preview opens other-Project links with their access token', async () => {
   const project = 'C:/Project/demo';
+  let pendingCalls = 0;
+  const track =
+    (fn) =>
+    async (...args) => {
+      pendingCalls += 1;
+      try {
+        return await fn(...args);
+      } finally {
+        pendingCalls -= 1;
+      }
+    };
   window.mixdogDesktop = {
-    listProjects: async () => [],
-    statProjectFile: async () => ({ size: 1, mtimeMs: 1 }),
-    searchProjectFiles: async () => [],
-    resolveLocalPaths: async () => [
+    listProjects: track(async () => []),
+    statProjectFile: track(async () => ({ size: 1, mtimeMs: 1 })),
+    searchProjectFiles: track(async () => []),
+    resolveLocalPaths: track(async () => [
       { projectPath: 'D:/other', relPath: 'x/y.md', accessToken: 'tok', absolutePath: 'D:/other/x/y.md' },
-    ],
+    ]),
   };
   const opened = [];
   const { host, root } = await render(
@@ -194,11 +230,14 @@ test('the markdown preview opens other-Project links with their access token', a
     })
   );
   try {
-    await act(async () => new Promise((resolve) => setTimeout(resolve, 50)));
+    await waitFor(() => host.querySelector('a') && pendingCalls === 0);
+    await flush();
     await act(async () => {
       host.querySelector('a').dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }));
     });
-    await act(async () => new Promise((resolve) => setTimeout(resolve, 50)));
+    await waitFor(() => opened.length > 0 && pendingCalls === 0);
+    await flush();
+    await waitFor(() => pendingCalls === 0);
     assert.deepEqual(opened, [['D:/other', 'x/y.md', undefined, 'tok']]);
   } finally {
     await act(async () => root.unmount());
@@ -395,7 +434,7 @@ test('Ctrl/Cmd+S from a focused grid cell triggers save and is not consumed by t
     const ctrl = press({ key: 's', ctrlKey: true });
     assert.equal(ctrl.defaultPrevented, true);
     press({ key: 'S', metaKey: true });
-    await act(async () => new Promise((resolve) => setTimeout(resolve, 10)));
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
     assert.equal(saves, 2);
   } finally {
     await act(async () => root.unmount());

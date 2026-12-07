@@ -354,6 +354,14 @@ test('a remote PDF pane shows page images; without them it falls back to the blo
     await settle();
     assert.equal(document.querySelector('.visualize-document-pages'), null);
     assert.equal(document.querySelectorAll('.visualize-pane-content iframe')[1].getAttribute('src'), 'blob:test/pane');
+    // Fallback PDF renders in Chromium's viewer iframe: panel zoom must not stretch its zoom layer.
+    await click(document.querySelector('[aria-label="Zoom in"]'));
+    const layers = [...document.querySelectorAll('.visualize-zoom-layer')];
+    assert.equal(layers[0].style.transform, 'scale(1.25)', 'HTML pane still scales');
+    assert.equal(layers[1].style.transform, '', 'fallback PDF viewer iframe is not stretched by panel zoom');
+    // Soloing the fallback PDF pane removes panel zoom controls because Chromium's viewer owns zoom.
+    await click(document.querySelector('.visualize-view-pick[data-pane="1"]'));
+    assert.equal(document.querySelector('[aria-label="Zoom in"]'), null);
   } finally {
     await act(async () => root.unmount());
   }

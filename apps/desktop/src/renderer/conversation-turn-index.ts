@@ -1,30 +1,11 @@
 import type { TranscriptItem } from './desktop-types';
 import { carriedFrom } from './list-carry';
-import { linkedLocalPaths } from './markdown-plugins';
 import type { TranscriptRowModel } from './transcript-rows';
 import type { TurnChangesRef } from './turn-changes-model';
 import { visualizedTargets, visualizeTurnEndAt } from './visualize-card-model';
 
-// Re-indexing immutable items can reuse their links without pinning reply
-// bodies after a page or a streaming revision leaves the timeline.
-const linkedCache = new WeakMap<TranscriptItem, readonly string[]>();
-
-function linkedIn(item: TranscriptItem, text: string): readonly string[] {
-  let paths = linkedCache.get(item);
-  if (!paths) {
-    paths = linkedLocalPaths(text);
-    linkedCache.set(item, paths);
-  }
-  return paths;
-}
-
 /** What the rows say about one turn. */
 export type TurnIndexEntry = {
-  /** What earlier turns surfaced: the files their replies linked and the
-   *  targets they opened in the panel. Read from the rows themselves, so it
-   *  holds after a reload and on a paired device. Shared by turns that
-   *  follow the same rows, so its identity is stable across renders. */
-  surfacedBefore: readonly string[];
   /** The text of the turn's final reply part (what its previews look for). */
   replyText: string;
   /** When the turn's rows were last recorded (ms): its previews' time. */
@@ -113,10 +94,7 @@ class TurnRows implements TurnIndexEntry {
   private flat: readonly TranscriptItem[] | undefined;
   private shown: readonly string[] | undefined;
 
-  constructor(
-    readonly surfacedBefore: readonly string[],
-    private readonly targetsOf: (items: readonly TranscriptItem[]) => string[]
-  ) {}
+  constructor(private readonly targetsOf: (items: readonly TranscriptItem[]) => string[]) {}
 
   get replyText(): string {
     return this.replies.at(-1) ?? '';
@@ -190,12 +168,6 @@ interface CarriedIndex {
   turnsByCheckpoint: Map<string, TurnRows>;
   checkpoints: string[];
   checkpointRows: number[];
-  /** What the rows surfaced, in order, with the row each came from. */
-  surfaced: string[];
-  surfacedRows: number[];
-  surfacedSet: Set<string>;
-  /** The list a turn's `surfacedBefore` was last made of. */
-  snapshot: string[];
   /** The turn owning the last non-gap row of `rows`. */
   trailingTurn: TurnRows | undefined;
 }
@@ -248,13 +220,6 @@ export function createTurnIndexer(targetsOf: (items: readonly TranscriptItem[]) 
     return group;
   };
   const indexes = new WeakMap<readonly TranscriptRowModel[], CarriedIndex>();
-
-  function surface(index: CarriedIndex, row: number, path: string): void {
-    if (index.surfacedSet.has(path)) return;
-    index.surfacedSet.add(path);
-    index.surfaced.push(path);
-    index.surfacedRows.push(row);
-  }
 
   /** Takes back what the rows from `from` on gave, then reads `rows` from there. */
   function carry(index: CarriedIndex, rows: readonly TranscriptRowModel[], from: number): void {
@@ -318,18 +283,12 @@ export function createTurnIndexer(targetsOf: (items: readonly TranscriptItem[]) 
       index.checkpointRows.pop();
       index.turnsByCheckpoint.delete(index.checkpoints.pop() as string);
     }
-    while (index.surfaced.length > 0 && (index.surfacedRows.at(-1) as number) >= from) {
-      index.surfacedRows.pop();
-      index.surfacedSet.delete(index.surfaced.pop() as string);
-    }
     const registerCheckpoint = (row: number, cp: string, turn: TurnRows) => {
       if (!cp || index.turnsByCheckpoint.has(cp)) return;
       index.turnsByCheckpoint.set(cp, turn);
       index.checkpoints.push(cp);
       index.checkpointRows.push(row);
     };
-    // A list of another time: only one as long as what is surfaced now, made since, is still current.
-    if (index.snapshot.length > index.surfaced.length) index.snapshot = [];
     for (let at = from; at < rows.length; at += 1) {
       const row = rows[at] as TranscriptRowModel;
       let turn = index.turns.get(row.turnKey);
@@ -345,8 +304,7 @@ export function createTurnIndexer(targetsOf: (items: readonly TranscriptItem[]) 
         } else if (checkpointTurn) {
           turn = checkpointTurn;
         } else {
-          if (index.snapshot.length !== index.surfaced.length) index.snapshot = index.surfaced.slice();
-          turn = new TurnRows(index.snapshot, targetsOf);
+          turn = new TurnRows(targetsOf);
           registerCheckpoint(at, checkpointId, turn);
         }
         index.turns.set(row.turnKey, turn);
@@ -366,7 +324,6 @@ export function createTurnIndexer(targetsOf: (items: readonly TranscriptItem[]) 
       }
       if (row._tag === 'ToolActivity') {
         const group = groupOf(row.items);
-        for (const target of group.targets) surface(index, at, target);
         turn.time(at, group.endAt);
         turn.group(at, row.items);
         continue;
@@ -376,7 +333,6 @@ export function createTurnIndexer(targetsOf: (items: readonly TranscriptItem[]) 
       }
       if (row._tag === 'AssistantPart' && row.item.kind === 'assistant') {
         const text = String(row.item.text || '');
-        for (const path of linkedIn(row.item, text)) surface(index, at, path);
         turn.replyRows.push(at);
         turn.replies.push(text);
       }
@@ -417,10 +373,6 @@ export function createTurnIndexer(targetsOf: (items: readonly TranscriptItem[]) 
         turnsByCheckpoint: new Map(),
         checkpoints: [],
         checkpointRows: [],
-        surfaced: [],
-        surfacedRows: [],
-        surfacedSet: new Set(),
-        snapshot: [],
         trailingTurn: undefined,
       };
       carry(index, rows, 0);

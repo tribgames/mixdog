@@ -3,6 +3,7 @@ import test from 'node:test';
 import React, { act } from 'react';
 import { installTestDom } from './test-support/test-dom.mjs';
 import { TurnChangesCard, TurnChangesContext, TurnChangesUndo, TurnRowsContext } from './TurnChangesCard.tsx';
+import { MessageUndoProvider } from './message-undo.tsx';
 import {
   allChangesVisualized,
   recordedTurnChanges,
@@ -38,7 +39,17 @@ const ready = (files, extra = {}) => ({
 /** Mounts one card. `reply(request)` answers every capability call. `settled: false` leaves the clock to the case. */
 async function mountCard(
   t,
-  { reply, surface = {}, turnChanges = {}, framed = false, visualized, undo = false, rows, settled = true }
+  {
+    reply,
+    surface = {},
+    turnChanges = {},
+    framed = false,
+    visualized,
+    undo = false,
+    rows,
+    settled = true,
+    pendingUndo = null,
+  }
 ) {
   resetTurnChangesCache();
   const { dom, document, root } = installTestDom(t, {
@@ -74,25 +85,25 @@ async function mountCard(
     ...surface,
   };
   const ref = { checkpointId: 'cp', boundary: 'done-1', trailing: false, ...turnChanges };
+  const cardUnder = (turnChangesRef) => {
+    if (undo) return h(TurnChangesUndo, { turnChanges: turnChangesRef, visualized });
+    if (!framed) return h(TurnChangesCard, { turnChanges: turnChangesRef, visualized });
+    return h(TurnChangesCard, {
+      turnChanges: turnChangesRef,
+      visualized,
+      frame: (card) => h('div', { className: 'frame' }, card),
+    });
+  };
   const render = (nextValue = value, nextRef = ref) =>
     act(async () => {
       root.render(
         h(
-          TurnRowsContext.Provider,
-          { value: rows ? () => rows : null },
+          MessageUndoProvider,
+          { steer: null, sessionId: 's1', pendingUndo, enabled: false },
           h(
-            TurnChangesContext.Provider,
-            { value: nextValue },
-            undo
-              ? h(TurnChangesUndo, { turnChanges: nextRef, visualized })
-              : framed
-                ? h(TurnChangesCard, {
-                    turnChanges: nextRef,
-                    visualized,
-                    frame: (card) => h('div', { className: 'frame' }, card),
-                  })
-                : h(TurnChangesCard, { turnChanges: nextRef, visualized }),
-            h(RequestProbe)
+            TurnRowsContext.Provider,
+            { value: rows ? () => rows : null },
+            h(TurnChangesContext.Provider, { value: nextValue }, cardUnder(nextRef), h(RequestProbe))
           )
         )
       );
@@ -148,16 +159,14 @@ test('agent mode: the same card, seated by its frame only when it shows', async 
   });
 });
 
-// A card's files are known only from the core's read: while it is out, the card marks its row pending, so the
-// conversation's reveal (use-transcript-reveal.ts) waits for it. An answered, failed or still-recording read leaves
-// nothing pending. The reply is taken where it moves no row in view (a pane not presented yet, the last end, a row out
-// of view), which a list with no layout always is.
-test('an unread card marks its row pending until its read answers, and takes its reply when it lands', async (t) => {
+// A changes read never blocks session reveal (no `data-transcript-pending` marker): frame 1 draws from `turndone.changes`
+// or the turn's own records, and a late read adopts in place when height matches or surfaces an inline control.
+test('an unread card never marks its row pending for reveal, and takes its reply when it lands', async (t) => {
   const pending = '[data-transcript-pending]';
-  await t.test('a read in flight: pending, then the card in its place', async (t) => {
+  await t.test('a read in flight: not pending, then the card in its place', async (t) => {
     let answer;
     const view = await mountCard(t, { reply: () => new Promise((resolve) => (answer = resolve)) });
-    assert.ok(view.q(pending), 'the read holds the reveal');
+    assert.equal(view.q(pending), null, 'an unanswered read never blocks session reveal');
     assert.equal(view.q('.turn-changes-card'), null);
     await act(async () => answer(ready([file('mixdog-community-state.json', { additions: 1, deletions: 1 })])));
     await settle();
@@ -450,15 +459,169 @@ test('Undo reverts the whole turn, then the header offers Reapply', async (t) =>
     view.qa('.turn-changes-file').map((row) => row.dataset.reverted),
     ['true', 'true']
   );
-  assert.deepEqual(
-    view.toasts.map((toast) => [toast.text, toast.tone]),
-    [['Changes undone', 'success']]
-  );
+  assert.equal(view.q('.turn-changes-result .turn-changes-line-row > span').textContent, 'Changes undone');
+  assert.deepEqual(view.toasts, [], 'the card says it in its own line');
   await view.click(view.q('.turn-changes-action'));
   await settle();
   const reapply = view.calls.find((call) => call.capability === 'reapplyTurnChanges');
   assert.deepEqual(reapply.args, ['cp', null, 8]);
   assert.equal(view.q('.turn-changes-action').textContent, 'Undo');
+});
+
+test('a row a shell command changed is reverted from its row when the core can undo it', async (t) => {
+  const shell = { outsideTools: true, status: 'D', reason: 'changed during this turn, outside file tools' };
+  const view = await mountCard(t, {
+    reply: (request) =>
+      request.capability === 'revertTurnChanges'
+        ? ready([file('src/a.ts'), file('build/old.js', { ...shell, state: 'reverted' })], { revision: 8 })
+        : ready([file('src/a.ts'), file('build/old.js', shell)]),
+  });
+  const trigger = view.q('[aria-label="Revert build/old.js"]');
+  assert.equal(trigger.disabled, false);
+  assert.equal(trigger.dataset.tooltip, 'Revert file to turn start');
+  await view.click(trigger);
+  await view.click(view.q('[aria-label="Confirm revert of build/old.js"]'));
+  await settle();
+  assert.deepEqual(view.calls.find((call) => call.capability === 'revertTurnChanges').args, ['cp', 'build/old.js', 7]);
+  assert.ok(view.q('[aria-label="Reapply build/old.js"]'), 'the undone shell row offers its reapply');
+});
+
+test('a partial undo names the files it left alone behind a toggle, and what undo never covers', async (t) => {
+  const view = await mountCard(t, {
+    reply: (request) =>
+      request.capability === 'revertTurnChanges'
+        ? ready([file('a.ts', { state: 'reverted' }), file('b.ts'), file('gen/big.bin')], {
+            revision: 8,
+            canReapply: true,
+            undoResult: {
+              status: 'partial',
+              outcomes: [
+                { path: 'a.ts', status: 'restored_in_place', exactness: 'exact_raw' },
+                {
+                  path: 'b.ts',
+                  status: 'left_untouched_changed_after_turn',
+                  earlierVersionAvailable: true,
+                  detail: 'recreated after the turn',
+                },
+                { path: 'gen/big.bin', status: 'left_untouched_over_budget' },
+              ],
+              notCoveredScopes: ['ignored_files', 'background_changes_after_seal'],
+            },
+          })
+        : ready([file('a.ts'), file('b.ts'), file('gen/big.bin')]),
+  });
+  await view.click(view.q('.turn-changes-action'));
+  await settle();
+  const line = view.q('.turn-changes-result');
+  assert.equal(line.dataset.tone, 'warn');
+  assert.equal(line.querySelector('.turn-changes-line-row > span').textContent, 'Partly undone · 2 files left alone');
+  assert.equal(line.querySelector('.turn-changes-result-files'), null, 'the list waits behind its toggle');
+  assert.equal(line.querySelector('.turn-changes-result-scope'), null, 'the scopes wait behind it too');
+  await view.click(line.querySelector('[aria-expanded]'));
+  assert.deepEqual(
+    view.qa('.turn-changes-result-files li').map((item) => [
+      item.querySelector('.turn-changes-result-path').textContent,
+      item.querySelector('.turn-changes-result-reason').textContent,
+    ]),
+    [
+      ['b.ts', 'changed after this turn'],
+      ['gen/big.bin', 'too large to keep for undo'],
+    ]
+  );
+  assert.deepEqual(
+    view.qa('.turn-changes-result-detail').map((node) => node.textContent),
+    ['recreated after the turn'],
+    'the core’s own detail beside the reason it gave no code for'
+  );
+  const scope = view.q('.turn-changes-result-files + .turn-changes-result-scope');
+  assert.equal(scope?.textContent, 'Not covered by undo: ignored files, changes after the turn ended', 'under the list');
+  assert.deepEqual(view.toasts, []);
+  await view.click(view.q('.turn-changes-result .turn-changes-line-close'));
+  assert.equal(view.q('.turn-changes-result'), null);
+});
+
+test('an undo answered after its card is gone still tells its outcome in a toast', async (t) => {
+  let answer;
+  const view = await mountCard(t, {
+    reply: (request) =>
+      request.capability === 'revertTurnChanges'
+        ? new Promise((resolve) => {
+            answer = resolve;
+          })
+        : ready([file('a.ts'), file('b.ts')]),
+  });
+  await view.click(view.q('.turn-changes-action'));
+  await view.render(view.value, { ...view.ref, checkpointId: 'other' });
+  await settle();
+  await act(async () =>
+    answer(
+      ready([file('a.ts', { state: 'reverted' }), file('b.ts')], {
+        revision: 8,
+        undoResult: {
+          status: 'partial',
+          outcomes: [
+            { path: 'a.ts', status: 'restored_in_place' },
+            { path: 'b.ts', status: 'left_untouched_changed_after_turn' },
+          ],
+          notCoveredScopes: [],
+        },
+      })
+    )
+  );
+  await settle();
+  assert.deepEqual(
+    view.toasts.map((toast) => [toast.text, toast.tone]),
+    [['Partly undone · 1 file left alone: b.ts (changed after this turn)', 'warn']]
+  );
+});
+
+test('a complete undo is its one line, with no scopes and nothing to expand', async (t) => {
+  const view = await mountCard(t, {
+    reply: (request) =>
+      request.capability === 'revertTurnChanges'
+        ? ready([file('a.ts', { state: 'reverted' })], {
+            revision: 8,
+            canUndo: false,
+            canReapply: true,
+            undoResult: {
+              status: 'complete',
+              outcomes: [{ path: 'a.ts', status: 'restored_in_place' }],
+              notCoveredScopes: ['ignored_files', 'git_directory'],
+            },
+          })
+        : ready([file('a.ts')]),
+  });
+  await view.click(view.q('.turn-changes-action'));
+  await settle();
+  const line = view.q('.turn-changes-result');
+  assert.equal(line.textContent, 'Changes undone');
+  assert.equal(line.querySelector('[aria-expanded]'), null);
+  assert.equal(line.dataset.tone, undefined);
+});
+
+test('on the visualize card, an undo that left files alone says so in a warning toast', async (t) => {
+  const view = await mountCard(t, {
+    reply: (request) =>
+      request.capability === 'revertTurnChanges'
+        ? ready([file('site/a.html')], {
+            revision: 8,
+            canUndo: true,
+            undoResult: {
+              status: 'unchanged',
+              outcomes: [{ path: 'site/a.html', status: 'left_untouched_conflict' }],
+              notCoveredScopes: ['ignored_files'],
+            },
+          })
+        : ready([file('site/a.html')]),
+    undo: true,
+    visualized: ['site/a.html'],
+  });
+  await view.click(view.q('.turn-changes-action'));
+  await settle();
+  assert.deepEqual(
+    view.toasts.map((toast) => [toast.text, toast.tone]),
+    [['Nothing undone · 1 file left alone: site/a.html (conflicts with a later change)', 'warn']]
+  );
 });
 
 test('Undo is disabled with the runtime reason', async (t) => {
@@ -479,17 +642,68 @@ test('every action is disabled while the session is busy', async (t) => {
   for (const button of busy.qa('.turn-changes-file .turn-review-revert')) assert.equal(button.disabled, true);
 });
 
-test('a refused mutation shows its message in the card', async (t) => {
+test('a refused mutation shows one line in the card, the runtime text behind details', async (t) => {
   const view = await mountCard(t, {
     reply: (request) =>
       request.capability === 'revertTurnChanges' ? new Error('Worktree moved on') : ready([file('a.ts'), file('b.ts')]),
   });
   await view.click(view.q('.turn-changes-action'));
   await settle();
-  // The runtime's uncoded refusal: the card's notice heads it, its text is behind Show details.
-  await view.click(view.q('.turn-changes-error [aria-expanded]'));
-  assert.match(view.q('.turn-changes-error .error-notice-details').textContent, /Worktree moved on/);
+  assert.equal(view.q('.turn-changes-line-row > span').textContent, 'Couldn’t undo');
+  assert.equal(view.q('.turn-changes-line-detail'), null, 'the runtime text waits behind details');
+  await view.click(view.q('.turn-changes-line [aria-expanded]'));
+  assert.match(view.q('.turn-changes-line-detail').textContent, /Worktree moved on/);
   assert.equal(view.q('.turn-changes-action').disabled, false);
+});
+
+test('a refusal the runtime names by its cause reads as that cause; a rare cause keeps the plain line', async (t) => {
+  const refused = (code, message) => Object.assign(new Error(message), { code });
+  const cases = [
+    ['revertTurnChanges', 'changedAfterTurn', 'Couldn’t undo · a file changed after this turn'],
+    ['revertTurnChanges', 'stateWriteFailed', 'Couldn’t undo'],
+  ];
+  for (const [capability, code, line] of cases) {
+    await t.test(code, async (t) => {
+      const message = `undo failed; the worktree was not changed (${code})`;
+      const view = await mountCard(t, {
+        reply: (request) =>
+          request.capability === capability ? refused(code, message) : ready([file('a.ts'), file('b.ts')]),
+      });
+      await view.click(view.q('.turn-changes-action'));
+      await settle();
+      assert.equal(view.q('.turn-changes-line-row > span').textContent, line);
+      await view.click(view.q('.turn-changes-line [aria-expanded]'));
+      assert.equal(view.q('.turn-changes-line-detail').textContent, message);
+    });
+  }
+  const reapply = await mountCard(t, {
+    reply: (request) =>
+      request.capability === 'reapplyTurnChanges'
+        ? refused('fileAlreadyExists', 'reapply failed')
+        : ready([file('a.ts', { state: 'reverted' })], { canUndo: false, canReapply: true }),
+  });
+  await reapply.click(reapply.q('.turn-changes-action'));
+  await settle();
+  assert.equal(reapply.q('.turn-changes-line-row > span').textContent, 'Couldn’t reapply · a file already exists');
+});
+
+test('while a message undo runs the card says so and its actions wait', async (t) => {
+  const view = await mountCard(t, {
+    reply: () => ready([file('a.ts'), file('b.ts')]),
+    pendingUndo: { opId: 'op-1', position: 'pos-1', mode: 'conversationAndFiles', phase: 'stopping' },
+  });
+  assert.equal(view.q('.turn-changes-line').textContent, 'Unavailable while undoing');
+  assert.equal(view.q('.turn-changes-action').disabled, true);
+  for (const button of view.qa('.turn-changes-file .turn-review-revert')) assert.equal(button.disabled, true);
+});
+
+test('an undone file and an undone turn say so beside their reapply', async (t) => {
+  const view = await mountCard(t, {
+    reply: () => ready([file('a.ts', { state: 'reverted' }), file('b.ts')], { canReapply: true }),
+  });
+  assert.equal(view.q('.turn-changes-trail .turn-changes-state').textContent, '1 undone');
+  assert.equal(view.qa('.turn-changes-file')[0].querySelector('.turn-changes-state').textContent, 'Undone');
+  assert.equal(view.qa('.turn-changes-file')[1].querySelector('.turn-changes-state'), null);
 });
 
 test('a mutation refused for a stale revision rereads the checkpoint so a retry succeeds', async (t) => {
@@ -513,9 +727,9 @@ test('a mutation refused for a stale revision rereads the checkpoint so a retry 
   await settle();
   const reads = view.calls.filter((call) => call.capability === 'getTurnChanges');
   assert.equal(reads.length, 2, 'the refusal rereads the checkpoint');
-  assert.ok(view.q('.turn-changes-error'), 'the error stays visible');
-  await view.click(view.q('.turn-changes-error [aria-expanded]'));
-  assert.match(view.q('.turn-changes-error .error-notice-details').textContent, /turn changes changed; refresh/);
+  assert.ok(view.q('.turn-changes-line'), 'the error stays visible');
+  await view.click(view.q('.turn-changes-line [aria-expanded]'));
+  assert.match(view.q('.turn-changes-line-detail').textContent, /turn changes changed; refresh/);
   assert.equal(view.qa('.turn-changes-file')[1].dataset.reverted, 'true', 'the reread state is shown');
   await view.click(view.q('.turn-changes-action'));
   await settle();
@@ -527,7 +741,8 @@ test('a mutation refused for a stale revision rereads the checkpoint so a retry 
       ['cp', null, 9],
     ]
   );
-  assert.equal(view.q('.turn-changes-error'), null);
+  assert.equal(view.q('.turn-changes-line[role="alert"]'), null, 'the refusal is gone');
+  assert.equal(view.q('.turn-changes-result .turn-changes-line-row > span').textContent, 'Changes undone');
   assert.equal(view.q('.turn-changes-action').textContent, 'Reapply');
 });
 
@@ -597,10 +812,7 @@ test('per-file revert confirms first; a reverted row is struck and offers reappl
   assert.deepEqual(revert.args, ['cp', 'src/b.ts', 7]);
   const row = view.qa('.turn-changes-file')[1];
   assert.equal(row.dataset.reverted, 'true');
-  assert.deepEqual(
-    view.toasts.map((toast) => toast.text),
-    ['Reverted src/b.ts']
-  );
+  assert.equal(view.q('.turn-changes-result .turn-changes-line-row > span').textContent, 'Reverted src/b.ts');
   // Reapply confirms first too, and cancelling leaves the file reverted.
   await view.click(view.q('[aria-label="Reapply src/b.ts"]'));
   assert.ok(view.q('[aria-label="Confirm reapplying src/b.ts from this turn"]'));
@@ -830,11 +1042,12 @@ test("a turn's own records name the files it changed: the write calls of its own
     },
   ];
   const recorded = recordedTurnChanges([...before, ...turnRows([`${ROOT}/src/a.ts`, 'b.ts'])], 'cp', ROOT);
+  // Listed in canonical core path order so frame 1 matches getTurnChanges without reordering.
   assert.deepEqual(
     recorded.files.map((entry) => [entry.path, entry.additions, entry.revertable]),
     [
-      ['src/a.ts', 3, false],
       ['b.ts', 3, false],
+      ['src/a.ts', 3, false],
     ]
   );
   assert.equal(recorded.canUndo, false, 'what can be undone is the core’s to say');
@@ -897,7 +1110,7 @@ test("a turn's own records name the files it changed: the write calls of its own
   assert.equal(recordedTurnChanges(turnRows(['a.ts']), 'another', ROOT), null);
 });
 
-test('a card is drawn from its turn’s records before the read answers, and the read fills that card', async (t) => {
+test('a card is drawn from its turn’s records before the read answers, without blocking reveal, and the read fills that card', async (t) => {
   let answer;
   const view = await mountCard(t, {
     rows: turnRows(['a.ts', 'src/b.ts']),
@@ -906,7 +1119,7 @@ test('a card is drawn from its turn’s records before the read answers, and the
   const card = view.q('.turn-changes-card');
   assert.ok(card, 'in the commit that mounts its row, with the read still out');
   assert.equal(card.dataset.source, 'records');
-  assert.ok(view.q('[data-transcript-pending]'), 'the row is pending while the read is out');
+  assert.equal(view.q('[data-transcript-pending]'), null, 'an unanswered read never blocks reveal');
   assert.equal(view.qa('.turn-changes-file').length, 2);
   assert.equal(view.q('.turn-changes-action').disabled, true, 'nothing is undone before the core has read the turn');
   // The read names the same files: the same card, with what only the core knows.
@@ -917,6 +1130,246 @@ test('a card is drawn from its turn’s records before the read answers, and the
   assert.equal(card.dataset.source, undefined);
   assert.equal(view.qa('.turn-changes-file').length, 2);
   assert.equal(view.q('.turn-changes-action').disabled, false);
+});
+
+test('a held read in view shows a visible inline update control and lets the first press on Undo act', async (t) => {
+  resetTurnChangesCache();
+  class Intersecting {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  }
+  class Resized {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  }
+  const { dom, document, root } = installTestDom(t, {
+    expose: ['HTMLElement', 'Node', 'Event', 'MouseEvent', 'CustomEvent', 'MutationObserver'],
+    rootId: 'root',
+    globals: { IntersectionObserver: Intersecting, ResizeObserver: Resized },
+  });
+  const box = (top, height) => ({ top, bottom: top + height, height, left: 0, right: 400, width: 400, x: 0, y: top });
+  dom.window.HTMLElement.prototype.getBoundingClientRect = function getBoundingClientRect() {
+    if (this.classList.contains('transcript')) return box(0, 500);
+    if (this.classList.contains('transcript-virtual-row')) return box(100, 200);
+    if (this.classList.contains('turn-changes-card')) return box(100, 40 * Number(this.dataset.fileCount));
+    return box(0, 0);
+  };
+  let answerRead;
+  const calls = [];
+  dom.window.mixdogDesktop = {
+    invokeCapability: async ({ capability, args }) => {
+      calls.push({ capability, args });
+      if (capability === 'getTurnChanges') {
+        return new Promise((resolve) => {
+          answerRead = (value) => resolve({ value });
+        });
+      }
+      return {
+        value: {
+          ...ready([file('a.ts', { state: 'reverted' }), file('build/out.js', { state: 'reverted' })]),
+          revision: 8,
+          canUndo: false,
+          canReapply: true,
+        },
+      };
+    },
+  };
+  const surface = { sessionId: 's1', busy: false, turnRunning: false };
+  const ref = { checkpointId: 'cp-held', boundary: 'done-1', trailing: false };
+  await act(async () =>
+    root.render(
+      h(
+        TurnRowsContext.Provider,
+        { value: () => turnRows(['a.ts'], 'cp-held') },
+        h(
+          TurnChangesContext.Provider,
+          { value: surface },
+          h(
+            'div',
+            { className: 'transcript', 'data-following': 'true' },
+            h('div', { className: 'transcript-virtual-row' }, h(TurnChangesCard, { turnChanges: ref }))
+          )
+        )
+      )
+    )
+  );
+  assert.equal(document.querySelectorAll('.turn-changes-file').length, 1);
+  await act(async () =>
+    answerRead({ ...ready([file('a.ts'), file('build/out.js')]), checkpointId: 'cp-held', revision: 7 })
+  );
+  await settle();
+  // Height stays unchanged (1 file), inline update button is visible, whole-turn Undo is blocked while an unshown
+  // revertable file exists so Undo NEVER acts on files the user cannot see, while per-file Undo on shown `a.ts` works.
+  assert.equal(document.querySelectorAll('.turn-changes-file').length, 1, 'card height does not shift in view');
+  const updateBtn = document.querySelector('.turn-changes-update');
+  assert.ok(updateBtn, 'visible inline update control is shown');
+  assert.equal(updateBtn.textContent, 'Show 1 more file');
+  const undoBtn = document.querySelector('.turn-changes-action');
+  assert.equal(undoBtn.disabled, true, 'whole-turn Undo is blocked until hidden revertable files are shown');
+  const fileUndoBtn = document.querySelector('.turn-changes-file .turn-review-revert');
+  assert.equal(fileUndoBtn.disabled, false, 'per-file Undo on the shown file is enabled');
+  // Clicking whole-turn Undo while disabled must not revert hidden files.
+  await act(async () => {
+    undoBtn.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true, cancelable: true }));
+  });
+  await settle();
+  assert.equal(calls.filter((call) => call.capability === 'revertTurnChanges').length, 0, 'no undo on hidden files');
+  // Revealing the hidden file via `Show 1 more file` expands the card and unlocks whole-turn Undo over all shown files.
+  await act(async () => {
+    updateBtn.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true, cancelable: true }));
+  });
+  await settle();
+  assert.equal(document.querySelectorAll('.turn-changes-file').length, 2, 'all changed files are now shown');
+  const unlockedUndo = document.querySelector('.turn-changes-action');
+  assert.equal(unlockedUndo.disabled, false, 'whole-turn Undo unlocks once every actionable file is visible');
+  await act(async () => {
+    unlockedUndo.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true, cancelable: true }));
+  });
+  await settle();
+  const reverts = calls.filter((call) => call.capability === 'revertTurnChanges');
+  assert.equal(reverts.length, 1, 'whole-turn Undo acts once every file it covers is shown');
+  assert.deepEqual(reverts[0].args, ['cp-held', null, 7], 'uses the live revision from the answered read');
+});
+
+test('a held read whose hidden extra file is view-only (shell-made, revertable: false) keeps whole-turn Undo enabled over the shown revertable file', async (t) => {
+  resetTurnChangesCache();
+  class Intersecting {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  }
+  class Resized {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  }
+  const { dom, document, root } = installTestDom(t, {
+    expose: ['HTMLElement', 'Node', 'Event', 'MouseEvent', 'CustomEvent', 'MutationObserver'],
+    rootId: 'root',
+    globals: { ResizeObserver: Resized, IntersectionObserver: Intersecting },
+  });
+  const box = (top, height) => ({ top, bottom: top + height, height, left: 0, right: 400, width: 400, x: 0, y: top });
+  dom.window.HTMLElement.prototype.getBoundingClientRect = function getBoundingClientRect() {
+    if (this.classList.contains('transcript')) return box(0, 500);
+    if (this.classList.contains('transcript-virtual-row')) return box(100, 200);
+    if (this.classList.contains('turn-changes-card')) return box(100, 40 * Number(this.dataset.fileCount));
+    return box(0, 0);
+  };
+  let answerRead;
+  const calls = [];
+  dom.window.mixdogDesktop = {
+    invokeCapability: async ({ capability, args }) => {
+      calls.push({ capability, args });
+      if (capability === 'getTurnChanges') {
+        return new Promise((resolve) => {
+          answerRead = (value) => resolve({ value });
+        });
+      }
+      return {
+        value: {
+          ...ready([
+            file('a.ts', { state: 'reverted' }),
+            file('build/out.js', { revertable: false, reason: 'changed outside file tools' }),
+          ]),
+          revision: 9,
+          canUndo: false,
+          canReapply: true,
+        },
+      };
+    },
+  };
+  const surface = { sessionId: 's1', busy: false, turnRunning: false };
+  const ref = { checkpointId: 'cp-shell', boundary: 'done-1', trailing: false };
+  await act(async () =>
+    root.render(
+      h(
+        TurnRowsContext.Provider,
+        { value: () => turnRows(['a.ts'], 'cp-shell') },
+        h(
+          TurnChangesContext.Provider,
+          { value: surface },
+          h(
+            'div',
+            { className: 'transcript', 'data-following': 'true' },
+            h('div', { className: 'transcript-virtual-row' }, h(TurnChangesCard, { turnChanges: ref }))
+          )
+        )
+      )
+    )
+  );
+  await act(async () =>
+    answerRead({
+      ...ready([
+        file('a.ts'),
+        file('build/out.js', { revertable: false, reason: 'changed outside file tools' }),
+      ]),
+      checkpointId: 'cp-shell',
+      revision: 8,
+    })
+  );
+  await settle();
+  assert.equal(document.querySelectorAll('.turn-changes-file').length, 1);
+  assert.equal(document.querySelector('.turn-changes-update')?.textContent, 'Show 1 more file');
+  const undoBtn = document.querySelector('.turn-changes-action');
+  assert.equal(undoBtn.disabled, false, 'view-only shell-made extra file does not block Undo of the shown file');
+  await act(async () => {
+    undoBtn.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true, cancelable: true }));
+  });
+  await settle();
+  assert.deepEqual(
+    calls.filter((call) => call.capability === 'revertTurnChanges').map((call) => call.args),
+    [['cp-shell', null, 8]]
+  );
+});
+
+test('decodeTurnEndChanges preserves exact core file order including non-Git out-of-root entries sorted among inside files', async (t) => {
+  resetTurnChangesCache();
+  const { dom, document, root } = installTestDom(t, {
+    expose: ['HTMLElement', 'Node', 'Event', 'MouseEvent', 'CustomEvent'],
+    rootId: 'root',
+  });
+  let answerRead;
+  dom.window.mixdogDesktop = {
+    invokeCapability: () =>
+      new Promise((resolve) => {
+        answerRead = (value) => resolve({ value });
+      }),
+  };
+  const coreOrder = [
+    { path: 'a.ts', status: 'M', additions: 1, deletions: 0, state: 'applied', revertable: true },
+    { path: 'C:/other/b.ts', status: 'A', additions: 3, deletions: 0, outside: true, state: 'applied', revertable: false },
+    { path: 'z.ts', status: 'M', additions: 2, deletions: 1, state: 'applied', revertable: true },
+  ];
+  const ref = {
+    checkpointId: 'cp-nogit',
+    boundary: 'done-1',
+    trailing: false,
+    changes: { root: ROOT, files: coreOrder },
+  };
+  await act(async () =>
+    root.render(
+      h(
+        TurnChangesContext.Provider,
+        { value: { sessionId: 's1', busy: false, turnRunning: false } },
+        h(TurnChangesCard, { turnChanges: ref })
+      )
+    )
+  );
+  const paths = () => [...document.querySelectorAll('.turn-changes-file-main')].map((el) => el.title);
+  assert.deepEqual(
+    paths(),
+    ['a.ts', 'C:/other/b.ts', 'z.ts'],
+    'frame 1 keeps the core’s exact path order instead of pushing outside files to the end'
+  );
+  await act(async () => answerRead({ ...ready(coreOrder), checkpointId: 'cp-nogit', revision: 3 }));
+  await settle();
+  assert.deepEqual(
+    paths(),
+    ['a.ts', 'C:/other/b.ts', 'z.ts'],
+    'rows do not reorder when getTurnChanges resolves'
+  );
 });
 
 test('a read that lands while its pane is hidden is shown when the pane returns with its row out of view', async (t) => {
@@ -1184,4 +1637,102 @@ test('recordedTurnChanges resolves relative tool writes from another cwd as outs
     [['D:/worktrees/feat/docs/preview.html', true]],
     'never emits a lead-root relative path for a call made in another cwd'
   );
+});
+
+/** One card on a row in view, each `getTurnChanges` left for the case to answer. */
+async function mountInView(t, ref) {
+  resetTurnChangesCache();
+  class Idle {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  }
+  const { dom, document, root } = installTestDom(t, {
+    expose: ['HTMLElement', 'Node', 'Event', 'MouseEvent', 'CustomEvent', 'MutationObserver'],
+    rootId: 'root',
+    globals: { ResizeObserver: Idle, IntersectionObserver: Idle },
+  });
+  const box = (top, height) => ({ top, bottom: top + height, height, left: 0, right: 400, width: 400, x: 0, y: top });
+  dom.window.HTMLElement.prototype.getBoundingClientRect = function getBoundingClientRect() {
+    if (this.classList.contains('transcript')) return box(0, 500);
+    if (this.classList.contains('transcript-virtual-row')) return box(100, 200);
+    if (this.classList.contains('turn-changes-card')) return box(100, 40 * Number(this.dataset.fileCount));
+    return box(0, 0);
+  };
+  const reads = [];
+  dom.window.mixdogDesktop = {
+    invokeCapability: ({ capability }) =>
+      new Promise((resolve) => {
+        if (capability === 'getTurnChanges') reads.push((value) => resolve({ value }));
+      }),
+  };
+  const render = (next) =>
+    act(async () =>
+      root.render(
+        h(
+          TurnChangesContext.Provider,
+          { value: { sessionId: 's1', busy: false, turnRunning: false } },
+          h(
+            'div',
+            { className: 'transcript' },
+            h('div', { className: 'transcript-virtual-row' }, h(TurnChangesCard, { turnChanges: next }))
+          )
+        )
+      )
+    );
+  await render(ref);
+  await settle();
+  return { document, reads, render };
+}
+
+test('a turn end that gains its changes after the row is shown does not put a card into the row in view', async (t) => {
+  const ref = { checkpointId: 'cp-late', boundary: 'done-1', trailing: false };
+  const view = await mountInView(t, ref);
+  assert.equal(view.document.querySelectorAll('.turn-changes-card').length, 0);
+  assert.equal(view.reads.length, 1);
+  await view.render({ ...ref, changes: { root: ROOT, files: [file('a.ts')] } });
+  await settle();
+  assert.equal(view.document.querySelectorAll('.turn-changes-card').length, 0, 'the amended end redraws nothing');
+  await act(async () => view.reads.at(-1)({ ...ready([file('a.ts')]), checkpointId: 'cp-late' }));
+  await settle();
+  assert.equal(view.document.querySelectorAll('.turn-changes-card').length, 0, 'the read is kept back from the row');
+});
+
+test('a turn whose record is gone keeps the card its turn end drew, with nothing to undo', async (t) => {
+  const ref = {
+    checkpointId: 'cp-gone',
+    boundary: 'done-1',
+    trailing: false,
+    changes: { root: ROOT, files: [file('a.ts')] },
+  };
+  const view = await mountInView(t, ref);
+  assert.equal(view.document.querySelectorAll('.turn-changes-file').length, 1);
+  await act(async () => view.reads[0]({ ...ready([]), status: 'missing', checkpointId: 'cp-gone' }));
+  await settle();
+  assert.equal(view.document.querySelectorAll('.turn-changes-file').length, 1, 'the card stays');
+  assert.equal(view.document.querySelector('.turn-changes-action')?.disabled, true);
+});
+
+test('a mounted card follows a turn end amended by an undo made elsewhere', async (t) => {
+  const ref = {
+    checkpointId: 'cp-far',
+    boundary: 'done-1',
+    trailing: false,
+    changes: { root: ROOT, files: [file('a.ts')] },
+  };
+  const view = await mountInView(t, ref);
+  await act(async () => view.reads[0]({ ...ready([file('a.ts')]), checkpointId: 'cp-far' }));
+  await settle();
+  assert.equal(view.document.querySelector('.turn-changes-action')?.textContent, 'Undo');
+  await view.render({ ...ref, changes: { root: ROOT, files: [file('a.ts', { state: 'reverted' })] } });
+  await settle();
+  assert.equal(view.reads.length, 2, 'the amended end is read again');
+  await act(async () =>
+    view.reads[1]({
+      ...ready([file('a.ts', { state: 'reverted' })], { revision: 8, canUndo: false, canReapply: true }),
+      checkpointId: 'cp-far',
+    })
+  );
+  await settle();
+  assert.equal(view.document.querySelector('.turn-changes-action')?.textContent, 'Reapply');
 });

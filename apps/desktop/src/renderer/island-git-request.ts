@@ -25,7 +25,7 @@ export interface IslandGitRequestInput {
   rows: readonly Pick<SessionDiffRow, 'path' | 'status' | 'additions' | 'deletions'>[];
   status: Pick<
     DesktopGitStatus,
-    'branch' | 'detached' | 'upstream' | 'upstreamName' | 'ahead' | 'behind' | 'remoteUrl'
+    'branch' | 'detached' | 'upstream' | 'upstreamName' | 'ahead' | 'behind' | 'remoteName' | 'remoteUrl'
   >;
   defaultBranch: string;
   gh: Pick<DesktopGithubCliStatus, 'installed' | 'authenticated' | 'login'> | null;
@@ -38,11 +38,15 @@ export interface IslandGitRequestInput {
 /** Whether the branch-vs-base reads apply, and against what. */
 export function islandGitBaseRef(
   action: IslandGitAction,
-  status: Pick<DesktopGitStatus, 'branch' | 'detached'>,
+  status: Pick<DesktopGitStatus, 'branch' | 'detached'> &
+    Partial<Pick<DesktopGitStatus, 'upstreamName' | 'remoteName' | 'remote'>>,
   defaultBranch: string
 ): string {
   if (!defaultBranch || status.detached) return '';
-  return action === 'pr' || status.branch !== defaultBranch ? `origin/${defaultBranch}` : '';
+  if (action !== 'pr' && status.branch === defaultBranch) return '';
+  if (status.remote === false) return '';
+  const remote = status.remoteName?.trim() || '';
+  return remote ? `${remote}/${defaultBranch}` : '';
 }
 
 const TOTAL_PATCH_LIMIT = 24_000;

@@ -1,5 +1,7 @@
+import { INLINE_CHART_RENDERED } from '../../shared/visualize-inline-page';
 import { getSharedOffscreenPartition, type OffscreenRenderHooks } from '../offscreen-partition';
 import { tagRendererSurface } from '../process-memory-diagnostics';
+import { IGNORED_REQUEST_ERRORS } from './host-page-observer';
 import { isOffscreenOriginUrl } from './offscreen-origins';
 import { isResizeObserverDeferral, localizeProblemText } from './page-problems';
 
@@ -7,13 +9,9 @@ import { isResizeObserverDeferral, localizeProblemText } from './page-problems';
 const EXPORT_WIDTH = 1280;
 const MAX_EXPORT_WIDTH = 4096;
 const MAX_EXPORT_HEIGHT = 16384;
-const RENDER_TIMEOUT_MS = 30_000;
+export const RENDER_TIMEOUT_MS = 30_000;
 /** Time for the page to lay out again after the window took its full size. */
 const RESIZE_MS = 300;
-/** Time for scripts and fonts to settle after the load event. */
-const SETTLE_MS = 500;
-/** Gap between asks of a page whether it has drawn (`options.ready`). */
-const READY_POLL_MS = 50;
 
 /** Whether the export window may make `url`'s request: its lease's own
  *  origin and inline `data:` / `blob:` / `about:` content always; any other
@@ -113,7 +111,7 @@ export function failedRequestLine(
   if (blockedIds.has(details.id)) return null;
   const url = details.url.replace(/[?#].*/, '').slice(0, 160);
   if (typeof details.error === 'string' && details.error !== 'net::OK') {
-    if (details.resourceType === 'mainFrame' || details.error === 'net::ERR_ABORTED') return null;
+    if (details.resourceType === 'mainFrame' || IGNORED_REQUEST_ERRORS.has(details.error)) return null;
     return exportProblemLine('failed request', `${details.error} ${url}`, 0, roots);
   }
   if (typeof details.statusCode === 'number' && details.statusCode >= 400) {
@@ -196,38 +194,429 @@ export async function actPageOffscreen<T>(
   });
 }
 
+/** A picture is taken once two captures this far apart match… */
+export const STABILITY_QUIET_MS = 400;
+/** …or as the page looks after this many rounds (~1.2 s): an animation or
+ *  endless stream costs at most this many captures. */
+export const STABILITY_ROUNDS = 4;
+/** Captures are compared at this width: whether the picture still moves, not
+ *  every pixel of a full-resolution bitmap. */
+const STABILITY_COMPARE_WIDTH = 64;
+
+/** Downscaled bitmap (or PNG fallback in lightweight test fakes) used to test
+ *  whether two consecutive captures of a page match. */
+export function stabilitySample(image: import('electron').NativeImage): Buffer {
+  const { width } = image.getSize();
+  const scaled =
+    width > STABILITY_COMPARE_WIDTH && typeof image.resize === 'function'
+      ? image.resize({ width: STABILITY_COMPARE_WIDTH, quality: 'good' })
+      : image;
+  return typeof scaled.toBitmap === 'function' ? scaled.toBitmap() : scaled.toPNG();
+}
+
+const pauseAbortable = (ms: number, signal?: AbortSignal): Promise<void> =>
+  new Promise<void>((resolve) => {
+    if (signal?.aborted) return resolve();
+    const done = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    signal?.addEventListener('abort', done, { once: true });
+  });
+
 /** In a page: whether it shows a password field (a sign-in form), which a
- *  card picture must never capture. */
-export const VISIBLE_PASSWORD_SCRIPT = `[...document.querySelectorAll('input[type="password"]')].some((input) => {
-  const box = input.getBoundingClientRect();
-  const style = getComputedStyle(input);
-  return box.width > 0 && box.height > 0 && style.visibility !== 'hidden' && style.display !== 'none' && Number(style.opacity) > 0;
-})`;
+ *  card picture must never capture. Walks same-origin iframes (including
+ *  `iframe srcdoc`) and statically parses opaque script-less `iframe[srcdoc]`
+ *  HTML via `DOMParser` without running scripts in the frame. */
+export const VISIBLE_PASSWORD_SCRIPT = `(() => {
+  const visible = (el, view) => {
+    const box = el.getBoundingClientRect();
+    const style = view && view.getComputedStyle ? view.getComputedStyle(el) : getComputedStyle(el);
+    return box.width > 0 && box.height > 0 && style.visibility !== 'hidden' && style.display !== 'none' && Number(style.opacity) > 0;
+  };
+  const isScriptDisabled = (frame) => {
+    if (typeof frame.hasAttribute !== 'function' || !frame.hasAttribute('sandbox')) return false;
+    if (frame.sandbox && typeof frame.sandbox.contains === 'function') return !frame.sandbox.contains('allow-scripts');
+    return !/(?:^|\\s)allow-scripts(?:\\s|$)/i.test(frame.getAttribute('sandbox') || '');
+  };
+  const hasStaticSrcdocPassword = (html, depth = 0) => {
+    if (depth > 8 || typeof DOMParser !== 'function') return true;
+    const parsed = new DOMParser().parseFromString(String(html || ''), 'text/html');
+    if (parsed.querySelector('input[type="password"]')) return true;
+    for (const nested of parsed.querySelectorAll('iframe')) {
+      if (nested.hasAttribute('srcdoc')) {
+        if (hasStaticSrcdocPassword(nested.getAttribute('srcdoc'), depth + 1)) return true;
+      }
+    }
+    return false;
+  };
+  // A document and every open shadow tree under it: a web component's field is as visible as any other.
+  const scopes = (root) => {
+    const out = [root];
+    for (const el of root.querySelectorAll('*')) if (el.shadowRoot) out.push(...scopes(el.shadowRoot));
+    return out;
+  };
+  const hasPassword = (doc) => {
+    if (!doc || typeof doc.querySelectorAll !== 'function') return false;
+    const view = doc.defaultView;
+    for (const scope of scopes(doc)) {
+      if ([...scope.querySelectorAll('input[type="password"]')].some((input) => visible(input, view))) return true;
+      for (const frame of scope.querySelectorAll('iframe')) {
+        if (!visible(frame, view)) continue;
+        let child = null;
+        try {
+          child = frame.contentDocument;
+        } catch {
+          child = null;
+        }
+        if (child && child !== doc) {
+          if (hasPassword(child)) return true;
+          continue;
+        }
+        if (isScriptDisabled(frame) && typeof frame.hasAttribute === 'function' && frame.hasAttribute('srcdoc')) {
+          if (hasStaticSrcdocPassword(frame.getAttribute('srcdoc'))) return true;
+        }
+      }
+    }
+    return false;
+  };
+  return hasPassword(document);
+})()`;
+
+/** Verifies from a live ancestor frame that every descendant `WebFrameMain`
+ *  whose `executeJavaScript` rejected is accounted for by a script-disabled
+ *  iframe whose content was completely inspected (hidden, readable
+ *  `contentDocument`, or statically parsed `srcdoc` with no password field
+ *  and no nested non-`srcdoc` iframe). */
+function verifyUnscriptedChildrenScript(counts: {
+  failedSrcdoc: number;
+  failedOther: number;
+  okSrcdoc: number;
+  okOther: number;
+}): string {
+  return `(() => {
+    const visible = (el, view) => {
+      const box = el.getBoundingClientRect();
+      const style = view && view.getComputedStyle ? view.getComputedStyle(el) : getComputedStyle(el);
+      return box.width > 0 && box.height > 0 && style.visibility !== 'hidden' && style.display !== 'none' && Number(style.opacity) > 0;
+    };
+    const isScriptDisabled = (frame) => {
+      if (typeof frame.hasAttribute !== 'function' || !frame.hasAttribute('sandbox')) return false;
+      if (frame.sandbox && typeof frame.sandbox.contains === 'function') return !frame.sandbox.contains('allow-scripts');
+      return !/(?:^|\\s)allow-scripts(?:\\s|$)/i.test(frame.getAttribute('sandbox') || '');
+    };
+    const scopes = (root) => {
+      const out = [root];
+      for (const el of root.querySelectorAll('*')) if (el.shadowRoot) out.push(...scopes(el.shadowRoot));
+      return out;
+    };
+    let scriptedSrcdoc = 0;
+    let scriptedOther = 0;
+    let coveredSrcdoc = 0;
+    let coveredOther = 0;
+    const verifyStaticSrcdoc = (html, depth = 0) => {
+      if (depth > 8 || typeof DOMParser !== 'function') return false;
+      const parsed = new DOMParser().parseFromString(String(html || ''), 'text/html');
+      if (parsed.querySelector('input[type="password"]')) return false;
+      for (const nested of parsed.querySelectorAll('iframe')) {
+        if (!nested.hasAttribute('srcdoc')) return false;
+        coveredSrcdoc += 1;
+        if (!verifyStaticSrcdoc(nested.getAttribute('srcdoc'), depth + 1)) return false;
+      }
+      return true;
+    };
+    const walk = (doc) => {
+      if (!doc || typeof doc.querySelectorAll !== 'function') return false;
+      const view = doc.defaultView;
+      for (const scope of scopes(doc)) {
+        for (const frame of scope.querySelectorAll('iframe')) {
+          const isSrcdoc = typeof frame.hasAttribute === 'function' && frame.hasAttribute('srcdoc');
+          const disabled = isScriptDisabled(frame);
+          let child = null;
+          try {
+            child = frame.contentDocument;
+          } catch {
+            child = null;
+          }
+          if (!disabled) {
+            if (isSrcdoc) scriptedSrcdoc += 1;
+            else scriptedOther += 1;
+            if (child && child !== doc && !walk(child)) return false;
+            continue;
+          }
+          if (!visible(frame, view)) {
+            if (isSrcdoc) coveredSrcdoc += 1;
+            else coveredOther += 1;
+            continue;
+          }
+          if (child && child !== doc) {
+            if (isSrcdoc) coveredSrcdoc += 1;
+            else coveredOther += 1;
+            if (!walk(child)) return false;
+            continue;
+          }
+          if (isSrcdoc) {
+            coveredSrcdoc += 1;
+            if (!verifyStaticSrcdoc(frame.getAttribute('srcdoc'))) return false;
+            continue;
+          }
+          return false;
+        }
+      }
+      return true;
+    };
+    if (!walk(document)) return false;
+    return (
+      ${counts.failedSrcdoc} <= coveredSrcdoc &&
+      ${counts.okSrcdoc} >= scriptedSrcdoc &&
+      ${counts.failedOther} <= coveredOther &&
+      ${counts.okOther} >= scriptedOther
+    );
+  })()`;
+}
+
+type InspectableFrame = Pick<import('electron').WebFrameMain, 'isDestroyed' | 'executeJavaScript'> & {
+  parent?: InspectableFrame | null;
+  url?: string;
+};
+
+/** Whether any live frame in `frames` shows a visible password field (covers
+ *  `iframe srcdoc`, sandboxed iframes, and cross-origin child frames). Fails
+ *  closed when a frame cannot be read; script-less sandboxed iframes are
+ *  verified from their live ancestor frame via `contentDocument` / static
+ *  `srcdoc` parsing without executing script inside the sandboxed frame. */
+export async function framesShowPassword(frames: readonly InspectableFrame[]): Promise<boolean> {
+  const checkedOk = new Set<InspectableFrame>();
+  const failed: InspectableFrame[] = [];
+  for (const frame of frames) {
+    if (frame.isDestroyed()) continue;
+    try {
+      if ((await frame.executeJavaScript(VISIBLE_PASSWORD_SCRIPT)) !== false) return true;
+      checkedOk.add(frame);
+    } catch {
+      failed.push(frame);
+    }
+  }
+  if (!failed.length) return false;
+  const nearestOkAncestor = (frame: InspectableFrame): InspectableFrame | null => {
+    let cursor = frame.parent ?? null;
+    const visited = new Set<InspectableFrame>();
+    while (cursor && !visited.has(cursor)) {
+      visited.add(cursor);
+      if (checkedOk.has(cursor)) return cursor;
+      cursor = cursor.parent ?? null;
+    }
+    return null;
+  };
+  const byAncestor = new Map<
+    InspectableFrame,
+    { failedSrcdoc: number; failedOther: number; okSrcdoc: number; okOther: number }
+  >();
+  const bucketOf = (ancestor: InspectableFrame) => {
+    let bucket = byAncestor.get(ancestor);
+    if (!bucket) {
+      bucket = { failedSrcdoc: 0, failedOther: 0, okSrcdoc: 0, okOther: 0 };
+      byAncestor.set(ancestor, bucket);
+    }
+    return bucket;
+  };
+  for (const frame of failed) {
+    const ancestor = nearestOkAncestor(frame);
+    if (!ancestor) return true;
+    const bucket = bucketOf(ancestor);
+    if (frame.url === 'about:srcdoc') bucket.failedSrcdoc += 1;
+    else bucket.failedOther += 1;
+  }
+  for (const frame of checkedOk) {
+    const ancestor = nearestOkAncestor(frame);
+    if (!ancestor || !byAncestor.has(ancestor)) continue;
+    const bucket = bucketOf(ancestor);
+    if (frame.url === 'about:srcdoc') bucket.okSrcdoc += 1;
+    else bucket.okOther += 1;
+  }
+  for (const [ancestor, counts] of byAncestor) {
+    try {
+      if ((await ancestor.executeJavaScript(verifyUnscriptedChildrenScript(counts))) !== true) return true;
+    } catch {
+      return true;
+    }
+  }
+  return false;
+}
 
 /** The size a card picture's page is laid out at (the card's 16:10). */
 export const THUMBNAIL_VIEWPORT = { width: EXPORT_WIDTH, height: 800 };
-/** A card picture waits less after the load than an export: it has to be
- *  ready within a turn end's short wait, and a small picture of the first
- *  screen does not need late fonts. */
-const THUMBNAIL_SETTLE_MS = 200;
+
+/** Typed outcome of an off-screen card thumbnail render. */
+export type PageThumbnailResult = { refused: false; data: Buffer; stable: boolean } | { refused: true };
+
+/** Awaits in-page readiness: document load (or DOMContentLoaded when
+ *  `waitForLoad: false`), fonts, readable same-origin child frames
+ *  (cross-origin/sandboxed iframes are skipped without waiting), the
+ *  chart/custom readiness condition when given, and two animation frames so
+ *  the settled page has painted. */
+export function pageReadyScript(options: { chart?: boolean; ready?: string; waitForLoad?: boolean } = {}): string {
+  const readyExpr =
+    options.ready ??
+    (options.chart ? `document.documentElement.hasAttribute(${JSON.stringify(INLINE_CHART_RENDERED)})` : null);
+  const waitForLoad = options.waitForLoad !== false;
+  return `new Promise((resolve, reject) => {
+    const waitLoad = (doc) => {
+      if (!doc) return Promise.resolve();
+      ${
+        waitForLoad
+          ? `if (doc.readyState === 'complete') return Promise.resolve();
+      const view = doc.defaultView;
+      if (!view || typeof view.addEventListener !== 'function') return Promise.resolve();
+      return new Promise((done) => view.addEventListener('load', done, { once: true }));`
+          : `if (doc.readyState !== 'loading') return Promise.resolve();
+      if (typeof doc.addEventListener !== 'function') return Promise.resolve();
+      return new Promise((done) => doc.addEventListener('DOMContentLoaded', done, { once: true }));`
+      }
+    };
+    const waitDoc = (doc) => {
+      if (!doc) return Promise.resolve();
+      return waitLoad(doc).then(() => {
+        const tasks = [];
+        if (doc.fonts && doc.fonts.ready) tasks.push(doc.fonts.ready.catch(() => {}));
+        const frames = typeof doc.querySelectorAll === 'function' ? doc.querySelectorAll('iframe') : [];
+        for (const frame of frames) {
+          let child = null;
+          try {
+            child = frame.contentDocument;
+          } catch {
+            continue;
+          }
+          if (!child) continue;
+          if (child.readyState === 'complete') {
+            tasks.push(waitDoc(child));
+          } else {
+            tasks.push(new Promise((done) => {
+              const onDone = () => {
+                let loaded = null;
+                try { loaded = frame.contentDocument; } catch {}
+                Promise.resolve(loaded ? waitDoc(loaded) : undefined).then(done, done);
+              };
+              frame.addEventListener('load', onDone, { once: true });
+              frame.addEventListener('error', onDone, { once: true });
+            }));
+          }
+        }
+        return Promise.all(tasks);
+      });
+    };
+    const waitReady = () => {
+      ${
+        readyExpr
+          ? `return new Promise((done, fail) => {
+              let observer = null;
+              const check = () => {
+                let state;
+                try { state = (${readyExpr}); } catch (error) {
+                  if (observer) observer.disconnect();
+                  fail(error);
+                  return true;
+                }
+                if (state === true) {
+                  if (observer) observer.disconnect();
+                  done();
+                  return true;
+                }
+                if (typeof state === 'string') {
+                  if (observer) observer.disconnect();
+                  fail(new Error(state));
+                  return true;
+                }
+                return false;
+              };
+              if (check()) return;
+              const root = document.documentElement;
+              if (root && typeof MutationObserver === 'function') {
+                observer = new MutationObserver(() => { check(); });
+                observer.observe(root, { attributes: true, childList: true, subtree: true });
+              }
+            });`
+          : 'return Promise.resolve();'
+      }
+    };
+    Promise.all([waitDoc(document), waitReady()]).then(() => {
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve(true)));
+    }, reject);
+  })`;
+}
+
+async function offscreenShowsPassword(window: import('electron').BrowserWindow): Promise<boolean> {
+  try {
+    const frames = window.webContents.mainFrame?.framesInSubtree;
+    if (frames?.length) {
+      const live = frames.filter((frame) => !frame.isDestroyed());
+      return !live.length || (await framesShowPassword(live));
+    }
+    return (await window.webContents.executeJavaScript(VISIBLE_PASSWORD_SCRIPT)) !== false;
+  } catch {
+    return true;
+  }
+}
+
+async function settleOffscreenCapture(
+  window: import('electron').BrowserWindow,
+  options: {
+    signal?: AbortSignal;
+    checkPassword?: boolean;
+    quietMs?: number;
+    rounds?: number;
+    /** False while the page still has requests under way: two matching captures then prove nothing. */
+    idle?: () => boolean;
+  } = {}
+): Promise<{ refused: boolean; image: import('electron').NativeImage | null; stable: boolean }> {
+  const quietMs = options.quietMs ?? STABILITY_QUIET_MS;
+  const rounds = options.rounds ?? STABILITY_ROUNDS;
+  const none = { refused: false, image: null, stable: false };
+  const refused = { refused: true, image: null, stable: false };
+  let image: import('electron').NativeImage | null = null;
+  let previous: Buffer | null = null;
+  for (let round = 0; round < rounds; round += 1) {
+    if (options.signal?.aborted) return none;
+    if (options.checkPassword && (await offscreenShowsPassword(window))) return refused;
+    if (options.signal?.aborted) return none;
+    const idle = options.idle?.() !== false;
+    image = await window.webContents.capturePage();
+    if (options.signal?.aborted) return none;
+    // Check again after the capture: drop the image if a password field appeared mid-capture.
+    if (options.checkPassword && (await offscreenShowsPassword(window))) return refused;
+    const sample = stabilitySample(image);
+    if (idle && previous?.equals(sample)) return { refused: false, image, stable: true };
+    previous = idle ? sample : null;
+    if (round < rounds - 1) await pauseAbortable(quietMs, options.signal);
+  }
+  // Still moving or still loading after every round: the page as it looks now, marked as such.
+  return { refused: false, image, stable: false };
+}
+
+/** A card picture's two captures are this far apart: a small first screen, one of several a turn's end takes in a row
+ *  within TURN_END_THUMBNAIL_MS. */
+const THUMBNAIL_QUIET_MS = 200;
 
 /** A chat card's picture of one page off screen: its first screen at
- *  THUMBNAIL_VIEWPORT as a PNG (never the whole page). Rejects when the page
- *  shows a password field. */
+ *  THUMBNAIL_VIEWPORT as a PNG (never the whole page). Uses pixel-stability
+ *  sampling and fails closed (before and after every capture) to a typed
+ *  refusal when any frame shows a visible password field or cannot be checked. */
 export async function renderPageThumbnail(
   pageUrl: string,
   allowNetwork: boolean,
-  options: { signal?: AbortSignal; ready?: string } = {}
-): Promise<Buffer> {
+  options: { signal?: AbortSignal; ready?: string; quietMs?: number } = {}
+): Promise<PageThumbnailResult> {
   const read = await withOffscreenPage(
     pageUrl,
     allowNetwork,
-    { ...options, size: THUMBNAIL_VIEWPORT, settleMs: THUMBNAIL_SETTLE_MS },
-    async (window) => {
-      if ((await window.webContents.executeJavaScript(VISIBLE_PASSWORD_SCRIPT)) === true) {
-        throw new Error('the page shows a password field');
-      }
-      return (await window.webContents.capturePage()).toPNG();
+    { ...options, quietMs: options.quietMs ?? THUMBNAIL_QUIET_MS, size: THUMBNAIL_VIEWPORT, checkPassword: true },
+    async (_window, settled): Promise<PageThumbnailResult> => {
+      if (settled.refused) return { refused: true };
+      options.signal?.throwIfAborted();
+      if (!settled.image) return { refused: true };
+      return { refused: false, data: settled.image.toPNG(), stable: settled.stable };
     }
   );
   return read.data;
@@ -241,10 +630,13 @@ async function withOffscreenPage<T>(
     signal?: AbortSignal;
     ready?: string;
     size?: { width: number; height: number };
-    /** Time after the load (and `ready`) before `work`; SETTLE_MS by default. */
-    settleMs?: number;
+    checkPassword?: boolean;
+    quietMs?: number;
   },
-  work: (window: import('electron').BrowserWindow) => Promise<T>
+  work: (
+    window: import('electron').BrowserWindow,
+    settled: { refused: boolean; image: import('electron').NativeImage | null; stable: boolean }
+  ) => Promise<T>
 ): Promise<{ data: T; problems: string[] }> {
   const roots = options.roots ?? [];
   options.signal?.throwIfAborted();
@@ -285,6 +677,11 @@ async function withOffscreenPage<T>(
   let timer: NodeJS.Timeout | undefined;
   let onAbort = () => {};
   let unregister = () => {};
+  const renderAbort = new AbortController();
+  const linkAbort = () => renderAbort.abort();
+  /** The page's requests still under way: a picture taken meanwhile is not the settled page. */
+  const open = new Set<number>();
+  options.signal?.addEventListener('abort', linkAbort, { once: true });
   try {
     const render: OffscreenRenderHooks = {
       origin,
@@ -293,10 +690,13 @@ async function withOffscreenPage<T>(
         if (!allowed) {
           blockedIds.add(details.id);
           note(exportProblemLine('blocked request', details.url.replace(/[?#].*/, '').slice(0, 120), 0, roots));
+        } else {
+          open.add(details.id);
         }
         return allowed;
       },
       settled(details) {
+        open.delete(details.id);
         const line = failedRequestLine(details, blockedIds, roots);
         if (line) note(line);
       },
@@ -316,22 +716,26 @@ async function withOffscreenPage<T>(
     // DevTools `Page.captureScreenshot` of a never-shown window does exactly
     // that) must fail the export visibly instead of hanging it.
     const deadline = new Promise<never>((_resolve, reject) => {
-      timer = setTimeout(() => reject(new Error('the page took too long to render for the export')), RENDER_TIMEOUT_MS);
-      onAbort = () => reject(new Error('the export was cancelled'));
+      timer = setTimeout(() => {
+        linkAbort();
+        reject(new Error('the page took too long to render for the export'));
+      }, RENDER_TIMEOUT_MS);
+      onAbort = () => {
+        linkAbort();
+        reject(new Error('the export was cancelled'));
+      };
       options.signal?.addEventListener('abort', onAbort, { once: true });
     });
     const draw = async (): Promise<T> => {
       await window.loadURL(`${origin}${page.pathname}${page.search}${page.hash}`);
-      if (options.ready) {
-        for (;;) {
-          const state = await contents.executeJavaScript(options.ready);
-          if (state === true) break;
-          if (typeof state === 'string') throw new Error(state);
-          await new Promise((resolve) => setTimeout(resolve, READY_POLL_MS));
-        }
-      }
-      await new Promise((resolve) => setTimeout(resolve, options.settleMs ?? SETTLE_MS));
-      return work(window);
+      await contents.executeJavaScript(pageReadyScript(options.ready ? { ready: options.ready } : {}));
+      const settled = await settleOffscreenCapture(window, {
+        signal: renderAbort.signal,
+        checkPassword: options.checkPassword,
+        quietMs: options.quietMs,
+        idle: () => open.size === 0,
+      });
+      return work(window, settled);
     };
     const rendering = draw();
     // The window is destroyed when the deadline wins: a late failure of the
@@ -340,6 +744,8 @@ async function withOffscreenPage<T>(
     return { data: await Promise.race([rendering, deadline]), problems };
   } finally {
     clearTimeout(timer);
+    linkAbort();
+    options.signal?.removeEventListener('abort', linkAbort);
     options.signal?.removeEventListener('abort', onAbort);
     unregister();
     window.destroy();

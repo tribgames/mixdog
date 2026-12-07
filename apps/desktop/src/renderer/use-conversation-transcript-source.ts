@@ -15,6 +15,7 @@ export function useConversationTranscriptSource({
   timelineMounted,
   suppressDraftSubmitPaintHandoff,
   following,
+  agentMode = false,
 }: {
   snapshot: Snapshot;
   /** The reader follows the live tail (the history window ends there). */
@@ -25,6 +26,8 @@ export function useConversationTranscriptSource({
   transcriptPending: boolean;
   timelineMounted: { current: boolean };
   suppressDraftSubmitPaintHandoff: { current: boolean };
+  /** An agent chat or bot room: enables visible-extent paging past hidden tool rows. */
+  agentMode?: boolean;
 }) {
   const liveItems = Array.isArray(snapshot.items) ? snapshot.items : EMPTY_TRANSCRIPT_ITEMS;
   // What the host states of the window: an absent `transcriptHasOlder` is "says nothing" only when no history is stated.
@@ -36,7 +39,8 @@ export function useConversationTranscriptSource({
     following,
     typeof snapshot.transcriptWindowStart === 'string' ? snapshot.transcriptWindowStart : undefined,
     typeof snapshot.transcriptGeneration === 'number' ? snapshot.transcriptGeneration : undefined,
-    historySessionId ? positionedFactsOf<TranscriptItem>(snapshot as Record<string, unknown>) : undefined
+    historySessionId ? positionedFactsOf<TranscriptItem>(snapshot as Record<string, unknown>) : undefined,
+    agentMode
   );
   // A history window shows past rows only: the live streaming line stays
   // with the live tail.
@@ -73,6 +77,8 @@ export function useConversationTranscriptSource({
     transcriptHistoryActive,
     /** A read of older rows is out: its page lands above the rows shown. */
     transcriptOlderReading: history.olderReading,
+    /** Bot room only: older history exists above the window retention bound while no visible rows fill the pane. */
+    transcriptOlderCapped: history.olderCapped,
     transcriptHistoryRevision: history.revision,
     ...identity,
   };

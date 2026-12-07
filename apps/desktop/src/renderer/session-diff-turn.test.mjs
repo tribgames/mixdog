@@ -86,7 +86,18 @@ async function mountTurnPane(
       return { value: answer ? await answer(reply, reads.length, options) : reply };
     },
   };
-  const settle = (ms = 150) => act(async () => new Promise((resolve) => setTimeout(resolve, ms)));
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const settle = (ms = 150) =>
+    act(async () => {
+      const step = 150;
+      for (let elapsed = 0; elapsed < ms; elapsed += step) {
+        await new Promise((resolve) => setImmediate(resolve));
+        t.mock.timers.tick(Math.min(step, ms - elapsed));
+      }
+      await new Promise((resolve) => setImmediate(resolve));
+      t.mock.timers.tick(step);
+      await new Promise((resolve) => setImmediate(resolve));
+    });
   const render = async (extra = {}) => {
     await act(async () =>
       view.root.render(

@@ -6,12 +6,12 @@ import { Readable } from 'node:stream';
 import { type OnBeforeSendHeadersListenerDetails, protocol, type Session, session } from 'electron';
 
 import { mediaResponsePlan } from '../../../relay/lib/media-http.mjs';
-import { PAGE_THUMB_HOST, readBrowserPageThumbnail } from './browser/page-thumbnail-disk';
 import type { DesktopService } from './desktop-service-contract';
 import { FILE_PREVIEW_SCHEME, ensureFilePreviewFile, filePreviewServable, resolveFilePreview } from './file-preview';
 import { forgetMediaFileTarget, resolveMediaFileTarget } from './media-source';
 
 export const MEDIA_SCHEME = FILE_PREVIEW_SCHEME;
+const PAGE_THUMB_HOST = 'page-thumb';
 
 /** Must run before app ready: a non-privileged scheme cannot stream or be
  *  fetched, so ranges (video seeking) would never reach the handler. */
@@ -184,6 +184,7 @@ export function registerMediaProtocol(
       const token = url.searchParams.get('t') || '';
       if (!token) return textResponse(403, 'Forbidden.');
       const fileName = url.pathname.replace(/^\/+/, '').split('/', 1)[0] || '';
+      const { readBrowserPageThumbnail } = await import('./browser/page-thumbnail-disk');
       const thumb = await readBrowserPageThumbnail(fileName, token);
       if (!thumb) return textResponse(404, 'Not found.');
       const version = url.searchParams.get('v') || '0';

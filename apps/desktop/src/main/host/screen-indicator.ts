@@ -15,7 +15,9 @@ export const HOST_SCREEN_INDICATOR_STOP = 'host/screen/indicator/stop';
 const MAX_SCREEN_ID = 128;
 
 /** Shows a session's place on the pill (the Electron pill: remote-screen/screen-indicator.ts). */
-export type ShowScreenIndicator = (options: RemoteScreenIndicatorOptions) => RemoteScreenIndicatorHandle;
+export type ShowScreenIndicator = (
+  options: RemoteScreenIndicatorOptions
+) => RemoteScreenIndicatorHandle | Promise<RemoteScreenIndicatorHandle>;
 
 /** The Electron display a session views: its screen id is that display's id; any other id shows on the primary display. */
 function displayOf(screenId: string): number | undefined {
@@ -32,7 +34,18 @@ export function registerScreenIndicatorHost(
   show: ShowScreenIndicator
 ): () => void {
   const shown = new Map<string, RemoteScreenIndicatorHandle>();
+  const generations = new Map<string, number>();
+  const pendingLabels = new Map<string, string>();
+  const inFlight = new Set<string>();
+  const bump = (screenId: string): number => {
+    const next = (generations.get(screenId) ?? 0) + 1;
+    generations.set(screenId, next);
+    return next;
+  };
   const closeAll = (): void => {
+    for (const screenId of [...generations.keys()]) bump(screenId);
+    inFlight.clear();
+    pendingLabels.clear();
     for (const handle of shown.values()) handle.close();
     shown.clear();
   };
@@ -46,18 +59,41 @@ export function registerScreenIndicatorHost(
     }
     if (state === 'show') {
       // A session of the display that was not hidden is replaced by this one.
+      const gen = bump(screenId);
+      inFlight.add(screenId);
+      pendingLabels.delete(screenId);
       shown.get(screenId)?.close();
-      shown.set(
-        screenId,
-        show({
+      shown.delete(screenId);
+      let handle: RemoteScreenIndicatorHandle;
+      try {
+        handle = await show({
           deviceLabel: clientLabel ?? '',
           displayId: displayOf(screenId),
           onStop: () => connection.notify(HOST_SCREEN_INDICATOR_STOP, { screenId }),
-        })
-      );
+        });
+      } finally {
+        if (generations.get(screenId) === gen) inFlight.delete(screenId);
+      }
+      if (generations.get(screenId) !== gen) {
+        handle.close();
+        return {};
+      }
+      shown.set(screenId, handle);
+      const updatedLabel = pendingLabels.get(screenId);
+      if (updatedLabel !== undefined) {
+        pendingLabels.delete(screenId);
+        handle.update(updatedLabel);
+      }
     } else if (state === 'update') {
-      if (clientLabel !== undefined) shown.get(screenId)?.update(clientLabel);
+      if (clientLabel !== undefined) {
+        const current = shown.get(screenId);
+        if (current) current.update(clientLabel);
+        else if (inFlight.has(screenId)) pendingLabels.set(screenId, clientLabel);
+      }
     } else if (state === 'hide') {
+      bump(screenId);
+      inFlight.delete(screenId);
+      pendingLabels.delete(screenId);
       shown.get(screenId)?.close();
       shown.delete(screenId);
     } else {

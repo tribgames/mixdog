@@ -71,6 +71,8 @@ import {
   type TurnChangesFile,
   type TurnChangesRef,
   type TurnChangesReply,
+  decodeTurnEndChanges,
+  fileIdentity,
   recordedTurnChanges,
   turnCardHeld,
   useDrawnTurnChanges,
@@ -91,6 +93,8 @@ import {
 } from './turn-preview-model';
 import type { VisualizeSessionState, VisualizeTabView } from '../shared/visualize';
 import {
+  awaitVisualizeStateReady,
+  isVisualizeStatePending,
   openTurnPreviews,
   readVisualizeVersionThumbnail,
   reopenVisualizeContent,
@@ -98,7 +102,7 @@ import {
   requestVisualizeVersion,
   revealVisualizeTab,
   useVisualizeState,
-  useVisualizeStateRehydrating,
+  useVisualizeStatePending,
   useVisualizeHeldCalls,
   useVisualizeHeldSince,
   useVisualizePanelOnScreen,
@@ -130,6 +134,7 @@ function cardVersion(
   tab: VisualizeTabView | null,
   newest: boolean
 ): number {
+  if (newest && tab && tab.version == null && tab.liveUnkept) return 0;
   return (
     visualizeCardOwnVersion(sessionId, call, visualizeCardVersion(tab), newest, tab) || (tab?.versions?.length ? 1 : 0)
   );
@@ -147,20 +152,24 @@ function callTitle(call: VisualizeCardCall, tab: VisualizeTabView | null): strin
 /** Show the call's tab on the card's version in the side panel, or open it
  *  again when it was closed (no agent turn). Rejects when the card's version
  *  cannot be shown (the panel then says why). */
-function openCall(sessionId: string, call: VisualizeCardCall): Promise<void> {
+async function openCall(sessionId: string, call: VisualizeCardCall): Promise<void> {
+  const settled = isVisualizeStatePending(sessionId) ? await awaitVisualizeStateReady(sessionId) : true;
   const tab = visualizeCardTab(visualizeStateFor(sessionId), call);
   if (tab) {
     const newest = visualizeCardNewest(sessionId, call);
     const version = cardVersion(sessionId, call, tab, newest);
     revealVisualizeTab(sessionId, tab.id);
     const target = visualizeCardVersionTarget(call, tab, version, newest);
-    return (tab.version ?? null) !== target ? requestVisualizeVersion(sessionId, tab.id, target) : Promise.resolve();
+    if ((tab.version ?? null) !== target) await requestVisualizeVersion(sessionId, tab.id, target);
+    return;
   }
+  // Panel state reload failed and is still unknown: never send `reopen` for a tab that may still be open.
+  if (!settled) throw new Error('visualize state unavailable');
   // A preview never opened has no tab id yet; main's reopen does not use it.
   const tabId = call.tabId || 'preview';
-  return call.content
+  await (call.content
     ? reopenVisualizeContent(sessionId, tabId, call.content, call.label)
-    : reopenVisualizeTargets(sessionId, tabId, call.targets, call.label, { exact: call.exactTargets });
+    : reopenVisualizeTargets(sessionId, tabId, call.targets, call.label, { exact: call.exactTargets }));
 }
 
 function tileState(closed: boolean, newest: boolean): string {
@@ -174,11 +183,17 @@ function VisualizeTile({
   call,
   sessionId,
   state,
+  statePending,
+  heldSince,
+  heldCalls,
   onOpen,
 }: {
   call: VisualizeCardCall;
   sessionId: string;
   state: VisualizeSessionState;
+  statePending: boolean;
+  heldSince: number | null;
+  heldCalls: ReadonlySet<string> | null;
   onOpen: (call: VisualizeCardCall) => void;
 }) {
   const newest = useSyncExternalStore(
@@ -187,17 +202,26 @@ function VisualizeTile({
     () => true
   );
   const tab = visualizeCardTab(state, call);
-  // A preview with no tab (not opened, or its tab gone) is a plain tile its
-  // click opens, never a dimmed "closed" one.
-  const closed = tab === null && !call.preview;
+  // A tile is drawn closed only when the host recorded it gone at turn end, or
+  // when the panel state is settled and not holding this call and has no live
+  // tab for it. Never draw it closed merely because panel state or a turn hold
+  // has not delivered the tab yet.
+  const callHeld =
+    (Boolean(call.callId) && Boolean(heldCalls?.has(call.callId as string))) ||
+    (heldSince !== null && call.at >= heldSince);
+  const closed =
+    !call.preview &&
+    (visualizeCardGone(state.goneOpens, call) || (tab === null && !statePending && !callHeld));
   const version = cardVersion(sessionId, call, tab, newest);
+  const unkeptLive = Boolean(newest && tab && tab.version == null && tab.liveUnkept);
   // The picture of this version, taken when its turn ended: from the tab while
   // it has it, else the copy saved under that version (a closed tile, an
-  // earlier one, a restart), else asked of the host once.
+  // earlier one, a restart), else asked of the host once. An unkept live reload
+  // stays on placeholder until its own live picture (version 0) exists.
   const tabId = tab?.id ?? '';
   const thumbnail = usePersistedThumbnail(
     sessionId,
-    call.tabId ? visualizeCardThumbnailLine(call, version) : '',
+    call.tabId && !unkeptLive ? visualizeCardThumbnailLine(call, version) : '',
     visualizeCardLiveThumbnail(tab, version),
     tabId && version ? () => readVisualizeVersionThumbnail(sessionId, tabId, version) : undefined
   );
@@ -207,19 +231,25 @@ function VisualizeTile({
   const title = callTitle(call, tab);
   const panelOnScreen = useVisualizePanelOnScreen(sessionId);
   const shown = Boolean(tab && newest && panelOnScreen && state.active === tab.id);
-  // The picture carries only "New" and "Version N": a newer version already
-  // says it was updated, so no status words (showing, updated, closed).
-  const badgeLabel = t('Preview badge: New');
+  // The picture carries only "New", "Undone" (when reverted), and "Version N":
+  // a newer version already says it was updated, so no status words (showing, updated, closed).
+  const reverted = call.changeState === 'reverted';
+  const badgeLabel = reverted ? t('Undone') : t('Preview badge: New');
+  const markClass = reverted ? 'is-reverted' : call.badge ? `is-${call.badge}` : '';
   const versionLabel = version ? `${t('Version')} ${version}` : '';
+  const tileAriaLabel = [title, reverted ? t('Undone') : '', versionLabel].filter(Boolean).join(', ');
   return (
     <button
       type="button"
-      aria-label={versionLabel ? `${title}, ${versionLabel}` : title}
+      aria-label={tileAriaLabel}
       aria-current={shown ? 'true' : undefined}
       className={`transcript-visualize-tile${closed ? ' is-closed' : ''}${shown ? ' is-shown' : ''}`}
       title={closed ? t('Open again in the side panel') : t('Show in the side panel')}
       data-visualize-card={tileState(closed, newest)}
-      data-badge={call.badge}
+      data-badge={reverted ? undefined : call.badge}
+      data-reverted={
+        call.changeState === 'reverted' ? 'true' : call.changeState === 'unknown' ? 'unknown' : undefined
+      }
       data-visualize-tab={call.tabId}
       data-version={version || undefined}
       data-kind={kind.kind}
@@ -238,8 +268,8 @@ function VisualizeTile({
             <Icon size={22} strokeWidth={1.8} />
           </span>
         )}
-        {call.badge ? (
-          <span className={`transcript-visualize-badge is-mark is-${call.badge}`}>{badgeLabel}</span>
+        {markClass ? (
+          <span className={`transcript-visualize-badge is-mark ${markClass}`}>{badgeLabel}</span>
         ) : null}
         {version ? (
           <span className="transcript-visualize-badge is-version">
@@ -268,12 +298,18 @@ function VisualizeTurnCard({
   calls,
   sessionId,
   state,
+  statePending,
+  heldSince,
+  heldCalls,
   compact = false,
   undo,
 }: {
   calls: readonly VisualizeCardCall[];
   sessionId: string;
   state: VisualizeSessionState;
+  statePending: boolean;
+  heldSince: number | null;
+  heldCalls: ReadonlySet<string> | null;
   /** Agent mode: the same card in the bubble column, at its width. */
   compact?: boolean;
   /** The turn's Undo, when this card stands in for every file the turn changed. */
@@ -324,7 +360,16 @@ function VisualizeTurnCard({
       </div>
       <div className="transcript-visualize-tiles">
         {view.items.map((call) => (
-          <VisualizeTile key={call.id} call={call} sessionId={sessionId} state={state} onOpen={(one) => run([one])} />
+          <VisualizeTile
+            key={call.id}
+            call={call}
+            sessionId={sessionId}
+            state={state}
+            statePending={statePending}
+            heldSince={heldSince}
+            heldCalls={heldCalls}
+            onOpen={(one) => run([one])}
+          />
         ))}
       </div>
       {view.pages > 1 ? (
@@ -414,13 +459,9 @@ export function ToolVisualizeCards({
   rowTurnKey = '',
   turnChanges,
   replyText = '',
-  surfacedBefore = NO_SURFACED,
   endTurnKey = '',
   endedAt = 0,
 }: {
-  /** Files earlier turns linked or opened: a change to one is an artifact
-   *  even when this turn does not link it again. */
-  surfacedBefore?: readonly string[];
   /** The turn's changed-files card: when every file it changed is shown by
    *  these cards, that card is not drawn and the last card carries its Undo. */
   turnChanges?: TurnChangesRef;
@@ -461,15 +502,22 @@ export function ToolVisualizeCards({
   const turnHeld = turnChanges
     ? turnCardHeld(turnChanges, surface?.turnRunning, surface?.trailingCheckpointShown)
     : Boolean(surface?.turnRunning) && inTrailingTurn;
-  // A card appears once, when the turn's end reveals its tab, already on the
-  // final version: none is drawn (or redrawn per edit) while the turn runs,
-  // and an open still running is not a card yet.
+  // The card is drawn from the turn's own opens, in its row's first frame once
+  // the transcript shows the turn ended: none is drawn (or redrawn per edit)
+  // while the turn runs, and an open still running is not a card yet. What the
+  // panel says later (the tab, its version and picture, an open with nothing
+  // left) only fills tiles in place. While a wake runs on a card that stood
+  // before, the opens the panel keeps back for it wait for its end.
   const heldSince = useVisualizeHeldSince(scope);
   const heldCalls = useVisualizeHeldCalls(scope);
-  const rehydrating = useVisualizeStateRehydrating(scope);
+  const statePending = useVisualizeStatePending(scope);
+  const stillRuns = Boolean(surface?.turnRunning) && inTrailingTurn;
   const agentCalls = useMemo(
-    () => (turnHeld || rehydrating ? NO_PREVIEW_CALLS : visualizeCardsShown(live, heldSince, heldCalls)),
-    [turnHeld, rehydrating, live, heldSince, heldCalls]
+    () =>
+      turnHeld
+        ? NO_PREVIEW_CALLS
+        : visualizeCardsShown(live, stillRuns ? heldSince : null, stillRuns ? heldCalls : null),
+    [turnHeld, live, stillRuns, heldSince, heldCalls]
   );
   const previews = useTurnPreviews({
     sessionId: scope,
@@ -479,7 +527,6 @@ export function ToolVisualizeCards({
     agentOpens: agentCalls.length > 0,
     turnChanges,
     replyText,
-    surfacedBefore,
     heldSince,
     endTurnKey,
     endedAt,
@@ -501,34 +548,28 @@ export function ToolVisualizeCards({
   // After render: noting a newer card re-renders the earlier ones (on their
   // own versions, or gone when the same turn opened the tab again).
   useEffect(() => {
-    if (rehydrating) return;
     noteVisualizeTurnCards(sessionId, turnKey, calls);
     noteVisualizeCards(sessionId, calls);
-  }, [rehydrating, sessionId, turnKey, calls]);
+  }, [sessionId, turnKey, calls]);
   const kept = superseded ? calls.filter((call) => !superseded.split('\n').includes(call.id)) : calls;
   const shown = useMemo(() => kept.map(previews.marked), [kept, previews.marked]);
-  // The turn's previews come with its changes read: the row is pending until it answers (use-transcript-reveal.ts).
-  const pending = previews.reading ? <span hidden data-transcript-pending="read" /> : null;
-  if (!sessionId || rehydrating || !shown.length) return pending;
+  if (!sessionId || !shown.length) return null;
   const cards = (
     <VisualizeTurnCard
       calls={shown}
       sessionId={sessionId}
       state={state}
+      statePending={statePending}
+      heldSince={heldSince}
+      heldCalls={heldCalls}
       compact={compact}
       undo={turnChanges ? <TurnChangesUndo turnChanges={turnChanges} visualized={previews.visualized} /> : undefined}
     />
   );
-  return (
-    <>
-      {pending}
-      {frame ? frame(cards) : cards}
-    </>
-  );
+  return frame ? frame(cards) : cards;
 }
 
 const NO_CHANGED_FILES: readonly TurnChangesFile[] = [];
-const NO_SURFACED: readonly string[] = [];
 const NO_PREVIEW_CALLS: readonly VisualizeCardCall[] = [];
 
 function useLiveVisualizeTargets(transcriptSessionId: string, items: readonly TranscriptItem[]) {
@@ -538,21 +579,10 @@ function useLiveVisualizeTargets(transcriptSessionId: string, items: readonly Tr
   // there, and open its previews there.
   const scope = useVisualizeOwnerSession(transcriptSessionId, all);
   const state = useVisualizeState(scope);
-  // An open whose tab had nothing left to show when its turn ended (closed,
-  // or its file gone) gets no card: the host recorded that once, at the
-  // turn's end, in the state every window and device receives.
-  const goneOpens = state.goneOpens;
-  const live = useMemo(() => all.filter((call) => !visualizeCardGone(goneOpens, call)), [all, goneOpens]);
-  const opened = useMemo(() => finishedTargets(live), [live]);
-  return { scope, state, live, opened };
-}
-
-function surfacedKeyOf(surfacedBefore: readonly string[], state: VisualizeSessionState): string {
-  return [...surfacedBefore, ...state.tabs.flatMap((tab) => tab.panes.map((pane) => pane.target))].join('\n');
-}
-
-function splitSurfaced(surfacedKey: string): readonly string[] {
-  return surfacedKey ? surfacedKey.split('\n') : NO_SURFACED;
+  // Every open is a tile from its turn's end on; one whose tab had nothing
+  // left to show then (VisualizeTile) stays, drawn closed.
+  const opened = useMemo(() => finishedTargets(all), [all]);
+  return { scope, state, live: all, opened };
 }
 
 function useTurnPreviews({
@@ -563,7 +593,6 @@ function useTurnPreviews({
   agentOpens,
   turnChanges,
   replyText,
-  surfacedBefore,
   heldSince,
   endTurnKey,
   endedAt,
@@ -577,7 +606,6 @@ function useTurnPreviews({
   agentOpens: boolean;
   turnChanges?: TurnChangesRef;
   replyText: string;
-  surfacedBefore: readonly string[];
   heldSince: number | null;
   endTurnKey: string;
   endedAt: number;
@@ -586,32 +614,35 @@ function useTurnPreviews({
   const changesSession = turnChanges ? (surface?.sessionId ?? '') : '';
   const checkpointId = turnChanges?.checkpointId ?? '';
   const running = turnCardHeld(turnChanges, surface?.turnRunning, surface?.trailingCheckpointShown);
-  const { reply, fresh, reading } = useTurnChanges({
+  const { reply, fresh } = useTurnChanges({
     sessionId: changesSession,
     checkpointId,
     boundary: turnChanges?.boundary ?? '',
     enabled: Boolean(changesSession && checkpointId) && !running,
   });
-  // The tiles come from the reply this view's changes card draws (TurnChangesCard.tsx): its records' at the turn's end, the
-  // read once that card takes it. Before that card's first commit, from what it will draw.
+  // The tiles come from the reply this view's changes card draws (TurnChangesCard.tsx): its turn-end / records' at the
+  // turn's end, the read once that card takes it. Before that card's first commit, from what it will draw.
   const drawnReply = useDrawnTurnChanges(useContext(TurnCardsDrawnContext), changesSession, checkpointId);
   const rowsOf = useContext(TurnRowsContext);
   const project = useContext(MarkdownProjectContext) || '';
-  const recordedFallback =
-    rowsOf && !running && checkpointId ? recordedTurnChanges(rowsOf(), checkpointId, project) : null;
-  const drawn = drawnReply !== undefined ? drawnReply : (reply ?? recordedFallback);
+  const endChanges = useMemo(
+    () => (turnChanges?.changes !== undefined ? decodeTurnEndChanges(checkpointId, turnChanges.changes, project) : null),
+    [checkpointId, turnChanges?.changes, project]
+  );
+  // The rows are scanned only while neither the card's drawn reply, the read nor the turn's end has the changes.
+  const needsRecorded = drawnReply === undefined && !reply && !endChanges && Boolean(rowsOf) && !running && Boolean(checkpointId);
+  const recorded = useMemo(
+    () => (needsRecorded && rowsOf ? recordedTurnChanges(rowsOf(), checkpointId, project) : null),
+    [needsRecorded, rowsOf, checkpointId, project]
+  );
+  const drawn = drawnReply !== undefined ? drawnReply : (reply ?? endChanges ?? recorded);
   // Nothing new appears while the turn runs.
   const ready = Boolean(changesSession) && !running && drawn?.status === 'ready';
   const files = ready && drawn ? drawn.files : NO_CHANGED_FILES;
   const root = ready && drawn ? drawn.root : '';
-  // Surfaced earlier: linked or opened by earlier turns (the transcript), or
-  // shown by a panel tab now (the host's state). Keyed by content: the caller
-  // builds the list afresh on every render.
-  const surfacedKey = surfacedKeyOf(surfacedBefore, state);
-  const found = useMemo(
-    () => turnPreviewFiles(files, root, opened, replyText, splitSurfaced(surfacedKey)),
-    [files, root, opened, replyText, surfacedKey]
-  );
+  // Classification is fixed strictly from this turn's own records (`opened`, `replyText`, `files`)
+  // and never depends on earlier loaded turns or live panel targets.
+  const found = useMemo(() => turnPreviewFiles(files, root, opened, replyText), [files, root, opened, replyText]);
   const at = useMemo(() => Math.max(visualizeTurnEndAt(items), endedAt), [items, endedAt]);
   const calls = useMemo(() => {
     if (!found.length) return NO_PREVIEW_CALLS;
@@ -625,6 +656,7 @@ function useTurnPreviews({
         tabId: visualizeTabForTargets(state, [file.target], Boolean(file.outside))?.id ?? '',
         at,
         preview: true,
+        changeState: file.state,
         ...(file.badge ? { badge: file.badge } : {}),
       })
     );
@@ -633,7 +665,16 @@ function useTurnPreviews({
     (call: VisualizeCardCall): VisualizeCardCall => {
       if (call.preview || !files.length) return call;
       const badge = turnPreviewBadgeFor(call.targets, files, root);
-      return badge ? { ...call, badge } : call;
+      const matched =
+        call.targets.length === 1
+          ? files.find((candidate) => fileIdentity(root, candidate.path) === fileIdentity(root, call.targets[0]))
+          : undefined;
+      if (!badge && !matched) return call;
+      return {
+        ...call,
+        ...(badge ? { badge } : {}),
+        ...(matched ? { changeState: matched.state } : {}),
+      };
     },
     [files, root]
   );
@@ -654,10 +695,7 @@ function useTurnPreviews({
     if (!settled || !reply || !turnPreviewOpenPending(changesSession, checkpointId)) return;
     takeTurnPreviewOpen(changesSession, checkpointId);
     // What opens is what the core read, whichever reply the tiles stand on.
-    const read =
-      reply.status === 'ready'
-        ? turnPreviewFiles(reply.files, reply.root, opened, replyText, splitSurfaced(surfacedKey))
-        : [];
+    const read = reply.status === 'ready' ? turnPreviewFiles(reply.files, reply.root, opened, replyText) : [];
     const order = turnPreviewOpenOrder(read);
     const exactTargets = new Set(read.filter((preview) => preview.outside).map((preview) => preview.target));
     if (order.length) {
@@ -666,8 +704,8 @@ function useTurnPreviews({
         ...(exactTargets.size ? { exactTargets } : {}),
       });
     }
-  }, [settled, reply, changesSession, checkpointId, opened, replyText, surfacedKey, sessionId, agentOpens]);
-  return { calls, marked, visualized, reading };
+  }, [settled, reply, changesSession, checkpointId, opened, replyText, sessionId, agentOpens]);
+  return { calls, marked, visualized };
 }
 
 /** Turn context needed to exclude automatic visualize previews from `TurnChangesCard` synchronously on render. */
@@ -675,7 +713,6 @@ export type TurnPreviewContext = {
   readonly sessionId: string;
   readonly toolItems: readonly TranscriptItem[];
   readonly replyText: string;
-  readonly surfacedBefore: readonly string[];
 };
 
 function SynchronousPreviewedTurnChangesCard({
@@ -689,17 +726,16 @@ function SynchronousPreviewedTurnChangesCard({
   visualized?: readonly string[];
   previewContext: TurnPreviewContext;
 }) {
-  const { sessionId, toolItems, replyText, surfacedBefore } = previewContext;
-  const { state, opened } = useLiveVisualizeTargets(sessionId, toolItems);
-  const surfacedKey = surfacedKeyOf(surfacedBefore, state);
+  const { toolItems, replyText } = previewContext;
+  const opened = useMemo(() => finishedTargets(visualizeCardCalls(toolItems)), [toolItems]);
   const visualizedFor = useCallback(
     (reply: TurnChangesReply): readonly string[] | undefined => {
-      const found = turnPreviewFiles(reply.files, reply.root, opened, replyText, splitSurfaced(surfacedKey));
+      const found = turnPreviewFiles(reply.files, reply.root, opened, replyText);
       if (!found.length) return visualized;
       const targets = found.map((file) => file.target);
       return visualized?.length ? [...visualized, ...targets] : targets;
     },
-    [opened, replyText, surfacedKey, visualized]
+    [opened, replyText, visualized]
   );
   return (
     <TurnChangesCard turnChanges={turnChanges} frame={frame} visualized={visualized} visualizedFor={visualizedFor} />

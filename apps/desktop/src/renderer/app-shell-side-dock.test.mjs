@@ -52,6 +52,10 @@ test('renderPaneDockStripTrailing uses activeKey rather than first tab, returnin
   assert.notEqual(trailingWhenSessionActive, null, 'Strip trailing should render when active tab is session');
   // The strip hands its toggles the pane's descriptors through a render function.
   assert.equal(trailingWhenSessionActive.props.children(descriptors).props.sessionBound, true);
+
+  // 3. A Studio tab's panel toggle answers for its own pane, so it reads as unavailable where that pane has no room.
+  const studioLeaf = { id: 'leaf-1', activeKey: 'studio:studio-1', tabs: [{ kind: 'studio', id: 'studio-1' }] };
+  assert.equal(renderPaneDockStripTrailing(studioLeaf, baseProps).props.leafId, 'leaf-1');
 });
 
 test("a session pane's Terminal toggle prefetch also warms that session's terminal, through one stable map per live pane", async (t) => {

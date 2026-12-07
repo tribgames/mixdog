@@ -31,6 +31,7 @@ export function useRoutePaneContent({
   modelParameters,
   tuningDisabled,
   effort,
+  effortExplicit = true,
   turnEffort,
   effortOptions,
   autoEffort,
@@ -60,6 +61,7 @@ export function useRoutePaneContent({
   modelParameters: Record<string, string>;
   tuningDisabled: boolean;
   effort: string;
+  effortExplicit?: boolean;
   turnEffort?: string;
   effortOptions: Array<{ value: string; label: string }>;
   autoEffort: RouteAutoEffort;
@@ -155,6 +157,7 @@ export function useRoutePaneContent({
     if (target === 'effort') {
       return routeEffortPane({
         effort,
+        effortExplicit,
         turnEffort,
         effortOptions,
         autoEffort,

@@ -97,6 +97,7 @@ export function visualizeSameMeasure(before: VisualizePageMeasure, after: Visual
 }
 
 let capturesInFlight = 0;
+const slotWaiters = new Set<() => void>();
 
 /** Claim a capture slot; false while one is already running. */
 export function beginVisualizeCapture(): boolean {
@@ -107,6 +108,14 @@ export function beginVisualizeCapture(): boolean {
 
 export function endVisualizeCapture(): void {
   capturesInFlight = Math.max(0, capturesInFlight - 1);
+  const waiting = [...slotWaiters];
+  slotWaiters.clear();
+  for (const wake of waiting) wake();
+}
+
+/** Wait for a capture slot and claim it. */
+export async function claimVisualizeCapture(): Promise<void> {
+  while (!beginVisualizeCapture()) await new Promise<void>((resolve) => slotWaiters.add(resolve));
 }
 
 /** Fewest ms between two bar updates of one pane; faster proposals drop. */
@@ -120,6 +129,8 @@ export interface VisualizeChoiceProposal {
   choice: VisualizeChoice;
   /** Put the page's marks back to what is really queued. */
   reset(): void;
+  /** The choice was confirmed and queued: take its thumbnail. */
+  queued(): void;
 }
 
 let proposals = new Map<string, VisualizeChoiceProposal>();

@@ -62,6 +62,73 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* The row height comes from the 43px tab run (.workspace-tabs), which the
+   single-tab header does not render: without it the row shrank to the 28px
+   pill and lifted the title and toggles off the rail title band's centre line. */
+.workspace-tabs-shell[data-single="true"] {
+  min-height: 43px;
+}
+/* The title opens its session's actions: a long name ends in "…" at 480px and
+   the ⌄ stays beside it. Hover lights the plate; an open menu presses it. */
+.workspace-tabs-shell[data-single="true"] > .workspace-tab-compact-current {
+  max-width: min(480px, 100%);
+}
+.workspace-tabs-shell[data-single="true"] > button.workspace-tab-compact-current:is(:hover, :focus-visible) {
+  background: var(--mx-hover);
+}
+.workspace-tabs-shell[data-single="true"] > button.workspace-tab-compact-current[aria-expanded="true"] {
+  background: var(--mx-pressed);
+}
+.workspace-tabs-shell[data-single="true"] > div.workspace-tab-compact-current {
+  cursor: default;
+}
+.workspace-tab-compact-chevron {
+  color: var(--mx-text-muted);
+}
+/* In-place rename: the field takes the name's place in the plate, sized to its
+   text, with the tab rename field's look. */
+.workspace-tab-compact-title-input {
+  min-width: 8ch;
+  max-width: 100%;
+  field-sizing: content;
+  height: 24px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: var(--mx-radius-sm);
+  outline: 1px solid var(--mx-focus);
+  outline-offset: 0;
+  color: var(--mx-text);
+  background: var(--mx-bg-layer-1);
+  font: inherit;
+  line-height: var(--mx-line-ui);
+}
+/* Single-tab header: [title pill][split ✕] … [dock toggles]. The pill keeps
+   its own width so the ✕ sits right after the title; the trailing slot's
+   auto margin holds the toggles at the right edge. */
+.workspace-tabs-shell[data-single="true"] > .workspace-tab-compact-current {
+  flex: 0 1 auto;
+  margin-left: 8px;
+}
+.pane-split .workspace-tabs-shell[data-single="true"][data-focused="false"] > .workspace-tab-compact-current {
+  color: color-mix(in srgb, var(--mx-text) 83%, transparent);
+}
+.workspace-pane-close {
+  width: 24px;
+  height: 24px;
+  flex: 0 0 24px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: var(--mx-radius-sm);
+  color: var(--mx-text-muted);
+  background: transparent;
+  cursor: pointer;
+}
+.workspace-pane-close:hover {
+  color: var(--mx-text);
+  background: var(--mx-hover);
+}
 .workspace-tab-home {
   display: grid;
   place-items: center;

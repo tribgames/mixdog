@@ -269,15 +269,18 @@ export function ReadyTerminalPane(props: React.ComponentProps<typeof TerminalPan
     const timer = window.setTimeout(() => setExpiredKey(metricKey), TERMINAL_COVER_MAX_MS);
     return () => window.clearTimeout(timer);
   }, [metricKey]);
+  const [revealed, setRevealed] = useState(false);
   return (
     <PaneSurfaceGate
       ready={readyKey === metricKey || expiredKey === metricKey}
       transitionKey={metricKey}
       label={t('Loading terminal…')}
+      onRevealedChange={setRevealed}
     >
       {terminalModule ? (
         <terminalModule.default
           {...props}
+          revealed={revealed}
           onReady={() => {
             setReadyKey(metricKey);
             reportBootSurfaceStage('terminal', metricKey, 'interactive');

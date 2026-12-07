@@ -9,6 +9,9 @@ function setup() {
   const applied = [];
   const released = [];
   const forgotten = [];
+  const pools = [];
+  const listed = [];
+  let pool;
   const entries = [
     { section: 'desktop-ignored', key: null, revision: 1, value: {} },
     { section: 'config', key: 'desktop', revision: 1, value: { keepAwake: false } },
@@ -27,15 +30,58 @@ function setup() {
       };
     },
     snapshot: () => ({ status: 'ready', entries }),
+    watchSection: (section, l) => {
+      assert.equal(section, 'agentPool');
+      pool = l;
+      return () => {
+        pool = null;
+      };
+    },
   };
   const off = observeCoreForMain({
     connection,
     applyDesktopSettings: (s) => applied.push(s),
+    agentPool: (rows) => pools.push(rows),
+    listAgentPool: () => new Promise((resolve) => listed.push(resolve)),
     releaseBrowserSession: (id) => released.push(id),
     forgetSuspendedBrowserSession: (id) => forgotten.push(id),
   });
-  return { push: (c) => store?.(c), emit: (e) => event?.(e), applied, released, forgotten, off };
+  return {
+    push: (c) => store?.(c),
+    emit: (e) => event?.(e),
+    pool: (entry) => pool?.(entry),
+    applied,
+    released,
+    forgotten,
+    pools,
+    listed,
+    off,
+  };
 }
+
+test('a pool over the inline limit is read through the list, and a read a newer pool overtook is dropped', async () => {
+  const t = setup();
+  const held = [{ sessionId: 'child', parentSessionId: 'lead' }];
+  t.pool({ section: 'agentPool', key: null, revision: 1, value: held });
+  t.pool({ section: 'agentPool', key: null, revision: 2, value: { count: 900 } });
+  assert.deepEqual(t.pools, [held], 'the rows held stay while the list is read');
+  t.pool({ section: 'agentPool', key: null, revision: 3, value: { count: 901 } });
+  t.listed[0]([{ sessionId: 'stale' }]);
+  t.listed[1]([{ sessionId: 'a' }, { sessionId: 'b' }]);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(t.pools, [held, [{ sessionId: 'a' }, { sessionId: 'b' }]]);
+});
+
+test('the agent pool the core pushes reaches main, whole, and an absent section is an empty pool', () => {
+  const t = setup();
+  const rows = [{ sessionId: 'child', parentSessionId: 'lead' }];
+  t.pool({ section: 'agentPool', key: null, revision: 2, value: rows });
+  t.pool(undefined);
+  assert.deepEqual(t.pools, [rows, []]);
+  t.off();
+  t.pool({ section: 'agentPool', key: null, revision: 3, value: rows });
+  assert.equal(t.pools.length, 2);
+});
 
 test('keep_awake_on_config_change', () => {
   const t = setup();
@@ -76,11 +122,14 @@ test('a paged config read that a newer change or the unsubscribe superseded is d
     onEvent: () => () => undefined,
     snapshot: () => ({ status: 'ready', entries }),
     call: () => new Promise((resolve) => pending.push(resolve)),
+    watchSection: () => () => undefined,
   };
   const applied = [];
   const off = observeCoreForMain({
     connection,
     applyDesktopSettings: (s) => applied.push(s),
+    agentPool: () => undefined,
+    listAgentPool: async () => [],
     releaseBrowserSession: () => undefined,
   });
   store({ type: 'section', section: 'config', key: 'desktop' });

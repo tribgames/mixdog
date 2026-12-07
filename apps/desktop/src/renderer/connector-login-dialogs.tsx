@@ -1,7 +1,8 @@
 import { useEffect, useId, useState, useSyncExternalStore } from 'react';
 import { cancelConnectorLogin, completeConnectorLogin, useConnectorLogins } from './connector-connect';
+import { caughtNotice, type ScreenNotice } from './ErrorNotice';
 import { t } from './i18n';
-import { OAuthLoginDialog, pasteErrorText } from './settings/oauth-login-flow';
+import { OAuthLoginDialog, pasteErrorNotice } from './settings/oauth-login-flow';
 
 const hosts: string[] = [];
 const hostListeners = new Set<() => void>();
@@ -26,7 +27,7 @@ export function ConnectorLoginDialogs() {
   }, [id]);
   const owner = useSyncExternalStore(subscribeHosts, firstHost, firstHost) === id;
   const logins = useConnectorLogins();
-  const [errors, setErrors] = useState<Record<string, string>>({});
+  const [errors, setErrors] = useState<Record<string, ScreenNotice>>({});
   if (!owner) return null;
   return (
     <>
@@ -39,7 +40,7 @@ export function ConnectorLoginDialogs() {
             id={`connector-${login.name}`}
             closeLabel={t('Close OAuth login')}
             flow={login.flow ?? {}}
-            error={login.error}
+            error={caughtNotice(login.error)}
             disabled={false}
             paste={{
               title: t('Sign-in redirect URL or code'),
@@ -50,7 +51,7 @@ export function ConnectorLoginDialogs() {
                 setErrors((current) => ({ ...current, [login.name]: '' }));
                 completeConnectorLogin(login.name, callbackUrl)
                   .then(() => form.reset())
-                  .catch((reason) => setErrors((current) => ({ ...current, [login.name]: pasteErrorText(reason) })));
+                  .catch((reason) => setErrors((current) => ({ ...current, [login.name]: pasteErrorNotice(reason) })));
               },
             }}
             onClose={() => cancelConnectorLogin(login.name)}

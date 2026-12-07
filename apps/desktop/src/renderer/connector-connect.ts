@@ -9,9 +9,10 @@ import {
   type ConnectorCatalogEntry,
 } from '../shared/core-src/runtime/shared/connector-catalog.mjs';
 import type { DesktopCapability } from '../shared/contract';
+import { MCP_SCOPE_NOT_GRANTED } from '../shared/mcp-error-codes';
 import { isSshConnectionWindow } from './desktop-connection';
 import { errorMessage } from './editor-pane-session-errors';
-import type { ScreenNotice } from './ErrorNotice';
+import { caughtNotice, errorMessageText, type ScreenNotice, WordedError } from './ErrorNotice';
 import { t } from './i18n';
 import { showDesktopToast, showErrorToast } from './notifications';
 import { isRemoteHostRenderer } from './remote-ui-projection';
@@ -21,7 +22,7 @@ import {
   PENDING_LOGIN_PHASES,
   connectorAccountRows,
 } from './connectors-model';
-import { isScopeNotGrantedError, mcpErrorSummary, mcpErrorWording } from './settings/mcp-editor-dialog';
+import { mcpErrorSummary, mcpErrorWording } from './settings/mcp-editor-dialog';
 import { friendlyCapabilityError } from './settings/remote-capability-guard';
 
 type Row = Record<string, unknown>;
@@ -65,8 +66,8 @@ export interface ConnectorLoginState {
   flow: Row | null;
   /** Sign-in away from the host: the redirect is pasted back. */
   remote: boolean;
-  /** Why it failed, already in the user's language. */
-  error: string;
+  /** The host's raw failure (with code when carried); localized once at display. */
+  error: unknown;
   /** What kind of failure, from the host's raw error: `timeout` when nobody
    *  finished the sign-in page in time, `scopeNotGranted` when the provider
    *  left a requested access out. */
@@ -191,22 +192,28 @@ export function ownGoogleClientNote(): string {
   );
 }
 
-const HOST_LOGIN_FAILED = /MCP OAuth (login failed|sign-in was not completed)|sign-in is no longer pending/i;
 /** A failure in the user's language: the timeout and an unfinished browser
  *  sign-in get their own sentences; a server error keeps its summary (a
  *  sign-in Google granted without a requested access reads as mcpErrorSummary
  *  says, here and on the server's own row). */
 export function connectorLoginErrorText(error: unknown, reason = ''): string {
-  return connectorLoginWording(error, reason) || mcpErrorSummary(loginErrorMessage(error));
+  return connectorLoginWording(error, reason) || mcpErrorSummary(error);
+}
+
+/** Raw diagnostic detail for a failed connector login, empty for renderer-authored sentences. */
+export function connectorLoginRawError(error: unknown): string {
+  return error instanceof WordedError ? '' : errorMessageText(error);
 }
 
 const loginErrorMessage = (error: unknown): string => (typeof error === 'string' ? error : errorMessage(error));
 
 /** connectorLoginErrorText for a known cause; '' for an unclassified one. */
 function connectorLoginWording(error: unknown, reason: string): string {
+  const coded = mcpErrorWording(error);
+  if (coded) return coded;
   if (reason === 'timeout') return t('The sign-in timed out. Try again.');
   const message = loginErrorMessage(error);
-  if (!message || HOST_LOGIN_FAILED.test(message)) return t('The browser sign-in was not completed.');
+  if (!message) return t('The browser sign-in was not completed.');
   return mcpErrorWording(message);
 }
 
@@ -216,16 +223,18 @@ function stopFollowing(key: string): void {
   following.delete(key);
 }
 
-/** A failed sign-in: the row keeps its one line; the toast states a known
- *  cause, and heads an unclassified one with the connect that failed. */
+/** A failed sign-in: state keeps the raw cause (with code) so display localizes
+ *  once and keeps the diagnostic reachable; the toast states a known cause, and
+ *  heads an unclassified one with the connect that failed. */
 function fail(key: string, cause: unknown, reason = '', wording = connectorLoginWording(cause, reason)): void {
   stopFollowing(key);
   const current = states.get(key);
-  patch(key, { phase: 'failed', error: wording || mcpErrorSummary(loginErrorMessage(cause)), reason });
+  patch(key, { phase: 'failed', error: cause, reason });
   announceConnectorsChanged();
   const name = current?.label || key;
-  if (wording) showErrorToast(t("Couldn't connect {{name}}: {{reason}}", { name, reason: wording }));
-  else showErrorToast(t("Couldn't connect {{name}}.", { name }), cause);
+  const rawCause = cause instanceof WordedError ? undefined : cause;
+  if (wording) showErrorToast(t("Couldn't connect {{name}}: {{reason}}", { name, reason: wording }), rawCause);
+  else showErrorToast(t("Couldn't connect {{name}}.", { name }), rawCause);
 }
 
 /** 연결됨, in one update that also ends the pending state. It stays marked
@@ -281,8 +290,15 @@ async function confirm(key: string): Promise<void> {
     markConnected(key);
     return;
   }
-  if (row?.error) fail(key, row.error, '', mcpErrorWording(row.error));
-  else fail(key, '', '', t('Sign-in required'));
+  if (row?.error) {
+    const failure =
+      typeof row.errorCode === 'string' && row.errorCode
+        ? { message: String(row.error), code: row.errorCode }
+        : row.error;
+    fail(key, failure, '', mcpErrorWording(failure));
+  } else {
+    fail(key, new WordedError(t('Sign-in required')), '', t('Sign-in required'));
+  }
 }
 
 const STEP_PHASE: Record<string, ConnectorLoginPhase> = {
@@ -338,8 +354,12 @@ function follow(key: string, flowId: string): void {
     } else {
       // A failed sign-in leaves the server and its id in place; 다시 시도
       // retries under the same id.
-      const reason = isScopeNotGrantedError(next.error) ? 'scopeNotGranted' : String(next.reason || '');
-      fail(key, next.error, reason);
+      const reason = next.errorCode === MCP_SCOPE_NOT_GRANTED ? 'scopeNotGranted' : String(next.reason || '');
+      const failure =
+        typeof next.errorCode === 'string' && next.errorCode
+          ? { message: String(next.error ?? ''), code: next.errorCode }
+          : next.error;
+      fail(key, failure, reason);
     }
   };
   void step();
@@ -447,25 +467,10 @@ export function appPasswordAccount(server: Row | null | undefined): string {
   return typeof account === 'string' ? account : '';
 }
 
-/** The app-password failure of a Gmail connect in the user's language; any
- *  other failure keeps its own text. */
+/** The app-password failure of a Gmail connect: structured MCP_GMAIL_* codes
+ *  are localized by ErrorNotice with the raw diagnostic behind details. */
 export function gmailAppPasswordErrorText(reason: unknown): ScreenNotice {
-  const message = errorMessage(reason);
-  const code = /GMAIL_APP_PASSWORD_([A-Z]+)/.exec(message)?.[1] ?? '';
-  if (code === 'ADDRESS') return t('Enter a Gmail address.');
-  if (code === 'FORMAT') return t('An app password has 16 characters.');
-  if (code === 'REJECTED') {
-    return t('Google did not accept this address and app password. Check both and try again.');
-  }
-  if (code === 'UNAVAILABLE') {
-    return t(
-      'App passwords are not available for this account. Turn on 2-Step Verification, or ask your Workspace admin whether app passwords and IMAP are allowed.'
-    );
-  }
-  if (code === 'NETWORK') return t("Couldn't reach Gmail. Check your network connection and try again.");
-  if (code === 'MISSING') return t('The app password is not saved on this computer. Connect again.');
-  if (code === 'FAILED') return t('Gmail refused the sign-in. Try again later.');
-  return { error: reason };
+  return caughtNotice(reason);
 }
 
 async function findCatalogServer(

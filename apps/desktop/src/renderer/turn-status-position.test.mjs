@@ -60,13 +60,63 @@ function mount(t) {
   const { dom, root } = installTestDom(t, {
     html: '<!doctype html><div id="root"></div>',
     jsdom: { pretendToBeVisual: true },
-    expose: ['HTMLElement', 'Element', 'Node', 'CustomEvent', 'MutationObserver'],
+    expose: ['HTMLElement', 'Element', 'Node', 'CustomEvent', 'MutationObserver', 'navigator'],
     rootId: 'root',
   });
   dom.window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
   dom.window.mixdogDesktop = {};
   return { root, document: dom.window.document };
 }
+
+const splitTurn = (prompt) => [
+  { kind: 'user', id: 'u0', text: 'before' },
+  { kind: 'assistant', id: 'a0', text: 'Earlier turn.' },
+  { kind: 'turndone', id: 'd0', status: 'complete' },
+  prompt,
+  { kind: 'assistant', id: 'a1', text: 'First part.' },
+  { kind: 'tool', id: 't1', name: 'read', args: { path: 'a.ts' }, result: 'TOOL OUTPUT', completedAt: 1 },
+  { kind: 'assistant', id: 'a2', text: 'Second part.' },
+  { kind: 'turndone', id: 'd1', status: 'complete' },
+];
+
+function recordClipboard(document) {
+  const writes = [];
+  Object.defineProperty(document.defaultView.navigator, 'clipboard', {
+    configurable: true,
+    value: { writeText: async (value) => void writes.push(value) },
+  });
+  return writes;
+}
+
+test('the in-message footer copies every reply of a text, tool, text turn', async (t) => {
+  const { root, document } = mount(t);
+  const writes = recordClipboard(document);
+  const row = project(splitTurn({ kind: 'user', id: 'u1', text: 'go' })).findLast((candidate) => candidate.completion);
+  let assistant;
+  // Agent chat keeps the footer inside the message even with a changed-files card.
+  rowChildren(row, {
+    quietTools: true,
+    renderAssistantRow: (props) => (assistant = React.createElement(TranscriptRow, props)),
+  });
+  await act(async () => root.render(assistant));
+  const copy = document.querySelectorAll('article.message footer .response-copy');
+  assert.equal(copy.length, 1);
+  await act(async () => copy[0].click());
+  assert.deepEqual(writes, ['First part.\n\nSecond part.']);
+});
+
+test('the trailing footer copies every reply of a text, tool, text turn', async (t) => {
+  const { root, document } = mount(t);
+  const writes = recordClipboard(document);
+  const row = project(splitTurn({ kind: 'user', id: 'u1', text: 'go', checkpointId: 'cp-1' })).findLast(
+    (candidate) => candidate.completion
+  );
+  const footer = rowChildren(row, { turnCards: { cards: 'VISUALIZE', placed: false } }).props.children.at(-1);
+  assert.equal(footer.type, TranscriptResponseFooter);
+  await act(async () => root.render(footer));
+  await act(async () => document.querySelector('.response-footer-trailing .response-copy').click());
+  assert.deepEqual(writes, ['First part.\n\nSecond part.']);
+});
 
 test('the trailing footer swaps waiting, complete, waiting in one DOM node', async (t) => {
   const { root, document } = mount(t);

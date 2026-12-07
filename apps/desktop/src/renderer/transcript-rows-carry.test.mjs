@@ -128,7 +128,6 @@ const underKey = (rows, from, to) =>
 const turnsOf = (index) =>
   [...index].map(([turnKey, turn]) => ({
     turnKey,
-    surfacedBefore: [...turn.surfacedBefore],
     replyText: turn.replyText,
     endedAt: turn.endedAt,
     changes: turn.changes,

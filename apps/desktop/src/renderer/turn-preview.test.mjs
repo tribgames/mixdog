@@ -136,23 +136,16 @@ test('an edited previewable file nobody linked or opened gets no card; created+l
   );
 });
 
-test('a file surfaced earlier in the conversation stays an artifact in later turns', () => {
-  const report = file('out/../reports/report.html');
+test('preview classification uses only this turn’s own links and opens, never earlier loaded turns', () => {
   assert.deepEqual(turnPreviewFiles([file('reports/report.html')], ROOT, [], 'Fixed the header.'), []);
   assert.deepEqual(
-    turnPreviewFiles([file('reports/report.html')], ROOT, [], 'Fixed the header.', ['reports/report.html']).map(
+    turnPreviewFiles([file('reports/report.html')], ROOT, [], 'Updated [the report](reports/report.html).').map(
       (p) => p.path
     ),
     ['reports/report.html'],
-    'linked by an earlier reply'
+    'linked by this turn’s own reply'
   );
-  assert.deepEqual(
-    turnPreviewFiles([file('reports/report.html')], ROOT, [], '', [`${ROOT}/reports/report.html`]).map((p) => p.path),
-    ['reports/report.html'],
-    'opened earlier by absolute target'
-  );
-  assert.deepEqual(turnPreviewFiles([file('reports/other.html')], ROOT, [], '', ['reports/report.html']), []);
-  assert.equal(report.status, 'M');
+  assert.deepEqual(turnPreviewFiles([file('reports/other.html')], ROOT, [], 'See [r](reports/report.html).'), []);
 });
 
 test('linked paths: markdown links, inline code and prose paths, never fenced code or URLs', () => {
@@ -346,7 +339,7 @@ test('a panel closed while turn previews are pending stays closed for every late
 /** Mounts a turn's preview card and its changed-files card. */
 async function mountTurn(
   t,
-  { files, replyText = '', surfacedBefore, trailing = false, running = false, items, sessionId = 's1', pool }
+  { files, replyText = '', trailing = false, running = false, items, sessionId = 's1', pool }
 ) {
   resetTurnChangesCache();
   resetTurnPreviews();
@@ -388,7 +381,6 @@ async function mountTurn(
             sessionId,
             turnChanges,
             replyText,
-            surfacedBefore,
             endTurnKey: 'turn:1',
           }),
           h(PreviewedTurnChangesCard, { turnChanges, visualized: [] })
@@ -844,9 +836,12 @@ const mockupTab = (id, name, versions) => ({
 const tilesOf = (view) =>
   view.qa('.transcript-visualize-tile').map((tile) => [tile.querySelector('b').textContent, tile.dataset.version]);
 
-test('a turn that only changed an open tab (no visualize open, file ignored by Git) gets its card', async (t) => {
+test('a turn that links a Git-ignored artifact it modified gets its card and matches its live tab', async (t) => {
   showTabs([mockupTab('v1', 'a.html', 2)]);
-  const view = await mountTurn(t, { files: [file('design/mockups/a.html', 'M', { ignored: true })] });
+  const view = await mountTurn(t, {
+    files: [file('design/mockups/a.html', 'M', { ignored: true })],
+    replyText: 'Updated [a.html](design/mockups/a.html).',
+  });
   assert.deepEqual(tilesOf(view), [['a.html', '2']]);
   assert.equal(view.q('.transcript-visualize-tile').dataset.visualizeTab, 'v1');
   assert.equal(view.q('.transcript-visualize-turn').dataset.visualizeCount, '1');
@@ -861,13 +856,16 @@ test('a changed file shown beside another in one tab takes that tab: its title a
       panes: [{ target: `${ROOT}/design/mockups/a.html` }, { target: `${ROOT}/design/mockups/b.html` }],
     },
   ]);
-  const view = await mountTurn(t, { files: [file('design/mockups/b.html', 'M', { ignored: true })] });
+  const view = await mountTurn(t, {
+    files: [file('design/mockups/b.html', 'M', { ignored: true })],
+    replyText: 'Updated [b.html](design/mockups/b.html).',
+  });
   assert.deepEqual(tilesOf(view), [['Mockups', undefined]]);
   assert.equal(view.q('.transcript-visualize-tile').dataset.visualizeTab, 'v6');
   assert.ok(!view.q('.transcript-visualize-tile').classList.contains('is-closed'));
 });
 
-test('a turn that added one artifact and changed another has one card with both', async (t) => {
+test('a turn that opened one artifact and linked another it changed has one card with both', async (t) => {
   showTabs([mockupTab('v1', 'a.html', 2), mockupTab('v2', 'b.html')]);
   const open = {
     id: 'open-b',
@@ -881,6 +879,7 @@ test('a turn that added one artifact and changed another has one card with both'
   };
   const view = await mountTurn(t, {
     items: [open],
+    replyText: 'Also updated [a.html](design/mockups/a.html).',
     files: [
       file('design/mockups/a.html', 'M', { ignored: true }),
       file('design/mockups/b.html', 'A', { ignored: true }),
@@ -893,6 +892,34 @@ test('a turn that added one artifact and changed another has one card with both'
       .sort(),
     ['a.html', 'b.html']
   );
+});
+
+test('later visualize panel opens never reclassify an earlier turn’s changes card into a preview', async (t) => {
+  const view = await mountTurn(t, {
+    files: [file('design/mockups/a.html', 'M')],
+    replyText: 'Updated the markup.',
+  });
+  assert.equal(view.q('.transcript-visualize-turn'), null, 'not surfaced in turn 1: no preview');
+  assert.equal(view.q('.turn-changes-card')?.dataset.fileCount, '1', 'turn 1 shows a changes card');
+
+  // A later turn opens design/mockups/a.html in the live panel: turn 1 must NEVER reclassify.
+  await act(async () => showTabs([mockupTab('v1', 'a.html', 1)]));
+  assert.equal(view.q('.transcript-visualize-turn'), null, 'turn 1 stays without previews after later panel open');
+  assert.equal(view.q('.turn-changes-card')?.dataset.fileCount, '1', 'turn 1 keeps its changes card');
+});
+
+test('closing a live panel tab never reclassifies a turn’s preview back into a changes card', async (t) => {
+  showTabs([mockupTab('v1', 'a.html', 1)]);
+  const view = await mountTurn(t, {
+    files: [file('design/mockups/a.html', 'M')],
+    replyText: 'Updated [a.html](design/mockups/a.html).',
+  });
+  assert.deepEqual(tilesOf(view), [['a.html', '1']]);
+  assert.equal(view.q('.turn-changes-card'), null);
+
+  await act(async () => applyVisualizeEvent({ sessionId: 's1', state: { sessionId: 's1', tabs: [], active: null } }));
+  assert.equal(view.qa('.transcript-visualize-tile').length, 1, 'preview tile stays classified as a preview');
+  assert.equal(view.q('.turn-changes-card'), null, 'never falls back into a changes card');
 });
 
 test('a turn that changed no visualize artifact gets no card', async (t) => {
@@ -925,17 +952,13 @@ test('turn 1 creates and links report.html → card; the source page stays in th
   assert.equal(view.q('.turn-changes-card').dataset.fileCount, '1');
 });
 
-test('turn 2 edits the earlier-linked report.html without a link → card', async (t) => {
+test('turn 2 editing report.html without linking it stays a changes card regardless of loaded earlier turns', async (t) => {
   const view = await mountTurn(t, {
     files: [file('reports/report.html'), file('src/renderer/desktop-pet.html')],
     replyText: 'Fixed the header.',
-    // As the conversation derives it from the earlier rows' replies.
-    surfacedBefore: linkedLocalPaths('Made [the report](reports/report.html).'),
   });
-  assert.deepEqual(
-    tilesOf(view).map(([name]) => name),
-    ['report.html']
-  );
+  assert.equal(view.q('.transcript-visualize-turn'), null, 'not linked in turn 2: stays a changes card');
+  assert.equal(view.q('.turn-changes-card')?.dataset.fileCount, '2', 'both files stay in turn 2’s changes card');
 });
 
 test('an HTML page never linked or opened never gets a card', async (t) => {
@@ -1120,7 +1143,15 @@ test('before the authoritative turn-changes read arrives, a fallback tile for an
       turnChanges: { checkpointId: 'cp', boundary: 'd1', trailing: false },
     },
   ];
-  const turnChanges = { checkpointId: 'cp', boundary: 'd1', trailing: false };
+  const turnChanges = {
+    checkpointId: 'cp',
+    boundary: 'd1',
+    trailing: false,
+    changes: {
+      root: ROOT,
+      files: [{ path: worktreeFile, status: 'A', additions: 1, deletions: 0, outside: true, state: 'applied' }],
+    },
+  };
   await act(async () => {
     root.render(
       h(
@@ -1137,7 +1168,6 @@ test('before the authoritative turn-changes read arrives, a fallback tile for an
               sessionId: 's1',
               turnChanges,
               replyText: 'See [preview](docs/preview.html).',
-              surfacedBefore: [],
               endTurnKey: 'turn:1',
             })
           )
@@ -1180,4 +1210,66 @@ test('before the authoritative turn-changes read arrives, a fallback tile for an
   assert.deepEqual(commands, [
     { sessionId: 's1', tabId: 'preview', action: 'reopen', targets: [worktreeFile], label: 'preview.html' },
   ]);
+});
+
+test('outsideTools files never become New previews and stay in the change list with their outside-file-tools marking', async (t) => {
+  const OUTSIDE_REASON = 'changed during this turn, outside file tools';
+  const externalPage = file('site/page.html', 'A', {
+    outsideTools: true,
+    revertable: false,
+    reason: OUTSIDE_REASON,
+  });
+  assert.deepEqual(
+    turnPreviewFiles([externalPage], ROOT, [], 'See [the page](site/page.html).'),
+    [],
+    'outsideTools file is never promoted to a preview tile'
+  );
+  assert.equal(
+    turnPreviewBadgeFor(['site/page.html'], [externalPage], ROOT),
+    null,
+    'even an explicit agent open never badges an outsideTools file as New'
+  );
+
+  const view = await mountTurn(t, {
+    files: [externalPage],
+    replyText: 'See [the page](site/page.html).',
+  });
+  assert.equal(view.q('.transcript-visualize-turn'), null, 'no preview card for outsideTools file');
+  const changesCard = view.q('.turn-changes-card');
+  assert.ok(changesCard, 'stays in the change list');
+  assert.equal(changesCard.dataset.fileCount, '1');
+  const row = view.q('.turn-changes-file');
+  assert.equal(row?.dataset.outsideTools, 'true', 'row carries outside-tools provenance');
+  const revertBtn = row?.querySelector('.turn-review-revert');
+  assert.equal(revertBtn?.disabled, true, 'outside-tools file is view-only');
+  assert.equal(revertBtn?.dataset.tooltip, OUTSIDE_REASON, 'keeps the change list outside-file-tools marking');
+});
+
+test('preview classification is independent of applied/reverted/unknown state; state only alters badge and auto-open', () => {
+  const applied = file('site/page.html', 'A', { state: 'applied' });
+  const reverted = file('site/page.html', 'A', { state: 'reverted' });
+  const unknown = file('site/page.html', 'A', { state: 'unknown' });
+  const deletedReverted = file('site/gone.svg', 'D', { state: 'reverted' });
+  const reply = 'See [page](site/page.html) and [gone](site/gone.svg).';
+
+  const asApplied = turnPreviewFiles([applied, deletedReverted], ROOT, [], reply);
+  const asReverted = turnPreviewFiles([reverted, deletedReverted], ROOT, [], reply);
+  const asUnknown = turnPreviewFiles([unknown, deletedReverted], ROOT, [], reply);
+
+  assert.deepEqual(
+    asApplied.map((p) => [p.path, p.state, p.badge]),
+    [['site/page.html', 'applied', 'new']]
+  );
+  assert.deepEqual(
+    asReverted.map((p) => [p.path, p.state, p.badge]),
+    [['site/page.html', 'reverted', null]],
+    'reverted file keeps preview classification and drops New badge'
+  );
+  assert.deepEqual(
+    asUnknown.map((p) => [p.path, p.state, p.badge]),
+    [['site/page.html', 'unknown', null]],
+    'unknown-state file keeps preview classification without assuming applied'
+  );
+  assert.deepEqual(turnPreviewOpenOrder(asReverted), [], 'reverted preview is not auto-opened');
+  assert.deepEqual(turnPreviewOpenOrder(asApplied), [`${ROOT}/site/page.html`]);
 });

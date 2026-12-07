@@ -5,6 +5,8 @@ import {
   announceConnectorsChanged,
   appPasswordAccount,
   cancelConnectorLogin,
+  connectorLoginErrorText,
+  connectorLoginRawError,
   startConnectorLogin,
   useConnectorLogin,
 } from '../connector-connect';
@@ -13,6 +15,7 @@ import { ConnectorIcon } from '../connector-icon';
 import { connectorCanDo } from '../connectors-copy';
 import { connectorIdentity, connectorRowView, serverNameOf } from '../connectors-model';
 import { ConnectorStep } from '../connector-step';
+import { errorMessageText, NoticeDetailDisclosure } from '../ErrorNotice';
 import { t } from '../i18n';
 import { record } from '../record-utils';
 import {
@@ -105,10 +108,16 @@ function AccountRow({
     view.status === 'pending'
       ? t('Connecting…')
       : view.status === 'failed'
-        ? view.error
+        ? connectorLoginErrorText(view.error, view.reason)
         : view.status === 'connected'
           ? accountLine(entry, server)
           : status.label;
+  const rawDescription =
+    view.status === 'failed'
+      ? connectorLoginRawError(view.error)
+      : server.error && view.status !== 'connected' && view.status !== 'pending'
+        ? errorMessageText(server.error)
+        : '';
   const items = [
     ...(onChangePassword
       ? [{ id: 'change-password', label: t('Change app password'), onSelect: onChangePassword }]
@@ -122,6 +131,7 @@ function AccountRow({
       icon={<ConnectorIcon id={entry.id} name={entry.name} />}
       title={identity}
       description={description}
+      descriptionTitle={rawDescription && rawDescription !== description ? rawDescription : undefined}
       tone={view.status === 'connected' ? 'ok' : undefined}
       control={
         <>
@@ -204,7 +214,18 @@ export function ConnectorDetail({
   const switchAccount = signedIn
     ? () => void startConnectorLogin(name, title, { mode: 'switch', connector: entry?.id ?? '' })
     : null;
-  const reason = view.status === 'failed' ? view.error : server && !connected && !pending ? mcpReason(server) : '';
+  const reason =
+    view.status === 'failed'
+      ? connectorLoginErrorText(view.error, view.reason)
+      : server && !connected && !pending
+        ? mcpReason(server)
+        : '';
+  const rawReason =
+    view.status === 'failed'
+      ? connectorLoginRawError(view.error)
+      : server?.error && !connected && !pending
+        ? errorMessageText(server.error)
+        : '';
   const retry = retryOf(view, { ...actions, connect: onConnect ?? actions.connect }, switchAccount);
   const headerAction = pending ? (
     <ExtensionAction onClick={() => cancelConnectorLogin(name, entry?.id ?? '')}>{t('Cancel')}</ExtensionAction>
@@ -296,7 +317,14 @@ export function ConnectorDetail({
           <ConnectorStep view={view} connector={entry?.id ?? ''} />
         </ExtensionNote>
       )}
-      {reason && <ExtensionNote tone="danger">{reason}</ExtensionNote>}
+      {reason && (
+        <>
+          <ExtensionNote tone="danger" title={rawReason && rawReason !== reason ? rawReason : undefined}>
+            {reason}
+          </ExtensionNote>
+          {rawReason && rawReason !== reason && <NoticeDetailDisclosure details={[rawReason]} />}
+        </>
+      )}
       {ownClientNote && !connected && !pending && <ExtensionNote>{ownClientNote}</ExtensionNote>}
       {framed && entry && framedAccounts.length > 0 && (
         <ExtensionSection

@@ -21,7 +21,7 @@ import { timeFormatOptions } from './time-format-preference';
 import { livePanes, releaseVisualizeSessionCards, sameTarget } from './visualize-card-model';
 import { pruneVisualizeProposals, releaseVisualizeProposals } from './visualize-feedback-gate';
 import { pruneVisualizeTweaks, releaseVisualizeTweaks } from './visualize-tweaks-store';
-import { emitVisualizeZoomInput, emitVisualizeZoomModifier } from './visualize-zoom';
+import { emitVisualizeZoomInput } from './visualize-zoom';
 
 type Listener = () => void;
 type RevealListener = (sessionId: string) => void;
@@ -93,8 +93,16 @@ const missingOpens = new Map<string, { target: string; active: string | null }>(
 let connected = false;
 let disconnectHost: (() => void) | null = null;
 let startupHydrateRequest: Promise<unknown> | null = null;
+let startupHydrateFailed = false;
+let startupHydrateSettled = false;
 /** Sessions touched by live events or release while the initial `connect()` snapshot is in flight. */
 let bootTouchedSessions: Set<string> | null = null;
+
+function hostSupportsStartupHydrate(): boolean {
+  if (typeof window === 'undefined') return false;
+  const api = window.mixdogDesktop;
+  return typeof api?.onVisualizeChanged === 'function' && typeof api?.visualizeState === 'function';
+}
 
 const PANEL_MEMORY_KEY = 'mixdog.visualize.panels.v1';
 
@@ -589,6 +597,8 @@ registerIdleReclaim(() => evictUnpinnedStates(0));
 export function resetVisualizePanelMemory(): void {
   disconnectHost?.();
   startupHydrateRequest = null;
+  startupHydrateFailed = false;
+  startupHydrateSettled = false;
   bootTouchedSessions?.clear();
   bootTouchedSessions = null;
   panelMemoryCache = null;
@@ -790,10 +800,6 @@ function markUpdatedTab(
 /** Apply one main-process event (exported for tests). */
 export function applyVisualizeEvent(event: DesktopVisualizeEvent): void {
   // A zoom gesture from inside a pane frame names no session.
-  if (event?.zoomModifier !== undefined) {
-    emitVisualizeZoomModifier(event.zoomModifier);
-    return;
-  }
   if (event?.zoom) {
     emitVisualizeZoomInput(event.zoom, event.point);
     return;
@@ -1064,6 +1070,8 @@ export function hydrateVisualizeStates(snapshot: readonly VisualizeSessionState[
   const touched = bootTouchedSessions;
   bootTouchedSessions = null;
   startupHydrateRequest = null;
+  startupHydrateFailed = false;
+  startupHydrateSettled = true;
   const reopen: string[] = [];
   const next = new Map(states);
   const { shown, holdsChanged } = takeSnapshot(
@@ -1111,6 +1119,8 @@ function collectResyncReveals(
 export function resyncVisualizeStates(snapshot: readonly VisualizeSessionState[] | null | undefined): void {
   // A complete replacement, holds included (takeSnapshot).
   startupHydrateRequest = null;
+  startupHydrateFailed = false;
+  startupHydrateSettled = true;
   bootTouchedSessions?.clear();
   bootTouchedSessions = null;
   const before = states;
@@ -1192,24 +1202,39 @@ function connect(): void {
   const targetWindow = window;
   bootTouchedSessions = new Set();
   const stopChanged = api.onVisualizeChanged(applyVisualizeEvent);
-  const initialRead = api.visualizeState?.();
-  if (initialRead) {
+  let initialRead: Promise<VisualizeSessionState[]> | undefined;
+  let initialThrew = false;
+  try {
+    initialRead = api.visualizeState?.();
+  } catch {
+    initialThrew = true;
+  }
+  if (initialThrew) {
+    startupHydrateFailed = true;
+    bootTouchedSessions.clear();
+    bootTouchedSessions = null;
+  } else if (initialRead) {
     const request = Promise.resolve(initialRead)
       .then((snapshot) => {
         if (startupHydrateRequest !== request) return;
         startupHydrateRequest = null;
         hydrateVisualizeStates(snapshot);
+        emit();
       })
       .catch(() => {
         if (startupHydrateRequest !== request) return;
         startupHydrateRequest = null;
+        startupHydrateFailed = true;
         bootTouchedSessions?.clear();
         bootTouchedSessions = null;
+        emit();
       });
     startupHydrateRequest = request;
   } else {
+    startupHydrateSettled = true;
     bootTouchedSessions.clear();
     bootTouchedSessions = null;
+    emit();
   }
   // Remote clients only (the desktop never fires these): re-read after a
   // reconnect or a state gap.
@@ -1236,6 +1261,8 @@ function connect(): void {
     connected = false;
     disconnectHost = null;
     startupHydrateRequest = null;
+    startupHydrateFailed = false;
+    startupHydrateSettled = false;
     bootTouchedSessions?.clear();
     bootTouchedSessions = null;
     if (typeof stopChanged === 'function') stopChanged();
@@ -1264,10 +1291,89 @@ export function isVisualizeStateRehydrating(sessionId: string): boolean {
   return Boolean(entry && !entry.failed);
 }
 
+/** Whether `sessionId`'s panel state is unknown (evicted/rehydrating/failed, cold start before initial hydrate
+ *  answers, or initial hydrate in-flight/failed). */
+export function isVisualizeStatePending(sessionId: string): boolean {
+  if (!sessionId) return false;
+  if (evictedSessions.has(sessionId)) return true;
+  if (states.has(sessionId) || goneOnlyStates.has(sessionId) || bootTouchedSessions?.has(sessionId)) return false;
+  if (startupHydrateRequest !== null || startupHydrateFailed) return true;
+  return !connected && !startupHydrateSettled && hostSupportsStartupHydrate();
+}
+
+/** Waits for an in-flight or failed boot hydrate / evicted rehydration of `sessionId` before deciding whether a tab
+ *  is open. Returns true only once the session's panel state is known/settled. */
+export async function awaitVisualizeStateReady(sessionId: string): Promise<boolean> {
+  if (!sessionId) return true;
+  if (!connected && !startupHydrateSettled && hostSupportsStartupHydrate()) connect();
+  if (!states.has(sessionId) && !goneOnlyStates.has(sessionId)) {
+    if (startupHydrateRequest !== null) {
+      await startupHydrateRequest;
+    } else if (startupHydrateFailed) {
+      const api = typeof window === 'undefined' ? undefined : window.mixdogDesktop;
+      if (api?.visualizeState) {
+        const request = Promise.resolve()
+          .then(() => api.visualizeState?.())
+          .then((snapshot) => {
+            if (startupHydrateRequest !== request) return;
+            startupHydrateRequest = null;
+            if (!snapshot) {
+              startupHydrateFailed = true;
+              emit();
+              return;
+            }
+            hydrateVisualizeStates(snapshot);
+            emit();
+          })
+          .catch(() => {
+            if (startupHydrateRequest !== request) return;
+            startupHydrateRequest = null;
+            startupHydrateFailed = true;
+            emit();
+          });
+        startupHydrateRequest = request;
+        await request;
+      }
+    }
+  }
+  const evicted = evictedSessions.get(sessionId);
+  if (evicted) {
+    if (rehydrateInFlight) await rehydrateInFlight;
+    const stillEvicted = evictedSessions.get(sessionId);
+    if (stillEvicted) {
+      if (stillEvicted.failed) {
+        stillEvicted.failed = false;
+        stillEvicted.retries = 0;
+        clearRehydrateRetryIfIdle();
+      }
+      // Ensure this session is treated as active for the on-demand rehydration fetch.
+      const prev = sessionReaders.get(sessionId) ?? 0;
+      sessionReaders.set(sessionId, prev + 1);
+      try {
+        rehydrateEvicted();
+        if (rehydrateInFlight) await rehydrateInFlight;
+      } finally {
+        const remaining = (sessionReaders.get(sessionId) ?? 1) - 1;
+        if (remaining > 0) sessionReaders.set(sessionId, remaining);
+        else sessionReaders.delete(sessionId);
+      }
+    }
+  }
+  return !isVisualizeStatePending(sessionId);
+}
+
 export function useVisualizeStateRehydrating(sessionId: string): boolean {
   return useSyncExternalStore(
     subscribe,
     () => isVisualizeStateRehydrating(sessionId),
+    () => false
+  );
+}
+
+export function useVisualizeStatePending(sessionId: string): boolean {
+  return useSyncExternalStore(
+    subscribe,
+    () => isVisualizeStatePending(sessionId),
     () => false
   );
 }

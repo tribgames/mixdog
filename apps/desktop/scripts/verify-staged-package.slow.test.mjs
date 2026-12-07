@@ -7,6 +7,7 @@ import { test } from 'node:test';
 
 import { makeTempDirSync } from '../../../scripts/lib/scoped-temp.mjs';
 import { manifestBuild, SERVER_PLATFORM_TARGETS, serverBundleAsset } from '../src/main/ssh/server-manifest.mjs';
+import { createAsarPackage } from './asar-pack.mjs';
 import { CORE_READS, ortBinaryDir, remoteJsRuntimeManifest } from './core-layout.mjs';
 import { install, put } from './core-layout-fixture.mjs';
 import {
@@ -49,7 +50,12 @@ function resources() {
       target: SERVER_PLATFORM_TARGETS[key],
       sha256: sha256(`mixdogd for ${key}`),
       size: 1,
-      bundle: { asset: serverBundleAsset(key), sha256: sha256(`bundle ${key}`), size: 2, content: sha256(`content ${key}`) },
+      bundle: {
+        asset: serverBundleAsset(key),
+        sha256: sha256(`bundle ${key}`),
+        size: 2,
+        content: sha256(`content ${key}`),
+      },
     };
   const tree = { ...desktop, manifest: manifestOf(binaries) };
   tree.writeManifest = () => put(join(root, 'server-cores', 'servers.json'), JSON.stringify(tree.manifest));
@@ -114,7 +120,10 @@ test('the core the package starts runs here and reports the version of the serve
   const broken = () => {
     throw new Error('mixdogd --version exited with 1');
   };
-  assert.throws(() => verify(tree, { hostRunnable: true, reportedVersion: broken }), /mixdogd does not run: .*exited with 1/);
+  assert.throws(
+    () => verify(tree, { hostRunnable: true, reportedVersion: broken }),
+    /mixdogd does not run: .*exited with 1/
+  );
   // A host-only package has no manifest: its core has only to run.
   rmSync(join(tree.root, 'server-cores'), { recursive: true });
   assert.deepEqual(verify(tree, { hostOnly: true, hostRunnable: true, reportedVersion: () => '9.9.9' }), []);
@@ -308,7 +317,10 @@ test('a file of the K1 deletion list in the unpacked package or a server bundle 
   assert.equal(verifySet(inBundle, { deleted }).length, KEYS.length);
   put(join(payloadOf(inBundle, 'linux-x64'), remoteJsRuntimeManifest('linux', 'x64').packageRoot, 'src/app.mjs'));
   inBundle.pack('linux-x64');
-  assert.throws(() => verifySet(inBundle, { deleted }), /mixdog-server-linux-x64\.tgz packs 1 file\(s\).*src\/app\.mjs/);
+  assert.throws(
+    () => verifySet(inBundle, { deleted }),
+    /mixdog-server-linux-x64\.tgz packs 1 file\(s\).*src\/app\.mjs/
+  );
 });
 
 test('a package that ships runtime.asar is refused: nothing opens it and the core reads real files', () => {
@@ -332,4 +344,58 @@ test('the committed deletion list holds package paths and none a K1 survivor nee
   assert.ok(deleted.size > 2000);
   assert.match(text, /single authority/);
   for (const kept of [...CORE_READS.files, 'src/skill-script-entry.mjs']) assert.equal(deleted.has(kept), false, kept);
+});
+
+async function packAppAsar(files) {
+  const staging = makeTempDirSync('verify-staged-asar-src');
+  const archiveDir = makeTempDirSync('verify-staged-asar-out');
+  for (const [rel, body] of Object.entries(files)) put(join(staging, rel), body);
+  const archive = join(archiveDir, 'app.asar');
+  await createAsarPackage(staging, archive, {});
+  return archive;
+}
+
+test('verifyStagedResources checks built output paths inside resources/app.asar and rejects broken chunks', async () => {
+  const validFiles = {
+    'out/main/index.js':
+      "const p = join(import.meta.dirname, '../preload/index.js'); const r = join(import.meta.dirname, '../renderer/index.html');",
+    'out/main/chunks/browser.js': "const p = builtPreloadPath('browser-page.js');",
+    'out/main/chunks/visualize.js': "const a = resolveVisualizeVendorAssetPath('mermaid.min.js', 'mermaid');",
+    'out/preload/index.js': '',
+    'out/preload/computer-overlay.js': '',
+    'out/preload/remote-window.js': '',
+    'out/preload/browser-login.js': '',
+    'out/preload/browser-page.js': '',
+    'out/preload/desktop-pet.js': '',
+    'out/preload/host-confirm.js': '',
+    'out/preload/remote-webrtc-sender.js': '',
+    'out/renderer/index.html': '',
+    'out/renderer/desktop-pet.html': '',
+    'out/renderer/remote-webrtc-sender.html': '',
+    'out/main/assets/echarts.min.js': '',
+    'out/main/assets/mermaid.min.js': '',
+  };
+
+  // When requireAppAsar is set (CLI packaging check), missing app.asar fails.
+  assert.throws(
+    () => verify(resources(), { deleted: new Set(), requireAppAsar: true }),
+    /app\.asar is not in the package/
+  );
+
+  // Valid app.asar passes verifyStagedResources.
+  const validTree = resources();
+  writeFileSync(join(validTree.root, 'app.asar'), readFileSync(await packAppAsar(validFiles)));
+  assert.deepEqual(verify(validTree, { deleted: new Set(), requireAppAsar: true }), KEYS);
+
+  // Broken chunk resolving ../preload via __dirname inside out/main/chunks/ fails verifyStagedResources.
+  const brokenTree = resources();
+  const brokenArchive = await packAppAsar({
+    ...validFiles,
+    'out/main/chunks/overlay.js': "const bad = join(__dirname, '../preload', 'computer-overlay.js');",
+  });
+  writeFileSync(join(brokenTree.root, 'app.asar'), readFileSync(brokenArchive));
+  assert.throws(
+    () => verify(brokenTree, { deleted: new Set(), requireAppAsar: true }),
+    /out\/main\/chunks\/overlay\.js.*out\/main\/preload\/computer-overlay\.js/
+  );
 });

@@ -11,6 +11,9 @@ type ToastRecord = {
   tone: string;
   text: string;
   details: string[];
+  rawDetails: string[];
+  detailCount: number;
+  hasDetail: boolean;
   /** `text` is the caller's fixed headline; `details` hold the raw errors. */
   headline: boolean;
   action?: ToastButton;
@@ -24,6 +27,9 @@ type ToastGroup = {
   tone: string;
   text: string;
   details: string[];
+  rawDetails: string[];
+  detailCount: number;
+  hasDetail: boolean;
   headline: boolean;
   action?: ToastButton;
   count: number;
@@ -39,7 +45,8 @@ function recordOf(toast: Toast, source: ToastRecord['source']): ToastRecord | nu
   const text = safeErrorDetails(toast.text || toast.message || '');
   if (!text) return null;
   const tone = String(toast.tone || 'info').toLowerCase();
-  const details = safeErrorDetails(toast.details || '');
+  const details = safeErrorDetails(toast.details || toast.detail || '');
+  const hasDetail = Boolean(details) && details !== text;
   const identity = tone === 'error' && !details ? describeError(text).fingerprint : text;
   return {
     id: `${source}:${String(toast.id ?? `${tone}:${text}`)}`,
@@ -47,6 +54,9 @@ function recordOf(toast: Toast, source: ToastRecord['source']): ToastRecord | nu
     tone,
     text,
     details: [details || text],
+    rawDetails: hasDetail ? [details] : [],
+    detailCount: hasDetail ? 1 : 0,
+    hasDetail,
     headline: Boolean(details) || toast.headline === true,
     ...(toast.action ? { action: toast.action } : {}),
     count: 1,
@@ -60,13 +70,16 @@ function receive(records: readonly ToastRecord[], next: ToastRecord): ToastRecor
   const previous = records.find((record) => record.id === next.id);
   if (previous?.text === next.text && previous.group === next.group && previous.stateful === next.stateful)
     return records as ToastRecord[];
+  const sameGroup = previous && previous.group === next.group;
   return [
     ...records.filter((record) => record.id !== next.id),
     {
       ...next,
-      count: previous && previous.group === next.group ? previous.count + 1 : 1,
-      details:
-        previous && previous.group === next.group ? [...previous.details, ...next.details].slice(-20) : next.details,
+      count: sameGroup ? previous.count + 1 : 1,
+      hasDetail: (sameGroup ? previous.hasDetail : false) || next.hasDetail,
+      details: sameGroup ? [...previous.details, ...next.details].slice(-20) : next.details,
+      rawDetails: sameGroup ? [...previous.rawDetails, ...next.rawDetails].slice(-20) : next.rawDetails,
+      detailCount: (sameGroup ? previous.detailCount : 0) + next.detailCount,
     },
   ].slice(-80);
 }
@@ -99,10 +112,13 @@ export function groupToasts(records: readonly ToastRecord[]): ToastGroup[] {
       key: record.group,
       tone: record.tone,
       text: record.text,
+      hasDetail: previous?.hasDetail || false || record.hasDetail,
       headline: record.headline,
       ...(record.action ? { action: record.action } : {}),
       count: (previous?.count || 0) + record.count,
       details: [...(previous?.details || []), ...record.details].slice(-20),
+      rawDetails: [...(previous?.rawDetails || []), ...record.rawDetails].slice(-20),
+      detailCount: (previous?.detailCount || 0) + record.detailCount,
       ids: [...(previous?.ids || []), record.id],
     });
   }

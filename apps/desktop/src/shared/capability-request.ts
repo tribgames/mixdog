@@ -102,6 +102,26 @@ export function validateTurnCapabilityArgs(capability: string, args: readonly un
       throw new TypeError('revision must be a non-negative integer.');
     }
   }
+  if (capability === 'previewUndo') {
+    requiredString(args[0], 'position', 512);
+  }
+  if (capability === 'undoToPoint') {
+    // `[position, previewToken, mode, opId?]`, or a retry's `[null, null, null, opId]`.
+    if (args[0] === null && args[1] === null && args[2] === null) {
+      requiredString(args[3], 'opId', 256);
+      return;
+    }
+    requiredString(args[0], 'position', 512);
+    requiredString(args[1], 'previewToken', 512);
+    const mode = requiredString(args[2], 'mode', 64);
+    if (mode !== 'conversationAndFiles' && mode !== 'conversationOnly') {
+      throw new TypeError('mode must be conversationAndFiles or conversationOnly.');
+    }
+    if (args[3] !== undefined && args[3] !== null) requiredString(args[3], 'opId', 256);
+  }
+  if (capability === 'abandonUndo') {
+    requiredString(args[0], 'opId', 256);
+  }
 }
 
 export interface CapabilityRequestRules<C extends string> {

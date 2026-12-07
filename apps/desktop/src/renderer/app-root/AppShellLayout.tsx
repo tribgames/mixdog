@@ -92,7 +92,7 @@ export function AppShellLayout({
   const { renderWorkbenchSideView, leftViewInputs, renderPaneSideDock, renderPaneProblems, dockSessionIds } = views;
 
   return (
-    <DesktopBootGate restorePending={paneWorkspace.restorePending} ready={desktopBootReady}>
+    <DesktopBootGate ready={desktopBootReady}>
       <div
         className={`app-shell ${sidebarCollapsed ? 'sidebar-collapsed' : ''}`}
         style={

@@ -1,7 +1,7 @@
 // The session panel's body: the session's state and actions as categories,
 // each a section of its own in the order the user arranged, drawn into the
 // pane's panel (SessionRailCard) from the conversation.
-import { Fragment, type ReactNode, useRef } from 'react';
+import { Fragment, memo, type ReactNode, useRef } from 'react';
 import type { DesktopProjectSummary, DesktopSessionWorkspace } from '../shared/contract';
 import { roomIdOfSession } from '../shared/core-src/runtime/agent/orchestrator/session/agent-room.mjs';
 import type { ComposerIslandFlash } from './ComposerIsland';
@@ -160,7 +160,6 @@ function SessionRailCategories(props: SessionRailProps) {
         agents={jobs.agentRows}
         poolRows={jobs.poolRows}
         busy={Boolean(snapshot.busy)}
-        shellKeys={jobs.shellKeys}
         onOpenSession={props.onOpenAgentSession}
       />
     ),
@@ -222,11 +221,11 @@ function DraftRailCategories({ draft, ...props }: SessionRailProps & { draft: Dr
 }
 
 /** The panel's categories, in order, each absent when it has nothing. */
-export default function SessionRail(props: SessionRailProps) {
+export default memo(function SessionRail(props: SessionRailProps) {
   const { draft } = props;
   return (
     <SessionGoalHost submissionId={props.goalSubmissionId}>
       {draft ? <DraftRailCategories {...props} draft={draft} /> : <SessionRailCategories {...props} />}
     </SessionGoalHost>
   );
-}
+});

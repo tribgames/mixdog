@@ -1,12 +1,14 @@
 /** Zoom capture: a cropped, re-encoded region of a frame the session holds. */
+import { computerCaptureSize } from '../../../shared/core-src/runtime/computer-bridge/capture-size.mjs';
+import { encodeBitmapOffThread, isRealNativeImage } from '../../capture-image-worker';
 import { attachCaptureAttempts, type CaptureAttempt } from '../shared/capture-attempts';
 import { DEFAULT_OCR_MAX_WORDS } from '../shared/common';
 import type { CaptureFrame, ComputerCommand, PixelUnavailable } from '../shared/types';
 import type { PixelCaptureHost } from './capture-pixels';
 import type { createCaptureSources } from './capture-sources';
-import { frameQualityIssue } from './frame-quality';
+import { frameQualityIssue, frameQualityIssueFromBitmap } from './frame-quality';
 import { screenshotEncoding } from './screenshot-target';
-import { cropZoom, zoomFrame, zoomGeometry, zoomRegionOf } from './zoom-region';
+import { cropZoom, zoomCropRect, zoomFrame, zoomGeometry, zoomRegionOf } from './zoom-region';
 import { acquireZoomShot } from './zoom-shot';
 
 export interface ZoomCapture {
@@ -73,12 +75,42 @@ export function createZoomCapture(host: PixelCaptureHost, sources: ReturnType<ty
       assertExecutionNotAborted();
       const shotSize = shot.getSize();
       if (!shotSize.width || !shotSize.height) return null;
-      const image = cropZoom(shot, geometry, maxWidth);
-      const finalSize = image.getSize();
       const { physical } = geometry;
-      const qualityIssue = frameQualityIssue(image, physical.x1 - physical.x0, physical.y1 - physical.y0);
-      if (qualityIssue) return { description: qualityIssue.message, pixelUnavailable: qualityIssue, captureAttempts };
-      const jpeg = image.toJPEG(quality);
+      const rawBitmap = !shot.isEmpty() && typeof shot.toBitmap === 'function' ? shot.toBitmap() : null;
+      const hasFullBitmap = rawBitmap !== null && rawBitmap.length === shotSize.width * shotSize.height * 4;
+      let finalSize: { width: number; height: number };
+      let jpeg: Buffer | undefined;
+      if (hasFullBitmap) {
+        const cropRect = zoomCropRect(shotSize, geometry);
+        finalSize = computerCaptureSize(cropRect.width, cropRect.height, maxWidth);
+        const qualityIssue = frameQualityIssueFromBitmap(
+          rawBitmap,
+          shotSize,
+          physical.x1 - physical.x0,
+          physical.y1 - physical.y0,
+          cropRect,
+          finalSize
+        );
+        if (qualityIssue) return { description: qualityIssue.message, pixelUnavailable: qualityIssue, captureAttempts };
+        const needsResize = cropRect.width !== finalSize.width || cropRect.height !== finalSize.height;
+        const encoded = await encodeBitmapOffThread({
+          bitmap: rawBitmap,
+          width: shotSize.width,
+          height: shotSize.height,
+          crop: cropRect,
+          ...(needsResize ? { resize: { ...finalSize, kernel: 'lanczos3' as const } } : {}),
+          format: 'jpeg',
+          quality,
+          transfer: isRealNativeImage(shot),
+        });
+        jpeg = encoded?.bytes;
+      } else {
+        const image = cropZoom(shot, geometry, maxWidth);
+        finalSize = image.getSize();
+        const qualityIssue = frameQualityIssue(image, physical.x1 - physical.x0, physical.y1 - physical.y0);
+        if (qualityIssue) return { description: qualityIssue.message, pixelUnavailable: qualityIssue, captureAttempts };
+        jpeg = image.toJPEG(quality);
+      }
       if (!jpeg || jpeg.length === 0) return null;
       assertExecutionNotAborted();
       const zoomFrameId = `frame-${allocateFrameId()}`;

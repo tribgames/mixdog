@@ -1,16 +1,16 @@
-// The actions under a message sent while a turn runs: "Send now", cancel and
-// "Send again". The pane owns them (they address the session it paints); the
+// The actions on a message sent while a turn runs: "Send now", cancel, "Edit"
+// and "Send again", and how Enter sends meanwhile. The pane owns them (they address the session it paints); the
 // composer only lends its editor, for a message taken back.
-import { createContext, useEffect, useMemo, useRef, useState } from 'react';
+import { createContext, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { DesktopPromptContent, DesktopSubmitOptions, DesktopTurnTakeoverReceipt } from '../shared/contract';
 import type { ComposerProps } from './Composer';
 import { restoreAttachmentsFromRecord } from './composer-attachment-restore';
 import { composerSubmitErrorText } from './composer-submit-error';
 import { composerScopeHasContent } from './composer-draft';
-import type { PendingPromptItem } from './conversation-prompt-items';
+import { heldSendableNow, type PendingPromptItem } from './conversation-prompt-items';
+import { type SendWay, sendWayOf } from './composer-send-way';
 import type { RecordValue } from './desktop-types';
 import { t } from './i18n';
-import { asRecord } from './text-format';
 import { queuedPlainAnswer, steerQueuedAsAnswer } from './question-card-logic';
 import { useComposerCapability } from './use-composer-capability';
 import { parkComposerRecovery } from './use-composer-submission';
@@ -34,13 +34,18 @@ export type ComposerDraftHandoff = {
     value: RecordValue,
     options?: { ifEmpty?: boolean; replace?: boolean; notice?: string; submissionId?: string }
   ): boolean;
+  focus?(): void;
 };
 
 export type SteerActions = {
-  /** Delivers the message now: the running turn ends taken over by it, and it starts the next one. */
+  /** A message waiting to be inserted: the running turn ends taken over by it, and it starts the next one. A message
+   *  held for the turn's end: it goes into the running turn at its next step, without interrupting it, or starts the
+   *  next turn when none runs. */
   sendNow(id: string): void;
   /** Takes the message back; its text returns to an empty editor. */
   cancel(id: string): void;
+  /** Takes a held message back into the editor, before what it holds. */
+  edit(id: string): void;
   /** Sends a message that could not be sent again, under its own id. */
   retry(id: string): void;
 };
@@ -50,6 +55,10 @@ export type SteerContextValue = {
   draft: { current: ComposerDraftHandoff | null };
   /** A turn runs that a message can take over: "Send now" has something to send. */
   canSendNow: boolean;
+  /** How Enter sends while the turn runs. */
+  way: SendWay;
+  /** Picks the way for the running turn; it falls back to "Insert now" when that turn ends. */
+  chooseWay(way: SendWay): void;
 };
 
 /** Provided by a pane that can act on its session (never a read-only view). */
@@ -125,11 +134,12 @@ function restoreDraft(
 /** A press of "Send now", by the session it was made in and the message. */
 const pressOf = (sessionId: string, id: string) => `${sessionId}\0${id}`;
 
-/** What the pane shows of the queue: what the core publishes, in the order it will deliver it. A message sent now is
- *  the core's to account for: it is shown while the core lists it in the queue, first and as sent once the core says so
- *  (`priority: 'now'`), and its row stands for it once that lands. The pane adds only what it knows ahead of the core's
- *  next queue: a press of "Send now" (the entry reads as sent, first, as the core will publish it) and a message taken
- *  back or given as an answer (`hidden`). Both end with the queue entry they are about. */
+/** What the pane shows of the queue: what the core publishes, in the order it will deliver it. A message at `now` is
+ *  first in line as an insert still waiting, whether it was released from the turn's end or taken over with. A message
+ *  sent now is the core's to account for: it is shown while the core lists it in the queue, and its row stands for it
+ *  once that lands. The pane adds only what it knows ahead of the core's next queue: its own takeover press (the entry
+ *  reads as sent, first) and a message taken back or given as an answer (`hidden`). Each ends with the queue entry it
+ *  is about. */
 function useSteerVisibility(steerItems: PendingPromptItem[], sessionId: string) {
   const [hidden, setHidden] = useState<ReadonlySet<string>>(NO_IDS);
   const [pressed, setPressed] = useState<ReadonlySet<string>>(NO_IDS);
@@ -144,19 +154,25 @@ function useSteerVisibility(steerItems: PendingPromptItem[], sessionId: string) 
     const own = pressOf(sessionId, '');
     setPressed(prune((key) => !key.startsWith(own) || live.has(key.slice(own.length))));
   }, [steerItems, sessionId]);
-  const visibleSteerItems = useMemo(() => {
-    const sentNow = (item: PendingPromptItem) =>
-      pressed.has(pressOf(sessionId, String(item.id))) ||
-      (item.steer === 'pending' && asRecord(item.queueEntry)?.priority === 'now');
+  const visible = useMemo(() => {
+    const sentNow = (item: PendingPromptItem) => pressed.has(pressOf(sessionId, String(item.id)));
     const sent = steerItems.filter(sentNow);
-    if (!hidden.size && !sent.length) return steerItems;
-    const items = [
-      ...sent.map((item) => ({ ...item, steer: 'sending' as const })),
-      ...steerItems.filter((item) => !sentNow(item)),
-    ].filter((item) => !hidden.has(String(item.id)));
-    return items.length ? items : NO_ITEMS;
+    const items =
+      !hidden.size && !sent.length
+        ? steerItems
+        : [
+            ...sent.map((item) => ({ ...item, steer: 'sending' as const })),
+            ...steerItems.filter((item) => !sentNow(item)),
+          ].filter((item) => !hidden.has(String(item.id)));
+    // A message held for the turn's end rides on the prompt card (the queue tray), not in the transcript.
+    const held = items.filter((item) => item.steer === 'held');
+    const transcript = held.length ? items.filter((item) => item.steer !== 'held') : items;
+    return {
+      visibleSteerItems: transcript.length ? transcript : NO_ITEMS,
+      heldItems: held.length ? held : NO_ITEMS,
+    };
   }, [hidden, pressed, steerItems, sessionId]);
-  return { visibleSteerItems, setHidden, setPressed };
+  return { ...visible, setHidden, setPressed };
 }
 
 export function useSteerActions({
@@ -185,7 +201,10 @@ export function useSteerActions({
   onTaken: (ids: string[]) => void;
 }) {
   const { invokeCapability } = useComposerCapability({ invokeResult, applySnapshot, sessionId });
-  const { visibleSteerItems, setHidden, setPressed } = useSteerVisibility(steerItems, sessionId);
+  const { visibleSteerItems, heldItems, setHidden, setPressed } = useSteerVisibility(steerItems, sessionId);
+  // The turn "Run after this task" was picked in: Enter sends that way until another turn (or none) runs.
+  const [laterTurnId, setLaterTurnId] = useState('');
+  const way = sendWayOf(laterTurnId, turnId);
   const latest = useRef({
     steerItems,
     turnId,
@@ -217,7 +236,7 @@ export function useSteerActions({
     };
     const sendNow = async (id: string) => {
       const item = find(id);
-      if (item?.steer !== 'pending' || item.steerLocal) return;
+      if (!item || (item.steer !== 'pending' && !heldSendableNow(item)) || item.steerLocal) return;
       // What the user saw when they pressed: the session, and the turn it ran.
       const {
         invokeCapability: invoke,
@@ -230,6 +249,12 @@ export function useSteerActions({
       const press = pressOf(pressedIn, id);
       const answer = answerQuestion.current;
       const answers = Boolean(answer) && queuedPlainAnswer(item.queueEntry) !== null;
+      // Held for the turn's end: the core moves it to the front at `now`, where the turn takes it at its next step as an
+      // insert whose own Send now is the takeover, or, with no turn running, it starts the next one.
+      if (!answers && item.steer === 'held') {
+        await invoke<RecordValue>('prioritizeQueued', seen ? [id, seen] : [id]);
+        return;
+      }
       // No turn runs to take over (the action is not offered then): the message is the queue's to start as it stands.
       if (!answers && !seen) return;
       markId(setPressed, press, true);
@@ -274,7 +299,7 @@ export function useSteerActions({
       const submission = receipt.kind === 'accepted' ? receipt.submissionId : undefined;
       taken(submission && submission !== id ? [id, submission] : [id]);
     };
-    const cancel = async (id: string) => {
+    const takeBack = async (id: string, options: DraftRestoreOptions) => {
       const item = find(id);
       if (!item) return;
       const { invokeCapability: invoke, onTaken: taken } = latest.current;
@@ -282,7 +307,7 @@ export function useSteerActions({
       if (item.steer === 'failed') {
         taken([id]);
         const record = item.retry ? promptRestoreRecord(item.retry.content, item.retry.options) : { text: item.text };
-        restoreDraft(draft, origin, record, { ifEmpty: true });
+        restoreDraft(draft, origin, record, options);
         return;
       }
       if (item.steerLocal || item.steer === 'sending') return;
@@ -293,7 +318,7 @@ export function useSteerActions({
         return;
       }
       taken(takenIds(value, id));
-      restoreDraft(draft, origin, value, { ifEmpty: true });
+      restoreDraft(draft, origin, value, options);
     };
     const retry = async (id: string) => {
       const item = find(id);
@@ -319,11 +344,16 @@ export function useSteerActions({
     };
     return {
       sendNow: (id) => exclusive(() => sendNow(id)),
-      cancel: (id) => exclusive(() => cancel(id)),
+      cancel: (id) => exclusive(() => takeBack(id, { ifEmpty: true })),
+      edit: (id) => exclusive(() => takeBack(id, {})),
       retry: (id) => exclusive(() => retry(id)),
     };
   }, [answerQuestion, setHidden, setPressed]);
   const canSendNow = Boolean(turnId);
-  const context = useMemo<SteerContextValue>(() => ({ actions, draft, canSendNow }), [actions, canSendNow]);
-  return { visibleSteerItems, context };
+  const chooseWay = useCallback((next: SendWay) => setLaterTurnId(next === 'later' ? turnId : ''), [turnId]);
+  const context = useMemo<SteerContextValue>(
+    () => ({ actions, draft, canSendNow, way, chooseWay }),
+    [actions, canSendNow, way, chooseWay]
+  );
+  return { visibleSteerItems, heldItems, context };
 }

@@ -6,6 +6,7 @@ import { SideFileProblems } from './side-file-problems';
 import { SideFileStatusRow, sideFileHasFooter } from './side-file-status-row';
 import { sideFileKey, type PaneSideDockFile } from './side-file-tabs';
 import { SideFileStrip, type SideFileChrome } from './side-surface-strip';
+import { useSessionTabMode } from './session-tab-mode';
 
 export function PaneDockFileSurface({
   leafId,
@@ -60,6 +61,7 @@ export function PaneDockFileSurface({
     setFileProblemsHeight,
     toggleFileProblems,
   } = problems;
+  const singleTab = useSessionTabMode() === 'single';
   const activeFileId = activeFile ? sideFileKey(activeFile) : null;
   const fileChrome = activeFileId ? (fileChromes[activeFileId] ?? null) : null;
   // One editor per file tab, so unsaved edits survive a tab switch; only the
@@ -95,14 +97,18 @@ export function PaneDockFileSurface({
         onCloseTab={(fileKey) => (onCloseFileTab ? onCloseFileTab(fileKey) : (onCloseFile ?? onClose)())}
         onKeep={(fileKey) => onKeepFile?.(fileKey)}
         onClose={onCloseFile ?? onClose}
-        onOpenInMain={() => {
-          // The host's main-tab open takes the file over from this dock
-          // (confirming unsaved edits), so nothing else to close here.
-          if (!activeFile) return;
-          openFileTab(activeFile.project, activeFile.rel, activeFile.line, activeFile.accessToken);
-          // A side preview holds no editor, so the open leaves it behind.
-          if (activeFile.sidePreview) onCloseFileTab?.(sideFileKey(activeFile));
-        }}
+        onOpenInMain={
+          singleTab
+            ? undefined
+            : () => {
+                // The host's main-tab open takes the file over from this dock
+                // (confirming unsaved edits), so nothing else to close here.
+                if (!activeFile) return;
+                openFileTab(activeFile.project, activeFile.rel, activeFile.line, activeFile.accessToken);
+                // A side preview holds no editor, so the open leaves it behind.
+                if (activeFile.sidePreview) onCloseFileTab?.(sideFileKey(activeFile));
+              }
+        }
       />
       <div className="pane-side-file-body">
         <div className="pane-side-file-editor">{fileSurface}</div>

@@ -1,45 +1,53 @@
-/* The approval card (approval-prompt.tsx; design/mockups/approval-buttons):
-   content centred, decided with buttons. Docked in the composer island the
-   island is its frame (the islands' neutral edge, 680px); elsewhere (a held request in the
+/* The approval card (approval-prompt.tsx; design/mockups/approval-handoff,
+   split plate): one pattern for every card, title → plate → buttons. The
+   plate's header names what the request touches (favicon or mark, title,
+   dimmed address); under it the preview and the rows. Docked in the composer
+   island the island is its frame; elsewhere (a held request in the
    transcript, a browser prompt no chat docks) it carries its own. Nothing in
-   it may widen it: long names ellipsize, URLs and paths wrap, a long preview
-   scrolls inside, and the button row stacks when the card gets narrow. */
+   it may widen it: long names ellipsize, URLs and paths wrap, and long rows
+   scroll inside the plate. One scale: 16 around the card, 12 between title,
+   plate and actions, a 10px inset and a 28px line inside the plate. */
 .approval-prompt {
   --approval-bg: var(--mx-popup-bg);
-  --approval-inner: 460px;
+  --plate-inset: 10px;
+  --plate-line: 28px;
+  --plate-label: 88px;
   position: relative;
   box-sizing: border-box;
   width: 100%;
-  max-width: 560px;
+  max-width: 680px;
   min-width: 0;
   margin: 0 auto;
-  padding: 12px 14px 12px;
+  padding: 16px;
   border: 1px solid var(--mx-border-muted);
   border-radius: 12px;
   background: var(--approval-bg);
   box-shadow: var(--mx-popup-shadow);
   color: var(--mx-text);
-  font-size: 14px;
+  font-size: var(--mx-font-ui, 14px);
   font-weight: 400;
-  line-height: 20px;
+  line-height: var(--mx-line-ui, 20px);
   letter-spacing: normal;
-  text-align: center;
+  text-align: left;
   overflow-wrap: anywhere;
   container: approval-prompt / inline-size;
-  /* One column: when height runs short the preview gives way first and
-     scrolls inside; the head, the buttons and the scope line keep theirs. */
+  /* One column: when height runs short the plate gives way first; the title
+     and the actions keep theirs. */
   display: flex;
   flex-direction: column;
+  gap: 12px;
 }
 .approval-prompt > * {
   flex: none;
-}
-/* Centred blocks keep their inner width in the column. */
-.approval-prompt > :is(.approval-preview, .approval-status, .approval-buttons) {
-  width: 100%;
+  min-width: 0;
 }
 .approval-prompt:focus {
   outline: none;
+}
+.approval-prompt *,
+.approval-prompt *::before,
+.approval-prompt *::after {
+  box-sizing: border-box;
 }
 .composer-island-approval > .approval-prompt {
   --approval-bg: var(--mx-island-frame);
@@ -51,8 +59,8 @@
 }
 /* Docked, the card outranks the transcript: the island may take the pane's
    whole height above the dock (ComposerIsland measures it), and inside it
-   only the preview shrinks, so the buttons are always on screen. Should even that not fit, the island scrolls with the buttons held
-   at its floor. */
+   only the plate shrinks, so the buttons are always on screen. Should even
+   that not fit, the island scrolls with the buttons held at its floor. */
 .composer-island[data-mode="approval"] {
   max-height: var(--island-approval-room, max(160px, 100cqh - 240px));
   display: flex;
@@ -71,22 +79,35 @@
   flex: 0 1 auto;
   min-height: 0;
 }
-/* The preview never gets smaller than readable: three lines, or all of it
-   (an amount shows whole); ComposerIsland measures it. */
+/* The card takes the composer row's place, so it is as wide as the composer. */
+.composer-island-stage:has(> .composer-island > .composer-island-approval > .approval-prompt) {
+  align-items: stretch;
+}
+.composer-island-approval:has(> .approval-prompt) {
+  width: auto;
+}
+/* The plate never gets smaller than readable: three lines, or all of it;
+   ComposerIsland measures it. */
 .composer-island-approval > .approval-prompt > .approval-preview {
   flex: 0 1 auto;
   min-height: var(--approval-preview-min, 0);
 }
-.composer-island-approval .approval-buttons {
+.composer-island-approval .approval-actions {
   position: sticky;
   bottom: 0;
   background: var(--composer-island-bg, var(--approval-bg));
+}
+/* While a card waits it takes the composer's place; the composer, its draft
+   kept, is back once the card is answered or set aside. */
+.composer-region:has(> .composer-island-slot .composer-island-approval > .approval-prompt:not([data-settled]))
+  > :is(.composer, .composer-context-line) {
+  display: none;
 }
 /* Decided later, the docked card folds into its chip and the island becomes
    that chip's pill, resting where the status pill rests: one frame (the
    island's), not a transcript chip drawn inside the card's box. */
 .composer-island[data-mode="approval"]:has(> .composer-island-approval > .question-chip) {
-  border-radius: var(--mx-radius-pill);
+  border-radius: var(--mx-radius-pill, 999px);
 }
 .composer-island-approval:has(> .question-chip) {
   width: auto;
@@ -115,54 +136,36 @@
 .composer-island-approval > .question-chip > :is(.question-need, .question-chip-open) {
   flex: none;
 }
-/* Short room (a phone with its keyboard up): the head compacts (no face, no
-   grab bar). Should the card still not fit, data-approval-fit (see the end
-   of this file) reclaims the rest in order. */
+/* Short room (a phone with its keyboard up): the card's own spacing tightens.
+   Should it still not fit, data-approval-fit (see the end of this file)
+   reclaims the rest in order. */
 .composer-island-slot[data-approval-tight] .approval-prompt {
-  padding-top: 32px;
-}
-.composer-island-slot[data-approval-tight] .approval-prompt::before,
-.composer-island-slot[data-approval-tight] .approval-face {
-  display: none;
-}
-.composer-island-slot[data-approval-tight] .approval-prompt > .approval-preview {
-  margin-top: 8px;
-}
-.composer-island-slot[data-approval-tight] .approval-buttons {
-  margin-top: 10px;
-}
-.approval-prompt *,
-.approval-prompt *::before,
-.approval-prompt *::after {
-  box-sizing: border-box;
-}
-.approval-prompt-top {
-  position: absolute;
-  top: 10px;
-  right: 12px;
-  left: 12px;
-  display: flex;
-  align-items: center;
+  padding: 12px;
   gap: 8px;
-  color: var(--mx-text-muted);
-  font-size: 12px;
-  line-height: 16px;
-  font-variant-numeric: tabular-nums;
 }
-.approval-corner {
-  margin-inline-start: auto;
+
+/* ── title ── */
+.approval-title-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+.approval-title {
   min-width: 0;
-  max-width: 45%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  flex: 1;
+  margin: 0;
+  font-size: var(--mx-font-body, 15px);
+  line-height: 22px;
+  font-weight: var(--mx-weight-semibold, 600);
+  letter-spacing: -0.005em;
 }
 .approval-close {
   width: 24px;
   height: 24px;
+  flex: none;
   display: grid;
   place-items: center;
-  margin: -4px -4px -4px 0;
+  margin: -1px -4px 0 0;
   padding: 0;
   border: 0;
   border-radius: 6px;
@@ -175,107 +178,444 @@
   background: var(--mx-hover);
   color: var(--mx-text);
 }
-/* The requester's own face; the amber dot is the sidebar's "needs you" mark. */
-.approval-face {
-  position: relative;
-  width: 28px;
-  height: 28px;
-  margin: 2px auto 6px;
+
+/* ── plate ── */
+.approval-preview {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-radius: 10px;
+  background: var(--mx-surface-plate);
+  box-shadow: inset 0 0 0 var(--mx-hairline, 1px) var(--mx-border-muted);
+  container: approval-plate / inline-size;
 }
-.approval-face-avatar,
-.approval-face > svg,
-.approval-face > img {
-  display: block;
-  width: 100%;
-  height: 100%;
+.approval-plate-head {
+  flex: none;
+  height: var(--plate-line);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 var(--plate-inset);
+  font-size: var(--mx-font-meta, 13px);
+  line-height: var(--mx-line-meta, 18px);
 }
-.approval-lead-mark {
-  width: 100%;
-  height: 100%;
+.approval-plate-mark {
+  width: 14px;
+  height: 14px;
+  flex: none;
   display: grid;
   place-items: center;
-  border-radius: 8px;
-  background: var(--mx-hover);
-  color: var(--mx-text-soft);
-  font: 600 9px / 1 var(--mx-font-mono);
+  color: var(--mx-icon-muted, var(--mx-text-muted));
 }
-.approval-lead-mark::before {
-  content: "LEAD";
+.approval-plate-mark > svg {
+  width: 14px;
+  height: 14px;
 }
-.approval-need-dot {
-  position: absolute;
-  right: -3px;
-  bottom: -1px;
-  width: 12px;
-  height: 12px;
-  border-radius: 50%;
-  outline: 2px solid var(--approval-bg);
-  box-shadow: inset 0 0 0 2.5px var(--mx-warning);
-  background: radial-gradient(circle, var(--mx-warning) 0 2px, transparent 2.5px);
+.approval-favicon {
+  width: 14px;
+  height: 14px;
+  flex: none;
+  border-radius: 4px;
+  object-fit: contain;
 }
-.approval-prompt[data-tone="done"] .approval-need-dot {
-  display: none;
-}
-.approval-title {
-  margin: 0;
-  font-size: 15px;
-  line-height: 20px;
-  font-weight: 600;
-}
-.approval-who {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  align-items: center;
-  gap: 4px 6px;
+.approval-plate-title {
   min-width: 0;
-  margin-top: 4px;
+  flex: 0 1 auto;
+  overflow: hidden;
+  color: var(--mx-text);
+  font-weight: var(--mx-weight-medium, 500);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.approval-plate-address {
+  min-width: 0;
+  flex: 1 1 0;
+  overflow: hidden;
   color: var(--mx-text-muted);
-  font-size: 13px;
-  line-height: 18px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
-.approval-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
+.approval-plate-head[data-pinned-address] {
+  height: auto;
+  min-height: var(--plate-line);
+  align-items: flex-start;
+  padding-top: 6px;
+  padding-bottom: 6px;
+}
+.approval-plate-head[data-pinned-address] > .approval-favicon,
+.approval-plate-head[data-pinned-address] > .approval-plate-mark {
+  margin-top: 2px;
+}
+.approval-plate-head-text {
   min-width: 0;
+  flex: 1 1 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.approval-plate-head[data-pinned-address] .approval-plate-title {
   max-width: 100%;
-  padding: 1px 8px 1px 6px;
-  border-radius: 999px;
+  flex: 0 0 auto;
+}
+.approval-plate-head[data-pinned-address] .approval-plate-address {
+  flex: 0 0 auto;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.approval-plate-toggle {
+  width: 24px;
+  height: 24px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  margin: 0 -4px 0 auto;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--mx-text-muted);
+  cursor: pointer;
+}
+.approval-plate-toggle:hover {
   background: var(--mx-hover);
   color: var(--mx-text);
 }
-.approval-chip-face {
-  flex: none;
-  width: 16px;
-  height: 16px;
+.approval-plate-toggle svg {
+  transition: transform 120ms ease-out;
 }
-.approval-chip-face > * {
-  display: block;
-  width: 100%;
-  height: 100%;
+.approval-plate-toggle[aria-expanded="true"] svg {
+  transform: rotate(180deg);
 }
-.approval-chip-face .approval-lead-mark {
+.approval-plate-body {
+  min-width: 0;
+  min-height: 0;
+  flex: 0 1 auto;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  padding: 4px var(--plate-inset);
+}
+.approval-plate-head + .approval-plate-body {
+  border-top: var(--mx-hairline, 1px) solid var(--mx-border-muted);
+}
+/* The rows: four lines, eight once opened (six on the phone); past that they
+   scroll inside the plate, the edge with more fading over one line. */
+.approval-rows {
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+}
+.approval-rows-scroll {
+  min-width: 0;
+  max-height: calc(4 * var(--plate-line));
+  display: grid;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+  border-radius: 4px;
+  outline: none;
+}
+.approval-rows-scroll::-webkit-scrollbar {
   display: none;
 }
-/* The session this chat handed work to: amber, beside who asks. */
-.approval-target-chip {
-  box-shadow: inset 0 0 0 1px var(--mx-warning);
+.approval-rows-scroll[data-open] {
+  max-height: calc(8 * var(--plate-line));
 }
-.approval-target-mark {
+/* Fields never scroll away from their own focus ring. */
+.approval-rows-scroll:has(> .approval-controls) {
+  max-height: none;
+}
+.approval-rows-scroll[data-more] {
+  mask-image: linear-gradient(to bottom, #000 calc(100% - 24px), transparent);
+}
+.approval-rows-scroll[data-less] {
+  mask-image: linear-gradient(to top, #000 calc(100% - 24px), transparent);
+}
+.approval-rows-scroll[data-more][data-less] {
+  mask-image: linear-gradient(to bottom, transparent, #000 24px, #000 calc(100% - 24px), transparent);
+}
+.approval-rows-scroll:focus-visible {
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--mx-accent) 45%, transparent);
+}
+/* The overlay thumb: 4px, in the plate's inset gutter beside the rows, shown
+   only while they scroll (approval-prompt.tsx sizes and moves it). */
+.approval-sbar {
+  position: absolute;
+  top: 0;
+  right: calc(3px - var(--plate-inset));
+  width: 4px;
+  height: 0;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--mx-text) 26%, transparent);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 160ms ease-out;
+}
+.approval-rows[data-scrolls] > .approval-sbar {
+  opacity: 1;
+}
+/* The preview (the page, the diff, the document pages): 16:9 across the plate
+   above the rows on the phone and on a narrow plate. */
+.approval-preview[data-visual] > .approval-plate-body {
+  padding: var(--plate-inset) var(--plate-inset) 6px;
+}
+.approval-visual {
+  position: relative;
+  min-width: 0;
+  aspect-ratio: 16 / 9;
+  margin: 0 0 6px;
+  overflow: hidden;
+  border-radius: 8px;
+  background: var(--mx-bg-base);
+  box-shadow: inset 0 0 0 var(--mx-hairline, 1px) var(--mx-border-muted);
+}
+/* Desktop: the preview fills the left 55% at 16:9 and the rows take the right
+   cell at that height, scrolling in it (opened, both grow to twelve lines).
+   Between them a short hairline, inset from the header line and the plate's
+   bottom edge. */
+@container approval-plate (min-width: 480px) {
+  html:not([data-mixdog-mobile-tabs]) .approval-preview[data-visual] > .approval-plate-body {
+    --visual-height: calc((55cqw - 2 * var(--plate-inset)) * 9 / 16);
+    grid-template-columns: 55% minmax(0, 1fr);
+    grid-template-rows: calc(var(--visual-height) + 2 * var(--plate-inset));
+    padding: 0;
+  }
+  html:not([data-mixdog-mobile-tabs])
+    .approval-preview[data-visual]
+    > .approval-plate-body:has(.approval-rows-scroll[data-open]) {
+    grid-template-rows: calc(max(var(--visual-height), 12 * var(--plate-line)) + 2 * var(--plate-inset));
+  }
+  html:not([data-mixdog-mobile-tabs]) .approval-preview[data-visual] .approval-visual {
+    aspect-ratio: auto;
+    margin: var(--plate-inset);
+  }
+  html:not([data-mixdog-mobile-tabs]) .approval-preview[data-visual] .approval-rows {
+    contain: size;
+    padding: 6px var(--plate-inset);
+  }
+  html:not([data-mixdog-mobile-tabs]) .approval-preview[data-visual] .approval-rows::before {
+    content: "";
+    position: absolute;
+    top: var(--plate-inset);
+    bottom: var(--plate-inset);
+    left: 0;
+    width: var(--mx-hairline, 1px);
+    background: var(--mx-border-muted);
+  }
+  html:not([data-mixdog-mobile-tabs]) .approval-preview[data-visual] .approval-rows-scroll {
+    height: 100%;
+    max-height: none;
+  }
+  html:not([data-mixdog-mobile-tabs]) .approval-preview[data-visual] .approval-sbar {
+    right: 3px;
+  }
+}
+html[data-mixdog-mobile-tabs] .approval-rows-scroll[data-open] {
+  max-height: calc(6 * var(--plate-line));
+}
+
+/* ── what the rows hold ── */
+.approval-text,
+.approval-detail {
+  margin: 0;
+  padding: 4px 0;
+  color: var(--mx-text);
+  white-space: pre-wrap;
+}
+.approval-detail {
+  font: 13px / var(--mx-line-ui, 20px) var(--mx-font-mono);
+  overflow-wrap: anywhere;
+}
+.approval-fields {
+  display: grid;
+  grid-template-columns: var(--plate-label) minmax(0, 1fr);
+  column-gap: 16px;
+  margin: 0;
+}
+.approval-fields > div {
+  display: contents;
+}
+.approval-fields :is(dt, dd) {
+  min-height: var(--plate-line);
+  padding: 4px 0;
+}
+.approval-fields dt {
+  overflow: hidden;
+  color: var(--mx-text-muted);
+  font-size: var(--mx-font-meta, 13px);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.approval-fields dd {
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: break-word;
+  word-break: keep-all;
+}
+.approval-fields > [data-sentence] > dd {
+  grid-column: 1 / -1;
+}
+.approval-fields code {
+  font: 13px / inherit var(--mx-font-mono);
+}
+.approval-preview-row {
+  min-width: 0;
+  min-height: var(--plate-line);
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 4px 0;
+}
+.pixel-icon {
   flex: none;
-  color: var(--mx-warning);
-  line-height: 1;
+  shape-rendering: crispEdges;
 }
-.approval-chip-name,
-.approval-service {
+.approval-preview-row > .pixel-icon {
+  margin-top: 4px;
+  color: var(--mx-text-soft);
+}
+.approval-preview-text {
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: 8px;
+}
+.approval-preview-main {
+  min-width: 0;
+}
+.approval-preview-text small,
+.approval-preview-more {
+  color: var(--mx-text-muted);
+  font-size: var(--mx-font-meta, 13px);
+}
+.approval-preview-more {
+  padding: 4px 0;
+}
+.approval-preview-row[data-warn],
+.approval-preview-row[data-warn] > .pixel-icon {
+  color: var(--mx-warning);
+}
+.approval-files {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.approval-file-row {
+  min-width: 0;
+  height: var(--plate-line);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.approval-file-row > svg {
+  width: 14px;
+  height: 14px;
+  flex: none;
+  color: var(--mx-icon-muted, var(--mx-text-muted));
+}
+.approval-file-row[data-warn] > .pixel-icon {
+  color: var(--mx-warning);
+}
+.approval-file {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.approval-service {
-  max-width: 100%;
+.approval-file > span {
+  color: var(--mx-text-muted);
+}
+.approval-count {
+  flex: none;
+  margin-left: auto;
+  display: inline-flex;
+  gap: 6px;
+  font-size: var(--mx-font-meta, 13px);
+  font-variant-numeric: tabular-nums;
+}
+.approval-count b {
+  color: var(--mx-success);
+  font-weight: inherit;
+}
+.approval-count s {
+  color: var(--mx-danger);
+  text-decoration: none;
+}
+.approval-file-meta {
+  min-width: 0;
+  max-width: 55%;
+  flex: 0 1 auto;
+  margin-left: auto;
+  overflow: hidden;
+  color: var(--mx-text-muted);
+  font-size: var(--mx-font-meta, 13px);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.approval-tag {
+  flex: none;
+  padding: 0 6px;
+  border-radius: 4px;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--mx-warning) 55%, transparent);
+  color: var(--mx-warning);
+  font-size: 11px;
+  line-height: 17px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.approval-amount {
+  display: grid;
+  gap: 2px;
+  padding: 4px 0;
+}
+.approval-amount b {
+  font-size: 20px;
+  line-height: 26px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.approval-amount small {
+  color: var(--mx-text-muted);
+  font-size: var(--mx-font-meta, 13px);
+}
+.approval-edit {
+  display: grid;
+  gap: 4px;
+  padding: 4px 0;
+}
+.approval-edit textarea {
+  width: 100%;
+  min-width: 0;
+  min-height: 56px;
+  max-height: 72px;
+  padding: 8px 10px;
+  border: 1px solid var(--mx-border);
+  border-radius: 8px;
+  background: var(--mx-bg-base);
+  color: var(--mx-text);
+  font: inherit;
+  resize: vertical;
+  field-sizing: content;
+}
+.approval-edit textarea:focus-visible {
+  outline: 2px solid var(--mx-accent);
+  outline-offset: 1px;
+}
+.approval-edit-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  color: var(--mx-text-muted);
+  font-size: var(--mx-font-meta, 13px);
+}
+.approval-edit[data-edited] .approval-hint {
+  color: var(--mx-text);
+  font-weight: 500;
 }
 .approval-link {
   display: inline-flex;
@@ -292,207 +632,75 @@
 .approval-link:hover {
   text-decoration: underline;
 }
-.approval-preview {
-  display: grid;
-  gap: 6px;
-  min-width: 0;
-  max-width: var(--approval-inner);
-  max-height: 200px;
-  margin: 10px auto 0;
-  padding: 8px 10px;
-  overflow: auto;
-  overscroll-behavior: contain;
-  border: 1px solid var(--mx-border-muted);
-  border-radius: 8px;
-  background: var(--mx-surface-plate);
-  text-align: left;
-}
-.approval-preview-row {
-  display: grid;
-  grid-template-columns: 12px minmax(0, 1fr);
-  gap: 10px;
-  align-items: start;
-  min-width: 0;
-}
-.pixel-icon {
-  flex: none;
-  shape-rendering: crispEdges;
-}
-.approval-preview-row > .pixel-icon {
-  margin-top: 4px;
-  color: var(--mx-text-soft);
-}
-.approval-preview-text {
-  min-width: 0;
-}
-.approval-preview-main {
-  font-weight: 600;
-}
-.approval-preview-text small,
-.approval-preview-more {
-  display: block;
-  color: var(--mx-text-muted);
-  font-size: 12px;
-  line-height: 16px;
-}
-.approval-preview-target {
-  white-space: pre-wrap;
-}
-.approval-preview-row[data-warn],
-.approval-preview-row[data-warn] > .pixel-icon {
-  color: var(--mx-warning);
-}
-.browser-approval-files {
+/* A sign-in's fields: each named once, by its placeholder. */
+.approval-controls {
   display: grid;
   gap: 8px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
+  padding: 6px 0;
 }
-.approval-muted {
-  color: var(--mx-text-muted);
-  font-weight: 400;
-}
-.approval-tag {
-  display: inline-block;
-  margin-left: 6px;
-  padding: 0 6px;
-  border-radius: 4px;
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--mx-warning) 55%, transparent);
-  color: var(--mx-warning);
-  font-size: 11px;
-  line-height: 17px;
-  font-weight: 500;
-  white-space: nowrap;
-}
-.approval-amount {
-  display: grid;
-  gap: 2px;
-  text-align: center;
-}
-.approval-amount b {
-  font-size: 20px;
-  line-height: 26px;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-}
-.approval-amount small {
-  color: var(--mx-text-muted);
-  font-size: 12px;
-  line-height: 16px;
-}
-.approval-fields {
-  display: grid;
-  grid-template-columns: max-content minmax(0, 1fr);
-  gap: 4px 10px;
-  margin: 0;
-  padding-left: 22px;
-  font-size: 13px;
-  line-height: 18px;
-}
-.approval-fields > div {
-  display: contents;
-}
-.approval-fields dt {
-  color: var(--mx-text-muted);
-}
-.approval-fields dd {
-  min-width: 0;
-  margin: 0;
-}
-.approval-text[data-centered],
-.approval-preview-more[data-centered] {
-  text-align: center;
-}
-.approval-text {
-  margin: 0;
-  color: var(--mx-text-soft);
-  font-size: 13px;
-  line-height: 19px;
-  white-space: pre-wrap;
-}
-.approval-detail {
-  margin: 0;
-  color: var(--mx-text-soft);
-  font: 12px / 18px var(--mx-font-mono);
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-.approval-edit {
-  display: grid;
-  gap: 4px;
-}
-.approval-edit textarea,
-.approval-secret {
-  width: 100%;
-  min-width: 0;
-  padding: 8px 10px;
-  border: 1px solid var(--mx-border);
-  border-radius: 8px;
+.approval-control {
+  height: 36px;
+  display: flex;
+  align-items: center;
+  padding: 0 12px;
+  border-radius: 10px;
   background: var(--mx-bg-base);
+  box-shadow: inset 0 0 0 1px var(--mx-border);
+  transition: box-shadow var(--mx-motion-ink, 120ms ease-out);
+}
+.approval-control:focus-within {
+  box-shadow:
+    inset 0 0 0 1px var(--mx-accent),
+    0 0 0 3px color-mix(in srgb, var(--mx-accent) 22%, transparent);
+}
+.approval-control input {
+  min-width: 0;
+  flex: 1;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
   color: var(--mx-text);
   font: inherit;
-  font-size: 13px;
-  line-height: 19px;
 }
-.approval-edit textarea {
-  min-height: 56px;
-  /* Inside the preview, which scrolls on its own: the body field stays short so
-     the card shows a whole email without two nested scrollbars. */
-  max-height: 72px;
-  resize: vertical;
-  field-sizing: content;
+.approval-control input[type="password"] {
+  letter-spacing: 0.08em;
 }
-:is(.approval-edit textarea, .approval-secret):focus-visible {
-  outline: 2px solid var(--mx-accent);
-  outline-offset: 1px;
+.approval-control[data-code] input {
+  letter-spacing: 0.3em;
+  font-variant-numeric: tabular-nums;
 }
-/* Secret and sign-in cards (design/mockups/side-panel-audit §1–2). */
-.approval-field {
-  display: grid;
-  gap: 4px;
-}
-.approval-field-label {
+.approval-control input::placeholder {
   color: var(--mx-text-muted);
-  font-size: 12px;
-  line-height: 16px;
+  letter-spacing: 0;
+}
+.approval-control input:disabled {
+  color: var(--mx-text-muted);
 }
 .approval-check {
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 13px;
-  line-height: 19px;
+  min-height: var(--plate-line);
+  font-size: var(--mx-font-meta, 13px);
   cursor: pointer;
 }
 .approval-check input {
   margin: 0;
   accent-color: var(--mx-accent);
 }
-.approval-lock-line {
-  display: block;
-  color: var(--mx-text-muted);
-  font-size: 12px;
-  line-height: 16px;
-  text-align: center;
-}
 .approval-accounts {
   display: grid;
-  gap: 4px;
+  padding: 2px 0;
 }
 .approval-account {
+  min-width: 0;
+  min-height: var(--plate-line);
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 7px 10px;
-  border: 1px solid var(--mx-border);
-  border-radius: 8px;
-  font-size: 13px;
-  line-height: 19px;
+  gap: 8px;
   cursor: pointer;
-}
-.approval-account[data-selected] {
-  border-color: var(--mx-accent);
 }
 .approval-account input {
   margin: 0;
@@ -504,144 +712,188 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-/* One box per code character; the real input lies over them, transparent. */
-.approval-otp {
+/* An edit's diff in the preview slot. */
+.approval-diff {
+  height: 100%;
+  overflow: auto;
+  padding: 8px 10px;
+  background: #0d1117;
+  color: #c9d1d9;
+  font: 12px / 20px var(--mx-font-mono);
+  scrollbar-width: thin;
+}
+.approval-diff-file {
+  margin: 6px 0 2px;
+  color: #8b949e;
+}
+.approval-diff-file:first-child,
+.approval-diff > div:first-child > .approval-diff-file {
+  margin-top: 0;
+}
+.approval-diff-line {
+  padding: 0 6px;
+  overflow: hidden;
+  border-radius: 3px;
+  white-space: pre;
+  text-overflow: ellipsis;
+}
+.approval-diff-line[data-sign="+"] {
+  background: rgb(46 160 67 / 22%);
+}
+.approval-diff-line[data-sign="-"] {
+  background: rgb(248 81 73 / 22%);
+}
+.approval-visual > .office-approval-preview {
+  height: 100%;
+  margin: 0;
+}
+.approval-page-snapshot {
   position: relative;
-  display: flex;
-  justify-content: center;
-  gap: 6px;
-  --approval-otp-box: 36px;
-}
-.approval-otp[data-long] {
-  gap: 4px;
-  --approval-otp-box: 30px;
-}
-.approval-otp-input {
-  position: absolute;
-  inset: 0;
+  display: block;
   width: 100%;
-  opacity: 0;
+  height: 100%;
+  padding: 0;
   border: 0;
-  font-size: 16px;
-  cursor: text;
+  overflow: hidden;
+  background: #fff;
+  cursor: zoom-in;
 }
-.approval-otp-box {
-  position: relative;
-  display: grid;
-  place-items: center;
-  width: var(--approval-otp-box);
-  height: 42px;
-  border: 1px solid var(--mx-border);
-  border-radius: 8px;
-  background: var(--mx-bg-base);
-  color: var(--mx-text);
-  font-size: 18px;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
+.approval-page-snapshot:focus-visible {
+  outline: 2px solid var(--mx-focus, #5bb0ff);
+  outline-offset: -2px;
 }
-.approval-otp-sep {
-  align-self: center;
-  width: 8px;
-  height: 2px;
-  border-radius: 1px;
-  background: var(--mx-border);
+.approval-page-snapshot > img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
 }
-.approval-otp:focus-within .approval-otp-box[data-current] {
-  border-color: var(--mx-accent);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--mx-accent) 35%, transparent);
+.approval-target-box {
+  position: absolute;
+  pointer-events: none;
+  border-radius: 6px;
+  box-shadow:
+    0 0 0 2px #5bb0ff,
+    0 0 0 4px rgb(91 176 255 / 22%);
 }
-/* A filled box shows a dot: the characters stay in the input alone. */
-.approval-otp-box[data-filled]::before {
-  content: "";
-  width: 10px;
-  height: 10px;
-  border-radius: 50%;
-  background: var(--mx-text);
-}
-.approval-otp:focus-within .approval-otp-box[data-current]:not([data-filled])::after {
-  content: "";
-  width: 1px;
+.approval-file-thumb {
+  width: 20px;
   height: 20px;
-  background: var(--mx-text);
-  animation: approval-otp-caret 1s steps(1) infinite;
+  flex: none;
+  margin-left: -3px;
+  border-radius: 4px;
+  object-fit: cover;
+  box-shadow: inset 0 0 0 var(--mx-hairline, 1px) rgb(0 0 0 / 18%);
 }
-@keyframes approval-otp-caret {
-  50% {
-    opacity: 0;
-  }
-}
-.approval-edit-row {
+
+/* ── actions: what waits and who asks on the left, the buttons on the right ── */
+.approval-actions {
+  min-width: 0;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
+  justify-content: flex-end;
+  gap: 8px;
+}
+/* Beside the buttons while it has 120px; past that it takes its own line. */
+.approval-lead {
+  min-width: 0;
+  flex: 1 1 120px;
+  overflow: hidden;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
   color: var(--mx-text-muted);
-  font-size: 12px;
-  line-height: 16px;
+  font-size: var(--mx-font-meta, 13px);
+  line-height: var(--mx-line-meta, 18px);
+  font-variant-numeric: tabular-nums;
 }
-.approval-edit[data-edited] .approval-hint {
+.approval-queue:empty {
+  display: none;
+}
+.approval-corner {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.approval-who {
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.approval-chip {
+  min-width: 0;
+  max-width: 100%;
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--mx-hover);
   color: var(--mx-text);
-  font-weight: 500;
 }
-.approval-preview .office-approval-preview {
-  margin: 0;
+/* The session this chat handed work to: amber. */
+.approval-target-chip {
+  box-shadow: inset 0 0 0 1px var(--mx-warning);
+}
+.approval-chip-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .approval-status {
-  max-width: var(--approval-inner);
-  margin: 10px auto 0;
+  margin: 0;
   color: var(--mx-text-muted);
-  font-size: 13px;
-  line-height: 18px;
+  font-size: var(--mx-font-meta, 13px);
+  line-height: 30px;
 }
 .approval-prompt > .progress-spinner {
-  margin: 10px auto 0;
+  align-self: center;
 }
-/* Equal columns, exactly as wide as the preview: short labels; what a button
-   changes is its tooltip. */
 .approval-buttons {
-  display: grid;
-  grid-template-columns: repeat(var(--approval-columns, 3), minmax(0, 1fr));
+  flex: none;
+  max-width: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   gap: 8px;
-  max-width: var(--approval-inner);
-  margin: 12px auto 0;
 }
 .approval-button {
+  height: 30px;
+  min-width: 0;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 8px;
-  width: 100%;
-  min-width: 0;
-  height: 30px;
   padding: 0 12px;
-  border: 1px solid var(--mx-border);
-  border-radius: 6px;
-  background: var(--mx-action-bg);
+  border: 0;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--mx-text) 8%, transparent);
   color: var(--mx-text);
   font: inherit;
-  font-size: 13px;
-  font-weight: 500;
+  font-size: var(--mx-font-meta, 13px);
+  font-weight: var(--mx-weight-medium, 500);
   white-space: nowrap;
   cursor: pointer;
+  transition: background-color var(--mx-motion-ink, 120ms ease-out);
 }
 .approval-button:hover:not(:disabled) {
-  border-color: var(--mx-text-muted);
+  background: color-mix(in srgb, var(--mx-text) 13%, transparent);
 }
 .approval-button[data-tone="primary"] {
-  border-color: var(--mx-accent-bg);
   background: var(--mx-accent-bg);
   /* A theme's accent-text (unset: the same white). */
   color: var(--mx-accent-fg, var(--mx-grey-50));
 }
 .approval-button[data-tone="primary"]:hover:not(:disabled) {
-  border-color: var(--mx-accent-bg);
   background: color-mix(in srgb, var(--mx-accent-bg) 88%, var(--mx-grey-50));
 }
 /* A quiet keyboard ring: one soft halo, never a bright outline around the
    blue primary. */
 .approval-button:focus-visible {
   outline: none;
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--mx-accent) 35%, transparent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--mx-accent) 45%, transparent);
 }
 .approval-button:disabled {
   opacity: var(--mx-op-disabled);
@@ -652,195 +904,61 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
-/* The shortcut chips show exactly while Enter and Esc answer the card
-   (data-keys, set by ApprovalPrompt): focus anywhere in its conversation on
-   something that is not a typing target, or nowhere. With the composer
-   focused, or focus in another pane, they belong to that surface. */
-.approval-kbd {
+/* Phone: the buttons share the card's width equally, 40px tall; what waits
+   and who asks takes its own line above them. A long translated label wraps
+   instead of being cut. */
+html[data-mixdog-mobile-tabs] .approval-actions {
+  row-gap: 8px;
+}
+html[data-mixdog-mobile-tabs] .approval-lead {
+  flex: 1 0 100%;
+}
+html[data-mixdog-mobile-tabs] .approval-lead:not(:has(> :not(:empty))) {
   display: none;
-  flex: none;
-  min-width: 18px;
-  padding: 0 4px;
-  border-radius: 4px;
-  box-shadow: inset 0 0 0 1px var(--mx-border-muted);
-  color: var(--mx-text-muted);
-  font: 11px / 17px var(--mx-font-mono);
-}
-.approval-prompt[data-keys] .approval-kbd {
-  display: inline-block;
-}
-.approval-button[data-tone="primary"] .approval-kbd {
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--mx-accent-fg, var(--mx-grey-50)) 40%, transparent);
-  color: var(--mx-accent-fg, var(--mx-grey-50));
-}
-/* A narrow card (a split pane, the side panel open): the row stacks, the
-   primary on top, so no label is ever cut to nothing. */
-@container approval-prompt (max-width: 440px) {
-  .approval-buttons {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .approval-button[data-tone] {
-    order: -1;
-  }
-}
-/* Phone: the bottom-sheet look; 44px buttons, the primary as the wide top
-   one, the other two side by side; no shortcut chips. */
-@media (max-width: 640px) {
-  .approval-prompt {
-    padding: 10px 12px 12px;
-  }
-  .approval-prompt::before {
-    content: "";
-    display: block;
-    width: 36px;
-    height: 4px;
-    margin: 0 auto 10px;
-    border-radius: 2px;
-    background: color-mix(in srgb, var(--mx-text) 25%, transparent);
-  }
-  .approval-prompt-top {
-    top: 18px;
-  }
-  .approval-preview {
-    max-width: none;
-  }
-  .approval-buttons {
-    max-width: none;
-  }
-  .approval-buttons {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .approval-buttons[data-count="3"] {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-  .approval-buttons[data-count="3"] > .approval-button[data-tone] {
-    grid-column: 1 / -1;
-  }
-  .approval-button {
-    height: 44px;
-    font-size: 15px;
-  }
-  .approval-button[data-tone] {
-    order: -1;
-  }
-  .approval-prompt[data-keys] .approval-kbd {
-    display: none;
-  }
-}
-html[data-mixdog-mobile-tabs] .approval-prompt {
-  padding: 10px 12px 12px;
-}
-html[data-mixdog-mobile-tabs] .approval-prompt::before {
-  content: "";
-  display: block;
-  width: 36px;
-  height: 4px;
-  margin: 0 auto 10px;
-  border-radius: 2px;
-  background: color-mix(in srgb, var(--mx-text) 25%, transparent);
-}
-html[data-mixdog-mobile-tabs] .approval-prompt-top {
-  top: 18px;
-}
-html[data-mixdog-mobile-tabs] :is(.approval-preview, .approval-buttons) {
-  max-width: none;
 }
 html[data-mixdog-mobile-tabs] .approval-buttons {
-  grid-template-columns: minmax(0, 1fr);
-}
-html[data-mixdog-mobile-tabs] .approval-buttons[data-count="3"] {
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-}
-html[data-mixdog-mobile-tabs] .approval-buttons[data-count="3"] > .approval-button[data-tone] {
-  grid-column: 1 / -1;
+  flex: 1 1 100%;
+  flex-wrap: nowrap;
 }
 html[data-mixdog-mobile-tabs] .approval-button {
-  height: 44px;
-  font-size: 15px;
-}
-html[data-mixdog-mobile-tabs] .approval-button[data-tone] {
-  order: -1;
-}
-html[data-mixdog-mobile-tabs] .approval-prompt[data-keys] .approval-kbd {
-  display: none;
-}
-/* A docked card short of room, before its preview gets smaller than
-   readable, gives up space in this order (fitDockedApproval, ComposerIsland):
-   the stacked buttons go side by side; failing that, nothing shrinks and the
-   island scrolls with the buttons at its floor. After the phone rules, so
-   they win at equal specificity. */
-html .composer-island-slot[data-approval-fit~="row"] .approval-buttons[data-count] {
-  grid-template-columns: repeat(var(--approval-columns, 3), minmax(0, 1fr));
-}
-html .composer-island-slot[data-approval-fit~="row"] .approval-buttons[data-count] > .approval-button {
-  grid-column: auto;
-  order: 0;
-  padding: 0 6px;
-}
-/* Phone buttons side by side (a row on tight room): a long
-   translated label wraps to two lines instead of being cut; 44px stays the
-   floor. */
-@media (max-width: 640px) {
-  .approval-button {
-    height: auto;
-    min-height: 44px;
-    padding-block: 4px;
-    white-space: normal;
-  }
-  .approval-button-label {
-    max-height: 40px;
-    line-height: 20px;
-    overflow-wrap: anywhere;
-    text-align: center;
-  }
-}
-html[data-mixdog-mobile-tabs] .approval-button {
+  flex: 1 1 0;
   height: auto;
-  min-height: 44px;
-  padding-block: 4px;
+  min-height: 40px;
+  /* Equal widths: a padded flex item cannot start below its padding. */
+  padding: 4px 0;
+  font-size: var(--mx-font-ui, 14px);
   white-space: normal;
 }
 html[data-mixdog-mobile-tabs] .approval-button-label {
   max-height: 40px;
-  line-height: 20px;
+  padding: 0 4px;
+  line-height: 18px;
   overflow-wrap: anywhere;
   text-align: center;
 }
-/* Compact: the preview may shrink to its first row (it scrolls inside). */
+html[data-mixdog-mobile-tabs] .approval-control {
+  height: 44px;
+}
+html[data-mixdog-mobile-tabs] .approval-plate-toggle {
+  width: 32px;
+  height: 28px;
+  margin-right: -8px;
+}
+/* A docked card short of room, before its plate gets smaller than readable,
+   gives up space in this order (fitDockedApproval, composer-island-layout):
+   the plate may shrink to its first row (it scrolls inside); failing that,
+   nothing shrinks and the island scrolls with the buttons at its floor. */
 .composer-island-slot[data-approval-fit~="compact"] .composer-island-approval > .approval-prompt > .approval-preview {
   min-height: var(--approval-preview-compact, 48px);
 }
 .composer-island-slot[data-approval-fit~="scroll"] .composer-island-approval > .approval-prompt {
   flex: none;
 }
-/* Scrolling island: the content scrolls under the buttons, which stay held at\n   the island's floor (sticky, opaque) so they are always visible and clickable. */
 .composer-island-slot[data-approval-fit~="scroll"] .composer-island-approval > .approval-prompt > .approval-preview {
   max-height: var(--approval-preview-min, 48px);
 }
-/* A short pane holding a docked approval: the composer's input gives up its
-   draft lines for its one-line minimum (the text keeps scrolling inside it)
-   so the card gets the room; it grows back when the approval leaves. */
-@media (max-height: 480px) {
-  .composer-region:has(> .composer-island-slot[data-mode="approval"]) .composer textarea {
-    max-height: 28px;
-  }
-}
 
-/* A request held in the transcript spans the reply column like every other card there (no 560px centred card). */
+/* A request held in the transcript spans the reply column like every other card there. */
 .transcript-virtual-row-content .approval-prompt {
   max-width: none;
-}
-
-/* A wide button (a takeover's 열기) is its own full-width row on top and the
-   rest share the row below in reading order (취소 · 완료), on every surface
-   and fit. Last, so it wins over the phone, narrow and row-fit rules. */
-html .approval-prompt > .approval-buttons[data-lead][data-count] {
-  grid-template-columns: repeat(var(--approval-columns, 2), minmax(0, 1fr));
-}
-html .approval-prompt > .approval-buttons[data-lead][data-count] > .approval-button {
-  grid-column: auto;
-  order: 0;
-}
-html .approval-prompt > .approval-buttons[data-lead][data-count] > .approval-button[data-wide] {
-  grid-column: 1 / -1;
 }

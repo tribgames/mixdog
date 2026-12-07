@@ -16,7 +16,7 @@ const SURFACE_INTERACTIVE_SELECTOR = [
   "[role='button']",
   "[role='dialog']",
   // An approval card: a press on its body keeps focus there (its Enter / Esc
-  // chips show only while focus is inside), not pulled to the composer.
+  // answer it), not pulled to the composer.
   "[role='alertdialog']",
   "[role='link']",
   "[role='listbox']",
@@ -112,5 +112,7 @@ export function shouldFocusComposerFromWindowKey(event: KeyboardEvent): boolean 
   // The cheap target test first: typing into the composer itself (every
   // keystroke) must not scan the whole document for modal dialogs.
   if (surfaceOwnsKeyboard(event.target)) return false;
+  // Space presses the focused button (the send-way chevron, a menu row); it is not typing.
+  if (event.key === ' ' && event.target instanceof Element && event.target.closest('button')) return false;
   return !modalDialogPresented();
 }

@@ -85,8 +85,6 @@ export function createHostApi({
     chooseConversationImportFile: () => invokeIpc(DESKTOP_IPC.chooseConversationImportFile),
     subscribeConversationImportProgress: (listener) => subscribeIpc(DESKTOP_IPC.conversationImportProgress, listener),
     chooseFiles: (defaultPath) => invokeIpc(DESKTOP_IPC.chooseFiles, defaultPath),
-    chooseWorkspace: () => invokeIpc(DESKTOP_IPC.chooseWorkspace),
-    saveWorkspace: (workspaceFile, folders) => invokeIpc(DESKTOP_IPC.saveWorkspace, workspaceFile, folders),
     openProjectInExplorer: (projectPath) => invokeIpc(DESKTOP_IPC.openProjectInExplorer, projectPath),
     openMediaAsset: (assetId) => invokeIpc(DESKTOP_IPC.openMediaAsset, assetId),
     openMediaFolder: (assetId) => invokeIpc(DESKTOP_IPC.openMediaFolder, assetId),

@@ -63,7 +63,7 @@ test('explicit effortAuto helpers and single legacy conversion never mistake leg
   assert.equal(mergeEffortAuto(undefined, undefined), undefined);
   assert.deepEqual([effortAutoKey(true), effortAutoKey(false), effortAutoKey(undefined)], ['1', '0', '']);
 
-  // One-time legacy conversion: old `autoEffort: true` is Auto ONLY when switch is on.
+  // One-time legacy conversion: absent or `autoEffort: true` follows the switch; explicit `false` stays Manual.
   assert.equal(convertLegacyAutoEffort(true, true), true);
   assert.equal(convertLegacyAutoEffort(true, false), false);
   assert.equal(convertLegacyAutoEffort(undefined, true), true);
@@ -73,13 +73,16 @@ test('explicit effortAuto helpers and single legacy conversion never mistake leg
   assert.equal(resolveEffortAuto({ effortAuto: false, autoEffort: true }, true), false);
   assert.equal(resolveEffortAuto({ autoEffort: true }, false), false);
   assert.equal(resolveEffortAuto({ autoEffort: true }, true), true);
+  assert.equal(resolveEffortAuto({}, true), true);
+  assert.equal(resolveEffortAuto({}, false), false);
 
-  // Display/turn check NEVER reads the legacy switch; only explicit effortAuto === true + installed judge activates Auto.
+  // Master switch gates Auto: explicit effortAuto === true + switch on + installed judge activates Auto.
   assert.equal(routeAutoEffortActive(undefined, { installed: false, enabled: true, supported: true }), false);
   assert.equal(routeAutoEffortActive(undefined, { installed: true, enabled: false, supported: true }), false);
   assert.equal(routeAutoEffortActive(undefined, { installed: true, enabled: true, supported: true }), false);
   assert.equal(routeAutoEffortActive(true, { installed: false, enabled: true, supported: true }), false);
-  assert.equal(routeAutoEffortActive(true, { installed: true, enabled: false, supported: true }), true);
+  assert.equal(routeAutoEffortActive(true, { installed: true, enabled: false, supported: true }), false);
+  assert.equal(routeAutoEffortActive(true, { installed: true, enabled: true, supported: true }), true);
   assert.equal(routeAutoEffortActive(false, { installed: true, enabled: true, supported: true }), false);
 });
 
@@ -242,15 +245,26 @@ test('ModelRouteLabel follows explicit effortAuto and judge availability, respec
   await setSwitch(false, false);
   assert.equal(await text({ effort: 'high', effortAuto: true, autoEffortCapable: true }), 'Opus High');
   await setSwitch(false, true);
+  assert.equal(await text({ effort: 'high', effortAuto: true, autoEffortCapable: true }), 'Opus High');
+  await setSwitch(true, true);
   assert.equal(await text({ effort: 'high', effortAuto: true, autoEffortCapable: true }), 'Opus Auto');
   assert.equal(await text({ effort: 'high', effortAuto: true, autoEffortCapable: false }), 'Opus High');
   assert.equal(await text({ effort: 'max', effortAuto: true, autoEffortCapable: true }), 'Opus Auto');
   assert.equal(await text({ effort: 'ultra', effortAuto: true, autoEffortCapable: true }), 'Opus Auto');
   assert.equal(await text({ effort: 'max', effortAuto: true, autoEffortCapable: false }), 'Opus Max');
   assert.equal(await text({ effort: 'high', autoEffortCapable: true }), 'Opus High');
-  assert.equal(await text({ effort: 'low', effortAuto: true, turnEffort: 'high', autoEffortCapable: true }), 'Opus Auto (High)');
-  assert.equal(await text({ effort: 'low', effortAuto: true, turnEffort: 'xhigh', autoEffortCapable: true }), 'Opus Auto (XHigh)');
-  assert.equal(await text({ effort: 'low', effortAuto: false, turnEffort: 'high', autoEffortCapable: true }), 'Opus Low');
+  assert.equal(
+    await text({ effort: 'low', effortAuto: true, turnEffort: 'high', autoEffortCapable: true }),
+    'Opus Auto (High)'
+  );
+  assert.equal(
+    await text({ effort: 'low', effortAuto: true, turnEffort: 'xhigh', autoEffortCapable: true }),
+    'Opus Auto (XHigh)'
+  );
+  assert.equal(
+    await text({ effort: 'low', effortAuto: false, turnEffort: 'high', autoEffortCapable: true }),
+    'Opus Low'
+  );
   assert.equal(formatAutoEffortLabel(''), 'Auto');
   assert.equal(formatAutoEffortLabel('medium'), 'Auto (Medium)');
   assert.equal(formatAutoEffortLabel('xhigh'), 'Auto (XHigh)');
@@ -274,7 +288,9 @@ test('a shown Auto label re-reads judge availability when a setting changes else
   });
   await setSwitch(true, true);
   await act(async () =>
-    root.render(React.createElement(ModelRouteLabel, { model: 'Opus', effort: 'high', effortAuto: true, autoEffortCapable: true }))
+    root.render(
+      React.createElement(ModelRouteLabel, { model: 'Opus', effort: 'high', effortAuto: true, autoEffortCapable: true })
+    )
   );
   assert.equal(host.textContent, 'Opus Auto');
   // Judge uninstalled elsewhere.
@@ -306,7 +322,9 @@ test('a change announced while the judge state is being read is read again after
   });
   await setSwitch(true, true);
   await act(async () =>
-    root.render(React.createElement(ModelRouteLabel, { model: 'Opus', effort: 'high', effortAuto: true, autoEffortCapable: true }))
+    root.render(
+      React.createElement(ModelRouteLabel, { model: 'Opus', effort: 'high', effortAuto: true, autoEffortCapable: true })
+    )
   );
   const settle = () => act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
   await act(async () => announceSetupChange('settings_changed'));
@@ -344,10 +362,32 @@ async function mountWorkflowsSummaries(t) {
   adoptSidebarReferenceHost(api);
   updateSidebarReference('workflows', []);
   updateSidebarReference('agents', [
-    { id: 'worker', label: 'Worker', routeConfigured: true, route: route('alpha', 'capable', 'medium', { effortAuto: true }) },
-    { id: 'heavy', label: 'Heavy', kind: 'agent', routeConfigured: true, route: route('alpha', 'plain', 'high', { effortAuto: true }) },
-    { id: 'maxed', label: 'Maxed', kind: 'agent', routeConfigured: true, route: route('alpha', 'capable', 'max', { effortAuto: true }) },
-    { id: 'maintainer', label: 'Maintainer', routeConfigured: true, route: route('alpha', 'capable', 'low', { effortAuto: true }) },
+    {
+      id: 'worker',
+      label: 'Worker',
+      routeConfigured: true,
+      route: route('alpha', 'capable', 'medium', { effortAuto: true }),
+    },
+    {
+      id: 'heavy',
+      label: 'Heavy',
+      kind: 'agent',
+      routeConfigured: true,
+      route: route('alpha', 'plain', 'high', { effortAuto: true }),
+    },
+    {
+      id: 'maxed',
+      label: 'Maxed',
+      kind: 'agent',
+      routeConfigured: true,
+      route: route('alpha', 'capable', 'max', { effortAuto: true }),
+    },
+    {
+      id: 'maintainer',
+      label: 'Maintainer',
+      routeConfigured: true,
+      route: route('alpha', 'capable', 'low', { effortAuto: true }),
+    },
   ]);
   updateSidebarReference('webSearchRoute', route('alpha', 'capable', 'low'));
   updateSidebarReference('webSearchModels', [option('alpha', 'capable', true)]);
@@ -375,12 +415,14 @@ async function mountWorkflowsSummaries(t) {
     );
 }
 
-test('Workflows sidebar rows (agents and default agents) show Auto for capable models only when judge is installed', async (t) => {
+test('Workflows sidebar rows (agents and default agents) show Auto for capable models only when master switch is on and judge is installed', async (t) => {
   const summaries = await mountWorkflowsSummaries(t);
   const off = summaries();
   assert.equal(off.Worker, 'capable Medium');
   assert.equal(off.Maintainer, 'capable Low');
   await setSwitch(false, true);
+  assert.equal(summaries().Worker, 'capable Medium');
+  await setSwitch(true, true);
   const on = summaries();
   assert.equal(on.Worker, 'capable Auto');
   assert.equal(on.Heavy, 'plain High');

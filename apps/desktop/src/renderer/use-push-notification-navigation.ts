@@ -28,7 +28,6 @@ function requestJumpToLatest(sessionId: string): void {
 export function usePushNotificationNavigation({
   ready,
   openSession,
-  desktopReady,
   focusDesktopSession,
   switchHost = (url) => window.location.assign(url),
   hostEnvironment,
@@ -37,8 +36,6 @@ export function usePushNotificationNavigation({
   /** The catalog has to exist before a session id can resolve to a tab. */
   ready: boolean;
   openSession(sessionId: string): void;
-  /** Desktop clicks need the restored pane layout, not the session catalog. */
-  desktopReady: boolean;
   /** Reveals the session's open tab; false when none is open. */
   focusDesktopSession(sessionId: string): boolean;
   /** Moves this app to another paired PC's route (the PC switcher's way). */
@@ -66,10 +63,7 @@ export function usePushNotificationNavigation({
   // A session for this PC that lands before the catalog exists waits here
   // instead of being dropped on the floor.
   const deferred = useRef('');
-  const deferredDesktop = useRef('');
   const openHere = (sessionId: string): void => {
-    // A newer tap replaces a desktop click still waiting for the panes.
-    deferredDesktop.current = '';
     if (readyRef.current) openRef.current(sessionId);
     else deferred.current = sessionId;
   };
@@ -90,8 +84,8 @@ export function usePushNotificationNavigation({
     if (focusDesktopSession(sessionId)) requestJumpToLatest(sessionId);
     else openHere(sessionId);
   };
-  const desktopRef = useRef({ ready: desktopReady, focus: focusDesktop });
-  desktopRef.current = { ready: desktopReady, focus: focusDesktop };
+  const focusDesktopRef = useRef(focusDesktop);
+  focusDesktopRef.current = focusDesktop;
 
   // Listening does NOT wait for readiness: the worker posts the instant it
   // focuses this window, which on a phone is routinely before the app has
@@ -128,26 +122,13 @@ export function usePushNotificationNavigation({
   );
 
   // A desktop click reveals the session's tab when it is open and opens the
-  // session otherwise. It is judged when handled (after pane restoration), not
-  // when it arrived, and never takes the phone's host-routing path.
+  // session otherwise; it never takes the phone's host-routing path.
   useEffect(() => {
     if (typeof window === 'undefined') return undefined;
     return window.mixdogDesktop?.onNotificationOpenSession?.((sessionId) => {
-      if (!sessionId) return;
-      if (desktopRef.current.ready) desktopRef.current.focus(sessionId);
-      else {
-        deferred.current = '';
-        deferredDesktop.current = sessionId;
-      }
+      if (sessionId) focusDesktopRef.current(sessionId);
     });
   }, []);
-
-  useEffect(() => {
-    if (!desktopReady) return;
-    const held = deferredDesktop.current;
-    deferredDesktop.current = '';
-    if (held) desktopRef.current.focus(held);
-  }, [desktopReady]);
 
   // A launch from a tap (the URL) or a tap only the worker remembers (parked)
   // is routed at once, before this PC's catalog exists.

@@ -89,16 +89,23 @@ async function clickScenario(t, { mobile, warm }) {
   assert.ok(doc.querySelector('.transcript')?.textContent.includes('answer a'), 'the outgoing session is painted');
   if (warm) {
     // A warm session was shown before: visit it, then come back to the outgoing one.
-    const settle = async () => {
+    const settle = async (expected) => {
       for (let round = 0; round < 30; round += 1) {
-        await new Promise((resolve) => setTimeout(resolve, 20));
+        await new Promise((resolve) => setImmediate(resolve));
         await runFrames();
+        const log = doc.querySelector('.transcript');
+        const painted =
+          Boolean(log) &&
+          !doc.querySelector('.pane-surface-cover') &&
+          log.style.visibility !== 'hidden' &&
+          (log.textContent ?? '').includes(expected);
+        if (painted && pane.frames.size === 0) break;
       }
     };
     await act(async () => handle.select('b'));
-    await settle();
+    await settle('answer b');
     await act(async () => handle.select('a'));
-    await settle();
+    await settle('answer a');
     assert.ok(doc.querySelector('.transcript')?.textContent.includes('answer a'), 'back on the outgoing session');
   }
   recording = true;

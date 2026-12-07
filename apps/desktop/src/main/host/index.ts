@@ -7,7 +7,8 @@ import { screen } from 'electron';
 import type { HostClaimParams, HostClaimResources } from '../../../../../packages/protocol/src/index.ts';
 import type { DesktopRemoteBrowserStreamFrame } from '../../shared/contract';
 import { createBrowserCommandHost, type BrowserCommandRunner, type BrowserInputControl } from './browser-command';
-import { type BrowserEnginePorts, serveBrowserEngine } from './browser-engine';
+import type { BrowserEnginePorts } from './browser-engine';
+import { serveLazyBrowserEngine } from './browser-engine-lazy';
 import type { TranscriptTap } from './browser-engine/transcript';
 import { type BrowserLiveControl, registerBrowserLiveControlHost } from './browser-live-control';
 import { createBrowserPageReporter, type StreamedPage } from './browser-page-report';
@@ -26,6 +27,21 @@ import { registerHumanOnlyHolds } from './human-only';
 import { reportScreenDisplayChanges } from './screen-displays';
 import { registerScreenIndicatorHost, type ShowScreenIndicator } from './screen-indicator';
 
+interface DesktopHostBrowserRole {
+  runner: BrowserCommandRunner;
+  view: BrowserViewControl &
+    Pick<BrowserInputControl, 'remoteBrowserControl'> & {
+      /** The streamed page's document and locked geometry (`host/browser/page`); null when not streamed. */
+      streamedPage(sessionId: string): StreamedPage | null;
+    };
+  tabs: BrowserTabsControl;
+  remote: BrowserInputControl['remote'];
+  /** The streamed page's resize and video limit (`host/browser/liveControl`). */
+  liveControl: BrowserLiveControl;
+  /** What the engine lane (`host/browser/*` engine methods, browser-engine/index.ts) is built from. */
+  engine: BrowserEnginePorts;
+}
+
 export interface DesktopHostOptions {
   connection: HostConnection;
   /** Generated once per install. */
@@ -35,24 +51,15 @@ export interface DesktopHostOptions {
   /** The Electron pill of a phone's screen session (remote-screen/screen-indicator.ts); absent in a harness without one. */
   showScreenIndicator?: ShowScreenIndicator;
   /** The in-app browser, resolved when first used (it is built after the connection). */
-  browser: () => {
-    runner: BrowserCommandRunner;
-    view: BrowserViewControl &
-      Pick<BrowserInputControl, 'remoteBrowserControl'> & {
-        /** The streamed page's document and locked geometry (`host/browser/page`); null when not streamed. */
-        streamedPage(sessionId: string): StreamedPage | null;
-      };
-    tabs: BrowserTabsControl;
-    remote: BrowserInputControl['remote'];
-    /** The streamed page's resize and video limit (`host/browser/liveControl`). */
-    liveControl: BrowserLiveControl;
-    /** What the engine lane (`host/browser/*` engine methods, browser-engine/index.ts) is built from. */
-    engine: BrowserEnginePorts;
-  };
+  browser: () => DesktopHostBrowserRole | Promise<DesktopHostBrowserRole>;
+  /** Synchronous peek at an already-loaded browser host (avoids forcing load on claim when no pages exist yet). */
+  browserLoaded?: () => DesktopHostBrowserRole | null;
   /** The engine lane's development transcript (browser-engine/transcript.ts); absent in a packaged build. */
   browserEngineTranscript?: TranscriptTap;
   /** The visualize service, resolved when first used. */
-  visualize: () => VisualizeControl;
+  visualize: () => VisualizeControl | Promise<VisualizeControl>;
+  /** Synchronous peek at an already-loaded visualize host. */
+  visualizeLoaded?: () => VisualizeControl | null;
   /** Project-file snapshot and local-page leases, resolved when first used. */
   files: () => FilesControl;
   /** The claim-time visualize snapshot failed to reach the core: report it (diagnostics). */
@@ -73,47 +80,87 @@ export interface DesktopHostOptions {
 
 export function createDesktopHost(options: DesktopHostOptions) {
   const { connection } = options;
+  const peekBrowser = (): DesktopHostBrowserRole | null => {
+    if (options.browserLoaded) return options.browserLoaded();
+    const resolved = options.browser();
+    return resolved instanceof Promise ? null : resolved;
+  };
+  const resolveBrowser = (): Promise<DesktopHostBrowserRole> => Promise.resolve().then(() => options.browser());
   const runner: BrowserCommandRunner = {
-    execute: (command, signal) => options.browser().runner.execute(command, signal),
-    begin: () => options.browser().runner.begin(),
-    ready: () => options.browser().runner.ready(),
-    inactive: () => options.browser().runner.inactive(),
-    end: () => options.browser().runner.end(),
+    execute: (command, signal) => {
+      const loaded = peekBrowser();
+      if (loaded) return loaded.runner.execute(command, signal);
+      return resolveBrowser().then((role) => {
+        if (signal.aborted) throw signal.reason ?? new Error('browser command abandoned');
+        return role.runner.execute(command, signal);
+      });
+    },
+    begin: () => peekBrowser()?.runner.begin(),
+    ready: () => peekBrowser()?.runner.ready(),
+    inactive: () => peekBrowser()?.runner.inactive(),
+    end: () => peekBrowser()?.runner.end(),
   };
   // The engine methods are registered at construction (the connection's method table is fixed and `serves` is read at
   // claim); the browser is resolved when the core first calls one, and from then on the lane is on for this connection.
-  const engine = serveBrowserEngine(connection, () => options.browser().engine, {
-    transcript: options.browserEngineTranscript,
-  });
+  const engine = serveLazyBrowserEngine(
+    connection,
+    () => {
+      const loaded = peekBrowser();
+      return loaded ? loaded.engine : resolveBrowser().then((role) => role.engine);
+    },
+    {
+      transcript: options.browserEngineTranscript,
+    }
+  );
   const commands = createBrowserCommandHost(
     connection,
     runner,
     {
-      remoteBrowserControl: (sessionId, control) => options.browser().view.remoteBrowserControl(sessionId, control),
-      remote: (method, args) => options.browser().remote(method, args),
+      remoteBrowserControl: (sessionId, control) => {
+        const loaded = peekBrowser();
+        return loaded
+          ? loaded.view.remoteBrowserControl(sessionId, control)
+          : resolveBrowser().then((role) => role.view.remoteBrowserControl(sessionId, control));
+      },
+      remote: (method, args) => {
+        const loaded = peekBrowser();
+        return loaded ? loaded.remote(method, args) : resolveBrowser().then((role) => role.remote(method, args));
+      },
     },
     engine.engineMode
   );
   const view = createBrowserView(
     connection,
     {
-      remoteBrowserStream: (sessionId, streamOptions) =>
-        options.browser().view.remoteBrowserStream(sessionId, streamOptions),
+      remoteBrowserStream: (sessionId, streamOptions) => {
+        const loaded = peekBrowser();
+        return loaded
+          ? loaded.view.remoteBrowserStream(sessionId, streamOptions)
+          : resolveBrowser().then((role) => role.view.remoteBrowserStream(sessionId, streamOptions));
+      },
     },
     options.onBrowserViewFailed
   );
-  const tabs = createBrowserTabsReporter(connection, () => options.browser().tabs);
+  const tabs = createBrowserTabsReporter(connection, () => peekBrowser()?.tabs ?? null);
   // Resolved per request: the browser is built after the host connection.
-  registerBrowserLiveControlHost(connection, () => options.browser().liveControl);
+  registerBrowserLiveControlHost(connection, () => {
+    const loaded = peekBrowser();
+    return loaded ? loaded.liveControl : resolveBrowser().then((role) => role.liveControl);
+  });
   const pageReport = createBrowserPageReporter(connection, (sessionId) => {
     try {
-      return options.browser().view.streamedPage(sessionId);
+      return peekBrowser()?.view.streamedPage(sessionId) ?? null;
     } catch {
       // The browser is gone (its window closed): no page is streamed.
       return null;
     }
   });
-  const visualize = createVisualizeHost(connection, options.visualize, options.onVisualizePublishFailed);
+  const visualize = createVisualizeHost(
+    connection,
+    options.visualize,
+    options.onVisualizePublishFailed,
+    options.visualizeLoaded
+  );
   registerFilesHost(connection, options.files);
   registerSystemProxyHost(connection, options.resolveProxy);
   const stopComputer = registerComputerHost(connection, options.computer);
@@ -195,5 +242,12 @@ export function createDesktopHost(options: DesktopHostOptions) {
      *  closed). Attached per browser host, since one is built for each window of this PC. */
     reportBrowserSurfaces: (source: BrowserSurfaceSource): (() => void) =>
       registerBrowserSurfaceReport(connection, source),
+    /** Synchronizes a lazily created browser host when the host role is already claimed. */
+    attachBrowser(role: DesktopHostBrowserRole): void {
+      if (!claimed) return;
+      role.runner.begin();
+      role.runner.ready();
+      tabs.sync(role.tabs);
+    },
   };
 }

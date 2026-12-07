@@ -16,6 +16,9 @@ test('local operation capabilities validate targets and idle limits before dispa
     { capability: 'getLocalProviderModelDetails', args: ['catalog-model'] },
     { capability: 'startLocalProviderModelMaintenance', args: ['catalog-model', 'verify'] },
     { capability: 'deleteLocalProviderModel', args: ['confirmation-token'] },
+    { capability: 'checkLocalProviderRuntimeUpdate', args: [] },
+    { capability: 'installLocalProviderRuntimeUpdate', args: [] },
+    { capability: 'revertLocalProviderRuntime', args: [] },
   ]) {
     assert.equal(requiredDesktopCapabilityRequest(request).capability, request.capability);
   }
@@ -36,6 +39,7 @@ test('local operation capabilities validate targets and idle limits before dispa
     { capability: 'setLocalProviderContext', args: ['catalog-model', 8192.5] },
     { capability: 'startLocalProviderModelMaintenance', args: ['catalog-model', 'execute'] },
     { capability: 'deleteLocalProviderModel', args: [''] },
+    { capability: 'installLocalProviderRuntimeUpdate', args: ['b10874'] },
   ]) {
     assert.throws(() => requiredDesktopCapabilityRequest(request));
   }

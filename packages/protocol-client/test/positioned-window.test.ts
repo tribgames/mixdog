@@ -8,7 +8,7 @@ import { connect } from '../src/client.ts';
 import { MockNetwork } from '../src/mock.ts';
 import { desktopSessionState, sessionReducer, sessionStateOf } from '../src/session-state.ts';
 import type { SessionFold } from '../src/session-state.ts';
-import { moveTranscriptWindow, windowWant } from '../src/transcript-window.ts';
+import { moveTranscriptWindow, WINDOW_VIEW_MAX_ROWS, windowOwes, windowWant } from '../src/transcript-window.ts';
 import { at, cont, end, pos } from './positioned-fixtures.ts';
 
 type O = Record<string, any>;
@@ -148,9 +148,13 @@ test('a rewind cuts what follows its boundary and a clear leaves nothing', () =>
   s = at(s, 'thread/historyReset', { reason: 'rewind', fromItemId: 'r2', hasOlder: true });
   assert.deepEqual(ids(s.items), ['r1', 'r2']);
   assert.equal(s.generation, 1);
+  assert.equal(s.history, 'older');
   s = at(s, 'thread/historyReset', { reason: 'clear', hasOlder: false });
   assert.deepEqual(ids(s.items), []);
   assert.equal(s.held!.units.size, 0);
+  assert.equal(s.history, 'held');
+  assert.equal(state(s).transcriptHistory, 'held');
+  assert.equal(state(s).transcriptHasOlder, undefined);
 });
 
 test('a followed tail past its bound is read anew, each reader in its stretch keeping the rows in view and a page on each side', () => {
@@ -798,4 +802,83 @@ test('a positioned client falls back to a fresh snapshot when reconnect is not c
     windowVersion: 10,
   });
   await client.close();
+});
+
+test('a positioned clear drops stale older history so the cleared window sends no requests while idle', () => {
+  let s = snapshot(['r1', 'r2', 'r3'], [], true);
+  assert.equal(state(s).transcriptHasOlder, true);
+  s = at(s, 'thread/historyReset', { reason: 'clear', hasOlder: false });
+  assert.deepEqual(ids(s.items), []);
+  assert.equal(s.history, 'held');
+  assert.equal(state(s).transcriptHasOlder, undefined);
+  assert.equal(windowOwes(s.held!, 0), false);
+  assert.equal(windowWant(s.held!, { kind: 'read', first: '', last: '', end: true, older: true }), null);
+});
+
+test('an explicit older read requests a page above 96+ held rows while staying within WINDOW_VIEW_MAX_ROWS', () => {
+  const many = Array.from({ length: 128 }, (_, i) => `h${String(i).padStart(3, '0')}`);
+  const withOlder = snapshot(many, [], true);
+  assert.equal(
+    windowWant(withOlder.held!, { kind: 'read', first: 'h127', last: 'h127', end: true }),
+    null,
+    'normal read stops once 96+ rows sit above the reader'
+  );
+  assert.deepEqual(
+    windowWant(withOlder.held!, { kind: 'read', first: 'h127', last: 'h127', end: true, older: true }),
+    {
+      ranges: [
+        { at: 'retain', id: 'tail' },
+        { at: 'before', position: pos('h000'), rows: 96 },
+      ],
+      followTail: true,
+      pinned: [],
+    },
+    'explicit older read from the real reader position pages past 96+ hidden rows'
+  );
+  const atStart = snapshot(many, [], false);
+  assert.equal(
+    windowWant(atStart.held!, { kind: 'read', first: 'h127', last: 'h127', end: true, older: true }),
+    null,
+    'stops once the thread start is reached'
+  );
+
+  // Retention bound: a tail run already at WINDOW_VIEW_MAX_ROWS non-tail rows stops instead of dropping and oscillating.
+  const total = WINDOW_VIEW_MAX_ROWS + 32;
+  const all = Array.from({ length: total }, (_, i) => `k${String(i).padStart(4, '0')}`);
+  const tailSlice = all.slice(total - 32);
+  let longFold = snapshot(tailSlice, [], true);
+  const ranges: Array<{ id: string; older: unknown; newer: unknown }> = [
+    { id: 'tail', older: cont(pos(tailSlice[0]!)), newer: end },
+  ];
+  const added: Array<{ range: string; units: ReturnType<typeof units> }> = [];
+  let cursor = total - 32;
+  let seq = 0;
+  while (cursor > 0) {
+    const from = Math.max(0, cursor - 96);
+    const slice = all.slice(from, cursor + 1);
+    const id = `q:${++seq}`;
+    ranges.push({ id, older: cont(pos(slice[0]!)), newer: cont(pos(slice.at(-1)!)) });
+    added.push({ range: id, units: units(slice) });
+    cursor = from;
+  }
+  longFold = at(longFold, 'thread/window/changed', {
+    windowVersion: 2,
+    lineage: 1,
+    ranges,
+    removed: [],
+    added,
+    followTail: true,
+  });
+  assert.equal(
+    windowWant(longFold.held!, { kind: 'read', first: all.at(-1)!, last: all.at(-1)!, end: true, older: true }),
+    null,
+    'explicit older read from the tail stops at WINDOW_VIEW_MAX_ROWS without evicting the oldest edge'
+  );
+  // Scrolled up to the top of that same stretch: drops far bottom ranges and keeps paging upward within the bound.
+  const scrolledUp = windowWant(longFold.held!, { kind: 'read', first: all[0]!, last: all[0]!, older: true });
+  assert.ok(scrolledUp, 'explicit older read near the top edge still pages older');
+  const retained = scrolledUp.ranges.filter((r) => r.at === 'retain').map((r) => (r as { id: string }).id);
+  assert.ok(retained.includes(`q:${seq}`), 'top edge range stays retained');
+  assert.ok(!retained.includes('q:1'), 'far bottom ranges are released to stay within WINDOW_VIEW_MAX_ROWS');
+  assert.deepEqual(scrolledUp.ranges.at(-1), { at: 'before', position: pos(all[0]!), rows: 96 });
 });

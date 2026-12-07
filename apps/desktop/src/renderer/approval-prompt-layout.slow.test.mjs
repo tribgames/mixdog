@@ -27,6 +27,13 @@ const PAGE = `
     // No \`sections\`: a window without the section source gets no section store (a function there is read as a source).
     get: (_, name) => (name === 'sections' ? undefined : String(name).startsWith('subscribe') ? () => () => {} : async () => []),
   });
+  // The cards' key settle reads Date.now(): the test moves this clock past it instead of waiting.
+  const realNow = Date.now;
+  let skew = 0;
+  Date.now = () => realNow() + skew;
+  window.__advanceClock = (ms) => {
+    skew += ms;
+  };
   const h = React.createElement;
   const LONG_URL = 'https://publisher.unity.com/' + 'very-long-path-segment-'.repeat(12) + '?query=' + 'x'.repeat(80);
   const LONG_PATH = 'C:\\\\Project\\\\' + 'DeeplyNestedFolderName\\\\'.repeat(10) + 'UniCell_Manual_Final_v2.pdf';
@@ -134,18 +141,102 @@ const PAGE = `
         ],
         buttons: [
           { label: 'Deny', deny: true },
-          { label: 'Always allow' },
-          { label: 'Allow just once', tone: 'primary' },
+          { label: 'Always allow', always: true, onClick: () => (window.__pressed ??= []).push('always') },
+          { label: 'Allow just once', tone: 'primary', onClick: () => (window.__pressed ??= []).push('once') },
         ],
         focus: 'primary',
         enterAllows: true,
-        onDeny: () => {},
+        onDeny: (reason) => (window.__pressed ??= []).push('deny:' + reason),
       }),
       children: [
         h('form', { key: 'f', className: 'composer' }, h('div', { className: 'composer-input-row' }, h('textarea', { 'aria-label': 'Message', defaultValue: Array.from({ length: 6 }, (_, i) => 'draft line ' + i).join('\\n') })), h('div', { style: { height: '44px' } })),
         h('div', { key: 'm', className: 'composer-model-line' }, 'model line'),
       ],
     }))));
+  // A card with a page: the plate's header, its preview and twelve rows.
+  window.__renderSplit = () => flushSync(() => root.render(h(React.Fragment, null,
+    h('div', { className: 'transcript-shell', style: { flex: '1 1 0', minHeight: 0 } }),
+    h(ComposerDock, {
+    sessionId: 'sess', reviewSessionId: 'sess', goalSubmissionId: '', showProjectSelector: false,
+    reviewItems: [], reviewActive: true, reviewBusy: false, reviewCwd: '',
+    approval: h(ApprovalPrompt, {
+      title: 'Submit this form?',
+      requester: '',
+      head: { title: 'Shop · Sign up', address: 'shop.example.com/join' },
+      visual: h('div', { className: 'page-shot', style: { width: '100%', height: '100%', background: '#fff' } }),
+      preview: h('dl', { className: 'approval-fields' }, Array.from({ length: 12 }, (_, i) =>
+        h('div', { key: i }, h('dt', null, 'Field ' + i), h('dd', null, 'Value ' + i)))),
+      buttons: [
+        { label: 'Deny', deny: true },
+        { label: 'Always allow', always: true },
+        { label: 'Allow just once', tone: 'primary' },
+      ],
+      focus: 'primary',
+      enterAllows: true,
+      onDeny: () => {},
+    }),
+    children: h('form', { className: 'composer', style: { height: '96px' } }),
+  }))));
+  window.__splitMeasure = () => {
+    const r = (selector) => document.querySelector(selector).getBoundingClientRect();
+    const rows = document.querySelector('.approval-rows');
+    const scroll = document.querySelector('.approval-rows-scroll');
+    const divider = getComputedStyle(rows, '::before');
+    const box = (rect) => ({ top: rect.top, bottom: rect.bottom, left: rect.left, right: rect.right, width: rect.width, height: rect.height });
+    return {
+      plate: box(r('.approval-preview')),
+      head: box(r('.approval-plate-head')),
+      visual: box(r('.approval-visual')),
+      rows: box(r('.approval-rows')),
+      divider: divider.content === 'none' ? null : { top: Number.parseFloat(divider.top), bottom: Number.parseFloat(divider.bottom), height: Number.parseFloat(divider.height) },
+      scrolls: scroll.scrollHeight > scroll.clientHeight,
+      thumb: getComputedStyle(document.querySelector('.approval-sbar')).opacity,
+    };
+  };
+  window.__renderPinnedAddress = (title, address) => flushSync(() => root.render(h(React.Fragment, null,
+    h('div', { className: 'transcript-shell', style: { flex: '1 1 0', minHeight: 0 } }),
+    h(ComposerDock, {
+      sessionId: 'sess', reviewSessionId: 'sess', goalSubmissionId: '', showProjectSelector: false,
+      reviewItems: [], reviewActive: true, reviewBusy: false, reviewCwd: '',
+      approval: h(ApprovalPrompt, {
+        title: 'Submit this form?',
+        requester: 'Marketer',
+        head: { title, address, pinAddress: true },
+        preview: h('dl', { className: 'approval-fields' }, h('div', null, h('dt', null, 'Action'), h('dd', null, 'Submit'))),
+        buttons: [
+          { label: 'Deny', deny: true },
+          { label: 'Always allow', always: true },
+          { label: 'Allow just once', tone: 'primary' },
+        ],
+        focus: 'primary',
+        enterAllows: true,
+        onDeny: () => {},
+      }),
+      children: h('form', { className: 'composer', style: { height: '96px' } }),
+    }))));
+  window.__pinnedAddressMeasure = () => {
+    const head = document.querySelector('.approval-plate-head');
+    const title = document.querySelector('.approval-plate-title');
+    const address = document.querySelector('.approval-plate-address');
+    const headRect = head.getBoundingClientRect();
+    const titleRect = title.getBoundingClientRect();
+    const addrRect = address.getBoundingClientRect();
+    const addrStyle = getComputedStyle(address);
+    const titleStyle = getComputedStyle(title);
+    return {
+      pinned: head.hasAttribute('data-pinned-address'),
+      titleTruncated: title.scrollWidth > title.clientWidth + 1,
+      titleSingleLine: titleStyle.whiteSpace === 'nowrap',
+      addressText: address.textContent,
+      addressOverflowX: address.scrollWidth - address.clientWidth,
+      addressOverflowY: address.scrollHeight - address.clientHeight,
+      addressTextOverflow: addrStyle.textOverflow,
+      addressWhiteSpace: addrStyle.whiteSpace,
+      addressInsideHead: addrRect.left >= headRect.left - 1 && addrRect.right <= headRect.right + 1,
+      addressBelowTitle: addrRect.top >= titleRect.bottom - 1,
+      addressHeight: addrRect.height,
+    };
+  };
   // The sign-in card set aside with ✕: its chip docked over a composer
   // holding a draft and an image (or empty).
   window.__renderChip = ({ label, draft = true }) => flushSync(() => root.render(h('section', { className: 'conversation', style: { display: 'flex', flexDirection: 'column', height: '100vh', position: 'relative' } },
@@ -228,8 +319,12 @@ const PAGE = `
             amount: amount ? r(amount).top >= r(preview).top - 0.5 && r(amount).bottom <= r(preview).bottom + 0.5 : null,
           }
         : null,
-      previewScrolls: preview ? preview.scrollHeight > preview.clientHeight : false,
-      kept: kept.map((node) => ({ name: node.className || node.tagName, top: r(node).top, bottom: r(node).bottom })),
+      previewScrolls: (() => {
+        const rows = document.querySelector('.approval-rows-scroll');
+        return rows ? rows.scrollHeight > rows.clientHeight : false;
+      })(),
+      plateWidth: preview ? r(preview).width : 0,
+      kept: kept.map((node) => ({ name: node.className || node.tagName, top: r(node).top, bottom: r(node).bottom, width: r(node).width })),
       focused: document.activeElement?.tagName,
     };
   };
@@ -269,24 +364,28 @@ const PAGE = `
     const prompt = document.querySelector('.approval-prompt');
     const buttons = [...prompt.querySelectorAll('.approval-buttons > .approval-button')];
     const preview = prompt.querySelector('.approval-preview');
-    const composer = document.querySelector('.composer');
+    // The composer row itself is hidden while the card waits: its region is the column.
+    const composer = document.querySelector('.composer-region');
     const p = box(prompt);
     const outside = [...prompt.querySelectorAll('*')].filter((node) => {
       const r = box(node);
       return r.width > 0 && (r.left < p.left - 0.5 || r.right > p.right + 0.5);
     }).map((node) => node.className?.baseVal ?? node.className);
+    const rows = prompt.querySelector('.approval-rows-scroll');
     return {
       card: p.width,
       composer: box(composer).width,
       cardOverflow: prompt.scrollWidth - prompt.clientWidth,
       previewOverflow: preview.scrollWidth - preview.clientWidth,
       previewWidth: box(preview).width,
-      previewHeight: preview.clientHeight,
-      previewScrolls: preview.scrollHeight > preview.clientHeight,
-      row: box(prompt.querySelector('.approval-buttons')).width,
+      previewLeft: box(preview).left,
+      previewRight: box(preview).right,
+      rowsHeight: rows.clientHeight,
+      rowsScroll: rows.scrollHeight > rows.clientHeight,
+      thumb: getComputedStyle(prompt.querySelector('.approval-sbar')).opacity,
       buttons: buttons.map((b) => {
         const r = box(b);
-        return { w: r.width, h: r.height, left: r.left, top: r.top, tone: b.dataset.tone || '', kbd: Boolean(b.querySelector('.approval-kbd')?.offsetParent) };
+        return { w: r.width, h: r.height, left: r.left, right: r.right, top: r.top, tone: b.dataset.tone || '' };
       }),
       labelsFit: buttons.every((b) => b.scrollWidth <= b.clientWidth + 0.5),
       outside,
@@ -366,11 +465,11 @@ async function page(_t, { phone = false } = {}) {
 
 const near = (a, b) => Math.abs(a - b) <= 0.75;
 const idle = (tab) => tab.evaluate(() => window.__idle());
-// The card answers keys (and shows its chips) once its settle window is over.
-const keysOpen = (tab) =>
-  tab.waitForFunction(() => document.querySelector('.approval-prompt')?.hasAttribute('data-keys'));
+// The card answers keys once its settle window (KEY_SETTLE_MS, approval-prompt.tsx) is over: a minute on the
+// page's clock is past it, whatever its length.
+const keysOpen = (tab) => tab.evaluate(() => window.__advanceClock(60_000));
 
-test('the docked card never breaks: equal buttons as wide as the preview, never wider than the composer', async (t) => {
+test('the docked card never breaks: buttons at their own width, right-aligned under the plate, never wider than the composer', async (t) => {
   const tab = await page(t);
   // 900 dropped: no breakpoint lies between 900 and 1400 (the composer column
   // is capped at 800px either way), so it repeated the 1400 layout.
@@ -380,56 +479,37 @@ test('the docked card never breaks: equal buttons as wide as the preview, never 
       await tab.evaluate((name) => window.__render(name), scenario);
       await idle(tab);
       const m = await tab.evaluate(() => window.__measure());
-      const label = `${scenario} @${width}px`;
+      const label = `${scenario} @${width}px ${JSON.stringify(m)}`;
       assert.ok(m.card <= m.composer + 0.5, `${label}: card ${m.card} ≤ composer ${m.composer}`);
-      assert.ok(m.card <= 560.5, `${label}: card stays within 560px`);
-      assert.ok(m.cardOverflow <= 0, `${label}: no horizontal overflow in the card ${JSON.stringify(m)}`);
-      assert.ok(m.previewOverflow <= 0, `${label}: long URLs and paths wrap inside the preview`);
+      assert.ok(m.cardOverflow <= 0, `${label}: no horizontal overflow in the card`);
+      assert.ok(m.previewOverflow <= 0, `${label}: long URLs and paths wrap inside the plate`);
       assert.deepEqual(m.outside, [], `${label}: nothing pokes out of the card`);
       assert.ok(m.labelsFit, `${label}: no label spills out of its button`);
-      assert.ok(near(m.row, m.previewWidth), `${label}: the row is exactly as wide as the preview`);
-      // Equal columns; on the phone sheet the primary takes the full top row
-      // and the rest share the row below in equal columns.
-      const equal = width <= 640 ? m.buttons.filter((b) => !b.tone) : m.buttons;
-      const widths = equal.map((b) => b.w);
       assert.ok(
-        widths.every((w) => near(w, widths[0])),
-        `${label}: equal button widths ${widths}`
+        m.buttons.every((b) => b.h === 30),
+        `${label}: 30px buttons`
       );
-      if (width <= 640) {
-        const primary = m.buttons.find((b) => b.tone);
-        assert.ok(near(primary.w, m.row), `${label}: the primary spans the row`);
-      }
-      const stacked = new Set(m.buttons.map((b) => Math.round(b.top))).size === m.buttons.length;
-      if (width <= 640) {
-        // The phone/narrow layout: primary on top, at least 44px (a long
-        // label wraps rather than being cut), no shortcut chips.
-        assert.ok(
-          m.buttons.every((b) => b.h >= 44),
-          `${label}: 44px buttons`
-        );
-        const top = m.buttons.reduce((a, b) => (b.top < a.top ? b : a));
-        assert.ok(top.tone, `${label}: the primary is on top`);
-        assert.ok(
-          m.buttons.every((b) => !b.kbd),
-          `${label}: no shortcut chips`
-        );
-      } else {
-        assert.ok(!stacked || m.buttons.length === 1, `${label}: one row at desktop widths`);
-        assert.ok(
-          m.buttons.every((b) => b.h === 30),
-          `${label}: 30px buttons`
-        );
+      assert.ok(
+        m.buttons.every((b) => b.left >= m.previewLeft - 0.5 && b.right <= m.previewRight + 0.5),
+        `${label}: the buttons stay under the plate`
+      );
+      assert.ok(near(m.buttons.at(-1).right, m.previewRight), `${label}: the primary ends on the plate's right edge`);
+      if (width === 1400) {
+        assert.equal(new Set(m.buttons.map((b) => Math.round(b.top))).size, 1, `${label}: one row`);
+        const natural = m.buttons.map((b) => Math.round(b.w));
+        assert.ok(new Set(natural).size > 1, `${label}: each button as wide as its label ${natural}`);
       }
       if (scenario === 'files') {
-        assert.ok(m.previewScrolls && m.previewHeight <= 200, `${label}: many files scroll inside the preview`);
+        assert.ok(m.rowsScroll, `${label}: many files scroll inside the plate`);
+        assert.ok(m.rowsHeight <= 4 * 28 + 0.5, `${label}: four lines of rows`);
+        assert.equal(m.thumb, '1', `${label}: the overlay thumb shows while the rows scroll`);
       }
       if (scenario === 'danger') assert.match(m.focused, /^Deny/, `${label}: focus starts on Deny`);
     }
   }
 });
 
-test('a narrow pane (split view, side panel open) stacks the row at desktop media width', async (t) => {
+test('a narrow pane (split view, side panel open) wraps the buttons inside the card at desktop media width', async (t) => {
   const tab = await page(t);
   await tab.setViewport({ width: 1400, height: 900 });
   await tab.evaluate(() => {
@@ -439,13 +519,77 @@ test('a narrow pane (split view, side panel open) stacks the row at desktop medi
   await idle(tab);
   const m = await tab.evaluate(() => window.__measure());
   assert.ok(m.card <= 360);
-  assert.equal(new Set(m.buttons.map((b) => Math.round(b.top))).size, 3, 'stacked');
   assert.ok(
-    m.buttons.every((b) => near(b.w, m.previewWidth)),
-    'each as wide as the preview'
+    m.buttons.every((b) => b.left >= m.previewLeft - 0.5 && b.right <= m.previewRight + 0.5),
+    'every button inside the plate width'
   );
+  assert.ok(m.labelsFit, 'no label cut');
   assert.deepEqual(m.outside, []);
   assert.equal(m.cardOverflow, 0);
+});
+
+test('a card with a page: desktop splits the plate, the preview left and the rows right at one height, a short inset hairline between', async (t) => {
+  const tab = await page(t);
+  await tab.setViewport({ width: 1400, height: 900 });
+  await tab.evaluate(() => window.__renderSplit());
+  await idle(tab);
+  const m = await tab.evaluate(() => window.__splitMeasure());
+  const at = JSON.stringify(m);
+  assert.ok(m.visual.right <= m.rows.left + 0.5, `${at}: the preview on the left, the rows on the right`);
+  assert.ok(near(m.visual.width, m.plate.width * 0.55 - 20), `${at}: the preview fills the left 55% less its inset`);
+  assert.ok(near(m.visual.height, (m.visual.width * 9) / 16), `${at}: the preview at 16:9`);
+  assert.ok(
+    near(m.rows.top, m.head.bottom + 0.5) || near(m.rows.top, m.head.bottom),
+    `${at}: the rows start under the header`
+  );
+  assert.ok(near(m.rows.bottom, m.plate.bottom), `${at}: the rows cell as tall as the preview's`);
+  assert.ok(m.scrolls && m.thumb === '1', `${at}: twelve rows scroll inside, under the overlay thumb`);
+  assert.ok(m.divider, `${at}: a divider`);
+  assert.ok(
+    m.divider.top >= 8 && m.divider.bottom >= 8,
+    `${at}: it stops short of the header line and the bottom edge`
+  );
+  assert.ok(m.divider.height < m.rows.height - 16, `${at}: so it never runs the full height`);
+});
+
+test('phone: a card with a page shows the preview on top at 16:9 and the rows below, across the plate', async (t) => {
+  const tab = await page(t, { phone: true });
+  await tab.setViewport({ width: 412, height: 915 });
+  await tab.evaluate(() => window.__renderSplit());
+  await idle(tab);
+  const m = await tab.evaluate(() => window.__splitMeasure());
+  const at = JSON.stringify(m);
+  assert.ok(m.visual.bottom <= m.rows.top + 0.5, `${at}: the preview above the rows`);
+  assert.ok(near(m.visual.height, (m.visual.width * 9) / 16), `${at}: 16:9`);
+  assert.ok(near(m.visual.width, m.plate.width - 20), `${at}: across the plate less its inset`);
+  assert.equal(m.divider, null, `${at}: no side divider`);
+});
+
+test('an Enter held since before the card appeared never presses its focused allow as it repeats; a fresh Enter does', async (t) => {
+  const tab = await page(t);
+  await tab.setViewport({ width: 1400, height: 900 });
+  await tab.evaluate(() => {
+    window.__pressed = [];
+    document.activeElement?.blur();
+  });
+  const kb = tab.keyboard;
+  await kb.down('Enter');
+  try {
+    await tab.evaluate(() => window.__render('standard'));
+    await idle(tab);
+    await keysOpen(tab);
+    const focused = await tab.evaluate(
+      () => document.activeElement?.querySelector('.approval-button-label')?.textContent
+    );
+    assert.equal(focused, 'Allow just once', 'the allow took focus under the held key');
+    // Each further down of a held key is an auto-repeat.
+    for (let round = 0; round < 5; round += 1) await kb.down('Enter');
+    assert.deepEqual(await tab.evaluate(() => window.__pressed), [], 'the repeating Enter pressed nothing');
+  } finally {
+    await kb.up('Enter');
+  }
+  await kb.press('Enter');
+  assert.deepEqual(await tab.evaluate(() => window.__pressed), ['Allow just once'], 'a new press allows');
 });
 
 test('a click-only allow (payment, delete, unconfirmed receiver, outside file) ignores Enter and Space; a click allows', async (t) => {
@@ -540,7 +684,7 @@ test('a click-only allow (payment, delete, unconfirmed receiver, outside file) i
       allows.slice(-1),
       `${scenario}: element.click() allows`
     );
-    // 거절 keeps its keyboard access: Enter on it denies at once, no reason
+    // 거부 keeps its keyboard access: Enter on it denies at once, no reason
     // screen (once the card has settled after the decisions above).
     await tab.evaluate(() => {
       window.__pressed = [];
@@ -563,7 +707,7 @@ const FIT_ORDER = ['row', 'compact', 'scroll'];
 // The least room a docked card keeps clear above it (ComposerIsland.tsx).
 const APPROVAL_TOP_GAP = 8;
 
-test('the trimmed card: the neutral island edge, no text lines under it, the scope and click notes as tooltips, shortcut chips only with focus inside', async (t) => {
+test('the trimmed card: the neutral island edge, no text lines under it, the scope and click notes as tooltips', async (t) => {
   const tab = await page(t);
   await tab.setViewport({ width: 1400, height: 900 });
   for (const theme of ['dark', 'light']) {
@@ -574,7 +718,6 @@ test('the trimmed card: the neutral island edge, no text lines under it, the sco
     for (const scenario of ['standard', 'danger', 'risky']) {
       await tab.evaluate((name) => window.__render(name), scenario);
       await idle(tab);
-      await keysOpen(tab);
       const m = await tab.evaluate(async () => {
         const island = document.querySelector('.composer-island');
         const prompt = document.querySelector('.approval-prompt');
@@ -583,16 +726,6 @@ test('the trimmed card: the neutral island edge, no text lines under it, the sco
         document.body.append(probe);
         const neutral = getComputedStyle(probe).boxShadow;
         probe.remove();
-        const chips = () =>
-          [...prompt.querySelectorAll('.approval-kbd')].filter((chip) => chip.getClientRects().length > 0).length;
-        const withFocus = chips();
-        // Focus outside the card's conversation (here: a stray button) takes the chips away.
-        const outside = document.createElement('button');
-        document.body.append(outside);
-        outside.focus();
-        while (prompt.hasAttribute('data-keys')) await new Promise((resolve) => requestAnimationFrame(resolve));
-        const blurred = chips();
-        outside.remove();
         return {
           mode: island.dataset.mode,
           edge: getComputedStyle(island).boxShadow,
@@ -611,9 +744,7 @@ test('the trimmed card: the neutral island edge, no text lines under it, the sco
                 return { text: node.textContent, seen: r.width > 1 && r.height > 1 };
               }),
           })),
-          withFocus,
-          blurred,
-          dot: getComputedStyle(prompt.querySelector('.approval-need-dot')).display,
+          face: prompt.querySelector('.approval-face, .approval-need-dot'),
         };
       });
       const at = `${scenario} ${theme} ${JSON.stringify(m)}`;
@@ -621,7 +752,7 @@ test('the trimmed card: the neutral island edge, no text lines under it, the sco
       assert.equal(m.edge, m.neutral, `${at}: the approval island keeps the neutral edge, no amber ring`);
       assert.equal(m.promptBorder, '0px', `${at}: docked, the card draws no border of its own`);
       assert.equal(m.lines, 0, `${at}: no reason, note or scope line`);
-      assert.notEqual(m.dot, 'none', `${at}: the need-dot stays`);
+      assert.equal(m.face, null, `${at}: title, plate and buttons only: no face above the title`);
       const always = m.buttons.find((b) => b.label === 'Always allow');
       if (always) assert.match(always.title, /won't ask again/, `${at}: the scope is the tooltip of Always allow`);
       for (const button of m.buttons) {
@@ -638,8 +769,6 @@ test('the trimmed card: the neutral island edge, no text lines under it, the sco
           `${at}: the click note is the allow's hidden accessible description`
         );
       }
-      assert.ok(m.withFocus > 0, `${at}: chips show while focus is inside the card`);
-      assert.equal(m.blurred, 0, `${at}: chips hide when focus is outside the card's conversation`);
     }
   }
   // Off the dock (a floating or held card) the frame is the neutral border.
@@ -724,6 +853,14 @@ test('phone: the docked card keeps its buttons on screen (411×806, and 470px / 
     const fit = m.fit ? m.fit.split(' ') : [];
     assert.deepEqual(fit, FIT_ORDER.slice(0, fit.length), `${at}: space is reclaimed in the defined order`);
     assert.ok(!fit.includes('scroll'), `${at}: the card fits without scrolling`);
+    // One row of equal buttons across the card.
+    assert.equal(new Set(m.kept.map((node) => Math.round(node.top))).size, 1, `${at}: one row`);
+    assert.ok(
+      m.kept.every((node) => near(node.width, m.kept[0].width)),
+      `${at}: equal widths`
+    );
+    const across = m.kept.reduce((sum, node) => sum + node.width, 0) + 8 * (m.kept.length - 1);
+    assert.ok(near(across, m.plateWidth), `${at}: the buttons span the plate's width`);
   };
   for (const height of [806, 470, 400]) {
     await tab.setViewport({ width: 411, height });
@@ -742,7 +879,7 @@ test('phone: the docked card keeps its buttons on screen (411×806, and 470px / 
   }
 });
 
-test('desktop: in a short pane (1200×340, 1200×300) the approval card never sits under the model line: a fit step engages and the buttons are hit-testable', async (t) => {
+test('desktop: in a short pane (1200×340, 1200×300) the approval card never sits under the model line and the buttons are hit-testable', async (t) => {
   const tab = await page(t);
   const settle = () => idle(tab);
   for (const height of [340, 300, 280]) {
@@ -753,7 +890,8 @@ test('desktop: in a short pane (1200×340, 1200×300) the approval card never si
     if (process.env.APPROVAL_SHOTS)
       await tab.screenshot({ path: `${process.env.APPROVAL_SHOTS}/desktop-short-${height}.png` });
     const at = `1200×${height} ${JSON.stringify(m)}`;
-    assert.ok(m.fit !== '', `${at}: a fit step engages`);
+    const fit = m.fit ? m.fit.split(' ') : [];
+    assert.deepEqual(fit, FIT_ORDER.slice(0, fit.length), `${at}: any space reclaimed in the defined order`);
     assert.ok(m.island.top >= 0, `${at}: the island stays inside the pane`);
     assert.ok(m.island.bottom <= m.line.top + 0.5, `${at}: the island ends above the model line`);
     for (const [i, hit] of m.hit.entries()) {
@@ -762,34 +900,76 @@ test('desktop: in a short pane (1200×340, 1200×300) the approval card never si
     }
   }
 });
-test('desktop: the composer collapses to one line while a short pane holds an approval and is back to normal after it resolves', async (t) => {
+test('desktop: a waiting card takes the composer row; the composer is back with its draft once the card is answered', async (t) => {
   const tab = await page(t);
   const settle = () => idle(tab);
-  await tab.setViewport({ width: 1200, height: 300 });
-  await tab.evaluate(() => window.__renderDesktopShell());
-  await settle();
-  const input = () => tab.evaluate(() => document.querySelector('form.composer textarea').offsetHeight);
-  assert.ok((await input()) <= 30, 'one line while the approval is docked');
+  await tab.setViewport({ width: 1200, height: 800 });
   await tab.evaluate(() => window.__renderDesktopShell(false));
   await settle();
-  assert.ok((await input()) > 60, 'the draft shows again once the approval is gone');
+  await tab.evaluate(() => {
+    document.querySelector('form.composer textarea').value = 'my unsent draft';
+  });
+  const composer = () =>
+    tab.evaluate(() => {
+      const form = document.querySelector('form.composer');
+      return { shown: form.getClientRects().length > 0, draft: form.querySelector('textarea').value };
+    });
+  await tab.evaluate(() => window.__renderDesktopShell(true));
+  await settle();
+  assert.deepEqual(await composer(), { shown: false, draft: 'my unsent draft' }, 'hidden while the card waits');
+  await tab.evaluate(() => window.__renderDesktopShell(false));
+  await settle();
+  assert.deepEqual(await composer(), { shown: true, draft: 'my unsent draft' }, 'back with its draft');
 });
 
-test('desktop: a docked approval leaves the composer looking as usable as it is (typing, attaching and sending stay open)', async (t) => {
+test('a card that docks while the user types takes none of their keys; it answers keys once they Tab to it', async (t) => {
   const tab = await page(t);
   await tab.setViewport({ width: 1200, height: 800 });
-  const look = async (withApproval) => {
-    await tab.evaluate((on) => window.__renderDesktopShell(on), withApproval);
-    await idle(tab);
-    return tab.evaluate(() => {
-      const form = document.querySelector('form.composer');
-      const style = getComputedStyle(form);
-      return { opacity: style.opacity, filter: style.filter, disabled: form.querySelector('textarea').disabled };
-    });
-  };
-  const idleLook = await look(false);
-  const docked = await look(true);
-  assert.deepEqual(docked, idleLook, 'the composer is drawn the same with and without the card');
+  await tab.evaluate(() => {
+    window.__pressed = [];
+    window.__renderDesktopShell(false);
+  });
+  await idle(tab);
+  await tab.focus('form.composer textarea');
+  await tab.keyboard.type(' still typing');
+  const draft = await tab.evaluate(() => document.querySelector('form.composer textarea').value);
+  // The card docks mid-sentence and the composer row hides under the caret.
+  await tab.evaluate(() => window.__renderDesktopShell(true));
+  await idle(tab);
+  await keysOpen(tab);
+  await tab.keyboard.type(' more');
+  await tab.keyboard.press('Enter');
+  await tab.keyboard.press('Escape');
+  await idle(tab);
+  assert.deepEqual(await tab.evaluate(() => window.__pressed), [], 'keys meant for the chat answer nothing');
+  assert.equal(
+    await tab.evaluate(() => document.activeElement?.closest('.approval-prompt') ?? null),
+    null,
+    'the card took no focus on its own'
+  );
+  assert.equal(
+    await tab.evaluate(() => document.querySelector('form.composer textarea').value),
+    draft,
+    'the draft keeps what was typed up to the card'
+  );
+  // Coming to the card on purpose hands it the keys.
+  await tab.keyboard.press('Tab');
+  assert.ok(
+    await tab.evaluate(() => Boolean(document.activeElement?.closest('.approval-prompt'))),
+    'Tab reaches the card'
+  );
+  await tab.keyboard.press('Escape');
+  assert.deepEqual(await tab.evaluate(() => window.__pressed), ['deny:'], 'Esc on the card denies');
+  // Answered: the composer is back, its draft intact.
+  await tab.evaluate(() => window.__renderDesktopShell(false));
+  await idle(tab);
+  assert.deepEqual(
+    await tab.evaluate(() => {
+      const field = document.querySelector('form.composer textarea');
+      return { shown: field.getClientRects().length > 0, value: field.value };
+    }),
+    { shown: true, value: draft }
+  );
 });
 
 test('decided later, the chip is the island itself: one pill on the dock floor, clear of the transcript and the composer, at every composer height and width', async (t) => {
@@ -824,5 +1004,35 @@ test('decided later, the chip is the island itself: one pill on the dock floor, 
     );
     assert.ok(m.open.right <= m.island.right + 0.5 && m.hit, `${at}: Open stays visible and clickable`);
     if (width === 340) assert.ok(m.labelCut, `${at}: a label too long for the pane is shortened, not wrapped`);
+  }
+});
+
+test('a long page title and a pinned page address each stay on one truncating line at desktop and phone widths', async (t) => {
+  const tab = await page(t);
+  const longTitle =
+    'Exclusive Limited-Time Checkout Confirmation Offer With Extra Promotional Banner Text To Spoof A Long Page Title That Never Ends';
+  const realAddress = 'secure-checkout.payments-bank.example/confirm/order-42/with/a/very/long/path/segment';
+  for (const [width, height] of [
+    [1200, 800],
+    [375, 667],
+    [340, 600],
+  ]) {
+    await tab.setViewport({ width, height });
+    await tab.evaluate((args) => window.__renderPinnedAddress(args.longTitle, args.realAddress), {
+      longTitle,
+      realAddress,
+    });
+    await idle(tab);
+    const m = await tab.evaluate(() => window.__pinnedAddressMeasure());
+    const at = `${width}×${height} ${JSON.stringify(m)}`;
+    assert.equal(m.pinned, true, `${at}: head marks pinned address`);
+    assert.equal(m.titleSingleLine, true, `${at}: title stays single-line`);
+    assert.equal(m.titleTruncated, true, `${at}: long title truncates`);
+    assert.equal(m.addressText, realAddress, `${at}: real address text intact`);
+    assert.equal(m.addressTextOverflow, 'ellipsis', `${at}: address truncates with ellipsis`);
+    assert.equal(m.addressWhiteSpace, 'nowrap', `${at}: address stays on one line`);
+    assert.equal(m.addressInsideHead, true, `${at}: real address stays inside plate bounds`);
+    assert.equal(m.addressBelowTitle, true, `${at}: real address sits on its own row below the title`);
+    assert.ok(m.addressHeight > 0 && m.addressHeight <= 32, `${at}: address stays one line high`);
   }
 });

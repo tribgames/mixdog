@@ -6,7 +6,8 @@ import {
   readActivityRailPinsState,
   type ActivityRailPinsState,
 } from '../shared/activity-rail-pins';
-import { showDesktopToast } from './desktop-toasts';
+import { showErrorToast } from './desktop-toasts';
+import { errorSummary } from './ErrorNotice';
 import { isRemoteCallTimeoutError } from './remote-call-deadline';
 import { isRemoteConnectionInterruptedError, REMOTE_CONNECTION_READY_EVENT } from './remote-connection-state';
 import { t } from './i18n';
@@ -40,11 +41,10 @@ function isRemoteConnectionLapse(error: unknown): boolean {
 function reportSyncError(error: unknown): void {
   console.warn('Activity rail pin synchronization failed', error);
   // An interrupted or timed-out relay call has no useful message; the change may not have reached the host.
-  let detail: string;
-  if (isRemoteConnectionLapse(error)) detail = t('Check the connection, then try again.');
-  else if (error instanceof Error) detail = error.message;
-  else detail = String(error);
-  showDesktopToast(`${t('Sidebar')}: ${detail}`, 'error', {
+  const detail = isRemoteConnectionLapse(error)
+    ? t('Check the connection, then try again.')
+    : errorSummary(error);
+  showErrorToast(`${t('Sidebar')}: ${detail}`, error, {
     scope: 'activity-rail-pins',
   });
 }

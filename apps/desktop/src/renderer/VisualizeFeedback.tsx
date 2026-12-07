@@ -64,6 +64,7 @@ import {
 import { useVisualizePickAnswers, type VisualizePickReason } from './visualize-comment-picks';
 import {
   beginVisualizeCapture,
+  claimVisualizeCapture,
   consumeVisualizeChoiceGesture,
   createVisualizePickGate,
   endVisualizeCapture,
@@ -82,11 +83,15 @@ import {
   peekVisualizePinOpen,
   removeVisualizePin,
   setVisualizeChoice,
+  setVisualizeChoiceImage,
   setVisualizePinImage,
   takeVisualizePinOpen,
   updateVisualizePinNote,
   useVisualizeFeedback,
   useVisualizePinOpenPending,
+  type VisualizeChoice,
+  visualizeAnchorSeen,
+  visualizeChoiceQueued,
   visualizePaneChoices,
   visualizePaneFile,
   visualizePaneMarkers,
@@ -281,6 +286,67 @@ export async function captureVisualizeRegionCrop(
   );
 }
 
+/** A picked option's thumbnail: the element pin rule, on the page's own
+ *  answer for the picked element. */
+async function captureVisualizeChoiceCrop(
+  target: HTMLIFrameElement,
+  selector: string,
+  capture: CaptureArea = captureWindowArea
+): Promise<VisualizePinImage | null> {
+  const pick = await requestVisualizeDescription(target, selector);
+  return pick ? captureVisualizeElementCrop(target, pick, capture) : null;
+}
+
+/** A shot in a claimed capture slot (released here), with a page's marks
+ *  (`frame`) hidden for it; `keep` gets the image as the marks come back. A
+ *  failed shot: no image. */
+async function cropWithMarksHidden(
+  frame: HTMLIFrameElement | null,
+  crop: () => Promise<VisualizePinImage | null>,
+  keep: (image: VisualizePinImage) => void,
+  setCapturing: (on: boolean) => void = () => {}
+): Promise<void> {
+  let image: VisualizePinImage | null = null;
+  try {
+    if (frame) postToPage(frame, { type: 'hide' });
+    setCapturing(true);
+    await nextFrames();
+    if (frame) await sleep(HIDE_SETTLE_MS);
+    image = await crop();
+  } catch {
+    image = null;
+  } finally {
+    setCapturing(false);
+    if (frame) postToPage(frame, { type: 'show' });
+    endVisualizeCapture();
+  }
+  if (image) keep(image);
+}
+
+let choiceThumbnails = Promise.resolve();
+
+/** Picks' thumbnails, one after another in pick order: each waits for the
+ *  capture slot, and a pick no longer queued by then gets none. */
+function queueChoiceThumbnail(
+  session: string,
+  choice: VisualizeChoice,
+  frame: HTMLIFrameElement,
+  selector: string
+): void {
+  choiceThumbnails = choiceThumbnails.then(async () => {
+    await claimVisualizeCapture();
+    if (!visualizeChoiceQueued(session, choice)) {
+      endVisualizeCapture();
+      return;
+    }
+    await cropWithMarksHidden(
+      frame,
+      () => captureVisualizeChoiceCrop(frame, selector),
+      (image) => setVisualizeChoiceImage(session, choice, image)
+    );
+  });
+}
+
 /** Pause a video on `time` (s), waiting briefly for it to get there. */
 async function settleVideo(video: HTMLVideoElement, time: number): Promise<void> {
   video.pause();
@@ -379,6 +445,7 @@ function settlePageChoice({
   shown,
   pane,
   index,
+  frame,
   message,
   commenting,
   reset,
@@ -387,6 +454,7 @@ function settlePageChoice({
   shown: VisualizeTabView;
   pane: VisualizePaneView;
   index: number;
+  frame: HTMLIFrameElement;
   message: Extract<VisualizeFeedbackPageMessage, { type: 'choice' }>;
   commenting(): boolean;
   reset(): void;
@@ -400,9 +468,14 @@ function settlePageChoice({
     choice: message.choice,
     label: message.label,
   };
+  const { selector } = message;
+  const queued = () => {
+    if (selector) queueChoiceThumbnail(session, choice, frame, selector);
+  };
   void consumeVisualizeChoiceGesture({ sessionId: session, tabId: shown.id, pane: index }).then((spent) => {
     if (spent) {
       if (!setVisualizeChoice(session, choice, message.selected)) reset();
+      else if (message.selected) queued();
       return;
     }
     // An unpick without a gesture leaves the queue as it is (the chip clears it).
@@ -411,7 +484,7 @@ function settlePageChoice({
       !commenting() &&
       proposeVisualizeChoice(
         visualizeProposalKey(session, shown.id, index),
-        { sessionId: session, choice, reset },
+        { sessionId: session, choice, reset, queued },
         performance.now()
       );
     if (!proposed) reset();
@@ -520,6 +593,7 @@ export function useVisualizeFeedbackBridge({
           shown,
           pane,
           index,
+          frame: page,
           message,
           commenting: () => live.current.comment,
           reset: () => postToPage(page, stateRef.current(index, true)),
@@ -927,7 +1001,9 @@ export function VisualizeCommentLayer({
         const measuredDraft = {
           ...opened,
           elements: measured.count,
-          ...(anchor ? { anchor: { selector: anchor.selector, rect: anchor.rect, ...pathPart } } : {}),
+          ...(anchor
+            ? { anchor: { selector: anchor.selector, rect: anchor.rect, ...pathPart, ...visualizeAnchorSeen(anchor) } }
+            : {}),
         };
         setDraft((current) => (current === opened ? measuredDraft : current));
       }
@@ -976,21 +1052,12 @@ export function VisualizeCommentLayer({
     }
     // One capture at a time; a pin that cannot get a slot goes without a crop.
     if (!beginVisualizeCapture()) return;
-    let image: VisualizePinImage | null = null;
-    try {
-      if (paged && frame) postToPage(frame, { type: 'hide' });
-      setCapturing(true);
-      await nextFrames();
-      if (paged) await sleep(HIDE_SETTLE_MS);
-      image = await crop();
-    } catch {
-      image = null;
-    } finally {
-      setCapturing(false);
-      if (paged && frame) postToPage(frame, { type: 'show' });
-      endVisualizeCapture();
-    }
-    if (image) setVisualizePinImage(sessionId, added.id, image);
+    await cropWithMarksHidden(
+      paged ? frame : null,
+      crop,
+      (image) => setVisualizePinImage(sessionId, added.id, image),
+      setCapturing
+    );
   };
   const remove = () => {
     if (draft?.mode === 'edit') removeVisualizePin(sessionId, draft.pinId);
@@ -1117,7 +1184,8 @@ function VisualizeChoiceConfirm({ proposalKey, active = true }: { proposalKey: s
     // A button's Enter/Space arrives as a click too; script-made ones do not count.
     if (!event.nativeEvent.isTrusted) return;
     if (!takeVisualizeChoiceProposal(proposalKey, proposal.id)) return;
-    if (!setVisualizeChoice(proposal.sessionId, proposal.choice, true)) proposal.reset();
+    if (setVisualizeChoice(proposal.sessionId, proposal.choice, true)) proposal.queued();
+    else proposal.reset();
   };
   return (
     // biome-ignore lint/a11y/useSemanticElements: a floating confirm bar, not a form fieldset

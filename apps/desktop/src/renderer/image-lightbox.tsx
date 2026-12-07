@@ -24,6 +24,16 @@ import { useMobileBack } from './mobile-back';
 import { watchTouchZoom } from './touch-zoom';
 import type { ZoomPoint } from './zoom-target';
 
+interface LightboxHighlight {
+  /** Normalized 0..1 box relative to the image dimensions. */
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+  /** Image width / height so the frame hugs the image with no letterbox gap. */
+  aspectRatio?: number;
+}
+
 export interface LightboxItem {
   id: string;
   src: string;
@@ -32,6 +42,8 @@ export interface LightboxItem {
   target?: ResolvedLocalLink | null;
   /** The item's existing open-in-OS path ("Open in default app"). */
   openDefault?: () => void;
+  /** Optional target highlight box drawn over the image (scales and pans with it). */
+  highlight?: LightboxHighlight;
 }
 
 interface RegisteredImage {
@@ -189,7 +201,8 @@ export function ImageLightbox({
   const target = item.target;
 
   useEffect(() => {
-    dialog.current?.showModal();
+    if (typeof dialog.current?.showModal === 'function') dialog.current.showModal();
+    else dialog.current?.setAttribute('open', '');
   }, []);
   const zoomBy = (factor: number) =>
     setView((current) => {
@@ -251,7 +264,13 @@ export function ImageLightbox({
     });
   }, []);
   const toggleActualSize = () => setView(zoomed ? RESET_VIEW : { scale: actualScale(), x: 0, y: 0 });
-  const close = () => dialog.current?.close();
+  const close = () => {
+    if (typeof dialog.current?.close === 'function') dialog.current.close();
+    else {
+      dialog.current?.removeAttribute('open');
+      onClose();
+    }
+  };
   useMobileBack(true, close);
   const button = (label: string, icon: ReactNode, onClick: () => void, extra: { disabled?: boolean } = {}) => (
     <button type="button" className="icon-button" aria-label={label} data-tooltip={label} onClick={onClick} {...extra}>
@@ -272,6 +291,10 @@ export function ImageLightbox({
         if (event.target === event.currentTarget) close();
       }}
       onKeyDown={(event) => {
+        if (event.key === 'Escape') {
+          event.stopPropagation();
+          return;
+        }
         if (event.key === 'ArrowLeft' && items.length > 1) go(-1);
         else if (event.key === 'ArrowRight' && items.length > 1) go(1);
         else if (event.key === '+' || event.key === '=') zoomBy(ZOOM_STEP);
@@ -349,14 +372,36 @@ export function ImageLightbox({
             </span>
           </>
         )}
-        <img
-          key={item.id}
-          ref={image}
-          src={item.src}
-          alt={item.name}
-          draggable={false}
-          style={{ transform: `translate(${view.x}px, ${view.y}px) scale(${view.scale})` }}
-        />
+        {item.highlight ? (
+          <div
+            className="image-lightbox-frame"
+            style={{
+              aspectRatio: item.highlight.aspectRatio ? `${item.highlight.aspectRatio}` : undefined,
+              transform: `translate(${view.x}px, ${view.y}px) scale(${view.scale})`,
+            }}
+          >
+            <img key={item.id} ref={image} src={item.src} alt={item.name} draggable={false} />
+            <span
+              className="approval-target-box"
+              aria-hidden="true"
+              style={{
+                left: `${item.highlight.left * 100}%`,
+                top: `${item.highlight.top * 100}%`,
+                width: `${item.highlight.width * 100}%`,
+                height: `${item.highlight.height * 100}%`,
+              }}
+            />
+          </div>
+        ) : (
+          <img
+            key={item.id}
+            ref={image}
+            src={item.src}
+            alt={item.name}
+            draggable={false}
+            style={{ transform: `translate(${view.x}px, ${view.y}px) scale(${view.scale})` }}
+          />
+        )}
       </div>
     </dialog>,
     document.body

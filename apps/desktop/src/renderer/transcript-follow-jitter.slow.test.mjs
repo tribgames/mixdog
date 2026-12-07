@@ -1,8 +1,9 @@
 // The followed end of a running turn in the real pane (test-support/session-switch-*), painted frame by painted frame:
 // the tail stays where it sits above the composer through the turn's end, the island and the composer changing height
-// and new rows arriving; follow lets go only when the reader scrolls away.
+// and new rows arriving; follow lets go only when the reader scrolls away or a selection collapses above the end.
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { ISLAND_COLLAPSE_GRACE_MS } from './composer-island-layout.ts';
 import { launchSwitchBrowser, openSwitchPage } from './test-support/session-switch-rig.mjs';
 
 let browser;
@@ -38,9 +39,16 @@ function installProbe() {
       top: tenth(view.scrollTop),
       // The painted tail's distance above the dock's top edge.
       tail: last ? tenth(dock.getBoundingClientRect().top - last.getBoundingClientRect().bottom) : null,
+      dock: tenth(dock.getBoundingClientRect().top),
       following: view.dataset.following === 'true',
       jump: Boolean(jump) && jump.getAttribute('aria-hidden') !== 'true',
       end: tenth(view.scrollHeight - view.clientHeight - view.scrollTop),
+      // What the dock carries: a change of it lands in the frame that paints it.
+      carried: [
+        dock.querySelector('.composer-island')?.getAttribute('data-mode') ?? '',
+        Boolean(dock.querySelector('.composer-island-approval')),
+        Math.round(dock.querySelector('form.composer')?.getBoundingClientRect().height ?? 0),
+      ].join(),
     };
   };
   const log = { scrolls: [], spacer: [] };
@@ -184,6 +192,8 @@ function lineProbe(word) {
   const state = {
     following: view.dataset.following === 'true',
     cards: view.querySelectorAll('.turn-changes-card').length,
+    pill: view.querySelector('.turn-changes-footer-pill')?.dataset.fileCount ?? null,
+    update: view.querySelector('.turn-changes-update')?.textContent ?? null,
     // Each turn card drawn: what it lists and how tall it is.
     drawn: [...view.querySelectorAll('.transcript-visualize-turn, .turn-changes-card')]
       .map(
@@ -215,9 +225,9 @@ function lineProbe(word) {
 /** 30 painted frames of the turn's end (`lineProbe` of "Zanzibar" in each): the reply stored and the turn ended in
  *  the first, the reader's wheel up a little in frame `scrollAt`, the held reads of the turn's changes answered in
  *  frame `answerAt`. */
-function settleFrames(p, { answerAt, scrollAt = 0 }) {
+function settleFrames(p, { answerAt, scrollAt = 0, endChanges = undefined }) {
   return p.run(
-    (probe, answerAt, scrollAt) =>
+    (probe, answerAt, scrollAt, endChanges) =>
       new Promise((done) => {
         const sample = new Function(`return (${probe})('Zanzibar')`);
         const out = [];
@@ -233,7 +243,7 @@ function settleFrames(p, { answerAt, scrollAt = 0 }) {
           frame += 1;
           if (frame === 1) {
             window.rig.core.reply('A');
-            window.rig.core.end('A');
+            window.rig.core.end('A', endChanges ? { changes: endChanges } : undefined);
           }
           if (frame === scrollAt) {
             const log = document.querySelector('.persistent-pane-surface:not([data-retained]) .transcript');
@@ -254,7 +264,8 @@ function settleFrames(p, { answerAt, scrollAt = 0 }) {
       }),
     lineProbe.toString(),
     answerAt,
-    scrollAt
+    scrollAt,
+    endChanges
   );
 }
 
@@ -438,32 +449,55 @@ test("a long reply's text waiting for its parse off the page is drawn as tall as
   assert.deepEqual(moved, [], "the reply's lines held through the turn's end");
 });
 
-test("a followed turn's end cards: drawn at the end from its records, grown or first drawn when the read finds more, never shrunk or taken away, and the reply only ever moves up", async (t) => {
+test("a followed turn's end cards: drawn at the end from its records, kept at their height when the read finds more, with visible inline controls and zero downward shift", async (t) => {
+  const sealedOf = (paths) => ({
+    root: 'C:/repo',
+    files: paths.map((path) => ({ path, status: 'M', additions: 3, deletions: 1, state: 'applied' })),
+  });
   const cases = [
-    { label: 'a preview alone', writes: ['src/page.html'], read: ['src/page.html'], end: 'previews 1' },
+    {
+      label: 'a preview alone',
+      writes: ['src/page.html'],
+      read: ['src/page.html'],
+      endChanges: true,
+      end: 'previews 1',
+      pill: null,
+      update: null,
+    },
     {
       label: 'a preview and file changes, the read listing a file more',
       writes: ['src/page.html', 'src/app.ts'],
-      read: ['src/page.html', 'src/app.ts', 'build/out.js'],
-      end: 'previews 1 files 2',
+      read: ['src/page.html', 'src/app.ts', { path: 'build/out.js', outsideTools: true }],
+      endChanges: sealedOf(['src/page.html', 'src/app.ts']),
+      end: 'previews 1 files 1',
+      pill: null,
+      update: 'Show 1 more file',
     },
     {
       label: 'the reader scrolled up before the read answers',
       writes: ['src/page.html', 'src/app.ts'],
-      read: ['src/page.html', 'src/app.ts', 'build/out.js'],
+      read: ['src/page.html', 'src/app.ts', { path: 'build/out.js', outsideTools: true }],
+      endChanges: sealedOf(['src/page.html', 'src/app.ts']),
       scrollAt: 4,
       end: 'previews 1 files 1',
+      pill: null,
+      update: 'Show 1 more file',
     },
     {
-      label: 'a turn whose files a command changed: its records name none',
+      label: 'a turn whose files a command changed: stays zero-shift and surfaces a visible footer pill to reveal them',
       writes: [],
-      read: ['build/out.js', 'src/gen.ts'],
-      late: true,
-      end: 'files 2',
+      read: [
+        { path: 'build/out.js', outsideTools: true },
+        { path: 'src/gen.ts', outsideTools: true },
+      ],
+      endChanges: undefined,
+      end: '',
+      pill: '2',
+      update: null,
     },
   ];
   const problems = [];
-  for (const { label, writes, read, scrollAt = 0, late = false, end } of cases) {
+  for (const { label, writes, read, endChanges, scrollAt = 0, end, pill, update } of cases) {
     const p = await openSwitchPage(browser);
     t.after(async () => {
       const { errors } = p;
@@ -506,7 +540,7 @@ test("a followed turn's end cards: drawn at the end from its records, grown or f
     const rest = await p.run(lineProbe, 'Zanzibar');
     assert.equal(rest.following, true, `${label}: the pane follows the running turn`);
     assert.equal(rest.drawn, '', `${label}: no card while the turn runs`);
-    const frames = await settleFrames(p, { answerAt: 8, scrollAt });
+    const frames = await settleFrames(p, { answerAt: 8, scrollAt, endChanges });
     const arrived = frames.findIndex((frame) => frame.drawn !== '');
     // The reader's own wheel moves the reply down; nothing else does: what arrives below it moves it up.
     const steps = frames.filter(
@@ -514,20 +548,163 @@ test("a followed turn's end cards: drawn at the end from its records, grown or f
     );
     const down = steps.filter((step) => step.line > (frames[frames.indexOf(step) - 1]?.line ?? rest.line));
     t.diagnostic(`${label}: ${JSON.stringify({ rest: rest.line, arrived: arrived + 1, steps })}`);
-    // Records that name files draw their cards with the end; a read that finds the first draws them as it answers.
+    // Records that name files draw their cards with the end; the read answering later never changes card height in view.
     const at = arrived + 1;
-    if (late ? at < 8 || at > 12 : at < 1 || at > 2) problems.push(`${label}: the cards were drawn at frame ${at}`);
+    if (end === '' ? arrived !== -1 : at < 1 || at > 2) problems.push(`${label}: the cards were drawn at frame ${at}`);
     for (const [index, frame] of frames.entries()) {
       const before = frames[index - 1]?.heights ?? {};
       for (const [kind, height] of Object.entries(before)) {
-        if (!(frame.heights[kind] >= height))
+        if (frame.heights[kind] !== height)
           problems.push(`${label}: the ${kind} card went from ${height}px to ${frame.heights[kind] ?? 'none'}`);
       }
     }
     const last = frames.at(-1).drawn.replace(/:\d+/g, '');
     if (last !== end) problems.push(`${label}: the turn ended with ${last || 'no card'}, not ${end}`);
+    if (frames.at(-1).pill !== pill)
+      problems.push(`${label}: footer pill was ${frames.at(-1).pill}, expected ${pill}`);
+    if (frames.at(-1).update !== update)
+      problems.push(`${label}: inline update control was ${frames.at(-1).update}, expected ${update}`);
     if (down.length) problems.push(`${label}: the reply moved down ${JSON.stringify(down.map((step) => step.line))}`);
     if (!scrollAt && !frames.every((frame) => frame.following)) problems.push(`${label}: follow was lost`);
+    // Clicking the visible footer pill or inline update control reveals all shell-made files on demand.
+    if (pill) {
+      await p.act(() => document.querySelector('.turn-changes-footer-pill')?.click());
+      const revealed = await p.run(lineProbe, 'Zanzibar');
+      if (revealed.cards !== 1 || revealed.pill !== null) {
+        problems.push(`${label}: clicking footer pill did not reveal the changes card (${JSON.stringify(revealed)})`);
+      }
+    } else if (update) {
+      await p.act(() => document.querySelector('.turn-changes-update')?.click());
+      const revealed = await p.run(lineProbe, 'Zanzibar');
+      if (!revealed.drawn.includes('files 2') || revealed.update !== null) {
+        problems.push(`${label}: clicking inline update control did not reveal extra files (${JSON.stringify(revealed)})`);
+      }
+    }
+  }
+  assert.deepEqual(problems, []);
+});
+
+test('a followed turn carrying turnEnd.changes with shell-made files draws complete on frame 1 with zero height change and core undoability', async (t) => {
+  const cases = [
+    {
+      label: 'shell-only sealed turn (view-only, not undoable)',
+      writes: [],
+      read: [
+        { path: 'build/out.js', status: 'A', outsideTools: true },
+        { path: 'src/gen.ts', status: 'M', outsideTools: true },
+      ],
+      reply: 'Zanzibar: ran the code generator. The last words.',
+      end: 'files 2',
+      wantUndoDisabled: true,
+      wantFileUndoDisabled: [true, true],
+    },
+    {
+      label: 'mixed preview + file edit + shell-made file (shell-made does not block turn Undo)',
+      writes: ['src/page.html', 'src/app.ts'],
+      read: [
+        { path: 'build/out.js', status: 'A', outsideTools: true },
+        'src/app.ts',
+        'src/page.html',
+      ],
+      reply: 'Zanzibar: updated [the page](src/page.html) and ran codegen. The last words.',
+      end: 'previews 1 files 2',
+      wantUndoDisabled: false,
+      wantFileUndoDisabled: [true, false],
+    },
+    {
+      label: 'mixed sealed turn with reader scrolled up before read answers',
+      writes: ['src/page.html', 'src/app.ts'],
+      read: [
+        { path: 'build/out.js', status: 'A', outsideTools: true },
+        'src/app.ts',
+        'src/page.html',
+      ],
+      reply: 'Zanzibar: updated [the page](src/page.html) and ran codegen. The last words.',
+      scrollAt: 4,
+      end: 'previews 1 files 2',
+      wantUndoDisabled: false,
+      wantFileUndoDisabled: [true, false],
+    },
+  ];
+  const problems = [];
+  for (const { label, writes, read, reply, scrollAt = 0, end, wantUndoDisabled, wantFileUndoDisabled } of cases) {
+    const p = await openSwitchPage(browser);
+    t.after(async () => {
+      const { errors } = p;
+      await p.page.close();
+      assert.deepEqual(errors, []);
+    });
+    await p.act(() => {
+      window.rig.core.seed('A', 30, { tools: 1 });
+      window.rig.ws.open(window.rig.ws.session('A'));
+    });
+    await p.act(
+      (writes, read, reply) => {
+        const { core } = window.rig;
+        core.prompt('A');
+        core.tool('A', 'A-s31', { name: 'shell', input: { command: 'npm run gen' } });
+        for (const [k, path] of writes.entries())
+          core.tool('A', `A-w31.${k}`, { name: 'write', input: { path, content: 'one\ntwo\n' } });
+        core.changes('A-u31', read);
+        core.holdReads();
+        core.stream('A', reply);
+      },
+      writes,
+      read,
+      reply
+    );
+    await p.run(
+      () =>
+        new Promise((done, fail) => {
+          const until = performance.now() + 8000;
+          const look = () => {
+            if (window.rig.rowText('pane-1', 'A:A-r31')?.includes('The last words.')) done();
+            else if (performance.now() > until) fail(new Error('the reply never showed its last words'));
+            else setTimeout(look, 50);
+          };
+          look();
+        })
+    );
+    await p.act(() => {});
+    const rest = await p.run(lineProbe, 'Zanzibar');
+    assert.equal(rest.following, true, `${label}: pane follows running turn`);
+    const frames = await settleFrames(p, { answerAt: 8, scrollAt, endChanges: true });
+    const arrived = frames.findIndex((frame) => frame.drawn !== '');
+    if (arrived < 0 || arrived > 1) problems.push(`${label}: drawn at frame ${arrived + 1}, expected frame 1-2`);
+    for (const [index, frame] of frames.entries()) {
+      const before = frames[index - 1]?.heights ?? {};
+      for (const [kind, height] of Object.entries(before)) {
+        if (frame.heights[kind] !== height)
+          problems.push(`${label}: ${kind} changed height ${height}px -> ${frame.heights[kind] ?? 'none'}`);
+      }
+      if (frame.pill !== null) problems.push(`${label}: unexpected footer pill at frame ${index + 1}`);
+      if (frame.update !== null) problems.push(`${label}: unexpected update button at frame ${index + 1}`);
+    }
+    const last = frames.at(-1).drawn.replace(/:\d+/g, '');
+    if (last !== end) problems.push(`${label}: ended with "${last}", expected "${end}"`);
+    const steps = frames.filter(
+      (frame, at) => frame.frame !== scrollAt && frame.line !== (at > 0 ? frames[at - 1].line : rest.line)
+    );
+    const down = steps.filter((step) => step.line > (frames[frames.indexOf(step) - 1]?.line ?? rest.line));
+    if (down.length) problems.push(`${label}: reply moved down ${JSON.stringify(down.map((step) => step.line))}`);
+    if (!scrollAt && !frames.every((frame) => frame.following)) problems.push(`${label}: follow was lost`);
+    const buttons = await p.run(() => {
+      const card = document.querySelector(
+        '.persistent-pane-surface:not([data-retained]):not([data-preparing]) .turn-changes-card'
+      );
+      return {
+        undoDisabled: card?.querySelector('.turn-changes-action')?.disabled ?? null,
+        fileUndoDisabled: [...(card?.querySelectorAll('.turn-changes-file .turn-review-revert') ?? [])].map(
+          (btn) => btn.disabled
+        ),
+      };
+    });
+    if (buttons.undoDisabled !== wantUndoDisabled)
+      problems.push(`${label}: turn Undo disabled=${buttons.undoDisabled}, expected ${wantUndoDisabled}`);
+    if (JSON.stringify(buttons.fileUndoDisabled) !== JSON.stringify(wantFileUndoDisabled))
+      problems.push(
+        `${label}: per-file Undo disabled=${JSON.stringify(buttons.fileUndoDisabled)}, expected ${JSON.stringify(wantFileUndoDisabled)}`
+      );
   }
   assert.deepEqual(problems, []);
 });
@@ -590,6 +767,210 @@ test("the island and the composer changing height never resize the transcript's 
   assert.deepEqual(problems, []);
 });
 
+/** How the painted dock top moved across `frames` from `start`: in one direction only, through how many positions
+ *  short of where it ended, and how far. */
+function dockMotion(frames, start) {
+  const tops = [start, ...frames.map((frame) => frame.dock)];
+  const end = tops.at(-1);
+  const steps = tops.slice(1).map((top, at) => top - tops[at]);
+  return {
+    distance: Math.round(end - start),
+    oneWay: !(steps.some((step) => step > 0.5) && steps.some((step) => step < -0.5)),
+    between: new Set(tops.filter((top) => Math.min(start, end) + 1 < top && top < Math.max(start, end) - 1)).size,
+  };
+}
+
+/** Painted frames, `source` acted in the first, until the island's slot reaches `until` (its presence, its motion
+ *  ended); a slot that never gets there fails the step instead of hanging. Both go to the page as source and read
+ *  what they are given alone. */
+async function paintUntil(p, label, until, source) {
+  const { frames, reached } = await p.run(
+    async (until, source) => {
+      const slot = () =>
+        (
+          document.querySelector('.persistent-pane-surface:not([data-retained]):not([data-preparing])') ?? document
+        ).querySelector('.composer-island-slot');
+      const done = () => new Function('slot', `return (${until})(slot)`)(slot());
+      const act = (rig) => (source ? new Function('rig', `return (${source})(rig)`)(rig) : null);
+      const frames = await window.__jitter.paint(2, act);
+      for (let round = 0; round < 500 && !done(); round += 1) frames.push(...(await window.__jitter.paint(2)));
+      return { frames, reached: done() };
+    },
+    until.toString(),
+    source?.toString()
+  );
+  assert.ok(reached, `${label}: the slot never got there`);
+  return frames;
+}
+
+/** A slot closed and still: no motion running or held at its start. */
+const closed = (slot) => slot.dataset.presence === 'closed' && slot.getAnimations().length === 0;
+
+test('the session panel taking the island’s place and giving it back lands the slot at once, and the tail only rides on the dock', async (t) => {
+  const { p } = await streamingPane(t);
+  const problems = [];
+  const pill = (slot) =>
+    slot.dataset.presence === 'open' &&
+    Boolean(slot.querySelector('.composer-island-seg')) &&
+    slot.getAnimations().length === 0;
+  await paintUntil(p, 'a shell runs', pill, (rig) => rig.core.shells('A', 1));
+  const rest = await p.run(() => window.__jitter.sample());
+  const steps = [
+    ['the panel opens', closed, (rig) => rig.panel('A')],
+    ['the panel closes', pill, (rig) => rig.panel('')],
+  ];
+  for (const [label, until, source] of steps) {
+    const start = await p.run(() => window.__jitter.sample());
+    const frames = await paintUntil(p, label, until, source);
+    const motion = dockMotion(frames, start.dock);
+    t.diagnostic(`${label}: ${JSON.stringify({ ...motion, frames: frames.length })}`);
+    judgeDockChange(t, label, frames, rest, problems);
+    if (Math.abs(motion.distance) < 8) problems.push(`${label}: the dock did not change height`);
+    const late = frames.findIndex((frame) => Math.abs(frame.dock - frames.at(-1).dock) <= 0.5);
+    if (late !== 0)
+      problems.push(`${label}: the dock reached its height ${late} frames late, through ${motion.between}`);
+  }
+  assert.deepEqual(problems, []);
+});
+
+test('answering an approval by its own button never moves the dock in a step, whatever the dock carries after it', async (t) => {
+  const problems = [];
+  // Sent to the page as source.
+  const pill = (slot) =>
+    slot.dataset.presence === 'open' &&
+    Boolean(slot.querySelector('.composer-island-seg')) &&
+    slot.getAnimations().length === 0;
+  const carded = (slot) =>
+    slot.dataset.presence === 'open' &&
+    Boolean(slot.querySelector('.composer-island-approval')) &&
+    slot.getAnimations().length === 0;
+  const entering = (slot) =>
+    Boolean(slot.querySelector('.composer-island-approval')) &&
+    slot.getAnimations().some((motion) => motion.playState === 'running' && motion.currentTime > 40);
+  const noticed = (slot) =>
+    !slot.querySelector('.composer-island-approval') &&
+    Boolean(slot.querySelector('.composer-island-flash')) &&
+    slot.getAnimations().length === 0;
+  const allow = () => {
+    window.__before = window.__jitter.sample();
+    const buttons = document.querySelectorAll(
+      '.persistent-pane-surface:not([data-retained]):not([data-preparing]) .composer-island-approval button'
+    );
+    [...buttons].find((button) => /just once/i.test(button.textContent)).click();
+  };
+  const draft = Array.from({ length: 30 }, (_, at) => `draft line ${at + 1}`).join('\n');
+  const cases = [
+    { label: 'a running job stays', job: true },
+    { label: 'its result notice alone stays' },
+    { label: 'a draft taller than a short card comes back', draft, short: true },
+    { label: 'answered during its entrance', job: true, early: true },
+  ];
+  for (const { label, job, draft: text, short, early } of cases) {
+    const { p, rest } = await streamingPane(t);
+    // A card of its buttons alone, shorter than the composer's five lines.
+    if (short)
+      await p.page.addStyleTag({
+        content: '.composer-island-approval .approval-prompt > :not(.approval-actions) { display: none !important; }',
+      });
+    if (job) await paintUntil(p, `${label}: a shell runs`, pill, (rig) => rig.core.shells('A', 1));
+    if (text) {
+      await p.run((text) => {
+        const field = document.querySelector(
+          '.persistent-pane-surface:not([data-retained]):not([data-preparing]) form.composer textarea'
+        );
+        field.focus();
+        document.execCommand('insertText', false, text);
+      }, text);
+    }
+    await paintUntil(p, `${label}: the card`, early ? entering : carded, (rig) => rig.core.ask('A', 'approval'));
+    const frames = await paintUntil(p, `${label}: answered`, noticed, allow);
+    const before = await p.run(() => window.__before);
+    const all = [before, ...frames];
+    // A change of what the dock carries lands where the dock is painted: the dock goes on only at the pace it had, or
+    // a motion's first few pixels.
+    for (let at = 1; at < all.length; at += 1) {
+      if (all[at].carried === all[at - 1].carried) continue;
+      const pace = at > 1 ? Math.abs(all[at - 1].dock - all[at - 2].dock) : 0;
+      const step = Math.abs(all[at].dock - all[at - 1].dock);
+      if (step > pace + 4)
+        problems.push(`${label}: the dock stepped ${Math.round(step)}px as it came to carry ${all[at].carried}`);
+    }
+    const motion = dockMotion(frames, before.dock);
+    t.diagnostic(`${label}: ${JSON.stringify({ ...motion, from: before.carried, to: frames.at(-1).carried })}`);
+    judgeDockChange(t, label, frames, rest, problems);
+    if (Math.abs(motion.distance) >= 8 && motion.between < 1)
+      problems.push(`${label}: the dock moved ${motion.distance}px through ${motion.between} positions`);
+    if (text && motion.distance >= 0) problems.push(`${label}: the draft came back no taller than the card`);
+  }
+  assert.deepEqual(problems, []);
+});
+
+test('an approval card taking the composer’s place, answered, and its slot closing move the dock once and continuously, and the tail only rides on it', async (t) => {
+  const { p, rest } = await streamingPane(t);
+  const problems = [];
+  // The island's collapse grace runs on a clock the test holds: a timer of its length waits until released.
+  await p.run((grace) => {
+    const set = window.setTimeout.bind(window);
+    const clear = window.clearTimeout.bind(window);
+    const held = new Map();
+    let next = -1;
+    window.__grace = {
+      hold: false,
+      release() {
+        const due = [...held.values()];
+        held.clear();
+        for (const fire of due) fire();
+      },
+    };
+    window.setTimeout = (fire, ms, ...args) => {
+      if (!window.__grace.hold || ms !== grace) return set(fire, ms, ...args);
+      held.set(next, () => fire(...args));
+      return next--;
+    };
+    window.clearTimeout = (id) => {
+      if (!held.delete(id)) clear(id);
+    };
+  }, ISLAND_COLLAPSE_GRACE_MS);
+  const paint = (label, until, source) => paintUntil(p, label, until, source);
+  const carded = (slot) =>
+    slot.dataset.presence === 'open' &&
+    Boolean(slot.querySelector('.approval-prompt, .approval-card')) &&
+    slot.getAnimations().length === 0;
+  const graced = (slot) => slot.dataset.presence === 'grace';
+  const judge = (label, frames, start, { moves }) => {
+    const motion = dockMotion(frames, start);
+    t.diagnostic(`${label}: ${JSON.stringify(motion)}`);
+    judgeDockChange(t, label, frames, rest, problems);
+    if (!motion.oneWay) problems.push(`${label}: the dock moved one way and back`);
+    if (moves && Math.abs(motion.distance) < 8) problems.push(`${label}: the dock did not change height`);
+    if (moves && motion.between < 1) problems.push(`${label}: the dock jumped ${motion.distance}px in one step`);
+    if (!moves && Math.abs(motion.distance) > 0.5) problems.push(`${label}: the dock moved ${motion.distance}px`);
+    return frames.at(-1).dock;
+  };
+  const ask = (rig) => rig.core.ask('A', 'approval');
+  const answer = (rig) => rig.core.answer('A');
+  const release = () => window.__grace.release();
+  // The card arrives in the composer's place: the dock grows to the card.
+  let dock = judge('the card arrives', await paint('the card', carded, ask), rest.dock, { moves: true });
+  const asked = await p.run(() => window.__jitter.sample());
+  // Answered, the next card arrives within the grace (a Browser Use run, action after action): the dock keeps its height.
+  await p.run(() => {
+    window.__grace.hold = true;
+  });
+  const between = [...(await paint('answered', graced, answer)), ...(await paint('the next card', carded, ask))];
+  dock = judge('answered, then the next card', between, dock, { moves: false });
+  // Answered for good: the composer comes back and the slot closes once its grace is over, the dock changing once.
+  const closing = [...(await paint('answered', graced, answer)), ...(await paint('closed', closed, release))];
+  await p.run(() => {
+    window.__grace.hold = false;
+    window.__grace.release();
+  });
+  dock = judge('answered, and the slot closes', closing, dock, { moves: true });
+  if (Math.abs(dock - rest.dock) > 0.5) problems.push(`the dock came back at ${dock}, not ${rest.dock}`);
+  if (Math.abs(asked.dock - rest.dock) < 8) problems.push('the card took no more room than the composer');
+  assert.deepEqual(problems, []);
+});
+
 test('rows that arrive while the turn runs are written at their size: the spacer is not corrected after them', async (t) => {
   const { p } = await streamingPane(t);
   let corrections = 0;
@@ -609,7 +990,7 @@ test('rows that arrive while the turn runs are written at their size: the spacer
   assert.equal(corrections, 0, 'a new row was first written at a size it does not have');
 });
 
-test('follow lets go only when the reader scrolls away: not for a one-pixel wheel tick, a click, or a press on the padding', async (t) => {
+test('follow lets go when the reader scrolls away or a selection collapses above the end: not for a one-pixel wheel tick, a click, or a press on the padding', async (t) => {
   const { p } = await streamingPane(t);
   const problems = [];
   let streamed = 0;
@@ -692,9 +1073,12 @@ test('follow lets go only when the reader scrolls away: not for a one-pixel whee
   if (outOfStep > 0) problems.push(`follow and the jump control disagree in ${outOfStep} frames of a held selection`);
   if (held.at(-1).following || !(held.at(-1).end > 1)) problems.push('a held selection kept the end');
   await p.run(() => document.getSelection().removeAllRanges());
-  const released = (await streamOn(2)).at(-1);
-  if (!released.following || Math.abs(released.end) > 1)
-    problems.push('the collapsed selection did not give the end back');
+  // The collapse leaves the view where it is, follow off; the reader comes back by the jump control.
+  const released = await streamOn(2);
+  t.diagnostic(`a selection collapsed: ${JSON.stringify(released.at(-1))}`);
+  if (released.some((frame) => frame.top !== held.at(-1).top)) problems.push('the collapsed selection moved the view');
+  if (released.some((frame) => frame.following)) problems.push('the collapsed selection gave the end back');
+  if (!released.at(-1).jump) problems.push('no jump control after the collapsed selection');
   await rearm();
 
   // A press on the transcript's own padding (the room it gives a session rail beside it) held while the approval

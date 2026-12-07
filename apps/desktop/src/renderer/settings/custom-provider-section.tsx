@@ -24,7 +24,14 @@ import {
 import { type CustomModel, CustomProviderModelsList } from './custom-provider-models-list';
 import { pairRecord, pairRows, type PairRow } from './pair-list-rows';
 import { parseRequestBody, RequestBodyField, requestBodyText, RequestOptionsSection } from './custom-request-options';
-import { errorMessageText } from '../ErrorNotice';
+import {
+  ErrorNotice,
+  errorMessageText,
+  errorWording,
+  type ScreenNotice,
+  screenNoticeProps,
+  WordedError,
+} from '../ErrorNotice';
 import { requestOpenNetworkProxy } from './network-proxy-settings';
 
 export const CUSTOM_PROTOCOLS = [
@@ -114,11 +121,16 @@ function friendlyMessage(raw: string): string {
     return t('Could not connect to the server. Check the URL and that the server is running.');
   }
   if (/\bunknown custom provider\b/i.test(message)) return t('This custom provider was deleted.');
-  return message;
+  return '';
 }
 
-function failure(reason: unknown): string {
-  return friendlyMessage(errorMessageText(reason));
+function failure(reason: unknown): ScreenNotice {
+  if (reason instanceof WordedError) return reason.message;
+  const raw = errorMessageText(reason);
+  const friendly = friendlyMessage(raw);
+  if (friendly) return { summary: friendly, error: reason };
+  const own = stripProviderTag(raw);
+  return own && !errorWording(reason) ? own : { error: reason };
 }
 
 // A timeout or a refused connection: the network, which the proxy setting may be the cause of.
@@ -186,10 +198,10 @@ function customProviderInput({
   }
   const loopback = url !== null && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
   if (!url || (url.protocol !== 'https:' && !(url.protocol === 'http:' && loopback))) {
-    throw new Error(t('Base URL must use HTTPS (HTTP is allowed only for localhost).'));
+    throw new WordedError(t('Base URL must use HTTPS (HTTP is allowed only for localhost).'));
   }
   const blockedHeader = blockedAuthHeader(headers);
-  if (blockedHeader) throw new Error(blockedHeaderMessage(blockedHeader));
+  if (blockedHeader) throw new WordedError(blockedHeaderMessage(blockedHeader));
   const headerValues = pairRecord(headers, t('HTTP headers'));
   // Every visible manual model is submitted as a v2 manual override (the
   // user can remove any); none means automatic discovery.
@@ -209,14 +221,14 @@ function customProviderInput({
     input.headers = headerValues;
   }
   const request = parseRequestBody(requestText);
-  if (request.error) throw new Error(request.error);
+  if (request.error) throw new WordedError(request.error);
   // Same as headers: {} clears a stored object.
   if (Object.keys(request.value).length || Object.keys(record(provider?.requestBody)).length) {
     input.requestBody = request.value;
   }
   if (!keyless && envMode) {
     if (!envValid) {
-      throw new Error(
+      throw new WordedError(
         t('Enter a valid environment variable name (letters, digits and underscores; it cannot start with a digit).')
       );
     }
@@ -233,7 +245,7 @@ function customProviderInput({
 }
 
 // Guidance comes only from the backend's explicit discovery error kind.
-function discoveryFailure(error: RecordValue): string {
+function discoveryFailure(error: RecordValue): ScreenNotice {
   switch (error.kind) {
     case 'unavailable':
       return t(
@@ -257,9 +269,8 @@ function discoveryFailure(error: RecordValue): string {
       }
       const raw = String(error.message || '');
       const friendly = friendlyMessage(raw);
-      // A recognized failure already reads as a full sentence.
-      if (friendly !== stripProviderTag(raw)) return friendly;
-      return t('Model discovery failed: {{message}}. Check your connection and retry.', { message: friendly });
+      if (friendly) return { summary: friendly, error: raw };
+      return { failed: t('Model discovery failed. Check your connection and retry.'), error: raw };
     }
   }
 }
@@ -295,12 +306,12 @@ function useCustomProviderConnection({
   onSaved(): void;
 }) {
   const [working, setWorking] = useState<'' | 'test' | 'save'>('');
-  const [testResult, setTestResult] = useState<{ ok: boolean; message: string } | null>(null);
-  const [saveError, setSaveError] = useState('');
+  const [testResult, setTestResult] = useState<{ ok: boolean; message: ScreenNotice } | null>(null);
+  const [saveError, setSaveError] = useState<ScreenNotice>('');
   // The last failure was a timeout or refusal: offer the proxy setting.
   const [proxyHint, setProxyHint] = useState(false);
   // Discovery errors come from discoverCustomProviderModels (Refresh models).
-  const [discoveryError, setDiscoveryError] = useState('');
+  const [discoveryError, setDiscoveryError] = useState<ScreenNotice>('');
   const attempt = useRef(0);
 
   const refreshModels = async () => {
@@ -349,6 +360,7 @@ function useCustomProviderConnection({
     const mine = ++attempt.current;
     setWorking('test');
     setTestResult(null);
+    setSaveError('');
     try {
       const result = record(
         await run('testCustomProvider', [buildInput()], `custom-test-${uid}`, false, true, 'throw')
@@ -385,6 +397,8 @@ function useCustomProviderConnection({
     const mine = ++attempt.current;
     setWorking('save');
     setSaveError('');
+    // Each attempt's outcome replaces the last one's: a failed test and the save failing the same way show one error.
+    setTestResult(null);
     try {
       precheck();
       const input = buildInput();
@@ -400,7 +414,7 @@ function useCustomProviderConnection({
         }
       }
       const saved = await run('saveCustomProvider', [input], `custom-save-${uid}`, true, true, 'throw');
-      if (!saved) throw new Error(t('Could not save the custom provider.'));
+      if (!saved) throw new WordedError(t('Could not save the custom provider.'));
       onSaved();
     } catch (reason) {
       if (attempt.current !== mine) return;
@@ -445,9 +459,9 @@ function CustomProviderOutcome({
 }: {
   onOpenProxy(): void;
   working: boolean;
-  discoveryError: string;
-  testResult: { ok: boolean; message: string } | null;
-  saveError: string;
+  discoveryError: ScreenNotice;
+  testResult: { ok: boolean; message: ScreenNotice } | null;
+  saveError: ScreenNotice;
   /** The failure was a timeout or refusal: link to Settings → System → Network proxy. */
   proxyHint: boolean;
 }) {
@@ -459,25 +473,17 @@ function CustomProviderOutcome({
           {t('Waiting for the service to list its models. This can take up to a minute; you can stop waiting.')}
         </p>
       )}
-      {discoveryError && (
-        <p className="settings-error" role="alert">
-          {discoveryError}
-        </p>
-      )}
+      {discoveryError && <ErrorNotice {...screenNoticeProps(discoveryError)} />}
       <div aria-live="polite">
-        {testResult && (
-          <p
-            className={testResult.ok ? 'settings-success' : 'settings-error'}
-            role={testResult.ok ? 'status' : 'alert'}
-          >
-            {testResult.message}
-          </p>
-        )}
-        {saveError && (
-          <p className="settings-error" role="alert">
-            {saveError}
-          </p>
-        )}
+        {testResult &&
+          (testResult.ok ? (
+            <p className="settings-success" role="status">
+              {typeof testResult.message === 'string' ? testResult.message : ''}
+            </p>
+          ) : (
+            <ErrorNotice {...screenNoticeProps(testResult.message)} />
+          ))}
+        {saveError && <ErrorNotice {...screenNoticeProps(saveError)} />}
         {failed && proxyHint && (
           <button type="button" className="network-proxy-link" onClick={onOpenProxy}>
             {t('Proxy settings')}
@@ -601,7 +607,7 @@ function CustomProviderForm({
       return;
     }
     await connection.save(() => {
-      if (!keyless && !envMode && !apiKey.trim() && needsKey) throw new Error(t('No API key'));
+      if (!keyless && !envMode && !apiKey.trim() && needsKey) throw new WordedError(t('No API key'));
     });
   };
 

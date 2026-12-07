@@ -339,10 +339,6 @@ export interface DesktopVisualizeEvent {
   openRequestId?: string;
   zoom?: VisualizeZoomInput;
   point?: { x: number; y: number };
-  /** Ctrl/Cmd went down (true) or up while a pane frame held focus, so the
-   *  panel's document saw no key event. Lets a document frame (the PDF
-   *  viewer) hand Ctrl+wheel to the panel (visualize.css). */
-  zoomModifier?: boolean;
 }
 
 /** Renderer → main: the user picked or closed a visualize tab, or stepped
@@ -366,6 +362,9 @@ export type DesktopVisualizeTabCommand =
    *  it failed, carrying the pane's issued `renderId` (the desktop window's
    *  or, on the remote command path, the remote one). */
   | { sessionId: string; tabId: string; action: 'render'; pane: number; renderId: string; error?: string }
+  /** The desktop panel's buffered pane frame(s) finished loading or swapping
+   *  for `revision`: main can capture the shown tab without scraping the DOM. */
+  | { sessionId: string; tabId: string; action: 'ready'; revision: number }
   /** A paired device's page frame refused a request to the outside network
    *  (its CSP stands in for the desktop's session filter): `url` is the refused
    *  address, `resource` what asked for it (an Electron `resourceType`). It is
@@ -485,10 +484,6 @@ export const REMOTE_VISUALIZE_LANE = 'visualize';
  *  screen. A paired device's shim reports it to the desktop. */
 export const VISUALIZE_PANELS_EVENT = 'mixdog:visualize-panels';
 
-/** Largest page file a remote client builds into a document; the host gives
- *  no content identity (no client cache) to a larger one. */
-export const REMOTE_PAGE_MAX_BYTES = 4 * 1024 * 1024;
-
 /** `visualizePaneFile`: what a remote pane loads (`rel` is relative to the
  *  pane's root; page assets resolve against it). */
 export interface VisualizeRemotePaneFile {
@@ -505,6 +500,12 @@ export interface VisualizeRemotePaneFile {
   mediaAssetId?: string;
 }
 
+/** One sibling resource of a remote HTML page that could not be delivered. */
+export interface VisualizeResourceFailure {
+  reference: string;
+  reason: string;
+}
+
 /** A remote pane ready to draw: a blob or media-lane URL, or a
  *  self-contained page. */
 export interface VisualizePaneSource {
@@ -515,6 +516,8 @@ export interface VisualizePaneSource {
   page?: string;
   /** A page's host content identity (see VisualizeRemotePaneFile). */
   contentId?: string;
+  /** Sibling resources that failed during page assembly (never dropped silently). */
+  resourceFailures?: VisualizeResourceFailure[];
   /** Serves the page's own `fetch`/XHR of a project file (`reference` as the
    *  page wrote it, resolved against `page`); rejects anything else. */
   fetch?(reference: string): Promise<{ bytes: Uint8Array; mime: string }>;

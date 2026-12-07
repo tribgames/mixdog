@@ -1,5 +1,7 @@
 import type { BrowserCookie, BrowserCookieJar } from './cookie-jar';
-import { cookieHost, signOutCookieMatcher, validSignOutSite } from './cookie-sign-out-scopes';
+import { cookieHost, signOutCookieMatcher } from './cookie-sign-out-scopes';
+
+export { normalizeSignedInSite } from './signed-in-site-name';
 
 export interface BrowserSignedInSite {
   site: string;
@@ -27,15 +29,6 @@ export function signedInSites(cookies: readonly BrowserCookie[]): BrowserSignedI
   return sites
     .map((site) => ({ site, cookies: cookies.filter((cookie) => within(hostOf(cookie), site)).length }))
     .sort((a, b) => b.cookies - a.cookies || a.site.localeCompare(b.site));
-}
-
-/** A site name from the renderer: a bare lowercase host, nothing else. */
-export function normalizeSignedInSite(value: unknown): string {
-  const site = typeof value === 'string' ? value.trim().toLowerCase() : '';
-  if (!validSignOutSite(site)) {
-    throw new TypeError('Signed-in site is invalid.');
-  }
-  return site;
 }
 
 export function createBrowserSignIns(host: {

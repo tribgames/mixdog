@@ -510,6 +510,7 @@ export const FilesRootPane = memo(function FilesRootPane({
   onReadyChange,
   onOpenFile,
   onRenameEntry,
+  onMoveEntry,
   showRootHeader = false,
   rootLabel,
   headerSlot,
@@ -528,6 +529,9 @@ export const FilesRootPane = memo(function FilesRootPane({
   /** Workspace-aware rename: open tabs follow the entry to its new name.
    *  Without it the pane renames on disk only. */
   onRenameEntry?(projectPath: string, relPath: string, newName: string): Promise<void>;
+  /** Workspace-aware move: open tabs follow the entry to its new location.
+   *  Without it the pane moves on disk only. */
+  onMoveEntry?(projectPath: string, relPath: string, targetDirRel: string): Promise<void>;
   showRootHeader?: boolean;
   rootLabel?: string;
   headerSlot?: HTMLElement | null;
@@ -780,6 +784,7 @@ export const FilesRootPane = memo(function FilesRootPane({
       rels: ops,
       targetDirRel,
       copy,
+      moveEntry: onMoveEntry,
     });
     // A cut is consumed by its paste; entries that could not move stay cut so
     // the next paste retries exactly them.
@@ -814,6 +819,7 @@ export const FilesRootPane = memo(function FilesRootPane({
       rels,
       targetDirRel,
       copy,
+      moveEntry: onMoveEntry,
     });
     settleTransfer(targetDirRel, rels);
     // Whatever failed to land stays selected where it still is.

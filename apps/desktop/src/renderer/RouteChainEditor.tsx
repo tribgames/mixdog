@@ -34,6 +34,7 @@ export function RouteChainEditor({
   models,
   disabled,
   composerParity,
+  ignoreSavedEffort = false,
   label,
   fallbacks: allowFallbacks = true,
   providerNames,
@@ -45,6 +46,7 @@ export function RouteChainEditor({
   providerNames?: Record<string, string>;
   disabled: boolean;
   composerParity: boolean;
+  ignoreSavedEffort?: boolean;
   label: string;
   /** false for single-model routes: no fallback UI, and the saved value is a plain selection. */
   fallbacks?: boolean;
@@ -144,6 +146,7 @@ export function RouteChainEditor({
               ariaLabel={`${label} ${index + 1}`}
               disabled={disabled}
               composerParity={composerParity}
+              ignoreSavedEffort={ignoreSavedEffort}
               providerNames={providerNames}
               // One model may sit on two rows (API key and subscription).
               providerLabel

@@ -1,10 +1,10 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import { errorMessageText } from './ErrorNotice';
-import { t } from './i18n';
+import { t, uiFormatLocale } from './i18n';
 import { RendererLruCache } from './renderer-lru-cache';
 import { registerIdleReclaim } from './idle-reclaim';
 import type { DesktopCapability } from '../shared/contract-capabilities';
-import type { TranscriptItem } from './desktop-types';
+import type { TranscriptItem, TurnEndChanges } from './desktop-types';
 import { summarizeSessionTranscriptReview } from './turn-review-model';
 import { isAbsolutePath } from './session-diff-model';
 import type { TranscriptRowModel } from './transcript-rows';
@@ -21,7 +21,7 @@ export type TurnChangesFile = {
   binary?: boolean;
   /** The runtime dropped this file's patch for size. */
   patchOmitted?: true;
-  state: 'applied' | 'reverted';
+  state: 'applied' | 'reverted' | 'unknown';
   revertable: boolean;
   reason?: string;
   /** The record kept no counts for this file; the transcript may complete them. */
@@ -31,6 +31,41 @@ export type TurnChangesFile = {
   ignored?: true;
   /** The file lies outside the turn's recorded root. */
   outside?: true;
+  /** Changed during the turn outside file tools (e.g. a shell command); undone with the turn when `revertable`. */
+  outsideTools?: true;
+};
+/** What turn undo never restores (the core's `NotCoveredScope`). */
+export type NotCoveredScope =
+  | 'ignored_files'
+  | 'untracked_over_limit'
+  | 'non_git_folders'
+  | 'nested_repositories_and_submodules'
+  | 'special_files_and_metadata_only_contents'
+  | 'background_changes_after_seal'
+  | 'git_directory';
+/** One path's outcome of an undo or reapply (the core's `TurnUndoPathStatus`). */
+export type TurnUndoPathStatus =
+  | 'restored_in_place'
+  | 'already_in_target_state'
+  | 'left_untouched_changed_after_turn'
+  | 'left_untouched_conflict'
+  | 'left_untouched_over_budget'
+  | 'not_captured';
+type TurnUndoOutcome = {
+  path: string;
+  oldPath?: string;
+  status: TurnUndoPathStatus;
+  exactness?: string;
+  earlierVersionAvailable?: true;
+  earlierBlobId?: string;
+  detail?: string;
+  excludedReason?: string;
+};
+/** What an undo or reapply did (the core's `TurnUndoResult`). */
+export type TurnUndoResult = {
+  status: 'complete' | 'partial' | 'unchanged';
+  outcomes: TurnUndoOutcome[];
+  notCoveredScopes: NotCoveredScope[];
 };
 export type TurnChangesReply = {
   status: 'ready' | 'pending' | 'none' | 'missing';
@@ -42,6 +77,9 @@ export type TurnChangesReply = {
   canUndo: boolean;
   canReapply: boolean;
   reason?: string;
+  notCoveredScopes?: NotCoveredScope[];
+  /** Only on a `revertTurnChanges` / `reapplyTurnChanges` reply. */
+  undoResult?: TurnUndoResult;
 };
 /** Where a turn's card sits: the checkpoint, the last turndone that closed it
  *  (a newer one means the runtime may hold a newer change set), and whether
@@ -55,6 +93,8 @@ export type TurnChangesRef = {
   reclosed?: boolean;
   /** The turn was compacted out of model context: the card stays mounted with Undo/Reapply disabled. */
   archived?: boolean;
+  /** Sealed changed-file list carried on `turndone` so cards paint complete at turn end without waiting on a read. */
+  changes?: TurnEndChanges;
 };
 
 /** A card is held back while its turn runs only when it is new with the transcript's last end: one that stood on an
@@ -95,7 +135,75 @@ export function normalizeChangePath(path: string): string {
     .replace(/^\.\//, '');
 }
 
-function decodeTurnChangesReply(value: unknown): TurnChangesReply | null {
+const NOT_COVERED_SCOPES: ReadonlySet<string> = new Set<NotCoveredScope>([
+  'ignored_files',
+  'untracked_over_limit',
+  'non_git_folders',
+  'nested_repositories_and_submodules',
+  'special_files_and_metadata_only_contents',
+  'background_changes_after_seal',
+  'git_directory',
+]);
+const UNDO_PATH_STATUSES: ReadonlySet<string> = new Set<TurnUndoPathStatus>([
+  'restored_in_place',
+  'already_in_target_state',
+  'left_untouched_changed_after_turn',
+  'left_untouched_conflict',
+  'left_untouched_over_budget',
+  'not_captured',
+]);
+const UNDO_SUMMARY_STATUSES: ReadonlySet<string> = new Set(['complete', 'partial', 'unchanged']);
+
+function optionalText(value: unknown): string | undefined {
+  return typeof value === 'string' && value ? value : undefined;
+}
+
+function decodeNotCoveredScopes(value: unknown): NotCoveredScope[] {
+  if (!Array.isArray(value)) return [];
+  const scopes = value.filter(
+    (scope): scope is NotCoveredScope => typeof scope === 'string' && NOT_COVERED_SCOPES.has(scope)
+  );
+  return [...new Set(scopes)];
+}
+
+function decodeUndoOutcome(entry: unknown): TurnUndoOutcome[] {
+  if (!entry || typeof entry !== 'object') return [];
+  const record = entry as Record<string, unknown>;
+  const path = normalizeChangePath(String(record.path || ''));
+  const status = String(record.status || '');
+  if (!path || !UNDO_PATH_STATUSES.has(status)) return [];
+  const oldPath = optionalText(record.oldPath);
+  const exactness = optionalText(record.exactness);
+  const earlierBlobId = optionalText(record.earlierBlobId);
+  const detail = optionalText(record.detail);
+  const excludedReason = optionalText(record.excludedReason);
+  return [
+    {
+      path,
+      ...(oldPath ? { oldPath: normalizeChangePath(oldPath) } : {}),
+      status: status as TurnUndoPathStatus,
+      ...(exactness ? { exactness } : {}),
+      ...(record.earlierVersionAvailable === true ? { earlierVersionAvailable: true as const } : {}),
+      ...(earlierBlobId ? { earlierBlobId } : {}),
+      ...(detail ? { detail } : {}),
+      ...(excludedReason ? { excludedReason } : {}),
+    },
+  ];
+}
+
+function decodeUndoResult(value: unknown): TurnUndoResult | undefined {
+  if (!value || typeof value !== 'object') return undefined;
+  const record = value as Record<string, unknown>;
+  const status = String(record.status || '');
+  if (!UNDO_SUMMARY_STATUSES.has(status)) return undefined;
+  return {
+    status: status as TurnUndoResult['status'],
+    outcomes: (Array.isArray(record.outcomes) ? record.outcomes : []).flatMap(decodeUndoOutcome),
+    notCoveredScopes: decodeNotCoveredScopes(record.notCoveredScopes),
+  };
+}
+
+export function decodeTurnChangesReply(value: unknown): TurnChangesReply | null {
   if (!value || typeof value !== 'object') return null;
   const record = value as Record<string, unknown>;
   const status = String(record.status || '');
@@ -118,12 +226,14 @@ function decodeTurnChangesReply(value: unknown): TurnChangesReply | null {
         ...(file.unmeasured === true ? { unmeasured: true } : {}),
         ...(file.ignored === true ? { ignored: true as const } : {}),
         ...(file.outside === true ? { outside: true as const } : {}),
-        state: file.state === 'reverted' ? 'reverted' : 'applied',
+        ...(file.outsideTools === true ? { outsideTools: true as const } : {}),
+        state: file.state === 'reverted' ? 'reverted' : file.state === 'unknown' ? 'unknown' : 'applied',
         revertable: file.revertable === true,
         ...(typeof file.reason === 'string' && file.reason ? { reason: file.reason } : {}),
       },
     ];
   });
+  const undoResult = decodeUndoResult(record.undoResult);
   return {
     status: status as TurnChangesReply['status'],
     checkpointId: String(record.checkpointId || ''),
@@ -134,7 +244,207 @@ function decodeTurnChangesReply(value: unknown): TurnChangesReply | null {
     canUndo: record.canUndo === true,
     canReapply: record.canReapply === true,
     ...(typeof record.reason === 'string' && record.reason ? { reason: record.reason } : {}),
+    ...(Array.isArray(record.notCoveredScopes)
+      ? { notCoveredScopes: decodeNotCoveredScopes(record.notCoveredScopes) }
+      : {}),
+    ...(undoResult ? { undoResult } : {}),
   };
+}
+
+/** Builds a ready reply from the sealed changed-file list carried on `turndone`.
+ *  Includes shell-made changes in canonical core order so frame 1 matches `getTurnChanges`. */
+export function decodeTurnEndChanges(
+  checkpointId: string,
+  changes: TurnEndChanges,
+  fallbackRoot: string
+): TurnChangesReply {
+  const rawFiles = Array.isArray(changes.files) ? changes.files : [];
+  const files: TurnChangesFile[] = [];
+  for (const entry of rawFiles) {
+    if (!entry || typeof entry !== 'object') continue;
+    const path = normalizeChangePath(String(entry.path || ''));
+    if (!path) continue;
+    const fileStatus = String(entry.status || 'M').toUpperCase();
+    const state: TurnChangesFile['state'] =
+      entry.state === 'reverted' ? 'reverted' : entry.state === 'applied' ? 'applied' : 'unknown';
+    files.push({
+      path,
+      ...(typeof entry.oldPath === 'string' && entry.oldPath ? { oldPath: normalizeChangePath(entry.oldPath) } : {}),
+      status: (FILE_STATUSES.has(fileStatus) ? fileStatus : 'M') as TurnChangesFile['status'],
+      additions: count(entry.additions),
+      deletions: count(entry.deletions),
+      ...(entry.binary === true ? { binary: true } : {}),
+      ...(entry.unmeasured === true ? { unmeasured: true } : {}),
+      ...(entry.ignored === true ? { ignored: true as const } : {}),
+      ...(entry.outside === true ? { outside: true as const } : {}),
+      ...(entry.outsideTools === true ? { outsideTools: true as const } : {}),
+      state,
+      revertable: false,
+      ...(typeof entry.reason === 'string' && entry.reason ? { reason: entry.reason } : {}),
+    });
+  }
+  const root = typeof changes.root === 'string' && changes.root ? changes.root : fallbackRoot;
+  return { status: 'ready', checkpointId, revision: 0, root, files, canUndo: false, canReapply: false };
+}
+
+/** What the card says after an undo or reapply: the outcome, the files left as they were and why (the core's own
+ *  `detail` beside a reason it gave no code for), a failed snapshot of the turn that the headline does not already
+ *  name, and what undo never covers ('' for a complete one, or when the core named nothing). */
+export type TurnUndoSummary = {
+  tone: 'done' | 'warn';
+  text: string;
+  leftAlone: { path: string; reason: string; detail?: string }[];
+  snapshotFailed: string;
+  notCovered: string;
+};
+
+function formatList(items: readonly string[]): string {
+  return new Intl.ListFormat(uiFormatLocale(), { type: 'unit', style: 'short' }).format(items);
+}
+
+function excludedReasonLabel(reason: string | undefined): string {
+  switch (reason) {
+    case 'over_size_limit':
+      return t('over the 2 MiB file limit');
+    case 'ignored_rule_changed':
+      return t('ignore rules changed during the turn');
+    case 'unreadable':
+      return t('unreadable at the time');
+    case 'scan_failed':
+      return t('the scan failed');
+    case 'capture_interrupted':
+      return t('interrupted');
+    case 'budget_exceeded':
+      return t('over the undo storage limit');
+    case 'unsafe_path':
+      return t('unsafe path or nested repository');
+    case 'non_regular_file':
+      return t('not a regular file');
+    default:
+      return '';
+  }
+}
+
+function leftAloneReason(status: TurnUndoPathStatus, reapply: boolean): string {
+  switch (status) {
+    case 'left_untouched_changed_after_turn':
+      return reapply ? t('changed after the undo') : t('changed after this turn');
+    case 'left_untouched_conflict':
+      return t('conflicts with a later change');
+    case 'left_untouched_over_budget':
+      return t('too large to keep for undo');
+    case 'not_captured':
+      return t('not captured');
+    default:
+      return '';
+  }
+}
+
+function notCoveredLabel(scope: NotCoveredScope): string {
+  switch (scope) {
+    case 'ignored_files':
+      return t('ignored files');
+    case 'untracked_over_limit':
+      return t('new files over 2 MiB');
+    case 'non_git_folders':
+      return t('non-Git folders');
+    case 'nested_repositories_and_submodules':
+      return t('nested repositories');
+    case 'special_files_and_metadata_only_contents':
+      return t('special files');
+    case 'background_changes_after_seal':
+      return t('changes after the turn ended');
+    case 'git_directory':
+      return t('the .git folder');
+  }
+}
+
+function summaryText(
+  status: 'partial' | 'unchanged',
+  reapply: boolean,
+  left: number,
+  settled: boolean,
+  snapshotReason: string
+): string {
+  if (left === 0 && snapshotReason) {
+    const reason = { reason: snapshotReason };
+    if (status === 'partial') {
+      return reapply
+        ? t('Partly reapplied · this turn’s snapshot failed: {{reason}}', reason)
+        : t('Partly undone · this turn’s snapshot failed: {{reason}}', reason);
+    }
+    return reapply
+      ? t('Nothing reapplied · this turn’s snapshot failed: {{reason}}', reason)
+      : t('Nothing undone · this turn’s snapshot failed: {{reason}}', reason);
+  }
+  if (status === 'partial') {
+    if (left === 0) return reapply ? t('Partly reapplied') : t('Partly undone');
+    return reapply
+      ? t('Partly reapplied · {{count}} files left alone', { count: left })
+      : t('Partly undone · {{count}} files left alone', { count: left });
+  }
+  if (left > 0) {
+    return reapply
+      ? t('Nothing reapplied · {{count}} files left alone', { count: left })
+      : t('Nothing undone · {{count}} files left alone', { count: left });
+  }
+  if (settled) {
+    return reapply
+      ? t('Nothing reapplied · the files already had these changes')
+      : t('Nothing undone · the files were already undone');
+  }
+  return reapply ? t('Nothing reapplied') : t('Nothing undone');
+}
+
+/** The card's account of an undo or reapply reply. `success` is the action's own line for a complete one; a reply
+ *  without `undoResult` (an older core) reads as complete, as it did before. */
+export function turnUndoSummary(reply: TurnChangesReply, reapply: boolean, success: string): TurnUndoSummary {
+  const result = reply.undoResult;
+  if (!result || result.status === 'complete') {
+    return { tone: 'done', text: success, leftAlone: [], snapshotFailed: '', notCovered: '' };
+  }
+  const scopes = result.notCoveredScopes.length ? result.notCoveredScopes : (reply.notCoveredScopes ?? []);
+  const notCovered = scopes.length
+    ? t('Not covered by undo: {{scopes}}', { scopes: formatList(scopes.map(notCoveredLabel)) })
+    : '';
+  // A turn whose snapshot failed answers with one not-captured outcome at its workspace root: no file of its own.
+  const rootId = fileIdentity(reply.root, reply.root);
+  const snapshot = result.outcomes.find(
+    (outcome) => outcome.status === 'not_captured' && fileIdentity(reply.root, outcome.path) === rootId
+  );
+  const snapshotReason = snapshot
+    ? excludedReasonLabel(snapshot.excludedReason) || snapshot.detail || t('not captured')
+    : '';
+  const leftAlone = result.outcomes.flatMap((outcome) => {
+    if (outcome === snapshot) return [];
+    const excluded = excludedReasonLabel(outcome.excludedReason);
+    const reason = excluded || leftAloneReason(outcome.status, reapply);
+    if (!reason) return [];
+    return [{ path: outcome.path, reason, ...(!excluded && outcome.detail ? { detail: outcome.detail } : {}) }];
+  });
+  const settled = result.outcomes.some((outcome) => outcome.status === 'already_in_target_state');
+  const text = summaryText(result.status, reapply, leftAlone.length, settled, snapshotReason);
+  const snapshotFailed =
+    snapshotReason && leftAlone.length > 0
+      ? t('This turn’s snapshot failed: {{reason}}', { reason: snapshotReason })
+      : '';
+  const tone = result.status === 'unchanged' && settled && leftAlone.length === 0 && !snapshot ? 'done' : 'warn';
+  return { tone, text, leftAlone, snapshotFailed, notCovered };
+}
+
+const TOAST_LISTED_FILES = 3;
+
+/** A toast's account of an undo or reapply: the headline, then the first files left alone with their reasons and how
+ *  many more. */
+export function turnUndoToastText(summary: TurnUndoSummary): string {
+  const listed = summary.leftAlone
+    .slice(0, TOAST_LISTED_FILES)
+    .map((entry) => t('{{file}} ({{reason}})', { file: entry.path, reason: entry.reason }));
+  const more = summary.leftAlone.length - listed.length;
+  if (more > 0) listed.push(t('{{count}} more files', { count: more }));
+  return listed.length
+    ? t('{{summary}}: {{files}}', { summary: summary.text, files: formatList(listed) })
+    : summary.text;
 }
 
 /** One turn's changes with their patch text: every file's, or only `file`'s
@@ -287,10 +597,18 @@ export function prefetchTurnChanges(sessionId: string, checkpointId: string, bou
  *  read it took, or null for none). The turn's preview card in the same view draws its previews from that same reply,
  *  so a file is never in both cards or in neither, and the two change together. Each view (a pane) has its own: two
  *  panes on one session each draw what their own reader was shown. */
+type PendingTurnChanges = {
+  label: string;
+  count: number;
+  previewCount: number;
+  reveal: () => void;
+};
+
 export type DrawnTurnChanges = ReturnType<typeof createDrawnTurnChanges>;
 
 export function createDrawnTurnChanges() {
   const drawn = new Map<string, { card: object; reply: TurnChangesReply | null }>();
+  const pending = new Map<string, { card: object; summary: PendingTurnChanges }>();
   const listeners = new Set<() => void>();
   const told = () => {
     for (const listener of listeners) listener();
@@ -308,13 +626,47 @@ export function createDrawnTurnChanges() {
     /** `card` no longer stands for (session, checkpoint); what another card noted since stays. */
     release(sessionId: string, checkpointId: string, card: object): void {
       const key = turnChangesKey(sessionId, checkpointId);
-      if (drawn.get(key)?.card !== card) return;
-      drawn.delete(key);
+      let changed = false;
+      if (drawn.get(key)?.card === card) {
+        drawn.delete(key);
+        changed = true;
+      }
+      if (pending.get(key)?.card === card) {
+        pending.delete(key);
+        changed = true;
+      }
+      if (changed) told();
+    },
+    /** `card` has a held read to offer inline in the turn's footer without resizing the row. */
+    notePending(sessionId: string, checkpointId: string, card: object, summary: PendingTurnChanges | null): void {
+      if (!sessionId || !checkpointId) return;
+      const key = turnChangesKey(sessionId, checkpointId);
+      const held = pending.get(key);
+      if (!summary) {
+        if (held?.card !== card) return;
+        pending.delete(key);
+        told();
+        return;
+      }
+      if (
+        held?.card === card &&
+        held.summary.label === summary.label &&
+        held.summary.count === summary.count &&
+        held.summary.previewCount === summary.previewCount
+      ) {
+        held.summary.reveal = summary.reveal;
+        return;
+      }
+      pending.set(key, { card, summary });
       told();
     },
     /** The reply drawn for (session, checkpoint); undefined while no card stands for it. */
     read(sessionId: string, checkpointId: string): TurnChangesReply | null | undefined {
       return drawn.get(turnChangesKey(sessionId, checkpointId))?.reply;
+    },
+    /** The inline footer summary for a held read when no card was drawn in view. */
+    readPending(sessionId: string, checkpointId: string): PendingTurnChanges | null {
+      return pending.get(turnChangesKey(sessionId, checkpointId))?.summary ?? null;
     },
     subscribe(listener: () => void): () => void {
       listeners.add(listener);
@@ -335,6 +687,16 @@ export function useDrawnTurnChanges(
   checkpointId: string
 ): TurnChangesReply | null | undefined {
   const read = () => drawn?.read(sessionId, checkpointId);
+  return useSyncExternalStore(drawn?.subscribe ?? NO_DRAWN_SUBSCRIPTION, read, read);
+}
+
+/** The inline footer summary for a held read on `(sessionId, checkpointId)` when no card was drawn in view. */
+export function usePendingTurnChanges(
+  drawn: DrawnTurnChanges | null,
+  sessionId: string,
+  checkpointId: string
+): PendingTurnChanges | null {
+  const read = () => (sessionId && checkpointId ? (drawn?.readPending(sessionId, checkpointId) ?? null) : null);
   return useSyncExternalStore(drawn?.subscribe ?? NO_DRAWN_SUBSCRIPTION, read, read);
 }
 
@@ -547,7 +909,7 @@ export function allChangesVisualized(
 /** Whether the file exists on disk in its current state. */
 function turnChangeFileExists(file: TurnChangesFile): boolean {
   if (file.status === 'D') return file.state === 'reverted';
-  if (file.status === 'A') return file.state === 'applied';
+  if (file.status === 'A') return file.state !== 'reverted';
   return true;
 }
 
@@ -566,6 +928,14 @@ export function turnChangeOpenPath(file: TurnChangesFile): string | null {
   if (!turnChangeFileExists(file)) return null;
   const path = file.state === 'reverted' && file.status === 'R' && file.oldPath ? file.oldPath : file.path;
   return isUnresolvedOutsideFile(file, path) ? null : path;
+}
+
+/** The path used to classify a file as a preview artifact: independent of
+ *  applied/reverted state so undoing a turn never flips card kind, while
+ *  excluding deletions and unresolved legacy outside-root records. */
+export function turnChangePreviewPath(file: TurnChangesFile): string | null {
+  if (file.status === 'D') return null;
+  return isUnresolvedOutsideFile(file, file.path) ? null : file.path;
 }
 
 /** What a turn's changes card lists, and so what the diff pane shows for that
@@ -589,6 +959,20 @@ function editsOf(item: TranscriptItem): TranscriptItem[] {
     .filter((member) => String(member.name || '').toLowerCase() === 'write')
     .map((member) => (!member.cwd && typeof item.cwd === 'string' && item.cwd ? { ...member, cwd: item.cwd } : member));
   return [...writes.reverse(), item];
+}
+
+function asciiLower(value: string): string {
+  return value.replace(/[A-Z]/g, (ch) => ch.toLowerCase());
+}
+
+/** Canonical locale-independent path order matching the core's `cmp_change_path`:
+ *  ASCII case-insensitive primary order with exact code-point tiebreaker. */
+function cmpChangePath(a: string, b: string): number {
+  const aKey = asciiLower(a);
+  const bKey = asciiLower(b);
+  if (aKey !== bKey) return aKey < bKey ? -1 : 1;
+  if (a !== b) return a < b ? -1 : 1;
+  return 0;
 }
 
 /** What a turn's own rows say it changed: the files its edit and write calls name, with the lines their diffs count,
@@ -634,11 +1018,12 @@ export function recordedTurnChanges(
       deletions: entry.deletions,
       ...(entry.binary ? { binary: true } : {}),
       ...(outside ? { outside: true as const } : {}),
-      state: 'applied',
+      state: 'unknown',
       revertable: false,
     });
   }
   if (files.length === 0) return null;
+  files.sort((a, b) => Number(Boolean(a.outside)) - Number(Boolean(b.outside)) || cmpChangePath(a.path, b.path));
   return { status: 'ready', checkpointId, revision: 0, root, files, canUndo: false, canReapply: false };
 }
 

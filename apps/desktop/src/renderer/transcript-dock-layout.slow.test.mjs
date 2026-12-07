@@ -148,7 +148,8 @@ const PAGE_PROBES = `
       composerBottom: document.querySelector('.composer').getBoundingClientRect().bottom,
       paneBottom: document.querySelector('.conversation').getBoundingClientRect().bottom,
       presence: slot?.getAttribute('data-presence') ?? null,
-      motion: slot?.hasAttribute('data-motion') ?? false,
+      // The slot's height motion, held at its start or running.
+      motion: (slot?.getAnimations().length ?? 0) > 0,
       viewportHeight: view.height,
       viewportBottom: view.bottom,
       // What shows of the viewport: its shell clips the part that runs on under the dock.
@@ -228,7 +229,7 @@ const PAGE_PROBES = `
         finish = {
           check() {
             const last = frames.slice(Math.max(from, frames.length - 6));
-            if (last.length < 6 || last[5].motion || last[5].presence === 'grace') return;
+            if (last.length < 6 || last[5].motion || last[5].presence === 'grace' || last[5].presence === 'closing') return;
             if (!last.every((frame) => frame.dockHeight === last[5].dockHeight &&
               frame.top === last[5].top && frame.gap === last[5].gap)) return;
             clearTimeout(timer);
@@ -256,8 +257,8 @@ async function geometry(page, key) {
 }
 
 /** Every bottom-chrome member growing, then shrinking back to an empty dock.
- *  Island changes set the slot's height in one step (ISLAND_MOTION), the last
- *  content leaving first holds it for the grace (ISLAND_GRACE). */
+ *  Island changes ease the slot's height (ISLAND_MOTION), the last content
+ *  leaving first holds it for the grace (ISLAND_GRACE). */
 const ISLAND_MOTION = 'island-motion';
 const ISLAND_GRACE = 'island-grace';
 /** A panel floating over the transcript: the dock keeps its height on every
@@ -327,15 +328,24 @@ async function framesOf(page, change, key) {
   return { before, after: painted.at(-1), frames: [...resized, ...painted], painted };
 }
 
-/** How the dock moved between its two resting heights: an island change
- *  paints no height in between, and the grace keeps the old height for
- *  ISLAND_COLLAPSE_GRACE_MS first. */
-function assertDockMotion(label, kind, { before, after, painted }) {
+/** How the dock moved between its two resting heights: an island change eases
+ *  it in one continuous motion toward the new height, painting heights in
+ *  between; under reduced motion it lands in one step. The grace keeps the old
+ *  height for ISLAND_COLLAPSE_GRACE_MS first. */
+function assertDockMotion(label, kind, instant, { before, after, painted }) {
   if (!kind || kind === ISLAND_OVERLAY) return;
   const between = painted.filter(
     (frame) => Math.abs(frame.dockHeight - before.dockHeight) >= 1 && Math.abs(frame.dockHeight - after.dockHeight) >= 1
   );
-  assert.equal(between.length, 0, `${label}: the slot moves the dock in one step`);
+  if (instant) assert.equal(between.length, 0, `${label}: reduced motion moves the dock in one step`);
+  // One in-between frame tells an ease from a step; how many a 200 ms ease paints is the machine's frame rate.
+  else assert.ok(between.length >= 1, `${label}: the slot eases the dock through painted frames (${between.length})`);
+  const direction = Math.sign(after.dockHeight - before.dockHeight);
+  const heights = [before, ...painted].map((frame) => frame.dockHeight);
+  assert.ok(
+    heights.every((height, at) => at === 0 || direction * (height - heights[at - 1]) >= -0.5),
+    `${label}: the dock only moves toward its new height: ${heights.join(' ')}`
+  );
   if (kind !== ISLAND_GRACE) return;
   const moved = painted.find((frame) => Math.abs(frame.dockHeight - before.dockHeight) >= 1);
   assert.ok(
@@ -364,11 +374,11 @@ function assertDockHeight(label, kind, before, after, frames) {
  *  of it ends where the dock starts, and the tail sits
  *  TRANSCRIPT_BOTTOM_SPACER (24px) above the dock on every resized and painted
  *  frame, through the slot's whole easing. */
-async function assertFollowedChange(page, label, change, kind) {
+async function assertFollowedChange(page, label, change, kind, instant = false) {
   const result = await framesOf(page, change);
   const { before, after, frames } = result;
   assertDockHeight(label, kind, before, after, frames);
-  assertDockMotion(label, kind, result);
+  assertDockMotion(label, kind, instant, result);
   for (const frame of frames) {
     assert.equal(frame.following, true, `${label}: still following`);
     assert.ok(
@@ -393,7 +403,7 @@ async function assertReadChange(page, label, change, key, kind) {
   const result = await framesOf(page, change, key);
   const { before, after, frames } = result;
   assertDockHeight(label, kind, before, after, frames);
-  assertDockMotion(label, kind, result);
+  assertDockMotion(label, kind, false, result);
   for (const frame of frames) {
     assert.equal(frame.following, false, `${label}: the reader stays detached`);
     assert.ok(
@@ -621,8 +631,8 @@ test('dock changes and delayed rich rows preserve real browser geometry', async 
     assert.ok(Math.abs(tail.gap - 24) < 0.5, 'following returns 24px above the dock');
     assert.ok(tail.jumpBottom <= tail.dockTop, 'the jump control stays inside the transcript');
 
-    // A fresh fixture following the tail: the first content opens the slot in
-    // one step and the tail lands above the grown dock on the resize frame.
+    // A fresh fixture following the tail: the first content eases the slot open
+    // and the tail rides 24px above the growing dock on every frame.
     await page.evaluate((session) => window.mountFixture(session), `fresh-${width}-${height}`);
     await settle(page);
     assert.ok(Math.abs((await geometry(page)).gap - 24) < 0.5, 'fresh fixture follows the tail');
@@ -694,7 +704,7 @@ test('dock changes and delayed rich rows preserve real browser geometry', async 
       await page.evaluate((session) => window.mountFixture(session), `reduced-${width}-${height}`);
       await settle(page);
       for (const [label, change, kind] of dockChanges(page).filter(([, , kind]) => kind)) {
-        await assertFollowedChange(page, `reduced motion: ${label}`, change, kind);
+        await assertFollowedChange(page, `reduced motion: ${label}`, change, kind, true);
       }
       assert.equal((await geometry(page)).slotHeight, 0, 'reduced motion: the emptied slot closes');
       await page.emulateMediaFeatures([]);

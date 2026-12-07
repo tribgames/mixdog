@@ -11,6 +11,7 @@ const renderer = process.env.MIXDOG_PROBE_CSS_ROOT || fileURLToPath(new URL('..'
     probed surfaces' own components import. */
 export async function appStyles() {
   const sheets = [
+    'font-faces.css',
     'styles.css',
     'desktop.css',
     'pane-layout.css',

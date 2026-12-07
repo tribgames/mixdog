@@ -14,6 +14,7 @@ export function readCardInput(input = {}, options = {}) {
     errorCount,
     callErrorCount,
     exitErrorCount,
+    unknownCount,
     count = 1,
     completedCount,
     startedAt = 0,
@@ -60,6 +61,7 @@ export function readCardInput(input = {}, options = {}) {
     failedCount: clampFailureCount(errorCount, groupCount, isError),
     callFailedCount: clampFailureCount(callErrorCount, groupCount, false),
     exitFailedCount: clampFailureCount(exitErrorCount, groupCount, false),
+    unknownCount: clampFailureCount(unknownCount, groupCount, false),
   };
 }
 

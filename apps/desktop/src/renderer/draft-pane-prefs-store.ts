@@ -6,11 +6,7 @@ import type {
 } from '../shared/contract';
 import type { RecordValue, Snapshot } from './desktop-types';
 import { record } from './record-utils';
-import {
-  effortAutoField,
-  needsLegacyAutoEffortConversion,
-  resolveEffortAuto,
-} from './route-auto-effort';
+import { effortAutoField, needsLegacyAutoEffortConversion, resolveEffortAuto } from './route-auto-effort';
 import { listPresetsShared } from './sidebar-reference-cache';
 import { asRecord } from './text-format';
 
@@ -71,6 +67,7 @@ export function leadRouteFrom(snapshotRoute: RecordValue, presets: unknown): Rec
     ? {
         ...(snapshotRoute.contextPercent === undefined ? {} : { contextPercent: snapshotRoute.contextPercent }),
         ...(snapshotRoute.contextTokens === undefined ? {} : { contextTokens: snapshotRoute.contextTokens }),
+        ...(!stored.effort && snapshotRoute.effort ? { effectiveEffort: snapshotRoute.effort } : {}),
       }
     : {};
   return { ...context, ...route, ...leadFallbacksOf(presets) };

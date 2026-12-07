@@ -3,12 +3,12 @@ import { useEffect, useRef, useState } from 'react';
 
 import { isSshConnectionWindow } from '../desktop-connection';
 import { t } from '../i18n';
-import { ErrorNotice, verificationUrlOf } from '../ErrorNotice';
+import { ErrorNotice, screenNoticeProps, verificationUrlOf } from '../ErrorNotice';
 import { record } from '../record-utils';
 import { sectionStoreFor } from '../section-store';
 import { invalidateSidebarReferenceForMutation } from '../sidebar-reference-cache';
 import { AcpProviders } from './acp-agents';
-import { OAuthLoginDialog, pasteErrorText, useOAuthLoginFlow } from './oauth-login-flow';
+import { OAuthLoginDialog, pasteErrorNotice, useOAuthLoginFlow } from './oauth-login-flow';
 import { useOAuthUsageRefresh } from './use-oauth-usage-refresh';
 import {
   ProviderAccountsList,
@@ -719,7 +719,7 @@ export function OAuthControl({
           {accountId ? t('Reconnect') : t('Connect')}
         </ActionButton>
       )}
-      {!flow && error && <ErrorNotice error={error} />}
+      {!flow && error && <ErrorNotice {...screenNoticeProps(error)} />}
       {flow && (
         <OAuthLoginDialog
           id={providerId}
@@ -751,7 +751,7 @@ export function OAuthControl({
                         }
                       })
                       .catch((reason) => {
-                        if (form.isConnected) setPasteError(pasteErrorText(reason));
+                        if (form.isConnected) setPasteError(pasteErrorNotice(reason));
                       });
                   },
                 }

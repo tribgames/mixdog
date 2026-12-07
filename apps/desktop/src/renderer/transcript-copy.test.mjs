@@ -82,7 +82,7 @@ test('denied clipboard writes report failure without retrying and allow a new pr
   try {
     await view.click();
     assert.equal(view.button.dataset.tooltip, t('Copy failed'));
-    assert.equal(view.host.querySelector('[role="status"]').textContent, t('Copy failed'));
+    assert.equal(document.querySelector('body > [role="status"]')?.textContent, t('Copy failed'));
     assert.equal(view.button.hasAttribute('data-copied'), false);
     await view.click();
     assert.equal(calls, 2);
@@ -193,7 +193,8 @@ test('CopyControl succeeds only when the trusted-sender clipboard-sanitized-writ
     await view.click('.response-copy');
     assert.deepEqual(writes, [value]);
     assert.equal(view.host.querySelector('.response-copy').dataset.copied, 'true');
-    assert.equal(view.host.querySelector('[role="status"]').textContent, t('Copied'));
+    assert.equal(view.host.querySelector('[role="status"]'), null, 'the control carries no live region');
+    assert.equal(document.querySelector('body > [role="status"]')?.textContent, t('Copied'), 'the window’s says it');
   } finally {
     await view.cleanup();
   }

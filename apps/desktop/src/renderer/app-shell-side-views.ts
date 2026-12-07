@@ -10,6 +10,7 @@ import { loadSidebarReferences, WORKFLOW_REFERENCE_KEYS } from './sidebar-refere
 import { paneActiveSelection, type PaneLeaf } from './pane-layout';
 import { isSessionSidePanelView } from './session-side-surface-policy';
 import { allowVisualizeReveal } from './visualize-store';
+import { requestTerminalFocus } from './terminal-command-request';
 import { roomIdOfSession } from '../shared/core-src/runtime/agent/orchestrator/session/agent-room.mjs';
 import { borrowedBrowserTab, showBorrowedBrowserTab } from './browser-pane-borrowed-tab';
 import { latestChildBrowserPage } from './child-surface-peeks';
@@ -183,6 +184,7 @@ function useSelectSideViewNow({
             pendingBrowserAutoReveal.current.delete(selection.id);
           } else {
             void prefetchTerminalPane().catch(() => {});
+            requestTerminalFocus(selection.id);
           }
           setSessionSideSurface(selection.id, id);
         } else if (selection?.kind === 'session') {

@@ -9,6 +9,10 @@
 .extensions-dialog {
   --mx-editor-width: 640px;
 }
+/* The card holds focus only so the dialog's keys reach it; it is no control to ring. */
+.extensions-dialog:focus-visible {
+  outline: 0;
+}
 .extensions-dialog[data-dialog-width="compact"] {
   --mx-editor-width: 520px;
 }
@@ -588,7 +592,6 @@
 }
 .local-provider-progress {
   height: 3px;
-  margin-top: 6px;
   overflow: hidden;
   border-radius: var(--mx-radius-pill);
   background: var(--mx-hover);
@@ -620,6 +623,35 @@
 }
 .local-provider-table .extensions-select.mx-select-root {
   min-width: 84px;
+}
+/* The model cell stacks block text, so its bar keeps the 6px step as a margin. */
+.local-provider-table .local-provider-progress {
+  margin-top: 6px;
+}
+/* Head, bar and status line on the detail rows' 6px step (.extensions-item-copy). */
+.local-runtime {
+  min-width: 0;
+  display: grid;
+  gap: 6px;
+}
+.local-runtime-head {
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+}
+.local-runtime-actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.local-runtime-line {
+  margin: 0;
+  color: var(--mx-text-muted);
+  font-size: var(--mx-font-meta);
+  line-height: var(--mx-line-meta);
 }
 
 /* Respond to the card's usable width, not the application window. */

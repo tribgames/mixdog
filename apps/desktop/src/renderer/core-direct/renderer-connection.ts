@@ -70,9 +70,10 @@ const sameStringList = (a: readonly string[], b: readonly string[]): boolean =>
 
 /** What a window of this connection hears: the scoped-feed notifications (`fs/changed`, `system/ports/updated`, login
  *  updates), the loss of a sign-in feed, the section changes of the scoped feeds it watches (`push`), and optionally
- *  when a watched scoped feed is dropped (`feedLost`). */
+ *  when a watched scoped feed (`feedLost`) or file watch (`fsWatchLost`) is dropped. */
 export type RendererWindow = Pick<ProtocolWindow, 'notification' | 'loginFeedLost' | 'push'> & {
   feedLost?(feedId: string): void;
+  fsWatchLost?(watchId: string): void;
 };
 
 /** A file call of the window asks for `nodeErrors`: a path beyond the project is refused with Node's plain `Error` text ("Path is outside
@@ -168,7 +169,8 @@ export function createRendererConnection({
   };
   const fsWatches = new Map<
     string,
-    { window: RendererWindow; params: { watchId: string } & Record<string, unknown> }
+    // `asking`: the watch's own `fs/watch` has no answer yet.
+    { window: RendererWindow; params: { watchId: string } & Record<string, unknown>; asking: boolean }
   >();
   const loginFeeds = new Map<string, LoginFeedState>();
   // Scoped feeds that carry sections (`media:<jobId>`), by feed id: who watches them and the sections each holds. The
@@ -315,9 +317,11 @@ export function createRendererConnection({
     // What each request came to: succeeded, the core no longer has it (lost), or failed for another reason.
     const settled = { restored: 0, lost: 0, failed: 0 };
     const tally: Array<Promise<unknown>> = [];
-    for (const [watchId, { params }] of [...fsWatches]) {
+    for (const [watchId, entry] of [...fsWatches]) {
+      // A request held for this ready goes out on this connection itself: a second one would be refused as a duplicate id.
+      if (entry.asking) continue;
       tally.push(
-        restored.call('fs/watch', params).then(
+        restored.call('fs/watch', entry.params).then(
           () => {
             settled.restored += 1;
           },
@@ -327,7 +331,10 @@ export function createRendererConnection({
               settled.failed += 1;
               return;
             }
-            fsWatches.delete(watchId);
+            if (owner === epoch && fsWatches.get(watchId) === entry) {
+              fsWatches.delete(watchId);
+              entry.window.fsWatchLost?.(watchId);
+            }
             settled.lost += 1;
           }
         )
@@ -644,11 +651,14 @@ export function createRendererConnection({
     async watchFiles(window, params) {
       await connectedAfterFirstOpen();
       // The owner is recorded before the request goes out: the watch is released with the window whether or not the core has answered.
-      fsWatches.set(params.watchId, { window, params });
+      const entry = { window, params, asking: true };
+      fsWatches.set(params.watchId, entry);
       try {
-        return await withDirectErrors(request('fs/watch', params));
+        const answer = await withDirectErrors(request('fs/watch', params));
+        entry.asking = false;
+        return answer;
       } catch (error) {
-        fsWatches.delete(params.watchId);
+        if (fsWatches.get(params.watchId) === entry) fsWatches.delete(params.watchId);
         throw error;
       }
     },

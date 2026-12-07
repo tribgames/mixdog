@@ -1,4 +1,4 @@
-import { fitImage, type PixelImage, type Size } from './encode';
+import { cropImage, fitImage, type PixelImage, type Size } from './encode';
 
 export interface Rect {
   x: number;
@@ -128,7 +128,7 @@ function cropToRegion(image: PixelImage, display: PixelDisplay, region: Rect): P
   const y = Math.round((region.y - display.geometry.y) * scaleY);
   const width = Math.min(size.width - x, Math.max(1, Math.round(region.width * scaleX)));
   const height = Math.min(size.height - y, Math.max(1, Math.round(region.height * scaleY)));
-  return image.crop({ x, y, width, height });
+  return cropImage(image, { x, y, width, height });
 }
 
 interface Entry {

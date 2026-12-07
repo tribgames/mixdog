@@ -1,72 +1,11 @@
-import { useMemo, useState } from 'react';
+import { useMemo } from 'react';
 
-import type { DesktopWorkspace, DesktopWorkspaceFolder } from '../shared/contract';
+import type { DesktopWorkspace } from '../shared/contract';
 import { displayProjectFolder } from './project-folder-label';
 
-const WORKBENCH_WORKSPACE_KEY = 'mixdog.desktop-workbench-workspace.v1';
-
-function pathKey(path: string): string {
-  return path
-    .replace(/[\\/]+/g, '/')
-    .replace(/\/+$/, '')
-    .toLocaleLowerCase();
-}
-
-function normalizedWorkspace(value: unknown): DesktopWorkspace | null {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
-  const record = value as Record<string, unknown>;
-  if (!Array.isArray(record.folders)) return null;
-  const seen = new Set<string>();
-  const folders: DesktopWorkspaceFolder[] = [];
-  for (const value of record.folders.slice(0, 64)) {
-    if (!value || typeof value !== 'object' || Array.isArray(value)) continue;
-    const row = value as Record<string, unknown>;
-    const path = typeof row.path === 'string' ? row.path.trim() : '';
-    const key = pathKey(path);
-    if (!path || seen.has(key)) continue;
-    seen.add(key);
-    folders.push({
-      path,
-      ...(typeof row.name === 'string' && row.name.trim() ? { name: row.name.trim() } : {}),
-    });
-  }
-  const workspaceFile =
-    typeof record.workspaceFile === 'string' && record.workspaceFile.trim() ? record.workspaceFile.trim() : undefined;
-  return {
-    kind: workspaceKind(workspaceFile, folders),
-    name: workspaceName(record.name, workspaceFile, folders),
-    ...(workspaceFile ? { workspaceFile } : {}),
-    folders,
-  };
-}
-
-function workspaceKind(workspaceFile: string | undefined, folders: DesktopWorkspaceFolder[]): DesktopWorkspace['kind'] {
-  if (workspaceFile || folders.length > 1) return 'workspace';
-  return folders.length === 1 ? 'folder' : 'empty';
-}
-
-function workspaceName(rawName: unknown, workspaceFile: string | undefined, folders: DesktopWorkspaceFolder[]): string {
-  if (typeof rawName === 'string' && rawName.trim()) return rawName.trim();
-  if (workspaceFile) return displayProjectFolder(workspaceFile).replace(/\.code-workspace$/i, '');
-  if (folders.length === 1) return folders[0].name || displayProjectFolder(folders[0].path);
-  return 'Project';
-}
-
-function readStoredWorkspace(): DesktopWorkspace | null {
-  try {
-    const raw = window.localStorage.getItem(WORKBENCH_WORKSPACE_KEY);
-    return raw ? normalizedWorkspace(JSON.parse(raw)) : null;
-  } catch {
-    return null;
-  }
-}
-
-/** The read-only multi-root Project model: a stored explicit Project, else the fallback folder. */
+/** The read-only Project model for the active fallback folder. */
 export function useWorkbenchWorkspace(fallbackFolder: string) {
-  const [explicitWorkspace] = useState<DesktopWorkspace | null>(readStoredWorkspace);
-
   const workspace = useMemo<DesktopWorkspace>(() => {
-    if (explicitWorkspace) return explicitWorkspace;
     const path = fallbackFolder.trim();
     return path
       ? {
@@ -79,7 +18,7 @@ export function useWorkbenchWorkspace(fallbackFolder: string) {
           name: 'Project',
           folders: [],
         };
-  }, [explicitWorkspace, fallbackFolder]);
+  }, [fallbackFolder]);
 
   return { workspace };
 }

@@ -138,6 +138,7 @@ export function createVersionSelection(
         return;
       }
       ctx.publish(sessionId);
+      ctx.thumbnails.whenMissing(sessionId, tab);
     },
   };
 }

@@ -42,7 +42,7 @@ export function useAppWorkbenchHubs(
     requestedSessionId,
   } = nav;
   const { tabs, startTask, startProjectlessTask, activateSelection } = lifecycle.taskLifecycle;
-  const { startProject, openSettings, renameSession } = commands;
+  const { startProject, openSettings, renameSession, favoriteSession } = commands;
   const { sessionTitle, activeTabKey, toolProjectPath, workbenchWorkspace } = context;
   const {
     openFileTab,
@@ -75,6 +75,7 @@ export function useAppWorkbenchHubs(
     closeTab,
     pinPaneTab,
     renameSession,
+    favoriteSession,
     stripTrailing: (leaf) =>
       renderPaneDockStripTrailing(leaf, {
         workbenchSideLayout,

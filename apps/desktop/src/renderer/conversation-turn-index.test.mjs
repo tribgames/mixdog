@@ -3,7 +3,6 @@ import test from 'node:test';
 
 import { createTurnIndexer, turnCardsRevealed } from './conversation-turn-index.ts';
 import { noteCarried } from './list-carry.ts';
-import { linkedLocalPaths } from './markdown-plugins.ts';
 import { visualizedTargets, visualizeTurnEndAt } from './visualize-card-model.ts';
 
 // The per-turn reads the row renderer made before the index existed, kept
@@ -28,19 +27,6 @@ function referenceReplyText(rows, turnKey) {
     }
   }
   return '';
-}
-
-function referenceSurfacedBefore(rows, turnKey) {
-  const first = rows.findIndex((row) => row.turnKey === turnKey);
-  const surfaced = new Set();
-  for (const row of first < 0 ? rows : rows.slice(0, first)) {
-    if (row._tag === 'AssistantPart' && row.item.kind === 'assistant') {
-      for (const path of linkedLocalPaths(String(row.item.text || ''))) surfaced.add(path);
-    } else if (row._tag === 'ToolActivity') {
-      for (const target of visualizedTargets(row.items)) surfaced.add(target);
-    }
-  }
-  return [...surfaced];
 }
 
 function referenceChangesAndVisualized(rows, turnKey) {
@@ -113,23 +99,12 @@ test('the index agrees with the per-turn reads it replaced, turn by turn', () =>
   assert.deepEqual([...index.keys()], ['t1', 't2', 't3', 't4']);
   for (const [turnKey, turn] of index) {
     const { changes, visualized } = referenceChangesAndVisualized(rows, turnKey);
-    assert.deepEqual(turn.surfacedBefore, referenceSurfacedBefore(rows, turnKey), `${turnKey} surfacedBefore`);
     assert.equal(turn.replyText, referenceReplyText(rows, turnKey), `${turnKey} replyText`);
     assert.equal(turn.endedAt, referenceTurnEndedAt(rows, turnKey), `${turnKey} endedAt`);
     assert.equal(turn.changes, changes, `${turnKey} changes`);
     if (changes) assert.deepEqual(turn.visualized(), visualized, `${turnKey} visualized`);
   }
   // Pin the transcript's own shape so the comparison above is not vacuous.
-  assert.deepEqual(index.get('t1').surfacedBefore, []);
-  assert.deepEqual(index.get('t2').surfacedBefore, ['site/a.html', 'docs/one.md']);
-  assert.deepEqual(index.get('t4').surfacedBefore, [
-    'site/a.html',
-    'docs/one.md',
-    'site/b.html',
-    'docs/two.md',
-    'site/d.html',
-    'site/e.html',
-  ]);
   assert.equal(index.get('t2').replyText, 'Final [two](docs/two.md) and [one](docs/one.md).');
   assert.equal(index.get('t2').changes, changes2);
   assert.equal(index.get('t1').changes, changes1, 'a later row of the turn still carries its changes');
@@ -159,16 +134,7 @@ test('the index is built once per rows array, and a group is read once across ar
   const grown = turnIndexOf(longer);
   assert.notEqual(grown, first, 'new rows get a new index');
   assert.equal(reads.length, toolRows.length + 1, 'unchanged tool groups are not read again');
-  assert.deepEqual(grown.get('t5').surfacedBefore, referenceSurfacedBefore(longer, 't5'));
-});
-
-test('turns that surfaced nothing new share one surfacedBefore array', () => {
-  const { turnIndexOf } = createTurnIndexer(visualizedTargets);
-  const rows = [userRow('a', 1), userRow('b', 2), replyRow('b', 'See [x](x.md).', 3), userRow('c', 4)];
-  const index = turnIndexOf(rows);
-  assert.equal(index.get('a').surfacedBefore, index.get('b').surfacedBefore);
-  assert.notEqual(index.get('b').surfacedBefore, index.get('c').surfacedBefore);
-  assert.deepEqual(index.get('c').surfacedBefore, ['x.md']);
+  assert.equal(grown.get('t5').replyText, '');
 });
 
 test('mid-turn queued, cancelled, and settled steers keep the open turn running and merge its tool rounds', () => {
@@ -288,7 +254,6 @@ test('a completion wake closing the same checkpoint merges its tool rounds and v
   assert.equal(turn.changes, wakeChanges);
   assert.deepEqual(turn.toolItems(), [firstOpen, wakeOpen]);
   assert.deepEqual(turn.visualized(), ['site/a.html', 'site/b.html']);
-  assert.deepEqual(turn.surfacedBefore, [], 'initial turn opens are not duplicated as surfacedBefore');
 });
 
 test('incremental indexing of a completion wake whose tool row arrives before its completion row matches cold indexing', () => {
@@ -346,7 +311,6 @@ test('incremental indexing of a completion wake whose tool row arrives before it
     assert.equal(incTurn.running, coldTurn.running, `${key} running`);
     assert.deepEqual(incTurn.liveRows, coldTurn.liveRows, `${key} liveRows`);
     assert.deepEqual(incTurn.replyRows, coldTurn.replyRows, `${key} replyRows`);
-    assert.deepEqual(incTurn.surfacedBefore, coldTurn.surfacedBefore, `${key} surfacedBefore`);
     assert.deepEqual(incTurn.toolItems(), coldTurn.toolItems(), `${key} toolItems`);
     assert.deepEqual(incTurn.visualized(), coldTurn.visualized(), `${key} visualized`);
   }
@@ -355,7 +319,7 @@ test('incremental indexing of a completion wake whose tool row arrives before it
   noteCarried(nextRows, finalRows, finalRows.length);
   const liveNext = incremental.turnIndexOf(nextRows);
   const coldNext = createTurnIndexer(visualizedTargets).turnIndexOf(nextRows);
-  assert.deepEqual(liveNext.get('attempt:3').surfacedBefore, coldNext.get('attempt:3').surfacedBefore);
+  assert.equal(liveNext.get('attempt:3').replyText, coldNext.get('attempt:3').replyText);
 });
 
 test('cardOwnerRow and turnCardsRevealed gate cards to one accepted turn-end owner and hold unclosed or active turns', () => {

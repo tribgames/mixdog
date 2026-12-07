@@ -59,10 +59,34 @@ export function officeMimeForName(name: string): string {
   return OFFICE_MIME_BY_EXTENSION[fileExtension(name)] || '';
 }
 
+/** True when the bytes start with the `%PDF-` signature. */
+function bytesHavePdfHeader(bytes: Uint8Array): boolean {
+  return (
+    bytes.length >= 5 &&
+    bytes[0] === 0x25 &&
+    bytes[1] === 0x50 &&
+    bytes[2] === 0x44 &&
+    bytes[3] === 0x46 &&
+    bytes[4] === 0x2d
+  );
+}
+
 /** True when the file starts with the `%PDF-` signature. */
 export async function hasPdfHeader(file: Blob): Promise<boolean> {
-  const head = new Uint8Array(await file.slice(0, 5).arrayBuffer());
-  return head.length === 5 && String.fromCharCode(...head) === '%PDF-';
+  return bytesHavePdfHeader(new Uint8Array(await file.slice(0, 5).arrayBuffer()));
+}
+
+function bytesToBase64(bytes: Uint8Array): string {
+  const native = (bytes as Uint8Array & { toBase64?: () => string }).toBase64;
+  if (typeof native === 'function') return native.call(bytes);
+  // 24 KiB is a multiple of 3 bytes, so intermediate chunks carry no `=` padding.
+  const chunkSize = 0x6000;
+  let out = '';
+  for (let offset = 0; offset < bytes.length; offset += chunkSize) {
+    const slice = bytes.subarray(offset, offset + chunkSize);
+    out += btoa(String.fromCharCode(...slice));
+  }
+  return out;
 }
 
 /** Rejection that must not fall back to inserting the file's path. */
@@ -124,10 +148,7 @@ export function attachmentPolicy(
     return refused(t('Attached images are too large together. Remove one or use smaller files.'), true);
   }
   if (dataTotal((item) => item.kind === 'pdf' || item.kind === 'office') > MAX_INLINE_FILE_BASE64_TOTAL) {
-    return refused(
-      t('Attached PDFs and Office files are too large together. Remove one or use smaller files.'),
-      true
-    );
+    return refused(t('Attached PDFs and Office files are too large together. Remove one or use smaller files.'), true);
   }
   return refused('', false);
 }
@@ -222,7 +243,8 @@ async function browserResizedImage(
     const image = await decodeImageElement(objectUrl, displayName);
     const originalWidth = image.naturalWidth;
     const originalHeight = image.naturalHeight;
-    if (!originalWidth || !originalHeight) throw new Error(t('{{name}}: image dimensions are invalid.', { name: displayName }));
+    if (!originalWidth || !originalHeight)
+      throw new Error(t('{{name}}: image dimensions are invalid.', { name: displayName }));
     const scale = Math.min(1, WEB_IMAGE_MAX_WIDTH / originalWidth, WEB_IMAGE_MAX_HEIGHT / originalHeight);
     const displayWidth = Math.max(1, Math.floor(originalWidth * scale));
     const displayHeight = Math.max(1, Math.floor(originalHeight * scale));
@@ -243,23 +265,89 @@ async function browserResizedImage(
 
 const isStoredRef = (value: unknown): value is string => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 
+type PendingOriginalResult = {
+  originalRef?: string;
+  originalMimeType?: string;
+  error?: string;
+};
+
+const reportedOriginalErrors = new WeakSet<Promise<unknown>>();
+const pendingRemovalListeners = new WeakMap<Promise<unknown>, Set<() => void>>();
+const pendingPageCountCancels = new WeakMap<Promise<number>, () => void>();
+
+/** Claims the one-time error report for a failed `pendingOriginal` upload so
+ *  neither the composer chip watcher nor an in-flight send drops or duplicates it. */
+export function claimOriginalUploadError(pending: Promise<unknown>): boolean {
+  if (reportedOriginalErrors.has(pending)) return false;
+  reportedOriginalErrors.add(pending);
+  return true;
+}
+
+/** Wakes any in-flight `send()` awaiting `pending` when its chip is removed. */
+export function notifyPendingAttachmentRemoved(pending: Promise<unknown>): void {
+  const listeners = pendingRemovalListeners.get(pending);
+  if (!listeners) return;
+  pendingRemovalListeners.delete(pending);
+  for (const listener of listeners) listener();
+}
+
+/** Stops an in-flight PDF page count when its chip is explicitly removed or
+ *  rejected before attaching (never called when a chip is parked on tab switch). */
+export function cancelPendingPageCount(pending: Promise<number>): void {
+  const cancel = pendingPageCountCancels.get(pending);
+  if (!cancel) return;
+  pendingPageCountCancels.delete(pending);
+  cancel();
+}
+
+/** Awaits `pending` only while its attachment remains in the composer; resolves
+ *  with `{ removed: true }` immediately if the chip is removed first. */
+export function awaitWhileAttached<T>(
+  pending: Promise<T>,
+  isAttached: () => boolean
+): Promise<{ removed: true } | { removed: false; value: T }> {
+  if (!isAttached()) return Promise.resolve({ removed: true });
+  return new Promise((resolve) => {
+    let done = false;
+    let listeners = pendingRemovalListeners.get(pending);
+    if (!listeners) {
+      listeners = new Set();
+      pendingRemovalListeners.set(pending, listeners);
+    }
+    const onRemoved = () => {
+      if (done) return;
+      done = true;
+      listeners?.delete(onRemoved);
+      resolve({ removed: true });
+    };
+    listeners.add(onRemoved);
+    void pending.then((value) => {
+      if (done) return;
+      done = true;
+      listeners?.delete(onRemoved);
+      resolve(isAttached() ? { removed: false, value } : { removed: true });
+    });
+  });
+}
+
 /** Hands the picked file's own bytes to the engine once, so the PC copy of a
- *  resized attachment is the original. Best effort: an original this link
- *  cannot carry (past the relay's learned ceiling, a refused or failed call)
- *  returns null and the attachment keeps the resized copy, as before. */
-async function stageOriginalImage(raw: string, file: File, displayName: string): Promise<string | null> {
-  if (remoteAttachmentSizeError(displayName, file.size)) return null;
+ *  resized attachment is the original. An original past the relay's learned
+ *  ceiling is skipped silently (the resized chip stays); an upload failure
+ *  returns its message instead of being dropped silently. */
+async function stageOriginalImage(raw: string, file: File, displayName: string): Promise<PendingOriginalResult> {
+  if (remoteAttachmentSizeError(displayName, file.size)) return {};
   const invoke = window.mixdogDesktop?.invokeCapability;
-  if (typeof invoke !== 'function') return null;
+  if (typeof invoke !== 'function') return {};
   try {
     const result = await invoke<RecordValue>({
       capability: 'stageAttachmentOriginal',
       args: [{ data: raw, mimeType: file.type }],
     });
     const ref = asRecord(result?.value)?.originalRef;
-    return isStoredRef(ref) ? ref : null;
-  } catch {
-    return null;
+    return isStoredRef(ref) ? { originalRef: ref, originalMimeType: file.type } : {};
+  } catch (reason) {
+    const message = reason instanceof Error ? reason.message : String(reason);
+    return { error: `${displayName}: ${message}` };
   }
 }
 
@@ -276,8 +364,7 @@ async function resizedImage(
 }> {
   // Browser-selected files and keyboard/clipboard screenshots already live in
   // this process. Resize them here, so the model's copy is the small one; the
-  // original still goes to the PC (`imageAttachment` stages it beside this
-  // resize) and the chip waits for that upload.
+  // original uploads beside this resize and settles into the chip (or before send).
   if (isRemoteBrowserRenderer()) return browserResizedImage(file, displayName);
   const invokeResize = window.mixdogDesktop?.invokeCapability;
   if (typeof invokeResize !== 'function') return { data, mimeType, metadataText: '' };
@@ -326,17 +413,38 @@ async function imageAttachment({
   const raw = await base64Payload(file, t('{{name}}: could not read image.', { name: displayName }));
   if (cancelled()) return null;
   // A browser resizes the image itself, so its original goes up beside that resize.
-  const staging = isRemoteBrowserRenderer() ? stageOriginalImage(raw, file, displayName) : null;
+  let settledStaging: PendingOriginalResult | undefined;
+  const staging = isRemoteBrowserRenderer()
+    ? stageOriginalImage(raw, file, displayName).then((result) => {
+        settledStaging = result;
+        return result;
+      })
+    : null;
   const image = await resizedImage(file, raw, file.type, displayName);
   if (cancelled()) return null;
   // A resized copy goes to the model; the picked bytes are kept for the PC file
   // (the desktop engine already did that while resizing). A payload that is the
   // file itself needs no second copy, so an upload started for it is unused.
-  const originalRef =
-    image.originalRef ?? (image.data === raw ? null : await (staging ?? stageOriginalImage(raw, file, displayName)));
-  if (cancelled()) return null;
+  // A still-pending upload rides on the chip instead of blocking it.
+  let originalFields: Pick<ComposerAttachment, 'originalRef' | 'originalMimeType' | 'pendingOriginal'> = {};
+  if (image.originalRef) {
+    originalFields = { originalRef: image.originalRef, originalMimeType: file.type };
+  } else if (image.data !== raw) {
+    if (settledStaging) {
+      if (settledStaging.originalRef) {
+        originalFields = {
+          originalRef: settledStaging.originalRef,
+          originalMimeType: settledStaging.originalMimeType ?? file.type,
+        };
+      } else if (settledStaging.error) {
+        originalFields = { pendingOriginal: Promise.resolve(settledStaging) };
+      }
+    } else {
+      originalFields = { pendingOriginal: staging ?? stageOriginalImage(raw, file, displayName) };
+    }
+  }
   return {
-    ...(originalRef ? { originalRef, originalMimeType: file.type } : {}),
+    ...originalFields,
     id,
     name: displayName,
     kind: 'image',
@@ -360,14 +468,25 @@ async function pdfAttachment({
   }
   const remoteSize = remoteAttachmentSizeError(displayName, file.size);
   if (remoteSize) throw new RejectedComposerFileError(remoteSize);
-  if (!(await hasPdfHeader(file))) {
-    throw new Error(t('{{name}}: this file is not a valid PDF.', { name: displayName }));
+  let buffer: ArrayBuffer;
+  try {
+    buffer = await file.arrayBuffer();
+  } catch {
+    throw new Error(t('{{name}}: could not read PDF.', { name: displayName }));
   }
   if (cancelled()) return null;
-  const data = await base64Payload(file, t('{{name}}: could not read PDF.', { name: displayName }));
-  if (cancelled()) return null;
-  const pageCount = pdfPageCount(new Uint8Array(await file.arrayBuffer()));
-  if (cancelled()) return null;
+  const bytes = new Uint8Array(buffer);
+  if (!bytesHavePdfHeader(bytes)) {
+    throw new Error(t('{{name}}: this file is not a valid PDF.', { name: displayName }));
+  }
+  const data = bytesToBase64(bytes);
+  // Owned by the chip rather than the ingestion batch: parking the chip on a
+  // tab or session switch lets the count finish so the notice still appears.
+  let chipCancelled = false;
+  const pendingPageCount = pdfPageCountAsync(bytes, { cancelled: () => chipCancelled });
+  pendingPageCountCancels.set(pendingPageCount, () => {
+    chipCancelled = true;
+  });
   return {
     id,
     name: displayName,
@@ -376,8 +495,95 @@ async function pdfAttachment({
     data,
     token: `[PDF #${id}: ${displayName}]`,
     chipOnly: true,
-    pageCount,
+    pendingPageCount,
   };
+}
+
+const PDF_PAGE_SCAN_CHUNK_BYTES = 256 * 1024;
+const PDF_TOKEN_RE = />|\/Type\s*\/Pages\b|\/Count\s+(\d+)|\/Type\s*\/Page(?![a-zA-Z])/g;
+// Matches any suffix of a chunk that could still grow into or alter a token across the chunk boundary.
+const PDF_TRAILING_TOKEN_RE =
+  /\/(?:Type\s*\/(?:Pages|Page|Pag|Pa|P|)|Type\s*|Typ|Ty|T|Count\s+\d*|Count|Coun|Cou|Co|C|)$/;
+
+function bytesToLatin1(bytes: Uint8Array): string {
+  let text = '';
+  for (let offset = 0; offset < bytes.length; offset += 0x8000) {
+    text += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000));
+  }
+  return text;
+}
+
+type PdfScanState = {
+  mode: 'none' | 'sawPages' | 'sawCount';
+  pendingCount: number;
+  treeCount: number;
+  pageObjects: number;
+};
+
+function scanPdfText(text: string, state: PdfScanState): void {
+  for (const match of text.matchAll(PDF_TOKEN_RE)) {
+    const token = match[0];
+    if (token === '>') {
+      state.mode = 'none';
+    } else if (match[1] !== undefined) {
+      const count = Number(match[1]) || 0;
+      if (state.mode === 'sawPages') {
+        state.treeCount = Math.max(state.treeCount, count);
+        state.mode = 'none';
+      } else if (state.mode === 'none') {
+        state.mode = 'sawCount';
+        state.pendingCount = count;
+      }
+    } else if (token.endsWith('s')) {
+      if (state.mode === 'sawCount') {
+        state.treeCount = Math.max(state.treeCount, state.pendingCount);
+        state.mode = 'none';
+      } else if (state.mode === 'none') {
+        state.mode = 'sawPages';
+      }
+    } else {
+      state.pageObjects += 1;
+    }
+  }
+}
+
+/** Counts a PDF's pages chunk by chunk, each cut before a suffix a token could still straddle; it yields before every
+ *  read, where an async caller pauses, and returns the count. */
+function* scanPdfChunks(bytes: Uint8Array): Generator<void, number, void> {
+  const state: PdfScanState = { mode: 'none', pendingCount: 0, treeCount: 0, pageObjects: 0 };
+  let offset = 0;
+  while (offset < bytes.length) {
+    yield;
+    let end = Math.min(bytes.length, offset + PDF_PAGE_SCAN_CHUNK_BYTES);
+    let text = bytesToLatin1(bytes.subarray(offset, end));
+    if (end < bytes.length) {
+      const trailing = PDF_TRAILING_TOKEN_RE.exec(text);
+      if (trailing) {
+        if (trailing.index > 0) {
+          end = offset + trailing.index;
+          text = text.slice(0, trailing.index);
+        } else {
+          while (end < bytes.length) {
+            yield;
+            const nextEnd = Math.min(bytes.length, end + PDF_PAGE_SCAN_CHUNK_BYTES);
+            text += bytesToLatin1(bytes.subarray(end, nextEnd));
+            end = nextEnd;
+            if (end === bytes.length) break;
+            const extended = PDF_TRAILING_TOKEN_RE.exec(text);
+            if (!extended) break;
+            if (extended.index > 0) {
+              end = offset + extended.index;
+              text = text.slice(0, extended.index);
+              break;
+            }
+          }
+        }
+      }
+    }
+    scanPdfText(text, state);
+    offset = end;
+  }
+  return state.treeCount > 0 ? state.treeCount : state.pageObjects;
 }
 
 /**
@@ -387,18 +593,31 @@ async function pdfAttachment({
  * tree in compressed object streams; the runtime counts it exactly at intake.
  */
 export function pdfPageCount(bytes: Uint8Array): number {
-  let text = '';
-  for (let offset = 0; offset < bytes.length; offset += 0x8000) {
-    text += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000));
+  const steps = scanPdfChunks(bytes);
+  let step = steps.next();
+  while (!step.done) step = steps.next();
+  return step.value;
+}
+
+const nextMacrotask = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
+
+/** Async, chunked `pdfPageCount`: yields before scanning and between chunks so
+ *  neither the PDF chip nor the UI thread blocks on large documents. Uses the
+ *  exact streaming token state machine across chunk boundaries, so its result
+ *  always matches `pdfPageCount` regardless of `/Kids` length. */
+export async function pdfPageCountAsync(
+  bytes: Uint8Array,
+  options: { cancelled?: () => boolean; yieldSlice?: () => Promise<void> } = {}
+): Promise<number> {
+  const { cancelled = () => false, yieldSlice = nextMacrotask } = options;
+  const steps = scanPdfChunks(bytes);
+  let step = steps.next();
+  while (!step.done) {
+    await yieldSlice();
+    if (cancelled()) return 0;
+    step = steps.next();
   }
-  let treeCount = 0;
-  for (const match of text.matchAll(
-    /\/Type\s*\/Pages\b[^>]*?\/Count\s+(\d+)|\/Count\s+(\d+)[^>]*?\/Type\s*\/Pages\b/g
-  )) {
-    treeCount = Math.max(treeCount, Number(match[1] || match[2]) || 0);
-  }
-  if (treeCount > 0) return treeCount;
-  return [...text.matchAll(/\/Type\s*\/Page(?![a-zA-Z])/g)].length;
+  return step.value;
 }
 
 // Matches the runtime: a page reaches a native PDF reader as one image of at
@@ -483,6 +702,52 @@ async function textAttachment(
   };
 }
 
+type ClassifiedComposerFile =
+  | { kind: 'image'; mimeType: string; inferredType: boolean }
+  | { kind: 'pdf' }
+  | { kind: 'office'; mimeType: string }
+  | { kind: 'text'; mimeKind: string };
+
+function classifyComposerFile(file: File, displayName: string): ClassifiedComposerFile {
+  const reportedType = (file.type || '').split(';', 1)[0].trim().toLowerCase();
+  const imageType = IMAGE_MIME_BY_EXTENSION[fileExtension(displayName)];
+  if (imageType && (!reportedType || reportedType === 'application/octet-stream')) {
+    return { kind: 'image', mimeType: imageType, inferredType: true };
+  }
+  if (file.type.startsWith('image/')) {
+    return { kind: 'image', mimeType: file.type, inferredType: false };
+  }
+  if (reportedType === PDF_MIME_TYPE || /\.pdf$/i.test(displayName)) return { kind: 'pdf' };
+  const officeMime = officeMimeForName(displayName) || canonicalPromptFileMimeType(reportedType);
+  if (officeMime) return { kind: 'office', mimeType: officeMime };
+  return { kind: 'text', mimeKind: reportedType };
+}
+
+/** Upper bound on how much of a combined per-turn budget `file` can consume
+ *  once read, or null when it is certain to be rejected on its own. Used so
+ *  concurrent ingestion reserves combined budgets in user selection order. */
+export function maxAttachmentReservation(
+  file: File
+): { kind: ComposerAttachment['kind']; maxDataLength: number } | null {
+  if (file.size === 0) return null;
+  const displayName = file.name || (file.type.startsWith('image/') ? 'Pasted image' : 'Pasted file');
+  const classified = classifyComposerFile(file, displayName);
+  if (classified.kind === 'image') {
+    if (!SUPPORTED_IMAGE_TYPES.test(classified.mimeType) || file.size > MAX_IMAGE_FILE_BYTES) return null;
+    return { kind: 'image', maxDataLength: MAX_PROMPT_IMAGE_BASE64_LENGTH };
+  }
+  if (classified.kind === 'pdf') {
+    if (file.size > MAX_PDF_FILE_BYTES) return null;
+    return { kind: 'pdf', maxDataLength: Math.min(Math.ceil(file.size / 3) * 4, MAX_INLINE_FILE_BASE64_TOTAL) };
+  }
+  if (classified.kind === 'office') {
+    if (file.size > MAX_OFFICE_FILE_BYTES) return null;
+    return { kind: 'office', maxDataLength: Math.min(Math.ceil(file.size / 3) * 4, MAX_INLINE_FILE_BASE64_TOTAL) };
+  }
+  if (file.size > MAX_INLINE_FILE_BYTES) return null;
+  return { kind: 'text', maxDataLength: file.size };
+}
+
 /** Convert one dropped/pasted file into an attachment, rejecting anything the
  *  engine cannot inline. Returns null when `cancelled` turns true mid-read —
  *  the caller must stop ingesting the remaining files then. */
@@ -501,15 +766,13 @@ export async function attachmentFromFile(
   }
   // Windows often reports an empty or octet-stream type; the extension then
   // decides the image type (PDF and Office are already decided by name).
-  const reportedType = (file.type || '').split(';', 1)[0].trim().toLowerCase();
-  const imageType = IMAGE_MIME_BY_EXTENSION[fileExtension(displayName)];
-  if (imageType && (!reportedType || reportedType === 'application/octet-stream')) {
-    return imageAttachment({ ...input, file: new File([file], displayName, { type: imageType }) });
+  const classified = classifyComposerFile(file, displayName);
+  if (classified.kind === 'image') {
+    return imageAttachment(
+      classified.inferredType ? { ...input, file: new File([file], displayName, { type: classified.mimeType }) } : input
+    );
   }
-  if (file.type.startsWith('image/')) return imageAttachment(input);
-  const mimeKind = reportedType;
-  if (mimeKind === PDF_MIME_TYPE || /\.pdf$/i.test(displayName)) return pdfAttachment(input);
-  const officeMime = officeMimeForName(displayName) || canonicalPromptFileMimeType(mimeKind);
-  if (officeMime) return officeAttachment(input, officeMime);
-  return textAttachment(input, mimeKind);
+  if (classified.kind === 'pdf') return pdfAttachment(input);
+  if (classified.kind === 'office') return officeAttachment(input, classified.mimeType);
+  return textAttachment(input, classified.mimeKind);
 }

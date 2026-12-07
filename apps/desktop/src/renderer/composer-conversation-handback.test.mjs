@@ -126,6 +126,18 @@ test('text typed live in one session never shows in another, whether or not eith
   assert.equal(input().value, '000 again');
 });
 
+test('after a draft becomes its session, the still-focused field opens the slash palette on the next key', async (t) => {
+  const { noteDraftPromotion } = await import('./composer-draft.ts');
+  const render = mount(t, (id) => React.createElement(Composer, { ...baseProps, ...scopeProps(id) }));
+  await render('draft:first-send');
+  input().focus();
+  noteDraftPromotion('first-send', 'first-send-session');
+  await render('first-send-session');
+  assert.equal(document.activeElement, input(), 'the field kept its focus');
+  await typeText('/');
+  assert.ok(document.querySelector('.slash-palette'), 'the slash palette opens without a click out and back');
+});
+
 test('a Stop answered after the composer moved to another session hands its prompt back to the stopped one', async (t) => {
   const answer = Promise.withResolvers();
   const render = mount(t, (id) =>
@@ -263,6 +275,94 @@ test('Esc Esc asks the stored history even when the rows held show no prompt, an
   assert.match(document.querySelector('.message-selector')?.textContent ?? '', /an earlier prompt/);
 });
 
+test('Esc Esc over a draft opens the picker and keeps the draft; a pick opens the undo preview', async (t) => {
+  const { MessageUndoProvider } = await import('./message-undo.tsx');
+  const previews = [];
+  window.mixdogDesktop.listRewindTargets = async () => ({ data: [{ position: 'p1', text: 'an earlier prompt' }] });
+  window.mixdogDesktop.previewUndo = (sessionId, position) => {
+    previews.push([sessionId, position]);
+    return new Promise(() => {});
+  };
+  window.mixdogDesktop.undoToPoint = async () => ({});
+  const now = Date.now;
+  Date.now = () => 5_000;
+  t.after(() => {
+    Date.now = now;
+    delete window.mixdogDesktop.listRewindTargets;
+    delete window.mixdogDesktop.previewUndo;
+    delete window.mixdogDesktop.undoToPoint;
+  });
+  const render = mount(t, () =>
+    React.createElement(
+      MessageUndoProvider,
+      { steer: null, sessionId: 'undo-a', enabled: true },
+      React.createElement(Composer, { ...baseProps, ...scopeProps('undo-a'), userMessages: [] })
+    )
+  );
+  await render();
+  await typeText('a draft in progress');
+  await press({ key: 'Escape' });
+  await press({ key: 'Escape' });
+  await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
+  assert.equal(input().value, 'a draft in progress', 'Esc Esc no longer clears the draft');
+  assert.match(document.querySelector('.message-selector')?.textContent ?? '', /an earlier prompt/);
+  await press({ key: 'Enter' });
+  assert.deepEqual(previews, [['undo-a', 'p1']], 'the pick asks for the undo preview, not the old rewind');
+  assert.equal(document.querySelector('[role="alertdialog"] h2')?.textContent, 'Undo');
+  assert.equal(input().value, 'a draft in progress');
+});
+
+test('Esc Esc clears a draft when the conversation has no earlier prompt, though the host can list them', async (t) => {
+  window.mixdogDesktop.listRewindTargets = async () => ({ data: [] });
+  const now = Date.now;
+  Date.now = () => 5_000;
+  t.after(() => {
+    Date.now = now;
+    delete window.mixdogDesktop.listRewindTargets;
+  });
+  const render = mount(t, () =>
+    React.createElement(Composer, { ...baseProps, ...scopeProps('clear-a'), userMessages: [] })
+  );
+  await render();
+  await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
+  await typeText('a draft to throw away');
+  await press({ key: 'Escape' });
+  await press({ key: 'Escape' });
+  assert.equal(input().value, '');
+  assert.equal(document.querySelector('.message-selector'), null);
+});
+
+test('while an undo holds the conversation, no key recalls history into the draft or clears it', async (t) => {
+  const { MessageUndoProvider } = await import('./message-undo.tsx');
+  const now = Date.now;
+  Date.now = () => 5_000;
+  t.after(() => {
+    Date.now = now;
+  });
+  const render = mount(t, (pendingUndo) =>
+    React.createElement(
+      MessageUndoProvider,
+      { steer: null, sessionId: 'locked-a', enabled: true, pendingUndo },
+      React.createElement(Composer, {
+        ...baseProps,
+        ...scopeProps('locked-a'),
+        userMessages: [],
+        promptHistoryList: ['an earlier prompt'],
+      })
+    )
+  );
+  const stopping = { opId: 'op-locked', position: 'p1', mode: 'conversationOnly', phase: 'stopping' };
+  await render(stopping);
+  await press({ key: 'ArrowUp' });
+  assert.equal(input().value, '', 'history is not recalled');
+  await render(null);
+  await typeText('a draft in progress');
+  await render(stopping);
+  await press({ key: 'Escape' });
+  await press({ key: 'Escape' });
+  assert.equal(input().value, 'a draft in progress', 'Esc Esc does not clear it');
+});
+
 test('an Enter the IME takes (Windows: key Process, code Enter) commits without a line break', async (t) => {
   const sent = [];
   const render = mount(t, () =>
@@ -281,7 +381,11 @@ test('an Enter the IME takes (Windows: key Process, code Enter) commits without 
   await typeText('안녕');
   await press({ key: 'Process', code: 'Enter', keyCode: 229 });
   await act(async () => input().dispatchEvent(new window.CompositionEvent('compositionend', { bubbles: true })));
-  const lineBreak = new window.InputEvent('beforeinput', { inputType: 'insertLineBreak', bubbles: true, cancelable: true });
+  const lineBreak = new window.InputEvent('beforeinput', {
+    inputType: 'insertLineBreak',
+    bubbles: true,
+    cancelable: true,
+  });
   await act(async () => input().dispatchEvent(lineBreak));
   assert.equal(lineBreak.defaultPrevented, true, 'no blank line follows the commit');
   assert.deepEqual(sent, []);
@@ -304,9 +408,15 @@ test('Shift+Enter on a composing syllable breaks the line once, after the IME co
   await nextTask();
   assert.equal(input().value, '안녕하세요', 'the open composition is left as it is');
   await compose('compositionend', '요');
-  const lineBreak = new window.InputEvent('beforeinput', { inputType: 'insertLineBreak', bubbles: true, cancelable: true });
+  const lineBreak = new window.InputEvent('beforeinput', {
+    inputType: 'insertLineBreak',
+    bubbles: true,
+    cancelable: true,
+  });
   await act(async () => input().dispatchEvent(lineBreak));
-  await act(async () => input().dispatchEvent(new window.KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', bubbles: true })));
+  await act(async () =>
+    input().dispatchEvent(new window.KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', bubbles: true }))
+  );
   await nextTask();
   assert.equal(lineBreak.defaultPrevented, true, "the IME's own line break is not added");
   assert.equal(input().value, '안녕하세요\n');
@@ -318,7 +428,9 @@ test('Shift+Enter on a composing syllable breaks the line once, after the IME co
   await press({ key: 'Enter', code: 'Enter', isComposing: true, shiftKey: true });
   await compose('compositionend', '네');
   await press({ key: 'Enter', code: 'Enter', shiftKey: true });
-  await act(async () => input().dispatchEvent(new window.KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', bubbles: true })));
+  await act(async () =>
+    input().dispatchEvent(new window.KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', bubbles: true }))
+  );
   await nextTask();
   assert.equal(input().value, '안녕하세요\n네\n', 'one press, one line break');
   await press({ key: 'Enter', code: 'Enter', shiftKey: true });

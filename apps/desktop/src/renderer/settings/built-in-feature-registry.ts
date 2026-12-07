@@ -61,7 +61,8 @@ export const BUILT_IN_FEATURES: ReadonlyArray<BuiltInFeatureDefinition> = [
   {
     id: 'autoEffort',
     title: 'Auto reasoning',
-    description: 'Tunes reasoning effort to task difficulty per turn.',
+    description:
+      'Tunes reasoning effort to task difficulty per turn. Works best with GPT models; the effect is small with Claude models.',
   },
   {
     id: 'visualize',

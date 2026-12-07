@@ -65,7 +65,7 @@ const THIS_PC_FEATURES = [
     ],
   },
   // Opening this PC's files as the server's project files; attachments from this PC upload into the server instead (serverUpload*).
-  { feature: "Opening this PC's files", keys: ['chooseFile', 'chooseFiles', 'chooseWorkspace', 'saveWorkspace'] },
+  { feature: "Opening this PC's files", keys: ['chooseFile', 'chooseFiles'] },
   // Handing a server path to this PC's shell or file manager; the window downloads to this PC explicitly (serverDownload*) or
   // reveals in its tree.
   {

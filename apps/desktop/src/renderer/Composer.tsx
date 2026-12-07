@@ -16,6 +16,7 @@ import type {
   DesktopAbortOptions,
   DesktopModelSelection,
   DesktopPromptContent,
+  DesktopRendererComposerActionDiagnostic,
   DesktopSubmitOptions,
   SessionSnapshot,
 } from '../shared/contract';
@@ -40,6 +41,11 @@ import { ComposerPastedTextDialog } from './ComposerPastedTextDialog';
 import type { PendingPromptItem } from './conversation-prompt-items';
 import type { RouteSessionChoice } from './route-editor-panes';
 import { SteerContext } from './steer-actions';
+import { type SendWay, sendWayOffered } from './composer-send-way';
+import { ComposerQueueTray } from './composer-queue-tray';
+import { syncTranscriptWidths } from './transcript-list-resize-patch';
+import { useMessageUndo } from './message-undo';
+import { MessageUndoBand } from './MessageUndoBand';
 import {
   composerAttachmentsCarryOver,
   composerDraftAfterScopeChange,
@@ -256,7 +262,8 @@ function switchComposerIdentity({
     return next;
   });
   clearNotice();
-  setComposerFocused(false);
+  // The same field can stay focused across the switch (a draft's first send), and no new focus event follows.
+  setComposerFocused(typingLive);
   palettes.reset();
   setDraggingFiles(false);
   selector.reset();
@@ -316,6 +323,8 @@ export type ComposerProps = {
   contextBar?: ReactNode;
   /** Messages sent while the turn runs that the model has not read yet. */
   steerItems?: PendingPromptItem[];
+  /** Messages held for the running turn's end, in the order they run: the queue tray rides on the card. */
+  heldItems?: PendingPromptItem[];
   pendingSubmissionIds?: Array<string | number>;
   onQueuedRestored?: (ids: string[]) => void;
   /** A slash command sent mid-turn that the session holds for the turn's end. */
@@ -435,6 +444,7 @@ function useComposerSteerHandoff({
         window.setTimeout(() => textarea.current?.focus(), 0);
         return true;
       },
+      focus: () => textarea.current?.focus(),
     };
     steer.draft.current = handoff;
     return () => {
@@ -492,6 +502,7 @@ export const Composer = memo(function Composer(props: ComposerProps) {
     usageReadout,
     contextBar,
     steerItems,
+    heldItems,
     pendingSubmissionIds,
     onQueuedRestored,
     onSlashHeld,
@@ -540,6 +551,11 @@ export const Composer = memo(function Composer(props: ComposerProps) {
   const composerPaintSamplePending = useRef(false);
   const transitioningRef = useRef(transitioning);
   transitioningRef.current = transitioning;
+  const undo = useMessageUndo();
+  const undoLocked = undo?.locked === true;
+  // What the reader adds to the draft (a take, a file, a paste) waits out a switch and an undo alike.
+  const inputHeldRef = useRef(false);
+  inputHeldRef.current = transitioning || undoLocked;
   // Voice → send in one press: the take's words, joined to the draft, are sent in the commit that ends the take. The
   // editor shows them only when the send cannot go out (no model, a chip still loading, a lane not landed yet).
   const voiceSubmitRef = useRef<(text: string, take: Omit<SubmittedDraft, 'draft'>) => void>(() => {});
@@ -548,10 +564,9 @@ export const Composer = memo(function Composer(props: ComposerProps) {
     identityScope,
     sessionId,
     projectScope,
-    transitioningRef,
+    transitioningRef: inputHeldRef,
     textarea,
     setDraft,
-    invokeResult,
     showNotice: showComposerNotice,
     requestVoiceInstall: useCallback(() => onOpenSettings('voice'), [onOpenSettings]),
     onTranscriptSubmit: useCallback(
@@ -559,6 +574,11 @@ export const Composer = memo(function Composer(props: ComposerProps) {
       []
     ),
   });
+  // A take still recording or transcribing when an undo starts would land in the draft the undo holds.
+  const { cancelDictation } = dictation;
+  useEffect(() => {
+    if (undoLocked) cancelDictation();
+  }, [undoLocked, cancelDictation]);
   const history = useComposerHistory({ historyScope, promptHistoryList });
   // Recoveries parked for a conversation join its draft once the identity switch below has opened that draft:
   // drained first, the switch would park them with the conversation being left.
@@ -567,8 +587,11 @@ export const Composer = memo(function Composer(props: ComposerProps) {
     attachments,
     attachmentsRef,
     pendingLoads,
+    pendingLoadCount,
+    attachmentErrorCount,
     attachmentError,
     setAttachmentError,
+    attachmentErrorClassified,
     attachmentInfo,
     setAttachmentInfo,
     draggingFiles,
@@ -590,7 +613,7 @@ export const Composer = memo(function Composer(props: ComposerProps) {
     setDraft,
     textarea,
     historyNavigation: history.navigation,
-    transitioningRef,
+    transitioningRef: inputHeldRef,
     projectScope,
     recoveryScope: recoveryDrainScope,
     submissionRecoveryVersion,
@@ -606,13 +629,26 @@ export const Composer = memo(function Composer(props: ComposerProps) {
   // Attachment, slash-usage and submission failures surface as error toasts;
   // the state is consumed so the same failure can raise a toast again.
   // A file that went by its path instead is told as information, or inside
-  // the error toast when a failure arrives with it.
+  // the error toast when a failure arrives with it. A refused file's reason is
+  // the app's own sentence and heads its toast; any other failure is worded by
+  // its classification.
   useEffect(() => {
     if (!attachmentError && !attachmentInfo) return;
-    showComposerNotice([attachmentError, attachmentInfo].filter(Boolean).join('\n'), attachmentError ? 'error' : 'info');
+    showComposerNotice(
+      [attachmentError, attachmentInfo].filter(Boolean).join('\n'),
+      attachmentError ? 'error' : 'info',
+      { headline: !attachmentErrorClassified }
+    );
     setAttachmentError('');
     setAttachmentInfo('');
-  }, [attachmentError, attachmentInfo, setAttachmentError, setAttachmentInfo, showComposerNotice]);
+  }, [
+    attachmentError,
+    attachmentErrorClassified,
+    attachmentInfo,
+    setAttachmentError,
+    setAttachmentInfo,
+    showComposerNotice,
+  ]);
   // Large PDF sets get one size notice before sending, again only when the
   // estimate changes.
   const attachmentNotice = attachmentContextNotice(attachments);
@@ -628,18 +664,13 @@ export const Composer = memo(function Composer(props: ComposerProps) {
     textarea,
     historyNavigation: history.navigation,
     attachFiles,
-    shareActive: paneActive && !transitioning,
+    shareActive: paneActive && !transitioning && !undoLocked,
   });
-  const { invokeCapabilityResult, invokeCapability } = useComposerCapability({
+  const { invokeCapabilityResult } = useComposerCapability({
     invokeResult,
     applySnapshot,
     sessionId,
   });
-  // The message selector's rewind holds the editor while it runs; a scope
-  // switch releases it.
-  const [restoring, setRestoring] = useState(false);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: historyScope is the reset trigger; the body does not read it
-  useEffect(() => setRestoring(false), [historyScope]);
   // The prompt this pane sent last that has not settled: Esc interrupts it
   // before the busy snapshot paints.
   const pendingSubmissionId =
@@ -657,13 +688,11 @@ export const Composer = memo(function Composer(props: ComposerProps) {
   const selector = useComposerMessageSelector({
     sessionId: sessionId || '',
     userMessages,
-    restoring,
-    setRestoring,
-    invokeCapability,
-    setDraft,
-    textarea,
-    historyNavigation: history.navigation,
     showNotice: showComposerNotice,
+    onPick: (position, text) => {
+      if (undo?.available) undo.open({ position, text }, textarea.current);
+      else showComposerNotice(t('Undo is not available right now.'), 'error');
+    },
   });
   const skillCatalog = useSkillCatalog(sessionId, projectScope);
   const isEnabledSkill = useCallback((name: string) => skillCatalog.enabled.has(name), [skillCatalog]);
@@ -764,16 +793,20 @@ export const Composer = memo(function Composer(props: ComposerProps) {
   }, [identityScope, resetAttachments, clearNotice, palettes.reset, palettes.invalidateSearch, selector.reset]);
   useLayoutEffect(() => setRecoveryDrainScope(recoveryScope), [recoveryScope]);
   // A relay surface whose link is down (the connection line above says so) keeps the draft but sends nothing.
-  const sendBlocked = useRemoteSendBlocked();
+  const remoteSendBlocked = useRemoteSendBlocked();
+  // An undo in flight holds the conversation read-only: nothing is sent into it.
+  const sendBlocked = remoteSendBlocked || undoLocked;
   const sendBlockedRef = useRef(sendBlocked);
   sendBlockedRef.current = sendBlocked;
-  const placeholder = sendBlocked
-    ? t('You can send once connected')
-    : placeholderOverride ||
-      composerPlaceholder({
-        hasConversation,
-        fallback: COMPOSER_PLACEHOLDERS[0],
-      });
+  const placeholder = undoLocked
+    ? t('The conversation is read-only until the undo finishes.')
+    : remoteSendBlocked
+      ? t('You can send once connected')
+      : placeholderOverride ||
+        composerPlaceholder({
+          hasConversation,
+          fallback: COMPOSER_PLACEHOLDERS[0],
+        });
   // biome-ignore lint/correctness/useExhaustiveDependencies: setDraggingFiles identity is not guaranteed stable here; the effect must run only when transitioning changes
   useEffect(() => {
     if (!transitioning) return;
@@ -885,6 +918,19 @@ export const Composer = memo(function Composer(props: ComposerProps) {
     }).catch(() => {});
   }, [agentMode, sessionId, provider, model, effort, effortAuto]);
 
+  // A send met attachments still loading: it is pressed again once they land (the effect after `send`).
+  const loadWait = useRef<{
+    errors: number;
+    scope: string;
+    slash: string;
+    source: DesktopRendererComposerActionDiagnostic['source'];
+  } | null>(null);
+  const deferUntilLoaded = useCallback(
+    (slash: string, source: DesktopRendererComposerActionDiagnostic['source']) => {
+      loadWait.current = { errors: attachmentErrorCount.current, scope: activeIdentityScope.current, slash, source };
+    },
+    [attachmentErrorCount]
+  );
   const {
     send: sendNow,
     stop,
@@ -900,6 +946,7 @@ export const Composer = memo(function Composer(props: ComposerProps) {
     draftRef,
     attachmentsRef,
     pendingLoads,
+    deferUntilLoaded,
     transitioningRef,
     composingRef,
     submittingRef,
@@ -964,15 +1011,25 @@ export const Composer = memo(function Composer(props: ComposerProps) {
   }, [held, laneUnavailable, identityScope]);
   const sendNowRef = useRef(sendNow);
   sendNowRef.current = sendNow;
+  // How a send goes while the turn runs: the way picked for that turn (the steering context's), else into the turn.
+  const steer = useContext(SteerContext);
+  const way: SendWay = turnBusy ? (steer?.way ?? 'now') : 'now';
+  const wayRef = useRef(way);
+  wayRef.current = way;
   // The send waiting for the landing is for the draft as it was: an edit or clear drops it.
   const waitingSend = useRef<{ draft: string; attachments: ComposerAttachment[] } | null>(null);
   const send = useCallback(
-    async (slash = '', source: Parameters<typeof sendNow>[1] = 'form-submit', submitted?: SubmittedDraft) => {
+    async (
+      slash = '',
+      source: Parameters<typeof sendNow>[1] = 'form-submit',
+      submitted?: SubmittedDraft,
+      sendWay: SendWay = wayRef.current
+    ) => {
       if (sendBlockedRef.current) {
         submitted?.settle(false);
         return;
       }
-      if (!heldRef.current) return sendNow(slash, source, submitted);
+      if (!heldRef.current) return sendNow(slash, source, submitted, sendWay);
       // Words not in the editor yet wait there, where an edit drops the send.
       submitted?.settle(false);
       const waiting = { draft: submitted?.draft ?? draftRef.current, attachments: attachmentsRef.current };
@@ -994,6 +1051,30 @@ export const Composer = memo(function Composer(props: ComposerProps) {
   // Passages quoted from a reply do the same.
   const quotesPending = useReplyQuotes(sessionId).length > 0;
   const feedbackPending = visualizeFeedbackPending(useVisualizeFeedback(sessionId)) || quotesPending;
+  // A dictation in flight owns the send disc even during a running turn, so
+  // the take is sent into the turn instead of the press interrupting it.
+  const stopOnly =
+    dictation.dictationState === 'idle' &&
+    !feedbackPending &&
+    shouldStopComposerGeneration({
+      turnBusy,
+      text: draft,
+      attachments,
+    });
+  // What the send disc needs of the draft: queued visualize feedback or any
+  // sendable text/attachment. A boolean, so typing re-renders the disc only
+  // when it flips.
+  const sendable = feedbackPending || hasSendablePromptContent({ text: draft, attachments });
+  // A live take turns the send disc into "finish and send".
+  const voiceSend = dictation.dictationState === 'recording';
+  const wayOffered = sendWayOffered({
+    turnBusy,
+    turnRunning: steer?.canSendNow === true,
+    sendable: sendable && !sendBlocked,
+    stopOnly,
+    voiceSend,
+    room: Boolean(roomMembers),
+  });
   const onSubmit = (event: FormEvent) => {
     event.preventDefault();
     void send('', 'form-submit');
@@ -1019,11 +1100,14 @@ export const Composer = memo(function Composer(props: ComposerProps) {
     },
     runtime: {
       turnBusy,
+      way,
+      wayOffered,
       draftMode,
       pendingSubmissionId,
       attachments,
       escapeClearAt: escapeClearAtRef,
       showNotice: showComposerNotice,
+      draftLocked: undoLocked,
     },
     ime: {
       composing: composingRef,
@@ -1037,22 +1121,6 @@ export const Composer = memo(function Composer(props: ComposerProps) {
       acceptSuggestion,
     },
   });
-  // A dictation in flight owns the send disc even during a running turn, so
-  // the take is sent into the turn instead of the press interrupting it.
-  const stopOnly =
-    dictation.dictationState === 'idle' &&
-    !feedbackPending &&
-    shouldStopComposerGeneration({
-      turnBusy,
-      text: draft,
-      attachments,
-    });
-  // What the send disc needs of the draft: queued visualize feedback or any
-  // sendable text/attachment. A boolean, so typing re-renders the disc only
-  // when it flips.
-  const sendable = feedbackPending || hasSendablePromptContent({ text: draft, attachments });
-  // A live take turns the send disc into "finish and send".
-  const voiceSend = dictation.dictationState === 'recording';
   voiceSubmitRef.current = (text, take) =>
     void send('', 'voice-submit', { ...take, draft: withTranscript(draftRef.current, text) }).finally(() =>
       take.settle(false)
@@ -1097,6 +1165,10 @@ export const Composer = memo(function Composer(props: ComposerProps) {
     onKeyDown(event);
   };
   const onTextareaPaste = (event: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    if (undoLocked) {
+      event.preventDefault();
+      return;
+    }
     handleComposerPaste(event, { attachFiles, attachmentSequence, insertAttachment });
   };
   const focusTextareaFromForm = (event: React.MouseEvent<HTMLFormElement>) => {
@@ -1128,10 +1200,33 @@ export const Composer = memo(function Composer(props: ComposerProps) {
   );
   const surfaceActive = useSurfaceActive();
   useNativeImagePaste(surfaceActive, attachFiles);
+  // After the commit the last load landed in: a fresh press on the draft and chips as rendered, through every gate
+  // of `send`. An attachment error, a switch or the composer leaving view drops it.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: identityScope drops a wait for the conversation left; the body reads it through the ref
+  useEffect(() => {
+    const wait = loadWait.current;
+    if (!wait) return;
+    if (!surfaceActive || wait.scope !== activeIdentityScope.current || attachmentErrorCount.current !== wait.errors) {
+      loadWait.current = null;
+      return;
+    }
+    if (pendingLoadCount > 0) return;
+    loadWait.current = null;
+    void send(wait.slash, wait.source);
+  }, [pendingLoadCount, surfaceActive, identityScope, send, attachmentErrorCount]);
   const phone = useMobileRemoteSurface() && !roomMembers;
   const layoutKey = `${surfaceActive ? 1 : 0}:${bare ? 1 : 0}:${usageReadout ? 1 : 0}:${contextBar ? 1 : 0}:${identityScope}`;
   const oneLineOverflows = useOneLineOverflow(paletteAnchor, !phone && !roomMembers && !bare, layoutKey);
   const card = !roomMembers && (phone || oneLineOverflows);
+  const dockChromeKey = `${attachments.length}:${heldItems?.length ?? 0}:${btw.card ? 1 : 0}:${card ? 1 : 0}:${dictation.dictationState !== 'idle' ? 1 : 0}:${feedbackPending ? 1 : 0}`;
+  const lastDockChromeKey = useRef(dockChromeKey);
+  // In-flow composer trays (attachments, queued prompts, cards) change dock height inside React's commit;
+  // re-measure the transcript dock inset before paint rather than waiting for ResizeObserver on the next frame.
+  useLayoutEffect(() => {
+    if (lastDockChromeKey.current === dockChromeKey) return;
+    lastDockChromeKey.current = dockChromeKey;
+    if (surfaceActive) syncTranscriptWidths({ dockInset: true });
+  }, [dockChromeKey, surfaceActive]);
   const modelControlProps: ComposerModelControlProps = {
     modelAside,
     agentMode,
@@ -1163,6 +1258,8 @@ export const Composer = memo(function Composer(props: ComposerProps) {
       {/* The phone's pickers line keeps its height after the first message,
           so the card below it never moves when the chat starts. */}
       {phone && !agentMode && <div className="composer-context-line">{contextBar}</div>}
+      {heldItems && heldItems.length > 0 && <ComposerQueueTray items={heldItems} />}
+      <MessageUndoBand />
       <form
         ref={paletteAnchor}
         className="composer"
@@ -1183,7 +1280,7 @@ export const Composer = memo(function Composer(props: ComposerProps) {
             messages={selector.messages}
             index={selector.index}
             setIndex={selector.setIndex}
-            onSelect={(id) => void selector.rewindToMessage(id)}
+            onSelect={selector.pickMessage}
           />
         )}
         {slash.open && (
@@ -1299,6 +1396,7 @@ export const Composer = memo(function Composer(props: ComposerProps) {
               rows={1}
               placeholder={suggestion.text || placeholder}
               disabled={transitioning}
+              readOnly={undoLocked}
               aria-controls={palettes.paletteId}
               aria-expanded={slash.open || mention.open || skillMention.open}
               aria-activedescendant={palettes.activeDescendant}
@@ -1321,7 +1419,9 @@ export const Composer = memo(function Composer(props: ComposerProps) {
         <ComposerFooter
           attachAccept={ATTACHMENT_ACCEPT}
           fileInput={fileInput}
-          onFilesChosen={(files) => void attachFiles(files)}
+          onFilesChosen={(files) => {
+            if (!undoLocked) void attachFiles(files);
+          }}
           textarea={textarea}
           paletteAnchor={paletteAnchor}
           recoveryScope={recoveryScope}
@@ -1345,6 +1445,8 @@ export const Composer = memo(function Composer(props: ComposerProps) {
           stopOnly={stopOnly}
           voiceSend={voiceSend}
           sendable={sendable && !sendBlocked}
+          sendWay={wayOffered ? way : null}
+          onChooseWay={steer?.chooseWay}
           onStop={() => void stop()}
           sessionId={sessionId}
           onOpenSettings={onOpenSettings}

@@ -1,6 +1,7 @@
 {
   "terms": {
     "--argument": "CLI flag",
+    "Aa": "match-case toggle glyph, the same in every editor's find (terminal find bar)",
     "LibreOffice": "product name (the built-in features row)",
     "Antigravity ACP": "product name (its Developer option and its Providers section)",
     "Antigravity OAuth": "product name (its usage entry beside Antigravity ACP)",
@@ -117,6 +118,7 @@
     "Mixdog {{version}}": "product name with version placeholder",
     "Trackpad": "input device mode for remote screen",
     "Ctrl+Alt+Del": "keyboard shortcut for remote screen",
+    "Ctrl+Enter": "keyboard shortcut beside a send way",
     "PrintScreen": "keyboard key for remote screen",
     "Esc": "keyboard key for remote screen",
     "Tab": "keyboard key for remote screen",
@@ -279,6 +281,7 @@
       "{{count}} worktrees": "established Git term in Spanish UI"
     },
     "fr": {
+      "option": "same spelling for a list option in French",
       "Menu": "same spelling in French",
       "Suggestions": "same spelling in French",
       "Transactions": "same spelling in French",
@@ -390,6 +393,7 @@
       "Section": "same spelling in French"
     },
     "it": {
+      "link": "established web loanword in Italian UI",
       "Workflow": "established software term in Italian UI",
       "Browser": "established web loanword in Italian UI",
       "File": "standard menu title in Italian UI",
@@ -468,6 +472,7 @@
       "Web": "established loanword in Japanese UI"
     },
     "pt-BR": {
+      "link": "established web loanword in Brazilian Portuguese UI",
       "Downloads": "established loanword for the downloads folder in Brazilian Portuguese UI",
       "Menu": "same spelling in Portuguese",
       "{{count}} skills": "skill is kept in English per the Portuguese glossary",

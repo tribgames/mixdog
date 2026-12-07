@@ -108,20 +108,18 @@ function watchdogMsFromRawError(raw) {
   return null;
 }
 
-function compactReasonFromNormalizedTimeout(presented) {
-  const match = /no first response from (?:the )?[\w\s]*within (\d+m|\d+s|\d+ms)/i.exec(String(presented || ''));
+function compactDurationFromNormalizedTimeout(presented) {
+  const match = /no first response from (?:the )?[\w\s]*within (\d+ms|\d+m|\d+s)/i.exec(String(presented || ''));
   if (!match) return '';
   const ms = parseDurationTokenToMs(match[1]);
-  return Number.isFinite(ms) ? `No first response ${compactDurationForStatus(ms)}` : `No first response ${match[1]}`;
+  return Number.isFinite(ms) ? compactDurationForStatus(ms) : match[1];
 }
 
-function compactReasonFromNormalizedStale(presented) {
-  const match = /went stale after (\d+m|\d+s|\d+ms)/i.exec(String(presented || ''));
+function compactDurationFromNormalizedStale(presented) {
+  const match = /went stale after (\d+ms|\d+m|\d+s)/i.exec(String(presented || ''));
   if (!match) return '';
   const ms = parseDurationTokenToMs(match[1]);
-  return Number.isFinite(ms)
-    ? `No progress ${compactDurationForStatus(ms, { preferMinutes: true })}`
-    : `No progress ${match[1]}`;
+  return Number.isFinite(ms) ? compactDurationForStatus(ms, { preferMinutes: true }) : match[1];
 }
 
 export function isBackgroundErrorOnlyBody(body, error = '') {
@@ -421,41 +419,72 @@ function failureHead(statusNorm, raw, presented, watchdog) {
 }
 
 /**
- * Compact `Failed · reason` label for background task/agent failure cards.
+ * Structured failure parts (`kind`, `reasonKind`, `duration`, `reason`, `label`)
+ * for background task/agent failure cards so UI renderers localize from fields
+ * instead of re-parsing the English label.
  */
-export function backgroundTaskFailureStatusLabel(status, error, options = {}) {
+export function backgroundTaskFailureStatusParts(status, error, options = {}) {
   const surface = options.surface || options.tool || '';
   const raw = String(error ?? '').trim();
   const statusNorm = String(status || '')
     .trim()
     .toLowerCase();
   const terminal = /^(failed|error|timeout|cancelled|canceled|killed)$/i.test(statusNorm);
-  if (!raw && !terminal) return '';
+  if (!raw && !terminal) return null;
 
   const presented = presentErrorText(error, { surface, max: 160 });
   const watchdog = watchdogMsFromRawError(raw);
   const head = failureHead(statusNorm, raw, presented, watchdog);
+  const kind = head.toLowerCase();
 
   let reason = '';
+  let reasonKind = '';
+  let duration = '';
   if (/\bcontext too large\b/i.test(presented)) {
     reason = 'Context too large';
+    reasonKind = 'context_too_large';
   } else if (head === 'Timeout') {
     if (watchdog?.kind === 'timeout') {
-      reason = `No first response ${compactDurationForStatus(watchdog.ms)}`;
+      duration = compactDurationForStatus(watchdog.ms);
+      reason = `No first response ${duration}`;
+      reasonKind = 'no_first_response';
     } else {
-      reason = compactReasonFromNormalizedTimeout(presented) || presented.replace(/\.$/, '');
+      const normalizedDuration = compactDurationFromNormalizedTimeout(presented);
+      if (normalizedDuration) {
+        duration = normalizedDuration;
+        reason = `No first response ${duration}`;
+        reasonKind = 'no_first_response';
+      } else {
+        reason = presented.replace(/\.$/, '');
+      }
     }
   } else if (head === 'Stale') {
     if (watchdog?.kind === 'stale') {
-      reason = `No progress ${compactDurationForStatus(watchdog.ms, { preferMinutes: true })}`;
+      duration = compactDurationForStatus(watchdog.ms, { preferMinutes: true });
+      reason = `No progress ${duration}`;
+      reasonKind = 'no_progress';
     } else {
-      reason = compactReasonFromNormalizedStale(presented) || presented.replace(/\.$/, '');
+      const normalizedDuration = compactDurationFromNormalizedStale(presented);
+      if (normalizedDuration) {
+        duration = normalizedDuration;
+        reason = `No progress ${duration}`;
+        reasonKind = 'no_progress';
+      } else {
+        reason = presented.replace(/\.$/, '');
+      }
     }
   } else {
     reason = presented.replace(/\.$/, '');
   }
-  if (!reason) return head;
-  return `${head} · ${reason}`;
+  const label = reason ? `${head} · ${reason}` : head;
+  return { kind, head, reasonKind, duration, reason, label };
+}
+
+/**
+ * Compact `Failed · reason` label for background task/agent failure cards.
+ */
+export function backgroundTaskFailureStatusLabel(status, error, options = {}) {
+  return backgroundTaskFailureStatusParts(status, error, options)?.label ?? '';
 }
 
 export function errorLine(error, options = {}) {

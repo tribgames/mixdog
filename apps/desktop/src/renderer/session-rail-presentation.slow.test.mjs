@@ -4,28 +4,14 @@ import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 import puppeteer from 'puppeteer-core';
 import { DESKTOP_WORKSPACE_MIN_WIDTH } from '../shared/window-layout.ts';
-import {
-  SESSION_RAIL_GAP,
-  SESSION_RAIL_MIN_WIDTH,
-  SESSION_RAIL_STRIP_CONTROLS_WIDTH,
-  sessionRailFit,
-} from './session-rail-layout.ts';
-import {
-  PANE_SIDE_DOCK_MIN_WIDTH,
-  PANE_SIDE_DOCK_SHEET_FRAME_WIDTH,
-  PANE_SIDE_OVERLAY_INSET,
-} from './pane-side-dock-model.ts';
+import { SESSION_RAIL_GAP, SESSION_RAIL_MIN_WIDTH, sessionRailFit } from './session-rail-layout.ts';
+import { PANE_SIDE_DOCK_SHEET_FRAME_WIDTH } from './pane-side-dock-model.ts';
 
 const resolveDir = fileURLToPath(new URL('.', import.meta.url));
 const loader = { '.woff': 'dataurl', '.woff2': 'dataurl', '.ttf': 'dataurl', '.svg': 'dataurl' };
 const PREF = 400;
-// The narrowest pane the panel stands beside the conversation in, and the narrowest it overlays in: every side-dock
-// surface's.
-const BESIDE_MIN = DESKTOP_WORKSPACE_MIN_WIDTH + PANE_SIDE_DOCK_SHEET_FRAME_WIDTH + PANE_SIDE_DOCK_MIN_WIDTH;
-const OVERLAY_MIN = PANE_SIDE_OVERLAY_INSET + PANE_SIDE_DOCK_MIN_WIDTH;
-// The narrowest pane the panel floats in: the tab strip, which ends at its edge, keeps its controls beside it at its
-// minimum.
-const FLOAT_MIN = SESSION_RAIL_STRIP_CONTROLS_WIDTH + SESSION_RAIL_GAP + SESSION_RAIL_MIN_WIDTH;
+// The narrowest pane that holds the conversation at its floor beside the panel at its minimum.
+const BESIDE_MIN = DESKTOP_WORKSPACE_MIN_WIDTH + SESSION_RAIL_GAP + SESSION_RAIL_MIN_WIDTH;
 
 /** The dock as it lays out in a pane cell, with the panel decided beside it. */
 async function dockAndRail(cellWidth, { open = true, bottom = false } = {}) {
@@ -48,91 +34,24 @@ async function dockAndRail(cellWidth, { open = true, bottom = false } = {}) {
   });
 }
 
-test("the panel's three presentations follow the side dock's ladder from the pane cell's width", async () => {
+test('the panel stands beside the conversation while the conversation keeps its floor, and gives way below that pane width', async () => {
   const fit = (cellWidth) => sessionRailFit({ cellWidth, railPref: PREF });
-  // Beside while the conversation keeps its floor beside it.
   assert.deepEqual(fit(DESKTOP_WORKSPACE_MIN_WIDTH + SESSION_RAIL_GAP + PREF), {
     width: PREF,
     reserve: PREF + SESSION_RAIL_GAP,
-    presentation: 'beside',
-    composerReserve: 0,
   });
   assert.deepEqual(fit(BESIDE_MIN), {
     width: SESSION_RAIL_MIN_WIDTH,
     reserve: SESSION_RAIL_MIN_WIDTH + SESSION_RAIL_GAP,
-    presentation: 'beside',
-    composerReserve: 0,
   });
-  // Then over the conversation at its own width, which the conversation keeps, short of the strip's controls.
-  assert.deepEqual(fit(BESIDE_MIN - 1), { width: 400, reserve: 0, presentation: 'overlay', composerReserve: 0 });
-  assert.deepEqual(fit(FLOAT_MIN + 40), {
-    width: SESSION_RAIL_MIN_WIDTH + 40,
-    reserve: 0,
-    presentation: 'overlay',
-    composerReserve: 0,
-  });
-  assert.deepEqual(fit(FLOAT_MIN), {
-    width: SESSION_RAIL_MIN_WIDTH,
-    reserve: 0,
-    presentation: 'overlay',
-    composerReserve: 0,
-  });
-  // Then the whole pane.
-  assert.deepEqual(fit(FLOAT_MIN - 1), {
-    width: FLOAT_MIN - 1 - SESSION_RAIL_GAP,
-    reserve: 0,
-    presentation: 'full',
-    composerReserve: 0,
-  });
-  const frame = PANE_SIDE_DOCK_SHEET_FRAME_WIDTH;
+  assert.deepEqual(fit(BESIDE_MIN - 1), { width: 0, reserve: 0 });
 
-  // The overlay and full-pane steps follow the dock's: the panel floats only where a dock surface with its width
-  // does, at that surface's width, down to its own minimum, short of the strip's controls, and takes the whole pane
-  // wherever the dock does and wherever those controls and its minimum do not fit.
-  const { paneDockRailLayout } = await import('./pane-side-dock.tsx');
-  for (let cellWidth = 200; cellWidth <= 700; cellWidth += 1) {
-    const { dock: alone } = paneDockRailLayout({
-      cellWidth,
-      bottom: false,
-      sheetFrame: frame,
-      rail: null,
-      dock: {
-        openNow: true,
-        mobileSheet: false,
-        diffShowing: false,
-        sessionSurfaceShowing: true,
-        sessionMin: PANE_SIDE_DOCK_MIN_WIDTH,
-        sessionPref: PREF,
-        panelPref: PREF,
-        diffPref: PREF,
-      },
-    });
-    const rail = fit(cellWidth);
-    const dockFull = alone.overlay && alone.baseAsideWidth === cellWidth;
-    assert.equal(
-      rail.presentation === 'full',
-      dockFull || (alone.overlay && cellWidth < FLOAT_MIN),
-      `${cellWidth}: the whole pane at the dock's step or short of the strip's controls`
-    );
-    if (rail.presentation === 'overlay') {
-      assert.ok(alone.overlay && !dockFull, `${cellWidth}: floating where the dock floats`);
-      assert.equal(
-        rail.width,
-        Math.min(
-          Math.max(SESSION_RAIL_MIN_WIDTH, alone.baseAsideWidth),
-          cellWidth - SESSION_RAIL_STRIP_CONTROLS_WIDTH - SESSION_RAIL_GAP
-        ),
-        `${cellWidth}: the dock's overlay width, short of the strip's controls`
-      );
-    }
-  }
-
-  // Every pane width has the panel while no dock is open at its side, in the presentation that width gives, a dock
-  // below the conversation changing nothing; a dock open at the side, inline or floating, covers it.
+  // While no dock is open at its side the panel is decided by the pane's width alone, a dock below the conversation
+  // changing nothing; a dock open at the side, inline or floating, covers it.
   const seen = { inline: 0, overlay: 0 };
   for (let cellWidth = 10; cellWidth <= 3000; cellWidth += 7) {
     assert.deepEqual((await dockAndRail(cellWidth, { open: false })).rail, fit(cellWidth), `${cellWidth}: folded dock`);
-    assert.ok(fit(cellWidth).width > 0, `${cellWidth}: shown`);
+    assert.equal(fit(cellWidth).width > 0, cellWidth >= BESIDE_MIN, `${cellWidth}: shown only with room`);
     const below = await dockAndRail(cellWidth, { bottom: true });
     assert.deepEqual(below.rail, fit(cellWidth), `${cellWidth}: a dock below`);
     const side = await dockAndRail(cellWidth);
@@ -191,7 +110,7 @@ const HARNESS = `
           </div>
         </div>
       </div>}
-      {rail && <SessionRailCard leafId="leaf" sessionId="s" width={rail.width} reserve={rail.reserve} presentation={rail.presentation} />}
+      {rail && <SessionRailCard leafId="leaf" sessionId="s" width={rail.width} reserve={rail.reserve} covered={rail.width === 0} />}
     </div></div>;
   }
   let root;
@@ -232,7 +151,7 @@ const HARNESS = `
       row: box('.probe-row'),
       composer: box('.composer-region'),
       panel,
-      presentation: document.querySelector('.session-rail')?.dataset.presentation ?? null,
+      panelShown: Boolean(document.querySelector('.session-rail:not([hidden])')),
       resize: box('.session-rail-resize'),
       dock: box('.pane-side-dock'),
       dockEdge: box('.pane-side-dock .workbench-side-panel-resize'),
@@ -303,7 +222,7 @@ async function openPage(t) {
   return { page, errors };
 }
 
-test('beside, over the conversation, over the whole pane: where the panel stands, what it leaves the conversation, and the toggle', async (t) => {
+test('beside the conversation, or gone in a pane too narrow for it: where the panel stands, what it leaves the conversation, and the toggle', async (t) => {
   const { page, errors } = await openPage(t);
   const near = (actual, expected, message) =>
     assert.ok(Math.abs(actual - expected) <= 1, `${message}: ${actual} ≠ ${expected}`);
@@ -319,7 +238,7 @@ test('beside, over the conversation, over the whole pane: where the panel stands
 
   // Beside: a band from the pane's top, the strip ending at it, the conversation re-centred left of it.
   const beside = await at(BESIDE_MIN + 40);
-  assert.equal(beside.shown.presentation, 'beside');
+  assert.equal(beside.shown.panelShown, true);
   near(beside.shown.panel.right, beside.shown.cell.right, "beside: on the pane's edge");
   near(beside.shown.panel.top, beside.shown.cell.top, "beside: from the pane's top");
   near(beside.shown.strip.right, beside.shown.panel.left, 'beside: the strip ends at the panel');
@@ -327,58 +246,21 @@ test('beside, over the conversation, over the whole pane: where the panel stands
   assert.equal(beside.shown.toggleHit, 'toggle', 'beside: the toggle is reachable');
   assert.ok(beside.shown.resize, 'beside: its resize edge');
 
-  // Over the conversation: the same band at its own width, the conversation keeping its width under it.
-  const overlay = await at(600);
-  assert.equal(overlay.fit.presentation, 'overlay');
-  assert.equal(overlay.shown.presentation, 'overlay');
-  near(overlay.shown.panel.right - overlay.shown.panel.left, PREF + SESSION_RAIL_GAP, 'overlay: its own width');
-  near(overlay.shown.panel.right, overlay.shown.cell.right, "overlay: on the pane's edge");
-  near(overlay.shown.panel.top, overlay.shown.cell.top, "overlay: from the pane's top");
-  for (const part of ['row', 'composer', 'scroller']) {
-    near(overlay.shown[part].left, overlay.bare[part].left, `overlay: the ${part} keeps its place`);
-    near(overlay.shown[part].right, overlay.bare[part].right, `overlay: the ${part} keeps its width`);
+  // Narrower (the panes of a 900px window with the session list open, and of the least window): the panel gives
+  // way, and the conversation, its strip and its composer keep the whole pane.
+  for (const cellWidth of [BESIDE_MIN - 1, 596, 352]) {
+    const narrow = await at(cellWidth);
+    assert.equal(narrow.fit.width, 0, `${cellWidth}: no room beside the conversation`);
+    assert.equal(narrow.shown.panelShown, false, `${cellWidth}: nothing of the panel drawn`);
+    assert.equal(narrow.shown.railVars, '', `${cellWidth}: the conversation gives up nothing for it`);
+    assert.equal(narrow.shown.stripMargin, '0px', `${cellWidth}: the strip keeps its width`);
+    for (const part of ['row', 'composer', 'scroller']) {
+      near(narrow.shown[part].left, narrow.bare[part].left, `${cellWidth}: the ${part} keeps its place`);
+      near(narrow.shown[part].right, narrow.bare[part].right, `${cellWidth}: the ${part} keeps its width`);
+    }
+    assert.equal(narrow.shown.toggleHit, 'toggle', `${cellWidth}: the toggle is reachable`);
+    assert.equal(narrow.shown.composerReachable, true, `${cellWidth}: the composer takes typing`);
   }
-  assert.deepEqual(
-    overlay.shown.across.filter(({ hit }) => hit !== 'rail'),
-    [],
-    'overlay: above the conversation'
-  );
-  near(overlay.shown.strip.right, overlay.shown.panel.left, 'overlay: the strip ends at the panel');
-  assert.equal(overlay.shown.toggleHit, 'toggle', 'overlay: the toggle is reachable');
-  assert.ok(overlay.shown.resize, 'overlay: its resize edge');
-  assert.equal(overlay.shown.composerReachable, true, 'overlay: the conversation stays usable');
-
-  // Over the whole pane: the conversation's whole width under the strip, which keeps the toggle.
-  const full = await at(OVERLAY_MIN - 20);
-  assert.equal(full.shown.presentation, 'full');
-  near(full.shown.panel.left, full.shown.cell.left, "full: from the pane's left");
-  near(full.shown.panel.right, full.shown.cell.right, "full: to the pane's right");
-  near(full.shown.panel.top, full.shown.surface.top, 'full: under the strip');
-  near(full.shown.panel.bottom, full.shown.surface.bottom, "full: to the conversation's bottom");
-  assert.equal(full.shown.stripMargin, '0px', 'full: the strip keeps its width');
-  near(full.shown.strip.right, full.shown.cell.right, "full: the strip reaches the pane's edge");
-  assert.equal(full.shown.toggleHit, 'toggle', 'full: the toggle is reachable');
-  assert.deepEqual(
-    full.shown.across.filter(({ hit }) => hit !== 'rail'),
-    [],
-    'full: above the conversation'
-  );
-  assert.equal(full.shown.resize, null, 'full: no width to resize');
-  for (const part of ['row', 'composer']) {
-    near(full.shown[part].left, full.bare[part].left, `full: the ${part} under it keeps its place`);
-  }
-  assert.equal(full.bare.composerReachable, true, 'without the panel the composer takes focus');
-  assert.equal(full.shown.composerReachable, false, 'full: the hidden composer takes no focus and no typing');
-  // Floating over part of the pane again, or gone, it gives the conversation back.
-  await page.evaluate((w, r) => window.mountFixture(w, r, null), OVERLAY_MIN - 20, {
-    ...full.fit,
-    width: SESSION_RAIL_MIN_WIDTH,
-    presentation: 'overlay',
-  });
-  assert.equal((await page.evaluate(() => window.measure())).composerReachable, true, 'overlay again: usable');
-  await page.evaluate((w) => window.mountFixture(w, { width: 1, reserve: 0, presentation: 'full' }, null), 330);
-  await page.evaluate((w) => window.mountFixture(w, null, null), 330);
-  assert.equal((await page.evaluate(() => window.measure())).composerReachable, true, 'gone: usable');
   assert.deepEqual(errors, []);
 });
 
@@ -393,8 +275,8 @@ test("a dock open at the pane's side covers the session panel: nothing of it bes
     await page.evaluate((w, r, d) => window.mountFixture(w, r, d), cellWidth, rail.width > 0 ? rail : null, sheet);
     return { dock, rail, measured, shown: await page.evaluate(() => window.measure()) };
   };
-  // 1,400px: the dock inline (the reported case); 600px: floating over the conversation; 330px: floating over a pane
-  // the panel alone would take whole.
+  // 1,400px: the dock inline (the reported case); 600px and 330px: floating over the conversation, in panes too narrow
+  // for the panel.
   for (const [cellWidth, overlay] of [
     [1400, false],
     [600, true],
@@ -427,7 +309,7 @@ test("a dock open at the pane's side covers the session panel: nothing of it bes
     const closed = await draw(cellWidth, false);
     const fit = sessionRailFit({ cellWidth: closed.measured, railPref: PREF });
     assert.deepEqual(closed.rail, fit, `${cellWidth}: back`);
-    assert.equal(closed.shown.presentation, fit.presentation, `${cellWidth}: in its presentation`);
+    assert.equal(closed.shown.panelShown, fit.width > 0, `${cellWidth}: shown where the pane has room`);
   }
   assert.deepEqual(errors, []);
 });
@@ -443,7 +325,7 @@ test("at every pane width the tab strip's new task slot and end buttons, the pan
       const covered = (await page.evaluate(() => window.stripControls())).filter(
         ({ selector, hit }) => hit !== (selector === '.workspace-tab-new' ? 'new' : 'toggle')
       );
-      assert.deepEqual(covered, [], `${pref}px panel ${fit.presentation} in a ${width - frame}px pane`);
+      assert.deepEqual(covered, [], `${pref}px panel, ${fit.width}px shown, in a ${width - frame}px pane`);
     }
   }
   assert.deepEqual(errors, []);

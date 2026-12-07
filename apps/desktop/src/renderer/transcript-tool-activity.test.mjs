@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import React, { act } from 'react';
 
+import { mergeToolRows, rowOf } from '../../../../packages/protocol-client/src/rows.ts';
 import { installTestDom } from './test-support/test-dom.mjs';
 import { CompletionStatus, completionActivityKey, hadLiveActivity } from './transcript-status.tsx';
 import { appendLiveTranscriptRows, projectSettledTranscriptRows } from './transcript-rows.ts';
@@ -1238,6 +1239,7 @@ test('desktop labels read a failed media job error and name media actions apart'
   );
   assert.equal(failedJob.tone, 'error');
   assert.equal(failedJob.resultLabel, 'quota');
+  assert.match(failedJob.outputText, /quota/);
   assert.equal(failedJob.title, 'Media status');
   assert.equal(
     desktopToolActivityItemPresentation(item('media', { action: 'cancel', job: 'j' })).title,
@@ -1549,18 +1551,27 @@ test('the thinking spinner shows the runtime-resolved turn effort, falling back 
 
     // Auto off: the resolved effort, else the saved level — spelled like the model chip.
     await setAuto(false);
-    assert.match(await thinkingText({ ...capable, effort: 'high', effortAuto: false, turnEffort: 'medium' }), /Thinking \(Medium\)/);
+    assert.match(
+      await thinkingText({ ...capable, effort: 'high', effortAuto: false, turnEffort: 'medium' }),
+      /Thinking \(Medium\)/
+    );
     assert.match(
       await thinkingText({ ...capable, effort: 'high', effortAuto: false, turnEffort: 'low' }),
       /Thinking \(Low\)/,
       're-judged step'
     );
-    assert.match(await thinkingText({ ...capable, effort: 'high', effortAuto: false, turnEffort: null }), /Thinking \(High\)/);
+    assert.match(
+      await thinkingText({ ...capable, effort: 'high', effortAuto: false, turnEffort: null }),
+      /Thinking \(High\)/
+    );
     assert.match(await thinkingText({ effort: 'xhigh', effortAuto: false }), /Thinking \(XHigh\)/);
 
     // Auto on (`effortAuto: true`) + capable + installed judge: no saved-level stand-in before the turn effort resolves.
     await setAuto(true);
-    assert.match(await thinkingText({ ...capable, effort: 'high', effortAuto: true, turnEffort: 'medium' }), /Thinking \(Medium\)/);
+    assert.match(
+      await thinkingText({ ...capable, effort: 'high', effortAuto: true, turnEffort: 'medium' }),
+      /Thinking \(Medium\)/
+    );
     assert.match(await thinkingText({ ...capable, effort: 'high', effortAuto: true, turnEffort: null }), /Thinking$/);
     assert.match(await thinkingText({ ...capable, effort: 'high', effortAuto: true }), /Thinking$/);
     // A saved max/ultra no longer disables Auto: no stand-in either.
@@ -1699,11 +1710,107 @@ test('the group line says when a command failed, and a stop is not a failure', a
     desktopToolActivitySummary([shell('a', 'ok'), shell('b', 'cancelled', { isError: true })]),
     'Run 1 command, 1 stopped'
   );
+  const unconfirmed =
+    '[status: outcome-unknown]\nNo result was saved before the restart. Changes may already have taken effect.';
+  assert.equal(
+    desktopToolActivitySummary([shell('a', 'ok'), shell('b', unconfirmed, { isError: true })], true),
+    'Ran 1 command, Interrupted'
+  );
+  assert.equal(
+    desktopToolActivitySummary(
+      [
+        shell('a', unconfirmed, { isError: true }),
+        shell('b', unconfirmed, { isError: true }),
+        shell('c', 'cancelled', { isError: true }),
+      ],
+      true
+    ),
+    'Run 3 commands: 1 stopped, Interrupted ×2'
+  );
   // Still running: nothing has failed yet.
   assert.equal(
     desktopToolActivitySummary([{ kind: 'tool', id: 'r', name: 'shell', args: { command: 'r' }, startedAt: 1 }]),
     'Run 1 command'
   );
+});
+
+test('a recovered unconfirmed call is identified before its collapsed group is opened, in English and Korean', async () => {
+  const { initUiLanguage, setUiLanguagePreference } = await import('./i18n.ts');
+  const { setToolActivityExpansion } = await import('./tool-activity-expansion.ts');
+  const missing = 'No result was saved before the restart. Changes may already have taken effect.';
+  const recoveredItem = rowOf({
+    type: 'toolCall',
+    id: 'call:recovered',
+    name: 'shell',
+    input: { command: 'echo once >> a.txt' },
+    run: {
+      callId: 'recovered',
+      result: `[status: outcome-unknown]\n${missing}`,
+      isError: true,
+      count: 1,
+      completedCount: 1,
+    },
+    meta: { status: 'failed', at: 1000 },
+  });
+  const mixedItems = mergeToolRows([
+    rowOf({
+      type: 'toolCall',
+      id: 'call:ok',
+      name: 'shell',
+      input: { command: 'echo ok' },
+      run: { callId: 'ok', result: 'ok', count: 1, completedCount: 1 },
+      meta: { status: 'completed', at: 900 },
+    }),
+    recoveredItem,
+  ]);
+  for (const [language, title, mixedTitle, outcome] of [
+    ['en', 'Run 1 command: Interrupted', 'Ran 1 command, Interrupted', 'Interrupted'],
+    ['ko', '커맨드 1회 실행: 중단됨', '커맨드 1회 실행, 중단됨', '중단됨'],
+  ]) {
+    const dom = installToolActivityDom('Mozilla/5.0 Electron/41.0.0');
+    try {
+      setToolActivityExpansion('collapsed');
+      setUiLanguagePreference(language);
+      await initUiLanguage();
+      await act(async () => {
+        dom.root.render(
+          React.createElement(ToolActivityGroup, {
+            disclosureScope: `recovered-${language}`,
+            items: [recoveredItem],
+          })
+        );
+      });
+      const header = document.querySelector('.tool-activity-header');
+      assert.equal(header?.getAttribute('aria-expanded'), 'false');
+      assert.equal(document.querySelector('.tool-activity-title')?.textContent, title);
+      assert.equal(document.querySelector('.tool-activity-item'), null);
+      await act(async () => header.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true })));
+      assert.equal(document.querySelector('.tool-activity-item-result')?.textContent, outcome);
+      assert.ok(document.querySelector('.tool-activity-item')?.classList.contains('warning'));
+      await act(async () => {
+        document
+          .querySelector('.tool-activity-item-toggle')
+          ?.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
+      });
+      assert.ok(document.querySelector('.tool-activity-item')?.textContent.includes(missing));
+      assert.ok(!document.querySelector('.tool-activity-item')?.textContent.includes('[status: outcome-unknown]'));
+      await act(async () => {
+        dom.root.render(
+          React.createElement(ToolActivityGroup, {
+            disclosureScope: `recovered-mixed-${language}`,
+            items: mixedItems,
+          })
+        );
+      });
+      assert.equal(document.querySelector('.tool-activity-header')?.getAttribute('aria-expanded'), 'false');
+      assert.equal(document.querySelector('.tool-activity-title')?.textContent, mixedTitle);
+    } finally {
+      await act(async () => dom.root.unmount());
+      setUiLanguagePreference('en');
+      await initUiLanguage();
+      dom.close();
+    }
+  }
 });
 
 test('running, failed, stopped and other rows keep their states; read, search, web and agent rows stay one-liners', () => {
@@ -1723,6 +1830,19 @@ test('running, failed, stopped and other rows keep their states; read, search, w
   assert.equal(stopped.tone, 'warning');
   assert.equal(stopped.resultLabel, 'Stopped');
   assert.equal(stopped.outputText, '');
+  const missing = 'No result was saved before the restart. Changes may already have taken effect.';
+  const recovered = row(
+    'shell',
+    { command: 'echo once >> a.txt' },
+    {
+      result: `[status: outcome-unknown]\n${missing}`,
+      completedAt: 1,
+      isError: true,
+    }
+  );
+  assert.equal(recovered.resultLabel, 'Interrupted');
+  assert.equal(recovered.outputText, missing);
+  assert.equal(recovered.tone, 'warning');
   for (const [name, args, verb] of [
     ['read', { file_path: 'src/a.ts' }, 'Read file'],
     ['grep', { pattern: 'TODO' }, 'Search code'],
@@ -2392,7 +2512,12 @@ test('a live tool call that fails with empty output stays visible instead of van
 test('uncommitted provisional tool calls add no row through rowsOf + mergeToolRows until committed so withdrawal drops no row', async () => {
   const { rowsOf, mergeToolRows } = await import('../../../../packages/protocol-client/src/rows.ts');
   const { projectSettledTranscriptRows } = await import('./transcript-rows.ts');
-  const promptItem = { type: 'userMessage', id: 'u-prov', content: [{ type: 'text', text: 'check files' }], meta: { at: 1 } };
+  const promptItem = {
+    type: 'userMessage',
+    id: 'u-prov',
+    content: [{ type: 'text', text: 'check files' }],
+    meta: { at: 1 },
+  };
   const provisionalRead = {
     type: 'toolCall',
     id: 'call:prov-read',

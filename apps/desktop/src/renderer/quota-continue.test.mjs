@@ -6,6 +6,7 @@ import { ComposerDock } from './ComposerDock.tsx';
 import { defaultSessionLaneStore } from './session-lane-store.ts';
 import { t as translate } from './i18n.ts';
 import * as quotaContinue from './quota-continue.ts';
+import { useConversationIsland } from './use-conversation-island.ts';
 import { useConversationQuotaCard, rosterOffersOtherAccount } from './use-conversation-quota-card.ts';
 import { inheritSessionDirectly } from './session-inheritance.ts';
 import { DESKTOP_TOAST_EVENT } from './desktop-toasts.tsx';
@@ -385,10 +386,11 @@ function quotaProps(overrides = {}) {
   };
 }
 
-test('a changed model offers immediate resume without automatically submitting', async (t) => {
+test('a changed model offers immediate resume only outside the stop limit without automatically submitting', async (t) => {
   const { root, document } = mount(t);
   const host = quotaHost(document);
-  const render = (chatProvider, chatModel) =>
+  const resetAt = Date.now() + 3_600_000;
+  const render = (chatProvider, chatModel, settledItems = quotaStop(resetAt)) =>
     act(async () => {
       root.render(
         React.createElement(
@@ -396,6 +398,7 @@ test('a changed model offers immediate resume without automatically submitting',
           quotaProps({
             chatProvider,
             chatModel,
+            settledItems,
           })
         )
       );
@@ -403,11 +406,14 @@ test('a changed model offers immediate resume without automatically submitting',
     });
   await render('anthropic-oauth', 'claude-opus');
   assert.ok(banner(document), 'still on the exhausted model');
+  // Without a model-scoped limit on the stop, a same-provider model switch does not count as switched.
   await render('anthropic-oauth', 'claude-sonnet');
-  assert.equal(banner(document).querySelectorAll('button').length, 1);
-  assert.equal(banner(document).querySelector('button').textContent, translate('Resume with changed model'));
+  assert.equal(banner(document).querySelector('.composer-quota-card-guide').textContent, `· ${guidanceText()}`);
+  assert.notEqual(banner(document).querySelector('button').textContent, translate('Resume with changed model'));
+  // A cross-provider switch always counts as switched.
   await render('openai-oauth', 'gpt-5.1');
   assert.equal(banner(document).querySelectorAll('button').length, 1);
+  assert.equal(banner(document).querySelector('button').textContent, translate('Resume with changed model'));
   assert.deepEqual(host.retries, []);
   await act(async () => {
     banner(document).querySelector('button').click();
@@ -418,18 +424,251 @@ test('a changed model offers immediate resume without automatically submitting',
   assert.ok(banner(document), 'unknown chat route keeps the banner');
 });
 
-test('one button cancels an existing reservation before offering changed-model resume', async (t) => {
+test('a deferred model switch respects the limit scope recorded on the stop', async (t) => {
   const { root, document } = mount(t);
   const host = quotaHost(document);
-  const resetAt = Date.now() + 3_600_000;
-  const render = (quotaResume) =>
+  const approvals = {
+    approvalDock: null,
+    answerQuestion: null,
+    answerHint: '',
+    retiredApproval: null,
+    answeredElsewhere: false,
+    viewerDevice: '',
+    wrapSubmit: (fn) => fn,
+  };
+  const actions = { composerInvokeResult: async (action) => action() };
+  function IslandHarness({ routeSnapshot, settledItems }) {
+    const island = useConversationIsland({
+      approvals,
+      draftMode: false,
+      snapshot: { sessionId: 's1' },
+      routeSnapshot,
+      settledItems,
+      settledTurnKeys: transcriptTurnKeys(settledItems),
+      pendingPromptCount: 0,
+      actions,
+    });
+    return React.createElement(ComposerDock, {
+      ...dockProps(),
+      quotaCard: island.quotaCard,
+      quotaResume: island.quotaResume,
+    });
+  }
+  const stoppedWith = (quotaRecord) => [
+    ...conversation,
+    { kind: 'user', id: 'u2', text: 'do it' },
+    {
+      kind: 'turndone',
+      id: 'd2',
+      status: 'failed',
+      provider: quotaRecord.provider,
+      modelId: quotaRecord.model,
+      quota: quotaRecord,
+    },
+  ];
+  const render = (routeSnapshot, settledItems) =>
+    act(async () => {
+      root.render(React.createElement(IslandHarness, { routeSnapshot, settledItems }));
+      await settle();
+    });
+
+  // Shared 5H account-scoped stop: Opus -> Sonnet on the same provider stays on switch guidance;
+  // picking another provider (held in pendingRoute -> routeSnapshot.provider/model) offers immediate resume.
+  const accountStop = stoppedWith({
+    provider: 'anthropic-oauth',
+    model: 'claude-opus-4-6',
+    resetAt: null,
+    scope: { kind: 'account' },
+  });
+  await render(
+    {
+      sessionId: 's1',
+      provider: 'anthropic-oauth',
+      model: 'claude-sonnet-4-6',
+      sessionProvider: 'anthropic-oauth',
+      sessionModel: 'claude-opus-4-6',
+    },
+    accountStop
+  );
+  assert.equal(banner(document).querySelector('.composer-quota-card-guide').textContent, `· ${guidanceText()}`);
+  assert.equal(banner(document).querySelector('button'), null);
+
+  await render(
+    {
+      sessionId: 's1',
+      provider: 'openai-oauth',
+      model: 'gpt-5.4',
+      sessionProvider: 'anthropic-oauth',
+      sessionModel: 'claude-opus-4-6',
+    },
+    accountStop
+  );
+  assert.equal(banner(document).querySelector('button').textContent, translate('Resume with changed model'));
+
+  // Older/unknown stop with no scope field: same-provider switch is treated as not switched.
+  const unknownScopeStop = stoppedWith({ provider: 'anthropic-oauth', model: 'claude-opus-4-6', resetAt: null });
+  await render(
+    {
+      sessionId: 's1',
+      provider: 'anthropic-oauth',
+      model: 'claude-sonnet-4-6',
+      sessionProvider: 'anthropic-oauth',
+      sessionModel: 'claude-opus-4-6',
+    },
+    unknownScopeStop
+  );
+  assert.equal(banner(document).querySelector('.composer-quota-card-guide').textContent, `· ${guidanceText()}`);
+  assert.equal(banner(document).querySelector('button'), null);
+
+  // Model-scoped stop (seven_day_opus): another Opus stays blocked, Sonnet is outside the scope and resumes.
+  const opusOnlyStop = stoppedWith({
+    provider: 'anthropic-oauth',
+    model: 'claude-opus-4-5',
+    resetAt: null,
+    scope: { kind: 'model', models: ['opus'] },
+  });
+  await render(
+    {
+      sessionId: 's1',
+      provider: 'anthropic-oauth',
+      model: 'claude-opus-4-6',
+      sessionProvider: 'anthropic-oauth',
+      sessionModel: 'claude-opus-4-5',
+    },
+    opusOnlyStop
+  );
+  assert.equal(banner(document).querySelector('button'), null);
+
+  await render(
+    {
+      sessionId: 's1',
+      provider: 'anthropic-oauth',
+      model: 'claude-sonnet-4-6',
+      sessionProvider: 'anthropic-oauth',
+      sessionModel: 'claude-opus-4-5',
+    },
+    opusOnlyStop
+  );
+  assert.equal(
+    banner(document).querySelector('.composer-quota-card-guide').textContent,
+    `· ${translate('Continue from where you left off.')}`
+  );
+  assert.equal(banner(document).querySelector('button').textContent, translate('Resume with changed model'));
+
+  // Codex except-scoped stop (5H covers everything except gpt-5-codex-spark): gpt-5.3 stays blocked, spark resumes.
+  const codexExceptStop = stoppedWith({
+    provider: 'openai-oauth',
+    model: 'gpt-5.4',
+    resetAt: null,
+    scope: { kind: 'model', except: ['gpt-5-codex-spark'] },
+  });
+  await render(
+    {
+      sessionId: 's1',
+      provider: 'openai-oauth',
+      model: 'gpt-5.3',
+      sessionProvider: 'openai-oauth',
+      sessionModel: 'gpt-5.4',
+    },
+    codexExceptStop
+  );
+  assert.equal(banner(document).querySelector('button'), null);
+
+  await render(
+    {
+      sessionId: 's1',
+      provider: 'openai-oauth',
+      model: 'gpt-5-codex-spark',
+      sessionProvider: 'openai-oauth',
+      sessionModel: 'gpt-5.4',
+    },
+    codexExceptStop
+  );
+  assert.equal(banner(document).querySelector('button').textContent, translate('Resume with changed model'));
+  await act(async () => {
+    banner(document).querySelector('button').click();
+    await settle();
+  });
+  assert.deepEqual(host.retries, [{ sessionId: 's1', args: ['s1', 'turn:u2'] }]);
+});
+
+test('pooled composite scope allows switching to a model another account can serve while keeping shared 5H blocked', async (t) => {
+  const { root, document } = mount(t);
+  const host = quotaHost(document);
+  const stoppedWith = (quotaValue) => [
+    { kind: 'user', id: 'u2', text: 'go' },
+    { kind: 'turndone', status: 'failed', quota: quotaValue },
+  ];
+  const render = (chatProvider, chatModel, items) =>
     act(async () => {
       root.render(
         React.createElement(
           QuotaHarness,
           quotaProps({
-            chatProvider: 'openai-oauth',
-            chatModel: 'gpt-new',
+            chatProvider,
+            chatModel,
+            settledItems: items,
+          })
+        )
+      );
+      await settle();
+    });
+
+  // Antigravity pool: account A blocks Gemini (no separate Argon bucket), account B blocks only Argon.
+  // Intersection is `all([gemini, argon])`: gemini-4-argon stays blocked, gemini-3.8-flash is usable on B.
+  const pooledAntigravityStop = stoppedWith({
+    provider: 'antigravity-oauth',
+    model: 'gemini-4-argon',
+    resetAt: null,
+    scope: {
+      kind: 'all',
+      scopes: [
+        { kind: 'model', models: ['gemini'] },
+        { kind: 'model', models: ['argon'] },
+      ],
+    },
+  });
+  await render('antigravity-oauth', 'gemini-4-argon', pooledAntigravityStop);
+  assert.equal(banner(document).querySelector('button'), null);
+
+  await render('antigravity-oauth', 'gemini-3.8-flash', pooledAntigravityStop);
+  assert.equal(banner(document).querySelector('button').textContent, translate('Resume with changed model'));
+  await act(async () => {
+    banner(document).querySelector('button').click();
+    await settle();
+  });
+  assert.deepEqual(host.retries, [{ sessionId: 's1', args: ['s1', 'turn:u2'] }]);
+
+  // Anthropic shared 5H stays account-wide: Opus -> Sonnet stays blocked.
+  const anthropicSharedStop = stoppedWith({
+    provider: 'anthropic-oauth',
+    model: 'claude-opus-4-6',
+    resetAt: null,
+    scope: { kind: 'account' },
+  });
+  await render('anthropic-oauth', 'claude-sonnet-4-6', anthropicSharedStop);
+  assert.equal(banner(document).querySelector('button'), null);
+});
+
+test('a usable route offers one-click immediate resume even with a timed reservation', async (t) => {
+  const { root, document } = mount(t);
+  const host = quotaHost(document);
+  const resetAt = Date.now() + 3_600_000;
+  const waitingResume = {
+    state: 'waiting',
+    turnKey: 'turn:u2',
+    provider: 'anthropic-oauth',
+    model: 'claude-opus',
+    resetAt,
+  };
+  const render = (chatProvider, chatModel, quotaResume) =>
+    act(async () => {
+      root.render(
+        React.createElement(
+          QuotaHarness,
+          quotaProps({
+            chatProvider,
+            chatModel,
             settledItems: quotaStop(resetAt),
             snapshot: { sessionId: 's1', quotaResume },
           })
@@ -437,24 +676,25 @@ test('one button cancels an existing reservation before offering changed-model r
       );
       await settle();
     });
-  await render({ state: 'waiting', turnKey: 'turn:u2', provider: 'anthropic-oauth', model: 'claude-opus', resetAt });
+
+  // On the exhausted route, a reservation still shows Cancel resume.
+  await render('anthropic-oauth', 'claude-opus', waitingResume);
+  assert.equal(banner(document).querySelector('button').textContent, translate('Cancel resume'));
+  assert.equal(banner(document).querySelector('button').dataset.reserved, 'true');
+
+  // Switching to another provider immediately surfaces one-click Resume with changed model despite the reservation.
+  await render('openai-oauth', 'gpt-new', waitingResume);
   assert.equal(banner(document).querySelectorAll('button').length, 1);
   const button = banner(document).querySelector('button');
-  assert.equal(button.textContent, translate('Cancel resume'));
-  assert.equal(button.dataset.reserved, 'true');
+  assert.equal(button.textContent, translate('Resume with changed model'));
+  assert.equal(button.dataset.reserved, undefined);
+  assert.equal(button.getAttribute('aria-pressed'), null);
   await act(async () => {
     button.click();
     await settle();
   });
-  assert.deepEqual(host.cancels, ['s1']);
-  assert.deepEqual(host.retries, []);
-  await render(null);
-  assert.equal(banner(document).querySelector('button').textContent, translate('Resume with changed model'));
-  await act(async () => {
-    banner(document).querySelector('button').click();
-    await settle();
-  });
-  assert.equal(host.retries.length, 1);
+  assert.deepEqual(host.cancels, []);
+  assert.deepEqual(host.retries, [{ sessionId: 's1', args: ['s1', 'turn:u2'] }]);
 });
 
 test('a refused immediate resume reports an actionable error instead of silently doing nothing', async (t) => {
@@ -517,17 +757,17 @@ test('a reopened banner reads the roster afresh; a failed read drops the earlier
       { id: 'b', authenticated: true },
     ],
   });
-  const render = (chatModel) =>
+  const render = (chatProvider, chatModel) =>
     act(async () => {
-      root.render(React.createElement(QuotaHarness, quotaProps({ chatProvider: 'anthropic-oauth', chatModel })));
+      root.render(React.createElement(QuotaHarness, quotaProps({ chatProvider, chatModel })));
       await settle();
     });
-  await render('claude-opus');
+  await render('anthropic-oauth', 'claude-opus');
   assert.equal(banner(document).querySelector('.composer-quota-card-guide').textContent, `· ${guidanceText(true)}`);
-  await render('claude-sonnet');
+  await render('openai-oauth', 'gpt-5.4');
   assert.equal(banner(document).querySelector('button').textContent, translate('Resume with changed model'));
   host.roster = null;
-  await render('claude-opus');
+  await render('anthropic-oauth', 'claude-opus');
   assert.deepEqual(host.rosterReads, ['anthropic-oauth', 'anthropic-oauth'], 'read again on reopening');
   assert.equal(banner(document).querySelector('.composer-quota-card-guide').textContent, `· ${guidanceText()}`);
 });
@@ -638,6 +878,8 @@ test('a new turn removes the banner', async (t) => {
   assert.ok(banner(document));
   await render({ snapshot: { sessionId: 's1', busy: true } });
   assert.equal(banner(document), null, 'running');
+  await render({ snapshot: { sessionId: 's1', commandBusy: true } });
+  assert.equal(banner(document), null, 'compacting');
   await render({ pendingPromptCount: 1 });
   assert.equal(banner(document), null, 'queued');
   await render({ settledItems: [...quotaStop(null), { kind: 'user', id: 'u3', text: 'next' }] });

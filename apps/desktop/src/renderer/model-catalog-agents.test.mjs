@@ -37,9 +37,7 @@ const agentRows = [
   display,
   runner: 'acp',
   notApplicable: efforts.length ? NOT_APPLICABLE.filter((control) => control !== 'effort') : NOT_APPLICABLE,
-  ...(efforts.length
-    ? { effortOptions: efforts.map((value) => ({ value, label: value })), defaultEffort: efforts[0] }
-    : {}),
+  ...(efforts.length ? { effortOptions: efforts.map((value) => ({ value, label: value })) } : {}),
 }));
 const providerRows = [
   provider('openai-oauth', 'gpt-5.5', 'GPT-5.5'),
@@ -213,4 +211,23 @@ test('ACP web-search models survive routeOption and filterConfiguredModels for t
   );
   assert.equal(summary.model, 'Gemini 3.8 Flash');
   assert.equal(summary.effort, 'high');
+
+  // UI/core agreement: effectiveEffort resolved by core wins over renderer fallback (including explicit null),
+  // and fresh routes default to high.
+  const coreResolved = agentRouteSummary(
+    { provider: 'acp-antigravity', model: 'gemini-3.8-flash', effectiveEffort: 'medium' },
+    offered,
+    { webSearch: true }
+  );
+  assert.equal(coreResolved.effort, 'medium');
+  const coreNone = agentRouteSummary(
+    { provider: 'acp-antigravity', model: 'gemini-3.8-flash', effectiveEffort: null },
+    offered,
+    { webSearch: true }
+  );
+  assert.equal(coreNone.effort, '');
+  const freshSummary = agentRouteSummary({ provider: 'acp-antigravity', model: 'gemini-3.8-flash' }, offered, {
+    webSearch: true,
+  });
+  assert.equal(freshSummary.effort, 'high');
 });

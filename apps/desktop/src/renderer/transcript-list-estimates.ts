@@ -1,5 +1,10 @@
 import { type MutableRefObject, type RefObject, useCallback, useEffect, useLayoutEffect, useRef } from 'react';
 import { handoffLinesAt, roomPassIsQuiet, routineReplyIsQuiet, taskReportHidden } from './agent-chat-place';
+import { holdsAskUser } from './ask-user-record';
+import { browserOpenedPage, savedSignInSites } from './browser-peek-line';
+import { connectorCardIds } from './connectors-model';
+import type { TranscriptItem } from './desktop-types';
+import { desktopToolActivityTerminalRuns } from './transcript-tool-core';
 import { coreScrollState, measureTranscriptRow, type TranscriptVirtualizer } from './transcript-list-geometry';
 import {
   type TranscriptRowSurface,
@@ -33,7 +38,17 @@ export function transcriptRowVariant(
 const paintsNothing = (row: TranscriptRowModel, variant: string, surface: TranscriptRowSurface) =>
   variant === 'hidden' ||
   (row._tag === 'AssistantPart' && (roomPassIsQuiet(row.item) || routineReplyIsQuiet(row.item))) ||
-  (row._tag === 'Thinking' && surface === 'room' && !variant);
+  (row._tag === 'Thinking' && surface === 'room' && !variant) ||
+  // A chat paints of a tool round only its questions and the lines and cards its calls leave under it: known from
+  // the row, not learned from a first paint at an estimate, which moved every row under it once per shape and width.
+  (row._tag === 'ToolActivity' && surface !== 'coding' && !variant && !chatRoundPaints(row.items));
+
+const chatRoundPaints = (items: readonly TranscriptItem[]) =>
+  items.some(holdsAskUser) ||
+  connectorCardIds(items).length > 0 ||
+  desktopToolActivityTerminalRuns(items).length > 0 ||
+  savedSignInSites(items).length > 0 ||
+  browserOpenedPage(items) !== null;
 
 export function useTranscriptRowEstimates({
   rowsRef,
@@ -71,13 +86,15 @@ export function useTranscriptRowEstimates({
       if (variant) heldVariants.current.set(row.key, variant);
       else heldVariants.current.delete(row.key);
       const surface = surfaceRef.current;
-      if (paintsNothing(row, variant, surface)) {
+      // Before the viewport's first observation only: one width read at mount.
+      if (!timelineWidth.current) timelineWidth.current = viewport.current?.clientWidth ?? 0;
+      // A row measured before is as tall as it was: what other rows seated under it (a turn's cards, a member's
+      // questions, a child's line) is in that height and in nothing the row says.
+      if (paintsNothing(row, variant, surface) && !transcriptRowHeightStore().remembers(row, timelineWidth.current, surface, variant)) {
         heldEstimates.current.set(row.key, 0);
         return 0;
       }
       const prior = transcriptRowInitialPrior(rowsRef.current, index, surface);
-      // Before the viewport's first observation only: one width read at mount.
-      if (!timelineWidth.current) timelineWidth.current = viewport.current?.clientWidth ?? 0;
       if (!timelineWidth.current) return prior ?? TRANSCRIPT_ROW_ESTIMATE;
       const store = transcriptRowHeightStore();
       // Deterministic priors (Thinking, newly mounted live AssistantPart, collapsed ToolActivity)

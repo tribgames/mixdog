@@ -15,31 +15,44 @@ const comparablePath = (path: string) =>
     .replace(/\/$/, '')
     .toLocaleLowerCase();
 
+const normalizeRel = (rel: string) => rel.replace(/[\\/]+/g, '/').replace(/^\/+|\/+$/g, '');
+
 const fileName = (rel: string) => rel.split('/').at(-1) || rel;
 
-export function useProjectEntryRename({
-  paneWorkspace,
-  paneSideDocks,
-  dirtyFileKeys,
-  registerWorkspaceSelection,
-}: {
+interface ProjectEntryTabSyncOptions {
   paneWorkspace: Pick<ReturnType<typeof usePaneWorkspace>, 'leaves' | 'promoteInLeaf'>;
   paneSideDocks: Pick<ReturnType<typeof usePaneSideDocks>, 'docks' | 'retargetFiles'>;
   dirtyFileKeys: ReadonlySet<string>;
   registerWorkspaceSelection(selection: NavigationSelection, title: string, replaceKey?: string): void;
-}) {
+}
+
+function useProjectEntryRetarget({
+  paneWorkspace,
+  paneSideDocks,
+  dirtyFileKeys,
+  registerWorkspaceSelection,
+}: ProjectEntryTabSyncOptions) {
   const latest = useRef({ paneWorkspace, paneSideDocks, dirtyFileKeys });
   latest.current = { paneWorkspace, paneSideDocks, dirtyFileKeys };
   return useCallback(
-    async (projectPath: string, relPath: string, newName: string): Promise<void> => {
-      const fromRel = relPath.replace(/\\/g, '/');
-      const parentRel = fromRel.split('/').slice(0, -1).join('/');
-      const toRel = parentRel ? `${parentRel}/${newName}` : newName;
+    async ({
+      projectPath,
+      fromRel,
+      toRel,
+      unsavedError,
+      commit,
+    }: {
+      projectPath: string;
+      fromRel: string;
+      toRel: string;
+      unsavedError: (name: string) => string;
+      commit: () => Promise<unknown>;
+    }): Promise<void> => {
       const project = comparablePath(projectPath);
       const { paneWorkspace: workspace, paneSideDocks: docks, dirtyFileKeys: dirty } = latest.current;
       const moves = (file: Pick<SideFileRef, 'project' | 'rel'>) =>
         comparablePath(file.project) === project && (file.rel === fromRel || file.rel.startsWith(`${fromRel}/`));
-      const renamed = (rel: string) => `${toRel}${rel.slice(fromRel.length)}`;
+      const retargeted = (rel: string) => `${toRel}${rel.slice(fromRel.length)}`;
       const affected = workspace.leaves.flatMap((leaf) =>
         leaf.tabs
           .filter((tab): tab is FileSelection => tab.kind === 'file' && moves(tab))
@@ -53,17 +66,56 @@ export function useProjectEntryRename({
         affected.find(({ tab }) => dirty.has(navigationKey(tab)))?.tab ??
         sideFiles.find((file) => dirty.has(sideFileDirtyKey(file)));
       if (unsaved) {
-        throw new Error(t('Save or revert {{name}} before renaming it.', { name: fileName(unsaved.rel) }));
+        throw new Error(unsavedError(fileName(unsaved.rel)));
       }
-      await window.mixdogDesktop.renameProjectEntry?.(projectPath, relPath, newName);
+      await commit();
       for (const { leafId, tab } of affected) {
-        const rel = renamed(tab.rel);
+        const rel = retargeted(tab.rel);
         const next: FileSelection = { ...tab, rel };
         workspace.promoteInLeaf(leafId, next, navigationKey(tab));
         registerWorkspaceSelection(next, fileName(rel), navigationKey(tab));
       }
-      if (sideFiles.length > 0) docks.retargetFiles((file) => (moves(file) ? renamed(file.rel) : null));
+      if (sideFiles.length > 0) docks.retargetFiles((file) => (moves(file) ? retargeted(file.rel) : null));
     },
     [registerWorkspaceSelection]
+  );
+}
+
+export function useProjectEntryRename(options: ProjectEntryTabSyncOptions) {
+  const retarget = useProjectEntryRetarget(options);
+  return useCallback(
+    async (projectPath: string, relPath: string, newName: string): Promise<void> => {
+      const fromRel = normalizeRel(relPath);
+      const parentRel = fromRel.split('/').slice(0, -1).join('/');
+      const toRel = parentRel ? `${parentRel}/${newName}` : newName;
+      await retarget({
+        projectPath,
+        fromRel,
+        toRel,
+        unsavedError: (name) => t('Save or revert {{name}} before renaming it.', { name }),
+        commit: () => Promise.resolve(window.mixdogDesktop.renameProjectEntry?.(projectPath, relPath, newName)),
+      });
+    },
+    [retarget]
+  );
+}
+
+export function useProjectEntryMove(options: ProjectEntryTabSyncOptions) {
+  const retarget = useProjectEntryRetarget(options);
+  return useCallback(
+    async (projectPath: string, relPath: string, targetDirRel: string): Promise<void> => {
+      const fromRel = normalizeRel(relPath);
+      const targetDir = normalizeRel(targetDirRel);
+      const name = fileName(fromRel);
+      const toRel = targetDir ? `${targetDir}/${name}` : name;
+      await retarget({
+        projectPath,
+        fromRel,
+        toRel,
+        unsavedError: (unsavedName) => t('Save or revert {{name}} before moving it.', { name: unsavedName }),
+        commit: () => Promise.resolve(window.mixdogDesktop.moveProjectEntry?.(projectPath, relPath, targetDirRel)),
+      });
+    },
+    [retarget]
   );
 }

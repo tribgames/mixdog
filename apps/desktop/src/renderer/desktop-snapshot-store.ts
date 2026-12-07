@@ -110,12 +110,18 @@ function snapshotView(fields: readonly string[]) {
 
 export const paneHeaderView = snapshotView([...HEADER_SNAPSHOT_FIELDS, 'shellJobs', 'stats']);
 
+// A session's background work as the island and the session panel read it: the header without the spinner, which
+// moves with every sample of a streaming call. The panel's Usage row reads the live rate on its own.
+const JOBS_SNAPSHOT_FIELDS = HEADER_SNAPSHOT_FIELDS.filter((field) => field !== 'spinner');
+export const paneJobsView = snapshotView([...JOBS_SNAPSHOT_FIELDS, 'shellJobs', 'stats']);
+
 const COMPOSER_ROUTE_FIELDS = [
   'sessionId',
   'busy',
   'commandBusy',
   'workspace',
   'promptRestore',
+  'pendingUndo',
   'promptHistoryList',
   'provider',
   'model',
@@ -175,6 +181,7 @@ const CONVERSATION_FIELDS = [
   'agentWorkers',
   'agentJobs',
   'activeTools',
+  'progressHint',
 ];
 export const paneConversationView = snapshotView([...CONVERSATION_FIELDS, 'streamingTail', 'shellJobs']);
 
@@ -284,6 +291,16 @@ export function desktopHeaderSnapshotsEqual(left: Snapshot, right: Snapshot): bo
   if (!preservesInitialBoundary(left, right)) return false;
   return (
     snapshotFieldsEqual(left, right, HEADER_SNAPSHOT_FIELDS) &&
+    headerStatsEqual(left, right) &&
+    shellJobsEqual(left, right)
+  );
+}
+
+export function desktopJobsSnapshotsEqual(left: Snapshot, right: Snapshot): boolean {
+  if (left === right) return true;
+  if (!preservesInitialBoundary(left, right)) return false;
+  return (
+    snapshotFieldsEqual(left, right, JOBS_SNAPSHOT_FIELDS) &&
     headerStatsEqual(left, right) &&
     shellJobsEqual(left, right)
   );

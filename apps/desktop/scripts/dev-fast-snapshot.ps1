@@ -33,9 +33,18 @@ param(
     [switch]$StopBeforeSwap,
     [string]$ReceiptPath = '',
     [switch]$CleanupOnly,
+    # Prepare and typecheck the frozen snapshot, write its metadata JSON to -SnapshotInfoPath, and leave it for the caller.
+    [switch]$PrepareOnly,
+    [string]$SnapshotInfoPath = '',
+    # Remove one snapshot worktree safely (severing junctions first).
+    [string]$RemoveSnapshotPath = '',
+    # Skip starting the core cargo build concurrently with snapshot preparation.
+    [switch]$SkipEarlyCoreBuild,
     # Deploy HEAD as committed: uncommitted and untracked changes (another
     # session's work in progress) stay out of the snapshot.
     [switch]$CommittedOnly,
+    # Clear the per-user MIXDOG_RELAY_URL environment variable so the installed app returns to the production relay.
+    [switch]$UseProductionRelay,
     [string]$InstallDir = (Join-Path $env:LOCALAPPDATA 'Programs\mixdog-desktop')
 )
 
@@ -50,7 +59,16 @@ $repoRoot = Resolve-Path (Join-Path $desktopDir '../..')
 # long prefix pushes them past the 260-character limit that git's own delete
 # still honours.
 $snapshotRoot = Join-Path $env:TEMP ("mxsnap-" + [guid]::NewGuid().ToString('N').Substring(0, 8))
-$deployStartedAtUtc = [DateTime]::UtcNow
+$deployStartedAtUtc = if ($env:MIXDOG_FASTDIRECT_STARTED_AT) {
+    [DateTimeOffset]::Parse(
+        [string]$env:MIXDOG_FASTDIRECT_STARTED_AT,
+        [Globalization.CultureInfo]::InvariantCulture,
+        [Globalization.DateTimeStyles]::RoundtripKind
+    ).UtcDateTime
+}
+else {
+    [DateTime]::UtcNow
+}
 $timings = [ordered]@{}
 
 function Write-Step { param([string]$Text) Write-Host "==> $Text" -ForegroundColor Cyan }
@@ -60,6 +78,151 @@ function Write-SnapshotWarning { param([string]$Text) [Console]::Error.WriteLine
 function Save-Timing {
     param([string]$Name, [Diagnostics.Stopwatch]$Stopwatch)
     $timings[$Name] = [math]::Round($Stopwatch.Elapsed.TotalMilliseconds)
+}
+
+function ConvertTo-PowerShellLiteral {
+    param([string]$Value)
+    return "'" + $Value.Replace("'", "''") + "'"
+}
+
+function Resolve-CargoGate {
+    if ($env:MIXDOG_CARGO_GATE) { return $env:MIXDOG_CARGO_GATE }
+    foreach ($candidate in @('D:\mixdog-build\tools\cargo-gate.ps1', 'C:\mixdog-build\tools\cargo-gate.ps1')) {
+        if (Test-Path -LiteralPath $candidate -PathType Leaf) { return $candidate }
+    }
+    return ''
+}
+
+function Get-InstalledSemVer {
+    $installedExe = Join-Path $InstallDir 'Mixdog.exe'
+    if (-not (Test-Path -LiteralPath $installedExe -PathType Leaf)) { return '' }
+    $text = [string](Get-Item -LiteralPath $installedExe).VersionInfo.ProductVersion
+    if ([string]::IsNullOrWhiteSpace($text)) { return '' }
+    $value = [Version]$text
+    return "$($value.Major).$($value.Minor).$($value.Build)"
+}
+
+function Test-EarlyCoreBuildNeeded {
+    param([string]$StatePath)
+    if ($CoreBinary -or $SkipEarlyCoreBuild) { return $false }
+    if (-not (Test-Path -LiteralPath $InstallDir)) { return $false }
+    $helper = Join-Path $PSScriptRoot 'dev-fast-direct.mjs'
+    if (-not (Test-Path -LiteralPath $helper -PathType Leaf)) { return $false }
+    $targetVersion = ''
+    try {
+        $targetVersion = [string](Get-Content -Raw -LiteralPath (Join-Path $desktopDir 'package.json') | ConvertFrom-Json).version
+    }
+    catch {}
+    $forceFull = [bool]$targetVersion -and ((Get-InstalledSemVer) -ne $targetVersion)
+    $raw = & node $helper --action=needs-core-build "--install-dir=$InstallDir" `
+        "--state=$StatePath" "--source-root=$repoRoot" "--force-full=$([bool]$forceFull)"
+    if ($LASTEXITCODE -ne 0) { return $false }
+    $check = ($raw | Out-String | ConvertFrom-Json)
+    return [bool]$check.needsCoreBuild
+}
+
+function Start-EarlyCoreBuild {
+    $workingDirectory = Join-Path $repoRoot 'native\core'
+    if (-not (Test-Path -LiteralPath $workingDirectory -PathType Container)) { return $null }
+    $cargoGate = Resolve-CargoGate
+    $resultPath = Join-Path $env:TEMP ("mxcore-" + [guid]::NewGuid().ToString('N').Substring(0, 8) + '.json')
+    $logPath = "$resultPath.log"
+    $runnerCmd = Get-Command pwsh.exe -ErrorAction SilentlyContinue
+    $runnerExe = if ($runnerCmd) { $runnerCmd.Source } else { (Get-Command powershell.exe -ErrorAction Stop).Source }
+    $gateLit = ConvertTo-PowerShellLiteral $cargoGate
+    $dirLit = ConvertTo-PowerShellLiteral $workingDirectory
+    $logLit = ConvertTo-PowerShellLiteral $logPath
+    $resLit = ConvertTo-PowerShellLiteral $resultPath
+    $scriptText = @"
+`$ErrorActionPreference = 'Continue'
+`$startedAt = [DateTime]::UtcNow.ToString('o')
+`$sw = [Diagnostics.Stopwatch]::StartNew()
+`$exitCode = 1
+try {
+    Set-Location -LiteralPath $dirLit
+    if ($gateLit -and (Test-Path -LiteralPath $gateLit -PathType Leaf)) {
+        Remove-Item Env:CARGO_TARGET_DIR -ErrorAction SilentlyContinue
+        & $gateLit build --profile release-local --locked -p mixdog-cli --bin mixdogd -p mixdog-askpass --bin mixdog-askpass *>&1 | Out-File -LiteralPath $logLit -Encoding utf8
+        `$exitCode = `$LASTEXITCODE
+    }
+    else {
+        & cargo build --profile release-local --locked -p mixdog-cli --bin mixdogd -p mixdog-askpass --bin mixdog-askpass *>&1 | Out-File -LiteralPath $logLit -Encoding utf8
+        `$exitCode = `$LASTEXITCODE
+    }
+}
+catch {
+    (`$_ | Out-String) | Out-File -LiteralPath $logLit -Append -Encoding utf8
+    `$exitCode = 1
+}
+finally {
+    `$sw.Stop()
+    `$payload = [ordered]@{
+        exitCode   = [int]`$exitCode
+        startedAt  = `$startedAt
+        finishedAt = [DateTime]::UtcNow.ToString('o')
+        elapsedMs  = [math]::Round(`$sw.Elapsed.TotalMilliseconds)
+    } | ConvertTo-Json -Compress
+    `$tmp = "$resultPath.tmp"
+    [IO.File]::WriteAllText(`$tmp, `$payload, [Text.UTF8Encoding]::new(`$false))
+    Move-Item -LiteralPath `$tmp -Destination $resLit -Force
+}
+exit `$exitCode
+"@
+    $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($scriptText))
+    Write-Step 'starting core build concurrently with snapshot preparation'
+    $proc = Start-Process -FilePath $runnerExe `
+        -ArgumentList @('-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', $encoded) `
+        -WindowStyle Hidden -PassThru
+    return [pscustomobject]@{
+        pid        = [int]$proc.Id
+        resultPath = $resultPath
+        logPath    = $logPath
+        startedAt  = [DateTime]::UtcNow.ToString('o')
+    }
+}
+
+function Stop-EarlyCoreBuild {
+    param([object]$Build)
+    if ($null -eq $Build) { return }
+    if ($Build.pid -and [int]$Build.pid -gt 0) {
+        $existing = Get-Process -Id ([int]$Build.pid) -ErrorAction SilentlyContinue
+        if ($existing) {
+            $previous = $ErrorActionPreference
+            $ErrorActionPreference = 'Continue'
+            try { & taskkill.exe /T /F /PID ([int]$Build.pid) 2>&1 | Out-Null } catch {}
+            finally { $ErrorActionPreference = $previous }
+        }
+    }
+    if ($Build.resultPath) { Remove-Item -LiteralPath $Build.resultPath -Force -ErrorAction SilentlyContinue }
+    if ($Build.logPath) { Remove-Item -LiteralPath $Build.logPath -Force -ErrorAction SilentlyContinue }
+}
+
+function Update-SnapshotReceipt {
+    param(
+        [string]$Path,
+        [string]$Status,
+        [string]$Detail = ''
+    )
+    if ([string]::IsNullOrWhiteSpace($Path)) { return }
+    $helper = Join-Path $PSScriptRoot 'deploy-receipt.mjs'
+    if (-not (Test-Path -LiteralPath $helper -PathType Leaf)) { return }
+    $payload = [ordered]@{
+        mode      = 'deploy-local'
+        status    = $Status
+        detail    = $Detail
+        pid       = $PID
+        startedAt = $deployStartedAtUtc.ToString('o')
+        snapshot  = $timings
+    }
+    $payloadFile = Join-Path $env:TEMP ("mxrcpt-" + [guid]::NewGuid().ToString('N').Substring(0, 8) + '.json')
+    try {
+        [IO.File]::WriteAllText($payloadFile, ($payload | ConvertTo-Json -Depth 8 -Compress), [Text.UTF8Encoding]::new($false))
+        & node $helper --action=update "--receipt=$Path" "--payloadFile=$payloadFile" | Out-Null
+    }
+    catch {}
+    finally {
+        Remove-Item -LiteralPath $payloadFile -Force -ErrorAction SilentlyContinue
+    }
 }
 
 function New-DirectoryLink {
@@ -268,6 +431,11 @@ function Remove-StaleSnapshots {
     return $result
 }
 
+if ($RemoveSnapshotPath) {
+    if (Remove-SnapshotWorktree $RemoveSnapshotPath) { exit 0 }
+    exit 1
+}
+
 # This deploy ends by restarting the app, which kills the script before its
 # finally block runs — so the worktree from the PREVIOUS run is still on disk.
 # Sweeping it here keeps the whole flow to one command: there is no separate
@@ -283,6 +451,12 @@ if ($CleanupOnly) {
     exit 0
 }
 
+$planPath = Join-Path $desktopDir '.cache\dev-fast-direct-plan.json'
+$statePath = Join-Path $desktopDir '.cache\dev-fast-direct-state.json'
+$artifactDir = Join-Path $desktopDir '.cache\dev-fast-direct-artifact'
+$resolvedReceiptPath = if ($ReceiptPath) { $ReceiptPath } else { Join-Path $env:USERPROFILE '.mixdog\data\dev-fast-deploy.json' }
+$earlyCoreBuild = $null
+$handedOff = $false
 $failure = $null
 try {
     Push-Location $repoRoot
@@ -293,8 +467,10 @@ try {
     if ($swept.Removed) { Write-Step "swept $($swept.Removed) snapshot worktree(s) left by an earlier restart" }
     if ($swept.Skipped) { Write-Host "  kept $($swept.Skipped) snapshot worktree(s) whose links could not be severed" -ForegroundColor Yellow }
 
+    $stepTimer = [Diagnostics.Stopwatch]::StartNew()
     Restore-DependencyTree $repoRoot 'root'
     Restore-DependencyTree $desktopDir 'desktop'
+    Save-Timing 'dependencyRestoreMs' $stepTimer
 
     # The installed app runs the graph/patch/spawn tools its manifests pin
     # (downloaded releases), never target/release, so committed native changes
@@ -302,6 +478,12 @@ try {
     # (stdout: native stderr would be a terminating error here; informational
     # only). The core (native/core) is the exception: it is built from this tree.
     try { & node (Join-Path $repoRoot 'scripts\native-release-status.mjs') --warn-dev } catch {}
+
+    # The core build reads native/core in the real checkout and does not depend on
+    # freeze, checkout, link, or typecheck; start it now when the plan needs a core build.
+    if (Test-EarlyCoreBuildNeeded -StatePath $statePath) {
+        $earlyCoreBuild = Start-EarlyCoreBuild
+    }
 
     # A commit object for the current tree, index included. It is unreachable
     # until the worktree references it, and nothing in the real checkout moves.
@@ -377,6 +559,13 @@ try {
         New-DirectoryLink (Join-Path $snapshotRoot 'node_modules') (Join-Path $repoRoot 'node_modules')
         New-DirectoryLink (Join-Path $snapshotRoot 'apps\desktop\node_modules') (Join-Path $desktopDir 'node_modules')
         New-DirectoryLink (Join-Path $snapshotRoot 'apps\desktop\.cache') $realDesktopCache
+        $realRelayDir = Join-Path $repoRoot 'apps\relay'
+        if (Test-Path -LiteralPath $realRelayDir -PathType Container) {
+            New-DirectoryLink (Join-Path $snapshotRoot 'apps\relay\node_modules') (Join-Path $realRelayDir 'node_modules')
+            $realRelayPrecompress = Join-Path $realRelayDir '.web-precompress'
+            New-Item -ItemType Directory -Path $realRelayPrecompress -Force | Out-Null
+            New-DirectoryLink (Join-Path $snapshotRoot 'apps\relay\.web-precompress') $realRelayPrecompress
+        }
         Save-Timing 'linkMs' $stepTimer
         # `out/` is deliberately NOT linked here. electron-builder collects the app
         # files itself and walks past a junction without descending into it, so a
@@ -406,12 +595,6 @@ try {
         Start-Sleep -Seconds 20
     }
 
-    # Caches and the install target belong to the real checkout: the snapshot is
-    # thrown away, and a per-run cache would force a full rebuild every time.
-    $planPath = Join-Path $desktopDir '.cache\dev-fast-direct-plan.json'
-    $statePath = Join-Path $desktopDir '.cache\dev-fast-direct-state.json'
-    $artifactDir = Join-Path $desktopDir '.cache\dev-fast-direct-artifact'
-
     # electron-builder 26 collects production modules through `npm list`, and
     # npm's Arborist reports hoisted transitive packages (node-addon-api,
     # prebuild-install, graceful-fs, …) as missing/extraneous when node_modules
@@ -429,12 +612,40 @@ try {
         [IO.File]::WriteAllText($frozenManifest, $manifestText, [Text.UTF8Encoding]::new($false))
     }
 
+    $timings['attempts'] = $attempt
+    $timings['earlyCoreStarted'] = [bool]($null -ne $earlyCoreBuild)
+    $timings['snapshotPreparationMs'] = [math]::Round(
+        ([DateTime]::UtcNow - $deployStartedAtUtc).TotalMilliseconds
+    )
+
+    if ($PrepareOnly) {
+        $snapshotInfo = [ordered]@{
+            snapshotRoot = $snapshotRoot
+            commit       = $snapshot
+            startedAt    = $deployStartedAtUtc.ToString('o')
+            timings      = $timings
+            coreBuild    = $earlyCoreBuild
+        }
+        $infoJson = $snapshotInfo | ConvertTo-Json -Depth 6
+        if ($SnapshotInfoPath) {
+            $infoParent = Split-Path -Parent $SnapshotInfoPath
+            if ($infoParent) { New-Item -ItemType Directory -Path $infoParent -Force | Out-Null }
+            [IO.File]::WriteAllText($SnapshotInfoPath, $infoJson, [Text.UTF8Encoding]::new($false))
+        }
+        else {
+            Write-Output $infoJson
+        }
+        $handedOff = $true
+        return
+    }
+
     Write-Step 'deploying from the snapshot'
     $deploy = Join-Path $snapshotRoot 'apps\desktop\scripts\dev-update-windows.ps1'
     # -File passes each token verbatim, so a bound parameter needs its value as a
     # separate argument; `-Name=value` arrives as one unknown parameter name.
     $arguments = @(
         '-FastDirect',
+        '-DeployMode', 'deploy-local',
         '-InstallDir', $InstallDir,
         '-FastPlanPath', $planPath,
         '-FastStatePath', $statePath,
@@ -442,18 +653,22 @@ try {
     )
     if ($NoLaunch) { $arguments += '-NoLaunch' }
     if ($KeepDaemon) { $arguments += '-KeepDaemon' }
+    if ($UseProductionRelay) { $arguments += '-UseProductionRelay' }
     # The deploy hands the install to a DETACHED worker and returns immediately.
     # That worker still reads the snapshot, so the worktree may only be removed
     # once it reports a terminal status — otherwise it loses its own source mid
     # flight and fails the very assertion this wrapper exists to satisfy.
-    $receiptPath = if ($ReceiptPath) { $ReceiptPath } else { Join-Path $env:USERPROFILE '.mixdog\data\dev-fast-deploy.json' }
+    $receiptPath = $resolvedReceiptPath
     $arguments += @('-ReceiptPath', $receiptPath)
     if ($CoreBinary) { $arguments += @('-CoreBinary', $CoreBinary) }
+    if ($earlyCoreBuild) {
+        $arguments += @(
+            '-CoreBuildPid', ([string]$earlyCoreBuild.pid),
+            '-CoreBuildResultPath', $earlyCoreBuild.resultPath,
+            '-CoreBuildLogPath', $earlyCoreBuild.logPath
+        )
+    }
     if ($StopBeforeSwap) { $arguments += '-StopBeforeSwap' }
-    Remove-Item -LiteralPath $receiptPath -Force -ErrorAction SilentlyContinue
-    $timings['snapshotPreparationMs'] = [math]::Round(
-        ([DateTime]::UtcNow - $deployStartedAtUtc).TotalMilliseconds
-    )
     $env:MIXDOG_FASTDIRECT_STARTED_AT = $deployStartedAtUtc.ToString('o')
     $env:MIXDOG_FASTDIRECT_SNAPSHOT_TIMINGS = ($timings | ConvertTo-Json -Compress)
     $env:MIXDOG_RUNTIME_DEPENDENCY_CACHE = Join-Path $realDesktopCache 'runtime-dependencies\win32-x64'
@@ -461,6 +676,9 @@ try {
     # The snapshot is a detached commit whose parent is this checkout's HEAD, so
     # the deploy checks this checkout's branch against its upstream.
     $env:MIXDOG_FASTDIRECT_SOURCE_ROOT = [string]$repoRoot
+    if (-not $StopBeforeSwap) {
+        Update-SnapshotReceipt -Path $receiptPath -Status 'snapshot-ready'
+    }
     & powershell -NoLogo -NoProfile -ExecutionPolicy Bypass -File $deploy @arguments
     if ($LASTEXITCODE -ne 0) { throw "FastDirect deploy exited with $LASTEXITCODE" }
     # -StopBeforeSwap started no worker: nothing to wait for, and the snapshot goes.
@@ -472,26 +690,35 @@ try {
     $deadline = (Get-Date).AddMinutes($workerLimitMinutes)
     $status = ''
     while ((Get-Date) -lt $deadline) {
-        Start-Sleep -Seconds 2
-        if (-not (Test-Path -LiteralPath $receiptPath)) { continue }
-        try {
-            $receipt = Get-Content -LiteralPath $receiptPath -Raw | ConvertFrom-Json
+        if (Test-Path -LiteralPath $receiptPath) {
+            try {
+                $receipt = Get-Content -LiteralPath $receiptPath -Raw | ConvertFrom-Json
+                $status = [string]$receipt.status
+                if ($status -eq 'completed') { Write-Host '  worker completed'; break }
+                if ($status -eq 'failed') { throw "FastDirect worker failed: $($receipt.detail)" }
+            }
+            catch {
+                if ($status -eq 'failed') { throw }
+            }
         }
-        catch { continue }
-        $status = [string]$receipt.status
-        if ($status -eq 'completed') { Write-Host '  worker completed'; break }
-        if ($status -eq 'failed') { throw "FastDirect worker failed: $($receipt.detail)" }
+        Start-Sleep -Seconds 2
     }
     if ($status -ne 'completed') { throw "FastDirect worker did not finish within $workerLimitMinutes minutes (last status: $status)" }
 }
 catch {
     $failure = $_
+    if (-not $PrepareOnly -and -not $StopBeforeSwap) {
+        Update-SnapshotReceipt -Path $resolvedReceiptPath -Status 'failed' -Detail $_.Exception.Message
+    }
 }
 finally {
     Pop-Location -ErrorAction SilentlyContinue
-    if (Test-Path -LiteralPath $snapshotRoot) { Write-Step 'removing the snapshot worktree' }
-    # A skip warns by itself; the next run's sweep tries again.
-    [void](Remove-SnapshotWorktree $snapshotRoot)
+    if (-not $handedOff) {
+        Stop-EarlyCoreBuild $earlyCoreBuild
+        if (Test-Path -LiteralPath $snapshotRoot) { Write-Step 'removing the snapshot worktree' }
+        # A skip warns by itself; the next run's sweep tries again.
+        [void](Remove-SnapshotWorktree $snapshotRoot)
+    }
 }
 if ($failure) {
     Write-Error $failure -ErrorAction Continue

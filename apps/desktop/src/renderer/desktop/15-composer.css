@@ -106,7 +106,14 @@
    frame of the easing: a fractional dock top would leave the end-pinned tail
    a sub-pixel off its 24px. */
 .composer-island-slot[data-presence] {
-  height: round(var(--island-slot-height), 1px);
+  height: max(0px, round(var(--island-slot-height), 1px));
+  /* Below zero the slot overdraws: a composer back taller than the card it
+     replaced rises out of the slot's place, clipped at the dock's top, while
+     the height eases to 0 (data-overdrawn). */
+  margin-top: min(0px, round(var(--island-slot-height), 1px));
+}
+.composer-region:has(> .composer-island-slot[data-overdrawn]) {
+  overflow-y: clip;
 }
 /* Closed: the slot takes no space. */
 .composer-island-slot[data-presence="closed"] {
@@ -1149,6 +1156,109 @@ ul.composer-island-jobs > .composer-island-row {
 .composer-island .composer-island-row-actions > .composer-island-row-dismiss[data-icon]:last-child {
   margin-right: -6px;
 }
+.composer-island-row[data-selectable="true"] {
+  border-radius: 10px;
+  cursor: pointer;
+}
+.composer-island-row[data-selectable="true"]:hover,
+.composer-island-row[data-selectable="true"]:focus-visible {
+  background: var(--mx-hover);
+}
+.composer-island-row[data-selectable="true"]:focus-visible {
+  outline: 2px solid var(--mx-accent);
+  outline-offset: -2px;
+}
+.composer-island-row[data-selectable="true"] > .composer-island-row-actions {
+  align-items: center;
+}
+.composer-island-shell-chevron {
+  flex: none;
+  color: var(--mx-text-muted);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.12s ease;
+}
+.composer-island-row[data-selectable="true"]:hover .composer-island-shell-chevron,
+.composer-island-row[data-selectable="true"]:focus-visible .composer-island-shell-chevron {
+  opacity: 1;
+}
+/* Background shell job output view inside the island panel (mockup §6). */
+.composer-island-output {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.composer-island-output-head {
+  gap: 8px;
+}
+.composer-island-output-back {
+  margin-left: -6px;
+}
+.composer-island-output-cmd {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--mx-font-mono);
+  font-size: var(--mx-font-item);
+  line-height: var(--mx-line-ui);
+  color: var(--mx-text);
+}
+.composer-island-output-state {
+  flex: none;
+  white-space: nowrap;
+  font-size: var(--mx-font-meta);
+  font-variant-numeric: tabular-nums;
+  color: var(--mx-text-muted);
+}
+.composer-island-output-state[data-state="failed"] {
+  color: var(--mx-danger);
+}
+.composer-island-output-wrap {
+  position: relative;
+  background: var(--mx-terminal-bg);
+}
+.composer-island-output-log {
+  height: 236px;
+  margin: 0;
+  padding: 10px 14px;
+  overflow: auto;
+  color: var(--mx-terminal-fg);
+  font-family: var(--mx-font-mono);
+  font-size: 13px;
+  line-height: 20px;
+  white-space: pre-wrap;
+  word-break: break-all;
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--mx-text) 24%, transparent) transparent;
+}
+.composer-island-output-log[data-empty="true"] {
+  color: var(--mx-text-muted);
+  font-family: var(--mx-font-sans);
+}
+.composer-island-output-log:focus-visible {
+  outline: 2px solid var(--mx-accent);
+  outline-offset: -2px;
+}
+.composer-island-output-meta {
+  color: var(--mx-text-muted);
+  font-size: var(--mx-font-meta);
+  font-variant-numeric: tabular-nums;
+}
+.composer-island-output-foot .composer-island-panel-foot-end {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.composer-island-output-jump {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.composer-island-output-jump[hidden] {
+  display: none;
+}
 .composer-island-pill > .composer-island-seg.composer-island-seg-shell[data-finished="true"] {
   color: var(--mx-text-muted);
 }
@@ -2051,6 +2161,9 @@ html[data-mixdog-mobile-tabs] .composer-region {
 html[data-mixdog-mobile-tabs] :is(.composer-island-seg, .composer-island .session-goal-trigger) {
   height: 28px;
   padding-inline: 11px;
+}
+html[data-mixdog-mobile-tabs] .composer-island-pill > .composer-island-reserve {
+  height: 28px;
 }
 html[data-mixdog-mobile-tabs] .composer-island .composer-island-seg.composer-island-git {
   gap: 0;

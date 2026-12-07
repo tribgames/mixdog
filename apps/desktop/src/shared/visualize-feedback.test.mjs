@@ -42,7 +42,17 @@ function page(t, body, url = undefined) {
   const at = (node) => {
     window.document.elementFromPoint = () => node;
   };
-  return { window, document: window.document, sent, api, click, frames, at, overlay: () => window.__overlay };
+  return {
+    window,
+    document: window.document,
+    sent,
+    api,
+    click,
+    frames,
+    at,
+    overlay: () => window.__overlay,
+    drawn: () => [...window.__overlay.querySelectorAll('.num')].map((number) => number.textContent),
+  };
 }
 
 const box = (left, top, width, height) => () => ({
@@ -302,6 +312,7 @@ test('the element a comment is written for is outlined as selected without a hov
     '<section id="card"><div class="foot"><button id="save"><span id="label">Save</span></button></div></section>'
   );
   document.getElementById('save').parentElement.getBoundingClientRect = box(0, 0, 200, 40);
+  at(document.getElementById('label'));
   api.apply({ type: 'state', comment: true, markers: [] });
   api.apply({ type: 'select', selector: '#save' });
   await frames();
@@ -311,7 +322,6 @@ test('the element a comment is written for is outlined as selected without a hov
   api.apply({ type: 'select', selector: null });
   api.apply({ type: 'state', comment: true, markers: [{ n: 1, selector: '#card > div' }] });
   await frames();
-  at(document.getElementById('label'));
   api.apply({ type: 'pick', id: 'r2', x: 5, y: 5 });
   assert.equal(sent.at(-1).pick.selector, '#card > div');
 });
@@ -338,9 +348,16 @@ test('measure counts the outermost elements inside an area and masks the secret 
     masks: [{ x: 10, y: 25, width: 50, height: 10 }],
     masksOverflow: false,
     // Only the body holds the whole area.
-    anchor: { selector: 'body', rect: { x: 0, y: 0, width: 0.4, height: 0.1667 }, path: [] },
+    anchor: {
+      selector: 'body',
+      rect: { x: 0, y: 0, width: 0.4, height: 0.1667 },
+      path: [],
+      seen: [],
+      seenKey: sent.at(-1).anchor.seenKey,
+    },
     ...tag,
   });
+  assert.match(sent.at(-1).anchor.seenKey, /^k\d+-/);
   const count = sent.length;
   api.apply({ type: 'measure', id: 'm2', rect: { x: 'no' } });
   assert.equal(sent.length, count, 'a malformed area gets no answer');
@@ -399,9 +416,10 @@ test('a dragged area is anchored to the smallest element holding it', (t) => {
 });
 
 test('the page draws an anchored region from its element and follows it, its number reopens the pin', async (t) => {
-  const { window, sent, api, frames, overlay, card, anchor } = regionPage(t);
+  const { window, sent, api, frames, at, overlay, card, anchor } = regionPage(t);
 
   // The page draws the region and its number from the element's live box.
+  at(card);
   api.apply({
     type: 'state',
     comment: true,
@@ -440,6 +458,323 @@ test('the page draws an anchored region from its element and follows it, its num
   await frames();
   assert.equal(overlay().querySelectorAll('.box.sel').length, 1);
   assert.equal(overlay().querySelectorAll('.box.pin').length, 0);
+});
+
+/** Hit testing by position over `layout`: [element, [left, top, width,
+ *  height]] in paint order, the last on top. An element under `[hidden]` has
+ *  no box; one under `[data-inert]` (an opacity-0 layer clicks pass through)
+ *  keeps its box but is never hit, like one a test switches `off` (a state
+ *  CSS alone changes, with no mutation). Outside the viewport nothing is. */
+function layOut(window, layout) {
+  const { document } = window;
+  const gone = (node) => Boolean(node.closest('[hidden]'));
+  for (const [node, rect] of layout) {
+    node.getBoundingClientRect = () => (gone(node) ? box(0, 0, 0, 0)() : box(...rect)());
+  }
+  document.elementFromPoint = (x, y) => {
+    if (x < 0 || y < 0 || x >= window.innerWidth || y >= window.innerHeight) return null;
+    for (const [node, [left, top, width, height]] of [...layout].reverse()) {
+      if (!node.isConnected || gone(node) || node.off || node.closest('[data-inert]')) continue;
+      if (x >= left && x < left + width && y >= top && y < top + height) return node;
+    }
+    return document.documentElement;
+  };
+}
+
+/** A board of two screenshot cards side by side and a lightbox under body
+ *  that a click opens over the whole viewport (laid out while closed). */
+function lightboxPage(t) {
+  const pageApi = page(
+    t,
+    '<div id="c1"><img id="i1"></div><div id="c2"><img id="i2"></div><div id="lb" data-inert><img id="big"></div>'
+  );
+  const { window, document } = pageApi;
+  const el = (id) => document.getElementById(id);
+  layOut(window, [
+    [document.body, [0, 0, 1024, 768]],
+    [el('c1'), [100, 100, 200, 150]],
+    [el('i1'), [100, 100, 200, 150]],
+    [el('c2'), [320, 100, 200, 150]],
+    [el('i2'), [320, 100, 200, 150]],
+    [el('lb'), [0, 0, 1024, 768]],
+    [el('big'), [212, 84, 600, 600]],
+  ]);
+  const lightbox = el('lb');
+  return {
+    ...pageApi,
+    open: () => lightbox.removeAttribute('data-inert'),
+    close: () => lightbox.setAttribute('data-inert', ''),
+  };
+}
+
+/** The marker the panel sends for a region the page measured (its anchor). */
+function regionMarker({ api, sent }, n, pin, rect) {
+  api.apply({ type: 'measure', id: `m${n}`, rect });
+  const { anchor } = visualizeFeedbackPageMessage(sent.at(-1));
+  return {
+    n,
+    selector: anchor.selector,
+    region: { pin, rect: anchor.rect },
+    seen: anchor.seen,
+    seenKey: anchor.seenKey,
+  };
+}
+
+/** The marker the panel sends for an element pin picked at a point. */
+function elementMarker({ api, sent }, n, x, y) {
+  api.apply({ type: 'pick', id: `r${n}`, x, y });
+  const { pick } = visualizeFeedbackPageMessage(sent.at(-1));
+  return { n, selector: pick.selector };
+}
+
+test('a mark belongs to the view it was made in: hidden in another view, back in place in its own', async (t) => {
+  const board = lightboxPage(t);
+  const { api, sent, frames, overlay, open, close, drawn } = board;
+
+  // Dragged across both cards: only body holds it (the closed lightbox's box
+  // does too, with nothing of it on top), and the lightbox lies under body.
+  const across = regionMarker(board, 4, 'p4', { x: 250, y: 150, width: 120, height: 50 });
+  assert.equal(across.selector, 'body');
+  assert.deepEqual(across.seen, ['#i1', 'body', '#i2']);
+  const onCard = elementMarker(board, 5, 150, 120);
+  assert.equal(onCard.selector, '#i1');
+  api.apply({ type: 'state', comment: false, markers: [across, onCard] });
+  await frames();
+  assert.deepEqual(drawn(), ['4', '5']);
+  const place = () =>
+    [...overlay().querySelectorAll('.box, .num')].map((node) => [node.style.left, node.style.top]).join(' ');
+  const before = place();
+  api.apply({ type: 'pick', id: 'b1', x: 245, y: 145 });
+  assert.equal(sent.at(-1).pin, 'p4', 'its number reopens the pin');
+
+  // One click opens the lightbox: before any redraw, the number no longer takes a pick.
+  open();
+  api.apply({ type: 'pick', id: 'b2', x: 245, y: 145 });
+  assert.equal(sent.at(-1).pin, undefined);
+  assert.equal(sent.at(-1).pick.selector, '#big');
+  await frames();
+  assert.deepEqual(drawn(), [], 'no mark of the board view over the lightbox');
+  assert.equal(overlay().querySelectorAll('.box').length, 0);
+
+  // A mark made in the lightbox; Comment mode turned on there shows only it.
+  const inside = regionMarker(board, 6, 'p6', { x: 400, y: 300, width: 100, height: 80 });
+  assert.deepEqual(inside.seen, ['#big']);
+  api.apply({ type: 'state', comment: true, markers: [across, onCard, inside] });
+  await frames();
+  assert.deepEqual(drawn(), ['6']);
+
+  // Reopening a board pin's card here outlines nothing over the lightbox.
+  api.apply({ type: 'select', selector: '#i1', pin: null });
+  await frames();
+  assert.equal(overlay().querySelectorAll('.box.sel').length, 0);
+  api.apply({ type: 'select', selector: null, pin: 'p4' });
+  await frames();
+  assert.equal(overlay().querySelectorAll('.box.sel').length, 0);
+  api.apply({ type: 'select', selector: null, pin: 'p6' });
+  await frames();
+  assert.equal(overlay().querySelectorAll('.box.sel').length, 1, 'a pin of this view is outlined');
+
+  // Closed: the board's marks return where they were, the lightbox's goes.
+  close();
+  await frames();
+  assert.deepEqual(drawn(), ['4', '5']);
+  assert.equal(place(), before);
+  open();
+  await frames();
+  assert.deepEqual(drawn(), ['6']);
+});
+
+test('a mark stays through a re-render inside what it marks, and a click alone redraws', async (t) => {
+  const pageApi = page(
+    t,
+    '<button id="save"><span id="label">Save</span></button>' +
+      '<section id="wrap"><div id="a"><em id="ta">A</em></div><div id="b"><em id="tb">B</em></div></section>' +
+      '<div id="menu">Menu</div>'
+  );
+  const { window, document, frames, api, drawn } = pageApi;
+  const el = (id) => document.getElementById(id);
+  const strong = document.createElement('strong');
+  const fresh = document.createElement('i');
+  el('menu').off = true;
+  layOut(window, [
+    [document.body, [0, 0, 1024, 768]],
+    [el('save'), [50, 50, 100, 40]],
+    [el('label'), [50, 50, 100, 40]],
+    [strong, [50, 50, 100, 40]],
+    [el('wrap'), [200, 200, 420, 100]],
+    [el('a'), [200, 200, 200, 100]],
+    [el('ta'), [200, 200, 200, 100]],
+    [el('b'), [420, 200, 200, 100]],
+    [el('tb'), [420, 200, 200, 100]],
+    [fresh, [200, 200, 200, 100]],
+    [el('menu'), [0, 0, 1024, 768]],
+  ]);
+
+  const button = { n: 1, selector: '#save' };
+  const region = regionMarker(pageApi, 2, 'p2', { x: 300, y: 220, width: 200, height: 40 });
+  assert.equal(region.selector, '#wrap');
+  api.apply({ type: 'state', comment: false, markers: [button, region] });
+  await frames();
+  assert.deepEqual(drawn(), ['1', '2']);
+
+  // The button's label and both cards' texts are rendered again as other nodes.
+  el('label').replaceWith(strong);
+  el('ta').replaceWith(fresh);
+  el('tb').remove();
+  await frames();
+  assert.deepEqual(drawn(), ['1', '2']);
+
+  // A menu that CSS alone opens on a click: nothing in the page changes but what is on top.
+  el('menu').off = false;
+  await frames();
+  assert.deepEqual(drawn(), ['1', '2'], 'nothing told the page to look again');
+  el('save').dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+  await frames();
+  assert.deepEqual(drawn(), []);
+});
+
+test('a region keeps its view when a cover takes its selector, a tall element keeps its mark when scrolled, and a mark on the bare page is seen there', async (t) => {
+  const pageApi = page(t, '<div>A</div><div>B</div><main id="tall">Tall</main>');
+  const { window, document, frames, api, drawn } = pageApi;
+  const [a, b] = document.querySelectorAll('body > div');
+  const tall = document.getElementById('tall');
+  const cover = document.createElement('div');
+  cover.setAttribute('role', 'dialog');
+  const inner = cover.appendChild(document.createElement('div'));
+  const again = document.createElement('div');
+  const layout = [
+    [document.documentElement, [0, 0, 1024, 768]],
+    [document.body, [0, 0, 1024, 400]],
+    [a, [100, 100, 200, 150]],
+    [b, [320, 100, 200, 150]],
+    [tall, [600, 0, 300, 4800]],
+    [again, [100, 100, 200, 150]],
+    [cover, [0, 0, 1024, 768]],
+    [inner, [300, 160, 400, 400]],
+  ];
+  cover.off = true;
+  inner.off = true;
+  layOut(window, layout);
+
+  const across = regionMarker(pageApi, 1, 'p1', { x: 250, y: 150, width: 120, height: 50 });
+  // Below the short body only the page itself is on top.
+  const bare = regionMarker(pageApi, 2, 'p2', { x: 100, y: 500, width: 200, height: 100 });
+  assert.deepEqual(bare.seen, ['html']);
+  api.apply({ type: 'state', comment: true, markers: [across, bare, { n: 3, selector: '#tall' }] });
+  await frames();
+  assert.deepEqual(drawn(), ['1', '2', '3']);
+
+  // Scrolled a little: every row of a grid laid over the whole box now misses
+  // the viewport (-199, 1000, 2200…), while the element still fills it.
+  layout[4][1].splice(0, 4, 600, -200, 300, 4800);
+  window.dispatchEvent(new window.Event('resize'));
+  await frames();
+  assert.deepEqual(drawn(), ['1', '2', '3']);
+
+  // A cover is put in before the cards: it now answers to the first card's selector.
+  document.body.prepend(cover);
+  cover.off = false;
+  inner.off = false;
+  await frames();
+  assert.deepEqual(drawn(), [], 'no mark of the covered view shows over the cover');
+
+  // A region marked across the cover and its plain content records the first card's selector
+  // for the cover; only it shows, however many areas were measured in between.
+  for (let n = 0; n < 70; n += 1)
+    api.apply({ type: 'measure', id: `spare${n}`, rect: { x: 0, y: 0, width: 10, height: 10 } });
+  const onCover = regionMarker(pageApi, 4, 'p4', { x: 250, y: 150, width: 120, height: 50 });
+  assert.equal(onCover.seen.length, 2);
+  assert.ok(onCover.seen.includes(across.seen[0]));
+  api.apply({ type: 'state', comment: true, markers: [across, bare, { n: 3, selector: '#tall' }, onCover] });
+  await frames();
+  assert.deepEqual(drawn(), ['4']);
+  cover.remove();
+  await frames();
+  assert.deepEqual(drawn(), ['1', '2', '3']);
+
+  // The page draws the first card again: the new card takes over the card's mark, not the cover's.
+  a.replaceWith(again);
+  await frames();
+  assert.deepEqual(drawn(), ['1', '2', '3']);
+});
+
+test('a pin on a thin chart line shows, though no point of a grid over its box touches the line', async (t) => {
+  const { window, document, frames, api, drawn } = page(
+    t,
+    '<svg id="chart"><polyline id="line" points="0,77 400,77" fill="none"></polyline></svg>'
+  );
+  const line = document.getElementById('line');
+  layOut(window, [
+    [document.getElementById('chart'), [0, 0, 400, 200]],
+    [line, [0, 76, 400, 2]],
+  ]);
+  // The box is the line's extent; only its stroke is painted, and shapes
+  // report their own outline (jsdom has no SVG geometry).
+  line.getBoundingClientRect = box(0, 0, 400, 200);
+  line.getTotalLength = () => 400;
+  line.getPointAtLength = (length) => ({ x: length, y: 77 });
+  line.getScreenCTM = () => ({ a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 });
+  api.apply({ type: 'state', comment: false, markers: [{ n: 1, selector: '#line' }] });
+  await frames();
+  assert.deepEqual(drawn(), ['1']);
+});
+
+test('marks stored without seen content show while their element is on top', async (t) => {
+  const { api, frames, open, close, drawn } = lightboxPage(t);
+  api.apply({
+    type: 'state',
+    comment: false,
+    markers: [
+      { n: 1, selector: '#i1' },
+      { n: 2, selector: '#c2', region: { pin: 'p2', rect: { x: 0.1, y: 0.1, width: 0.5, height: 0.5 } } },
+    ],
+  });
+  await frames();
+  assert.deepEqual(drawn(), ['1', '2']);
+  open();
+  await frames();
+  assert.deepEqual(drawn(), []);
+  close();
+  await frames();
+  assert.deepEqual(drawn(), ['1', '2']);
+});
+
+test('a fixed element inside a scroll panel keeps its mark, and a card keeps it while a strip of it shows', async (t) => {
+  const pageApi = page(
+    t,
+    '<div id="panel" style="overflow:auto"><p id="row">Row</p><div id="fixed" style="position:fixed">Fixed</div></div>' +
+      '<div id="card">Card</div>'
+  );
+  const { window, document, frames, api, drawn } = pageApi;
+  const el = (id) => document.getElementById(id);
+  const cover = document.createElement('div');
+  cover.id = 'cover';
+  const layout = [
+    [document.body, [0, 0, 1024, 768]],
+    [el('panel'), [0, 0, 300, 200]],
+    [el('row'), [0, 0, 300, 40]],
+    [el('fixed'), [600, 500, 120, 60]],
+    [el('card'), [400, 100, 200, 100]],
+    [cover, [400, 100, 197, 100]],
+  ];
+  layOut(window, layout);
+
+  const fixed = elementMarker(pageApi, 1, 650, 520);
+  const card = elementMarker(pageApi, 2, 500, 150);
+  api.apply({ type: 'state', comment: false, markers: [fixed, card] });
+  await frames();
+  assert.deepEqual(drawn(), ['1', '2'], 'outside its scroll panel, the fixed element is on screen');
+
+  // A layer covers the card but a 3px strip at its right edge.
+  document.body.appendChild(cover);
+  await frames();
+  assert.deepEqual(drawn(), ['1', '2']);
+
+  // Covered whole.
+  layout.at(-1)[1] = [400, 100, 200, 100];
+  cover.style.width = '200px';
+  await frames();
+  assert.deepEqual(drawn(), ['1']);
 });
 
 test('saved pins are outlined in the full pin colour with a light halo', (t) => {
@@ -505,7 +840,8 @@ test('data-choice clicks mark one choice per group and post the pick, never in C
   const [a, b, dark] = document.querySelectorAll('[data-choice]');
   click(b.querySelector('span'));
   assert.equal(b.hasAttribute('data-choice-selected'), true);
-  assert.deepEqual(sent.at(-1), {
+  const { selector, ...posted } = sent.at(-1);
+  assert.deepEqual(posted, {
     type: 'choice',
     group: 'layout',
     choice: 'b',
@@ -513,6 +849,7 @@ test('data-choice clicks mark one choice per group and post the pick, never in C
     selected: true,
     ...tag,
   });
+  assert.equal(document.querySelector(selector), b, 'the pick names its element, for its thumbnail');
   click(a);
   assert.equal(b.hasAttribute('data-choice-selected'), false);
   assert.equal(a.hasAttribute('data-choice-selected'), true);
@@ -541,6 +878,15 @@ test('page messages are shape-checked, bounded, and fail closed on masks', () =>
   assert.deepEqual(visualizeFeedbackPageMessage({ ...tag, type: 'ready' }), { type: 'ready' });
   assert.equal(visualizeFeedbackPageMessage({ ...tag, type: 'pin', pin: { note: 'x', selector: 'a' } }), null);
   assert.equal(visualizeFeedbackPageMessage({ ...tag, type: 'choice', choice: '' }), null);
+  assert.equal(
+    visualizeFeedbackPageMessage({ ...tag, type: 'choice', choice: 'b', selector: 'main > div' }).selector,
+    'main > div'
+  );
+  assert.equal(
+    'selector' in visualizeFeedbackPageMessage({ ...tag, type: 'choice', choice: 'b', selector: 7 }),
+    false,
+    'a pick without a usable selector gets no thumbnail'
+  );
   assert.equal(visualizeFeedbackPageMessage({ ...tag, type: 'picked', pick: { selector: 'a' } }), null, 'needs its id');
   const picked = (pick) =>
     visualizeFeedbackPageMessage({ ...tag, type: 'picked', id: 'r', pick: { selector: 'a', ...pick } }).pick;

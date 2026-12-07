@@ -7,7 +7,9 @@ import {
 } from '../tool-status.mjs';
 import { formatElapsed } from '../time-format.mjs';
 
+/** `outcome-unknown` is read from the envelope alone: a command's own output may say "status: outcome unknown". */
 export function shellResultStatus(value) {
+  if (toolResultEnvelopeStatus(value) === 'outcome-unknown') return 'outcome-unknown';
   const match = leadingResultBlock(value).match(
     /(?:^|\b)status:\s*(running|pending|queued|completed|failed|cancelled|canceled)\b/im
   );
@@ -28,7 +30,7 @@ export function deriveToolOutcomeTone({
 } = {}) {
   if (pending) return 'running';
   const status = normalizeTerminalStatus(terminalStatus);
-  if (status === 'cancelled' || status === 'denied') return 'warning';
+  if (status === 'cancelled' || status === 'denied' || status === 'outcome-unknown') return 'warning';
   const count = Math.max(1, Number(groupCount) || 1);
   const callFailures = Math.max(0, Number(callFailedCount) || 0);
   if (callFailures > 0) {
@@ -45,6 +47,7 @@ const TERMINAL_STATUS_LABELS = new Map([
   ['failed', 'Failed'],
   ['cancelled', 'Cancelled'],
   ['denied', 'Denied'],
+  ['outcome-unknown', 'Interrupted'],
 ]);
 const BARE_STATUS_WORDS = new Set([...TERMINAL_STATUS_LABELS.values()].map((label) => label.toLowerCase()));
 

@@ -61,7 +61,7 @@ const { createRoot } = await import('react-dom/client');
 const { Composer } = await import('./Composer.tsx');
 const { SendButton } = await import('./composer-surfaces.tsx');
 const { SteerContext } = await import('./steer-actions.ts');
-const { clearVisualizeChoices, setVisualizeChoice } = await import('./visualize-feedback-store.ts');
+const { setVisualizeChoice } = await import('./visualize-feedback-store.ts');
 
 const CONTROLS = ['ComposerAddMenu', 'ComposerModelControls', 'ComposerModelLine'];
 const count = (name) => renders.get(name) || 0;
@@ -248,6 +248,245 @@ test('a model change still reaches the model controls and the model line', async
   }
 });
 
+test('a running turn’s snapshots that change nothing the composer shows leave it alone', async () => {
+  const option = (model, display) => ({
+    provider: 'openai-oauth',
+    model,
+    display,
+    effortOptions: [{ value: 'medium', label: 'Medium' }],
+    fastCapable: false,
+    fastEfforts: [],
+    fastPreferred: false,
+    modelParameterOptions: [],
+    parameterVariants: [],
+    defaultModelParameters: {},
+    savedModelParameters: {},
+  });
+  const host = capabilities();
+  window.mixdogDesktop = {
+    ...host,
+    listProviderModels: async () => [option('test-model', 'Test Model'), option('other-model', 'Other Model')],
+    invokeCapability: async (request) =>
+      request.capability === 'getProviderSetup'
+        ? { value: { oauth: [{ id: 'openai-oauth', authenticated: true }] } }
+        : host.invokeCapability(request),
+  };
+  const { ConversationComposerDock } = await import('./conversation-pane-composer-dock.tsx');
+  const { storeWorkflowOptions } = await import('./workflow-options-cache.ts');
+  storeWorkflowOptions([
+    { value: 'default', label: 'Default', active: true },
+    { value: 'review', label: 'Review', active: false },
+  ]);
+  const noop = () => {};
+  const handlers = new Map();
+  const actions = new Proxy(
+    {},
+    {
+      get: (_, name) => {
+        if (!handlers.has(name)) handlers.set(name, name === 'composerInvokeResult' ? (action) => action() : noop);
+        return handlers.get(name);
+      },
+    }
+  );
+  const NONE = [];
+  const wrapSubmit = (submit) => submit;
+  const dropTargetRef = { current: null };
+  // As the conversation draws it on each snapshot of a turn: a new snapshot, island and submission every time.
+  const dock = (settledItems, { model = 'test-model', busy = true, ...route } = {}) => {
+    const snapshot = {
+      sessionId: 'streaming',
+      provider: 'openai-oauth',
+      model,
+      effort: 'medium',
+      busy,
+      workflow: { id: 'default', name: 'Default' },
+      orchestrationMode: 'balanced',
+      ...route,
+    };
+    return React.createElement(ConversationComposerDock, {
+      snapshot,
+      routeSnapshot: snapshot,
+      sessionAddress: 'streaming',
+      transitioning: false,
+      composerFocusRequest: 0,
+      projects: NONE,
+      showProjectSelector: false,
+      activeProjectPath: '',
+      activeProjectLabel: '',
+      onClearProject: noop,
+      onSelectProject: noop,
+      draftWorkflow: null,
+      draftOrchestrationMode: null,
+      draftModelSelection: null,
+      contextIndicator: null,
+      usageReadout: null,
+      goalIsland: null,
+      paneLeafId: '',
+      draftMode: false,
+      draftId: '',
+      agentMode: false,
+      reviewActive: true,
+      dropTargetRef,
+      routeProject: '',
+      island: { wrapSubmit, approval: null, islandFlash: null, quotaCard: null, quotaResume: null },
+      submission: {
+        goalSubmissionId: '',
+        reviewItems: NONE,
+        steerItems: NONE,
+        pendingPromptIds: NONE,
+        holdSlashCommand: noop,
+        actions,
+      },
+      settledItems,
+      openFile: noop,
+      recoveryScope: 'streaming',
+      heldItems: NONE,
+      hasConversation: true,
+    });
+  };
+  const { setHistoryPositions } = await import('../../../../packages/protocol-client/src/rows.ts');
+  const userPrompt = (id, text) => setHistoryPositions({ id, kind: 'user', text }, id, id);
+  const prompt = userPrompt('p1', 'run the steps');
+  const tool = (id) => ({ id, kind: 'tool', name: 'read', status: 'done' });
+  const turn = [prompt, tool('t1'), tool('t2'), { id: 'a1', kind: 'assistant', text: 'Step 2' }];
+  // Esc-Esc lists the prompts the conversation can be rewound to.
+  const recalled = async () => {
+    await act(async () => {
+      for (let press = 0; press < 2; press += 1)
+        field().dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    });
+    const listed = document.querySelector('.message-selector')?.textContent ?? '';
+    await act(async () =>
+      field().dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    );
+    return listed;
+  };
+  const shownModel = () => document.querySelector('.model-trigger')?.textContent ?? '';
+  const mounted = mountComposer();
+  try {
+    await mounted.render(dock([prompt]));
+    await settle();
+    const before = count('Composer');
+    await mounted.render(dock(turn.slice(0, 2)));
+    await mounted.render(dock(turn.slice(0, 3)));
+    await mounted.render(dock(turn));
+    assert.equal(count('Composer'), before, 'tool and reply items of the turn do not draw the composer again');
+
+    // Between turns (Esc stops a running one): the recall list and the model as the composer shows them.
+    await mounted.render(dock(turn, { busy: false }));
+    assert.match(await recalled(), /run the steps/);
+    await mounted.render(dock([...turn, userPrompt('p2', 'a second prompt')], { busy: false }));
+    assert.match(await recalled(), /run the steps.*a second prompt/s, 'a new prompt reaches the recall list');
+    assert.match(shownModel(), /Test Model/);
+    await mounted.render(dock(turn, { model: 'other-model', busy: false }));
+    assert.match(shownModel(), /Other Model/, 'the composer shows the new model');
+
+    // The model menu's workflow and delegation rows follow the route with the model unchanged.
+    const menuRows = async (route) => {
+      await mounted.render(dock(turn, { busy: false, ...route }));
+      await click(document.querySelector('.model-trigger'));
+      const rows = [...document.querySelectorAll('.route-sheet-rows > .route-sheet-row')]
+        .map((row) => row.textContent.trim())
+        .filter((text) => /^(Workflow|Delegation mode)/.test(text));
+      await click(document.querySelector('.model-trigger'));
+      return rows;
+    };
+    // Each step changes one field of the step before.
+    assert.deepEqual(await menuRows({}), ['WorkflowDefault', 'Delegation modeCollaborative']);
+    assert.deepEqual(await menuRows({ orchestrationMode: 'swarm' }), ['WorkflowDefault', 'Delegation modeSwarm']);
+    assert.deepEqual(await menuRows({ orchestrationMode: 'swarm', pendingWorkflowSwitch: true }), [
+      'WorkflowDefault · From the next response',
+      'Delegation modeSwarm',
+    ]);
+    assert.deepEqual(
+      await menuRows({
+        orchestrationMode: 'swarm',
+        pendingWorkflowSwitch: true,
+        workflow: { id: 'review', name: 'Review' },
+      }),
+      ['WorkflowReview · From the next response', 'Delegation modeSwarm']
+    );
+  } finally {
+    await mounted.cleanup();
+  }
+});
+
+test('a streaming call’s samples reach the session panel’s Usage row, not the rest of the panel', async (t) => {
+  window.mixdogDesktop = { ...capabilities(), invokeCapability: async () => ({ value: null }) };
+  if (!globalThis.getComputedStyle) {
+    globalThis.getComputedStyle = window.getComputedStyle.bind(window);
+    t.after(() => delete globalThis.getComputedStyle);
+  }
+  const { default: SessionRail } = await import('./SessionRail.tsx');
+  const { defaultSessionLaneStore: store } = await import('./session-lane-store.ts');
+  const sessionId = 'rail-live-rate';
+  store.setShownSessionIds([sessionId]);
+  const push = (outputTokens, label, busy = true) =>
+    store.apply({
+      sessionId,
+      snapshot: {
+        sessionId,
+        busy,
+        stats: { usageReadout: { input: 1200, output: 300 } },
+        spinner: { active: true, label, liveCall: { startedAt: 1000, at: 3000, outputTokens } },
+      },
+      frameSource: 'live',
+    });
+  const noop = () => {};
+  const mounted = mountComposer();
+  const usage = () => document.querySelector('[data-category="info"] .session-rail-usage')?.textContent ?? '';
+  try {
+    await act(async () => push(200, 'Thinking'));
+    await mounted.render(
+      React.createElement(SessionRail, {
+        sessionId,
+        reviewSessionId: sessionId,
+        workspace: null,
+        projectPath: '',
+        projectLabel: '',
+        routeProject: '',
+        projects: [],
+        agentMode: true,
+        goalSubmissionId: '',
+        reviewItems: [],
+        reviewActive: false,
+        reviewBusy: true,
+        pendingInput: false,
+        model: {
+          provider: 'openai-oauth',
+          model: 'test-model',
+          effort: '',
+          fast: false,
+          fastCapable: false,
+          sessionId,
+          modelDisabled: false,
+          tuningDisabled: false,
+          invokeResult: (action) => action(),
+          applySnapshot: noop,
+          onOpenSettings: noop,
+        },
+        sessionChoices: [],
+        onOpenCommandSurface: noop,
+      })
+    );
+    await settle();
+    assert.match(usage(), /100 tok\/s/);
+    const panel = count('SessionRailCategories');
+    await act(async () => push(200, 'Reading files'));
+    await settle();
+    await act(async () => push(400, 'Reading files'));
+    await settle();
+    assert.match(usage(), /200 tok\/s/, 'the live rate follows each sample');
+    assert.equal(count('SessionRailCategories'), panel, 'the rest of the panel is not drawn again');
+    await act(async () => push(400, 'Reading files', false));
+    await settle();
+    assert.ok(count('SessionRailCategories') > panel, 'what the panel shows still reaches it');
+  } finally {
+    store.setShownSessionIds([]);
+    await mounted.cleanup();
+  }
+});
+
 test('the send disc enables on sendable content and yields to stop, voice send and dictation', async () => {
   const root = createRoot(document.querySelector('main'));
   const base = {
@@ -291,6 +530,7 @@ test('the mounted composer derives send enablement from attachments and queued v
     await act(async () => field().dispatchEvent(event));
     await settle();
   };
+  const choice = { tabId: 't', tabLabel: 'Mock', pane: 0, file: 'a.html', group: 'g', choice: 'one', label: 'One' };
   try {
     await mounted.render(React.createElement(Composer, composerProps(id)));
     assert.equal(sendButton().disabled, true, 'nothing to send');
@@ -303,13 +543,12 @@ test('the mounted composer derives send enablement from attachments and queued v
     assert.equal(document.querySelectorAll('.composer-attachments img').length, 0);
     assert.equal(sendButton().disabled, true, 'removing the attachment disables send again');
 
-    const choice = { tabId: 't', tabLabel: 'Mock', pane: 0, file: 'a.html', group: 'g', choice: 'one', label: 'One' };
     await act(async () => void setVisualizeChoice(id, choice, true));
     assert.equal(sendButton().disabled, false, 'queued visualize feedback is sendable without text');
-    await act(async () => clearVisualizeChoices(id));
+    await act(async () => void setVisualizeChoice(id, choice, false));
     assert.equal(sendButton().disabled, true);
   } finally {
-    clearVisualizeChoices(id);
+    setVisualizeChoice(id, choice, false);
     await mounted.cleanup();
   }
 });

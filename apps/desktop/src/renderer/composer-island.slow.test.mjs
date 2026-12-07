@@ -414,7 +414,7 @@ test('the shell segment counts running shells only; finished ones leave a muted 
   assert.equal(seg(), null);
 });
 
-test('a clean exit leaves after 60s, a failed one stays; Close all dismisses every finished row', async (t) => {
+test('a clean exit, like a failed one, stays past a minute while its report is coming; the shell panel has no Clean up', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 5_000_000 });
   const { root, document } = mount(t);
   const now = Date.now();
@@ -449,24 +449,50 @@ test('a clean exit leaves after 60s, a failed one stays; Close all dismisses eve
     ['run auto-fail', translate('Failed')],
   ]);
   assert.equal(document.querySelector('.composer-island-shell-command').title, 'npm run dev\n/w/app');
-  await act(async () => t.mock.timers.tick(59_000));
-  assert.equal(status().length, 3, 'still listed before the minute is over');
-  await act(async () => t.mock.timers.tick(1_100));
+  await act(async () => t.mock.timers.tick(5 * 60_000));
   assert.deepEqual(
     status().map(([command]) => command),
-    ['npm run dev', 'run auto-fail'],
-    'only the clean exit left on its own'
+    ['npm run dev', 'run auto-ok', 'run auto-fail'],
+    'no finished row leaves before its report is delivered'
   );
-  // Clean up is the footer's right-end action, as in the branch panel.
-  const closeAll = document.querySelector('.composer-island-panel-foot-end [data-kind="close-all"]');
-  assert.equal(closeAll.textContent, translate('Clean up'));
-  await act(async () => closeAll.click());
-  assert.deepEqual(
-    status().map(([command]) => command),
-    ['npm run dev'],
-    'every finished row dismissed; the running one stays'
-  );
-  assert.equal(document.querySelector('.composer-island-panel-foot'), null, 'nothing left for the footer');
+  assert.equal(document.querySelector('.composer-island-panel-foot'), null, 'no footer, no Clean up');
+});
+
+test('a finished shell stays while its report is coming, leaves once delivered, and at once when it never will be', async (t) => {
+  const { root, document } = mount(t);
+  const ended = (id, status, exitCode, extra = {}) => ({
+    taskId: id,
+    command: `run ${id}`,
+    status,
+    exitCode,
+    startedAt: 1,
+    finishedAt: 2,
+    ...extra,
+  });
+  const owed = ended('owed', 'failed', 2);
+  await act(async () => root.render(React.createElement(ComposerDock, dockProps())));
+  await publish({
+    shellJobs: {
+      count: 0,
+      jobs: [],
+      finished: [
+        owed,
+        ended('told', 'failed', 1, { delivered: true }),
+        ended('gone', 'cancelled', null, { undeliverable: true }),
+      ],
+    },
+  });
+  await act(() => sleep(40));
+  await act(async () => document.querySelector('.composer-island-seg-shell').click());
+  const commands = () =>
+    [...document.querySelectorAll('.composer-island-row .composer-island-shell-command')].map(
+      (node) => node.textContent
+    );
+  assert.deepEqual(commands(), ['run owed']);
+  assert.equal(document.querySelector('.composer-island-row .agent-activity-elapsed').textContent, translate('Failed'));
+  await publish({ shellJobs: { count: 0, jobs: [], finished: [{ ...owed, delivered: true }] } });
+  await act(() => sleep(40));
+  assert.deepEqual(commands(), []);
 });
 
 test('with no shells there is no shell segment, tab or row anywhere in the island', async (t) => {
@@ -1025,19 +1051,15 @@ test('a figure the ledger has no value for is left out of the agents summary, ne
   assert.doesNotMatch(summary.textContent, /(^|[\s·])-([\s·]|$)/, 'no placeholder');
 });
 
-test('without a usage read the foot holds Clean up alone and no row gives a total', async (t) => {
+test('without a usage read the foot stays, empty, and no row gives a total', async (t) => {
   const { summary, rowTokens, document } = await usagePanel(t, null);
   assert.equal(summary, null, 'no usage line');
   const foot = document.querySelector('.composer-island-agents + .composer-island-panel-foot');
-  assert.deepEqual(
-    [...foot.children].map((part) => part.className),
-    ['composer-island-panel-foot-end']
-  );
-  assert.ok(foot.querySelector('[data-kind="clear-finished"]'), 'Clean up');
+  assert.deepEqual([...foot.children], [], 'no usage line, no button');
   assert.deepEqual(rowTokens, { 'run-a': null, 'ask-c': null, 'done-b': null });
 });
 
-test('while getSessionUsage is pending the foot holds Clean up alone; the answer adds the usage line before it', async (t) => {
+test('while getSessionUsage is pending the foot is empty; the answer adds the usage line to the same foot', async (t) => {
   const { root, document, window, publishPool } = mount(t);
   let release;
   const gate = new Promise((resolve) => {
@@ -1077,13 +1099,13 @@ test('while getSessionUsage is pending the foot holds Clean up alone; the answer
   const foot = () => document.querySelector('.composer-island-agents + .composer-island-panel-foot');
   assert.equal(summary(), null, 'nothing known yet: no line');
   const before = foot();
-  assert.ok(before.querySelector('[data-kind="clear-finished"]'), 'the foot keeps Clean up');
+  assert.deepEqual([...before.children], [], 'an empty foot');
   await act(async () => {
     release();
     await done;
   });
   assert.equal(foot(), before, 'the same foot before and after the answer');
-  assert.equal(foot().firstElementChild, summary(), 'the line first, Clean up after it');
+  assert.deepEqual([...foot().children], [summary()], 'the line alone');
   assert.deepEqual(summaryParts(summary()), usageSummary('300', '0.0%', '$0.50'));
 });
 
@@ -1561,7 +1583,7 @@ test('an undecided files segment keeps the room its last width needs in the pill
   assert.equal(reserve()?.style.width, '180px');
   assert.ok(reserve().hasAttribute('data-entry-pending'), 'the entry reveal still waits on it');
   // Never shown: the advance of the files segment it replaces in the dock.
-  await render('files-c', pending, { files: 185 });
+  await render('files-c', pending, { files: [185, 185, 160] });
   assert.equal(reserve()?.style.width, '185px');
 });
 
@@ -2100,29 +2122,36 @@ test('remounted and newly arriving approvals draw at their final state with no e
   assert.deepEqual(result.arrival, { opacity: 1, fades: 0 }, 'an approval arriving after mount draws immediately');
 });
 
-test('the slot lands at its target height immediately without motion transition', async (t) => {
+test('a slot opening on a shown island grows to its target height in one continuous motion, never in one step', async (t) => {
   const page = await islandPage(t);
   const opening = await page.evaluate(async () => {
     window.__render('motion');
     await window.__frame();
     await window.__frame();
     window.__render('motion', { segment: true });
-    await window.__frame();
     const slot = document.querySelector('.composer-island-slot');
-    const target = Number.parseFloat(slot.style.getPropertyValue('--island-slot-height'));
+    const heights = [];
+    const start = performance.now();
+    while (performance.now() - start < 400) {
+      await window.__frame();
+      heights.push(slot.offsetHeight);
+    }
     return {
-      target,
-      height: slot.offsetHeight,
-      moving: slot.hasAttribute('data-motion'),
+      target: Number.parseFloat(slot.style.getPropertyValue('--island-slot-height')),
+      heights,
       presence: slot.getAttribute('data-presence'),
-      transitionDuration: getComputedStyle(slot).transitionDuration,
     };
   });
-  assert.ok(opening.target > 0);
-  assert.equal(opening.height, Math.round(opening.target), 'landed at full height immediately');
-  assert.equal(opening.moving, false);
+  const { target, heights } = opening;
+  assert.ok(target > 0);
   assert.equal(opening.presence, 'open');
-  assert.equal(opening.transitionDuration, '0s');
+  assert.equal(heights.at(-1), Math.round(target), 'it lands at its target height');
+  assert.ok(
+    heights.every((height, at) => at === 0 || height >= heights[at - 1]),
+    `it only grows: ${heights.join(' ')}`
+  );
+  const between = new Set(heights.filter((height) => height > 0 && height < Math.round(target)));
+  assert.ok(between.size >= 3, `it passes through the heights between: ${heights.join(' ')}`);
 });
 
 test('the shared poll runs once for all subscribers, pauses while hidden and refreshes on becoming visible', async (t) => {
@@ -3954,6 +3983,7 @@ function fullPillPage({ dock = false, t } = {}) {
         import { flushSync } from 'react-dom';
         import { createRoot } from 'react-dom/client';
         import { ComposerIsland, IslandSegLabel } from './ComposerIsland.tsx';
+        import { IslandSegmentPending } from './composer-island-state.ts';
         import { defaultSessionLaneStore } from './session-lane-store.ts';
         const rows = Array.from({ length: 13 }, (_, index) => ({
           tag: 'agent-' + index, agent: 'worker', ownerSessionId: 'full',
@@ -3975,10 +4005,13 @@ function fullPillPage({ dock = false, t } = {}) {
           resume = false,
           session = 'full',
           parts = all ? ['goal', 'branch', 'files', 'git'] : [],
+          pendingFiles = false,
+          key,
         } = {}) =>
           flushSync(() =>
             root.render(
               h(ComposerIsland, {
+                key,
                 sessionId: session,
                 quotaResume: resume
                   ? { model: typeof resume === 'string' ? resume : 'GPT-6.2-Astra', resetAt: resumeAt, onCancel() {} }
@@ -3993,9 +4026,9 @@ function fullPillPage({ dock = false, t } = {}) {
                   h('span', { className: 'composer-island-seg-text' },
                     h('span', { className: 'composer-island-seg-label' }, h('span', { className: 'composer-island-seg-prefix' }, 'feature/'), 'island-fits-every-room')),
                   h('span', { className: 'composer-island-seg-sub' }, 'main')) : undefined,
-                files: parts.includes('files') ? h('button', { type: 'button', className: 'composer-island-seg turn-review-segment' },
+                files: !parts.includes('files') ? null : pendingFiles ? h(IslandSegmentPending, { kind: 'files' }) : h('button', { type: 'button', className: 'composer-island-seg turn-review-segment' },
                   h(IslandSegLabel, { text: '1041 files', count: 1041, icon: 'file-diff' }),
-                  h('span', { className: 'diff-stats' }, h('i', null, '+76424'), ' ', h('em', null, '-13245'))) : null,
+                  h('span', { className: 'diff-stats' }, h('i', null, '+76424'), ' ', h('em', null, '-13245'))),
                 git: parts.includes('git') ? h('span', { className: 'composer-island-seg composer-island-git' },
                   h('button', { type: 'button', className: 'composer-island-git-main' }, glyph(), h('span', null, 'Git'))) : null,
                 approval: approval ? h('div', { className: 'approval-prompt' }, 'Allow npm test?') : undefined,
@@ -4649,4 +4682,162 @@ test('wrapped tight mode keeps group hairline past an intervening reserve and re
     Math.abs(result.renarrowedRestHeight - result.wrappedPillHeight) < 1,
     `expected --island-rest-pill-height to grow back when narrowed while panel is open: ${JSON.stringify(result)}`
   );
+});
+
+for (const phone of [false, true]) {
+  test(`an undecided files segment's reserve lays the pill out as the segment does at every width (${phone ? 'phone' : 'desktop'})`, async (t) => {
+    const page = await fullPillPage({ dock: true, t });
+    const sweeps = await page.evaluate(async (phone) => {
+      if (phone) document.documentElement.setAttribute('data-mixdog-mobile-tabs', '');
+      const widths = [];
+      for (let width = 1160; width >= 200; width -= 10) widths.push(width);
+      const sweep = async () => {
+        const island = document.querySelector('.composer-island');
+        const pill = island.querySelector('.composer-island-pill');
+        const samples = [];
+        for (const width of widths) {
+          await window.__room(width);
+          const box = pill.getBoundingClientRect();
+          samples.push({ width, form: island.getAttribute('data-fit'), pill: [box.width, box.height] });
+        }
+        return samples;
+      };
+      const session = `reserve-${phone ? 'phone' : 'desktop'}`;
+      // Each island starts in the full room, as a remount in a wide pane does.
+      window.__render({ key: 'present', session });
+      await window.__room(1160);
+      const present = await sweep();
+      // The same session remounted while its files read is out: the segment's room is reserved.
+      await window.__room(1160);
+      window.__render({ key: 'pending', session, pendingFiles: true });
+      const reserved = Boolean(document.querySelector('.composer-island-reserve'));
+      const pending = await sweep();
+      return { reserved, present, pending };
+    }, phone);
+    assert.ok(sweeps.reserved, 'the pending island reserves the files segment');
+    const differs = sweeps.present.flatMap((present, index) => {
+      const pending = sweeps.pending[index];
+      const same =
+        pending.form === present.form &&
+        Math.abs(pending.pill[0] - present.pill[0]) < 0.5 &&
+        Math.abs(pending.pill[1] - present.pill[1]) < 0.5;
+      return same ? [] : [{ present, pending }];
+    });
+    assert.deepEqual(differs, [], 'widths where the reserve lays the pill out otherwise than the segment');
+  });
+}
+
+test('clicking a background shell row opens its output inside the island panel and back returns to the list', async (t) => {
+  const { root, document, window } = mount(t);
+  const reads = [];
+  window.mixdogDesktop.readShellJobOutput = async (sessionId, taskId, offset, waitMs) => {
+    reads.push([sessionId, taskId, offset, waitMs]);
+    return {
+      found: true,
+      running: false,
+      status: 'failed',
+      exitCode: 1,
+      text: 'FAIL src/cart.test.ts\n',
+      offset: 0,
+      nextOffset: 22,
+      truncated: false,
+    };
+  };
+  await publish({
+    shellJobs: {
+      count: 0,
+      jobs: [],
+      finished: [
+        {
+          taskId: 'job_failed',
+          command: 'npm test',
+          cwd: '/work/shop',
+          status: 'failed',
+          exitCode: 1,
+          startedAt: Date.now() - 8_000,
+          finishedAt: Date.now() - 1_000,
+        },
+      ],
+    },
+  });
+  await act(async () => root.render(React.createElement(ComposerDock, dockProps())));
+  await act(async () => document.querySelector('.composer-island-seg-shell').click());
+  const row = document.querySelector('.composer-island-row[data-shell-task-id="job_failed"]');
+  assert.ok(row, 'shell row is rendered with task id');
+  await act(async () => row.click());
+  await untilDom(
+    document,
+    () => document.querySelector('.composer-island-output-log')?.textContent === 'FAIL src/cart.test.ts\n'
+  );
+  assert.deepEqual(reads, [['island-session', 'job_failed', 0, 0]]);
+  const stateEl = document.querySelector('.composer-island-output-state');
+  assert.equal(stateEl.dataset.state, 'failed');
+  assert.equal(stateEl.textContent, 'Failed · exit code 1');
+  await act(async () => document.querySelector('.composer-island-output-back').click());
+  assert.equal(document.querySelector('.composer-island-output'), null);
+  assert.ok(document.querySelector('.composer-island-row[data-shell-task-id="job_failed"]'));
+});
+
+test('a shell output closed by the pill, by Escape or by a session switch reopens on the list, not the output', async (t) => {
+  const { root, document, window } = mount(t);
+  window.mixdogDesktop.readShellJobOutput = async () => ({
+    found: true,
+    running: false,
+    status: 'failed',
+    exitCode: 1,
+    text: 'FAIL\n',
+    offset: 0,
+    nextOffset: 5,
+    truncated: false,
+  });
+  await publish({
+    shellJobs: {
+      count: 0,
+      jobs: [],
+      finished: [
+        {
+          taskId: 'job_kept',
+          command: 'npm test',
+          cwd: '/work/shop',
+          status: 'failed',
+          exitCode: 1,
+          startedAt: Date.now() - 8_000,
+          finishedAt: Date.now() - 1_000,
+        },
+      ],
+    },
+  });
+  const renderDock = (sessionId) =>
+    act(async () => root.render(React.createElement(ComposerDock, dockProps({ sessionId }))));
+  const openShells = () => act(async () => document.querySelector('.composer-island-seg-shell').click());
+  const openOutput = async () => {
+    await act(async () => document.querySelector('.composer-island-row[data-shell-task-id="job_kept"]').click());
+    assert.ok(document.querySelector('.composer-island-output'), 'the output is open');
+  };
+  const assertList = (how) => {
+    assert.equal(document.querySelector('.composer-island-output'), null, `${how}: no output`);
+    assert.ok(document.querySelector('.composer-island-row[data-shell-task-id="job_kept"]'), `${how}: the list`);
+  };
+  const panelClosed = () => document.querySelector('.composer-island-slot').dataset.mode === 'pill';
+
+  await renderDock('island-session');
+  await openShells();
+  await openOutput();
+  await openShells();
+  assert.ok(panelClosed(), 'the pill closes the panel');
+  await openShells();
+  assertList('after the pill');
+
+  await openOutput();
+  await act(async () => document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
+  assert.ok(panelClosed(), 'Escape closes the panel');
+  await openShells();
+  assertList('after Escape');
+
+  await openOutput();
+  await renderDock('other-session');
+  await renderDock('island-session');
+  assert.ok(panelClosed(), 'a session switch closes the panel');
+  await openShells();
+  assertList('after a session switch');
 });

@@ -72,11 +72,12 @@ export function screenshotCapture(input: {
   target: ScreenshotTarget;
   surface: SelectedSurface;
   jpeg: Buffer;
+  ocrPng?: Buffer;
   quality: number;
   captureAttempts: CaptureAttempt[];
   includeOcrPixels: boolean;
 }): ScreenshotCapture {
-  const { frame, target, surface, jpeg, quality, captureAttempts, includeOcrPixels } = input;
+  const { frame, target, surface, jpeg, ocrPng, quality, captureAttempts, includeOcrPixels } = input;
   const subject =
     target.sourceType === 'window' ? `window "${surface.sourceName || target.sourceTitle}"` : target.sourceTitle;
   return {
@@ -84,7 +85,7 @@ export function screenshotCapture(input: {
     captureAttempts,
     image: { mimeType: 'image/jpeg', data: jpeg.toString('base64') },
     ...(includeOcrPixels
-      ? { ocrImage: { data: surface.image.toPNG().toString('base64'), ...surface.image.getSize() } }
+      ? { ocrImage: { data: (ocrPng ?? surface.image.toPNG()).toString('base64'), ...surface.image.getSize() } }
       : {}),
     description:
       `Screenshot of ${subject}` +

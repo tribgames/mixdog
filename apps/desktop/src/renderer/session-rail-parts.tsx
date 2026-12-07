@@ -5,8 +5,6 @@
 // panel.
 import { ChevronDown, ChevronRight } from 'lucide-react';
 import { type DragEvent, type KeyboardEvent, type ReactNode, useRef } from 'react';
-import { t } from './i18n';
-import { TidyButton } from './IslandPanelFoot';
 import { useScrollProgress } from './scroll-progress';
 import {
   moveSessionRailCategory,
@@ -16,7 +14,6 @@ import {
   setSessionRailOrder,
 } from './session-rail-folds';
 
-export type RailTidy = { kind: string; description: string; disabled: boolean; onClick(): void };
 /** The category whose head is being dragged (drops are taken from it alone),
  *  and the arrangement it was picked up from. */
 let dragged: { category: SessionRailCategory; from: readonly SessionRailCategory[] } | null = null;
@@ -35,7 +32,6 @@ export function RailSection({
   action,
   open,
   onToggle,
-  tidy,
   foot,
   scroll = false,
   children,
@@ -53,8 +49,6 @@ export function RailSection({
   action?: ReactNode;
   open: boolean;
   onToggle(): void;
-  /** The category's Clean up, at the foot's right end as on the island panels. */
-  tidy?: RailTidy;
   /** The foot's own buttons or line. */
   foot?: ReactNode;
   /** The body is a list that scrolls inside the section past its height. */
@@ -139,21 +133,7 @@ export function RailSection({
           {children}
         </div>
       )}
-      {open && (foot || tidy) && (
-        <div className="session-rail-ft">
-          {foot}
-          {tidy && (
-            <TidyButton
-              className="composer-island-button session-rail-tidy"
-              kind={tidy.kind}
-              label={t('Clean up')}
-              description={tidy.description}
-              disabled={tidy.disabled}
-              onClick={tidy.onClick}
-            />
-          )}
-        </div>
-      )}
+      {open && foot && <div className="session-rail-ft">{foot}</div>}
     </section>
   );
 }

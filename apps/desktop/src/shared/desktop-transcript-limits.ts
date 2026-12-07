@@ -52,10 +52,11 @@ export function normalizedProviderModels(value: unknown): DesktopModelOption[] {
     const releaseDate = typeof row.releaseDate === 'string' ? row.releaseDate.trim() : '';
     const family = typeof row.family === 'string' ? row.family.trim() : '';
     const description = typeof row.description === 'string' ? row.description.trim() : '';
-    const savedEffort =
-      typeof row.savedEffort === 'string' && effortOptions.some((option) => option.value === row.savedEffort)
-        ? row.savedEffort
-        : undefined;
+    const validEffort = (effort: unknown): string | undefined =>
+      typeof effort === 'string' && effortOptions.some((option) => option.value === effort) ? effort : undefined;
+    const savedEffort = validEffort(row.savedEffort);
+    const hasResolvedEffort = 'resolvedEffort' in row;
+    const resolvedEffort = validEffort(row.resolvedEffort) ?? null;
     const savedFast = typeof row.savedFast === 'boolean' ? row.savedFast : undefined;
     const savedEffortAuto = typeof row.savedEffortAuto === 'boolean' ? row.savedEffortAuto : undefined;
     const savedContextPercent = Number(row.savedContextPercent);
@@ -93,6 +94,7 @@ export function normalizedProviderModels(value: unknown): DesktopModelOption[] {
         fastCapable,
         fastPreferred: fastCapable && (row.fastPreferred === true || row.savedFast === true),
         ...(savedEffort ? { savedEffort } : {}),
+        ...(hasResolvedEffort ? { resolvedEffort } : {}),
         ...(savedFast === undefined ? {} : { savedFast }),
         ...(savedEffortAuto === undefined ? {} : { savedEffortAuto }),
         ...(Number.isFinite(savedContextPercent) && savedContextPercent >= 10 && savedContextPercent <= 100
@@ -112,7 +114,6 @@ export function normalizedProviderModels(value: unknown): DesktopModelOption[] {
               ...(Number.isFinite(Number(row.catalogRetryAt)) ? { catalogRetryAt: Number(row.catalogRetryAt) } : {}),
             }
           : {}),
-        ...(typeof row.defaultEffort === 'string' && row.defaultEffort ? { defaultEffort: row.defaultEffort } : {}),
         ...(row.defaultFast === true ? { defaultFast: true } : {}),
         ...(row.autoEffortCapable === true ? { autoEffortCapable: true } : {}),
         ...agentRouteFields(row),

@@ -11,9 +11,13 @@ import type {
   DesktopNewTaskSubmitResult,
   DesktopPromptContent,
   DesktopSessionContentMatch,
+  DesktopShellJobOutput,
   DesktopShellStopResult,
   DesktopSubmitOptions,
   DesktopRewindTarget,
+  DesktopUndoPreview,
+  DesktopUndoRequest,
+  DesktopUndoResult,
   DesktopTranscriptHistoryPage,
   DesktopTranscriptHistoryRequest,
   DesktopTranscriptMove,
@@ -21,6 +25,7 @@ import type {
   ToolApprovalDecision,
 } from '../shared/contract';
 import { SECTION_NAMES, type DesktopSectionsSnapshot } from '../shared/contract-sections';
+import { undoParams } from '../shared/contract-session';
 import type { ProtocolClient, SessionFold } from '../../../../packages/protocol-client/src/index.ts';
 import {
   mergeToolRows,
@@ -83,6 +88,12 @@ export interface ChatLane {
   deleteSession(sessionId: string): Promise<void>;
   stopShellJob(sessionId: string, taskId: string): Promise<DesktopShellStopResult>;
   releaseShellJob(sessionId: string, taskId: string): Promise<{ released: boolean; error?: string }>;
+  readShellJobOutput(
+    sessionId: string,
+    taskId: string,
+    offset?: number,
+    waitMs?: number
+  ): Promise<DesktopShellJobOutput>;
   getQuotaAutoResume(): Promise<boolean>;
   setQuotaAutoResume(enabled: boolean): Promise<boolean>;
   resolveToolApproval(sessionId: string, id: string, decision: Record<string, unknown>): Promise<boolean>;
@@ -220,6 +231,15 @@ export function createChatApi(client: ChatClient, shared: ChatShared) {
       const data = Array.isArray(page.data) ? (page.data as DesktopRewindTarget[]) : [];
       return { data, ...(typeof page.nextCursor === 'string' ? { nextCursor: page.nextCursor } : {}) };
     },
+    previewUndo: async (sessionId: string, position: string): Promise<DesktopUndoPreview> =>
+      (await send({
+        method: 'thread/undo/preview',
+        params: { threadId: sessionId, position },
+      })) as DesktopUndoPreview,
+    undoToPoint: async (sessionId: string, request: DesktopUndoRequest): Promise<DesktopUndoResult> =>
+      (await send({ method: 'thread/undo', params: undoParams(sessionId, request) })) as DesktopUndoResult,
+    abandonUndo: async (sessionId: string, opId: string): Promise<DesktopUndoResult> =>
+      (await send({ method: 'thread/undo/abandon', params: { threadId: sessionId, opId } })) as DesktopUndoResult,
     renameSession: (sessionId: string, title: string): Promise<void> => lane.renameSession(sessionId, title),
     continueSessionInModel: (sessionId: string, route: DesktopModelSelection): Promise<boolean> =>
       addressed('continueSessionInModel', [route], sessionId),
@@ -227,6 +247,8 @@ export function createChatApi(client: ChatClient, shared: ChatShared) {
     cancelQuotaResume: (sessionId: string): Promise<boolean> => addressed('cancelQuotaResume', [], sessionId),
     stopShellJob: (sessionId: string, taskId: string) => lane.stopShellJob(sessionId, taskId),
     releaseShellJob: (sessionId: string, taskId: string) => lane.releaseShellJob(sessionId, taskId),
+    readShellJobOutput: (sessionId: string, taskId: string, offset?: number, waitMs?: number) =>
+      lane.readShellJobOutput(sessionId, taskId, offset, waitMs),
     getQuotaAutoResume: (): Promise<boolean> => lane.getQuotaAutoResume(),
     setQuotaAutoResume: (enabled: boolean): Promise<boolean> => lane.setQuotaAutoResume(enabled),
     getTaskWorkspace: async (): Promise<string> => String(record(await service('getTaskWorkspace', [])).path),
@@ -427,12 +449,16 @@ const CHAT_CALLS = [
   'listAgentPool',
   'listProviderModels',
   'listRewindTargets',
+  'previewUndo',
+  'undoToPoint',
+  'abandonUndo',
   'markSessionRead',
   'moveTranscriptWindow',
   'openAgentHome',
   'prefetchSession',
   'provideSecretInput',
   'readCapabilities',
+  'readShellJobOutput',
   'readTranscriptHistory',
   'readTranscriptItem',
   'releaseShellJob',
@@ -569,7 +595,11 @@ export function createChatAdapter(options: {
     const waiting = new AbortController();
     const timer = setTimeout(() => waiting.abort(), FRESH_FOLD_WAIT_MS);
     await shared
-      .whenFolded(sessionId, () => client.resumeThread(sessionId, resume?.params.window, { force: true }), waiting.signal)
+      .whenFolded(
+        sessionId,
+        () => client.resumeThread(sessionId, resume?.params.window, { force: true }),
+        waiting.signal
+      )
       .catch(() => undefined);
     clearTimeout(timer);
     const state = shared.sessionStateOf(sessionId);
@@ -685,7 +715,9 @@ export const sharedFor = (scoped: ChatClient): ChatHostShared => {
         signal?.addEventListener('abort', () => resolve(), { once: true });
       });
       try {
-        const cancelled = new Promise<undefined>((resolve) => signal?.addEventListener('abort', () => resolve(undefined)));
+        const cancelled = new Promise<undefined>((resolve) =>
+          signal?.addEventListener('abort', () => resolve(undefined))
+        );
         const reply = (await Promise.race([resume(), cancelled])) as
           | { subscription?: { mode?: unknown } }
           | null
@@ -836,4 +868,3 @@ export const phoneChatAdapter = (timers?: RosterTimers): PhoneProtocolAdapter =>
   });
 
 export const adapter: PhoneProtocolAdapter = phoneChatAdapter();
-

@@ -12,6 +12,7 @@ import {
 } from './use-transcript-history.ts';
 import { registerTranscriptScrollGeometry } from './use-transcript-follow.ts';
 import { historyPagePending, resetFullToolOutputs } from './tool-full-output.tsx';
+import { desktopSessionState, sessionReducer } from '../../../../packages/protocol-client/src/index.ts';
 
 /** A DOM whose desktop bridge records each `prefetchSession` request so a test
  *  can settle it by hand. */
@@ -454,6 +455,163 @@ test("a positioned short tail's backfill is out from the render that owes it unt
     await act(async () => {
       for (const move of moves) move.resolve(false);
     });
+    await restoreHistoryDom(env, root);
+  }
+});
+
+test('after /clear in a positioned session with older history, the renderer read path sends zero requests across window versions', async () => {
+  for (const agentMode of [false, true]) {
+    const env = installHistoryDom();
+    const moves = [];
+    window.mixdogDesktop.moveTranscriptWindow = (_sessionId, move) => {
+      moves.push(move);
+      return Promise.resolve(true);
+    };
+    let fold = sessionReducer.initial({
+      thread: { id: 's-clear' },
+      state: {},
+      items: [],
+      hasOlder: true,
+      window: {
+        windowVersion: 1,
+        lineage: 1,
+        ranges: [{ id: 'tail', older: { kind: 'continuation', position: 'pos:m1' }, newer: { kind: 'end' } }],
+        added: [
+          {
+            range: 'tail',
+            units: [
+              {
+                position: 'pos:m1',
+                items: [{ type: 'userMessage', id: 'm1', content: [{ type: 'text', text: 'hi' }], meta: {} }],
+              },
+            ],
+          },
+        ],
+        followTail: true,
+      },
+    });
+    // /clear arrives: core sends thread/historyReset with hasOlder: false and empties the window.
+    fold = sessionReducer.apply(fold, {
+      method: 'thread/historyReset',
+      params: { threadId: 's-clear', reason: 'clear', hasOlder: false },
+    });
+    const cleared = desktopSessionState(fold, []);
+    assert.deepEqual(cleared.items, []);
+    assert.equal(cleared.transcriptHasOlder, undefined, 'clear drops stale older-history flag');
+
+    const root = createRoot(document.getElementById('root'));
+    let shown;
+    const Pane = ({ version }) => {
+      shown = useTranscriptWindow(
+        's-clear',
+        cleared.items,
+        cleared.transcriptHasOlder === true,
+        true,
+        undefined,
+        cleared.transcriptGeneration,
+        { views: [], version },
+        agentMode
+      );
+      return null;
+    };
+    try {
+      // Drive the renderer read path across multiple window versions while idle after /clear.
+      for (let version = 2; version <= 6; version += 1) {
+        await act(async () => root.render(React.createElement(Pane, { version })));
+        await act(async () => shown.requestEarlier());
+      }
+      assert.equal(moves.length, 0, `agentMode=${agentMode}: zero requests while idle after /clear`);
+      assert.equal(shown.olderReading, false);
+    } finally {
+      await restoreHistoryDom(env, root);
+    }
+  }
+});
+
+test('non-bot positioned sessions keep requestEarlier as a no-op and never send older: true', async () => {
+  const env = installHistoryDom();
+  const moves = [];
+  window.mixdogDesktop.moveTranscriptWindow = (_sessionId, move) => {
+    moves.push(move);
+    return Promise.resolve(true);
+  };
+  const root = createRoot(document.getElementById('root'));
+  let shown;
+  const items = rowsOf(128);
+  const Pane = () => {
+    shown = useTranscriptWindow('s-normal', items, true, true, undefined, undefined, { views: [], version: 1 }, false);
+    return null;
+  };
+  try {
+    await act(async () => root.render(React.createElement(Pane)));
+    await act(async () => {
+      shown.requestEarlier();
+      shown.readerAt('item-127', 'item-127', true);
+    });
+    assert.deepEqual(moves, [{ kind: 'read', first: 'item-127', last: 'item-127', end: true, reader: '' }]);
+    assert.equal(shown.olderCapped, false);
+  } finally {
+    await restoreHistoryDom(env, root);
+  }
+});
+
+test('olderReading stays true when moveTranscriptWindow settles before a newer window version in the lane store commits', async () => {
+  const env = installHistoryDom();
+  const { defaultSessionLaneStore } = await import('./session-lane-store.ts');
+  const moves = [];
+  window.mixdogDesktop.moveTranscriptWindow = (_sessionId, move) => {
+    const answer = Promise.withResolvers();
+    moves.push({ move, ...answer });
+    return answer.promise;
+  };
+  const root = createRoot(document.getElementById('root'));
+  let shown;
+  const Pane = ({ items, version }) => {
+    shown = useTranscriptWindow('s-deferred-ver', items, true, true, undefined, undefined, { views: [], version });
+    return null;
+  };
+  const render = (items, version) => act(async () => root.render(React.createElement(Pane, { items, version })));
+  try {
+    const v1Items = rowsOf(12);
+    const v2Items = rowsOf(16);
+    defaultSessionLaneStore.apply({
+      sessionId: 's-deferred-ver',
+      frameSource: 'live',
+      snapshot: {
+        sessionId: 's-deferred-ver',
+        items: v1Items,
+        transcriptPositioned: true,
+        transcriptWindowVersion: 1,
+        transcriptHistory: 'older',
+      },
+    });
+    await render(v1Items, 1);
+    assert.equal(shown.olderReading, true);
+    // Simulate state-publisher writing v2 into the lane store (scheduled for next rAF) right before invoke resolves.
+    defaultSessionLaneStore.apply({
+      sessionId: 's-deferred-ver',
+      frameSource: 'live',
+      snapshot: {
+        sessionId: 's-deferred-ver',
+        items: v2Items,
+        transcriptPositioned: true,
+        transcriptWindowVersion: 2,
+        transcriptHistory: 'older',
+      },
+    });
+    await act(async () => moves[0].resolve(true));
+    assert.equal(
+      shown.olderReading,
+      true,
+      'olderReading must stay true while v2 is already in the lane store waiting to commit'
+    );
+    await render(v2Items, 2);
+    assert.equal(moves.length, 2, 'v2 commits and asks for the next page');
+  } finally {
+    await act(async () => {
+      for (const move of moves) move.resolve(false);
+    });
+    defaultSessionLaneStore.clear();
     await restoreHistoryDom(env, root);
   }
 });

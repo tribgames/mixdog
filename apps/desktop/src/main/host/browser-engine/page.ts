@@ -264,6 +264,7 @@ async function navigate(
       // An answer, not a failure: the old `back` replied with this line and the agent reads it as text.
       return { refused: { reason: `Cannot go ${kind}: no ${kind === 'back' ? 'earlier' : 'later'} history entry.` } };
     }
+    await ctx.cdp.guestDebugger(guest);
     await page.guarded(expect as Precondition | undefined, async () => {
       host.store.invalidateInteraction(guest);
       if (kind === 'back') history.goBack();

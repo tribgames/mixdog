@@ -17,6 +17,10 @@ const UNREMEMBERED_ACTIONS = new Set(['payment', 'delete']);
 
 const TOOL_ACTION_PATTERN = /^tool:[A-Za-z0-9_.:-]{1,120}$/;
 const TOOL_ACTION_PREFIX = 'tool:';
+const BROWSER_SITE_PREFIX = 'browser_site:';
+const BROWSER_SITE_PATTERN = /^browser_site:https?:\/\/[^\s/?#]{1,180}$/;
+const BROWSER_UPLOAD_SITE_PREFIX = 'browser_upload_site:';
+const BROWSER_UPLOAD_SITE_PATTERN = /^browser_upload_site:https?:\/\/[^\s/?#]{1,180}$/;
 /** Tools whose approvals change what agents may do or are the user prompt
  *  itself: always answered once, whatever asked. */
 const UNREMEMBERED_TOOLS = new Set(['setup', 'ask_user', 'handoff_user']);
@@ -30,6 +34,16 @@ export function isToolAction(value) {
   );
 }
 
+/** Whether `value` is a per-site Browser Use grant key (`browser_site:<origin>`
+ *  for submits/posts or `browser_upload_site:<origin>` for file uploads). */
+export function isBrowserSiteAction(value) {
+  return (
+    typeof value === 'string' &&
+    ((value.startsWith(BROWSER_SITE_PREFIX) && BROWSER_SITE_PATTERN.test(value)) ||
+      (value.startsWith(BROWSER_UPLOAD_SITE_PREFIX) && BROWSER_UPLOAD_SITE_PATTERN.test(value)))
+  );
+}
+
 /** The grant key of a tool's hook ask, or '' when that tool is never remembered. */
 export function toolActionOf(name) {
   const key = `${TOOL_ACTION_PREFIX}${name}`;
@@ -37,9 +51,12 @@ export function toolActionOf(name) {
 }
 
 /** Whether "don't ask again" (an `allow` grant) may exist for `kind`: an action
- *  kind other than a payment or permanent delete, or a per-tool key. */
+ *  kind other than a payment or permanent delete, a per-tool key, or an existing
+ *  browser site key. */
 export function isRememberableAction(kind) {
-  return (ACTION_KINDS.includes(kind) && !UNREMEMBERED_ACTIONS.has(kind)) || isToolAction(kind);
+  return (
+    (ACTION_KINDS.includes(kind) && !UNREMEMBERED_ACTIONS.has(kind)) || isToolAction(kind) || isBrowserSiteAction(kind)
+  );
 }
 
 /** Whether `kind` is a payment or permanent delete: it asks every time,

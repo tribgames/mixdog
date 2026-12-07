@@ -17,6 +17,7 @@ import {
   stripParkedHistory,
 } from './park-store';
 import {
+  activePanelTab,
   type FileTarget,
   markFileTabMissing,
   rekeyFileTab,
@@ -52,6 +53,7 @@ export interface SessionParkingDeps {
     | 'panes'
     | 'leases'
     | 'reloads'
+    | 'thumbnails'
     | 'tabs'
     | 'tabVersions'
     | 'publish'
@@ -580,6 +582,22 @@ export function createSessionParking({ ctx, isDisposed }: SessionParkingDeps) {
     return (await versions?.readThumbnail(sessionId, tabId, version)) ?? '';
   };
 
+  /** A session comes into view: its transcript shows a tile for every tab, the ones behind the active one too.
+   *  Those are rendered off screen one after another, never a window per tab at once. */
+  const refreshShownThumbnails = (sessionId: string): void => {
+    const state = sessions.get(sessionId);
+    if (!state) return;
+    const active = activePanelTab(state);
+    if (active) ctx.thumbnails.whenMissing(sessionId, active);
+    const behind = state.tabs.filter((tab) => tab !== active);
+    void (async () => {
+      for (const tab of behind) {
+        if (isDisposed() || !shownSessions.has(sessionId) || sessions.get(sessionId) !== state) return;
+        await ctx.thumbnails.whenMissingOffscreen(sessionId, tab);
+      }
+    })();
+  };
+
   return {
     pinnedVersion(sessionId: string, tabId: string): number | null {
       return (
@@ -616,6 +634,7 @@ export function createSessionParking({ ctx, isDisposed }: SessionParkingDeps) {
     async setShownSessions(sessionIds: Iterable<string>): Promise<void> {
       if (isDisposed()) return;
       trackingShown = true;
+      const previouslyShown = new Set(shownSessions);
       const next = new Set(sessionIds);
       shownSessions.clear();
       for (const id of next) shownSessions.add(id);
@@ -643,6 +662,10 @@ export function createSessionParking({ ctx, isDisposed }: SessionParkingDeps) {
         }
       }
       await Promise.all(work);
+      if (isDisposed()) return;
+      for (const id of shownSessions) {
+        if (!previouslyShown.has(id)) refreshShownThumbnails(id);
+      }
     },
     async hydrateShown(): Promise<void> {
       if (isDisposed()) return;

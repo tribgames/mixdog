@@ -31,6 +31,9 @@ import type {
   DesktopTranscriptHistoryRequest,
   DesktopTranscriptMove,
   DesktopRewindTarget,
+  DesktopUndoPreview,
+  DesktopUndoRequest,
+  DesktopUndoResult,
   DesktopUpdaterState,
   SessionSnapshot,
   DesktopStreamPosition,
@@ -176,8 +179,6 @@ import type {
   DesktopRendererDiagnostic,
   DesktopSessionSummary,
   DesktopTextFileEncoding,
-  DesktopWorkspace,
-  DesktopWorkspaceFolder,
   DesktopWorkspaceTextReplaceResult,
   DesktopWorkspaceTextSearchOptions,
   DesktopWorkspaceTextSearchResult,
@@ -217,6 +218,19 @@ export interface DesktopShellStopResult {
   error?: string;
 }
 
+/** One incremental chunk of a background shell job's visible combined output. */
+export interface DesktopShellJobOutput {
+  found: boolean;
+  running: boolean;
+  status: string;
+  exitCode?: number | null;
+  text: string;
+  offset: number;
+  nextOffset: number;
+  truncated: boolean;
+  error?: string;
+}
+
 /** One entry of an agent's own memory pool: `id` and `indexRevision` address
  *  it for a delete (the pool's list version; a stale one is refused). */
 export interface DesktopAgentMemoryEntry {
@@ -251,8 +265,6 @@ export interface DesktopApi {
     accessToken?: string;
   } | null>;
   chooseFiles?(defaultPath?: string | null): Promise<DesktopLocalPathEntry[] | null>;
-  chooseWorkspace?(): Promise<DesktopWorkspace | null>;
-  saveWorkspace?(workspaceFile: string | null, folders: DesktopWorkspaceFolder[]): Promise<DesktopWorkspace | null>;
   readEditorSettings?(projectPath: string, relPath: string, workspaceFile?: string): Promise<DesktopEditorSettings>;
   readMarkdownDefaultView?(): Promise<DesktopEditorSettings['markdownDefaultView']>;
   writeMarkdownDefaultView?(
@@ -282,8 +294,14 @@ export interface DesktopApi {
   localPageUrl?(projectPath: string, relPath: string, accessToken?: string): Promise<string>;
   /** Remote-only counterpart of `localPageUrl`: a self-contained HTML document
    *  (relative assets inlined over the encrypted RPC lane) for a sandboxed
-   *  `srcdoc` frame, since a browser cannot reach the host's loopback server. */
-  localPageSource?(projectPath: string, relPath: string, accessToken?: string): Promise<string>;
+   *  `srcdoc` frame, since a browser cannot reach the host's loopback server.
+   *  May include `resourceFailures` when any relative resource could not be
+   *  embedded. */
+  localPageSource?(
+    projectPath: string,
+    relPath: string,
+    accessToken?: string
+  ): Promise<string | { html: string; resourceFailures?: Array<{ reference: string; reason: string }> }>;
   /** Settings → About: gh-CLI star state for the mixdog repo. Desktop-only;
    *  the remote shim omits both and the Star button falls back to the repo
    *  link. */
@@ -511,6 +529,14 @@ export interface DesktopApi {
    *  unconfirmed: drops its workspace hold in the owning runtime. The caller
    *  confirms with the user first. */
   releaseShellJob?(sessionId: string, taskId: string): Promise<{ released: boolean; error?: string }>;
+  /** Reads visible combined output of one background shell job from `offset`,
+   *  optionally long-polling up to `waitMs` while the job runs. */
+  readShellJobOutput?(
+    sessionId: string,
+    taskId: string,
+    offset?: number,
+    waitMs?: number
+  ): Promise<DesktopShellJobOutput>;
   /** Whether quota-stopped sessions resume by themselves at reset (default true). */
   getQuotaAutoResume(): Promise<boolean>;
   /** The device name this window's own actions are stamped with (the host's
@@ -748,6 +774,12 @@ export interface DesktopApi {
     sessionId: string,
     options?: { cursor?: string; limit?: number }
   ): Promise<{ data: DesktopRewindTarget[]; nextCursor?: string }>;
+  /** `thread/undo/preview`: preview an "undo to this point" operation for a canonical prompt occurrence. */
+  previewUndo?(sessionId: string, position: string): Promise<DesktopUndoPreview>;
+  /** `thread/undo`: commit an idempotent "undo to this point" operation. */
+  undoToPoint?(sessionId: string, request: DesktopUndoRequest): Promise<DesktopUndoResult>;
+  /** `thread/undo/abandon`: give up a pending undo before the conversation is cut. */
+  abandonUndo?(sessionId: string, opId: string): Promise<DesktopUndoResult>;
   /** Replay a visible lane after its renderer baseline was lost. `cachedOnly` only redelivers an already published live frame. */
   resyncSessionState?(sessionId: string, options?: { fresh?: boolean; cachedOnly?: boolean }): void | Promise<boolean>;
   /** Register every visible session for owner-pipe mirroring. */
@@ -871,8 +903,8 @@ export interface DesktopApi {
    * content, so the caller never stages or unstages around a commit.
    */
   gitCommitPaths?(cwd: string, message: string, paths: string[]): Promise<string>;
-  gitAmend?(cwd: string, message?: string): Promise<string>;
-  gitUndoLastCommit?(cwd: string): Promise<string>;
+  gitAmend?(cwd: string, message?: string, paths?: string[], expectedHead?: string): Promise<string>;
+  gitUndoLastCommit?(cwd: string, expectedHead?: string): Promise<string>;
   gitStash?(cwd: string, message?: string): Promise<string>;
   gitStashPop?(cwd: string): Promise<string>;
   gitStashList?(cwd: string): Promise<DesktopGitStashEntry[]>;
@@ -1063,12 +1095,9 @@ export interface DesktopApi {
   /** Agent browser bridge (desktop host only): retain the owning session's
    *  Browser surface and optionally reveal its dock for a foreground call. */
   onBrowserOpenRequested?(listener: (request: DesktopBrowserOpenRequest) => void): () => void;
-  /** Agent `terminal` tool (desktop host only): reveal a session's terminal
-   *  dock, opening a tab and entering `command` when it has none. */
+  /** Agent `terminal` tool: adopt the session's running terminal tabs quietly
+   *  without opening the dock or switching tabs. */
   onTerminalRunRequested?(listener: (request: DesktopTerminalRunRequest) => void): () => void;
-  /** Agent `terminal` tool: true while the tool call still waits on this
-   *  request, which makes the renderer's entering of its command final. */
-  claimTerminalRun?(requestId: string): Promise<boolean>;
   /** Agent `visualize` tool (desktop host only): a session's side-panel tabs
    *  changed, a reveal was asked for, or a web URL goes to the browser panel. */
   onVisualizeChanged?(listener: (event: DesktopVisualizeEvent) => void): () => void;
@@ -1186,24 +1215,60 @@ export interface DesktopApi {
             /** The asking bot's or session's name; '' when it could not be resolved. */
             requester: string;
             target: string;
+            /** Structured step summaries localized by the UI in all 11 locales. */
+            steps?: Array<{
+              verb:
+                | 'fill'
+                | 'select'
+                | 'click'
+                | 'press'
+                | 'upload'
+                | 'hover'
+                | 'scroll'
+                | 'read'
+                | 'navigate'
+                | 'other';
+              action?: string;
+              label: string;
+              fallback: 'control' | 'field';
+              key?: string;
+              value?: string;
+              masked?: boolean;
+              submit?: boolean;
+              lowRisk?: boolean;
+            }>;
+            /** Masked raw step list (refs/selectors) shown behind "Show details". */
+            details?: string;
+            /** Page title for the plate header. */
+            pageTitle?: string;
+            /** Page favicon data URL for the plate header. */
+            favicon?: string;
+            /** Ask-time page snapshot with optional target bounding box. */
+            snapshot?: {
+              dataUrl: string;
+              width: number;
+              height: number;
+              targetBox?: { x: number; y: number; width: number; height: number };
+            };
+            /** Click-only submit form field/value rows (secrets masked). */
+            formFields?: Array<{ label: string; value: string; masked?: boolean }>;
             paths: string[];
-            /** Upload only: the page's origin, the origin of the frame document
-             *  that receives the files ('' = not confirmed), and each file
+            /** Upload or cross-site receiver info: the page's origin, the origin of
+             *  the receiving site/frame/form ('' = not confirmed), and each file
              *  (`outside`: beyond the session's working directory and Downloads). */
             origin?: string;
             receiverOrigin?: string;
-            files?: Array<{ name: string; path: string; size: number; outside: boolean }>;
-            /** Set when a standing "always allow" may be recorded for this bot
-             *  and these kinds of step (`submit`, `post`, `upload`); null = it only asks once. */
+            files?: Array<{ name: string; path: string; size: number; outside: boolean; thumbnail?: string }>;
+            /** Set when a standing "always allow" may be recorded for this bot;
+             *  null = it only asks once. */
             remember: { kinds: Array<'submit' | 'post' | 'upload' | 'confirm'>; session?: true } | null;
-            /** The page holds payment fields or a payment-processor frame: this
-             *  step asks once, every time (main/browser/payment-evidence.ts). */
+            /** The step commits payment details: asks once with payment wording. */
             payment?: true;
           }
     ) => void
   ): () => void;
   /** A paired device only: the sessions with a Browser Use approval waiting on
-   *  the PC, now and after each change. Marks only; it is answered on the PC. */
+   *  the host, now and after each change (marks unsubscribed chats until opened). */
   onBrowserApprovalSessions?(listener: (sessionIds: string[]) => void): () => void;
   /** `reason`: a denial's note for the asking agent (what to do instead). */
   browserApprovalDecide?(id: string, decision: 'once' | 'session' | 'always' | 'deny', reason?: string): Promise<void>;
@@ -1294,7 +1359,10 @@ export interface DesktopApi {
   /** Installed font families of THIS computer (Settings → Appearance); empty
    *  when the OS listing fails. Desktop app only. */
   listSystemFonts?(): Promise<string[]>;
-  invokeCapability<T = unknown>(request: DesktopCapabilityRequest): Promise<DesktopCapabilityResult<T>>;
+  invokeCapability<T = unknown>(
+    request: DesktopCapabilityRequest,
+    options?: { signal?: AbortSignal }
+  ): Promise<DesktopCapabilityResult<T>>;
   readCapabilities(requests: DesktopCapabilityReadRequest[]): Promise<DesktopCapabilityReadResult[]>;
   /** Direct URL for one media asset/rendition, or '' when this host has no
    *  media transport. Gallery bytes ride THIS url (cacheable, range-able),

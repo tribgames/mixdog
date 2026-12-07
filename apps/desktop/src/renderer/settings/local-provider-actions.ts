@@ -3,37 +3,63 @@ import type { PanelContext } from './capability-data';
 
 export type LocalProviderActions = ReturnType<typeof useLocalProviderActions>;
 
+type LocalProviderCapability =
+  | 'checkLocalProviderRuntimeUpdate'
+  | 'installLocalProviderRuntimeUpdate'
+  | 'revertLocalProviderRuntime'
+  | 'cancelLocalProviderInstallation'
+  | 'discardLocalProviderInstallation'
+  | 'startLocalProviderInstallation'
+  | 'setLocalProviderIdleTtl'
+  | 'getLocalProviderModelDetails'
+  | 'startLocalProviderModelMaintenance'
+  | 'deleteLocalProviderModel'
+  | 'setLocalProviderContext';
+
+type LocalProviderAnswer = { ok: true; result: unknown } | { ok: false; failure: unknown };
+
+// A paused user update resumes through the runtime installation slot.
+const RUNTIME_COMMANDS: Record<
+  'check' | 'update' | 'resume' | 'revert' | 'stop',
+  (jobId: string) => [LocalProviderCapability, unknown[]]
+> = {
+  check: () => ['checkLocalProviderRuntimeUpdate', []],
+  update: () => ['installLocalProviderRuntimeUpdate', []],
+  resume: () => ['startLocalProviderInstallation', ['runtime']],
+  revert: () => ['revertLocalProviderRuntime', []],
+  stop: (jobId) => ['cancelLocalProviderInstallation', [jobId]],
+};
+
+export type LocalRuntimeCommand = keyof typeof RUNTIME_COMMANDS;
+
 export function useLocalProviderActions(run: PanelContext['run'], pending: PanelContext['pending']) {
   const [working, setWorking] = useState(false);
   const [error, setError] = useState('');
-  const invoke = async (
-    capability:
-      | 'cancelLocalProviderInstallation'
-      | 'discardLocalProviderInstallation'
-      | 'startLocalProviderInstallation'
-      | 'setLocalProviderIdleTtl'
-      | 'getLocalProviderModelDetails'
-      | 'startLocalProviderModelMaintenance'
-      | 'deleteLocalProviderModel'
-      | 'setLocalProviderContext',
-    args: unknown[]
-  ) => {
-    if (working || pending) return;
+  const attempt = async (capability: LocalProviderCapability, args: unknown[]): Promise<LocalProviderAnswer> => {
     setWorking(true);
-    setError('');
     try {
       const result = await run(capability, args, 'local-provider-operation', true, false, 'throw');
       if (result === undefined) throw new Error('Local Provider operation did not complete.');
-      return result;
+      return { ok: true, result };
     } catch (failure) {
-      setError(failure instanceof Error ? failure.message : String(failure));
+      return { ok: false, failure };
     } finally {
       setWorking(false);
     }
   };
+  const invoke = async (capability: LocalProviderCapability, args: unknown[]) => {
+    if (working || pending) return;
+    setError('');
+    const answer = await attempt(capability, args);
+    if (answer.ok) return answer.result;
+    setError(answer.failure instanceof Error ? answer.failure.message : String(answer.failure));
+  };
   return {
     busy: working || Boolean(pending),
     error,
+    /** A runtime update command; its caller words the failure, so it never reaches the shared raw `error`. */
+    runtime: async (command: LocalRuntimeCommand, jobId = ''): Promise<LocalProviderAnswer | null> =>
+      working || pending ? null : attempt(...RUNTIME_COMMANDS[command](jobId)),
     cancel: (jobId: string) => void invoke('cancelLocalProviderInstallation', [jobId]),
     discard: (phase: string, modelId?: string) =>
       void invoke('discardLocalProviderInstallation', phase === 'runtime' ? [phase] : [phase, modelId]),

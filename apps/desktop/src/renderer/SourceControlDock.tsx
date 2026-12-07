@@ -260,6 +260,7 @@ export function SourceControlDock({
   const commitActions = historyCommitActions(ctx, {
     commitMessage: commit.commitMessage,
     clearCommitDraft: commit.clearDraft,
+    prepareAmendPaths: commit.prepareAmendPaths,
   });
   const branchActionSet = branchActions(ctx, {
     branchQuery: branches.query,
@@ -402,7 +403,7 @@ export function SourceControlDock({
     guarded,
     commitActions,
   });
-  const historyRowProps = (entry: DesktopGitLogEntry, entryIndex: number) => {
+  const historyRowProps = (entry: DesktopGitLogEntry) => {
     const hostedCommitUrl = commitWebUrl(status?.remoteUrl || '', entry.hash);
     return {
       remoteName,
@@ -412,7 +413,7 @@ export function SourceControlDock({
       onOpenMenu: (point: MenuPoint) =>
         setContextMenu({
           label: t('Actions for commit {{value0}}', { value0: entry.shortHash }),
-          items: historyMenuItems(entry, entryIndex, hostedCommitUrl),
+          items: historyMenuItems(entry, hostedCommitUrl),
           ...point,
         }),
       onPush: pushNow,

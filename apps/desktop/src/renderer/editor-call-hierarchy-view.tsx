@@ -6,6 +6,7 @@ import type { CallHierarchyDirection, CallHierarchyState } from './editor-call-h
 import { MIXDOG_EDITOR_SCROLLBAR } from './editor-monaco-bootstrap';
 import type { CallHierarchyPreview, readCallHierarchyLayout } from './editor-pane-model';
 import { monaco, resolveThemeColor } from './monaco-setup';
+import { errorMessageText, errorSummary } from './ErrorNotice';
 import { t } from './i18n';
 import { emptyStateHost } from './empty-state-host';
 
@@ -144,13 +145,17 @@ export function CallHierarchyPeek({
             </p>
           )}
           {preview && !preview.loading && preview.error && (
-            <p className="mx-empty-state" ref={emptyStateHost}>
-              {preview.error}
+            <p className="mx-empty-state" ref={emptyStateHost} title={errorMessageText(preview.error) || undefined}>
+              {errorSummary(preview.error)}
             </p>
           )}
           {!preview && (
-            <p className="mx-empty-state" ref={emptyStateHost}>
-              {state.error || (state.loading ? t('Loading…') : t('No results'))}
+            <p
+              className="mx-empty-state"
+              ref={emptyStateHost}
+              title={state.error ? errorMessageText(state.error) || undefined : undefined}
+            >
+              {state.error ? errorSummary(state.error) : state.loading ? t('Loading…') : t('No results')}
             </p>
           )}
           {preview && !preview.loading && !preview.error && (
@@ -230,8 +235,8 @@ export function CallHierarchyPeek({
             </p>
           )}
           {!state.loading && state.error && (
-            <p className="mx-empty-state" ref={emptyStateHost}>
-              {state.error}
+            <p className="mx-empty-state" ref={emptyStateHost} title={errorMessageText(state.error) || undefined}>
+              {errorSummary(state.error)}
             </p>
           )}
           {!state.loading && !state.error && !state.rows.length && (

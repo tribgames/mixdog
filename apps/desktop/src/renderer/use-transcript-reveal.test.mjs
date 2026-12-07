@@ -348,6 +348,19 @@ test("a phone entry does not wait on a turn's changes read in a row in view, how
   assert.ok(reading.isConnected, 'the read is still out');
 });
 
+test("a desktop entry does not wait on a turn's changes read in a row in view, however long it takes", async (t) => {
+  const entry = mount(t, { eager: false, contentHeight: 124 });
+  entry.ready();
+  const reading = pendingMarker();
+  reading.setAttribute('data-transcript-pending', 'read');
+  document.querySelector('[data-index="0"]').append(reading);
+  await act(async () => {});
+  entry.tick(16);
+  entry.tick(32);
+  assert.equal(entry.revealed(), true, 'desktop reveal never blocks on an unanswered changes read');
+  assert.ok(reading.isConnected, 'the read is still out');
+});
+
 // The list gives a row its height rounded up to the next device pixel (transcript-list-geometry.ts `ceilRowHeight`).
 for (const [dpr, height, slot] of [
   [2, 42.2, 42.5],

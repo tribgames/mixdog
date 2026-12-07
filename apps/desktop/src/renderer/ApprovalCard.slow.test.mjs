@@ -113,26 +113,32 @@ function card(approval, extra = {}) {
   return { element, decisions };
 }
 
-test('an outbound post: a centred question, the target, the editable text and 거절 · 항상 허용 · 한 번만 허용', async () => {
+test('an outbound post: the question, the plate (service, target, editable text) and 거부 · 항상 허용 · 이번만 허용', async () => {
   const c = card(comment);
   const ui = await mount(c.element);
   try {
     const prompt = ui.doc.querySelector('.approval-prompt');
     assert.equal(prompt.getAttribute('role'), 'alertdialog');
     assert.equal(ui.doc.getElementById(prompt.getAttribute('aria-labelledby')).textContent, 'Post this comment?');
+    // Title → plate → buttons, in that order.
+    assert.deepEqual(
+      [...prompt.children].map((node) => node.className),
+      ['approval-title-row', 'approval-preview', 'approval-actions']
+    );
+    assert.equal(ui.doc.querySelector('.approval-plate-title').textContent, 'github');
     assert.equal(ui.doc.querySelector('.approval-preview-main').textContent, '22nsuk/mixdog#120');
-    assert.deepEqual(ui.rows(), ['Deny', 'Allow for this agent', 'Allow just once']);
+    assert.deepEqual(ui.rows(), ['Deny', 'Always allow', 'Allow just once']);
     assert.equal(ui.row(2).dataset.tone, 'primary');
     assert.equal(ui.doc.activeElement, ui.row(2), 'the allow takes focus when nothing holds it');
     assert.deepEqual(
-      [...ui.doc.querySelectorAll('.approval-kbd')].map((chip) => chip.textContent),
-      ['Esc', 'Enter']
+      [0, 1, 2].map((index) => ui.row(index).getAttribute('aria-keyshortcuts')),
+      ['Escape', null, 'Enter']
     );
-    // No text lines under the card (reason, note, scope): what "Allow for this agent"
+    // No text lines under the card (reason, note, scope): what "Always allow"
     // changes is that button's tooltip; the others keep their label.
     assert.equal(ui.doc.querySelector('.approval-reason, .approval-note, .approval-scope'), null);
     assert.equal(
-      ui.button('Allow for this agent').title,
+      ui.button('Always allow').title,
       "Post a comment from any tool won't ask again for github-watcher, in any conversation"
     );
     assert.equal(ui.button('Allow just once').title, 'Allow just once');
@@ -149,14 +155,13 @@ test('an outbound post: a centred question, the target, the editable text and �
   }
 });
 
-test('a coding session shows only the LEAD mark; a bot chat shows the bot', async () => {
+test('a coding session names no requester; a bot chat names the bot', async () => {
   const lead = { ...comment, id: 'l1', agentId: 'lead' };
   let ui = await mount(card(lead).element);
   try {
-    assert.ok(ui.doc.querySelector('.approval-face .approval-lead-mark'));
     assert.equal(ui.requester(), undefined);
     assert.equal(
-      ui.button('Allow for this agent').title,
+      ui.button('Always allow').title,
       "Post a comment from any tool won't ask again for Lead, in any conversation"
     );
   } finally {
@@ -165,7 +170,6 @@ test('a coding session shows only the LEAD mark; a bot chat shows the bot', asyn
   ui = await mount(card({ ...lead, id: 'l2' }, { agentMode: true }).element);
   try {
     assert.equal(ui.requester(), 'Mixy');
-    assert.equal(ui.doc.querySelector('.approval-face .approval-lead-mark'), null, "the bot's own face");
   } finally {
     await ui.done();
   }
@@ -176,17 +180,18 @@ test('a bot connector-tool ask offers 항상 허용 naming that tool; without re
   const c = card({ ...ask, remember: ['once', 'agent'] });
   let ui = await mount(c.element);
   try {
-    assert.deepEqual(ui.rows(), ['Deny', 'Allow for this agent', 'Allow just once']);
-    assert.match(ui.button('Allow for this agent').title, /create_page \(notion\) won't ask again for github-watcher/);
-    assert.equal(ui.doc.querySelector('.approval-service').textContent, 'Notion');
-    await ui.click(ui.button('Allow for this agent'));
+    assert.deepEqual(ui.rows(), ['Deny', 'Always allow', 'Allow just once']);
+    assert.match(ui.button('Always allow').title, /create_page \(notion\) won't ask again for github-watcher/);
+    assert.equal(ui.doc.querySelector('.approval-plate-title').textContent, 'Notion');
+    await ui.click(ui.button('Always allow'));
     assert.deepEqual(c.decisions, [{ approved: true, remember: 'agent' }]);
   } finally {
     await ui.done();
   }
   ui = await mount(card({ ...ask, id: 't2' }).element);
   try {
-    assert.deepEqual(ui.rows(), ['Deny', 'Allow just once']);
+    assert.deepEqual(ui.rows(), ['Deny', 'Always allow', 'Allow just once']);
+    assert.equal(ui.button('Always allow').disabled, true, 'shown, not offered');
     assert.equal(ui.doc.querySelector('.approval-scope'), null);
   } finally {
     await ui.done();
@@ -218,8 +223,8 @@ test("a held request row offers the scopes the gate gave it: a room seat's row c
     },
   };
   try {
-    assert.deepEqual(ui.rows(), ['Deny', 'Allow for this agent', 'Allow just once']);
-    await ui.click(ui.button('Allow for this agent'));
+    assert.deepEqual(ui.rows(), ['Deny', 'Always allow', 'Allow just once']);
+    await ui.click(ui.button('Always allow'));
     assert.deepEqual(answers, [['sess_home_github-watcher', 'held_1', { approved: true, remember: 'agent' }]]);
   } finally {
     delete dom.window.mixdogDesktop;
@@ -232,7 +237,8 @@ test("a held request row offers the scopes the gate gave it: a room seat's row c
   ]) {
     ui = await mount(rowOf(row));
     try {
-      assert.deepEqual(ui.rows(), ['Deny', 'Allow just once']);
+      assert.deepEqual(ui.rows(), ['Deny', 'Always allow', 'Allow just once']);
+      assert.equal(ui.button('Always allow').disabled, true);
     } finally {
       await ui.done();
     }
@@ -246,7 +252,7 @@ test('항상 허용 resolves with the agent scope and shows no toast', async () 
   const c = card({ ...comment, id: 'a2' });
   const ui = await mount(c.element);
   try {
-    await ui.click(ui.button('Allow for this agent'));
+    await ui.click(ui.button('Always allow'));
     assert.deepEqual(c.decisions, [{ approved: true, remember: 'agent' }]);
     assert.deepEqual(toasts, []);
   } finally {
@@ -305,8 +311,8 @@ test('a payment card is a need-tone card without 항상 허용, allowed only by 
     assert.deepEqual(ui.rows(), ['Deny', 'Allow payment']);
     assert.equal(ui.row(1).dataset.tone, 'primary', 'the normal primary look, not danger');
     assert.equal(ui.row(1).dataset.pointerOnly, 'true');
-    assert.equal(ui.doc.activeElement, ui.row(0), 'focus starts on 거절');
-    assert.equal(ui.row(1).querySelector('.approval-kbd'), null, 'no Enter chip on a danger allow');
+    assert.equal(ui.doc.activeElement, ui.row(0), 'focus starts on 거부');
+    assert.equal(ui.row(1).getAttribute('aria-keyshortcuts'), null, 'no Enter shortcut on a danger allow');
     assert.equal(ui.button('Always allow'), undefined, 'no 항상 허용 button');
     // No danger note or click note under the buttons: the click-only note is
     // the allow's tooltip and its visually hidden accessible description.
@@ -315,7 +321,7 @@ test('a payment card is a need-tone card without 항상 허용, allowed only by 
     const described = ui.doc.getElementById(ui.row(1).getAttribute('aria-describedby'));
     assert.equal(described.textContent, 'Allowing takes a click; Enter does not allow.');
     assert.ok(described.hidden || described.classList.contains('sr-only'), 'visually hidden');
-    assert.equal(ui.row(0).getAttribute('aria-describedby'), null, '거절 needs no description');
+    assert.equal(ui.row(0).getAttribute('aria-describedby'), null, '거부 needs no description');
     await settle();
     ui.doc.activeElement.blur();
     await ui.key('Enter', {}, ui.doc.body);
@@ -401,11 +407,80 @@ test('one click on Deny ends the request: a single denial with no reason, and no
   const ui = await mount(c.element);
   try {
     assert.equal(ui.doc.querySelector('.approval-detail').textContent, 'npm ci');
-    assert.deepEqual(ui.rows(), ['Deny', 'Allow just once']);
+    // The reason the request gives, then the command; the plate says where it runs.
+    assert.equal(ui.doc.querySelector('.approval-plate-title').textContent, 'Terminal');
+    assert.equal(ui.doc.querySelector('.approval-rows-scroll').firstElementChild.textContent, 'Hook asks');
+    assert.equal(ui.doc.querySelector('.approval-visual'), null, 'no page: rows alone');
+    assert.deepEqual(ui.rows(), ['Deny', 'Always allow', 'Allow just once']);
     await ui.click(ui.button('Deny'));
     assert.equal(ui.doc.querySelector('.approval-deny'), null);
     assert.equal(ui.doc.querySelector('textarea[aria-label="What to do instead"]'), null);
     assert.deepEqual(c.decisions, [{ approved: false }], 'one denial, no reason');
+  } finally {
+    await ui.done();
+  }
+});
+
+test("a tool approval's runtime reason is the plate's first row even beside its call: a standing grant is never unstated", async () => {
+  const grant =
+    "Approving lets this schedule's or webhook's runs act without asking, within the bot's permissions. Payments and permanent deletes are never done in runs.";
+  for (const [request, after] of [
+    [
+      { id: 'sa1', name: 'save_automation', args: { name: 'Daily digest', cron: '0 9 * * *' }, reason: grant },
+      'approval-detail',
+    ],
+    [
+      {
+        id: 'pb1',
+        name: 'shell',
+        args: { command: 'rm -rf build' },
+        reason: "This agent's permission blocks this action.",
+      },
+      'approval-detail',
+    ],
+    [
+      {
+        id: 'ed1',
+        name: 'edit',
+        args: { file_path: 'a.ts', old_string: 'a', new_string: 'b' },
+        reason: 'Edits outside the project',
+      },
+      'approval-files',
+    ],
+  ]) {
+    const ui = await mount(card({ kind: 'approval', ...request }).element);
+    try {
+      const rows = [...ui.doc.querySelector('.approval-rows-scroll').children];
+      assert.equal(rows[0].className, 'approval-text', `${request.name}: the reason comes first`);
+      assert.equal(rows[0].textContent, request.reason);
+      assert.equal(rows[1].className, after, `${request.name}: then what the call does`);
+    } finally {
+      await ui.done();
+    }
+  }
+});
+
+test('a file edit puts its diff in the preview slot and its file, with counts, in the rows', async () => {
+  const c = card({
+    id: 'e1',
+    name: 'edit',
+    kind: 'approval',
+    remember: ['once', 'session'],
+    args: { file_path: 'src/cart.ts', old_string: 'a - b - c', new_string: 'a - max(b, c)' },
+  });
+  const ui = await mount(c.element);
+  try {
+    assert.equal(ui.doc.querySelector('.approval-plate-title').textContent, 'Edit files');
+    assert.ok(ui.doc.querySelector('.approval-preview').hasAttribute('data-visual'));
+    assert.deepEqual(
+      [...ui.doc.querySelectorAll('.approval-visual .approval-diff-line')].map((line) => line.textContent),
+      ['-a - b - c', '+a - max(b, c)']
+    );
+    assert.equal(ui.doc.querySelector('.approval-rows .approval-file').textContent, 'src/cart.ts');
+    assert.equal(ui.doc.querySelector('.approval-rows .approval-count').textContent, '+1−1');
+    assert.equal(ui.doc.querySelector('.approval-detail'), null, 'the path is not repeated as a command');
+    await ui.click(ui.button('Always allow'));
+    assert.deepEqual(c.decisions, [{ approved: true, remember: 'session' }]);
   } finally {
     await ui.done();
   }
@@ -422,8 +497,6 @@ test('takeover: Done answers done in one step', async () => {
   try {
     assert.equal(ui.doc.querySelector('.approval-text').textContent, 'Sign in');
     assert.deepEqual(ui.rows(), ['Cancel', 'Done']);
-    // No Enter / Esc chips on a takeover, on any surface (the keys still answer it).
-    assert.equal(ui.doc.querySelector('.approval-kbd'), null);
     assert.equal(ui.button('Cancel').getAttribute('aria-keyshortcuts'), 'Escape');
     await ui.click(ui.button('Done'));
     assert.deepEqual(c.decisions, [{ approved: true, response: 'done' }]);
@@ -477,8 +550,11 @@ test('a permission request reads like every card (Deny · Always allow · Allow 
   try {
     assert.deepEqual(ui.rows(), ['Deny', 'Always allow', 'Allow just once']);
     assert.equal(ui.row(2).dataset.tone, 'primary');
-    assert.match(ui.doc.querySelector('.approval-preview').textContent, /Always allow · Only once please/);
-    assert.match(ui.doc.querySelector('.approval-preview').textContent, /Allow just once · Allow Always/);
+    // Each option's own label is its button's tooltip, never a line under the plate.
+    assert.equal(ui.button('Always allow').title, 'Only once please');
+    assert.equal(ui.button('Allow just once').title, 'Allow Always');
+    assert.doesNotMatch(ui.doc.querySelector('.approval-preview').textContent, /Only once please/);
+    assert.equal(ui.doc.querySelector('.approval-plate-head'), null, 'nothing to name: no header repeating the title');
     await settle();
     ui.doc.activeElement.blur();
     await ui.key('Enter', {}, ui.doc.body);
@@ -492,8 +568,9 @@ test('a permission request with only an always option never lets Enter grant it'
   const c = card(permissionRequest([{ id: 'o2', kind: 'allow_always', label: 'Always' }]));
   const ui = await mount(c.element);
   try {
-    assert.deepEqual(ui.rows(), ['Deny', 'Always allow']);
-    assert.equal(ui.row(1).querySelector('.approval-kbd'), null);
+    assert.deepEqual(ui.rows(), ['Deny', 'Always allow', 'Allow just once']);
+    assert.equal(ui.button('Allow just once').disabled, true, 'no once option: shown, disabled');
+    assert.equal(ui.row(1).getAttribute('aria-keyshortcuts'), null);
     assert.equal(ui.doc.activeElement, ui.row(0), 'initial focus is Deny, never Always allow');
     await settle();
     ui.doc.activeElement.blur();
@@ -526,7 +603,7 @@ test('Always allow is never the initial focus nor the default Enter', async () =
   );
   const remembered = card({ ...comment, id: 'r1', remember: ['once', 'agent'] });
   for (const c of [permission, remembered]) {
-    const grant = c === permission ? 'Always allow' : 'Allow for this agent';
+    const grant = 'Always allow';
     const ui = await mount(c.element);
     try {
       assert.deepEqual(ui.rows(), ['Deny', grant, 'Allow just once']);
@@ -552,7 +629,7 @@ test('a focused Always allow keeps the native Enter / Space activation', async (
   const ui = await mount(c.element);
   try {
     await settle();
-    const always = ui.button('Allow for this agent');
+    const always = ui.button('Always allow');
     always.focus();
     for (const [type, key] of [
       ['keydown', 'Enter'],
@@ -580,7 +657,7 @@ test('tool approval titles say what is approved; other tools keep the generic ti
   assert.equal(title('mcp__gmail__send'), 'Tool approval required');
 });
 
-test('a permission request: the narrowest once option wins, ties go to the first listed, and a missing always option leaves two buttons', async () => {
+test('a permission request: the narrowest once option wins, ties go to the first listed, and a missing always option stays disabled', async () => {
   const c = card(
     permissionRequest([
       { id: 's1', kind: 'allow_session', label: 'This session' },
@@ -590,7 +667,8 @@ test('a permission request: the narrowest once option wins, ties go to the first
   );
   const ui = await mount(c.element);
   try {
-    assert.deepEqual(ui.rows(), ['Deny', 'Allow just once']);
+    assert.deepEqual(ui.rows(), ['Deny', 'Always allow', 'Allow just once']);
+    assert.equal(ui.button('Always allow').disabled, true);
     await ui.click(ui.button('Allow just once'));
     assert.deepEqual(c.decisions, [{ approved: true, scope: 'n1' }]);
   } finally {
@@ -669,10 +747,8 @@ test('a browser takeover offers "Import again from Chrome" as its own button, wh
   });
   const ui = await mount(React.createElement(MarkdownSessionContext.Provider, { value: 'sess-t' }, c.element));
   try {
-    // Its own row on top; the decision row stays Cancel · Done.
+    // First in the one row of buttons, before Cancel · Done.
     assert.deepEqual(ui.rows(), ['Import again from Chrome', 'Cancel', 'Done']);
-    assert.equal(ui.button('Import again from Chrome').dataset.wide, 'true');
-    assert.equal(ui.doc.querySelector('.approval-buttons').style.getPropertyValue('--approval-columns'), '2');
     await ui.click(ui.button('Import again from Chrome'));
     assert.deepEqual(imports, ['sess-t']);
     assert.deepEqual(c.decisions, []);
@@ -684,14 +760,32 @@ test('a browser takeover offers "Import again from Chrome" as its own button, wh
   }
 });
 
-async function mountOpenTakeover(desktop) {
+async function mountOpenTakeover(
+  desktop,
+  {
+    tab = 'p14',
+    sessionId = 'sess-t',
+    surfaceSessionId,
+    hostSessionId,
+    contextSessionId = 'sess-t',
+    wrapContext = true,
+  } = {}
+) {
   const { MarkdownSessionContext } = await import('./MarkdownLink.tsx');
   const previous = dom.window.mixdogDesktop;
-  const takeover = { surface: 'browser', instructions: 'Sign in', tab: 'p14' };
-  const approval = { id: 't-open', name: 'ask_user', kind: 'takeover', sessionId: 'sess-t', takeover };
+  const takeover = { surface: 'browser', instructions: 'Sign in', ...(tab ? { tab } : {}) };
+  const approval = {
+    id: 't-open',
+    name: 'ask_user',
+    kind: 'takeover',
+    ...(sessionId ? { sessionId } : {}),
+    ...(surfaceSessionId ? { surfaceSessionId } : {}),
+    takeover,
+  };
   dom.window.mixdogDesktop = desktop;
+  const element = card(approval, hostSessionId !== undefined ? { hostSessionId } : {}).element;
   const ui = await mount(
-    React.createElement(MarkdownSessionContext.Provider, { value: 'sess-t' }, card(approval).element)
+    wrapContext ? React.createElement(MarkdownSessionContext.Provider, { value: contextSessionId }, element) : element
   );
   const done = ui.done;
   ui.done = async () => {
@@ -717,12 +811,9 @@ test('a desktop browser takeover Open selects the page tab through the pane cont
   const selected = [];
   const ui = await mountOpenTakeover({ browserPageControl: async (owner, input) => selected.push([owner, input]) });
   try {
-    // 열기 is its own full-width row on top; 취소 · 완료 share the row below.
+    // 열기 · 취소 · 완료 in one row, the primary last.
     assert.deepEqual(ui.rows(), ['Open', 'Cancel', 'Done']);
-    assert.equal(ui.button('Open').dataset.wide, 'true');
-    assert.equal(ui.doc.querySelector('.approval-buttons').dataset.lead, 'true');
-    assert.equal(ui.doc.querySelector('.approval-buttons').style.getPropertyValue('--approval-columns'), '2');
-    assert.equal(ui.button('Done').dataset.wide, undefined);
+    assert.equal(ui.button('Done').dataset.tone, 'primary');
     await ui.click(ui.button('Open'));
     assert.deepEqual(selected, [['sess-t', { type: 'select-tab', tabId: 'p14', follow: 'view', documentId: 'p14:0' }]]);
     assert.deepEqual(reveals, ['sess-t']);
@@ -733,7 +824,7 @@ test('a desktop browser takeover Open selects the page tab through the pane cont
   }
 });
 
-test('a browser takeover with Chrome import lists Open and Import each on its own row, Cancel · Done as a pair', async () => {
+test('a browser takeover with Chrome import lists Open and Import before Cancel · Done', async () => {
   const { onBrowserPageRevealRequested } = await import('./browser-page-request.ts');
   const stop = onBrowserPageRevealRequested(() => {});
   const ui = await mountOpenTakeover({
@@ -742,11 +833,6 @@ test('a browser takeover with Chrome import lists Open and Import each on its ow
   });
   try {
     assert.deepEqual(ui.rows(), ['Open', 'Import again from Chrome', 'Cancel', 'Done']);
-    assert.deepEqual(
-      ui.rows().map((label) => ui.button(label).dataset.wide),
-      ['true', 'true', undefined, undefined]
-    );
-    assert.equal(ui.doc.querySelector('.approval-buttons').style.getPropertyValue('--approval-columns'), '2');
   } finally {
     stop();
     await ui.done();
@@ -769,6 +855,293 @@ test("a paired phone's browser takeover Open selects the tab through the host's 
   } finally {
     stop();
     await ui.done();
+  }
+});
+
+test("a sub-agent browser takeover shown in the parent session's view addresses the sub-agent's browser, with or without a tab id", async () => {
+  const { onBrowserPageRevealRequested } = await import('./browser-page-request.ts');
+  const { borrowedBrowserTab, borrowedStripTabs, clearBorrowedBrowserTab } = await import(
+    './browser-pane-borrowed-tab.ts'
+  );
+  // With a tab id: select-tab goes to the sub-agent owner and the parent borrows that tab.
+  {
+    const reveals = [];
+    const controls = [];
+    const stop = onBrowserPageRevealRequested((request) => reveals.push(request.sessionId));
+    const ui = await mountOpenTakeover(
+      {
+        remoteBrowserSessionTabs: true,
+        remoteBrowserControl: async (owner, input) => controls.push([owner, input]),
+      },
+      {
+        tab: 'p14',
+        sessionId: 'sess-sub',
+        surfaceSessionId: 'sess-parent',
+        hostSessionId: 'sess-parent',
+        contextSessionId: 'sess-parent',
+      }
+    );
+    try {
+      await ui.click(ui.button('Open'));
+      assert.deepEqual(controls, [['sess-sub', { type: 'select-tab', tabId: 'p14' }]]);
+      assert.deepEqual(reveals, ['sess-parent']);
+      assert.equal(borrowedBrowserTab('sess-parent')?.ownerSessionId, 'sess-sub');
+      assert.equal(borrowedBrowserTab('sess-parent')?.tabId, 'p14');
+    } finally {
+      clearBorrowedBrowserTab('sess-parent');
+      stop();
+      await ui.done();
+    }
+  }
+  // Without a tab id: the parent pane still borrows the sub-agent's browser rather than opening its own.
+  {
+    const reveals = [];
+    const stop = onBrowserPageRevealRequested((request) => reveals.push(request.sessionId));
+    const ui = await mountOpenTakeover(
+      {
+        remoteBrowserStream: async () => {},
+        remoteBrowserSessionTabs: true,
+        remoteBrowserControl: async () => {},
+      },
+      {
+        tab: '',
+        sessionId: 'sess-sub',
+        surfaceSessionId: 'sess-parent',
+        hostSessionId: 'sess-parent',
+        wrapContext: false,
+      }
+    );
+    try {
+      await ui.click(ui.button('Open'));
+      assert.deepEqual(reveals, ['sess-parent']);
+      const borrowed = borrowedBrowserTab('sess-parent');
+      assert.equal(borrowed?.ownerSessionId, 'sess-sub');
+      assert.equal(borrowed?.tabId, '');
+      const strip = borrowedStripTabs(
+        [
+          { id: 'p1', title: 'Other', url: 'https://a.test/', active: false, loading: false, kind: 'page' },
+          { id: 'p2', title: 'Qiita', url: 'https://qiita.com/', active: true, loading: false, kind: 'page' },
+        ],
+        borrowed
+      );
+      assert.equal(strip[0]?.id, 'p2');
+    } finally {
+      clearBorrowedBrowserTab('sess-parent');
+      stop();
+      await ui.done();
+    }
+  }
+});
+
+test("a paired phone's browser takeover Open normalizes uppercase page ids and fails with a notice for unresolved tab refs without revealing the pane", async () => {
+  const { normalizeRemoteBrowserControl } = await import('../shared/remote-browser.ts');
+  const { onBrowserPageRevealRequested } = await import('./browser-page-request.ts');
+  // Uppercase P14 normalizes to lowercase p14 and confirms selection before revealing.
+  {
+    const reveals = [];
+    const controls = [];
+    const stop = onBrowserPageRevealRequested((request) => reveals.push(request.sessionId));
+    const ui = await mountOpenTakeover(
+      {
+        remoteBrowserSessionTabs: true,
+        remoteBrowserControl: async (owner, input) => {
+          controls.push([owner, normalizeRemoteBrowserControl(input)]);
+        },
+      },
+      { tab: 'P14' }
+    );
+    try {
+      await ui.click(ui.button('Open'));
+      assert.deepEqual(controls, [['sess-t', { type: 'select-tab', tabId: 'p14' }]]);
+      assert.deepEqual(reveals, ['sess-t']);
+      assert.equal(ui.doc.querySelector('.error-notice'), null);
+    } finally {
+      stop();
+      await ui.done();
+    }
+  }
+  // Unresolved refs (raw tab name, visible position, zero-padded V01) never pretend to succeed.
+  for (const tab of ['qiita', 'v1', 'V01']) {
+    const reveals = [];
+    const controls = [];
+    const stop = onBrowserPageRevealRequested((request) => reveals.push(request.sessionId));
+    const ui = await mountOpenTakeover(
+      {
+        remoteBrowserSessionTabs: true,
+        remoteBrowserControl: async (owner, input) => {
+          controls.push([owner, normalizeRemoteBrowserControl(input)]);
+        },
+      },
+      { tab }
+    );
+    try {
+      await ui.click(ui.button('Open'));
+      assert.deepEqual(controls, [], `tab=${tab} sends no invalid select-tab`);
+      assert.deepEqual(reveals, [], `tab=${tab} does not reveal unconfirmed pane`);
+      const notice = ui.doc.querySelector('.error-notice');
+      assert.ok(notice, `tab=${tab} renders failure notice`);
+      assert.equal(
+        notice.querySelector('.error-notice-copy span')?.textContent,
+        'Could not identify which browser tab to open.'
+      );
+      assert.equal(
+        notice.querySelector('.error-notice-recovery')?.textContent,
+        'Complete this step on your PC, then press Done.'
+      );
+      const detailsButton = [...notice.querySelectorAll('button')].find((b) => b.textContent.includes('Show details'));
+      assert.ok(detailsButton, `tab=${tab} has Show details`);
+      await ui.click(detailsButton);
+      assert.ok(notice.querySelector('.error-notice-details')?.textContent.includes(tab), `tab=${tab} in raw details`);
+    } finally {
+      stop();
+      await ui.done();
+    }
+  }
+});
+
+test("a paired phone's browser takeover Open fails with a notice when the remote link cannot control tabs", async () => {
+  const { onBrowserPageRevealRequested } = await import('./browser-page-request.ts');
+  for (const desktop of [
+    { remoteBrowserSessionTabs: false, remoteBrowserControl: async () => {} },
+    { remoteBrowserStream: async () => {} },
+  ]) {
+    const reveals = [];
+    const stop = onBrowserPageRevealRequested((request) => reveals.push(request.sessionId));
+    const ui = await mountOpenTakeover(desktop);
+    try {
+      await ui.click(ui.button('Open'));
+      assert.deepEqual(reveals, [], 'pane is not revealed when tab control is unavailable');
+      const notice = ui.doc.querySelector('.error-notice');
+      assert.ok(notice, 'renders failure notice');
+      assert.equal(
+        notice.querySelector('.error-notice-copy span')?.textContent,
+        'Browser tabs are unavailable on this PC.'
+      );
+      assert.equal(
+        notice.querySelector('.error-notice-recovery')?.textContent,
+        'Complete this step on your PC, then press Done.'
+      );
+    } finally {
+      stop();
+      await ui.done();
+    }
+  }
+});
+
+test("a paired phone's browser takeover Open shows recovery and raw details when the handed-over tab closed", async () => {
+  const { BROWSER_TAB_GONE_MESSAGE } = await import('../shared/browser-page-control.ts');
+  const { onBrowserPageRevealRequested } = await import('./browser-page-request.ts');
+  const reveals = [];
+  const stop = onBrowserPageRevealRequested((request) => reveals.push(request.sessionId));
+  const rawError = `Error invoking remote method: ${BROWSER_TAB_GONE_MESSAGE}`;
+  const ui = await mountOpenTakeover({
+    remoteBrowserSessionTabs: true,
+    remoteBrowserControl: async () => {
+      throw new Error(rawError);
+    },
+  });
+  try {
+    await ui.click(ui.button('Open'));
+    assert.deepEqual(reveals, [], 'closed tab does not reveal pane');
+    const notice = ui.doc.querySelector('.error-notice');
+    assert.ok(notice);
+    assert.equal(notice.querySelector('.error-notice-copy span')?.textContent, 'This tab is no longer open');
+    assert.equal(
+      notice.querySelector('.error-notice-recovery')?.textContent,
+      'Complete this step on your PC, then press Done.'
+    );
+    const detailsButton = [...notice.querySelectorAll('button')].find((b) => b.textContent.includes('Show details'));
+    assert.ok(detailsButton);
+    await ui.click(detailsButton);
+    assert.ok(notice.querySelector('.error-notice-details')?.textContent.includes(BROWSER_TAB_GONE_MESSAGE));
+  } finally {
+    stop();
+    await ui.done();
+  }
+});
+
+test("a desktop browser takeover Open never shows remote 'reach your PC' copy on connection or timeout failures", async () => {
+  const { onBrowserPageRevealRequested } = await import('./browser-page-request.ts');
+  const stop = onBrowserPageRevealRequested(() => {});
+  const ui = await mountOpenTakeover({
+    browserPageControl: async () => {
+      throw new Error('connection timed out');
+    },
+  });
+  try {
+    await ui.click(ui.button('Open'));
+    const notice = ui.doc.querySelector('.error-notice');
+    assert.ok(notice);
+    assert.equal(notice.querySelector('.error-notice-copy span')?.textContent, 'Could not open the browser page.');
+    assert.equal(notice.querySelector('.error-notice-recovery'), null);
+  } finally {
+    stop();
+    await ui.done();
+  }
+});
+
+test('a docked phone takeover card without approval.sessionId uses hostSessionId for Open', async () => {
+  const { onBrowserPageRevealRequested } = await import('./browser-page-request.ts');
+  const reveals = [];
+  const controls = [];
+  const stop = onBrowserPageRevealRequested((request) => reveals.push(request.sessionId));
+  const ui = await mountOpenTakeover(
+    {
+      remoteBrowserSessionTabs: true,
+      remoteBrowserControl: async (owner, input) => {
+        if (!owner) throw new TypeError('session id is invalid.');
+        controls.push([owner, input]);
+      },
+    },
+    { sessionId: '', hostSessionId: 'sess-dock', wrapContext: false }
+  );
+  try {
+    await ui.click(ui.button('Open'));
+    assert.deepEqual(controls, [['sess-dock', { type: 'select-tab', tabId: 'p14' }]]);
+    assert.deepEqual(reveals, ['sess-dock']);
+    assert.equal(ui.doc.querySelector('.error-notice'), null);
+  } finally {
+    stop();
+    await ui.done();
+  }
+});
+
+test("a paired phone's failed browser takeover Open names the real cause with a PC fallback and keeps raw details expandable", async () => {
+  const { onBrowserPageRevealRequested } = await import('./browser-page-request.ts');
+  for (const [rawError, expectedSummary] of [
+    ['The desktop app is unavailable on this connection.', 'The PC browser is unavailable right now.'],
+    ['Browser tabs are unavailable.', 'Browser tabs are unavailable on this PC.'],
+    ['remote browser tab id is invalid.', 'Could not identify which browser tab to open.'],
+    ['connection closed before reply', 'Could not reach your PC to open the browser page.'],
+    ['Unexpected host refusal XYZ', 'Could not open the PC browser here.'],
+  ]) {
+    const stop = onBrowserPageRevealRequested(() => {});
+    const ui = await mountOpenTakeover({
+      remoteBrowserSessionTabs: true,
+      remoteBrowserControl: async () => {
+        throw new Error(rawError);
+      },
+    });
+    try {
+      await ui.click(ui.button('Open'));
+      const notice = ui.doc.querySelector('.error-notice');
+      assert.ok(notice, `error notice rendered for ${rawError}`);
+      const summary = notice.querySelector('.error-notice-copy span')?.textContent ?? '';
+      assert.equal(summary, expectedSummary, `real cause for ${rawError}`);
+      assert.ok(!summary.includes('Something went wrong'), `never generic for ${rawError}`);
+      const recovery = notice.querySelector('.error-notice-recovery')?.textContent ?? '';
+      assert.equal(recovery, 'Complete this step on your PC, then press Done.');
+      const detailsButton = [...notice.querySelectorAll('button')].find((b) => b.textContent.includes('Show details'));
+      assert.ok(detailsButton, `Show details present for ${rawError}`);
+      await ui.click(detailsButton);
+      assert.ok(
+        notice.querySelector('.error-notice-details')?.textContent.includes(rawError),
+        `raw error under Show details for ${rawError}`
+      );
+    } finally {
+      stop();
+      await ui.done();
+    }
   }
 });
 
@@ -1052,6 +1425,13 @@ test('a sign-in secret asks 아이디 + 비밀번호 with the save box from save
       assert.equal(ui.title(), 'fss.or.kr sign-in details');
       assert.equal(ui.doc.querySelector('.approval-who'), null, 'its own conversation: no who line');
       assert.equal(ui.doc.querySelector('.approval-preview-row'), null, 'the site is never repeated under the title');
+      assert.equal(ui.doc.querySelector('.approval-plate-title').textContent, 'fss.or.kr');
+      // Two fields, each named once by its placeholder: no caption above it, no note under the plate.
+      assert.deepEqual(
+        [...ui.doc.querySelectorAll('.approval-control input')].map((field) => field.placeholder),
+        ['Username or email', 'Password']
+      );
+      assert.equal(ui.doc.querySelector('.approval-field-label, .approval-lock-line'), null);
       assert.deepEqual(ui.rows(), ['Skip', 'Enter']);
       const box = ui.doc.querySelector('.approval-check input');
       assert.equal(box.checked, saves, 'the save default follows the setting (on when unset)');
@@ -1177,7 +1557,7 @@ test('a sign-in whose saveChatLogins loads on sends the save slot', async () => 
   ]);
 });
 
-test('a six-digit one-time code: 3-3 boxes, the current box marked, a paste fills all and enters it', async () => {
+test('a six-digit one-time code: one field, a paste fills it and enters it', async () => {
   const previous = dom.window.mixdogDesktop;
   const desktop = secretDesktop();
   dom.window.mixdogDesktop = desktop.api;
@@ -1187,28 +1567,13 @@ test('a six-digit one-time code: 3-3 boxes, the current box marked, a paste fill
   try {
     assert.equal(ui.title(), 'example.com verification code, 6 digits');
     assert.deepEqual(ui.rows(), ['Cancel', 'Do it yourself', 'Enter']);
-    const boxes = () => [...ui.doc.querySelectorAll('.approval-otp-box')];
-    assert.equal(boxes().length, 6);
-    const otp = ui.doc.querySelector('.approval-otp');
-    assert.equal(
-      [...otp.children].findIndex((node) => node.classList.contains('approval-otp-sep')),
-      4,
-      '3 | 3'
-    );
+    const fields = [...ui.doc.querySelectorAll('.approval-control input')];
+    assert.equal(fields.length, 1, 'one field');
     const input = ui.doc.querySelector('.approval-otp-input');
+    assert.equal(fields[0], input);
     assert.equal(input.getAttribute('autocomplete'), 'one-time-code');
+    assert.equal(input.placeholder, 'Verification code');
     await ui.type(input, '48');
-    assert.deepEqual(
-      boxes().map((box) => Boolean(box.dataset.filled)),
-      [true, true, false, false, false, false],
-      'the boxes show how many are filled, never the characters'
-    );
-    assert.ok(boxes().every((box) => box.textContent === ''));
-    assert.equal(
-      boxes().findIndex((box) => box.dataset.current),
-      2,
-      'the next box is the current one'
-    );
     assert.deepEqual(desktop.provided, [], 'not entered before it is full');
     await ui.type(input, '482-190');
     assert.deepEqual(desktop.provided, [[request.secret.requestId, '482190']], 'full: entered at once');
@@ -1219,20 +1584,14 @@ test('a six-digit one-time code: 3-3 boxes, the current box marked, a paste fill
   }
 });
 
-test('an eight-digit one-time code reads 4-4; 직접 하기 answers a skip the agent can tell apart', async () => {
+test('an eight-digit one-time code keeps one field; 직접 하기 answers a skip the agent can tell apart', async () => {
   const previous = dom.window.mixdogDesktop;
   dom.window.mixdogDesktop = secretDesktop().api;
   const eight = card(secretRequest('o2', { form: 'otp', length: 8 }));
   const ui8 = await mount(eight.element);
   try {
     assert.equal(ui8.title(), 'Verification code, 8 digits');
-    const otp = ui8.doc.querySelector('.approval-otp');
-    assert.equal(otp.dataset.long, 'true');
-    assert.equal(
-      [...otp.children].findIndex((node) => node.classList.contains('approval-otp-sep')),
-      5,
-      '4 | 4'
-    );
+    assert.equal(ui8.doc.querySelectorAll('.approval-control input').length, 1);
     await ui8.click(ui8.button('Do it yourself'));
     assert.deepEqual(eight.decisions, [{ approved: false, response: 'skip', reason: 'self' }]);
   } finally {
@@ -1424,7 +1783,7 @@ test('saved logins for the page: masked radio rows, 지금 안 함 / 직접 로�
       [...ui.doc.querySelectorAll('.approval-account-label')].map((n) => n.textContent),
       ['d•••m', 'o•••s@example.com', 'Use another account']
     );
-    assert.equal(ui.doc.querySelector('.approval-lock-line').textContent, 'The agent never sees the password.');
+    assert.equal(ui.doc.querySelector('.approval-lock-line'), null, 'no note under the plate');
     assert.deepEqual(ui.rows(), ['Not now', 'Sign in yourself', 'Sign in with this account']);
     assert.equal(ui.button('Sign in with this account').dataset.tone, 'primary');
     assert.equal(ui.button('Sign in yourself').dataset.tone, undefined);
@@ -1548,7 +1907,7 @@ test('the composer caret is never taken: a card that appears while typing leaves
 });
 
 // Focus on a stray, non-editable element of the card's own conversation (a
-// transcript row), or of another pane; `act` flushes the card's chip state.
+// transcript row), or of another pane.
 function strayElement(parent) {
   const node = dom.window.document.createElement('div');
   node.tabIndex = 0;
@@ -1558,23 +1917,19 @@ function strayElement(parent) {
 const focusOn = (node) => act(async () => node.focus());
 const blurAll = () => act(async () => dom.window.document.activeElement?.blur());
 
-test('keys answer, and the chips show, while focus is on a non-editable element of the same conversation; Esc denies', async () => {
+test('keys answer while focus is on a non-editable element of the same conversation; Esc denies', async () => {
   const doc = dom.window.document;
   const stray = strayElement(doc.querySelector('.conversation'));
   const c = card({ ...comment, id: 'sk1' });
   const ui = await mount(c.element);
   try {
     await settle();
-    const section = doc.querySelector('.approval-prompt');
     await focusOn(stray);
-    assert.ok(section.dataset.keys, 'the chips show with focus on a transcript element');
     await setWindowFocus(false);
-    assert.ok(!section.dataset.keys, 'a window that lost focus shows no chips');
     await ui.key('Enter', {}, stray);
     await ui.key('Escape', {}, stray);
-    assert.deepEqual(c.decisions, [], 'and answers no key: a dispatched Enter / Esc does nothing');
+    assert.deepEqual(c.decisions, [], 'a window that lost focus answers no key: a dispatched Enter / Esc does nothing');
     await setWindowFocus(true);
-    assert.ok(section.dataset.keys, 'and again when it is back');
     await ui.key('Escape', {}, stray);
     assert.deepEqual(c.decisions, [{ approved: false }], 'Esc denies once');
   } finally {
@@ -1594,7 +1949,6 @@ test('Enter allows from a non-editable element of the same conversation, and whe
         await settle();
         if (focusFirst) await focusOn(stray);
         else await blurAll();
-        assert.ok(doc.querySelector('.approval-prompt').dataset.keys, 'chips on');
         await ui.key('Enter', {}, focusFirst ? stray : doc.body);
         assert.deepEqual(c.decisions, [{ approved: true }]);
       } finally {
@@ -1606,7 +1960,7 @@ test('Enter allows from a non-editable element of the same conversation, and whe
   }
 });
 
-test('a focused button, link or widget elsewhere in the pane keeps its own Enter: no approval, its click runs, no chips', async () => {
+test('a focused button, link or widget elsewhere in the pane keeps its own Enter: no approval, its click runs', async () => {
   const doc = dom.window.document;
   const pane = doc.querySelector('.conversation');
   const make = (tag, attrs = {}) => {
@@ -1627,7 +1981,6 @@ test('a focused button, link or widget elsewhere in the pane keeps its own Enter
   const ui = await mount(c.element);
   try {
     await settle();
-    const section = doc.querySelector('.approval-prompt');
     for (const control of controls) {
       let clicks = 0;
       control.addEventListener('click', () => clicks++);
@@ -1636,7 +1989,6 @@ test('a focused button, link or widget elsewhere in the pane keeps its own Enter
         if (!event.defaultPrevented && event.key === 'Enter') control.click();
       });
       await focusOn(control);
-      assert.ok(!section.dataset.keys, `no chips on a focused ${control.outerHTML}`);
       await ui.key('Enter', {}, control);
       assert.deepEqual(c.decisions, [], 'Enter does not approve');
       assert.equal(clicks, 1, 'the control still gets its Enter');
@@ -1644,10 +1996,7 @@ test('a focused button, link or widget elsewhere in the pane keeps its own Enter
     await focusOn(controls[0]);
     await ui.key('Escape', {}, controls[0]);
     assert.deepEqual(c.decisions, [], 'nor does Esc deny');
-    for (const element of plain) {
-      await focusOn(element);
-      assert.ok(section.dataset.keys, `chips on a focused ${element.outerHTML}`);
-    }
+    await focusOn(plain[0]);
     await ui.key('Enter', {}, plain[0]);
     assert.deepEqual(c.decisions, [{ approved: true }], 'a non-interactive element still hands Enter to the card');
   } finally {
@@ -1656,7 +2005,7 @@ test('a focused button, link or widget elsewhere in the pane keeps its own Enter
   }
 });
 
-test('a focused keyboard-owning composite widget or embedded surface keeps its keys: no approval, no chips', async () => {
+test('a focused keyboard-owning composite widget or embedded surface keeps its keys: no approval', async () => {
   const doc = dom.window.document;
   const pane = doc.querySelector('.conversation');
   const make = (tag, attrs = {}, parent = pane) => {
@@ -1695,11 +2044,9 @@ test('a focused keyboard-owning composite widget or embedded surface keeps its k
   const ui = await mount(c.element);
   try {
     await settle();
-    const section = doc.querySelector('.approval-prompt');
     for (const widget of widgets) {
       await focusOn(widget);
       assert.equal(doc.activeElement, widget, `${widget.outerHTML} takes focus`);
-      assert.ok(!section.dataset.keys, `no chips on ${widget.outerHTML}`);
       await ui.key('Enter', {}, widget);
       await ui.key('Escape', {}, widget);
       assert.deepEqual(c.decisions, [], `no decision from ${widget.outerHTML}`);
@@ -1736,7 +2083,6 @@ test('the conversation scope itself with an unknown role closes the keys; a pass
   try {
     await settle();
     await focusOn(child);
-    assert.ok(!doc.querySelector('.approval-prompt').dataset.keys, 'no chips');
     await ui2.key('Enter', {}, child);
     await ui2.key('Escape', {}, child);
     assert.deepEqual(c2.decisions, [], 'an unknown role on the scope closes the keys');
@@ -1747,7 +2093,7 @@ test('the conversation scope itself with an unknown role closes the keys; a pass
   }
 });
 
-test('a modal inserted or removed in a nested portal, with no focus change, moves the chips', async () => {
+test('a modal inserted in a nested portal, with no focus change, takes the keys; once removed they answer again', async () => {
   const doc = dom.window.document;
   const c = card({ ...comment, id: 'np1' });
   const ui = await mount(c.element);
@@ -1760,55 +2106,49 @@ test('a modal inserted or removed in a nested portal, with no focus change, move
   doc.body.append(host);
   try {
     await act(async () => settle());
-    const section = doc.querySelector('.approval-prompt');
-    assert.ok(section.dataset.keys);
     // Unrelated streaming inserts under the body's subtree change nothing.
     host.append(doc.createElement('p'));
     await pause();
-    assert.ok(section.dataset.keys);
     // A dialog three levels down, inside a wrapper that is itself inserted.
     layer.append(doc.createElement('div'));
     layer.firstChild.append(dialog);
     host.append(layer);
     await pause();
-    assert.ok(!section.dataset.keys, 'a nested modal arrived: chips off');
     await ui.key('Escape', {}, doc.activeElement);
-    assert.deepEqual(c.decisions, []);
+    assert.deepEqual(c.decisions, [], 'a nested modal arrived: no key answers the card');
     layer.remove();
     await pause();
-    assert.ok(section.dataset.keys, 'the nested modal is gone: chips back');
     // A dialog node nested directly under an existing element.
     host.append(dialog);
     await pause();
-    assert.ok(!section.dataset.keys);
+    await ui.key('Escape', {}, doc.activeElement);
+    assert.deepEqual(c.decisions, []);
     dialog.remove();
     await pause();
-    assert.ok(section.dataset.keys);
+    await ui.key('Escape', {}, doc.activeElement);
+    assert.deepEqual(c.decisions, [{ approved: false }], 'the modal is gone: Esc denies');
   } finally {
     host.remove();
     await ui.done();
   }
 });
 
-test('the chips follow focus when the focused element is removed from the pane', async () => {
+test('the keys follow focus when the focused element is removed from the pane', async () => {
   const doc = dom.window.document;
   const control = doc.createElement('button');
   doc.querySelector('.conversation').append(control);
-  const ui = await mount(card({ ...comment, id: 'rm1' }).element);
+  const c = card({ ...comment, id: 'rm1' });
+  const ui = await mount(c.element);
   try {
     await settle();
     await focusOn(control);
-    const section = doc.querySelector('.approval-prompt');
-    assert.ok(!section.dataset.keys);
     await act(async () => {
       control.remove();
       await new Promise((resolve) => setTimeout(resolve, 20));
     });
     assert.equal(doc.activeElement, doc.body);
-    // jsdom fires no focusout for a removed element; a browser's arrives with no relatedTarget.
-    await act(async () => doc.body.dispatchEvent(new dom.window.FocusEvent('focusout', { bubbles: true })));
-    await act(async () => new Promise((resolve) => setTimeout(resolve, 20)));
-    assert.ok(section.dataset.keys, 'nothing holds focus any more, so the keys are back');
+    await ui.key('Enter', {}, doc.body);
+    assert.deepEqual(c.decisions, [{ approved: true }], 'nothing holds focus any more, so the keys are back');
   } finally {
     await ui.done();
   }
@@ -1836,28 +2176,28 @@ test('Shift+Enter and Shift+Esc are not Enter and Esc: no approval from the body
   }
 });
 
-test('the chips wait out the settle window after mount and after any decision, then show', async () => {
+test('the keys wait out the settle window after mount and after any decision, then answer', async () => {
   const { noteApprovalDecision } = await import('./approval-prompt.tsx');
   const doc = dom.window.document;
-  const ui = await mount(card({ ...comment, id: 'st1' }).element);
+  const c = card({ ...comment, id: 'st1' });
+  const ui = await mount(c.element);
   try {
-    const section = doc.querySelector('.approval-prompt');
     assert.equal(doc.activeElement, ui.row(2), 'focus is in the card');
-    assert.ok(!section.dataset.keys, 'no chips right after mount');
-    await act(async () => settle());
-    assert.ok(section.dataset.keys, 'chips once settled');
-    await act(async () => noteApprovalDecision());
-    assert.ok(!section.dataset.keys, 'another card was decided: settling again');
     await ui.key('Escape', {}, doc.activeElement);
-    assert.ok(doc.querySelector('.approval-prompt'), 'and Esc is not answered either');
+    assert.deepEqual(c.decisions, [], 'no key right after mount');
     await act(async () => settle());
-    assert.ok(section.dataset.keys, 'chips again once it ends');
+    await act(async () => noteApprovalDecision());
+    await ui.key('Escape', {}, doc.activeElement);
+    assert.deepEqual(c.decisions, [], 'another card was decided: settling again');
+    await act(async () => settle());
+    await ui.key('Escape', {}, doc.activeElement);
+    assert.deepEqual(c.decisions, [{ approved: false }], 'Esc answers once it ends');
   } finally {
     await ui.done();
   }
 });
 
-test('an open modal dialog takes the keys and the chips away; a parked one does not', async () => {
+test('an open modal dialog takes the keys away; a parked one does not', async () => {
   const doc = dom.window.document;
   const c = card({ ...comment, id: 'md1' });
   const ui = await mount(c.element);
@@ -1866,25 +2206,19 @@ test('an open modal dialog takes the keys and the chips away; a parked one does 
   dialog.setAttribute('role', 'dialog');
   try {
     await act(async () => settle());
-    const section = doc.querySelector('.approval-prompt');
-    assert.ok(section.dataset.keys);
-    // Parked (static aria-modal inside an inert / hidden layer): no effect.
+    // Parked (static aria-modal inside an inert / hidden layer) until it opens without any focus change.
     const parked = doc.createElement('div');
     parked.setAttribute('aria-hidden', 'true');
     dialog.setAttribute('aria-modal', 'true');
     parked.append(dialog);
     doc.body.append(parked);
     await pause();
-    assert.ok(section.dataset.keys, 'a parked dialog does not count');
-    // It opens without any focus change.
     parked.removeAttribute('aria-hidden');
     await pause();
-    assert.ok(!section.dataset.keys, 'a presented modal: no chips');
     await ui.key('Escape', {}, doc.activeElement);
-    assert.deepEqual(c.decisions, []);
+    assert.deepEqual(c.decisions, [], 'a presented modal takes the keys');
     dialog.setAttribute('aria-modal', 'false');
     await pause();
-    assert.ok(section.dataset.keys, 'closed again: chips back');
     // A modal layer mounted and removed with no attribute change or focus move.
     const portal = doc.createElement('div');
     const modal = doc.createElement('section');
@@ -1893,28 +2227,16 @@ test('an open modal dialog takes the keys and the chips away; a parked one does 
     portal.append(modal);
     doc.body.append(portal);
     await pause();
-    assert.ok(!section.dataset.keys, 'a mounted modal layer: no chips');
+    await ui.key('Escape', {}, doc.activeElement);
+    assert.deepEqual(c.decisions, [], 'a mounted modal layer takes them too');
     portal.remove();
+    dialog.setAttribute('aria-modal', 'true');
+    parked.setAttribute('aria-hidden', 'true');
     await pause();
-    assert.ok(section.dataset.keys, 'the layer removed: chips back');
+    await ui.key('Escape', {}, doc.activeElement);
+    assert.deepEqual(c.decisions, [{ approved: false }], 'a parked dialog does not count');
   } finally {
     dialog.parentElement?.remove();
-    await ui.done();
-  }
-});
-
-test('a card mounting while the window is blurred shows no chips until the window has focus', async () => {
-  const doc = dom.window.document;
-  windowHasFocus = false;
-  const ui = await mount(card({ ...comment, id: 'wb1' }).element);
-  try {
-    await act(async () => settle());
-    const section = doc.querySelector('.approval-prompt');
-    assert.ok(!section.dataset.keys);
-    await setWindowFocus(true);
-    assert.ok(section.dataset.keys);
-  } finally {
-    windowHasFocus = true;
     await ui.done();
   }
 });
@@ -1934,31 +2256,47 @@ test('a settling card takes no Enter from the pane either', async () => {
   }
 });
 
-test('the composer keeps Enter: a draft there turns the keys and chips off', async () => {
+test('the buttons read the same whether or not the composer has the caret', async () => {
   const doc = dom.window.document;
   const { row, input } = composerRow(doc);
-  const stray = strayElement(doc.querySelector('.conversation'));
+  const c = card({ ...comment, id: 'sf1' });
+  const ui = await mount(c.element);
+  const read = () => [0, 1, 2].map((index) => ui.row(index).textContent);
+  try {
+    await settle();
+    await focusOn(ui.row(2));
+    const unfocused = read();
+    assert.deepEqual(unfocused, ['Deny', 'Always allow', 'Allow just once'], 'only the labels show');
+    await focusOn(input);
+    assert.equal(doc.activeElement, input);
+    assert.deepEqual(read(), unfocused, 'the composer taking the caret changes nothing on the card');
+    await blurAll();
+    assert.deepEqual(read(), unfocused, 'nor does it letting go');
+  } finally {
+    await ui.done();
+    row.remove();
+  }
+});
+
+test('the composer keeps Enter: a draft there turns the keys off', async () => {
+  const doc = dom.window.document;
+  const { row, input } = composerRow(doc);
   const c = card({ ...comment, id: 'sc1' });
   const ui = await mount(c.element);
   try {
     await settle();
-    const section = doc.querySelector('.approval-prompt');
-    await focusOn(stray);
-    assert.ok(section.dataset.keys);
     input.value = 'half a thought';
     await focusOn(input);
-    assert.ok(!section.dataset.keys, 'no chips in the composer');
     await ui.key('Enter', {}, input);
     await ui.key('Escape', {}, input);
     assert.deepEqual(c.decisions, []);
   } finally {
     await ui.done();
     row.remove();
-    stray.remove();
   }
 });
 
-test('focus in another pane gives this pane no key and no chips', async () => {
+test('focus in another pane gives this pane no key', async () => {
   const doc = dom.window.document;
   const paneA = doc.createElement('section');
   paneA.className = 'pane-leaf conversation';
@@ -1969,15 +2307,13 @@ test('focus in another pane gives this pane no key and no chips', async () => {
   try {
     await settle();
     await focusOn(elsewhere);
-    assert.ok(!doc.querySelector('.approval-prompt').dataset.keys);
     await ui.key('Enter', {}, elsewhere);
     await ui.key('Escape', {}, elsewhere);
     assert.deepEqual(c.decisions, []);
     const sidebar = strayElement(doc.body);
     await focusOn(sidebar);
-    assert.ok(!doc.querySelector('.approval-prompt').dataset.keys, 'nor with focus outside every pane');
     await ui.key('Escape', {}, sidebar);
-    assert.deepEqual(c.decisions, []);
+    assert.deepEqual(c.decisions, [], 'nor with focus outside every pane');
     sidebar.remove();
   } finally {
     await ui.done();
@@ -2014,7 +2350,7 @@ test('Enter never allows a payment from the pane; Esc still denies it', async ()
   }
 });
 
-test('two undecided cards in one pane: one key makes one decision, by the newest card, and only it shows chips', async () => {
+test('two undecided cards in one pane: one key makes one decision, by the newest card', async () => {
   const doc = dom.window.document;
   const stray = strayElement(doc.querySelector('.conversation'));
   const first = card({ ...comment, id: 'tw1' });
@@ -2023,9 +2359,6 @@ test('two undecided cards in one pane: one key makes one decision, by the newest
   try {
     await settle();
     await focusOn(stray);
-    const [one, two] = doc.querySelectorAll('.approval-prompt');
-    assert.ok(!one.dataset.keys, 'the older card shows no chips');
-    assert.ok(two.dataset.keys, 'the newest card shows them');
     await ui.key('Enter', {}, stray);
     assert.equal(first.decisions.length + second.decisions.length, 1, 'one decision from one key');
     assert.deepEqual(second.decisions, [{ approved: true }]);
@@ -2101,7 +2434,7 @@ function composerRow(doc) {
   return { row, input };
 }
 
-test('desktop: a card arriving while the composer is empty takes focus (chips show, keys answer) and gives it back once decided', async () => {
+test('desktop: a card arriving while the composer is empty takes focus (keys answer) and gives it back once decided', async () => {
   const doc = dom.window.document;
   const { row, input } = composerRow(doc);
   try {
@@ -2109,12 +2442,8 @@ test('desktop: a card arriving while the composer is empty takes focus (chips sh
     const c = card({ ...comment, id: 'df1' });
     const ui = await mount(c.element);
     try {
-      const section = doc.querySelector('.approval-prompt');
       assert.equal(doc.activeElement, ui.button('Allow just once'), 'the empty composer let go; the allow has focus');
-      assert.ok(!section.dataset.keys, 'still settling: no chips yet');
-      assert.ok(ui.row(0).querySelector('.approval-kbd'), 'the Esc chip is there');
       await act(async () => settle());
-      assert.ok(section.dataset.keys, 'focus is inside the card, so the Enter / Esc chips are shown');
       await ui.key('Escape');
       assert.deepEqual(c.decisions, [{ approved: false }], 'Esc answers the card');
     } finally {
@@ -2185,7 +2514,6 @@ test('desktop: a composer holding a draft keeps focus and the card answers no ke
     const ui = await mount(c.element);
     try {
       assert.equal(doc.activeElement, input, 'the draft keeps the caret');
-      assert.ok(!doc.querySelector('.approval-prompt').dataset.keys, 'chips stay hidden');
       await settle();
       await ui.key('Escape', {}, input);
       assert.deepEqual(c.decisions, []);
@@ -2215,7 +2543,9 @@ test('desktop: a card in another pane leaves the focused empty composer of the t
     const ui = await mount(c.element);
     try {
       assert.equal(doc.activeElement, input, 'pane A keeps the caret');
-      assert.ok(!doc.querySelector('.approval-prompt').dataset.keys, 'the chips stay hidden');
+      await settle();
+      await ui.key('Escape', {}, input);
+      assert.deepEqual(c.decisions, [], 'the card answers no key from there');
     } finally {
       await ui.done();
     }
@@ -2225,7 +2555,7 @@ test('desktop: a card in another pane leaves the focused empty composer of the t
   }
 });
 
-test('a press on the card body does not pull focus to the composer (which hid the chips right after the click)', async () => {
+test('a press on the card body does not pull focus to the composer (which took the keys right after the click)', async () => {
   const { shouldFocusSurfaceInput } = await import('./surface-input-focus.ts');
   const doc = dom.window.document;
   const ui = await mount(card({ ...comment, id: 'fl1' }).element);
@@ -2239,10 +2569,10 @@ test('a press on the card body does not pull focus to the composer (which hid th
   }
 });
 
-test('the requester chip names the connector, not the raw tool id (kept as the tooltip)', async () => {
+test("the plate's header names the connector, not the raw tool id (kept as the tooltip)", async () => {
   let ui = await mount(card({ ...comment, id: 'cn1', name: 'mcp__gmail__send_email' }).element);
   try {
-    const service = ui.doc.querySelector('.approval-service');
+    const service = ui.doc.querySelector('.approval-plate-title');
     assert.equal(service.textContent, 'Gmail');
     assert.equal(service.title, 'mcp__gmail__send_email');
   } finally {
@@ -2250,19 +2580,19 @@ test('the requester chip names the connector, not the raw tool id (kept as the t
   }
   ui = await mount(card({ ...comment, id: 'cn2', name: 'mcp__gmail-2__send_email' }).element);
   try {
-    assert.equal(ui.doc.querySelector('.approval-service').textContent, 'Gmail');
+    assert.equal(ui.doc.querySelector('.approval-plate-title').textContent, 'Gmail');
   } finally {
     await ui.done();
   }
   ui = await mount(card({ ...comment, id: 'cn3', name: 'mcp__shop__checkout' }).element);
   try {
-    assert.equal(ui.doc.querySelector('.approval-service').textContent, 'shop');
+    assert.equal(ui.doc.querySelector('.approval-plate-title').textContent, 'shop');
   } finally {
     await ui.done();
   }
 });
 
-test("an external agent's untitled call is worded on the card, named by the agent, and can be allowed for the conversation", async () => {
+test("an external agent's untitled call is named by the agent on the plate and can be allowed for the conversation", async () => {
   // mixdog-acp turn.rs: no title, so no reason; the agent and `untitled` are the card's to word.
   const request = {
     id: 'acp1',
@@ -2274,16 +2604,26 @@ test("an external agent's untitled call is worded on the card, named by the agen
     untitled: true,
     remember: ['session'],
   };
-  const ui = await mount(card(request).element);
+  const c = card(request);
+  const ui = await mount(c.element);
   try {
-    assert.equal(ui.doc.querySelector('.approval-text').textContent, 'Antigravity asks to run a tool');
+    // The command is the row; the header already says who runs it.
+    assert.equal(ui.doc.querySelector('.approval-text'), null);
     assert.equal(ui.doc.querySelector('.approval-detail').textContent, 'npm test');
-    const service = ui.doc.querySelector('.approval-service');
+    const service = ui.doc.querySelector('.approval-plate-title');
     assert.equal(service.textContent, 'Antigravity');
     assert.equal(service.title, 'antigravity_execute');
-    assert.ok(ui.rows().includes('Allow for this conversation'));
+    await ui.click(ui.button('Always allow'));
+    assert.deepEqual(c.decisions, [{ approved: true, remember: 'session' }]);
   } finally {
     await ui.done();
+  }
+  // Without a command, the card's own sentence is the row.
+  const bare = await mount(card({ ...request, id: 'acp2', args: undefined }).element);
+  try {
+    assert.equal(bare.doc.querySelector('.approval-text').textContent, 'Antigravity asks to run a tool');
+  } finally {
+    await bare.done();
   }
 });
 
@@ -2303,7 +2643,9 @@ test("an external agent's lasting-only call omits Allow just once, disables bare
   assert.equal(approvalEnterAllowsOnce(request), false);
   const ui = await mount(card(request).element);
   try {
-    assert.deepEqual(ui.rows(), ['Deny', 'Always allow']);
+    assert.deepEqual(ui.rows(), ['Deny', 'Always allow', 'Allow just once']);
+    assert.equal(ui.button('Allow just once').disabled, true, 'shown, not offered');
+    assert.equal(ui.doc.activeElement, ui.button('Deny'), 'a lasting allow never takes the focus');
     const desc = ui.button('Always allow').title;
     assert.match(desc, /Antigravity/);
     assert.doesNotMatch(desc, /any agent/);
@@ -2409,8 +2751,8 @@ test("a sub-agent's request shown in the top-level chat names its chain, links i
     assert.equal(ui.doc.querySelector('.approval-chip').title, '사무관 › Worker');
     await ui.click(ui.doc.querySelector('.approval-who .approval-link'));
     assert.deepEqual(opened, ['sess_sub']);
-    assert.match(ui.button('Allow for this agent').title, /Post a comment from any tool won't ask again for github-watcher/);
-    await ui.click(ui.button('Allow for this agent'));
+    assert.match(ui.button('Always allow').title, /Post a comment from any tool won't ask again for github-watcher/);
+    await ui.click(ui.button('Always allow'));
     assert.deepEqual(c.decisions, [{ approved: true, remember: 'agent' }]);
   } finally {
     await ui.done();
@@ -2464,13 +2806,11 @@ test('a request of a session this chat handed work to: the amber target chip bes
   );
   try {
     // The task session asks as in its own pane: the Lead, not the bot of this chat.
-    assert.ok(ui.doc.querySelector('.approval-face .approval-lead-mark'));
     assert.deepEqual(
       [...ui.doc.querySelectorAll('.approval-who .approval-chip-name')].map((node) => node.textContent),
       ['Lead', 'Fix login']
     );
     const chip = ui.doc.querySelector('.approval-target-chip');
-    assert.equal(chip.querySelector('.approval-target-mark').textContent, '▣');
     assert.equal(chip.title, 'Fix login');
     await ui.click(ui.doc.querySelector('.approval-who .approval-link'));
     assert.deepEqual(opened, ['sess_task'], 'opened as any session');
@@ -2492,7 +2832,7 @@ test("in the handed-off task session's own pane there is no target chip and no l
   }
 });
 
-test("another bot's chat is named by that bot's face and name, once", async () => {
+test("another bot's chat is named by that bot's name, once", async () => {
   const botChat = {
     ...comment,
     id: 'h3',
@@ -2508,8 +2848,7 @@ test("another bot's chat is named by that bot's face and name, once", async () =
       [...ui.doc.querySelectorAll('.approval-who .approval-chip-name')].map((node) => node.textContent),
       ['github-watcher']
     );
-    assert.ok(ui.doc.querySelector('.approval-target-chip .approval-chip-face'));
-    assert.equal(ui.doc.querySelector('.approval-target-mark'), null);
+    assert.equal(ui.doc.querySelector('.approval-target-chip').title, 'github-watcher');
   } finally {
     await ui.done();
   }
@@ -2558,10 +2897,12 @@ test("a delegated request's chain label: tokens in this UI's language, nothing f
   assert.equal(approvalChainLabel(['Lead', 'Worker', 'Reviewer']), 'Lead › Worker › Reviewer');
   assert.equal(approvalChainLabel(['사무관']), '');
   assert.equal(approvalChainLabel(undefined), '');
-  // The card's once button, as the maintainer words it.
+  // The card's deny and once buttons, as the maintainer words them.
   const { readFileSync } = await import('node:fs');
   const locales = new URL('./locales/', import.meta.url);
-  assert.equal(JSON.parse(readFileSync(new URL('ko.json', locales), 'utf8'))['Allow just once'], '한 번만 허용');
+  const ko = JSON.parse(readFileSync(new URL('ko.json', locales), 'utf8'));
+  assert.equal(ko['Approval: Deny'], '거부');
+  assert.equal(ko['Allow just once'], '이번만 허용');
 });
 
 test('agent mode marks the question card and the approval card the same way', async () => {
@@ -2719,6 +3060,145 @@ test('unmounted ApprovalCard state (laterIds, controlReadyIds, loginStatuses) an
     );
     assert.ok(afterDelete.doc.querySelector('.approval-prompt'), 'heldSettled released on session delete');
     await afterDelete.done();
+  } finally {
+    dom.window.mixdogDesktop = previous;
+  }
+});
+
+test('sign-in (secret & login takeover) and browser hand-off cards render page title, favicon, and target-boxed snapshot on both desktop and phone paths', async () => {
+  const { desktopSessionState } = await import('../../../../packages/protocol-client/src/session-state.ts');
+  const previous = dom.window.mixdogDesktop;
+  const favicon = 'data:image/png;base64,iVBORw0KGgo=';
+  const snapshot = {
+    dataUrl: 'data:image/jpeg;base64,/9j/4AAQ',
+    width: 640,
+    height: 360,
+    targetBox: { x: 160, y: 90, width: 320, height: 36 },
+  };
+  const fold = { sessionId: 'sess-card', items: [], fields: {}, live: null, structureRevision: 0 };
+
+  const projectCard = (cardPayload) => {
+    const req = {
+      id: cardPayload.id,
+      method: 'item/tool/requestApproval',
+      params: {
+        threadId: 'sess-card',
+        requestedAt: Date.now(),
+        order: 0,
+        kind: cardPayload.kind,
+        card: cardPayload,
+      },
+    };
+    return desktopSessionState(fold, [req]).toolApproval;
+  };
+
+  try {
+    // 1. Secret sign-in card on desktop (secretEntry available) and phone (!secretEntry).
+    const secretCard = projectCard(
+      secretRequest('s-media', {
+        origin: 'https://auth.example.com',
+        form: 'login',
+        pageTitle: 'Sign in — Example',
+        favicon,
+        snapshot,
+      })
+    );
+    for (const isPhone of [false, true]) {
+      dom.window.mixdogDesktop = isPhone ? {} : { secretInput: async () => ({ ok: true }) };
+      const ui = await mount(card(secretCard).element);
+      try {
+        assert.equal(ui.doc.querySelector('.approval-plate-title')?.textContent, 'Sign in — Example');
+        assert.equal(ui.doc.querySelector('.approval-plate-address')?.textContent, 'auth.example.com');
+        assert.equal(ui.doc.querySelector('.approval-favicon')?.getAttribute('src'), favicon);
+        assert.equal(ui.doc.querySelector('.approval-page-snapshot img')?.getAttribute('src'), snapshot.dataUrl);
+        const box = ui.doc.querySelector('.approval-target-box');
+        assert.ok(box, `secret targetBox rendered (phone=${isPhone})`);
+        assert.equal(box.style.left, '25%');
+        assert.equal(box.style.top, '25%');
+        assert.equal(box.style.width, '50%');
+        assert.equal(box.style.height, '10%');
+      } finally {
+        await ui.done();
+      }
+    }
+
+    // 2. Login takeover card on desktop (local) and phone (data-login="remote").
+    const loginCard = projectCard({
+      ...loginTakeover('l-media'),
+      takeover: {
+        ...loginTakeover('l-media').takeover,
+        pageTitle: 'Account Sign In',
+        favicon,
+        snapshot,
+      },
+    });
+    for (const isPhone of [false, true]) {
+      dom.window.mixdogDesktop = isPhone
+        ? {}
+        : {
+            browserLoginOpen: async () => ({ state: 'open' }),
+            browserLoginStatus: async () => ({ state: 'idle' }),
+            takeoverReady: async () => true,
+          };
+      const ui = await mount(card(loginCard).element);
+      try {
+        if (isPhone) assert.equal(ui.doc.querySelector('.approval-prompt')?.dataset.login, 'remote');
+        assert.equal(ui.doc.querySelector('.approval-plate-title')?.textContent, 'Account Sign In');
+        assert.equal(ui.doc.querySelector('.approval-plate-address')?.textContent, 'accounts.example.com/login');
+        assert.equal(ui.doc.querySelector('.approval-favicon')?.getAttribute('src'), favicon);
+        assert.equal(ui.doc.querySelector('.approval-page-snapshot img')?.getAttribute('src'), snapshot.dataUrl);
+        assert.ok(ui.doc.querySelector('.approval-target-box'), `login targetBox rendered (phone=${isPhone})`);
+      } finally {
+        await ui.done();
+      }
+    }
+
+    // 3. Browser hand-off takeover card (with media and no-data fallback) on desktop and phone.
+    const takeoverCard = projectCard({
+      id: 't-media',
+      name: 'handoff_user',
+      kind: 'takeover',
+      sessionId: 'sess-card',
+      takeover: {
+        surface: 'browser',
+        instructions: 'Complete captcha',
+        url: 'https://shop.example.com/verify',
+        pageTitle: 'Verify Human',
+        favicon,
+        snapshot,
+      },
+    });
+    for (const isPhone of [false, true]) {
+      dom.window.mixdogDesktop = isPhone ? {} : { takeoverReady: async () => true };
+      const ui = await mount(card(takeoverCard).element);
+      try {
+        assert.equal(ui.doc.querySelector('.approval-plate-title')?.textContent, 'Verify Human');
+        assert.equal(ui.doc.querySelector('.approval-plate-address')?.textContent, 'shop.example.com/verify');
+        assert.equal(ui.doc.querySelector('.approval-favicon')?.getAttribute('src'), favicon);
+        assert.equal(ui.doc.querySelector('.approval-page-snapshot img')?.getAttribute('src'), snapshot.dataUrl);
+        assert.ok(ui.doc.querySelector('.approval-target-box'), `takeover targetBox rendered (phone=${isPhone})`);
+      } finally {
+        await ui.done();
+      }
+    }
+
+    // Missing media leaves slots in their existing no-data form.
+    dom.window.mixdogDesktop = {};
+    const bareTakeover = projectCard({
+      id: 't-bare',
+      name: 'handoff_user',
+      kind: 'takeover',
+      sessionId: 'sess-card',
+      takeover: { surface: 'browser', instructions: 'Complete captcha' },
+    });
+    const bareUi = await mount(card(bareTakeover).element);
+    try {
+      assert.equal(bareUi.doc.querySelector('.approval-plate-title')?.textContent, 'Browser');
+      assert.equal(bareUi.doc.querySelector('.approval-favicon'), null);
+      assert.equal(bareUi.doc.querySelector('.approval-visual'), null);
+    } finally {
+      await bareUi.done();
+    }
   } finally {
     dom.window.mixdogDesktop = previous;
   }

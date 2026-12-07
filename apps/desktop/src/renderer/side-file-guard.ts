@@ -47,6 +47,9 @@ export interface SideFileGuardDeps {
   openMainTab: OpenFileTab;
   /** Link preview setting; ON when absent. */
   linkPreview?(): boolean;
+  /** Single-tab mode: the pane whose side dock every file open goes to ('' or
+   *  absent: files open as main tabs). */
+  singleTabLeaf?(): string;
   now?(): number;
 }
 
@@ -98,10 +101,19 @@ export function createSideFileGuard(deps: SideFileGuardDeps) {
     } else closeFrom(0);
   };
 
+  /** A file open from anywhere (explorer, quick open, search, links): with a
+   *  single tab it goes to the pane's side dock, so the pane keeps showing its
+   *  conversation; else a main tab. */
+  const openFileTab: OpenFileTab = (project, rel, line, accessToken, preview, mode) => {
+    const leafId = deps.singleTabLeaf?.() ?? '';
+    if (leafId) openFileInSideDock(leafId, project, rel, line, accessToken, undefined, undefined, mode !== 'preview');
+    else openMainTab(project, rel, line, accessToken, preview, mode);
+  };
+
   /** A main tab for a file shown in a side dock takes the file over: the side
    *  editor closes first (confirming unsaved edits), so one model never has
    *  two editors. This is also what "Open in main tab" does. */
-  const openFileTab: OpenFileTab = (project, rel, line, accessToken, preview, mode) => {
+  const openMainTab: OpenFileTab = (project, rel, line, accessToken, preview, mode) => {
     const key = sideFileKey({ project, rel, accessToken });
     const holder = deps.sideFiles().find((entry) => sideFileKey(entry.file) === key && !entry.file.sidePreview);
     if (!holder) {
@@ -140,8 +152,19 @@ export function createSideFileGuard(deps: SideFileGuardDeps) {
       return;
     }
     // Another tab's in this pane counts as elsewhere: one file, one editor.
+    if (holder && deps.singleTabLeaf?.() && !deps.mainTabKeys().has(key)) {
+      // With a single tab no main tab takes it: shown in the dock that has it,
+      // or, held behind a tab the pane no longer shows, moved to this dock.
+      if (!holder.held) deps.dockOpenFile(holder.leafId, project, rel, line, accessToken, column || undefined, request);
+      else
+        whenSideFileSettled(holder.file, () => {
+          deps.dockCloseFile(holder.leafId, key);
+          dockOpen();
+        });
+      return;
+    }
     if (holder || deps.mainTabKeys().has(key)) {
-      openFileTab(project, rel, line, accessToken);
+      openMainTab(project, rel, line, accessToken);
       return;
     }
     const tabs = frontTabs(leafId);

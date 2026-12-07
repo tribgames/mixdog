@@ -21,18 +21,27 @@ export interface BrowserTabsControl {
   remoteTabsWatch(on: boolean): DesktopRemoteBrowserTab[];
 }
 
-export function createBrowserTabsReporter(connection: HostConnection, control: () => BrowserTabsControl) {
+export function createBrowserTabsReporter(connection: HostConnection, control: () => BrowserTabsControl | null) {
   const send = (tabs: DesktopRemoteBrowserTab[]): Promise<void> =>
     // The copy is what makes each tab a plain JSON object for the generated `JsonValue`.
     sendHostState(connection, { key: 'browserTabs', value: { tabs: tabs.map((tab) => ({ ...tab })) } });
+  let watching = false;
   return {
     /** The browser host's `publishRemoteTabs`. */
     publish: send,
     start(): void {
-      void send(control().remoteTabsWatch(true)).catch(() => undefined);
+      watching = true;
+      const loaded = control();
+      void send(loaded ? loaded.remoteTabsWatch(true) : []).catch(() => undefined);
+    },
+    /** Called once a lazily created browser host attaches while the host role is already claimed. */
+    sync(loaded: BrowserTabsControl): void {
+      if (!watching) return;
+      void send(loaded.remoteTabsWatch(true)).catch(() => undefined);
     },
     stop(): void {
-      control().remoteTabsWatch(false);
+      watching = false;
+      control()?.remoteTabsWatch(false);
     },
   };
 }

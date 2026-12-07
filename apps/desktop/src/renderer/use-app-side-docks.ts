@@ -29,6 +29,7 @@ import {
 import { paneDockGroupsFor, paneRightGroupsFor } from './routines-tile';
 import { useStableEvent } from './use-stable-event';
 import { allowVisualizeReveal, suppressVisualizeReveal } from './visualize-store';
+import { clearTerminalFocusRequest, requestTerminalFocus } from './terminal-command-request';
 import type { usePaneWorkspace } from './pane-workspace-state';
 import type { useSessionPaneSurfaces } from './use-session-pane-surfaces';
 
@@ -130,15 +131,12 @@ export function useAppSideDocks({ paneWorkspace, sessionSurfaces, applySidebarOp
     leafIds: paneWorkspace.leaves.map((leaf) => leaf.id),
     groups: paneDockGroupsFor(workbenchSideLayout.layout.right),
     sessionOf: ownerOfLeaf,
-    // Owned dock state follows its tab; read only once the layout is
-    // restored, so a placeholder pane list never releases it.
-    paneSessions: paneWorkspace.restorePending
-      ? undefined
-      : Object.fromEntries(paneWorkspace.leaves.map((leaf) => [leaf.id, paneTabOwners(leaf.tabs)])),
+    // Owned dock state follows its tab.
+    paneSessions: Object.fromEntries(paneWorkspace.leaves.map((leaf) => [leaf.id, paneTabOwners(leaf.tabs)])),
   });
   const { surfacesMigrated, migrateLegacyTerminals } = sessionSurfaces;
   useEffect(() => {
-    if (surfacesMigrated || paneWorkspace.restorePending) return;
+    if (surfacesMigrated) return;
     const owners = paneWorkspace.leaves.map((leaf) => {
       const selection = paneActiveSelection(leaf);
       return { leafId: leaf.id, sessionId: selection?.kind === 'session' ? selection.id : null };
@@ -182,7 +180,10 @@ export function useAppSideDocks({ paneWorkspace, sessionSurfaces, applySidebarOp
   ) => {
     if ((entry.surface === 'browser' || entry.surface === 'terminal') && sessionId) {
       if (entry.surface === 'browser') dismissBrowserSurface(sessionId);
-      else setSessionSideSurface(sessionId, null);
+      else {
+        clearTerminalFocusRequest(sessionId);
+        setSessionSideSurface(sessionId, null);
+      }
     }
     if (entry.diff?.source === 'session' && sessionId) {
       setSessionDiff(sessionId, null);
@@ -227,6 +228,7 @@ export function useAppSideDocks({ paneWorkspace, sessionSurfaces, applySidebarOp
       return;
     }
     if (sessionId && selectedSurface === null && (rawEntry.surface === 'browser' || rawEntry.surface === 'terminal')) {
+      if (rawEntry.surface === 'terminal') requestTerminalFocus(sessionId);
       setSessionSideSurface(sessionId, rawEntry.surface);
       paneSideDocks.setOpen(leafId, true);
       return;

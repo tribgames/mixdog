@@ -45,6 +45,13 @@ export type ComposerAttachment = {
    *  still gets `data`. */
   originalRef?: string;
   originalMimeType?: string;
+  /** In-flight upload of a browser-resized image's original bytes; settles into
+   *  `originalRef` (or reports an error) off the chip's path. In memory only. */
+  pendingOriginal?: Promise<{
+    originalRef?: string;
+    originalMimeType?: string;
+    error?: string;
+  }>;
   /** Chip-only attachments keep their bracket token out of the editor text;
    * the token is appended internally at send time so daemon expansion and
    * transcript folding still work. */
@@ -56,6 +63,9 @@ export type ComposerAttachment = {
   /** A PDF's page count as its page tree states it (0 when it could not be
    *  read there); only drives the pre-send size notice. */
   pageCount?: number;
+  /** In-flight async PDF page count; settles `pageCount` off the chip's path.
+   *  In memory only. */
+  pendingPageCount?: Promise<number>;
 };
 
 export type ComposerHistoryEntry = {

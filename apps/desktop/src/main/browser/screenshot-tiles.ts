@@ -1,7 +1,8 @@
 /** Hidden/offscreen compositors only paint the current viewport, even when CDP
  * allocates a document-sized image. Stitch actual viewport pixels, preserving
  * layout, emulation, zoom and the original scroll position. */
-import { nativeImage, type WebContents } from 'electron';
+import type { WebContents } from 'electron';
+import { isRealNativeImage, resizeBitmapOffThread } from '../capture-image-worker';
 import type { BrowserCdpPort } from './cdp';
 import { COMMAND_TIMEOUT_MS } from './host-types';
 import { browserRenderCheckpoint } from './render-checkpoint';
@@ -17,7 +18,7 @@ import {
   type BrowserScreenshotOptions,
   type BrowserScreenshotRect,
 } from './screenshot-policy';
-import { BrowserScreenshotRestoreError, captureViewportImage, encodeImage } from './screenshot-engines';
+import { BrowserScreenshotRestoreError, captureViewportImage, encodeRawBitmap } from './screenshot-engines';
 import type { EncodedBrowserScreenshot } from './screenshot-image';
 
 interface Viewport {
@@ -163,11 +164,25 @@ export async function captureTiledDocument(
         const piece = bandOutputRect(band, rect, output);
         if (piece.width < 1 || piece.height < 1) continue;
         const crop = bandImageCrop(offset, band, dipPerCss, area, size);
-        let source = image.crop(crop);
-        if (crop.width !== piece.width || crop.height !== piece.height) {
-          source = source.resize({ width: piece.width, height: piece.height, quality: 'best' });
+        let pixels: Buffer;
+        if (typeof image.toBitmap === 'function' && (crop.width !== piece.width || crop.height !== piece.height)) {
+          const resized = await resizeBitmapOffThread({
+            bitmap: image.toBitmap(),
+            width: size.width,
+            height: size.height,
+            crop,
+            resize: { width: piece.width, height: piece.height, kernel: 'lanczos3' },
+            transfer: isRealNativeImage(image),
+            signal,
+          });
+          pixels = resized.bitmap;
+        } else {
+          let source = image.crop(crop);
+          if (crop.width !== piece.width || crop.height !== piece.height) {
+            source = source.resize({ width: piece.width, height: piece.height, quality: 'best' });
+          }
+          pixels = source.toBitmap();
         }
-        const pixels = source.toBitmap();
         for (let row = 0; row < piece.height; row++) {
           pixels.copy(
             bitmap,
@@ -179,7 +194,7 @@ export async function captureTiledDocument(
       }
     }
     const { width, height, scale } = output;
-    const result = encodeImage(nativeImage.createFromBitmap(bitmap, { width, height }), options);
+    const result = await encodeRawBitmap(bitmap, width, height, options, signal, true);
     if (!result) throw new Error('full-page capture exceeded the image budget');
     return scale < 1 ? { ...result, scaledFrom: { ...native, scale } } : result;
   };
@@ -240,7 +255,7 @@ export async function captureTiledDocument(
         }
       }
     }
-    const result = encodeImage(nativeImage.createFromBitmap(bitmap, { width, height }), options);
+    const result = await encodeRawBitmap(bitmap, width, height, options, signal, true);
     if (!result) throw new Error('full-page capture exceeded the image budget');
     return result;
   } catch (error) {

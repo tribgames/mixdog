@@ -1396,6 +1396,110 @@ html[data-mixdog-mobile-tabs] .editor-call-hierarchy-row {
   overflow: hidden;
   background: var(--mx-terminal-bg);
 }
+/* Find in terminal (Ctrl+F): one row floating at the terminal's top right. */
+.dock-terminal-surface:has(> :is(.terminal-find, .terminal-link-hint)) {
+  position: relative;
+}
+/* How a hovered link opens, just above the pointer. */
+.terminal-link-hint {
+  position: absolute;
+  z-index: 6;
+  transform: translate(-8px, calc(-100% - 10px));
+  padding: 4px 8px;
+  border: 1px solid var(--mx-border);
+  border-radius: 6px;
+  background: var(--mx-bg-base);
+  box-shadow: var(--mx-popup-shadow);
+  color: var(--mx-text);
+  font-size: 12px;
+  line-height: 16px;
+  white-space: nowrap;
+  pointer-events: none;
+}
+.terminal-find {
+  position: absolute;
+  top: 6px;
+  right: 10px;
+  z-index: 4;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: 40px;
+  padding: 0 4px 0 6px;
+  border: 1px solid var(--mx-border);
+  border-radius: 10px;
+  background: var(--mx-bg-base);
+  box-shadow: var(--mx-popup-shadow);
+}
+.terminal-find-input {
+  width: 150px;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--mx-border-muted);
+  border-radius: 6px;
+  background: var(--mx-bg-layer-1);
+  color: var(--mx-text);
+  font: 13px / 20px var(--mx-font-mono);
+  outline: none;
+}
+.terminal-find-input::placeholder {
+  font-family: var(--mx-font-sans);
+}
+.terminal-find-input:focus {
+  border-color: var(--mx-accent);
+}
+.terminal-find.is-none .terminal-find-input {
+  border-color: var(--mx-danger);
+}
+.terminal-find-count {
+  min-width: 76px;
+  padding: 0 6px;
+  color: var(--mx-text-muted);
+  font-size: 12px;
+  line-height: 16px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.terminal-find.is-none .terminal-find-count {
+  color: var(--mx-danger);
+}
+.terminal-find-button {
+  width: 28px;
+  height: 28px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--mx-text-muted);
+  font: 500 12px / 1 var(--mx-font-mono);
+  cursor: pointer;
+}
+.terminal-find-button:hover:not(:disabled) {
+  color: var(--mx-text);
+  background: var(--mx-hover);
+}
+.terminal-find-button[aria-pressed="true"] {
+  color: var(--mx-text);
+  background: var(--mx-pressed);
+  box-shadow: inset 0 0 0 1px var(--mx-border-strong);
+}
+.terminal-find-button:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+.terminal-find-button:focus-visible {
+  outline: 2px solid var(--mx-focus);
+  outline-offset: -2px;
+}
+.terminal-find-separator {
+  width: 1px;
+  height: 16px;
+  margin: 0 3px;
+  background: var(--mx-border-muted);
+}
 /* Multi-tab session terminal: the browser tab strip above one panel per tab. */
 .session-terminal-tabs {
   display: flex;

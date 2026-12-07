@@ -14,6 +14,7 @@ import type {
   DesktopCapabilityReadRequest,
   DesktopCapabilityReadResult,
   DesktopCapabilityResult,
+  DesktopShellJobOutput,
   SessionSnapshot,
 } from '../contract';
 import type { DesktopSectionsSnapshot } from '../contract-sections';
@@ -80,6 +81,10 @@ export const DESKTOP_OVERRIDES: Readonly<Record<string, Override>> = {
     method: 'thread/queue/delete',
     params: defined({ queuedId: selectedId, currentText, restore: true }, threadId),
   }),
+  prioritizeQueued: ([queuedId, expectedTurnId], { threadId }) => ({
+    method: 'turn/steer',
+    params: defined({ queuedId, expectedTurnId }, threadId),
+  }),
   getSessionReviewDiff: (_args, { threadId }) => ({
     method: 'review/diff/get',
     params: defined({ scope: 'session' }, threadId),
@@ -132,6 +137,7 @@ export const DESKTOP_OVERRIDE_THREAD_SOURCE: Readonly<Record<string, string>> = 
   setBotOrder: 'session',
   setAgentRoute: 'session',
   restoreQueued: 'session',
+  prioritizeQueued: 'session',
   getSessionReviewDiff: 'session',
   getSessionReviewFilePatch: 'session',
   getTurnReviewDiff: 'session',
@@ -175,6 +181,13 @@ export interface CapabilityLane {
   /** `thread/backgroundTerminals/terminate` | `release`, answered as the host did: a failed call is `{stopped|released: false, error}`. */
   stopShellJob(sessionId: string, taskId: string): Promise<ShellJobResult>;
   releaseShellJob(sessionId: string, taskId: string): Promise<{ released: boolean; error?: string }>;
+  /** `thread/backgroundTerminals/output`: reads visible combined output from `offset` with optional long-poll `waitMs`. */
+  readShellJobOutput(
+    sessionId: string,
+    taskId: string,
+    offset?: number,
+    waitMs?: number
+  ): Promise<ShellJobOutputResult>;
   /** The config key `quotaAutoResume` (desktop-services.md A2/D1): read from the `config` section, written with
    *  `config/value/write`; on unless it is `false`. */
   getQuotaAutoResume(): Promise<boolean>;
@@ -192,6 +205,8 @@ export interface ShellJobResult {
   error?: string;
 }
 
+type ShellJobOutputResult = DesktopShellJobOutput;
+
 /** The capabilities that name their session as an argument and that Node answers, for a session that is not there, with
  *  `session is not the active session` (`session-api/lifecycle.mjs`, `quota-resume.mjs` `requireAddressed`); the core
  *  answers `threadNotFound`. */
@@ -200,6 +215,10 @@ const ADDRESSED_SESSION_CAPABILITIES: ReadonlySet<string> = new Set([
   'scheduleQuotaResume',
   'cancelQuotaResume',
 ]);
+
+/** Capabilities whose callers use only `value` (never a session snapshot), so
+ *  reading the control thread's state afterwards would be pure wasted work. */
+export const VALUE_ONLY_CAPABILITIES: ReadonlySet<string> = new Set(['resizeImage', 'stageAttachmentOriginal']);
 
 const hasRpcReason = (error: unknown, ...reasons: string[]): boolean => {
   const detail = (error as { detail?: { kind?: unknown; data?: { reason?: unknown } } } | null)?.detail;
@@ -424,7 +443,9 @@ export function createCapabilityLane({ protocol }: { protocol: CapabilityProtoco
   ): Promise<{ value: T } | DesktopCapabilityResult<T>> {
     try {
       const value = (await send(capability, args, sessionId)) as T;
-      return withState ? { value, snapshot: await stateOf(sessionId ?? (await controlThread())) } : { value };
+      return withState && !VALUE_ONLY_CAPABILITIES.has(capability)
+        ? { value, snapshot: await stateOf(sessionId ?? (await controlThread())) }
+        : { value };
     } catch (error) {
       // Node sent a call naming its session to that session (`session-host-lifecycle.ts` `invokeCapability` -> the daemon's
       // `session-action.mjs`), which answers a session it does not have with its own text; the core answers `threadNotFound`.
@@ -484,6 +505,39 @@ export function createCapabilityLane({ protocol }: { protocol: CapabilityProtoco
         };
       } catch (error) {
         return { released: false, error: failureMessage(error) };
+      }
+    },
+    async readShellJobOutput(sessionId, taskId, offset, waitMs) {
+      const id = sessionIdOf(sessionId);
+      const at = typeof offset === 'number' && Number.isFinite(offset) && offset >= 0 ? Math.floor(offset) : undefined;
+      const params: Record<string, unknown> = { threadId: id, taskId };
+      if (at !== undefined) params.offset = at;
+      if (typeof waitMs === 'number' && Number.isFinite(waitMs) && waitMs > 0) params.waitMs = Math.floor(waitMs);
+      try {
+        const result = ((await request('thread/backgroundTerminals/output', params)) ?? {}) as Record<string, unknown>;
+        return {
+          found: result.found === true,
+          running: result.running === true,
+          status: typeof result.status === 'string' ? result.status : '',
+          exitCode: typeof result.exitCode === 'number' ? result.exitCode : null,
+          text: typeof result.text === 'string' ? result.text : '',
+          offset: typeof result.offset === 'number' ? result.offset : 0,
+          nextOffset: typeof result.nextOffset === 'number' ? result.nextOffset : 0,
+          truncated: result.truncated === true,
+        };
+      } catch (error) {
+        const fallbackOffset = at ?? 0;
+        return {
+          found: false,
+          running: false,
+          status: '',
+          exitCode: null,
+          text: '',
+          offset: fallbackOffset,
+          nextOffset: fallbackOffset,
+          truncated: false,
+          error: failureMessage(error),
+        };
       }
     },
     async resolveToolApproval(sessionId, id, decision) {

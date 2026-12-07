@@ -91,7 +91,8 @@ export function SideChipStrip({
  *  cursor, language, view toggle) lives in the second row, not here. */
 export function sideFileActions(
   chrome: SideFileChrome | null,
-  onOpenInMain: () => void,
+  /** Absent with a single tab: the pane has no main tab for the file. */
+  onOpenInMain: (() => void) | undefined,
   onKeepOpen?: () => void
 ): DockAction[] {
   const actions: DockAction[] = [];
@@ -141,7 +142,9 @@ export function sideFileActions(
   } else if (chrome?.copyPath) {
     actions.push({ id: 'copy-path', label: t('Copy path'), icon: FolderOpen, onSelect: chrome.copyPath });
   }
-  actions.push({ id: 'open-main', label: t('Open in main tab'), icon: PanelTop, onSelect: onOpenInMain });
+  if (onOpenInMain) {
+    actions.push({ id: 'open-main', label: t('Open in main tab'), icon: PanelTop, onSelect: onOpenInMain });
+  }
   if (chrome?.format) {
     actions.push({ id: 'format', label: t('Format Document'), onSelect: chrome.format });
   }
@@ -235,7 +238,7 @@ export function SideFileStrip({
   onSelect(fileKey: string): void;
   onCloseTab(fileKey: string): void;
   onKeep(fileKey: string): void;
-  onOpenInMain(): void;
+  onOpenInMain?(): void;
   onClose(): void;
 }) {
   const [menu, setMenu] = useState<{ key: string; x: number; y: number } | null>(null);

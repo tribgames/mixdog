@@ -9,12 +9,14 @@ export async function mutateRef<T>(
   operation: (ref: string) => Promise<T>,
   editable = false
 ): Promise<T> {
-  const { guest, signal, refRecovery, services } = context;
+  const { guest, command, signal, refRecovery, services, approvedElementKey } = context;
+  const expectedKey =
+    approvedElementKey && (!Array.isArray(command.fields) || !command.fields.length) ? approvedElementKey : undefined;
   const ref = await services.reply.withRefRecovery(
     guest,
     refRecovery,
     sourceRef,
-    (candidate) => services.refActions.prepareRef(guest, candidate, signal, editable),
+    (candidate) => services.refActions.prepareRef(guest, candidate, signal, editable, expectedKey),
     signal
   );
   throwIfBrowserCancelled(signal);

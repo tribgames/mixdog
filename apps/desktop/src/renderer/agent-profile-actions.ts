@@ -11,10 +11,9 @@ import { publishMixyStatus } from './mixy-identity';
 import type { AgentContact } from './agent-contacts-model';
 import { forgetAgentAvatarImages } from './agent-avatar-image-cache';
 import { forgetArchivedBotIdentity } from './archived-bot-identity';
-import { errorMessageText } from './ErrorNotice';
 import { t } from './i18n';
 import { notificationMenuItems } from './notification-controls';
-import { showDesktopToast } from './notifications';
+import { showDesktopToast, showLocalizedErrorToast } from './notifications';
 import type { ScmContextMenuItem } from './ScmContextMenu';
 import { setBotHiddenInSidebar, sidebarHiddenBots } from './sidebar-hidden-bots-store';
 import { invalidateSidebarReferenceForMutation } from './sidebar-reference-cache';
@@ -40,7 +39,7 @@ export async function setAgentOn(deps: AgentActionDeps, agentId: string, on: boo
     invalidateSidebarReferenceForMutation('setAgentRoute');
     return true;
   } catch (reason) {
-    showDesktopToast(errorMessageText(reason), 'error', { scope: `agent:toggle:${agentId}` });
+    showLocalizedErrorToast(reason, { scope: `agent:toggle:${agentId}` });
     return false;
   }
 }
@@ -72,7 +71,7 @@ export async function resetConversation(
     );
     return true;
   } catch (reason) {
-    showDesktopToast(errorMessageText(reason), 'error', { scope });
+    showLocalizedErrorToast(reason, { scope });
     return false;
   }
 }
@@ -100,7 +99,7 @@ export async function deleteAgent(deps: AgentActionDeps, agentId: string, name: 
     showDesktopToast(t('Deleted bot "{{id}}".', { id: name }), 'success');
     return true;
   } catch (reason) {
-    showDesktopToast(errorMessageText(reason), 'error', { scope: `agent:delete:${agentId}` });
+    showLocalizedErrorToast(reason, { scope: `agent:delete:${agentId}` });
     return false;
   }
 }
@@ -118,7 +117,7 @@ export async function restoreAgent(deps: AgentActionDeps, agentId: string, name:
     showDesktopToast(t('Restored bot "{{name}}". Its routines are back as they were.', { name }), 'success');
     return true;
   } catch (reason) {
-    showDesktopToast(errorMessageText(reason), 'error', { scope: `agent:restore:${agentId}` });
+    showLocalizedErrorToast(reason, { scope: `agent:restore:${agentId}` });
     return false;
   }
 }
@@ -169,7 +168,7 @@ async function renameAgent(deps: AgentActionDeps, agentId: string, currentName: 
     }
     return true;
   } catch (reason) {
-    showDesktopToast(errorMessageText(reason), 'error', { scope: `agent:rename:${agentId}` });
+    showLocalizedErrorToast(reason, { scope: `agent:rename:${agentId}` });
     return false;
   }
 }
@@ -183,7 +182,7 @@ async function renameRoom(roomId: string, currentName: string): Promise<boolean>
     await window.mixdogDesktop?.agentRoomAction?.('update', [roomId, { name }]);
     return true;
   } catch (reason) {
-    showDesktopToast(errorMessageText(reason), 'error', { scope: `room:rename:${roomId}` });
+    showLocalizedErrorToast(reason, { scope: `room:rename:${roomId}` });
     return false;
   }
 }
@@ -206,7 +205,7 @@ export async function renameLeadSession(
     await rename(sessionId, title);
     return true;
   } catch (reason) {
-    showDesktopToast(errorMessageText(reason), 'error', { scope: `session:rename:${sessionId}` });
+    showLocalizedErrorToast(reason, { scope: `session:rename:${sessionId}` });
     return false;
   }
 }
@@ -233,7 +232,7 @@ export function agentRoomMenuItems(
   const act = (action: 'leave' | 'remove') =>
     Promise.resolve(window.mixdogDesktop?.agentRoomAction?.(action, [room.id])).then(
       () => closeRoomTabs(room.id),
-      (reason) => showDesktopToast(errorMessageText(reason), 'error', { scope: `room:${action}:${room.id}` })
+      (reason) => showLocalizedErrorToast(reason, { scope: `room:${action}:${room.id}` })
     );
   const notify = notificationMenuItems({ kind: 'room', id: room.id }, { separated: true });
   return [

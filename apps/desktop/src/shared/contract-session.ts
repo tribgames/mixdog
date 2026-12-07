@@ -1,4 +1,31 @@
 // Session state, transcript, agent pool, goal, model and prompt types.
+import type {
+  PendingUndoPhase,
+  PendingUndoState,
+  ThreadUndoPreviewResponse,
+  ThreadUndoResponse,
+  TurnReviewErrorCode,
+  UndoAbandonReason,
+  UndoAttentionJob,
+  UndoAttentionReason,
+  UndoChoiceAvailability,
+  UndoChoiceReason,
+  UndoCutPosition,
+  UndoErrorCode,
+  UndoFileReason,
+  UndoIneligibleCode,
+  UndoFileState,
+  UndoLimitation,
+  UndoMode,
+  UndoNotCoveredScope,
+  UndoOutcome,
+  UndoPromptOffer,
+  UndoRefusal,
+  UndoStoppedWork,
+  UndoStoppedWorkItem,
+  UndoTurnFile,
+  UndoTurnFiles,
+} from '../../../../packages/protocol/src/index.ts';
 import type { DesktopNewTaskWorktree, DesktopSessionWorkspace } from './contract-worktree';
 
 /** How the last tool approval ended: answered from `device`, or with no device
@@ -44,6 +71,8 @@ export interface DesktopTranscriptItem extends Readonly<Record<string, unknown>>
   status?: string;
   label?: string;
   detail?: string;
+  code?: string;
+  params?: Readonly<Record<string, string>>;
   at?: number;
   model?: string;
   /** Actual route ID; model remains the human-readable transcript label. */
@@ -113,6 +142,7 @@ export type DesktopTranscriptMove =
       readonly first: string;
       readonly last: string;
       readonly end?: boolean;
+      readonly older?: boolean;
       readonly reader?: string;
     }
   | { readonly kind: 'at'; readonly position: string; readonly reader?: string };
@@ -121,6 +151,58 @@ export type DesktopTranscriptMove =
 export interface DesktopRewindTarget {
   position: string;
   text: string;
+}
+
+export type DesktopUndoMode = UndoMode;
+export type DesktopUndoFileState = UndoFileState;
+export type DesktopUndoFileReason = UndoFileReason;
+export type DesktopUndoTurnFile = UndoTurnFile;
+export type DesktopUndoTurnFiles = UndoTurnFiles;
+export type DesktopUndoStoppedWorkItem = UndoStoppedWorkItem;
+export type DesktopUndoStoppedWork = UndoStoppedWork;
+export type DesktopUndoLimitation = UndoLimitation;
+export type DesktopUndoNotCoveredScope = UndoNotCoveredScope;
+export type DesktopUndoChoiceReason = UndoChoiceReason;
+export type DesktopUndoChoiceAvailability = UndoChoiceAvailability;
+export type DesktopUndoPreview = ThreadUndoPreviewResponse;
+export type DesktopUndoOutcome = UndoOutcome;
+export type DesktopUndoAbandonReason = UndoAbandonReason;
+export type DesktopUndoAttentionReason = UndoAttentionReason;
+export type DesktopUndoAttentionJob = UndoAttentionJob;
+export type DesktopUndoRefusal = UndoRefusal;
+export type DesktopUndoCutPosition = UndoCutPosition;
+export type DesktopUndoErrorCode = UndoErrorCode;
+export type DesktopUndoIneligibleCode = UndoIneligibleCode;
+/** A refused undo request's closed cause, as the rejected Error's `detail`. */
+export type DesktopUndoErrorDetail =
+  | { kind: 'undoError'; reason: UndoErrorCode }
+  | { kind: 'undoIneligible'; reason: UndoIneligibleCode };
+/** Why the runtime refused a turn's undo or reapply (`turnReviewRefused`); a refusal's error carries it as its `code`. */
+export type DesktopTurnReviewErrorCode = TurnReviewErrorCode;
+export type DesktopUndoPromptOffer = UndoPromptOffer;
+export type DesktopUndoResult = ThreadUndoResponse;
+export type DesktopPendingUndoPhase = PendingUndoPhase;
+export type DesktopPendingUndoState = PendingUndoState;
+
+/** Files changed by hand after their turn that an undo restores anyway, each named: one changed later is never taken. */
+export type DesktopUndoForce = { forcePaths?: string[] };
+
+/** A fresh undo names what its preview showed; a retry of a pending one names only its operation. */
+export type DesktopUndoRequest =
+  | ({ position: string; previewToken: string; mode: DesktopUndoMode; opId?: string } & DesktopUndoForce)
+  | { opId: string; position?: undefined; previewToken?: undefined; mode?: undefined };
+
+/** `thread/undo` params for a request: a retry sends only its thread and operation. */
+export function undoParams(threadId: string, request: DesktopUndoRequest): Record<string, string | string[]> {
+  if (request.position === undefined) return { threadId, opId: request.opId };
+  return {
+    threadId,
+    position: request.position,
+    previewToken: request.previewToken,
+    mode: request.mode,
+    ...(request.opId ? { opId: request.opId } : {}),
+    ...(request.forcePaths?.length ? { forcePaths: request.forcePaths } : {}),
+  };
 }
 
 /** One active row from the merged child/Lead lifecycle pools. */
@@ -167,6 +249,10 @@ export interface DesktopAgentPoolRow extends Readonly<Record<string, unknown>> {
   /** The settle identity the core fixed and stored for this child's settled outcome; it never changes for that
    *  outcome. Null while the row works or is not settled; a Lead row carries none. */
   settledAt?: number | string | null;
+  /** The core delivered this settled outcome's result to the conversation. */
+  delivered?: true;
+  /** No completion notice for this settled outcome is pending, and none will ever be sent. */
+  undeliverable?: true;
   reapAt?: number | string | null;
   cwd: string | null;
   clientHostPid: number | null;
@@ -306,7 +392,13 @@ export interface DesktopSessionState extends Readonly<Record<string, unknown>> {
   todo?: DesktopTodoState | null;
   /** A quota-stopped turn waiting to resume itself at the provider's reset. */
   quotaResume?: DesktopQuotaResume | null;
-  progressHint?: { text?: string; tone?: string; percent?: number } | null;
+  progressHint?: {
+    text?: string;
+    tone?: string;
+    percent?: number;
+    processHandle?: string;
+    outputTail?: string;
+  } | null;
   /** The session object's own route (may differ from provider/model after a route change). */
   sessionProvider?: string | null;
   sessionModel?: string | null;
@@ -353,6 +445,11 @@ export interface DesktopSessionState extends Readonly<Record<string, unknown>> {
   /** A prompt cancelled from another device, to be handed back to the device
    *  that sent it (`ids` are that device's submission ids). */
   promptRestore?: { id: string; ids: string[]; text: string; device: string; at: number } | null;
+  /** In-flight or settled undo operation state and receipt (`thread/pendingUndo/updated`). */
+  pendingUndo?: DesktopPendingUndoState | null;
+  /** What an undo preview's token covers on the thread, as one opaque value (`thread/undoScope/updated`): a preview taken
+   *  under another value is stale. */
+  undoScope?: string;
   providerAccountChange?: { provider: string; accountId: string; at: number };
   /** The Lead's live workspace: execution root (`cwd`), worktree binding and
    *  revision. Null while the session never left its project folder. */
@@ -534,9 +631,10 @@ export interface DesktopModelOption {
   fastEfforts?: string[];
   fastPreferred: boolean;
   savedEffort?: string;
+  /** Core-resolved default effort for this model row (`null` when core sends no default effort, e.g. Gemini 2.5 budget-only). */
+  resolvedEffort?: string | null;
   savedFast?: boolean;
   savedEffortAuto?: boolean;
-  defaultEffort?: string;
   defaultFast?: boolean;
   /** Effort can change per turn without breaking the prompt cache, so the
    *  Auto effort switch applies to this model. */
@@ -582,6 +680,8 @@ export interface DesktopModelSelection {
   provider: string;
   model: string;
   effort?: string;
+  /** Core-resolved effective effort carried on read routes (`null` when core sends none); never written back. */
+  effectiveEffort?: string | null;
   fast?: boolean;
   /** Explicit per-route Auto reasoning choice (`true` = Auto, `false` = manual level). */
   effortAuto?: boolean;

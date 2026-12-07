@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 
+import { createBrowserAgentBridge } from './agent-bridge.ts';
 import { createBrowserBridgeForward, forwardBrowserCommand } from './bridge-forward.ts';
 
 function fakeCore(handlers) {
@@ -132,4 +133,60 @@ test('an unreachable core answers the runtime with its reason', async () => {
     forwardBrowserCommand(request, { action: 'read' }, new AbortController().signal),
     /core is not connected/
   );
+});
+
+test('createBrowserAgentBridge with forward routes loopback commands to the core and never invokes local execution', async () => {
+  const dataDirectory = mkdtempSync(join(tmpdir(), 'mixdog-agent-bridge-forward-'));
+  const core = fakeCore({
+    'browser/bridge/run': ({ command }) => ({ ok: true, value: { text: `core:${command.action}` } }),
+  });
+  let localExecuteCalls = 0;
+  const { promise: ready, resolve } = Promise.withResolvers();
+  const bridge = createBrowserAgentBridge({
+    forward: core.request,
+    dataDirectory,
+    chains: new Map(),
+    pendingReads: new Map(),
+    execute: async () => {
+      localExecuteCalls += 1;
+      throw new Error('local Electron approval path must not run when forwarded to core');
+    },
+    finishTurn: () => 0,
+    beginTurn: () => {},
+    secretFill: {
+      precheck: () => ({ text: 'ok' }),
+      fill: async () => ({ text: 'ok' }),
+    },
+    savedLogin: {
+      admit: () => ({}),
+      release: () => ({}),
+      check: () => ({}),
+      type: async () => ({}),
+      value: () => ({}),
+    },
+    handoffPage: async () => ({}),
+    visibleGuests: () => [],
+    lifecycle: { attachDebuggerEagerly() {}, destroyAllBackgroundPages() {} },
+    onDiagnostic: (event) => {
+      if (event === 'browser-bridge-ready') resolve();
+    },
+  });
+  try {
+    bridge.start();
+    await ready;
+    const response = await post(dataDirectory, {
+      action: 'click',
+      ref: 'r1',
+      session_id: 'sess_home_marketer',
+      turn_id: 1,
+    });
+    assert.deepEqual(await response.json(), { ok: true, value: { text: 'core:click' } });
+    assert.equal(localExecuteCalls, 0);
+    assert.equal(core.calls.length, 1);
+    assert.equal(core.calls[0].method, 'browser/bridge/run');
+    assert.equal(core.calls[0].params.command.action, 'click');
+  } finally {
+    await bridge.stop();
+    rmSync(dataDirectory, { recursive: true, force: true });
+  }
 });

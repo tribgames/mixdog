@@ -261,13 +261,6 @@ html[data-mixdog-mobile-tabs] .visualize-pane:has(> .browser-zoom-pill) > .visua
      color-scheme Chromium backs a light-scheme frame with an opaque canvas. */
   background: transparent;
 }
-/* Chromium's PDF viewer zooms by itself on Ctrl+wheel / Ctrl +/-/0, stacking
-   a second zoom on the pill's. While Ctrl/Cmd is held the document frame lets
-   the wheel through to the panel, whose zoom is the only one (visualize-zoom.ts;
-   main swallows the keys, host-zoom-input.ts). */
-.visualize-pane[data-zoom-modifier] .visualize-document-frame {
-  pointer-events: none;
-}
 .visualize-pane-content img,
 .visualize-pane-content video {
   max-width: 100%;
@@ -365,9 +358,33 @@ html[data-mixdog-mobile-tabs] .visualize-pane:has(> .browser-zoom-pill) > .visua
   font-size: 12px;
   border-bottom: 1px solid var(--mx-border);
 }
-.visualize-script-pane iframe {
+.visualize-script-pane iframe,
+.visualize-script-pane > .visualize-frame-stack {
   flex: 1;
   min-height: 0;
+}
+.visualize-resource-failures {
+  flex: 0 0 auto;
+  max-height: 35%;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-bottom: 1px solid var(--mx-border);
+  background: var(--mx-bg-base);
+}
+.visualize-resource-failures-title {
+  flex: 0 0 auto;
+  padding: 4px 10px 2px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--mx-danger, #d9534f);
+}
+.visualize-resource-failures > .visualize-problems {
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: none;
+  overflow-y: auto;
+  border-bottom: 0;
 }
 /* A remote PDF / Office pane: its pages as images, scrolled top to bottom. */
 .visualize-document-pages {

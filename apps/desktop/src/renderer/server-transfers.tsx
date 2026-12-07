@@ -112,14 +112,22 @@ function downloadApi(api: DesktopApi | undefined): ServerDownloadApi {
   return { serverDownloadBegin, serverDownloadStep, serverDownloadFinish, serverDownloadAbort };
 }
 
+interface ServerUploadCallbacks {
+  onUploaded?(file: File, entry: DesktopLocalPathEntry): void;
+  onSkipped?(file: File): void;
+  onError?(message: string, file?: File): void;
+}
+
 /** Uploads this PC's files into the server's staging folder for `scope`, one
  *  after another, until `signal` aborts: the file in flight is aborted on the
  *  server and the rest are not sent. A cancelled file is simply left out;
- *  failures come back as messages. */
+ *  failures come back as messages. `callbacks.onUploaded` fires as soon as each
+ *  file commits so callers can attach it without waiting for later files. */
 export async function uploadFilesToServer(
   files: readonly File[],
   scope: string,
-  signal: AbortSignal
+  signal: AbortSignal,
+  callbacks: ServerUploadCallbacks = {}
 ): Promise<{ uploaded: Map<File, DesktopLocalPathEntry>; errors: string[] }> {
   const uploaded = new Map<File, DesktopLocalPathEntry>();
   const errors: string[] = [];
@@ -127,29 +135,35 @@ export async function uploadFilesToServer(
   try {
     api = uploadApi(window.mixdogDesktop);
   } catch (error) {
-    return { uploaded, errors: [errorMessageText(error)] };
+    const message = errorMessageText(error);
+    callbacks.onError?.(message);
+    return { uploaded, errors: [message] };
   }
   for (const file of files) {
     if (signal.aborted) break;
     const name = file.name || t('Pasted file');
     const transfer = trackTransfer('upload', name, file.size);
+    let entry: DesktopLocalPathEntry | undefined;
     try {
-      uploaded.set(
-        file,
-        await uploadFileToServer(api, file, scope, {
-          signal: AbortSignal.any([transfer.signal, signal]),
-          onProgress: (sent, total) => transfer.progress(sent, total),
-        })
-      );
+      entry = await uploadFileToServer(api, file, scope, {
+        signal: AbortSignal.any([transfer.signal, signal]),
+        onProgress: (sent, total) => transfer.progress(sent, total),
+      });
+      uploaded.set(file, entry);
     } catch (error) {
       if (!(error instanceof ServerTransferCancelledError)) {
-        errors.push(
-          t('{{name}}: the upload to the server failed: {{error}}', { name, error: errorMessageText(error) })
-        );
+        const message = t('{{name}}: the upload to the server failed: {{error}}', {
+          name,
+          error: errorMessageText(error),
+        });
+        errors.push(message);
+        callbacks.onError?.(message, file);
       }
     } finally {
       transfer.done();
     }
+    if (entry) callbacks.onUploaded?.(file, entry);
+    else callbacks.onSkipped?.(file);
   }
   return { uploaded, errors };
 }

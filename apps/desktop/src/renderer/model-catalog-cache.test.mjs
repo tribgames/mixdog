@@ -23,6 +23,7 @@ const {
   subscribeModelCatalogInvalidation,
   writeCachedModelCatalog,
 } = await import('./model-catalog-cache.ts');
+const { preferredModelEffort, routeOption } = await import('./model-route-utils.ts');
 
 const CATALOG = [
   {
@@ -433,4 +434,61 @@ test('an invalidation before the first API read forces both model and setup snap
   assert.equal((await current.setup).api[0].usable, true);
   assert.deepEqual(requests[0].args, [{ force: true }]);
   assert.equal(requestModelCatalog(api), current, 'a consumed invalidation does not defeat sharing');
+});
+
+test('resolvedEffort survives provider normalization and localStorage cache round-trip', async () => {
+  const { normalizedProviderModels } = await import('../shared/desktop-transcript-limits.ts');
+  const normalized = normalizedProviderModels([
+    {
+      provider: 'xai',
+      id: 'grok-4',
+      name: 'Grok 4',
+      resolvedEffort: 'low',
+      effortOptions: [
+        { value: 'low', label: 'Low' },
+        { value: 'high', label: 'High' },
+      ],
+    },
+    {
+      provider: 'gemini',
+      id: 'gemini-2.5-flash',
+      name: 'Gemini 2.5 Flash',
+      resolvedEffort: null,
+      effortOptions: [
+        { value: 'minimal', label: 'Minimal' },
+        { value: 'high', label: 'High' },
+      ],
+    },
+  ]);
+  assert.equal(normalized[0].resolvedEffort, 'low');
+  assert.equal(normalized[1].resolvedEffort, null);
+
+  writeCachedModelCatalog(normalized);
+  const cached = readCachedModelCatalog();
+  assert.equal(cached.models[0].resolvedEffort, 'low');
+  assert.equal(cached.models[1].resolvedEffort, null);
+});
+
+test('a padded or blank resolvedEffort reads the same from the catalog cache and from a route row', () => {
+  const levels = [
+    { value: 'low', label: 'Low' },
+    { value: 'high', label: 'High' },
+  ];
+  const rows = [
+    { provider: 'xai', model: 'padded', resolvedEffort: '  low ', effortOptions: levels },
+    { provider: 'xai', model: 'blank', resolvedEffort: '   ', effortOptions: levels },
+  ];
+  writeCachedModelCatalog(rows);
+  const cached = readCachedModelCatalog().models;
+  for (const row of rows) {
+    const fromCatalog = cached.find((option) => option.model === row.model);
+    const fromRoute = routeOption({ ...row, id: row.model });
+    assert.equal(fromCatalog.resolvedEffort, fromRoute.resolvedEffort, row.model);
+  }
+  const padded = routeOption({ ...rows[0], id: 'padded' });
+  assert.equal(padded.resolvedEffort, 'low');
+  assert.equal(preferredModelEffort(padded), 'low', 'a padded name still matches its effort option');
+  const blank = routeOption({ ...rows[1], id: 'blank' });
+  assert.equal(blank.resolvedEffort, null, 'blank names no effort');
+  assert.equal(preferredModelEffort(blank), undefined);
 });

@@ -8,6 +8,12 @@ import type {
   DesktopSubmitOptions,
 } from '../shared/contract';
 import { restoreAttachmentsFromRecord } from './composer-attachment-restore';
+import {
+  attachmentContextNotice,
+  awaitWhileAttached,
+  cancelPendingPageCount,
+  claimOriginalUploadError,
+} from './composer-attachments';
 import { reportComposerAction } from './composer-diagnostics';
 import { finishComposerComposition } from './use-composer-ime';
 import { skillTitle, withSelectedSkill } from './composer-skill';
@@ -18,6 +24,7 @@ import { hasSendablePromptContent, shouldBlockPromptSubmit } from './renderer-lo
 import { registerSentAttachments, sentAttachmentData } from './attachment-menu';
 import { t } from './i18n';
 import { composerSubmitErrorText } from './composer-submit-error';
+import { type SendWay, sendWayOptions } from './composer-send-way';
 import { requestOpenModelPicker } from './model-picker-event';
 import { recognisedAgentRoomSlash, recognisedSlashSpan } from './slash-commands';
 import { consumeReplyQuotes, draftWithReplyQuotes, replyQuotesFor, restoreReplyQuotes } from './reply-quotes';
@@ -206,6 +213,8 @@ interface ComposerSubmissionOptions {
   attachmentsRef: RefObject<ComposerAttachment[]>;
   /** Attachment loads still in flight for this composer. */
   pendingLoads: RefObject<number>;
+  /** A message send met attachments still loading: the composer sends again once they have landed. */
+  deferUntilLoaded(slashOverride: string, source: DesktopRendererComposerActionDiagnostic['source']): void;
   transitioningRef: RefObject<boolean>;
   composingRef: RefObject<boolean>;
   submittingRef: RefObject<boolean>;
@@ -257,6 +266,7 @@ export function useComposerSubmission({
   draftRef,
   attachmentsRef,
   pendingLoads,
+  deferUntilLoaded,
   transitioningRef,
   composingRef,
   submittingRef,
@@ -309,6 +319,9 @@ export function useComposerSubmission({
       historyNavigation.current = { index: -1, seed: '' };
       const accepted = await executeSlash(text);
       if (accepted) {
+        for (const attachment of submittedAttachments) {
+          if (attachment.pendingPageCount) cancelPendingPageCount(attachment.pendingPageCount);
+        }
         rememberPrompt(text);
         return;
       }
@@ -342,7 +355,8 @@ export function useComposerSubmission({
     async (
       slashOverride = '',
       source: DesktopRendererComposerActionDiagnostic['source'] = 'form-submit',
-      submitted?: SubmittedDraft
+      submitted?: SubmittedDraft,
+      way: SendWay = 'now'
     ) => {
       const origin = routeRef.current;
       const editorDraft = textarea.current?.value ?? draftRef.current;
@@ -354,10 +368,12 @@ export function useComposerSubmission({
       const quotes = slashCommand ? [] : replyQuotesFor(sessionId);
       const submittedDraft = draftWithReplyQuotes(quotes, typedDraft);
       const text = slashCommand ? typed : submittedDraft.trim();
-      // An attachment still reading would be left out of the message. Keep the
-      // draft in place and say so; the user sends once the chip has landed.
+      // An attachment still reading would be left out of the message: the
+      // composer presses send again once the loads have landed. Words not in the
+      // editor yet land there.
       if (!slashCommand && pendingLoads.current > 0 && !transitioningRef.current) {
-        setAttachmentError(t('Attachments are still loading. Send again once they finish.'));
+        submitted?.settle(false);
+        deferUntilLoaded(slashOverride, source);
         return;
       }
       // Pins and picks from the session's visualize panel ride along with a
@@ -400,6 +416,63 @@ export function useComposerSubmission({
           return;
         }
         setAttachmentError('');
+        // A send waits for any in-flight browser original upload or PDF page
+        // count (and then chip digests) before committing; a second send of the
+        // same draft meanwhile is dropped.
+        const hasPendingAttachments = submittedAttachments.some(
+          (attachment) => attachment.pendingOriginal || attachment.pendingPageCount
+        );
+        if (keyingRef.current) return;
+        let resolvedAttachments = submittedAttachments;
+        if (hasPendingAttachments) {
+          keyingRef.current = true;
+          try {
+            const preNotice = attachmentContextNotice(submittedAttachments);
+            const originalErrors: string[] = [];
+            const settled = await Promise.all(
+              submittedAttachments.map(async (attachment): Promise<ComposerAttachment | null> => {
+                const stillAttached = () =>
+                  attachmentsRef.current.some((live) => live.id === attachment.id && live.data === attachment.data);
+                let next = attachment;
+                if (next.pendingOriginal) {
+                  const pending = next.pendingOriginal;
+                  const outcome = await awaitWhileAttached(pending, stillAttached);
+                  if (outcome.removed) return null;
+                  const result = outcome.value;
+                  const { pendingOriginal: _done, ...rest } = next;
+                  next = result.originalRef
+                    ? {
+                        ...rest,
+                        originalRef: result.originalRef,
+                        originalMimeType: result.originalMimeType ?? next.mimeType,
+                      }
+                    : rest;
+                  if (result.error && stillAttached() && claimOriginalUploadError(pending)) {
+                    originalErrors.push(result.error);
+                  }
+                }
+                if (next.pendingPageCount) {
+                  const outcome = await awaitWhileAttached(next.pendingPageCount, stillAttached);
+                  if (outcome.removed) return null;
+                  const { pendingPageCount: _done, ...rest } = next;
+                  next = { ...rest, pageCount: outcome.value };
+                }
+                return stillAttached() ? next : null;
+              })
+            );
+            if (!mountedRef.current || routeRef.current !== origin || submitted?.cancelled()) return;
+            resolvedAttachments = settled.filter(
+              (item): item is ComposerAttachment =>
+                item !== null && attachmentsRef.current.some((live) => live.id === item.id && live.data === item.data)
+            );
+            if (originalErrors.length) setAttachmentError(originalErrors.join('\n'));
+            if (!hasFeedback && !hasSendablePromptContent({ text, attachments: resolvedAttachments })) return;
+            const resolvedNotice = attachmentContextNotice(resolvedAttachments);
+            if (resolvedNotice && resolvedNotice !== preNotice) showNotice(resolvedNotice, 'info');
+          } finally {
+            keyingRef.current = false;
+          }
+        }
         const {
           expandedText,
           pastedImages,
@@ -409,7 +482,7 @@ export function useComposerSubmission({
           visualizePrompt,
           feedbackText,
           committedAttachments,
-        } = prepareMessageSubmission(submittedDraft, submittedAttachments, feedback, hasFeedback);
+        } = prepareMessageSubmission(submittedDraft, resolvedAttachments, feedback, hasFeedback);
         if (expandedText.length + feedbackText.length > MAX_SUBMIT_TEXT_LENGTH) {
           setAttachmentError(t('This prompt is too large to send. Remove or shorten an inline text attachment.'));
           return;
@@ -417,7 +490,6 @@ export function useComposerSubmission({
         // The key waits for any chip digest still being worked out; a second
         // send of the same draft meanwhile is dropped. Without chips there is
         // nothing to wait for: the draft clears in the commit the message is sent in.
-        if (keyingRef.current) return;
         const keyTexts = feedbackText ? [selectedSkill, expandedText, feedbackText] : [selectedSkill, expandedText];
         let retryKey: string;
         if (committedAttachments.length === 0) {
@@ -484,6 +556,7 @@ export function useComposerSubmission({
             ...(submittedDisplayText ? { displayText: submittedDisplayText } : {}),
             ...(Object.keys(pastedImages).length ? { pastedImages } : {}),
             ...(Object.keys(pastedTexts).length ? { pastedTexts } : {}),
+            ...sendWayOptions(way, turnBusy),
           });
         } catch (error) {
           // Stopped: the Stop's hand-back is its one restoration path, so the failed-submission recovery does not run, no
@@ -533,6 +606,7 @@ export function useComposerSubmission({
       historyNavigation,
       mountedRef,
       pendingLoads,
+      deferUntilLoaded,
       queued,
       recoveryScope,
       rememberPrompt,
@@ -542,6 +616,7 @@ export function useComposerSubmission({
       setDraft,
       setSubmissionRecoveryVersion,
       setSubmitting,
+      showNotice,
       submissionRetryRef,
       submit,
       submittingRef,

@@ -31,6 +31,7 @@ function SearchNameResultList({
   onOpenFile?(project: string, rel: string, mode?: 'preview' | 'pinned'): void;
 }) {
   const totalNameHits = results.reduce((sum, result) => sum + result.paths.length, 0);
+  const limitHit = results.some((result) => result.limitHit);
   if (totalNameHits === 0)
     return (
       <p className="utility-dock-empty mx-empty-state" ref={emptyStateHost}>
@@ -69,6 +70,7 @@ function SearchNameResultList({
           );
         })
       )}
+      {limitHit && <p className="utility-dock-empty">{t('Result limit reached.')}</p>}
     </div>
   );
 }
@@ -152,6 +154,7 @@ export const SearchPane = memo(function SearchPane({
   onOpenFile,
   onOpenFileAt,
   onRenameEntry,
+  onMoveEntry,
   headerActionSlot = null,
 }: {
   projectPath: string;
@@ -162,6 +165,7 @@ export const SearchPane = memo(function SearchPane({
   onOpenFile?(project: string, rel: string, mode?: 'preview' | 'pinned'): void;
   onOpenFileAt?(project: string, rel: string, line?: number): void;
   onRenameEntry?(projectPath: string, relPath: string, newName: string): Promise<void>;
+  onMoveEntry?(projectPath: string, relPath: string, targetDirRel: string): Promise<void>;
   /** The panel title row's action slot. With it, the tree's actions ride the
    *  title row and the Names/Contents tabs keep the full width in both modes
    *  — sharing their row, the tabs narrowed only while the tree showed. */
@@ -223,6 +227,7 @@ export const SearchPane = memo(function SearchPane({
         onReadyChange={ignoreFilesReadyChange}
         onOpenFile={onOpenFile}
         onRenameEntry={onRenameEntry}
+        onMoveEntry={onMoveEntry}
         headerSlot={headerActionSlot ?? explorerActions}
       />
     );

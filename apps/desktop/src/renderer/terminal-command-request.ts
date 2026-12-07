@@ -1,8 +1,4 @@
-import {
-  type DesktopTerminalRunRequest,
-  TERMINAL_SHOWN_WAIT_MS,
-  terminalCommandInput,
-} from '../shared/terminal-command';
+import { type DesktopTerminalRunRequest, terminalCommandInput } from '../shared/terminal-command';
 import {
   activeSessionTerminalId,
   adoptSessionTerminalTabs,
@@ -10,6 +6,7 @@ import {
   selectSessionTerminalTab,
   sessionTerminalId,
 } from './session-terminal-tabs';
+import { markTerminalRunUnseen } from './terminal-run-status';
 
 type RevealListener = (sessionId: string) => void;
 type InputListener = (input: string) => void;
@@ -22,36 +19,55 @@ interface QueuedInput {
 }
 const pendingInput = new Map<string, QueuedInput[]>();
 
-// Terminals a pane is showing right now (an active TerminalPane).
-const shownTerminals = new Map<string, number>();
-const shownListeners = new Set<() => void>();
+interface TerminalFocusRequest {
+  sessionId: string;
+  terminalId?: string;
+}
 
-/** A pane shows `terminalId` until the returned function is called. */
-export function markTerminalShown(terminalId: string): () => void {
-  shownTerminals.set(terminalId, (shownTerminals.get(terminalId) ?? 0) + 1);
-  for (const listener of [...shownListeners]) listener();
+let pendingFocus: TerminalFocusRequest | null = null;
+const activeFocusHandlers = new Map<string, () => void>();
+
+function matchesTerminalFocus(request: TerminalFocusRequest, candidateId: string): boolean {
+  if (request.terminalId) return request.terminalId === candidateId;
+  if (!request.sessionId) return false;
+  const activeId = activeSessionTerminalId(request.sessionId);
+  if (activeId) return candidateId === activeId;
+  const base = sessionTerminalId(request.sessionId);
+  return candidateId === base || candidateId.startsWith(`${base}:`);
+}
+
+/** Explicit user action (toggle, shortcut, new tab, Run button, peek click):
+ *  focus the terminal now if active, else once its pane mounts or activates. */
+export function requestTerminalFocus(sessionId: string, terminalId?: string): void {
+  const request: TerminalFocusRequest = { sessionId, ...(terminalId ? { terminalId } : {}) };
+  for (const [id, focus] of activeFocusHandlers) {
+    if (!matchesTerminalFocus(request, id)) continue;
+    pendingFocus = null;
+    focus();
+    return;
+  }
+  pendingFocus = request;
+}
+
+/** Drops any unconsumed user focus request (e.g. dock dismissed before load). */
+export function clearTerminalFocusRequest(sessionId?: string): void {
+  if (!pendingFocus) return;
+  if (!sessionId || pendingFocus.sessionId === sessionId) pendingFocus = null;
+}
+
+/** Registers a mounted, active TerminalPane so explicit user actions can focus it synchronously. */
+export function registerActiveTerminalFocus(terminalId: string, focus: () => void): () => void {
+  activeFocusHandlers.set(terminalId, focus);
   return () => {
-    const count = (shownTerminals.get(terminalId) ?? 0) - 1;
-    if (count > 0) shownTerminals.set(terminalId, count);
-    else shownTerminals.delete(terminalId);
+    if (activeFocusHandlers.get(terminalId) === focus) activeFocusHandlers.delete(terminalId);
   };
 }
 
-/** Resolves true once a pane shows `terminalId`; false after `timeoutMs`. */
-function terminalShownWithin(terminalId: string, timeoutMs: number): Promise<boolean> {
-  if (shownTerminals.has(terminalId)) return Promise.resolve(true);
-  return new Promise((resolve) => {
-    const finish = (shown: boolean) => {
-      window.clearTimeout(timer);
-      shownListeners.delete(check);
-      resolve(shown);
-    };
-    const check = () => {
-      if (shownTerminals.has(terminalId)) finish(true);
-    };
-    const timer = window.setTimeout(() => finish(false), timeoutMs);
-    shownListeners.add(check);
-  });
+/** True once when an explicit user action requested focus for `terminalId`. */
+export function consumeTerminalFocus(terminalId: string): boolean {
+  if (!pendingFocus || !matchesTerminalFocus(pendingFocus, terminalId)) return false;
+  pendingFocus = null;
+  return true;
 }
 
 export { sessionTerminalId };
@@ -74,33 +90,37 @@ function notifyAvailabilityChanged(): void {
 
 export { terminalCommandInput };
 
-/** Select a session's terminal tab and reveal its dock. `tabs` is main's list
- *  of the session's terminals; the tab list is built from it, so the tab
- *  exists on this device (a phone, a second window) before it is selected. */
+function listedTabsFor(
+  sessionId: string,
+  terminalId?: string,
+  tabs?: DesktopTerminalRunRequest['tabs']
+): NonNullable<DesktopTerminalRunRequest['tabs']> {
+  if (tabs) return tabs;
+  const base = sessionTerminalId(sessionId);
+  const ownTab = terminalId === base ? 1 : Number(terminalId?.slice(base.length + 1));
+  return terminalId ? [{ id: terminalId, tab: ownTab }] : [];
+}
+
+/** User-initiated reveal (e.g. "View" on a run's transcript row):
+ *  adopt any missing tabs, select `terminalId`, focus it, and open the dock. */
 export function revealSessionTerminalTab(
   sessionId: string,
   terminalId?: string,
   tabs?: DesktopTerminalRunRequest['tabs']
 ): void {
   if (!sessionId) return;
-  // Without main's list (a transcript card), the terminal's own id names its tab.
-  const base = sessionTerminalId(sessionId);
-  const ownTab = terminalId === base ? 1 : Number(terminalId?.slice(base.length + 1));
-  const own = terminalId ? [{ id: terminalId, tab: ownTab }] : [];
-  adoptSessionTerminalTabs(sessionId, tabs ?? own);
+  adoptSessionTerminalTabs(sessionId, listedTabsFor(sessionId, terminalId, tabs));
   if (terminalId) selectSessionTerminalTab(sessionId, terminalId);
+  requestTerminalFocus(sessionId, terminalId);
   for (const listener of revealListeners) listener(sessionId);
 }
 
-/** The agent's `terminal` tool ran a command in a terminal main already
- *  started: select its tab and reveal the dock. With a `requestId` (the
- *  desktop window) main is told once a pane really shows that terminal. */
-export function handleTerminalRunRequest({ sessionId, terminalId, tabs, requestId }: DesktopTerminalRunRequest): void {
-  revealSessionTerminalTab(sessionId, terminalId, tabs);
-  if (!requestId || !terminalId) return;
-  void terminalShownWithin(terminalId, TERMINAL_SHOWN_WAIT_MS).then((shown) => {
-    if (shown) void window.mixdogDesktop?.claimTerminalRun?.(requestId);
-  });
+/** Agent `terminal` run notice from the core: adopt the session's tabs quietly
+ *  without opening the dock, switching tabs, or taking keyboard focus. */
+export function handleTerminalRunRequest({ sessionId, terminalId, tabs }: DesktopTerminalRunRequest): void {
+  if (!sessionId) return;
+  adoptSessionTerminalTabs(sessionId, listedTabsFor(sessionId, terminalId, tabs));
+  if (terminalId) markTerminalRunUnseen(sessionId, terminalId);
 }
 
 function deliverInput(entry: QueuedInput, listeners: Iterable<InputListener>): void {
@@ -114,6 +134,7 @@ export function requestTerminalCommand(sessionId: string, command: string): void
   const listeners = inputListeners.get(terminalId);
   if (listeners?.size) deliverInput(entry, listeners);
   else pendingInput.set(terminalId, [...(pendingInput.get(terminalId) || []), entry]);
+  requestTerminalFocus(sessionId, terminalId);
   for (const listener of revealListeners) listener(sessionId);
 }
 

@@ -34,7 +34,7 @@ export function sourceControlRemoteActions({
   onFetch(): void;
   onPush(): void;
 }) {
-  const remoteName = (status?.upstreamName || '').split('/')[0] || 'origin';
+  const remoteName = status?.remote === false ? '' : status?.remoteName?.trim() || '';
   const aheadCount = status?.ahead ?? 0;
   const behindCount = status?.behind ?? 0;
   // Shared gate for every remote action: a running action, an unfinished
@@ -51,7 +51,7 @@ export function sourceControlRemoteActions({
     runKey: 'fetch',
     verb: t('Git remote: Fetch'),
     target: remoteName,
-    label: t('Git remote: Fetch {{name}}', { name: remoteName }),
+    label: remoteName ? t('Git remote: Fetch {{name}}', { name: remoteName }) : t('Git remote: Fetch'),
     reason: fetchReason,
     blocked: Boolean(fetchReason),
     icon: <RefreshCw size={14} aria-hidden="true" />,
@@ -64,7 +64,7 @@ export function sourceControlRemoteActions({
     runKey: 'push',
     verb: t('Push'),
     target: remoteName,
-    label: t('Push {{value0}}', { value0: remoteName }),
+    label: remoteName ? t('Push {{value0}}', { value0: remoteName }) : t('Push'),
     reason: pushReason,
     blocked: Boolean(pushReason),
     icon: <ArrowUp size={14} aria-hidden="true" />,

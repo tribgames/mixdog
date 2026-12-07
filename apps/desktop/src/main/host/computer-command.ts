@@ -14,7 +14,7 @@ import type {
   HostComputerCommandResult,
 } from '../../../../../packages/protocol/src/index.ts';
 import { uploadBlob } from './browser-engine/blob-upload';
-import { COMPUTER_UNAVAILABLE } from './computer';
+import { COMPUTER_UNAVAILABLE } from './computer-constants';
 import type { CommandEndpoint } from '../computer/host/command-fence';
 import type { ComputerScopes } from './computer-scope';
 import {
@@ -51,7 +51,7 @@ type CommandAnswer =
   | { ok: false; error: string };
 
 /** The host while the desktop's PowerShell Windows host runs, else null. */
-export type ComputerCommandHostSource = () => ComputerCommandHost | null;
+export type ComputerCommandHostSource = () => ComputerCommandHost | null | Promise<ComputerCommandHost | null>;
 
 export function registerComputerCommand(
   connection: HostConnection,
@@ -60,7 +60,7 @@ export function registerComputerCommand(
 ): void {
   connection.handleRequest(HOST_COMPUTER_COMMAND, async (params, signal): Promise<HostComputerCommandResult> => {
     const { command } = objectParams<HostComputerCommandParams>(params, HOST_COMPUTER_COMMAND);
-    const host = source();
+    const host = await source();
     if (!host) throw new HostRpcError(HOST_COMMAND_FAILED, COMPUTER_UNAVAILABLE);
     try {
       host.assertPublic(command);

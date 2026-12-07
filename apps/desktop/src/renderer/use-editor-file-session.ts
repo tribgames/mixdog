@@ -2,9 +2,9 @@ import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
 import type { DesktopEditorSettings, DesktopTextFileEncoding } from '../shared/contract';
 import { normalizeEditorModelText, type EditorFileLoad } from './editor-file-loader';
 import type { EditorFileHandle, EditorRecovery, FilePreview } from './editor-pane-model';
-import { errorMessage, fileAccessError, isFileChangedOnDisk, isFileGone } from './editor-pane-session-errors';
+import { fileAccessError, isFileChangedOnDisk, isFileGone } from './editor-pane-session-errors';
 import { useEditorDiskWatch } from './editor-pane-session-disk-watch';
-import { useEditorSessionLoad } from './editor-pane-session-load';
+import { replaceEditorModelText, useEditorSessionLoad } from './editor-pane-session-load';
 import { caughtNotice, type ScreenNotice, WordedError } from './ErrorNotice';
 import { t } from './i18n';
 import { useEditorBackup } from './use-editor-backup';
@@ -156,6 +156,7 @@ export function useEditorFileSession({
     relPath,
     accessToken,
     notifyReady,
+    editorRef,
     readModel,
     markDirty,
     deleteBackup,
@@ -204,13 +205,13 @@ export function useEditorFileSession({
       }
       if (!model || !writer || readOnlyRef.current || (recreate && (!creator || !stat))) return false;
       if (!encoding && !recreate && model.getValue() === savedText.current) return true;
+      let formatFailureNotice: ScreenNotice = '';
       if (editorSettings.formatOnSave) {
         try {
           if (formatDocument) await formatDocument();
           else await editor?.getAction('editor.action.formatDocument')?.run();
         } catch (reason) {
-          setSaveError(t('Format on save failed: {{value0}}', { value0: errorMessage(reason) }));
-          return false;
+          formatFailureNotice = { summary: t('File saved, but formatting failed.'), error: reason };
         }
         if (richHeldRef.current) {
           setSaveError(heldSaveError());
@@ -261,6 +262,7 @@ export function useEditorFileSession({
           setSaveError(heldSaveError());
           return false;
         }
+        if (formatFailureNotice) setSaveError(formatFailureNotice);
         return true;
       } catch (reason) {
         setSaveError(fileAccessError(reason));
@@ -354,7 +356,7 @@ export function useEditorFileSession({
       setDiskChanged(false);
       setError('');
       setSaveError('');
-      model.setValue(content);
+      replaceEditorModelText(model, content, editorRef.current);
       markDirty(false);
       setContentRevision((revision) => revision + 1);
       setDiffTick((tick) => tick + 1);
@@ -377,7 +379,7 @@ export function useEditorFileSession({
   const restoreConflictingBackup = useCallback(() => {
     const model = readModel();
     if (!model || !recovery) return;
-    model.setValue(recovery.content);
+    replaceEditorModelText(model, recovery.content, editorRef.current);
     setRecovery({ ...recovery, restored: true });
     setContentRevision((revision) => revision + 1);
     markDirty(true);

@@ -29,7 +29,8 @@ import { liveAgentRows } from './agent-activity-model';
 import { onSessionPreviewsDeleted } from './image-preview-store';
 import { goalHasBackgroundWork } from './session-goal-presentation';
 import { MxIcon } from './MxIcon';
-import { showDesktopToast } from './notifications';
+import { NoticeDetailDisclosure } from './ErrorNotice';
+import { showLocalizedErrorToast } from './notifications';
 import { asRecord, formatElapsed, publicThinkingSummary } from './text-format';
 import {
   BandDividerContext,
@@ -218,7 +219,7 @@ function useCompactAction(snapshot: Snapshot): { busy: boolean; applies: boolean
     try {
       await window.mixdogDesktop.invokeCapability({ capability: 'compact', sessionId });
     } catch (reason) {
-      showDesktopToast(reason instanceof Error ? reason.message : String(reason), 'error');
+      showLocalizedErrorToast(reason);
     } finally {
       inFlight.current = false;
       setPending(false);
@@ -610,6 +611,72 @@ function useLaneSpinnerStopping(sessionId: string, fallback: boolean): boolean {
   });
 }
 
+type ActivityClockState = {
+  session: string;
+  turn: string;
+  activity: number;
+  startedAt: number;
+};
+
+/** Resolves the elapsed-clock start for one mounted LiveActivity row.
+ *  The submit-time head start applies within one turn only: when the row's key
+ *  is reused across turns, a new session, runtime activity start, or turn key
+ *  resets the clock so the next turn never inherits an earlier turn's start. */
+function resolveActivityClock(
+  state: ActivityClockState,
+  {
+    session,
+    turn,
+    activityStartedAt,
+    submitStartedAt,
+  }: {
+    session: string;
+    turn: string;
+    activityStartedAt: number;
+    submitStartedAt: number;
+  }
+): { startedAt: number; reset: boolean } {
+  const sessionChanged = state.session !== session;
+  const activityChanged = state.activity > 0 && activityStartedAt > 0 && activityStartedAt !== state.activity;
+  const turnChanged =
+    state.startedAt > 0 && state.turn !== turn && (activityStartedAt === 0 || activityStartedAt !== state.activity);
+  const optimisticAfterActivity = state.activity > 0 && activityStartedAt === 0 && submitStartedAt > 0;
+  const reset = sessionChanged || activityChanged || turnChanged || optimisticAfterActivity;
+
+  if (reset) {
+    state.session = session;
+    state.turn = turn;
+    state.activity = activityStartedAt;
+    if (activityStartedAt > 0) {
+      state.startedAt =
+        !activityChanged && !turnChanged && submitStartedAt > 0
+          ? Math.min(activityStartedAt, submitStartedAt)
+          : activityStartedAt;
+    } else {
+      state.startedAt = submitStartedAt;
+    }
+    return { startedAt: state.startedAt, reset: true };
+  }
+
+  state.session = session;
+  state.turn = turn;
+  if (activityStartedAt > 0) {
+    if (state.activity === 0) {
+      state.activity = activityStartedAt;
+      if (state.startedAt === 0) {
+        state.startedAt = submitStartedAt > 0 ? Math.min(activityStartedAt, submitStartedAt) : activityStartedAt;
+      } else if (activityStartedAt < state.startedAt) {
+        state.startedAt = activityStartedAt;
+      }
+    }
+  } else if (submitStartedAt > 0) {
+    if (state.startedAt === 0 || submitStartedAt < state.startedAt) {
+      state.startedAt = submitStartedAt;
+    }
+  }
+  return { startedAt: state.startedAt, reset: false };
+}
+
 export function LiveActivity({
   snapshot,
   optimisticStartedAt = 0,
@@ -625,17 +692,24 @@ export function LiveActivity({
   const optimisticActivity = !activity && optimisticStartedAt > 0;
   // Re-render when the catalog finishes loading or the language switches.
   const language = useSyncExternalStore(subscribeUiLanguage, uiFormatLocale, uiFormatLocale);
-  const activityStartedAt = Number(activity?.startedAt || 0);
-  const submitStartedAt = optimisticStartedAt > 0 ? optimisticStartedAt : 0;
-  // The submit clock starts before the spinner exists. Keep that first
-  // timestamp for this mounted row; a later spinner.startedAt must not zero it.
-  const clockRef = useRef(0);
-  let earliest = 0;
-  if (activityStartedAt > 0) earliest = activityStartedAt;
-  if (submitStartedAt > 0 && (earliest === 0 || submitStartedAt < earliest)) earliest = submitStartedAt;
-  if (earliest > 0 && (clockRef.current === 0 || earliest < clockRef.current)) clockRef.current = earliest;
-  const startedAt = clockRef.current;
   const liveSessionId = String(snapshot.sessionId || '').trim();
+  const clockPaused = String(activity?.mode || '') === 'resuming';
+  const rawActivityStartedAt = Number(activity?.startedAt || 0);
+  const activityStartedAt =
+    !clockPaused && Number.isFinite(rawActivityStartedAt) && rawActivityStartedAt > 0 ? rawActivityStartedAt : 0;
+  const submitStartedAt = Number.isFinite(optimisticStartedAt) && optimisticStartedAt > 0 ? optimisticStartedAt : 0;
+  const clockRef = useRef<ActivityClockState>({
+    session: liveSessionId,
+    turn: turnKey,
+    activity: 0,
+    startedAt: 0,
+  });
+  const { startedAt, reset: clockReset } = resolveActivityClock(clockRef.current, {
+    session: liveSessionId,
+    turn: turnKey,
+    activityStartedAt,
+    submitStartedAt,
+  });
   const liveKey = liveSessionId && turnKey ? liveTurnKey(liveSessionId, turnKey) : '';
   const animateEnter = useActivityEntrance(liveKey, startedAt);
   // The phase the activity names; '' when it publishes none (between two
@@ -664,7 +738,12 @@ export function LiveActivity({
     snapshot.effortAuto
   );
   const pauseRef = useRef({ turn: 0, total: 0, since: 0 });
-  const clockPaused = String(activity?.mode || '') === 'resuming';
+  if (clockReset) {
+    anchorRef.current = 0;
+    pauseRef.current.turn = 0;
+    pauseRef.current.total = 0;
+    pauseRef.current.since = 0;
+  }
   // The readout below reads Date.now() itself; the shared clock only
   // re-renders the band once a second while the turn's clock runs.
   useClock(Boolean(startedAt) && !clockPaused);
@@ -890,11 +969,18 @@ function AnimatedCompletionMark() {
   );
 }
 
-export function ModelSwitchDivider({ label }: { label: string }) {
-  return (
+export function ModelSwitchDivider({ label, detail }: { label: string; detail?: string }) {
+  const divider = (
     <div className="compaction-divider" role="status">
       <ArrowLeftRight className="compaction-icon" size={16} aria-hidden="true" />
       <span>{label}</span>
+    </div>
+  );
+  if (!detail) return divider;
+  return (
+    <div className="model-switch-divider-group">
+      {divider}
+      <NoticeDetailDisclosure details={[detail]} />
     </div>
   );
 }

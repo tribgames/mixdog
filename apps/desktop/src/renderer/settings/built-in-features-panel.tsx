@@ -1,5 +1,6 @@
 import { CapabilityIcon } from '../CapabilityIcon';
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { OpenSelect } from '../OpenSelect';
 
 import type { DesktopGitCliStatus, DesktopLibreOfficeStatus } from '../../shared/contract';
 import { t } from '../i18n';
@@ -16,6 +17,8 @@ import { sectionError, sectionLoaded, type PanelContext, type RecordValue } from
 import {
   ExtensionAction,
   ExtensionDetailDialog,
+  ExtensionItemList,
+  ExtensionItemRow,
   ExtensionNote,
   ExtensionRow,
   ExtensionSection,
@@ -24,11 +27,13 @@ import { BUILT_IN_FEATURES, type BuiltInFeatureDefinition, type BuiltInFeatureId
 import { subscribeBuiltInFeatureRequest, takeRequestedBuiltInFeature } from './built-in-feature-request';
 import { SlotProgress } from './built-in-install-progress';
 import { LocalProviderModels } from './local-provider-models';
+import { LocalRuntimeUpdate } from './local-runtime-update';
 import { BuiltInFeatureInfo, featureRequirement } from './built-in-feature-info';
 import {
   installationActive,
   installationPercent,
   localProviderInstallation,
+  runtimeLineJob,
   useLocalProviderStatus,
 } from './local-provider-status';
 import { useLocalProviderActions } from './local-provider-actions';
@@ -265,6 +270,46 @@ function FeatureControl({
   return <span className="built-in-feature-control">{control}</span>;
 }
 
+const AUTO_EFFORT_BASES = ['low', 'medium', 'high'];
+
+function AutoEffortBaseSetting({
+  value,
+  disabled,
+  onChange,
+}: {
+  value: unknown;
+  disabled: boolean;
+  onChange(level: string): void;
+}) {
+  const title = t('Auto reasoning base');
+  return (
+    <ExtensionSection title={t('Settings')}>
+      <ExtensionItemList>
+        <ExtensionItemRow
+          title={title}
+          description={t(
+            'The reasoning effort Auto works around: it goes lower for easy requests and higher for hard ones.'
+          )}
+          control={
+            <OpenSelect
+              className="extensions-select"
+              ariaLabel={title}
+              value={AUTO_EFFORT_BASES.includes(String(value)) ? String(value) : 'high'}
+              disabled={disabled}
+              options={[
+                { value: 'low', label: t('Low') },
+                { value: 'medium', label: t('Medium') },
+                { value: 'high', label: t('High') },
+              ]}
+              onChange={onChange}
+            />
+          }
+        />
+      </ExtensionItemList>
+    </ExtensionSection>
+  );
+}
+
 /** The parent feature owns activation; bundled skills are read-only children. */
 function FeatureDetailDialog({
   state,
@@ -282,9 +327,13 @@ function FeatureDetailDialog({
   onInstallTidyEngine,
   computerReadiness,
   media,
+  autoEffortBase,
+  onAutoEffortBase,
 }: {
   api: PanelContext['api'];
   media: MediaGenerationData;
+  autoEffortBase: unknown;
+  onAutoEffortBase(level: string): void;
   state: FeatureState;
   computerReadiness: ReturnType<typeof useComputerReadiness>;
   gitStatus: DesktopGitCliStatus | null;
@@ -334,6 +383,13 @@ function FeatureDetailDialog({
       ) : null}
       {ready && feature.id === 'autoEffort' && !state.supported ? (
         <ExtensionNote>{t('Auto effort is not supported on Intel Macs.')}</ExtensionNote>
+      ) : null}
+      {ready && installed && feature.id === 'autoEffort' && state.supported ? (
+        <AutoEffortBaseSetting
+          value={autoEffortBase}
+          disabled={state.busy || Boolean(state.statusError)}
+          onChange={onAutoEffortBase}
+        />
       ) : null}
       {ready && feature.id === 'git' && state.info.localGitAvailable === false
         ? (() => {
@@ -413,6 +469,11 @@ function FeatureDetailDialog({
         gitStatus={gitStatus}
         officeDependency={officeDependency}
         linux={computerReadiness.readiness?.linux}
+        renderRuntime={
+          feature.id === 'localProvider' && installed
+            ? (label) => <LocalRuntimeUpdate label={label} status={state.localProvider} actions={localActions} />
+            : undefined
+        }
       />
     </ExtensionDetailDialog>
   );
@@ -519,7 +580,9 @@ export function BuiltInFeaturesPanel({
   const localJobActive =
     Array.isArray(localProvider.installations) &&
     localProvider.installations.some((entry) => installationActive(record(entry)));
-  const localRuntimeInstall = localProviderInstallation(localProvider, 'runtime');
+  const runtimeJob = localProviderInstallation(localProvider, 'runtime');
+  // An update or pin migration runs on the runtime's own Info line, not as the feature installing.
+  const localRuntimeInstall = runtimeLineJob(runtimeJob) ? {} : runtimeJob;
   const pollLegacy =
     active &&
     ((!record(toolModulesSection).localProvider &&
@@ -844,6 +907,8 @@ export function BuiltInFeaturesPanel({
       onInstallTidyEngine={installTidyEngine}
       computerReadiness={computerReadiness}
       media={media}
+      autoEffortBase={toolModules.autoEffortBase}
+      onAutoEffortBase={(level) => void run('setAutoEffortBase', [level])}
       onInstall={() => install(open.id)}
       onToggle={(next) => toggle(open.id, next)}
       onClose={onDetailClose ?? (() => setOpenId(null))}

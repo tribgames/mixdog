@@ -13,9 +13,10 @@ export function useComposerNotice() {
     current.current = undefined;
   }, []);
   const showNotice = useCallback(
-    (message: string, tone: ComposerNoticeTone = 'info') => {
+    /** `headline`: the message is the app's own sentence; any other error is worded by its classification. */
+    (message: string, tone: ComposerNoticeTone = 'info', options: { headline?: boolean } = {}) => {
       clearNotice();
-      if (message) current.current = showDesktopToast(message, tone, { scope: 'composer' });
+      if (message) current.current = showDesktopToast(message, tone, { scope: 'composer', ...options });
     },
     [clearNotice]
   );

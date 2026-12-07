@@ -13,6 +13,7 @@ const { createRoot } = await import('react-dom/client');
 const { AgentEditorDialog, RouteEditorDialog, WorkflowEditorDialog, agentBodyFromBrief } = await import(
   './workflow-dialogs.tsx'
 );
+const { agentRouteSummary } = await import('./workflows-agent-rows.tsx');
 const { requiredModelSelection } = await import('../main/ipc-validation.ts');
 test.after(() => dom.window.close());
 
@@ -248,6 +249,37 @@ test('the agent editor keeps an existing AGENT.md and fills an emptied one from 
   assert.match(saved[1].body, /^# Reviewer\n\nReviews PRs\n\n/);
 });
 
+test('the agent editor shows the stored "Read-only" switch and saves what the box says', async (t) => {
+  const render = harness(t);
+  const priorFormData = globalThis.FormData;
+  globalThis.FormData = dom.window.FormData;
+  t.after(() => {
+    globalThis.FormData = priorFormData;
+  });
+  const saved = [];
+  const submit = async () =>
+    act(async () =>
+      document
+        .querySelector('.workflows-dialog form')
+        .dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }))
+    );
+  const box = () => document.querySelector('input[name="agent-no-file-edits"]');
+  for (const [agent, stored] of [
+    [{ id: 'reviewer', name: 'Reviewer', body: 'Review.', route, noFileEdits: true }, true],
+    [{ id: 'worker', name: 'Worker', body: 'Work.', route }, false],
+  ]) {
+    await render(
+      React.createElement(AgentEditorDialog, { agent, models: [], busy: false, onCancel() {}, onSave: (value) => saved.push(value) })
+    );
+    assert.equal(box().checked, stored, agent.id);
+    await submit();
+    assert.equal(saved.at(-1).noFileEdits, stored, `${agent.id} saved as loaded`);
+    await act(async () => box().click());
+    await submit();
+    assert.equal(saved.at(-1).noFileEdits, !stored, `${agent.id} saved as toggled`);
+  }
+});
+
 test('the agent editor has no avatar section and saves no avatar (agents wear the Lead face)', async (t) => {
   const render = harness(t);
   const priorFormData = globalThis.FormData;
@@ -461,3 +493,131 @@ for (const editor of editors) {
     });
   }
 }
+
+test('an off Explore with no model is switched on by picking one, and Save stores that route', async (t) => {
+  const render = harness(t);
+  dom.window.HTMLElement.prototype.scrollIntoView = () => {};
+  const saved = [];
+  const toggles = [];
+  await render(
+    React.createElement(RouteEditorDialog, {
+      target: {
+        id: 'explore',
+        label: 'Explore',
+        route: {},
+        capability: 'setAgentRoute',
+        modelKind: 'agent',
+        description: 'Use when Mixdog runs the explore tool.',
+        readOnlyDefinition: true,
+        disabled: true,
+      },
+      models,
+      busy: false,
+      onCancel() {},
+      onSave: (value) => saved.push(value),
+      onToggle: (enabled) => toggles.push(enabled),
+    })
+  );
+  const dialog = document.querySelector('[role="dialog"]');
+  const toggle = dialog.querySelector('input[type="checkbox"]');
+  assert.equal(toggle.checked, false);
+  await act(async () => dialog.querySelector('.model-trigger').click());
+  await act(async () => new Promise((resolve) => dom.window.requestAnimationFrame(resolve)));
+  const modelRow = [...document.querySelectorAll('.route-sheet-row')].find((row) => row.textContent.includes('Model'));
+  await act(async () => modelRow.click());
+  const option = [...document.querySelectorAll('.route-sheet-flyout--model [role="option"]')].find((row) =>
+    row.textContent.includes('Test model')
+  );
+  await act(async () => option.click());
+  assert.equal(toggle.checked, true);
+  assert.deepEqual(toggles, [], 'nothing is written before Save');
+  await act(async () =>
+    dialog.querySelector('form').dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }))
+  );
+  assert.equal(saved.length, 1);
+  assert.equal(saved[0].provider, route.provider);
+  assert.equal(saved[0].model, route.model);
+  assert.equal(saved[0].disabled, undefined);
+});
+
+test('an agent row says Ultrafast only while the model still offers it', () => {
+  const route = { provider: 'openai', model: 'gpt-6', fast: true, modelParameters: { serviceTier: 'ultrafast' } };
+  const fastOnly = { provider: 'openai', model: 'gpt-6', display: 'GPT-6', fastCapable: true, effortOptions: [] };
+  const speed = {
+    id: 'serviceTier',
+    label: 'Speed',
+    kind: 'enum',
+    options: [
+      { value: 'priority', label: 'Fast' },
+      { value: 'ultrafast', label: 'Ultrafast' },
+    ],
+  };
+  const kept = agentRouteSummary(route, [fastOnly]);
+  assert.equal(kept.fast, true);
+  assert.equal(kept.ultra, false, 'a tier saved under another account is not shown');
+  assert.equal(agentRouteSummary(route, [{ ...fastOnly, modelParameterOptions: [speed] }]).ultra, true);
+  assert.equal(agentRouteSummary(route, []).ultra, true, 'a catalog that has not loaded the model keeps the saved tier');
+});
+
+test('Web Search row and dialog ignore Main savedEffort and show what search actually sends', async (t) => {
+  const searchModel = {
+    provider: 'openai',
+    model: 'gpt-5',
+    display: 'GPT-5',
+    savedEffort: 'low',
+    resolvedEffort: 'high',
+    effortOptions: [
+      { value: 'low', label: 'Low' },
+      { value: 'medium', label: 'Medium' },
+      { value: 'high', label: 'High' },
+    ],
+  };
+  const pinnedWithoutEffort = { provider: 'openai', model: 'gpt-5' };
+  const webSummary = agentRouteSummary(pinnedWithoutEffort, [searchModel], { webSearch: true });
+  assert.equal(webSummary.effort, 'high', 'Web Search row shows high instead of Main savedEffort low');
+
+  const agentSummary = agentRouteSummary(pinnedWithoutEffort, [searchModel], { webSearch: false });
+  assert.equal(
+    agentSummary.effort,
+    'high',
+    'an agent route with no effort shows what it sends, not the Main saved effort'
+  );
+
+  const thinkingLevelSummary = agentRouteSummary(
+    { provider: 'gemini', model: 'gemini-3-flash', modelParameters: { thinkingLevel: 'low' } },
+    [
+      {
+        provider: 'gemini',
+        model: 'gemini-3-flash',
+        display: 'Gemini 3 Flash',
+        resolvedEffort: 'high',
+        effortOptions: [
+          { value: 'low', label: 'Low' },
+          { value: 'high', label: 'High' },
+        ],
+      },
+    ]
+  );
+  assert.equal(thinkingLevelSummary.effort, 'low', 'saved modelParameters.thinkingLevel is shown as the choice');
+
+  const render = harness(t);
+  await render(
+    React.createElement(RouteEditorDialog, {
+      target: {
+        id: 'web-search',
+        label: 'Web Search',
+        modelKind: 'webSearch',
+        readOnlyDefinition: true,
+        route: pinnedWithoutEffort,
+      },
+      models: [searchModel],
+      busy: false,
+      onCancel() {},
+      onSave() {},
+    })
+  );
+  const dialog = document.querySelector('[role="dialog"]');
+  const triggerText = dialog.querySelector('.model-trigger').textContent;
+  assert.match(triggerText, /High/, 'Web Search dialog trigger displays High, not Main savedEffort Low');
+  assert.doesNotMatch(triggerText, /Low/);
+});

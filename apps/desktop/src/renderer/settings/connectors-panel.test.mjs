@@ -894,6 +894,7 @@ test('a missing Google grant shows More access needed on the row and the full in
       flowId: 'g1',
       state: 'failed',
       error: 'MCP OAuth scopeNotGranted: access not granted for https://www.googleapis.com/auth/calendar.events',
+      errorCode: 'MCP_SCOPE_NOT_GRANTED',
     }),
     cancelMcpOAuthLogin: () => ({ state: 'cancelled' }),
   };
@@ -916,7 +917,8 @@ test('a missing Google grant shows More access needed on the row and the full in
   assert.equal(tag?.textContent, 'More access needed');
   assert.equal(tag.previousElementSibling, title.querySelector('b'), 'right after the name');
   assert.equal(tag.dataset.tone, 'danger');
-  assert.match(tag.title, /check the access box on the Google screen before Continue\.$/);
+  assert.match(tag.title, /check the access box on the Google screen before Continue\./);
+  assert.match(tag.title, /MCP OAuth scopeNotGranted/);
   assert.equal(row.querySelector('.utilities-row-copy > small'), null, 'no second line');
   assert.equal(row.querySelector('.utilities-row-copy').textContent, 'Google CalendarMore access needed');
   await pane.unmount();
@@ -926,13 +928,16 @@ test('a sign-in Google granted without a requested access reads as the check-eve
   const { connectorLoginErrorText } = await import('../connector-connect.ts');
   const sentence =
     "Google didn't grant the access Mixdog needs. Connect again and check the access box on the Google screen before Continue.";
-  const coded = 'MCP OAuth scopeNotGranted: access not granted for https://www.googleapis.com/auth/calendar.events';
-  assert.equal(connectorLoginErrorText(coded), sentence);
-  assert.equal(connectorLoginErrorText(new Error(coded)), sentence);
+  const message = 'MCP OAuth scopeNotGranted: access not granted for https://www.googleapis.com/auth/calendar.events';
+  assert.equal(connectorLoginErrorText({ message, code: 'MCP_SCOPE_NOT_GRANTED' }), sentence);
+  assert.equal(connectorLoginErrorText(Object.assign(new Error(message), { code: 'MCP_SCOPE_NOT_GRANTED' })), sentence);
   // The plain unfinished sign-in keeps its own sentence.
   assert.equal(
-    connectorLoginErrorText('MCP OAuth login failed, cancelled, or timed out'),
-    'The browser sign-in was not completed.'
+    connectorLoginErrorText({
+      message: 'MCP OAuth login failed, cancelled, or timed out',
+      code: 'MCP_LOGIN_NOT_COMPLETED',
+    }),
+    'Sign-in was not completed.'
   );
 });
 
@@ -1298,5 +1303,71 @@ test('a rejected MCP server edit keeps the editor open with what was typed and s
     await act(async () => notice.querySelector('[aria-expanded]').click());
     assert.match(notice.querySelector('.error-notice-details').textContent, /MCP server command is not allowed\./);
     await pane.unmount();
+  }
+});
+
+test('a custom connector address that cannot sign in or be reached is told in the add dialog, never added', async () => {
+  const { CustomConnectorDialog } = await import('./connector-dialogs.tsx');
+  const { MCP_PROBE_NO_OAUTH, MCP_PROBE_TIMEOUT, MCP_PROBE_UNREACHABLE } = await import(
+    '../../shared/mcp-error-codes.ts'
+  );
+  for (const [probe, sentence] of [
+    // A server only slow to answer the probe is added; its row then tells its state.
+    [{ auth: 'unreachable', error: 'timed out', errorCode: MCP_PROBE_TIMEOUT }, ''],
+    [
+      { auth: 'none', error: 'HTTP 401: no OAuth', errorCode: MCP_PROBE_NO_OAUTH },
+      'The server requires authentication but does not support OAuth sign-in.',
+    ],
+    [
+      { auth: 'unreachable', error: 'transport error: request failed', errorCode: MCP_PROBE_UNREACHABLE },
+      'Could not reach the server. Check the address and try again.',
+    ],
+  ]) {
+    const asked = [];
+    let closed = false;
+    const view = await render(
+      React.createElement(CustomConnectorDialog, {
+        taken: [],
+        async run(capability, args) {
+          asked.push([capability, args]);
+          return capability === 'probeMcpServerAuth' ? probe : {};
+        },
+        onAdvanced() {},
+        onGoogleKey() {},
+        onClose() {
+          closed = true;
+        },
+      })
+    );
+    const field = document.body.querySelector('[name="connector-source"]');
+    // React DOM loaded before this DOM, so it reads typing from the focused field's keys, not `input` events.
+    await act(async () => {
+      field.dispatchEvent(new window.FocusEvent('focusin', { bubbles: true }));
+      Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set.call(
+        field,
+        'https://mcp.example.com/mcp'
+      );
+      field.dispatchEvent(new window.KeyboardEvent('keyup', { bubbles: true }));
+    });
+    await act(async () => {
+      document.body
+        .querySelector('.connectors-add-dialog form')
+        .dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }));
+    });
+    if (!sentence) {
+      assert.equal(asked[1]?.[0], 'addMcpServer');
+      assert.equal(closed, true);
+      await view.unmount();
+      continue;
+    }
+    const notice = document.body.querySelector('.connectors-add-dialog .error-notice');
+    assert.match(notice.textContent, new RegExp(sentence.replace(/[.]/g, '\\.')));
+    assert.doesNotMatch(notice.textContent, /worktree-details/);
+    assert.deepEqual(
+      asked.map(([capability]) => capability),
+      ['probeMcpServerAuth']
+    );
+    assert.equal(closed, false);
+    await view.unmount();
   }
 });

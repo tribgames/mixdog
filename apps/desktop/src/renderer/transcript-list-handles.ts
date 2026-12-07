@@ -40,13 +40,15 @@ export function useTranscriptHandles({
   virtualizerRef,
   anchorOverride,
   settleHeldShrinks,
+  holdEndExtent,
 }: {
   endPin: ReturnType<typeof createTranscriptEndPin>;
   scrollToEndRef: MutableRefObject<(behavior?: ScrollBehavior) => void>;
-  setAnchorBottomRef?: MutableRefObject<(bottom: boolean) => void>;
+  setAnchorBottomRef?: MutableRefObject<(bottom: boolean, held?: boolean) => void>;
   virtualizerRef: MutableRefObject<TranscriptVirtualizer>;
   anchorOverride: MutableRefObject<boolean | null>;
   settleHeldShrinks: () => void;
+  holdEndExtent: (held: boolean) => void;
 }) {
   useLayoutEffect(() => {
     const scrollToEnd = () => {
@@ -62,7 +64,8 @@ export function useTranscriptHandles({
 
   useLayoutEffect(() => {
     if (!setAnchorBottomRef) return undefined;
-    const setAnchorBottom = (bottom: boolean) => {
+    // `held`: the end is not kept only because a selection or the scrollbar thumb holds it; follow is still on.
+    const setAnchorBottom = (bottom: boolean, held = false) => {
       anchorOverride.current = bottom;
       const instance = virtualizerRef.current;
       const anchorTo = bottom ? 'end' : 'start';
@@ -79,15 +82,19 @@ export function useTranscriptHandles({
           scrollEndThreshold: SCROLL_END_THRESHOLD_PX,
         });
       }
+      // Held at the end, the extent keeps the view: a shrink waits rather than drop it under the reader.
+      holdEndExtent(!bottom && held);
       // Follow taken back where the view may not stand at the end (the place it was opened at let go, the end moved
-      // while a selection held it): the list lands the end it keeps from now on.
-      if (takenBack) endPin.request();
-      // A slot held for the followed tail is the reader's geometry now: clear
-      // any queued end-pin and stale target immediately on release, and land
-      // held shrinks in this same task rather than waiting for the next render.
+      // while a selection held it): the list lands the end it keeps from now on, with the shrinks the hold kept.
+      if (takenBack) {
+        settleHeldShrinks();
+        endPin.request();
+      }
+      // Released, a slot held for the followed tail is the reader's geometry now: clear any queued end-pin and stale
+      // target immediately, and land held shrinks in this same task rather than waiting for the next render.
       if (!bottom) {
         endPin.cancel();
-        settleHeldShrinks();
+        if (!held) settleHeldShrinks();
       }
     };
     setAnchorBottomRef.current = setAnchorBottom;
@@ -96,7 +103,7 @@ export function useTranscriptHandles({
         setAnchorBottomRef.current = () => {};
       }
     };
-  }, [setAnchorBottomRef, anchorOverride, virtualizerRef, settleHeldShrinks, endPin]);
+  }, [setAnchorBottomRef, anchorOverride, virtualizerRef, settleHeldShrinks, holdEndExtent, endPin]);
 }
 
 /** Chromium owns the drag range; transcript-selection-drag.ts only pins the

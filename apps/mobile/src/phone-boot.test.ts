@@ -163,7 +163,11 @@ function readyRelaySocket(identity: Identity, options: { autoPong?: boolean; ref
         error: {
           code: -32600,
           message: 'Version refused',
-          data: { reason: 'clientOutdated', clientVersion: conformanceOptions.clientInfo.version, serverVersion: '99.0.0' },
+          data: {
+            reason: 'clientOutdated',
+            clientVersion: conformanceOptions.clientInfo.version,
+            serverVersion: '99.0.0',
+          },
         },
       });
     } else if (msg.method === 'initialize') {
@@ -623,6 +627,61 @@ test('returning after a freeze recycles straight away, while an unsuspended long
   }
 });
 
+// Defect caught: returning from a WebView `freeze` recycled the socket even when a send/dictation pending hold was active.
+test('freeze and resume while a pending hold is active probes instead of recycling the socket', async () => {
+  resetPage();
+  const { bootPhone } = await import('./phone-boot.ts');
+  const identity = await generateRelayE2EEServerIdentity();
+  const sockets: Array<ReturnType<typeof readyRelaySocket>> = [];
+  const dialed: Array<{ n: number; resolve(): void }> = [];
+  const dial = (n: number) =>
+    new Promise<void>((resolve) => (sockets.length >= n ? resolve() : dialed.push({ n, resolve })));
+  const boot = bootPhone(makeCtx(identity), {
+    version: conformanceOptions.clientInfo.version,
+    createSocket: () => {
+      const far = readyRelaySocket(identity);
+      sockets.push(far);
+      for (const waiter of dialed.filter((w) => w.n <= sockets.length)) {
+        dialed.splice(dialed.indexOf(waiter), 1);
+        waiter.resolve();
+      }
+      far.start();
+      return far.ws;
+    },
+    suspendApplies: () => true,
+    visualizePanels: () => [],
+    random: () => 0.5,
+    updateRequired() {},
+  });
+  await boot.synced();
+  try {
+    const hold = new AbortController();
+    boot.sendLink().pending?.(hold.signal);
+
+    // Backgrounding + WebView freeze + foreground return within grace must keep the held socket and probe it.
+    emit(windowListeners, NATIVE_BACKGROUND_EVENT);
+    emit(documentListeners, 'freeze');
+    emit(documentListeners, 'resume');
+    emit(windowListeners, NATIVE_FOREGROUND_EVENT);
+    assert.deepEqual(sockets[0].closes, [], 'held socket is not recycled on freeze return');
+    assert.equal(sockets[0].pings, 1, 'held socket is probed instead of recycled');
+    sockets[0].sendPong();
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(sockets.length, 1, 'healthy held socket stays open with no redial');
+
+    // Once the hold is released, a later freeze + resume recycles as usual.
+    hold.abort();
+    emit(documentListeners, 'freeze');
+    emit(documentListeners, 'resume');
+    assert.deepEqual(sockets[0].closes, [[4000, 'wake recycle']]);
+    await dial(2);
+    await boot.synced();
+  } finally {
+    boot.resetPairing();
+    resetPage();
+  }
+});
+
 test('call-deadline wakeProbe does not reset offline backoff while user, foregrounding, and online do', async () => {
   resetPage();
   const { bootPhone } = await import('./phone-boot.ts');
@@ -851,7 +910,9 @@ function timelineRig(options: { coldStart?: boolean; failAt?: number } = {}) {
   );
   return {
     timeline,
-    advance: (ms: number) => void (mono += ms),
+    advance: (ms: number) => {
+      mono += ms;
+    },
     pendingFrames: () => frames.length,
     /** Resolves once a frame is asked for; fails the test if none is within 2 s. */
     framed: () =>
@@ -1029,7 +1090,11 @@ test('a clock that fails at a later mark ends its timeline with a reason and cha
     [10, 'return'],
   ] as const) {
     const rig = timelineRig({ coldStart: true, failAt });
-    assert.deepEqual(await shown(rig.timeline), untimed, `a clock failing from read ${failAt} on changes nothing shown`);
+    assert.deepEqual(
+      await shown(rig.timeline),
+      untimed,
+      `a clock failing from read ${failAt} on changes nothing shown`
+    );
     rig.paint();
     assert.deepEqual(
       rig.summary().find((record) => record.ended === 'recorder fault')?.path,

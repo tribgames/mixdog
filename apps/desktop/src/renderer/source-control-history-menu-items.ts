@@ -23,10 +23,9 @@ export function createHistoryMenuItems({
   guarded: ReturnType<typeof useSourceControlRunner>['guarded'];
   commitActions: ReturnType<typeof historyCommitActions>;
 }) {
-  return (entry: DesktopGitLogEntry, entryIndex: number, hostedCommitUrl: string) =>
+  return (entry: DesktopGitLogEntry, hostedCommitUrl: string) =>
     buildSourceControlCommitMenu({
       entry,
-      entryIndex,
       historyBusyReason,
       statusUnborn: Boolean(status?.unborn),
       conflictCount,

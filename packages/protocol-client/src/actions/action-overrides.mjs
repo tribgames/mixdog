@@ -15,6 +15,22 @@ export const ACTION_OVERRIDES = Object.freeze({
     method: 'thread/rewind',
     params: { threadId, itemId, restoreFiles: object(options).restoreFiles ?? true },
   }),
+  previewUndo: ([position], { threadId }) => ({
+    method: 'thread/undo/preview',
+    params: withDefined({ threadId, position }),
+  }),
+  // A retry names only its operation: `[null, null, null, opId]`.
+  undoToPoint: ([position, previewToken, mode, opId], { threadId }) => ({
+    method: 'thread/undo',
+    params: withDefined({
+      threadId,
+      position: position ?? undefined,
+      previewToken: previewToken ?? undefined,
+      mode: mode ?? undefined,
+      opId: opId ?? undefined,
+    }),
+  }),
+  abandonUndo: ([opId], { threadId }) => ({ method: 'thread/undo/abandon', params: { threadId, opId } }),
   renameSessionTitle: ([sessionId, title]) => ({
     method: 'thread/name/set',
     params: { threadId: sessionId, title },
@@ -82,6 +98,9 @@ export const OVERRIDE_THREAD_SOURCE = Object.freeze({
   clear: 'session',
   compact: 'session',
   rewindToItem: 'session',
+  previewUndo: 'session',
+  undoToPoint: 'session',
+  abandonUndo: 'session',
   renameSessionTitle: 'argument',
   deleteSession: 'argument',
   deleteSessionIfIdle: 'argument',

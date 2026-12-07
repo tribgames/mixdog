@@ -27,6 +27,7 @@ import {
   toolItemDone,
   toolOutputBasicsOf,
   uiDiffDigest,
+  type ToolCallOutcome,
   type ToolOutputBasics,
 } from './transcript-tool-core';
 import {
@@ -54,6 +55,8 @@ import { isExternalMcpToolName, parseMcpToolName } from '../../../../packages/pr
 import { callArgs } from './visualize-card-model';
 import { remoteOutputNotice } from './remote-output-notes';
 import {
+  localizeToolFailureReason,
+  localizeToolHeaderFailure,
   toolActivityBackgroundTask,
   toolActivityCleanOutput,
   toolActivityErrorSummary,
@@ -72,7 +75,7 @@ import {
 import { extractErrorCause, formatToolSurface } from '../../../../packages/protocol-client/src/rows/tool-surface.mjs';
 // biome-ignore format: @ts-expect-error must precede the specifier
 // @ts-expect-error The shared runtime module is plain ESM and has no declaration file.
-import { agentActionTitle, agentResponseTitle, deriveToolCardModel, resultTerminalStatus } from '../../../../packages/protocol-client/src/rows/tool-card-model.mjs';
+import { agentActionTitle, agentResponseTitle, deriveToolCardModel, resultTerminalStatus, stripLeadingStatusMarkerFromText } from '../../../../packages/protocol-client/src/rows/tool-card-model.mjs';
 // @ts-expect-error The shared runtime module is plain ESM and has no declaration file.
 import { readRowsForDisplay } from '../../../../packages/protocol-client/src/rows/read-row-numbers.mjs';
 
@@ -197,6 +200,7 @@ interface PresentationCardModel {
   resultSummaryDisplay: string | null;
   summaryText: string;
   failure: string;
+  failureInfo: import('./transcript-tool-core').ToolHeaderFailure | null;
   terminalStatus: string;
   isAgentResponse: boolean;
   displayedResultBodyText?: string;
@@ -222,6 +226,7 @@ export interface ToolOutputFacts extends ToolOutputBasics {
   summaryText: string;
   terminalStatus: string;
   failure: string;
+  failureInfo?: import('./transcript-tool-core').ToolHeaderFailure | null;
   agentResponse: boolean;
   /** An agent call's title as the runtime writes it (localized by `localizeAgentTitle`). */
   agentTitle: string;
@@ -351,6 +356,9 @@ export function outputFactsOf(wireItem: TranscriptItem, nowMs = Date.now()): Too
     summaryText: String(model.summaryText || ''),
     terminalStatus: String(model.terminalStatus || ''),
     failure,
+    failureInfo: (model.failureInfo ?? model.headerFailure ?? null) as
+      | import('./transcript-tool-core').ToolHeaderFailure
+      | null,
     agentResponse: Boolean(model.isAgentResponse),
     agentTitle: presentationAgentTitle(normalizedName, args, item, Boolean(model.isAgentResponse)),
     ...(item.result == null ? { bodyFallback } : {}),
@@ -369,7 +377,7 @@ export function outputFactsOf(wireItem: TranscriptItem, nowMs = Date.now()): Too
 type PresentationBackgroundTask = ReturnType<typeof toolActivityBackgroundTask>;
 
 function toolActivityFailureOutcome(input: {
-  stopped: boolean;
+  state: ToolCallOutcome['state'];
   backgroundTask: PresentationBackgroundTask;
   foregroundShellFailure: boolean;
   rawResult: string;
@@ -378,10 +386,13 @@ function toolActivityFailureOutcome(input: {
   /** The whole output's exit code and reason (`ToolOutputFacts.shellFailure`). */
   shellFailure: ToolOutputFacts['shellFailure'];
 }): { resultLabel: string; outputText: string; reason: string } {
-  const { stopped, backgroundTask, foregroundShellFailure, rawResult } = input;
+  const { state, backgroundTask, foregroundShellFailure, rawResult } = input;
   let { outputText, resultLabel } = input;
   let reason = '';
-  if (stopped) {
+  if (state === 'unknown') {
+    resultLabel = t('Interrupted');
+    outputText = stripLeadingStatusMarkerFromText(outputText);
+  } else if (state === 'stopped') {
     resultLabel = t('Stopped');
     // The runtime's own stop note ("cancelled") is not something the call said.
     if (resultTerminalStatus(outputText) === 'cancelled') outputText = '';
@@ -556,6 +567,7 @@ function presentationCall(wireItem: TranscriptItem, item: TranscriptItem, nowMs:
     resultSummaryDisplay: formatDeferred(facts.summaryDisplay),
     summaryText: facts.summaryText,
     failure: facts.failure,
+    failureInfo: facts.failureInfo ?? null,
     terminalStatus: facts.terminalStatus,
     isAgentResponse: facts.agentResponse,
     displayedResultBodyText: facts.bodyFallback,
@@ -655,9 +667,8 @@ function presentationTone(
   model: PresentationCardModel,
   normalizedName: string,
   backgroundTask: PresentationBackgroundTask
-): { tone: string; stopped: boolean; foregroundShellFailure: boolean } {
+): { tone: string; state: ToolCallOutcome['state']; foregroundShellFailure: boolean } {
   const call = toolCallOutcome(item);
-  const stopped = call.state === 'stopped';
   let tone: string = call.tone;
   const reportedFailure =
     /fail|error|timeout|denied/i.test(String(model.terminalStatus || '')) || Boolean(backgroundTask?.failed);
@@ -666,14 +677,15 @@ function presentationTone(
   // (A non-zero exit is a "warning" tone: the call itself did not fail.)
   const foregroundShellFailure =
     tone !== 'neutral' &&
-    !stopped &&
+    call.state !== 'stopped' &&
+    call.state !== 'unknown' &&
     !model.pending &&
     !backgroundTask &&
     /^(?:shell|bash|bash_session|shell_command|job_wait)$/.test(normalizedName);
   // A failed command looks like every other failure to the reader; "warning"
   // stays the internal tone (a non-zero exit is not a failed call).
   if (foregroundShellFailure) tone = 'error';
-  return { tone, stopped, foregroundShellFailure };
+  return { tone, state: call.state, foregroundShellFailure };
 }
 
 /** The output body without its task/background envelope, and the quiet note
@@ -840,7 +852,7 @@ function presentationOutcome(input: {
   subject: string;
   command: string;
   tone: string;
-  stopped: boolean;
+  state: ToolCallOutcome['state'];
   foregroundShellFailure: boolean;
   backgroundTask: PresentationBackgroundTask;
   restoredNotice: boolean;
@@ -851,7 +863,7 @@ function presentationOutcome(input: {
   shown: ShownOutputFacts;
   shellFailure: ToolOutputFacts['shellFailure'];
 }): { resultLabel: string; outputText: string; reason: string; patchSummary: RegExpExecArray | null } {
-  const { model, normalizedName, args, category, subject, command, tone, stopped, shown } = input;
+  const { model, normalizedName, args, category, subject, command, tone, state, shown } = input;
   const { foregroundShellFailure, backgroundTask, restoredNotice, structuredRows, rawResult, outputText } = input;
   const base = presentationBaseResultLabel({ model, tone, normalizedName, args, shown, structuredRows });
   const deduped = dedupeOneLineOutcome({
@@ -874,7 +886,7 @@ function presentationOutcome(input: {
     restoredNotice,
   });
   const failure = toolActivityFailureOutcome({
-    stopped,
+    state,
     backgroundTask,
     foregroundShellFailure,
     rawResult: typeof rawResult === 'string' ? rawResult : '',
@@ -998,7 +1010,7 @@ function presentationDiffPatch(
 
 /** The result label of a finished call and how to localize it for display. */
 function settledResultLabel(
-  model: Pick<PresentationCardModel, 'resultSummary' | 'resultSummaryDisplay' | 'failure'>,
+  model: Pick<PresentationCardModel, 'resultSummary' | 'resultSummaryDisplay' | 'failure' | 'failureInfo'>,
   tone: string,
   quietSuccessSurface: boolean,
   /** The shown output's error summary (`ToolOutputFacts.errorSummary`). */
@@ -1007,7 +1019,7 @@ function settledResultLabel(
   let label = '';
   let localize = (text: string): string => text;
   const semantic = oneLine(String(model.resultSummary || ''));
-  if (semantic && !TOOL_ACTIVITY_MEANINGLESS_RESULT.test(semantic)) {
+  if ((tone === 'neutral' || /^Exit -?\d+$/i.test(semantic)) && semantic && !TOOL_ACTIVITY_MEANINGLESS_RESULT.test(semantic)) {
     label = semantic;
     // The summary author knows which pieces are UI and which are tool/user
     // content. Never infer that boundary from the rendered words.
@@ -1016,12 +1028,20 @@ function settledResultLabel(
   if (tone === 'neutral' && quietSuccessSurface) label = '';
   if (!label && tone !== 'neutral') {
     const failure = model.failure;
-    const failureText = errorSummary || (failure && !TOOL_ACTIVITY_MEANINGLESS_RESULT.test(failure) ? failure : '');
-    // A warning (a denial, a partial change) says why when the call says;
-    // only an error claims "Failed" without a reason.
-    if (failureText || tone === 'error') {
-      label = failureText || 'Failed';
-      localize = failureText ? (text) => text : () => t('Failed');
+    // The result summary first: it holds the cause a bare `[address]` failure keeps further down its raw output.
+    const rawFailure =
+      (semantic && !TOOL_ACTIVITY_MEANINGLESS_RESULT.test(semantic) ? semantic : '') ||
+      errorSummary ||
+      (failure && !TOOL_ACTIVITY_MEANINGLESS_RESULT.test(failure) ? failure : '');
+    const localizedFailure =
+      (model.failureInfo ? localizeToolHeaderFailure(model.failureInfo, rawFailure || undefined) : '') ||
+      (rawFailure ? localizeToolFailureReason(rawFailure) : '');
+    if (localizedFailure) {
+      label = localizedFailure;
+      localize = (text) => text;
+    } else if (tone === 'error') {
+      label = 'Failed';
+      localize = () => t('Failed');
     }
   }
   return { label, localize };
@@ -1125,7 +1145,7 @@ export function desktopToolActivityItemPresentation(
     normalizedName,
     args
   );
-  const { tone, stopped, foregroundShellFailure } = presentationTone(item, model, normalizedName, backgroundTask);
+  const { tone, state, foregroundShellFailure } = presentationTone(item, model, normalizedName, backgroundTask);
   const body = presentationOutputBody({
     normalizedName,
     outputText: rawOutputText,
@@ -1149,7 +1169,7 @@ export function desktopToolActivityItemPresentation(
     subject,
     command,
     tone,
-    stopped,
+    state,
     foregroundShellFailure,
     backgroundTask,
     restoredNotice,

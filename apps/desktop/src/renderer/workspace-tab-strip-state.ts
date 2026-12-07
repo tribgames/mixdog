@@ -44,7 +44,7 @@ export interface TabRename {
 export function useTabRename(
   onRenameSession: ((sessionId: string, title: string) => unknown) | undefined
 ): (tab: WorkspaceTab) => TabRename | null {
-  const [renaming, setRenaming] = useState<{ key: string; draft: string } | null>(null);
+  const [renaming, setRenaming] = useState<{ key: string; draft: string; opened: string } | null>(null);
   const renamingRef = useRef(renaming);
   renamingRef.current = renaming;
   const cancelRename = useCallback(() => {
@@ -59,7 +59,9 @@ export function useTabRename(
       renamingRef.current = null;
       setRenaming(null);
       const title = current.draft.trim();
-      if (!title || title === tab.title || tab.selection.kind !== 'session') return;
+      // An untouched draft is no rename, even when the title changed under the open field.
+      if (!title || title === tab.title || current.draft === current.opened) return;
+      if (tab.selection.kind !== 'session') return;
       void onRenameSession?.(tab.selection.id, title);
     },
     [onRenameSession]
@@ -68,7 +70,7 @@ export function useTabRename(
   // draft alone (sameTabCell).
   const renameActions = useMemo(
     () => ({
-      start: (target: WorkspaceTab) => setRenaming({ key: target.key, draft: target.title }),
+      start: (target: WorkspaceTab) => setRenaming({ key: target.key, draft: target.title, opened: target.title }),
       change: (value: string) => setRenaming((current) => (current ? { ...current, draft: value } : current)),
       commit: commitRename,
       cancel: cancelRename,

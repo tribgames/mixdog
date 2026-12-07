@@ -11,8 +11,12 @@ import {
 import type { DesktopVisualize } from './visualize/host';
 import type { VisualizeService } from './visualize/service';
 
-export type VisualizeIpcHost = Pick<VisualizeService, 'snapshot' | 'command' | 'paneText' | 'setPanelSize'> &
-  Partial<Pick<VisualizeService, 'hydrateShown'>> &
+type MaybePromise<T> = T | Promise<T>;
+
+export type VisualizeIpcHost = Pick<VisualizeService, 'command' | 'paneText'> & {
+  snapshot: () => MaybePromise<ReturnType<VisualizeService['snapshot']>>;
+  setPanelSize: (...args: Parameters<VisualizeService['setPanelSize']>) => MaybePromise<void>;
+} & Partial<Pick<VisualizeService, 'hydrateShown'>> &
   Partial<Pick<DesktopVisualize, 'attachFeedback' | 'captureRect' | 'consumeChoiceGesture'>>;
 
 export function registerVisualizeIpc({ handle, visualize }: { handle: IpcHandle; visualize?: VisualizeIpcHost }): void {
@@ -29,8 +33,8 @@ export function registerVisualizeIpc({ handle, visualize }: { handle: IpcHandle;
     const target = requiredVisualizeGestureTarget({ sessionId, tabId, pane: index });
     return visualize.paneText(target.sessionId, target.tabId, target.pane);
   });
-  handle(DESKTOP_IPC.visualizePanelSize, (_event, size) => {
-    visualize?.setPanelSize(requiredVisualizePanelSize(size));
+  handle(DESKTOP_IPC.visualizePanelSize, async (_event, size) => {
+    await visualize?.setPanelSize(requiredVisualizePanelSize(size));
   });
   handle(DESKTOP_IPC.visualizeFeedbackAttach, async (_event, sessionId, tabId) => {
     const target = requiredVisualizeTabCommand({ sessionId, tabId, action: 'activate' });

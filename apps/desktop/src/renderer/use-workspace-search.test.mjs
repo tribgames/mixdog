@@ -11,7 +11,8 @@ const { restore } = installTestDom(null, {
 after(restore);
 
 const { createRoot } = await import('react-dom/client');
-const { useWorkspaceSearch } = await import('./use-workspace-search.ts');
+const { NAME_SEARCH_LIMIT, useWorkspaceSearch } = await import('./use-workspace-search.ts');
+const { SearchPane } = await import('./SearchPane.tsx');
 
 async function mount(t, projectPath, desktop) {
   window.mixdogDesktop = desktop;
@@ -42,7 +43,7 @@ test('a Names query settles with the file-name matches of each project', async (
     projects: '/p',
     query: 'foo',
     mode: 'names',
-    names: [{ project: '/p', paths: ['/p/foo.ts'] }],
+    names: [{ project: '/p', paths: ['/p/foo.ts'], limitHit: false }],
     contents: [],
     error: '',
   });
@@ -117,5 +118,78 @@ test('a search superseded by a newer query never settles', async (t) => {
   await act(async () => release());
   await settleSearch();
   assert.equal(seen.current.settled.query, 'new');
-  assert.deepEqual(seen.current.settled.names, [{ project: '/p', paths: ['new'] }]);
+  assert.deepEqual(seen.current.settled.names, [{ project: '/p', paths: ['new'], limitHit: false }]);
+});
+
+test('a failed Names query settles with the error instead of looking like empty results', async (t) => {
+  const seen = await mount(t, '/p', {
+    searchProjectFiles: async () => {
+      throw new Error('scanner offline');
+    },
+  });
+  await act(async () => seen.current.setQuery('foo'));
+  await settleSearch();
+  assert.equal(seen.current.settled.error, 'scanner offline');
+  assert.deepEqual(seen.current.settled.names, []);
+});
+
+test('SearchPane shows an error when file-name search fails and a limit notice when capped', async () => {
+  const mountPane = async (desktop) => {
+    window.mixdogDesktop = desktop;
+    const host = document.createElement('main');
+    document.body.append(host);
+    const root = createRoot(host);
+    await act(async () =>
+      root.render(React.createElement(SearchPane, { projectPath: '/p', gitStatus: null, active: true }))
+    );
+    const input = host.querySelector('input');
+    const setValue = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+    await act(async () => {
+      setValue.call(input, 'app');
+      input.dispatchEvent(new window.Event('input', { bubbles: true }));
+    });
+    await settleSearch();
+    const detailsButton = [...host.querySelectorAll('button')].find((button) =>
+      /Show details/i.test(button.textContent || '')
+    );
+    if (detailsButton) {
+      await act(async () => detailsButton.click());
+    }
+    const text = host.textContent || '';
+    await act(async () => root.unmount());
+    host.remove();
+    delete window.mixdogDesktop;
+    return text;
+  };
+
+  const failedText = await mountPane({
+    searchProjectFiles: async () => {
+      throw new Error('permission denied');
+    },
+  });
+  assert.match(failedText, /Something went wrong\./);
+  assert.match(failedText, /permission denied/);
+  assert.doesNotMatch(failedText, /No matching files\./);
+
+  const exactPaths = Array.from({ length: NAME_SEARCH_LIMIT }, (_, index) => `src/file-${index}.ts`);
+  const requestedLimits = [];
+  const exactText = await mountPane({
+    searchProjectFiles: async (_project, _query, limit) => {
+      requestedLimits.push(limit);
+      return exactPaths;
+    },
+  });
+  assert.deepEqual(requestedLimits, [NAME_SEARCH_LIMIT + 1]);
+  assert.doesNotMatch(
+    exactText,
+    /Result limit reached\./,
+    'an exact fit with nothing cut must not claim limit reached'
+  );
+
+  const cutPaths = Array.from({ length: NAME_SEARCH_LIMIT + 1 }, (_, index) => `src/file-${index}.ts`);
+  const cappedText = await mountPane({
+    searchProjectFiles: async () => cutPaths,
+  });
+  assert.match(cappedText, /Result limit reached\./);
+  assert.match(cappedText, new RegExp(`${NAME_SEARCH_LIMIT} files`));
 });

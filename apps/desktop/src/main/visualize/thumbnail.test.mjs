@@ -7,7 +7,7 @@ import { join, sep } from 'node:path';
 import test, { mock } from 'node:test';
 
 import { waitUntil } from '../bounded-wait.mjs';
-import { settledBodyImage } from './host.ts';
+import { captureTabBody, settledBodyCapture, settledBodyImage } from './host.ts';
 import { createVisualizeService } from './service.ts';
 
 function workspace() {
@@ -519,4 +519,416 @@ test('an aborted thumbnail job stops between capture rounds', async (t) => {
   slow.abort();
   // The quiet interval's timer is never advanced, so only the abort can end the job.
   assert.equal(await pending, null, 'the abort ended the wait without advancing its deadline');
+});
+
+test('settledBodyImage awaits in-page readiness before capturing and stops when aborted during readiness', async () => {
+  const leaseUrl = `http://127.0.0.1:1/${'c'.repeat(32)}/index.html`;
+  const htmlTab = {
+    id: 'v1',
+    label: 'ready',
+    revision: 0,
+    panes: [{ kind: 'html', label: 'index.html', target: 'index.html', url: leaseUrl }],
+  };
+  let releaseReady;
+  let captures = 0;
+  const pane = {
+    url: leaseUrl,
+    isDestroyed: () => false,
+    executeJavaScript: async (script) => {
+      if (script.includes('input[type="password"]')) return false;
+      if (script.startsWith('document.readyState')) return true;
+      await new Promise((resolve) => {
+        releaseReady = resolve;
+      });
+      return true;
+    },
+  };
+  pane.framesInSubtree = [pane];
+  const window = {
+    isDestroyed: () => false,
+    webContents: {
+      executeJavaScript: async () => ({ x: 0, y: 0, width: 800, height: 600 }),
+      getZoomFactor: () => 1,
+      mainFrame: { framesInSubtree: [pane] },
+      async capturePage() {
+        captures += 1;
+        return {
+          frame: 42,
+          isEmpty: () => false,
+          getSize: () => ({ width: 800, height: 600 }),
+          toBitmap: () => Buffer.alloc(4, 42),
+          resize: ({ width }) => ({ toBitmap: () => Buffer.alloc(width * 4, 42) }),
+        };
+      },
+    },
+  };
+  const pending = settledBodyImage(window, 's1', htmlTab, new AbortController().signal, noWait);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(captures, 0, 'does not capture before in-page readiness resolves');
+  releaseReady();
+  const captured = await pending;
+  assert.equal(captured?.frame, 42);
+  assert.equal(captures, 2, 'captures once in-page readiness resolves and settles');
+
+  // Aborting while waiting on in-page readiness stops immediately without capturing.
+  const abortController = new AbortController();
+  captures = 0;
+  const aborted = settledBodyImage(window, 's1', htmlTab, abortController.signal, noWait);
+  await new Promise((resolve) => setImmediate(resolve));
+  abortController.abort();
+  assert.equal(await aborted, null);
+  assert.equal(captures, 0);
+});
+
+test('settledBodyCapture checks password fields across framesInSubtree and fails closed on check errors before any bitmap', async () => {
+  const leaseUrl = `http://127.0.0.1:1/${'a'.repeat(32)}/index.html`;
+  const htmlTab = {
+    id: 'v1',
+    label: 'login',
+    revision: 0,
+    panes: [{ kind: 'html', label: 'index.html', target: 'index.html', url: leaseUrl }],
+  };
+  const makeWindow = (pane, children = []) => {
+    let captures = 0;
+    pane.framesInSubtree = [pane, ...children];
+    const main = { url: 'app://panel/', isDestroyed: () => false, framesInSubtree: [] };
+    main.framesInSubtree = [main, pane, ...children];
+    const window = {
+      isDestroyed: () => false,
+      webContents: {
+        executeJavaScript: async () => ({ x: 0, y: 0, width: 800, height: 600 }),
+        getZoomFactor: () => 1,
+        mainFrame: main,
+        async capturePage() {
+          captures += 1;
+          return {
+            isEmpty: () => false,
+            getSize: () => ({ width: 800, height: 600 }),
+            toBitmap: () => Buffer.alloc(4, 1),
+            resize: ({ width }) => ({ toBitmap: () => Buffer.alloc(width * 4, 1) }),
+          };
+        },
+      },
+    };
+    return { window, captures: () => captures };
+  };
+
+  // Visible password field inside nested srcdoc child frame is caught via pane.framesInSubtree.
+  const srcdoc = {
+    url: 'about:srcdoc',
+    isDestroyed: () => false,
+    executeJavaScript: async (script) => script.includes('input[type="password"]'),
+  };
+  const paneWithChild = {
+    url: leaseUrl,
+    isDestroyed: () => false,
+    executeJavaScript: async (script) => !script.includes('input[type="password"]'),
+  };
+  const withChild = makeWindow(paneWithChild, [srcdoc]);
+  assert.deepEqual(await settledBodyCapture(withChild.window, 's1', htmlTab, new AbortController().signal, noWait), {
+    image: null,
+    refused: true,
+    settled: false,
+  });
+  assert.equal(withChild.captures(), 0, 'password check runs before any bitmap is taken');
+
+  // Rejecting or returning non-false from the password check fails closed.
+  const throwingPane = {
+    url: leaseUrl,
+    isDestroyed: () => false,
+    executeJavaScript: async (script) => {
+      if (script.includes('input[type="password"]')) throw new Error('frame detached');
+      return true;
+    },
+  };
+  const throwing = makeWindow(throwingPane);
+  assert.deepEqual(await settledBodyCapture(throwing.window, 's1', htmlTab, new AbortController().signal, noWait), {
+    image: null,
+    refused: true,
+    settled: false,
+  });
+  assert.equal(throwing.captures(), 0, 'rejected password check captures no bitmap');
+
+  const ambiguousPane = {
+    url: leaseUrl,
+    isDestroyed: () => false,
+    executeJavaScript: async (script) => (script.includes('input[type="password"]') ? undefined : true),
+  };
+  const ambiguous = makeWindow(ambiguousPane);
+  assert.deepEqual(await settledBodyCapture(ambiguous.window, 's1', htmlTab, new AbortController().signal, noWait), {
+    image: null,
+    refused: true,
+    settled: false,
+  });
+  assert.equal(ambiguous.captures(), 0, 'non-false password check result captures no bitmap');
+
+  // A password field appearing during captureWindowRect (even on the final round)
+  // is caught by the post-capture check and the captured image is dropped.
+  let postCheckCount = 0;
+  let frameSeq = 0;
+  const latePasswordPane = {
+    url: leaseUrl,
+    isDestroyed: () => false,
+    executeJavaScript: async (script) => {
+      if (!script.includes('input[type="password"]')) return true;
+      postCheckCount += 1;
+      // Returns false before every capture, true immediately after the final (4th) capture.
+      return postCheckCount === 8;
+    },
+  };
+  const lateWin = makeWindow(latePasswordPane);
+  lateWin.window.webContents.capturePage = async () => {
+    frameSeq += 1;
+    return {
+      isEmpty: () => false,
+      getSize: () => ({ width: 800, height: 600 }),
+      toBitmap: () => Buffer.alloc(4, frameSeq),
+      resize: ({ width }) => ({ toBitmap: () => Buffer.alloc(width * 4, frameSeq) }),
+    };
+  };
+  assert.deepEqual(
+    await settledBodyCapture(lateWin.window, 's1', htmlTab, new AbortController().signal, noWait),
+    { image: null, refused: true, settled: false },
+    'post-capture password check drops image even on final settle round'
+  );
+});
+
+test('captureTabBody waits for revision-scoped ready before capturing a switched-in buffered tab (finding 4)', async () => {
+  const leaseUrl = `http://127.0.0.1:1/${'d'.repeat(32)}/index.html`;
+  const htmlTab = {
+    id: 'v1',
+    label: 'index.html',
+    revision: 0,
+    panes: [{ kind: 'html', label: 'index.html', target: 'index.html', url: leaseUrl }],
+  };
+  let isReady = false;
+  let resolveReady;
+  let captures = 0;
+  const pane = {
+    url: leaseUrl,
+    isDestroyed: () => false,
+    executeJavaScript: async () => true,
+  };
+  const window = {
+    isDestroyed: () => false,
+    isMinimized: () => false,
+    isVisible: () => true,
+    webContents: {
+      executeJavaScript: async () => ({ x: 0, y: 0, width: 800, height: 600 }),
+      getZoomFactor: () => 1,
+      mainFrame: { framesInSubtree: [pane] },
+      async capturePage() {
+        captures += 1;
+        return {
+          isEmpty: () => false,
+          getSize: () => ({ width: 10 }),
+          toBitmap: () => Buffer.from('still'),
+          toPNG: () => Buffer.from('CAPTURED-READY'),
+        };
+      },
+    },
+  };
+  const pending = captureTabBody(window, 's1', htmlTab, {
+    isReady: () => isReady,
+    waitReady: () =>
+      new Promise((resolve) => {
+        resolveReady = () => {
+          isReady = true;
+          resolve(true);
+        };
+      }),
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(captures, 0, 'does not capture immediately just because body rect is non-zero');
+  resolveReady();
+  assert.deepEqual(await pending, Buffer.from('CAPTURED-READY'));
+  assert.equal(captures, 2, 'the picture held still across two captures');
+
+  // The tab moves on while the capture waits: no picture of another revision is handed back as this one's.
+  await assert.rejects(
+    captureTabBody(window, 's1', htmlTab, { isReady: () => false, waitReady: async () => false }),
+    /the tab changed while it was being captured/
+  );
+});
+
+test('ready never cancels a running same-revision job and a failed ready capture does not lock the revision (finding 2)', async () => {
+  const { cwd, cleanup } = workspace();
+  let onscreenCalls = 0;
+  let releaseRunning;
+  let abortedRunning = false;
+  let mode = 'hold-first';
+  const { deps, events } = fakeDeps({
+    async thumbnail(_sessionId, tab, _targets, signal) {
+      onscreenCalls += 1;
+      if (mode === 'hold-first') {
+        signal.addEventListener('abort', () => {
+          abortedRunning = true;
+        });
+        await new Promise((resolve) => {
+          releaseRunning = resolve;
+        });
+        return { png: Buffer.from(`PIC-${tab.revision}`) };
+      }
+      if (mode === 'fail-once') {
+        mode = 'succeed';
+        return null;
+      }
+      return { png: Buffer.from(`RECOVERED-${tab.revision}`) };
+    },
+  });
+  const service = createVisualizeService(deps);
+  try {
+    // 1. In-flight job for revision R is NOT cancelled when ready arrives for the same revision R.
+    await service.execute({ sessionId: 's1', cwd, action: 'open', input: { targets: ['site/index.html'] } });
+    await waitUntil(() => onscreenCalls === 1, 'initial capture started');
+    const rev = events.at(-1).state.tabs[0].revision;
+    await service.command({ sessionId: 's1', tabId: 'v1', action: 'ready', revision: rev });
+    assert.equal(abortedRunning, false, 'ready does not abort an in-flight job for the same revision');
+    assert.equal(onscreenCalls, 1, 'ready does not start a duplicate job while one is running');
+    releaseRunning();
+    await service.settled();
+    assert.equal(events.at(-1).state.tabs[0].thumbnail, dataUrl(`PIC-${rev}`));
+
+    // 2. A failed ready capture does NOT lock the revision: a later ready (e.g. renderer reload) succeeds.
+    mode = 'fail-once';
+    onscreenCalls = 0;
+    await service.execute({
+      sessionId: 's1',
+      cwd,
+      action: 'open',
+      input: { content: { kind: 'html', source: '<p>retry</p>', title: 'retry' } },
+    });
+    await service.settled();
+    const tab2 = () => events.at(-1).state.tabs.find((t) => t.id === 'v2');
+    assert.equal(onscreenCalls, 1);
+    assert.equal(tab2().thumbnail, undefined);
+
+    // First ready capture fails (returns null); revision stays unsettled.
+    mode = 'fail-once';
+    await service.command({ sessionId: 's1', tabId: 'v2', action: 'ready', revision: tab2().revision });
+    await service.settled();
+    assert.equal(onscreenCalls, 2);
+    assert.equal(tab2().thumbnail, undefined);
+
+    // Second ready (after renderer reload) captures and settles the revision.
+    await service.command({ sessionId: 's1', tabId: 'v2', action: 'ready', revision: tab2().revision });
+    await service.settled();
+    assert.equal(onscreenCalls, 3);
+    assert.equal(tab2().thumbnail, dataUrl(`RECOVERED-${tab2().revision}`));
+
+    // Once a picture is stored, subsequent ready reports do not recapture.
+    await service.command({ sessionId: 's1', tabId: 'v2', action: 'ready', revision: tab2().revision });
+    await service.settled();
+    assert.equal(onscreenCalls, 3, 'settled revision with stored picture is not recaptured');
+  } finally {
+    service.dispose();
+    cleanup();
+  }
+});
+
+test('a picture of a page still loading is shown and replaced once the page is ready', async () => {
+  const { cwd, cleanup } = workspace();
+  let calls = 0;
+  const { deps, events } = fakeDeps({
+    async thumbnail() {
+      calls += 1;
+      return calls === 1 ? { png: Buffer.from('LOADING'), provisional: true } : { png: Buffer.from('LOADED') };
+    },
+  });
+  const service = createVisualizeService(deps);
+  try {
+    await service.execute({ sessionId: 's1', cwd, action: 'open', input: { targets: ['site/index.html'] } });
+    await service.settled();
+    const tab = () => events.at(-1).state.tabs[0];
+    assert.equal(tab().thumbnail, dataUrl('LOADING'), 'the card is not left empty while the page loads');
+    await service.command({ sessionId: 's1', tabId: 'v1', action: 'ready', revision: tab().revision });
+    await service.settled();
+    assert.equal(tab().thumbnail, dataUrl('LOADED'));
+    await service.command({ sessionId: 's1', tabId: 'v1', action: 'ready', revision: tab().revision });
+    await service.settled();
+    assert.equal(calls, 2, 'a settled picture is not taken again');
+  } finally {
+    service.dispose();
+    cleanup();
+  }
+});
+
+test('ready IPC drives at most one retake per revision and network remount waits for the new revision ready', async () => {
+  const { cwd, cleanup } = workspace();
+  let calls = 0;
+  let capturedRevisions = [];
+  let ready = false;
+  const { deps, events } = fakeDeps({
+    async thumbnail(_sessionId, tab) {
+      calls += 1;
+      capturedRevisions.push(tab.revision);
+      if (!ready) return null;
+      return { png: Buffer.from(`PNG-REV-${tab.revision}`) };
+    },
+  });
+  const service = createVisualizeService(deps);
+  try {
+    await service.execute({ sessionId: 's1', cwd, action: 'open', input: { targets: ['site/index.html'] } });
+    await service.settled();
+    const initialRev = events.at(-1).state.tabs[0].revision;
+    assert.equal(calls, 1);
+    assert.equal(events.at(-1).state.tabs[0].thumbnail, undefined);
+
+    // Stale revision ready report is ignored.
+    await service.command({ sessionId: 's1', tabId: 'v1', action: 'ready', revision: initialRev + 99 });
+    await service.settled();
+    assert.equal(calls, 1, 'wrong revision ready report does not capture');
+
+    // Frame swap completes for current revision: ready IPC triggers exactly one capture.
+    ready = true;
+    await service.command({ sessionId: 's1', tabId: 'v1', action: 'ready', revision: initialRev });
+    await service.settled();
+    assert.equal(calls, 2);
+    assert.equal(events.at(-1).state.tabs[0].thumbnail, dataUrl(`PNG-REV-${initialRev}`));
+
+    // Duplicate ready reports for the same revision do not recapture.
+    await service.command({ sessionId: 's1', tabId: 'v1', action: 'ready', revision: initialRev });
+    service.reportTabReady('s1', 'v1', initialRev);
+    await service.settled();
+    assert.equal(calls, 2, 'at most one ready-driven retake per revision');
+
+    // Toggling network on a kept inline/shown tab does not eagerly
+    // capture the old page under the new revision; it waits for the renderer ready report.
+    await service.execute({
+      sessionId: 's1',
+      cwd,
+      action: 'open',
+      input: { content: { kind: 'html', source: '<p>inline</p>', title: 'inline' } },
+    });
+    await service.settled();
+    const inlineTab = () => events.at(-1).state.tabs.find((t) => t.id === 'v2');
+    const revBefore = inlineTab().revision;
+    calls = 0;
+    capturedRevisions = [];
+
+    await service.command({
+      sessionId: 's1',
+      tabId: 'v2',
+      action: 'network',
+      allow: !inlineTab().networkAllowed,
+    });
+    await service.settled();
+    const revAfter = inlineTab().revision;
+    assert.ok(revAfter > revBefore, 'network toggle advances revision');
+    assert.equal(calls, 0, 'remount does not eagerly capture the old page under the new revision');
+
+    // Old revision ready report after remount is ignored.
+    await service.command({ sessionId: 's1', tabId: 'v2', action: 'ready', revision: revBefore });
+    await service.settled();
+    assert.equal(calls, 0, 'old revision ready report after remount is ignored');
+
+    // Ready report for the new revision takes the one capture for the remounted page.
+    await service.command({ sessionId: 's1', tabId: 'v2', action: 'ready', revision: revAfter });
+    await service.settled();
+    assert.deepEqual(capturedRevisions, [revAfter]);
+    assert.equal(inlineTab().thumbnail, dataUrl(`PNG-REV-${revAfter}`));
+  } finally {
+    service.dispose();
+    cleanup();
+  }
 });

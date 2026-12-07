@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { EditorMarkdownPreview } from './EditorTextViews';
 import { EditorOutline, useMarkdownOutline } from './editor-markdown-outline';
 import { startEditorDiskWatch } from './editor-disk-watch';
-import { errorMessage } from './editor-pane-session-errors';
+import { errorMessageText, errorSummary } from './ErrorNotice';
 import { monaco } from './monaco-setup';
 import type { SideFileChrome } from './side-surface-strip';
 import { revealFileFromWindow } from './server-transfers';
@@ -26,7 +26,7 @@ export default function EditorSideMarkdownPreview({
 }) {
   const abs = `${projectPath.replace(/[\\/]+$/, '')}/${relPath}`;
   const [text, setText] = useState('');
-  const [error, setError] = useState('');
+  const [error, setError] = useState<unknown>('');
   const [tocOpen, setTocOpen] = useState(false);
   const surfaceRef = useRef<HTMLDivElement | null>(null);
   const { headings, activeId } = useMarkdownOutline(surfaceRef, tocOpen, true);
@@ -52,7 +52,7 @@ export default function EditorSideMarkdownPreview({
           setText(file.content);
         })
         .catch((reason) => {
-          if (live && mine === epoch && !monaco.editor.getModel(uri)) setError(errorMessage(reason));
+          if (live && mine === epoch && !monaco.editor.getModel(uri)) setError(reason);
         });
     const followDisk = () => {
       stopWatch?.();
@@ -72,7 +72,7 @@ export default function EditorSideMarkdownPreview({
               if (live && mine === epoch && info.mtimeMs !== diskMtime) return readDisk(mine);
             })
             .catch((reason) => {
-              if (live && mine === epoch && !monaco.editor.getModel(uri)) setError(errorMessage(reason));
+              if (live && mine === epoch && !monaco.editor.getModel(uri)) setError(reason);
             })
         ).finally(() => {
           busy = false;
@@ -133,8 +133,13 @@ export default function EditorSideMarkdownPreview({
         <div className="editor-md-layout">
           <div className="editor-md-surface" ref={surfaceRef}>
             {error ? (
-              <div className="editor-pane-notice mx-empty-state" ref={emptyStateHost} role="alert">
-                {error}
+              <div
+                className="editor-pane-notice mx-empty-state"
+                ref={emptyStateHost}
+                role="alert"
+                title={errorMessageText(error) || undefined}
+              >
+                {errorSummary(error)}
               </div>
             ) : (
               <EditorMarkdownPreview text={text} projectPath={projectPath} relPath={relPath} onOpenFile={onOpenFile} />

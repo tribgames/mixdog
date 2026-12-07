@@ -65,7 +65,6 @@ test("a tab dragged out of a pane mid hand-over: each pane's panel is drawn by e
             layout: { type: 'split', direction: 'row', ratio: 0.5, first, second },
             leaves: [first, second],
             restoredFromStorage: true,
-            restorePending: false,
             focusedLeaf: second,
             focusedLeafId: 'M',
             focusLeaf: noop,

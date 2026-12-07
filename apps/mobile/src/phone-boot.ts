@@ -633,8 +633,8 @@ export function bootPhone(ctx: RemoteShimContext, env: PhoneEnv): PhoneBoot {
       return;
     }
     clearBackgroundWait();
-    // Recycle straight away only if the socket was actually suspended or the page was frozen; otherwise probe.
-    const recycle = wasFrozen || ctx.backgroundSuspended ? 'wake recycle' : undefined;
+    // Recycle straight away only if the socket was actually suspended, or the page was frozen with no held send/dictation; otherwise probe.
+    const recycle = ctx.backgroundSuspended || (wasFrozen && pendingSends.size === 0) ? 'wake recycle' : undefined;
     wasFrozen = false;
     wasHidden = false;
     if (background) {
@@ -696,8 +696,7 @@ export function bootPhone(ctx: RemoteShimContext, env: PhoneEnv): PhoneBoot {
       return {
         present,
         live: () => present() && generation === pairingGeneration && phone?.client.status.state === 'ready',
-        ended: () =>
-          generation !== pairingGeneration || versionRefused || phone?.client.status.state === 'closed',
+        ended: () => generation !== pairingGeneration || versionRefused || phone?.client.status.state === 'closed',
         onChange: (listener) => {
           sendLinkListeners.add(listener);
           return () => void sendLinkListeners.delete(listener);

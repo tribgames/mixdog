@@ -2106,7 +2106,7 @@ test('a dock at the side covering the session panel: the toggle reads Show, and 
   const { resetSessionRailWidth } = await import('./session-rail-layout.ts');
   const selection = { kind: 'session', id: 's-cover' };
   const toggle = () => document.querySelector('.workspace-tabs-trailing [data-view="session-panel"]');
-  const panel = () => document.querySelector('.session-rail:not([hidden])')?.dataset.presentation ?? null;
+  const panel = () => Boolean(document.querySelector('.session-rail:not([hidden])'));
   const island = () => Boolean(document.querySelector('.probe-goal'));
   const seen = () => ({
     label: toggle().getAttribute('aria-label'),
@@ -2114,8 +2114,8 @@ test('a dock at the side covering the session panel: the toggle reads Show, and 
     panel: panel(),
     island: island(),
   });
-  const SHOWN = { label: 'Hide session panel', pressed: 'true', panel: 'beside', island: false };
-  const COVERED = { label: 'Show session panel', pressed: 'false', panel: null, island: true };
+  const SHOWN = { label: 'Hide session panel', pressed: 'true', panel: true, island: false };
+  const COVERED = { label: 'Show session panel', pressed: 'false', panel: false, island: true };
   for (const stored of [true, false]) {
     const dock = mountResizableDock({ cellWidth: 1400 });
     // The composer island's layout reads the window's media queries.
@@ -2214,48 +2214,68 @@ test("the strip's last toggle hides the session panel and shows it again, on a s
   }
 });
 
-test("in every pane width the session panel shows, beside, over the conversation or over the pane, and the strip's toggle hides and shows it", async () => {
+test("a pane too narrow for the session panel beside the conversation hides it: the conversation keeps its width and the composer its island, and the strip's toggle cannot show it", async () => {
   const { setSessionPanelShown, getSessionPanelShown } = await import('./side-panel-preferences.ts');
-  const { resetSessionRailWidth, SESSION_RAIL_GAP, SESSION_RAIL_MIN_WIDTH, SESSION_RAIL_STRIP_CONTROLS_WIDTH } =
-    await import('./session-rail-layout.ts');
-  const { PANE_SIDE_DOCK_MIN_WIDTH, PANE_SIDE_DOCK_SHEET_FRAME_WIDTH } = await import('./pane-side-dock-model.ts');
+  const { resetSessionRailWidth, SESSION_RAIL_GAP, SESSION_RAIL_MIN_WIDTH } = await import('./session-rail-layout.ts');
   const { DESKTOP_WORKSPACE_MIN_WIDTH } = await import('../shared/window-layout.ts');
-  const beside = DESKTOP_WORKSPACE_MIN_WIDTH + PANE_SIDE_DOCK_SHEET_FRAME_WIDTH + PANE_SIDE_DOCK_MIN_WIDTH;
-  // The narrowest pane the panel floats in: the tab strip keeps its controls beside it at its minimum.
-  const overlay = SESSION_RAIL_STRIP_CONTROLS_WIDTH + SESSION_RAIL_GAP + SESSION_RAIL_MIN_WIDTH;
+  // The narrowest pane that holds the conversation at its floor beside the panel at its minimum.
+  const beside = DESKTOP_WORKSPACE_MIN_WIDTH + SESSION_RAIL_GAP + SESSION_RAIL_MIN_WIDTH;
   const toggle = () => document.querySelector('.workspace-tabs-trailing [data-view="session-panel"]');
-  const panel = () => document.querySelector('.session-rail')?.dataset.presentation ?? null;
-  const cases = [
-    [beside, 'beside'],
-    [beside - 1, 'overlay'],
-    [overlay, 'overlay'],
-    [overlay - 1, 'full'],
-  ];
-  for (const [cellWidth, presentation] of cases) {
+  const panel = () => Boolean(document.querySelector('.session-rail:not([hidden])'));
+  const reserve = () => document.getElementById('root').style.getPropertyValue('--session-rail-reserve');
+  const island = () => Boolean(document.querySelector('.probe-goal'));
+  // 900px and 400px windows (the window's least width) leave panes of about these widths.
+  for (const cellWidth of [beside - 1, 596, 352]) {
     const dock = mountResizableDock({ cellWidth });
+    window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
     resetSessionRailWidth();
     setSessionPanelShown(true);
+    const render = () =>
+      act(async () =>
+        dock.root.render(await stripAndPanel({ kind: 'session', id: `s-${cellWidth}` }, { composer: true }))
+      );
     try {
-      await act(async () => dock.root.render(await stripAndPanel({ kind: 'session', id: `s-${cellWidth}` })));
-      assert.equal(panel(), presentation, `${cellWidth}px`);
-      assert.equal(toggle().getAttribute('aria-pressed'), 'true');
-      assert.equal(toggle().getAttribute('aria-disabled'), null, `${cellWidth}px: the toggle is offered`);
-      assert.equal(toggle().dataset.tooltip, 'Hide session panel');
+      await render();
+      assert.equal(panel(), false, `${cellWidth}px: no panel over the conversation`);
+      assert.equal(reserve(), '', `${cellWidth}px: the conversation gives up nothing`);
+      assert.equal(island(), true, `${cellWidth}px: the composer keeps its island`);
+      assert.equal(toggle().getAttribute('aria-pressed'), 'false');
+      assert.equal(toggle().getAttribute('aria-disabled'), 'true', `${cellWidth}px: the toggle cannot show it`);
+      assert.equal(toggle().dataset.tooltip, 'Show session panel');
       await act(async () => toggle().click());
-      assert.equal(getSessionPanelShown(), false);
-      assert.equal(panel(), null, `${cellWidth}px: hidden`);
-      await act(async () => toggle().click());
-      assert.equal(getSessionPanelShown(), true);
-      assert.equal(panel(), presentation, `${cellWidth}px: shown again`);
+      await render();
+      assert.equal(getSessionPanelShown(), true, `${cellWidth}px: the preference stays`);
+      assert.equal(panel(), false);
     } finally {
       setSessionPanelShown(true);
       await act(async () => dock.root.unmount());
       dock.restore();
     }
   }
+  // From that width the panel stands beside the conversation, and its toggle hides and shows it.
+  const dock = mountResizableDock({ cellWidth: beside });
+  resetSessionRailWidth();
+  setSessionPanelShown(true);
+  try {
+    await act(async () => dock.root.render(await stripAndPanel({ kind: 'session', id: 's-beside' })));
+    assert.equal(panel(), true, `${beside}px: beside`);
+    assert.equal(reserve(), `${SESSION_RAIL_MIN_WIDTH + SESSION_RAIL_GAP}px`);
+    assert.equal(toggle().getAttribute('aria-pressed'), 'true');
+    assert.equal(toggle().getAttribute('aria-disabled'), null, `${beside}px: the toggle is offered`);
+    await act(async () => toggle().click());
+    assert.equal(getSessionPanelShown(), false);
+    assert.equal(panel(), false, `${beside}px: hidden`);
+    await act(async () => toggle().click());
+    assert.equal(getSessionPanelShown(), true);
+    assert.equal(panel(), true, `${beside}px: shown again`);
+  } finally {
+    setSessionPanelShown(true);
+    await act(async () => dock.root.unmount());
+    dock.restore();
+  }
 });
 
-test('the session panel changes presentation at the pane widths every side-dock surface does, for the same width, floating only where the tab strip keeps its controls beside it', async () => {
+test('the session panel stands beside the conversation only while the conversation keeps its floor, and the dock keeps its ladder', async () => {
   const { paneDockRailLayout } = await import('./pane-side-dock.tsx');
   const {
     PANE_SIDE_DOCK_DEFAULT_WIDTH,
@@ -2263,9 +2283,7 @@ test('the session panel changes presentation at the pane widths every side-dock 
     PANE_SIDE_DOCK_SHEET_FRAME_WIDTH,
     PANE_SIDE_OVERLAY_INSET,
   } = await import('./pane-side-dock-model.ts');
-  const { SESSION_RAIL_GAP, SESSION_RAIL_MIN_WIDTH, SESSION_RAIL_STRIP_CONTROLS_WIDTH } = await import(
-    './session-rail-layout.ts'
-  );
+  const { SESSION_RAIL_GAP, SESSION_RAIL_MIN_WIDTH } = await import('./session-rail-layout.ts');
   const { DESKTOP_WORKSPACE_MIN_WIDTH } = await import('../shared/window-layout.ts');
   const besideFrom = DESKTOP_WORKSPACE_MIN_WIDTH + PANE_SIDE_DOCK_SHEET_FRAME_WIDTH + PANE_SIDE_DOCK_MIN_WIDTH;
   const overlayFrom = PANE_SIDE_OVERLAY_INSET + PANE_SIDE_DOCK_MIN_WIDTH;
@@ -2273,11 +2291,7 @@ test('the session panel changes presentation at the pane widths every side-dock 
     if (cellWidth >= besideFrom) return 'beside';
     return cellWidth >= overlayFrom ? 'overlay' : 'full';
   };
-  // The panel floats from the pane's top, and the strip ends at its edge: narrower than its minimum and the strip's
-  // controls, it takes the whole pane.
-  const floatsFrom = SESSION_RAIL_STRIP_CONTROLS_WIDTH + SESSION_RAIL_GAP + SESSION_RAIL_MIN_WIDTH;
-  const railExpected = (cellWidth) =>
-    expected(cellWidth) === 'overlay' && cellWidth < floatsFrom ? 'full' : expected(cellWidth);
+  const railFrom = DESKTOP_WORKSPACE_MIN_WIDTH + SESSION_RAIL_GAP + SESSION_RAIL_MIN_WIDTH;
   for (const width of [PANE_SIDE_DOCK_DEFAULT_WIDTH, PANE_SIDE_DOCK_MIN_WIDTH]) {
     const layout = (cellWidth, openNow, sessionSurfaceShowing) =>
       paneDockRailLayout({
@@ -2298,11 +2312,17 @@ test('the session panel changes presentation at the pane widths every side-dock 
       });
     for (let cellWidth = 200; cellWidth <= 1400; cellWidth += 1) {
       const label = `${width}px wide in a ${cellWidth}px pane`;
-      assert.equal(
-        layout(cellWidth, false, false).rail.presentation,
-        railExpected(cellWidth),
-        `${label}: the session panel`
-      );
+      const rail = layout(cellWidth, false, false).rail;
+      assert.equal(rail.width > 0, cellWidth >= railFrom, `${label}: the session panel shown`);
+      if (rail.width > 0) {
+        assert.equal(rail.reserve, rail.width + SESSION_RAIL_GAP, `${label}: the conversation gives up its band`);
+        assert.ok(
+          cellWidth - rail.reserve >= DESKTOP_WORKSPACE_MIN_WIDTH,
+          `${label}: the conversation keeps its floor`
+        );
+      } else {
+        assert.equal(rail.reserve, 0, `${label}: the conversation gives up nothing`);
+      }
       // Browser, terminal and visualize (a session surface) and the panel views.
       for (const surface of [true, false]) {
         const { overlay, baseAsideWidth } = layout(cellWidth, true, surface).dock;
@@ -2329,18 +2349,18 @@ test("a dock open at the pane's side covers the session panel, whose composer ke
     sessionRailPlace(sessionRailSlot('pane-1'), { sessionId: 's1', onScreen: true, handOver: null }).taken;
   try {
     await render(closed());
-    assert.equal(panel()?.dataset.presentation, 'beside', 'no dock: the panel');
+    assert.ok(panel(), 'no dock: the panel');
     assert.equal(taken(), true, 'its slot takes the composer island');
     await render({ ...closed(), open: true });
     assert.equal(panel(), null, 'a dock at the side: no panel');
     assert.equal(taken(), false, 'the composer keeps its island');
     assert.equal(document.getElementById('root').style.getPropertyValue('--session-rail-reserve'), '');
     await render(closed());
-    assert.equal(panel()?.dataset.presentation, 'beside', 'closed: back');
+    assert.ok(panel(), 'closed: back');
     assert.equal(taken(), true);
     await act(async () => setSidePanelPosition('bottom'));
     await render({ ...closed(), open: true });
-    assert.equal(panel()?.dataset.presentation, 'beside', 'a dock below covers nothing');
+    assert.ok(panel(), 'a dock below covers nothing');
   } finally {
     setSidePanelPosition('right');
     await act(async () => dock.root.unmount());

@@ -4,7 +4,18 @@ import { confirmSessionOpen, prepareSessionOpen, useSessionOpenIntent } from './
 import { createPortal } from 'react-dom';
 import { explorerAbsolutePath } from './explorer-tree-model';
 import { isRemoteHostRenderer } from './remote-ui-projection';
-import { FileText, FileDiff, Folder, Globe, MessageCircle, Plus, Sparkles, Terminal, X } from 'lucide-react';
+import {
+  ChevronDown,
+  FileText,
+  FileDiff,
+  Folder,
+  Globe,
+  MessageCircle,
+  Plus,
+  Sparkles,
+  Terminal,
+  X,
+} from 'lucide-react';
 
 import type { DesktopSessionSummary } from '../shared/contract';
 import { sessionAttention, type SessionAttention } from '../shared/session-attention';
@@ -23,7 +34,9 @@ import { isAgentChatSession } from './agent-chat-mode';
 import { AgentChatTabFace } from './agent-chat-header';
 import { useTabStripReveal } from './use-tab-strip-reveal';
 import { calculateChromeTabWidths, type TabMenuAnchor, type SetTabMenu, tabMenuAnchorAt } from './workspace-tab-layout';
-import { moveMenuItemFocus } from './ScmContextMenu';
+import { moveMenuItemFocus, ScmContextMenu, type ScmContextMenuItem, type ScmContextMenuState } from './ScmContextMenu';
+import { afterMenu, copyMenuItem } from './session-sidebar-menus';
+import { requestTerminalFocus } from './terminal-command-request';
 import {
   type TabRename,
   useNewTaskTap,
@@ -56,7 +69,14 @@ interface WorkspaceTabStripProps {
   onPinTab?(tab: WorkspaceTab): void;
   /** Session tabs rename in place on double-click (same commit rules as the sidebar row). */
   onRenameSession?(sessionId: string, title: string): unknown;
+  /** The single-tab title's menu adds or removes the session's favorite. */
+  onFavoriteSession?(sessionId: string, favorite: boolean): Promise<void>;
   onNewTask(): void;
+  /** Single-tab mode: the header names only the tab the pane shows, with no
+   *  tab run and no +; the pane's other tabs stay open behind it. */
+  single?: boolean;
+  /** Closes this pane of a split; single-tab mode passes it only while split. */
+  onClosePane?(): void;
 }
 
 function tabIsWorking(
@@ -178,7 +198,8 @@ export function workspaceMobileTabPill({
   workingSessionIds: ReadonlySet<string> | undefined;
   /** The + was just tapped: name the new task now, before the navigation commits. */
   pendingNewTask: boolean;
-  setTabMenu: SetTabMenu;
+  /** The tab menu on a right-click; absent, the pill has none. */
+  setTabMenu?: SetTabMenu;
 }) {
   const pendingTab: WorkspaceTab = { key: '', title: t('New task'), selection: { kind: 'new' } };
   const activeTab = pendingNewTask ? pendingTab : (tabs.find((tab) => tab.key === activeKey) ?? tabs[0]);
@@ -195,24 +216,211 @@ export function workspaceMobileTabPill({
       onClick={() => {
         if (activeTab && !pendingNewTask && activeTab.key === activeKey) onSelectTab(activeTab);
       }}
-      onContextMenu={(event) => {
-        if (!activeTab) return;
-        event.preventDefault();
-        setTabMenu(tabMenuAnchorAt(activeTab.key, event));
-      }}
+      onContextMenu={
+        setTabMenu &&
+        ((event) => {
+          if (!activeTab) return;
+          event.preventDefault();
+          setTabMenu(tabMenuAnchorAt(activeTab.key, event));
+        })
+      }
     >
-      {working ? (
-        <ProgressSpinner
-          size={14}
-          className="workspace-tab-status"
-          role="status"
-          aria-label={t('{{name}} is working', { name: activeTab?.title ?? '' })}
-        />
-      ) : (
-        activeTab && tabGlyph(activeTab)
-      )}
+      {compactTitleGlyph(activeTab, working)}
       <span>{activeTab?.title ?? ''}</span>
     </button>
+  );
+}
+
+/** The title pill's glyph slot: the spinner while the tab works, else its glyph. */
+function compactTitleGlyph(activeTab: WorkspaceTab | undefined, working: boolean) {
+  if (working) {
+    return (
+      <ProgressSpinner
+        size={14}
+        className="workspace-tab-status"
+        role="status"
+        aria-label={t('{{name}} is working', { name: activeTab?.title ?? '' })}
+      />
+    );
+  }
+  return activeTab && tabGlyph(activeTab);
+}
+
+/** The single-tab title's actions on a session, each the app's own: rename in
+ *  place, favorite, and copies of the working directory and session id. */
+function singleTitleMenuItems(
+  tab: WorkspaceTab,
+  sessionId: string,
+  session: DesktopSessionSummary | undefined,
+  rename: TabRename | null,
+  onFavoriteSession: WorkspaceTabStripProps['onFavoriteSession'],
+  /** The tab as it is now: the catalog may retitle it while the menu is open. */
+  liveTab: () => WorkspaceTab | undefined
+): ScmContextMenuItem[] {
+  const items: ScmContextMenuItem[] = [];
+  if (rename) {
+    items.push({
+      id: 'rename',
+      label: t('Rename'),
+      onSelect: afterMenu(() => {
+        const current = liveTab();
+        if (current?.key === tab.key) rename.start(current);
+      }),
+    });
+  }
+  if (session && onFavoriteSession && session.archived !== true) {
+    items.push({
+      id: 'favorite',
+      label: session.favorite ? t('Remove from favorites') : t('Add to favorites'),
+      onSelect: () => void onFavoriteSession(sessionId, !session.favorite).catch(() => {}),
+    });
+  }
+  if (session?.cwd) items.push(copyMenuItem('copy-working-directory', t('Copy working directory'), session.cwd));
+  items.push(copyMenuItem('copy-session-id', t('Copy session ID'), sessionId));
+  return items;
+}
+
+/** Desktop single-tab header: a session's title is a button (its glyph, its
+ *  name and a ⌄) that opens the session's actions; Rename turns
+ *  the name into a field in place. A bot chat's title opens its profile; any
+ *  other tab's title is plain text. */
+function SingleTabTitle({
+  tabs,
+  activeKey,
+  pendingNewTask,
+  sessions,
+  tabRename,
+  onFavoriteSession,
+  onSelectTab,
+}: {
+  tabs: WorkspaceTab[];
+  activeKey: string;
+  pendingNewTask: boolean;
+  sessions: readonly DesktopSessionSummary[] | undefined;
+  tabRename(tab: WorkspaceTab): TabRename | null;
+  onFavoriteSession: WorkspaceTabStripProps['onFavoriteSession'];
+  onSelectTab(tab: WorkspaceTab): void;
+}) {
+  const button = useRef<HTMLButtonElement>(null);
+  const refocus = useRef(false);
+  const [menu, setMenu] = useState<ScmContextMenuState | null>(null);
+  const pendingTab: WorkspaceTab = { key: '', title: t('New task'), selection: { kind: 'new' } };
+  const activeTab = pendingNewTask ? pendingTab : (tabs.find((tab) => tab.key === activeKey) ?? tabs[0]);
+  const liveTab = useRef(activeTab);
+  liveTab.current = activeTab;
+  const tabKey = activeTab?.key;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a menu belongs to the tab it opened on
+  useEffect(() => setMenu(null), [tabKey]);
+  // The glyph stays as it is while the session works: the title shows no busy state.
+  const glyph = activeTab && tabGlyph(activeTab);
+  const botChat =
+    !pendingNewTask && activeTab?.selection.kind === 'session' && isAgentChatSession(activeTab.selection.id);
+  const sessionId =
+    !pendingNewTask && !botChat && activeTab?.selection.kind === 'session' ? activeTab.selection.id : '';
+  const rename = sessionId && activeTab ? tabRename(activeTab) : null;
+  const editing = rename?.draft != null;
+  useEffect(() => {
+    // A rename ended from the keyboard hands focus back to the title.
+    if (editing || !refocus.current) return;
+    refocus.current = false;
+    button.current?.focus({ preventScroll: true });
+  }, [editing]);
+  const glyphKind = botChat ? 'face' : undefined;
+  if (rename && activeTab && editing) {
+    return (
+      <div className="workspace-tab-compact-current editing" data-glyph={glyphKind}>
+        {glyph}
+        <input
+          // biome-ignore lint/a11y/noAutofocus: the field opens from the menu's Rename and must take the caret.
+          autoFocus
+          className="workspace-tab-compact-title-input"
+          value={rename.draft ?? ''}
+          maxLength={100}
+          aria-label={t('Rename {{name}}', { name: activeTab.title })}
+          onFocus={(event) => event.currentTarget.select()}
+          onInput={(event) => rename.change(event.currentTarget.value)}
+          onKeyDown={(event) => {
+            event.stopPropagation();
+            if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+              event.preventDefault();
+              refocus.current = true;
+              rename.commit(activeTab);
+            } else if (event.key === 'Escape') {
+              event.preventDefault();
+              refocus.current = true;
+              rename.cancel();
+            }
+          }}
+          onBlur={() => rename.commit(activeTab)}
+        />
+      </div>
+    );
+  }
+  const content = (
+    <>
+      {glyph}
+      <span>{activeTab?.title ?? ''}</span>
+    </>
+  );
+  if (!activeTab || (!sessionId && !botChat)) {
+    return (
+      <div className="workspace-tab-compact-current" data-tooltip={activeTab?.title}>
+        {content}
+      </div>
+    );
+  }
+  if (botChat) {
+    return (
+      <button
+        type="button"
+        className="workspace-tab-compact-current"
+        data-glyph={glyphKind}
+        data-tooltip={activeTab.title}
+        onClick={() => {
+          if (activeTab.key === activeKey) onSelectTab(activeTab);
+        }}
+      >
+        {content}
+      </button>
+    );
+  }
+  const session = sessions?.find((row) => row.id === sessionId);
+  return (
+    <>
+      <button
+        ref={button}
+        type="button"
+        className="workspace-tab-compact-current"
+        data-tooltip={activeTab.title}
+        aria-haspopup="menu"
+        aria-expanded={Boolean(menu)}
+        onClick={() => {
+          if (menu) {
+            setMenu(null);
+            return;
+          }
+          const box = button.current?.getBoundingClientRect();
+          setMenu({
+            label: t('{{title}} tab actions', { title: activeTab.title }),
+            x: box?.left ?? 0,
+            y: (box?.bottom ?? 0) + 4,
+            flipY: box?.top,
+            items: singleTitleMenuItems(
+              activeTab,
+              sessionId,
+              session,
+              rename,
+              onFavoriteSession,
+              () => liveTab.current
+            ),
+          });
+        }}
+      >
+        {content}
+        <ChevronDown size={12} className="workspace-tab-compact-chevron" aria-hidden="true" />
+      </button>
+      <ScmContextMenu state={menu} onClose={() => setMenu(null)} anchorRef={button} />
+    </>
   );
 }
 
@@ -577,7 +785,11 @@ export function WorkspaceTabStrip({
   onReorderTab,
   onPinTab,
   onRenameSession,
+  onFavoriteSession,
+  sessions,
   onNewTask,
+  single = false,
+  onClosePane,
 }: WorkspaceTabStripProps) {
   const tabRename = useTabRename(onRenameSession);
   // The strip's owner hands fresh handlers on every App commit; the cells
@@ -592,6 +804,8 @@ export function WorkspaceTabStrip({
     (tab: WorkspaceTab) => {
       prefetchTabSurface(tab);
       if (tab.selection.kind === 'session') confirmSessionOpen(tab.selection.id);
+      // Terminals focus only on a user's request; picking the tab is one.
+      if (tab.selection.kind === 'terminal') requestTerminalFocus('', tab.selection.id);
       const startedAt = performance.now();
       selectTabEvent(tab);
       if (!window.mixdogDesktop?.perfLog) return;
@@ -685,6 +899,7 @@ export function WorkspaceTabStrip({
     availableWidth: stripAvailable,
     targetWidth: chromeWidths?.reduce((sum, width) => sum + width, 0) ?? null,
   });
+  const activeTitle = (tabs.find((tab) => tab.key === activeKey) ?? tabs[0])?.title ?? '';
   return (
     <div
       ref={shellNode}
@@ -692,6 +907,7 @@ export function WorkspaceTabStrip({
       data-slot="workspace-tabs"
       data-count={tabs.length}
       data-mobile={mobile ? 'true' : undefined}
+      data-single={single ? 'true' : undefined}
       data-focused={focused ? 'true' : 'false'}
     >
       {mobile && workspaceTabHomeButton()}
@@ -705,7 +921,30 @@ export function WorkspaceTabStrip({
           setTabMenu,
           onSelectTab: selectTab,
         })}
-      {!mobile && (
+      {single && !mobile && (
+        // The tab menu stays off: its Close Others would reach tabs the pane does not show.
+        <SingleTabTitle
+          tabs={tabs}
+          activeKey={activeKey}
+          pendingNewTask={newTaskPending}
+          sessions={sessions}
+          tabRename={tabRename}
+          onFavoriteSession={onFavoriteSession}
+          onSelectTab={selectTab}
+        />
+      )}
+      {single && onClosePane && (
+        <button
+          type="button"
+          className="workspace-pane-close"
+          aria-label={t('Close {{title}}', { title: activeTitle })}
+          data-tooltip={t('Close {{title}}', { title: activeTitle })}
+          onClick={onClosePane}
+        >
+          <X size={16} aria-hidden="true" />
+        </button>
+      )}
+      {!mobile && !single && (
         <nav
           ref={tabStrip}
           className={`workspace-tabs${dragScroll ? ' drag-scroll' : ''}`}
@@ -774,23 +1013,25 @@ export function WorkspaceTabStrip({
       {/* The fixed add slot is OUTSIDE the horizontal viewport. At a pane's
             320px floor, tabs may scroll but can never paint beneath this
             control or make it disappear. */}
-      <button
-        type="button"
-        className="workspace-tab-new"
-        aria-label={t('New task')}
-        data-tooltip={t('New task')}
-        onClick={tapNewTask}
-      >
-        {/* Same lucide family and weight as the tab glyphs and dock toggles
+      {!single && (
+        <button
+          type="button"
+          className="workspace-tab-new"
+          aria-label={t('New task')}
+          data-tooltip={t('New task')}
+          onClick={tapNewTask}
+        >
+          {/* Same lucide family and weight as the tab glyphs and dock toggles
               beside it; the codicon + read as a foreign mark. */}
-        {/* 15px → a ~8.8px cross on the strip's 1.5px line: at 18px the +
+          {/* 15px → a ~8.8px cross on the strip's 1.5px line: at 18px the +
               out-sized the 14px tab labels. The mark is
               the dock toggles' own 28px plate (22-markdown.css), centred in
               this full-height hit slot. */}
-        <span className="workspace-tab-new-mark">
-          <Plus size={15} aria-hidden="true" />
-        </span>
-      </button>
+          <span className="workspace-tab-new-mark">
+            <Plus size={15} aria-hidden="true" />
+          </span>
+        </button>
+      )}
       {tabMenu &&
         workspaceTabContextMenu({
           tabMenu,

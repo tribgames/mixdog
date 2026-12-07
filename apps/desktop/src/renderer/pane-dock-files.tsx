@@ -20,12 +20,14 @@ export const PaneDockFilesSurface = memo(function PaneDockFilesSurface({
   active,
   onOpenFile,
   onRenameEntry,
+  onMoveEntry,
   onClose,
 }: {
   folder: PaneSideDockFolder;
   active: boolean;
   onOpenFile(project: string, rel: string, mode?: 'preview' | 'pinned'): void;
   onRenameEntry?(projectPath: string, relPath: string, newName: string): Promise<void>;
+  onMoveEntry?(projectPath: string, relPath: string, targetDirRel: string): Promise<void>;
   onClose(): void;
 }) {
   const [controls, setControls] = useState<ExplorerControls | null>(null);
@@ -99,6 +101,7 @@ export const PaneDockFilesSurface = memo(function PaneDockFilesSurface({
           onReadyChange={ignoreReadyChange}
           onOpenFile={openTreeFile}
           onRenameEntry={onRenameEntry}
+          onMoveEntry={onMoveEntry}
           revealDir
           revealNonce={folder.nonce}
           onControls={setControls}

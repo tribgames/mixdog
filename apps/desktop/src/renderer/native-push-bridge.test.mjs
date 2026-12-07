@@ -281,8 +281,8 @@ test('the shell is handed the approval action labels to show', async () => {
       return true;
     },
   };
-  assert.equal(await publishNativeNotificationLabels({ deny: '거절', allowOnce: '한 번만 허용' }, { native }), true);
-  assert.deepEqual(calls, [['setNotificationLabels', { deny: '거절', allowOnce: '한 번만 허용' }]]);
+  assert.equal(await publishNativeNotificationLabels({ deny: '거부', allowOnce: '이번만 허용' }, { native }), true);
+  assert.deepEqual(calls, [['setNotificationLabels', { deny: '거부', allowOnce: '이번만 허용' }]]);
   // A plain browser, or an older shell that does not know the call.
   const english = { deny: 'Deny', allowOnce: 'Allow just once' };
   assert.equal(await publishNativeNotificationLabels(english, { native: null }), false);

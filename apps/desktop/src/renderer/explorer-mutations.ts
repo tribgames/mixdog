@@ -27,14 +27,19 @@ export function explorerTransferRels(rels: readonly string[], targetDirRel: stri
 /** Copy/move into `targetDirRel`, one entry at a time so the main process
  *  never races two file operations over the same tree. */
 export async function transferExplorerEntries(
-  request: ExplorerEntryRequest & { targetDirRel: string; copy: boolean }
+  request: ExplorerEntryRequest & {
+    targetDirRel: string;
+    copy: boolean;
+    moveEntry?: (projectPath: string, relPath: string, targetDirRel: string) => Promise<unknown>;
+  }
 ): Promise<ExplorerBatchResult> {
-  const { api, projectPath, rels, targetDirRel, copy } = request;
+  const { api, projectPath, rels, targetDirRel, copy, moveEntry } = request;
   const failed: string[] = [];
   let firstError: unknown;
   for (const rel of rels) {
     try {
       if (copy) await api?.copyProjectEntry?.(projectPath, rel, targetDirRel);
+      else if (moveEntry) await moveEntry(projectPath, rel, targetDirRel);
       else await api?.moveProjectEntry?.(projectPath, rel, targetDirRel);
     } catch (reason) {
       failed.push(rel);

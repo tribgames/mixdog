@@ -126,6 +126,21 @@ test('after the first read, typing-time checks run no document-wide query', asyn
   assert.equal(queries, 0);
 });
 
+test('Space on a focused button presses it; anywhere else it still moves typing to the composer', async (t) => {
+  const { window, document } = installTestDom(t, { expose: ['Element'] });
+  const { shouldFocusComposerFromWindowKey } = await import('./surface-input-focus.ts');
+  document.body.innerHTML = '<main><button type="button"><svg></svg></button><p>transcript</p></main>';
+  const press = (key, target) => {
+    const event = new window.KeyboardEvent('keydown', { key });
+    Object.defineProperty(event, 'target', { value: target });
+    return shouldFocusComposerFromWindowKey(event);
+  };
+  assert.equal(press(' ', document.querySelector('button')), false, 'the send-way chevron opens on Space');
+  assert.equal(press(' ', document.querySelector('svg')), false, 'a press on the glyph is the button’s');
+  assert.equal(press('a', document.querySelector('button')), true);
+  assert.equal(press(' ', document.querySelector('p')), true);
+});
+
 test('a registry lists exactly what querySelectorAll lists, in document order, through mounts, moves and attribute flips', async (t) => {
   const { document } = installTestDom(t);
   const { registerElements } = await import('./element-registry.ts');

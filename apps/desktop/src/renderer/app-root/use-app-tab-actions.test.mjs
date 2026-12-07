@@ -81,11 +81,59 @@ async function mountBasicActions() {
   };
 }
 
-test('openTerminalTab for a session leaf sets the terminal side surface', async () => {
+test('openTerminalTab for a session leaf opens a new terminal tab even when tabs exist, selects dock, and focuses it', async () => {
+  const { activeSessionTerminalId, getSessionTerminalTabs, releaseSessionTerminalTabs, sessionTerminalId } =
+    await import('../session-terminal-tabs.ts');
+  const { clearTerminalFocusRequest, consumeTerminalFocus } = await import('../terminal-command-request.ts');
   const mounted = await mountBasicActions();
-  mounted.actions.openTerminalTab('leaf-1');
-  assert.equal(mounted.terminalSelected(), true);
-  await mounted.unmount();
+  clearTerminalFocusRequest();
+  try {
+    const first = sessionTerminalId('s1');
+    assert.deepEqual(
+      getSessionTerminalTabs('s1').tabs.map((tab) => tab.id),
+      [first]
+    );
+    mounted.actions.openTerminalTab('leaf-1');
+    assert.equal(mounted.terminalSelected(), true);
+    const second = `${first}:2`;
+    assert.deepEqual(
+      getSessionTerminalTabs('s1').tabs.map((tab) => tab.id),
+      [first, second]
+    );
+    assert.equal(activeSessionTerminalId('s1'), second);
+    assert.equal(consumeTerminalFocus(second), true, 'new terminal tab requests focus');
+
+    // Calling Create New Terminal again opens another tab even when tabs already exist.
+    mounted.actions.openTerminalTab('leaf-1');
+    const third = `${first}:3`;
+    assert.deepEqual(
+      getSessionTerminalTabs('s1').tabs.map((tab) => tab.id),
+      [first, second, third]
+    );
+    assert.equal(activeSessionTerminalId('s1'), third);
+    assert.equal(consumeTerminalFocus(third), true);
+  } finally {
+    clearTerminalFocusRequest();
+    releaseSessionTerminalTabs('s1');
+    await mounted.unmount();
+  }
+});
+
+test('openTerminalTab works when the focused pane is a file or browser, opening and focusing a utility terminal tab', async (t) => {
+  const { clearTerminalFocusRequest, consumeTerminalFocus } = await import('../terminal-command-request.ts');
+  clearTerminalFocusRequest();
+  t.after(clearTerminalFocusRequest);
+  for (const [selection, expectedCwd] of [
+    [{ kind: 'file', project: '/proj-file', rel: 'a.ts' }, '/proj-file'],
+    [{ kind: 'browser', id: 'b1', url: 'https://example.test' }, '/p'],
+  ]) {
+    const { calls, actions } = await mountStudioEntry(t, [{ id: 'leaf-1', tabs: [selection], activeKey: undefined }]);
+    actions().openTerminalTab('leaf-1');
+    assert.equal(calls.opened.length, 1);
+    assert.equal(calls.opened[0].kind, 'terminal');
+    assert.equal(calls.opened[0].cwd, expectedCwd);
+    assert.equal(consumeTerminalFocus(calls.opened[0].id), true, 'utility terminal tab requests focus');
+  }
 });
 
 test('openDiffTab adds a diff tab and opens it in the focused pane', async () => {
@@ -196,28 +244,112 @@ test('a visualize open keeps the browser behind it and never writes the Routines
   assert.equal(shell.surfaces.sessionPanelViews.get(home), 'visualize');
 });
 
-test('a reveal for a background tab takes effect on return, in front of its own file tab', async (t) => {
-  const { revealSessionTerminalTab } = await import('../terminal-command-request.ts');
-  const { shell, shown, show } = await mountShell(t, { tabs: ['s1', 's2'], active: 's1' });
+test('an agent terminal run adopts the tab quietly, leaves dock/surface/tab/composer untouched, and parks no reveal on session switch', async (t) => {
+  const { activeSessionTerminalId, getSessionTerminalTabs, releaseSessionTerminalTabs, sessionTerminalId } =
+    await import('../session-terminal-tabs.ts');
+  const { clearTerminalFocusRequest, consumeTerminalFocus } = await import('../terminal-command-request.ts');
+  let runListener = null;
+  const { shell, shown, show } = await mountShell(t, {
+    tabs: ['s1', 's2'],
+    active: 's1',
+    host: {
+      onTerminalRunRequested: (listener) => {
+        runListener = listener;
+        return () => {
+          if (runListener === listener) runListener = null;
+        };
+      },
+    },
+  });
+  t.after(() => {
+    clearTerminalFocusRequest();
+    releaseSessionTerminalTabs('s1');
+    releaseSessionTerminalTabs('s2');
+  });
+  assert.ok(runListener, 'shell subscribes to onTerminalRunRequested');
+
+  // 1. Active session with closed dock: dock stays closed, tab adopted, selected tab & composer focus untouched.
+  const composer = document.createElement('textarea');
+  document.body.append(composer);
+  t.after(() => composer.remove());
+  composer.focus();
+  assert.equal(document.activeElement, composer);
+
+  const s1First = sessionTerminalId('s1');
+  await act(async () =>
+    runListener({
+      sessionId: 's1',
+      terminalId: `${s1First}:2`,
+      tabs: [
+        { id: s1First, tab: 1, shell: 'pwsh', cwd: '/p' },
+        { id: `${s1First}:2`, tab: 2, shell: 'git-bash', cwd: '/p' },
+      ],
+    })
+  );
+  assert.equal(shown('s1').open, false, 'dock stays closed');
+  assert.equal(shown('s1').surface, '', 'no terminal surface selected');
+  assert.equal(activeSessionTerminalId('s1'), s1First, 'active terminal tab unchanged');
+  assert.deepEqual(
+    getSessionTerminalTabs('s1').tabs.map((tab) => [tab.id, tab.shell]),
+    [
+      // The tab this device already had keeps its shell: a changed one would respawn its process.
+      [s1First, ''],
+      [`${s1First}:2`, 'git-bash'],
+    ]
+  );
+  assert.equal(consumeTerminalFocus(`${s1First}:2`), false, 'no terminal focus requested');
+  assert.equal(document.activeElement, composer, 'composer stays focused');
+
+  // 2. Background session with a file tab open: agent run parks no reveal that fires on return.
   await act(async () => shell.docks.openFile('leaf-1', '/p', 'a.ts'));
   assert.equal(shown('s1').surface, 'file');
   await show('s2');
-  await act(async () => revealSessionTerminalTab('s1'));
-  assert.equal(shown('s2').surface === 'terminal', false, 'another tab is not touched');
+  await act(async () =>
+    runListener({
+      sessionId: 's1',
+      terminalId: `${s1First}:3`,
+      tabs: [
+        { id: s1First, tab: 1, shell: 'pwsh', cwd: '/p' },
+        { id: `${s1First}:2`, tab: 2, shell: 'git-bash', cwd: '/p' },
+        { id: `${s1First}:3`, tab: 3, shell: 'cmd', cwd: '/p' },
+      ],
+    })
+  );
+  assert.equal(shown('s2').open, false, 'another tab is not touched');
   await show('s1');
-  assert.equal(shown('s1').surface, 'terminal');
-  assert.equal(shown('s1').open, true);
+  assert.equal(shown('s1').surface, 'file', 'returning to s1 keeps its file tab, no parked terminal reveal');
+  assert.equal(activeSessionTerminalId('s1'), s1First, 'selected terminal tab still unchanged');
+  assert.equal(getSessionTerminalTabs('s1').tabs.length, 3, 'third tab was adopted');
+  assert.equal(consumeTerminalFocus(`${s1First}:3`), false, 'still no terminal focus requested');
 });
 
-test('a sub-agent terminal opens in the dock of the conversation that owns it, with its line there', async (t) => {
-  const { revealSessionTerminalTab } = await import('../terminal-command-request.ts');
+test('a sub-agent terminal run records its peek line quietly without opening the dock, and clicking it reveals and focuses', async (t) => {
+  const { revealSessionTerminalTab, clearTerminalFocusRequest, consumeTerminalFocus } = await import(
+    '../terminal-command-request.ts'
+  );
+  const { getSessionTerminalTabs, releaseSessionTerminalTabs, sessionTerminalId } = await import(
+    '../session-terminal-tabs.ts'
+  );
   const { sessionSurfaceSessionFor } = await import('../session-side-surface-policy.ts');
   const { useChildSurfacePeeks } = await import('../child-surface-peeks.tsx');
   const pool = [{ sessionId: 'sub-1', parentSessionId: 'lead', ownerSessionId: 'lead', title: '시장 조사', tag: 'w1' }];
+  let runListener = null;
   const { shell, shown } = await mountShell(t, {
     tabs: ['lead'],
     active: 'lead',
-    host: { listAgentPool: async () => pool },
+    host: {
+      listAgentPool: async () => pool,
+      onTerminalRunRequested: (listener) => {
+        runListener = listener;
+        return () => {
+          if (runListener === listener) runListener = null;
+        };
+      },
+    },
+  });
+  t.after(() => {
+    clearTerminalFocusRequest();
+    releaseSessionTerminalTabs('sub-1');
   });
   let peeks = [];
   function Peeks() {
@@ -229,13 +361,33 @@ test('a sub-agent terminal opens in the dock of the conversation that owns it, w
   const peekRoot = createRoot(peekHost);
   await act(async () => peekRoot.render(React.createElement(Peeks)));
   t.after(async () => act(async () => peekRoot.unmount()));
-  await act(async () => revealSessionTerminalTab('sub-1'));
-  assert.equal(shown('lead').surface, 'terminal');
-  assert.equal(sessionSurfaceSessionFor(shell.surfaces.sessionSurfaceSources, 'lead', 'terminal'), 'sub-1');
-  assert.equal(peeks.length, 1);
+
+  const subFirst = sessionTerminalId('sub-1');
+  await act(async () =>
+    runListener({
+      sessionId: 'sub-1',
+      terminalId: `${subFirst}:2`,
+      tabs: [
+        { id: subFirst, tab: 1, shell: 'pwsh' },
+        { id: `${subFirst}:2`, tab: 2, shell: 'pwsh' },
+      ],
+    })
+  );
+  assert.equal(shown('lead').open, false, 'sub-agent run never opens owner dock');
+  assert.equal(shown('lead').surface, '', 'owner surface unchanged');
+  assert.equal(getSessionTerminalTabs('sub-1').tabs.length, 2, 'sub-agent tabs adopted');
+  assert.equal(peeks.length, 1, 'Terminal · View peek line recorded on owner');
   assert.equal(peeks[0].childSessionId, 'sub-1');
   assert.equal(peeks[0].childName, '시장 조사');
   assert.equal(peeks[0].surface, 'terminal');
+  assert.equal(peeks[0].tabId, `${subFirst}:2`);
+  assert.equal(consumeTerminalFocus(`${subFirst}:2`), false);
+
+  // User clicks the peek line: now the dock opens on sub-1's terminal and requests focus.
+  await act(async () => revealSessionTerminalTab('sub-1', peeks[0].tabId));
+  assert.equal(shown('lead').surface, 'terminal');
+  assert.equal(sessionSurfaceSessionFor(shell.surfaces.sessionSurfaceSources, 'lead', 'terminal'), 'sub-1');
+  assert.equal(consumeTerminalFocus(`${subFirst}:2`), true, 'clicking peek line focuses the terminal');
 });
 
 test("a session's last visualize tab closing clears its visualize view", async (t) => {

@@ -118,6 +118,33 @@ const labelled = (id, tag, label) =>
     (element) => element.getAttribute('aria-label') === label
   ) ?? null;
 
+test('the voice detail dialog takes focus on open, so Escape closes it', async () => {
+  const host = document.createElement('main');
+  document.body.append(host);
+  const root = createRoot(host);
+  try {
+    await act(async () => {
+      root.render(
+        React.createElement(CategoryPanel, { category: 'builtins', context: context({ run: async () => {} }) })
+      );
+    });
+    const row = document.querySelector('button[data-built-in-feature="voice"]');
+    row.focus();
+    await openFeature('voice');
+    const dialog = document.querySelector('[data-feature-id="voice"]');
+    assert.ok(dialog.contains(document.activeElement), 'focus left the row behind the scrim');
+    await act(async () => {
+      document.activeElement.dispatchEvent(
+        new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+      );
+    });
+    assert.equal(document.querySelector('[data-feature-id="voice"]'), null);
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+  }
+});
+
 test('voice installs inline with live progress and enables on completion', async () => {
   const host = document.createElement('main');
   document.body.append(host);

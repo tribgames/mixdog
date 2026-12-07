@@ -100,6 +100,11 @@ export function createPageInputDispatcher(
     assertDispatch();
     host.state.invalidateInteraction(guest);
     const edited = browserEditingInput(input) ? beginEdit(host.state.for(guest), 'userEdits') : undefined;
+    const hover = input.type === 'pointer' && input.phase === 'mouseMoved' && input.buttons === 0;
+    if (!hover) {
+      await host.cdp.stopDriving?.(guest, signal);
+      assertDispatch();
+    }
     if (browserTypingInput(input) || (input.type === 'pointer' && input.phase === 'mousePressed')) {
       host.state.for(guest).userInput = true;
       host.state.for(guest).actor = 'person';
@@ -324,6 +329,10 @@ export function createPageSurfaceControl(host: BrowserPageSurfaceHost, state: Pa
     // execution or be rejected by the dialog it is intended to escape.
     if (input.type === 'reload' || input.type === 'stop') {
       host.state.invalidateInteraction(guest);
+      if (input.type === 'reload') {
+        await host.cdp.stopDriving?.(guest, signal);
+        assertCurrent();
+      }
       navigatePage(host, guest, input);
       return;
     }
@@ -332,12 +341,18 @@ export function createPageSurfaceControl(host: BrowserPageSurfaceHost, state: Pa
       (input.type === 'pointer' && input.phase === 'mousePressed') ||
       // An address typed into the bar counts even if the load then fails.
       input.type === 'navigate' ||
+      input.type === 'back' ||
+      input.type === 'forward' ||
       input.type === 'key' ||
       input.type === 'text' ||
       input.type === 'composition' ||
       input.type === 'composition-end'
     ) {
-      host.userTouched?.(sessionId, guest);
+      if (input.type === 'navigate' || input.type === 'back' || input.type === 'forward') {
+        await host.cdp.stopDriving?.(guest, signal);
+        assertCurrent();
+      }
+      if (input.type !== 'back' && input.type !== 'forward') host.userTouched?.(sessionId, guest);
     }
     await dispatchPageInput(guest, input, assertCurrent, signal);
   };

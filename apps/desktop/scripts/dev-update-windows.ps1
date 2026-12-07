@@ -61,6 +61,16 @@ param(
     [switch]$DryRun,
     [string]$InstallDir = (Join-Path $env:LOCALAPPDATA 'Programs\mixdog-desktop'),
     [string]$Version = '',
+    # Set the per-user MIXDOG_RELAY_URL environment variable (used by deploy-remote.ps1 to point the
+    # owner's installed desktop at the dev relay). Standalone deploy:local leaves MIXDOG_RELAY_URL untouched.
+    [string]$SetRelayEnv = '',
+    # Clear the per-user MIXDOG_RELAY_URL environment variable so the installed desktop returns to the
+    # default production relay (wss://192-255-139-161.sslip.io).
+    [switch]$UseProductionRelay,
+    # Verify upstream/behind-branch and FastDirect plan freshness without starting the swap worker.
+    [switch]$PreSwapCheckOnly,
+    # Skip the upstream git fetch check when the caller already ran -PreSwapCheckOnly right before the VPS swap.
+    [switch]$SkipUpstreamCheck,
     [string]$ReceiptPath = '',
     [string]$FastPlanPath = '',
     [string]$FastStatePath = '',
@@ -70,6 +80,14 @@ param(
     [string]$CoreBuildRoot = '',
     # A mixdogd built ahead (see `dev-fast-direct.mjs --action=stamp-core-binary`): used instead of running cargo.
     [string]$CoreBinary = '',
+    # An in-flight core cargo build started earlier (by dev-fast-snapshot.ps1) to overlap with snapshot prep.
+    [int]$CoreBuildPid = 0,
+    [string]$CoreBuildResultPath = '',
+    [string]$CoreBuildLogPath = '',
+    [string]$DeployMode = 'deploy-local',
+    # Frozen snapshot worktree handed off by a caller (e.g. deploy-remote.ps1); removed by
+    # the detached worker after its swap finishes (or on no-op when no worker is spawned).
+    [string]$CleanupSnapshotRoot = '',
     # Ends right before the detached worker would start and prints what it would do; changes nothing.
     [switch]$StopBeforeSwap,
     [int]$FeedPort = 9357
@@ -80,8 +98,15 @@ trap {
     # Windows PowerShell can return exit 0 for an uncaught terminating error in
     # a -File script. FastDirect callers must never report a failed build/swap as
     # success, especially when the detached worker was never launched.
+    if (Get-Command Stop-UnattachedEarlyCore -ErrorAction SilentlyContinue) {
+        try { Stop-UnattachedEarlyCore } catch {}
+    }
+    if ($FastDirectWorker -and (Get-Command Remove-HandedOffSnapshot -ErrorAction SilentlyContinue)) {
+        try { Remove-HandedOffSnapshot } catch {}
+    }
     if ($FastDirect -and -not [string]::IsNullOrWhiteSpace($ReceiptPath)) {
-        try { Write-FastDirectReceipt -Status 'failed' -Detail $_.Exception.Message } catch {}
+        $failStatus = if ($BuildOnly) { 'build-failed' } else { 'failed' }
+        try { Write-FastDirectReceipt -Status $failStatus -Detail $_.Exception.Message } catch {}
     }
     [Console]::Error.WriteLine(($_ | Out-String))
     exit 1
@@ -102,6 +127,9 @@ $daemonDiscovery = Join-Path $runtimeRoot 'daemon.json'
 # installs (Get-DeployedCore), not this one: an installed build can predate the flags a replacement stop needs.
 $coreExe = Join-Path $InstallDir 'resources\core\mixdogd.exe'
 $fastDirectHelper = Join-Path $PSScriptRoot 'dev-fast-direct.mjs'
+$deployReceiptHelper = Join-Path $PSScriptRoot 'deploy-receipt.mjs'
+$script:localStepTimings = [ordered]@{}
+$script:earlyCoreAttached = $false
 $fastRendererWatchHelper = Join-Path $PSScriptRoot 'dev-renderer-watch.mjs'
 $fastRendererWatchState = Join-Path $desktopDir '.cache\dev-renderer-watch.json'
 $fastRendererWatchLog = Join-Path $desktopDir '.cache\dev-renderer-watch.log'
@@ -147,50 +175,52 @@ function Assert-DesktopCoreArtifact {
     }
 }
 
+function Save-LocalStepTiming {
+    param([string]$Name, [Diagnostics.Stopwatch]$Stopwatch)
+    if ($null -eq $Stopwatch) { return }
+    $Stopwatch.Stop()
+    $script:localStepTimings[$Name] = [math]::Round($Stopwatch.Elapsed.TotalMilliseconds)
+}
+
 function Write-FastDirectReceipt {
     param(
         [string]$Status,
-        [string]$Detail = ''
+        [string]$Detail = '',
+        [switch]$SkipHistory
     )
     if ([string]::IsNullOrWhiteSpace($ReceiptPath)) { return }
-    $parent = Split-Path -Parent $ReceiptPath
-    New-Item -ItemType Directory -Path $parent -Force | Out-Null
-    $temporary = "$ReceiptPath.$PID.tmp"
-    $previous = $null
-    if (Test-Path -LiteralPath $ReceiptPath -PathType Leaf) {
-        try { $previous = Get-Content -LiteralPath $ReceiptPath -Raw | ConvertFrom-Json } catch {}
-    }
-    $now = [DateTime]::UtcNow
-    # The deploy's own start (the snapshot's, in the environment) wins; only the detached worker, which gets no
-    # environment, continues the receipt its front process wrote. Any other run's receipt is an earlier deploy's.
-    $startedAt = if ($env:MIXDOG_FASTDIRECT_STARTED_AT) {
-        [DateTime]::Parse([string]$env:MIXDOG_FASTDIRECT_STARTED_AT).ToUniversalTime()
-    }
-    elseif ($FastDirectWorker -and $previous -and $previous.startedAt) {
-        [DateTime]::Parse([string]$previous.startedAt).ToUniversalTime()
-    }
-    else {
-        $now
-    }
-    $timeline = @()
-    if ($previous -and $previous.timeline) { $timeline += @($previous.timeline) }
-    $timeline += [ordered]@{ status = $Status; at = $now.ToString('o'); pid = $PID }
     $snapshotTimings = $null
     if ($env:MIXDOG_FASTDIRECT_SNAPSHOT_TIMINGS) {
         try { $snapshotTimings = $env:MIXDOG_FASTDIRECT_SNAPSHOT_TIMINGS | ConvertFrom-Json } catch {}
     }
-    $json = [ordered]@{
-        status    = $Status
-        detail    = $Detail
-        pid       = $PID
-        at        = $now.ToString('o')
-        startedAt = $startedAt.ToString('o')
-        elapsedMs = [math]::Round(($now - $startedAt).TotalMilliseconds)
-        snapshot  = $snapshotTimings
-        timeline  = $timeline
-    } | ConvertTo-Json -Depth 6 -Compress
-    [IO.File]::WriteAllText($temporary, $json, [Text.UTF8Encoding]::new($false))
-    Move-Item -LiteralPath $temporary -Destination $ReceiptPath -Force
+    $payload = [ordered]@{
+        status           = $Status
+        detail           = $Detail
+        pid              = $PID
+        continuePrevious = [bool]($FastDirectWorker -or $SkipBuild)
+        skipHistory      = [bool]$SkipHistory
+    }
+    if (-not $FastDirectWorker -and -not $SkipBuild -and $DeployMode) {
+        $payload.mode = $DeployMode
+    }
+    if ($env:MIXDOG_FASTDIRECT_STARTED_AT) {
+        $payload.startedAt = [string]$env:MIXDOG_FASTDIRECT_STARTED_AT
+    }
+    if ($null -ne $snapshotTimings) {
+        $payload.snapshot = $snapshotTimings
+    }
+    if ($script:localStepTimings.Count -gt 0) {
+        $payload.steps = $script:localStepTimings
+    }
+    $payloadFile = Join-Path $env:TEMP ("mxrcpt-" + [guid]::NewGuid().ToString('N').Substring(0, 8) + '.json')
+    try {
+        [IO.File]::WriteAllText($payloadFile, ($payload | ConvertTo-Json -Depth 8 -Compress), [Text.UTF8Encoding]::new($false))
+        & node $deployReceiptHelper --action=update "--receipt=$ReceiptPath" "--payloadFile=$payloadFile" | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "deploy-receipt update exited with $LASTEXITCODE" }
+    }
+    finally {
+        Remove-Item -LiteralPath $payloadFile -Force -ErrorAction SilentlyContinue
+    }
 }
 
 function ConvertTo-PowerShellLiteral {
@@ -223,23 +253,62 @@ function Start-DetachedDeployWorker {
     if ([int]$created.ReturnValue -ne 0 -or [int]$created.ProcessId -le 0) {
         throw "Failed to start detached $WorkerLabel worker (WMI return $($created.ReturnValue))."
     }
-    Write-FastDirectReceipt -Status 'launched' -Detail "workerPid=$($created.ProcessId)"
+    # The worker is already running and owns the handed-off snapshot; a receipt write error
+    # here must never fail the hand-off and cause the caller to delete the live snapshot.
+    try {
+        Write-FastDirectReceipt -Status 'launched' -Detail "workerPid=$($created.ProcessId)"
+    }
+    catch {
+        Write-Warning "Detached $WorkerLabel worker pid=$($created.ProcessId) started, but writing the launched receipt failed: $($_.Exception.Message)"
+    }
     return [int]$created.ProcessId
 }
 
 function Start-FastDirectWorker {
     $workerArguments = " -FastDirect -FastDirectWorker -SkipBuild" `
         + " -InstallDir $(ConvertTo-PowerShellLiteral $InstallDir) -Version $(ConvertTo-PowerShellLiteral $targetVersion)" `
+        + $(if ($SetRelayEnv) { " -SetRelayEnv $(ConvertTo-PowerShellLiteral $SetRelayEnv)" } else { '' }) `
+        + $(if ($UseProductionRelay) { ' -UseProductionRelay' } else { '' }) `
+        + " -DeployMode $(ConvertTo-PowerShellLiteral $DeployMode)" `
         + " -ReceiptPath $(ConvertTo-PowerShellLiteral $ReceiptPath)" `
         + " -FastPlanPath $(ConvertTo-PowerShellLiteral $FastPlanPath)" `
         + " -FastStatePath $(ConvertTo-PowerShellLiteral $FastStatePath)" `
         + " -FastArtifactDir $(ConvertTo-PowerShellLiteral $FastArtifactDir)" `
         + " -CoreBuildRoot $(ConvertTo-PowerShellLiteral $coreBuildRoot)" `
         + $(if ($CoreBinary) { " -CoreBinary $(ConvertTo-PowerShellLiteral $CoreBinary)" } else { '' }) `
+        + $(if ($CleanupSnapshotRoot) { " -CleanupSnapshotRoot $(ConvertTo-PowerShellLiteral $CleanupSnapshotRoot)" } else { '' }) `
         + " -DrainLimitSeconds $DrainLimitSeconds" `
         + $(if ($NoLaunch) { ' -NoLaunch' } else { '' })
     return Start-DetachedDeployWorker -ModeName 'FastDirect' -WorkerLabel 'fast deploy' `
         -WorkerArguments $workerArguments
+}
+
+function Remove-HandedOffSnapshot {
+    if ([string]::IsNullOrWhiteSpace($CleanupSnapshotRoot)) { return }
+    if (-not (Test-Path -LiteralPath $CleanupSnapshotRoot)) { return }
+    $realSnapshotScript = Join-Path $coreBuildRoot 'apps\desktop\scripts\dev-fast-snapshot.ps1'
+    if (-not (Test-Path -LiteralPath $realSnapshotScript -PathType Leaf)) { return }
+    $shellExe = (Get-Command pwsh.exe -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Source)
+    if (-not $shellExe) { $shellExe = (Get-Command powershell.exe -ErrorAction Stop).Source }
+    try {
+        Set-Location -LiteralPath $coreBuildRoot
+        [IO.Directory]::SetCurrentDirectory($coreBuildRoot)
+        & $shellExe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $realSnapshotScript -RemoveSnapshotPath $CleanupSnapshotRoot | Out-Null
+    }
+    catch {}
+}
+
+function Stop-UnattachedEarlyCore {
+    if ($script:earlyCoreAttached) { return }
+    if ($CoreBuildPid -gt 0) {
+        $existing = Get-Process -Id $CoreBuildPid -ErrorAction SilentlyContinue
+        if ($existing) {
+            $ErrorActionPreference = 'Continue'
+            try { & taskkill.exe /T /F /PID $CoreBuildPid 2>&1 | Out-Null } catch {}
+        }
+    }
+    if ($CoreBuildResultPath) { Remove-Item -LiteralPath $CoreBuildResultPath -Force -ErrorAction SilentlyContinue }
+    if ($CoreBuildLogPath) { Remove-Item -LiteralPath $CoreBuildLogPath -Force -ErrorAction SilentlyContinue }
 }
 
 # Windows stamps a shortcut's AppUserModelID onto the process it launches and
@@ -288,22 +357,24 @@ function Start-InstalledMixdogApp {
     param([string]$Exe = '')
     if ([string]::IsNullOrWhiteSpace($Exe)) { $Exe = $installedExe }
     $shortcut = Get-MixdogShortcutPath
-    # No shortcut (fresh dev box, uninstalled Start Menu entry) still has to
-    # launch; it only loses the Task Manager grouping.
-    if ($shortcut) { Start-Process -FilePath $shortcut | Out-Null }
-    else { Start-Process -FilePath $Exe | Out-Null }
+    # Launch the executable directly when MIXDOG_RELAY_URL is active or just changed so the
+    # app deterministically inherits this process's environment instead of Explorer's cached block.
+    if ($shortcut -and -not $SetRelayEnv -and -not $UseProductionRelay -and -not $env:MIXDOG_RELAY_URL) {
+        Start-Process -FilePath $shortcut | Out-Null
+    }
+    else {
+        Start-Process -FilePath $Exe | Out-Null
+    }
 }
 
 function Start-DetachedMixdogApp {
     if (-not (Test-Path -LiteralPath $installedExe -PathType Leaf)) {
         throw "Installed app is missing: $installedExe"
     }
-    # Explorer performs the GUI launch outside the deployment worker's console
-    # and process tree. Closing that shell can no longer close the new app.
-    $launchTarget = Get-MixdogShortcutPath
-    if (-not $launchTarget) { $launchTarget = $installedExe }
-    Start-Process -FilePath (Join-Path $env:WINDIR 'explorer.exe') `
-        -ArgumentList @($launchTarget) | Out-Null
+    # The detached worker is already owned by WMI (outside Mixdog's process tree) and synced its
+    # own MIXDOG_RELAY_URL to the per-user value; starting Mixdog.exe directly guarantees the
+    # relaunched GUI app inherits the exact MIXDOG_RELAY_URL without waiting on Explorer's WM_SETTINGCHANGE.
+    Start-Process -FilePath $installedExe | Out-Null
 }
 
 function Get-AppProcess {
@@ -381,8 +452,82 @@ function Get-NextDevVersion {
 function Get-InstalledSemVer {
     $text = Get-InstalledVersion
     if ([string]::IsNullOrWhiteSpace($text)) { return '' }
+    if ($text -match '^(\d+\.\d+\.\d+)') { return $Matches[1] }
     $value = [Version]$text
     return "$($value.Major).$($value.Minor).$($value.Build)"
+}
+
+function Get-UserRelayEnv {
+    $value = [Environment]::GetEnvironmentVariable('MIXDOG_RELAY_URL', 'User')
+    if ([string]::IsNullOrWhiteSpace($value)) { return '' }
+    return $value.Trim()
+}
+
+function Assert-ValidDevRelayEnv {
+    param([string]$Url)
+    $trimmed = $Url.Trim()
+    $uri = $null
+    if (-not [Uri]::TryCreate($trimmed, [UriKind]::Absolute, [ref]$uri)) {
+        throw "Invalid -SetRelayEnv URL: $Url"
+    }
+    $hostLower = $uri.Host.ToLowerInvariant().TrimEnd('.')
+    $isLoopback = $hostLower -in @('localhost', '127.0.0.1', '::1')
+    if ($uri.Scheme -ne 'wss' -and -not ($uri.Scheme -eq 'ws' -and $isLoopback)) {
+        throw "-SetRelayEnv must use wss:// (or ws:// on loopback): $Url"
+    }
+    if (-not [string]::IsNullOrEmpty($uri.UserInfo)) {
+        throw "-SetRelayEnv must not contain credentials."
+    }
+    $prodDomains = @('192-255-139-161.sslip.io')
+    if ($env:RELAY_DOMAIN) { $prodDomains += $env:RELAY_DOMAIN.Trim().ToLowerInvariant().TrimEnd('.') }
+    if ($prodDomains -contains $hostLower) {
+        throw "Refusing to set per-user MIXDOG_RELAY_URL to production relay '$Url'; use -UseProductionRelay to clear it instead."
+    }
+}
+
+function Get-TargetRelayEnv {
+    if ($UseProductionRelay) { return '' }
+    if (-not [string]::IsNullOrWhiteSpace($SetRelayEnv)) { return $SetRelayEnv.Trim() }
+    return Get-UserRelayEnv
+}
+
+function Format-RelayDisplay {
+    param([string]$Url)
+    if ([string]::IsNullOrWhiteSpace($Url)) {
+        return 'wss://192-255-139-161.sslip.io (production default; per-user MIXDOG_RELAY_URL unset)'
+    }
+    return "$Url (per-user MIXDOG_RELAY_URL)"
+}
+
+function Test-RelayEnvChanged {
+    $current = Get-UserRelayEnv
+    if ($UseProductionRelay) { return -not [string]::IsNullOrWhiteSpace($current) }
+    if (-not [string]::IsNullOrWhiteSpace($SetRelayEnv)) { return $current -ne $SetRelayEnv.Trim() }
+    return $false
+}
+
+function Sync-RelayEnvironment {
+    if ($UseProductionRelay) {
+        [Environment]::SetEnvironmentVariable('MIXDOG_RELAY_URL', $null, 'User')
+        Remove-Item Env:MIXDOG_RELAY_URL -ErrorAction SilentlyContinue
+        return
+    }
+    if (-not [string]::IsNullOrWhiteSpace($SetRelayEnv)) {
+        $trimmed = $SetRelayEnv.Trim()
+        Assert-ValidDevRelayEnv $trimmed
+        [Environment]::SetEnvironmentVariable('MIXDOG_RELAY_URL', $trimmed, 'User')
+        $env:MIXDOG_RELAY_URL = $trimmed
+        return
+    }
+    # Standalone deploy:local leaves the per-user variable untouched, but the detached WMI worker
+    # inherits WmiPrvSE's environment rather than the caller's, so mirror the current user value here.
+    $current = Get-UserRelayEnv
+    if (-not [string]::IsNullOrWhiteSpace($current)) {
+        $env:MIXDOG_RELAY_URL = $current
+    }
+    else {
+        Remove-Item Env:MIXDOG_RELAY_URL -ErrorAction SilentlyContinue
+    }
 }
 
 function Stop-MixdogApp {
@@ -560,7 +705,15 @@ $coreBuildRoot = if ($CoreBuildRoot) { $CoreBuildRoot } elseif ($env:MIXDOG_FAST
 
 # This PC's build gate (machine-wide build slots; it places each checkout's build folder). Where it is not there,
 # cargo runs as it is and builds in the checkout.
-$cargoGate = if ($env:MIXDOG_CARGO_GATE) { $env:MIXDOG_CARGO_GATE } else { 'C:\mixdog-build\tools\cargo-gate.ps1' }
+$cargoGate = if ($env:MIXDOG_CARGO_GATE) {
+    $env:MIXDOG_CARGO_GATE
+}
+elseif (Test-Path -LiteralPath 'D:\mixdog-build\tools\cargo-gate.ps1' -PathType Leaf) {
+    'D:\mixdog-build\tools\cargo-gate.ps1'
+}
+else {
+    'C:\mixdog-build\tools\cargo-gate.ps1'
+}
 
 # `release-local` (native\core\Cargo.toml) is release with more codegen units, for a shorter build: the fast deploy's
 # installed app is this PC's own. Every other mode, and every published build, builds `release`. PROFILE in a build script is `release` for both, so dev_only.rs refuses dev-only features in each.
@@ -571,9 +724,24 @@ $coreProfile = if ($FastDirect) { 'release-local' } else { 'release' }
 # worker (which gets no environment) name the same file.
 function Get-CoreTargetDir {
     if (Test-Path -LiteralPath $cargoGate -PathType Leaf) {
-        $top = (& git -C $coreBuildRoot rev-parse --show-toplevel 2>$null)
-        $leaf = if ($top) { Split-Path -Leaf $top } else { 'misc' }
-        return "C:\mixdog-build\pool\$leaf-target"
+        Push-Location -LiteralPath $coreBuildRoot
+        try {
+            $raw = & $cargoGate --placement 2>&1
+            $rc = $LASTEXITCODE
+            $text = ($raw | Out-String).Trim()
+            if ($rc -ne 0) {
+                throw "cargo-gate at $cargoGate does not support --placement (exit $rc): $text. Update cargo-gate.ps1 or set MIXDOG_CARGO_GATE to D:\mixdog-build\tools\cargo-gate.ps1."
+            }
+            $parsed = $null
+            try { $parsed = $text | ConvertFrom-Json } catch {}
+            if (-not $parsed -or [string]::IsNullOrWhiteSpace([string]$parsed.Target)) {
+                throw "cargo-gate at $cargoGate returned an invalid --placement response (expected JSON with .Target): $text. Update cargo-gate.ps1 or set MIXDOG_CARGO_GATE to D:\mixdog-build\tools\cargo-gate.ps1."
+            }
+            return [string]$parsed.Target
+        }
+        finally {
+            Pop-Location
+        }
     }
     return Join-Path $coreBuildRoot 'native\core\target'
 }
@@ -616,7 +784,19 @@ function Start-LocalCoreBuild {
         # Out-Host: this function's output is its return value.
         & node $fastDirectHelper --action=assert-core-binary "--binary=$CoreBinary" "--source-root=$coreBuildRoot" | Out-Host
         if ($LASTEXITCODE -ne 0) { throw "The prebuilt core does not match the sources." }
-        return [pscustomobject]@{ Process = $null; Binary = $CoreBinary }
+        return [pscustomobject]@{ Process = $null; Binary = $CoreBinary; ExternalPid = 0; ResultPath = ''; LogPath = ''; Stopwatch = $null }
+    }
+    if (-not $script:earlyCoreAttached -and ($CoreBuildPid -gt 0 -or -not [string]::IsNullOrWhiteSpace($CoreBuildResultPath))) {
+        $script:earlyCoreAttached = $true
+        Write-Step "joining early core build started beside snapshot preparation (pid=$CoreBuildPid)"
+        return [pscustomobject]@{
+            Process     = $null
+            Binary      = $null
+            ExternalPid = $CoreBuildPid
+            ResultPath  = $CoreBuildResultPath
+            LogPath     = $CoreBuildLogPath
+            Stopwatch   = $null
+        }
     }
     # `release` for every mode but the fast deploy (see $coreProfile); a change is checked before this, by its tests
     # and in an isolated instance on a `dev` build.
@@ -632,6 +812,7 @@ function Start-LocalCoreBuild {
     }
     $cargoArguments = @('build') + $profileArguments + @('--locked', '-p', 'mixdog-cli', '--bin', 'mixdogd', '-p', 'mixdog-askpass', '--bin', 'mixdog-askpass')
     $workingDirectory = Join-Path $coreBuildRoot 'native\core'
+    $buildTimer = [Diagnostics.Stopwatch]::StartNew()
     if (Test-Path -LiteralPath $cargoGate -PathType Leaf) {
         # The gate reads the checkout from the working directory; a target folder named by the caller's
         # environment would move the build away from the one Get-CoreTargetDir names.
@@ -645,12 +826,23 @@ function Start-LocalCoreBuild {
             -NoNewWindow -PassThru -ArgumentList $cargoArguments
     }
     $null = $process.Handle
-    return [pscustomobject]@{ Process = $process; Binary = $null }
+    return [pscustomobject]@{ Process = $process; Binary = $null; ExternalPid = 0; ResultPath = ''; LogPath = ''; Stopwatch = $buildTimer }
 }
 
 function Stop-LocalCoreBuild {
     param([object]$Build)
-    if ($Build -and $Build.Process -and -not $Build.Process.HasExited) {
+    if (-not $Build) { return }
+    if ($Build.ExternalPid -and [int]$Build.ExternalPid -gt 0) {
+        $existing = Get-Process -Id ([int]$Build.ExternalPid) -ErrorAction SilentlyContinue
+        if ($existing) {
+            $ErrorActionPreference = 'Continue'
+            try { & taskkill.exe /T /F /PID ([int]$Build.ExternalPid) 2>&1 | Out-Null } catch {}
+        }
+        if ($Build.ResultPath) { Remove-Item -LiteralPath $Build.ResultPath -Force -ErrorAction SilentlyContinue }
+        if ($Build.LogPath) { Remove-Item -LiteralPath $Build.LogPath -Force -ErrorAction SilentlyContinue }
+        return
+    }
+    if ($Build.Process -and -not $Build.Process.HasExited) {
         # Under 'Stop' a taskkill stderr line (a child exited meanwhile) would throw before the root is killed and
         # replace the build's own error; cleanup never throws.
         $ErrorActionPreference = 'Continue'
@@ -663,9 +855,44 @@ function Stop-LocalCoreBuild {
 
 function Wait-LocalCoreBuild {
     param([object]$Build)
-    if (-not $Build.Process) { return $Build.Binary }
-    $Build.Process.WaitForExit()
-    if ($Build.Process.ExitCode -ne 0) { throw "cargo build exited with $($Build.Process.ExitCode)" }
+    if ($Build.ResultPath) {
+        if ($Build.ExternalPid -and [int]$Build.ExternalPid -gt 0) {
+            while (Get-Process -Id ([int]$Build.ExternalPid) -ErrorAction SilentlyContinue) {
+                Start-Sleep -Milliseconds 250
+            }
+        }
+        $deadline = [DateTime]::UtcNow.AddSeconds(10)
+        while (-not (Test-Path -LiteralPath $Build.ResultPath -PathType Leaf) -and [DateTime]::UtcNow -lt $deadline) {
+            Start-Sleep -Milliseconds 100
+        }
+        if (-not (Test-Path -LiteralPath $Build.ResultPath -PathType Leaf)) {
+            if ($Build.LogPath -and (Test-Path -LiteralPath $Build.LogPath -PathType Leaf)) {
+                Get-Content -LiteralPath $Build.LogPath -Raw | Out-Host
+            }
+            throw "Early cargo build ended without writing result file: $($Build.ResultPath)"
+        }
+        $result = Get-Content -LiteralPath $Build.ResultPath -Raw | ConvertFrom-Json
+        if ($null -ne $result.elapsedMs) {
+            $script:localStepTimings['coreBuildMs'] = [math]::Round([double]$result.elapsedMs)
+        }
+        $exitCode = [int]$result.exitCode
+        if ($exitCode -ne 0) {
+            if ($Build.LogPath -and (Test-Path -LiteralPath $Build.LogPath -PathType Leaf)) {
+                Get-Content -LiteralPath $Build.LogPath -Raw | Out-Host
+            }
+            Remove-Item -LiteralPath $Build.ResultPath, $Build.LogPath -Force -ErrorAction SilentlyContinue
+            throw "cargo build exited with $exitCode"
+        }
+        Remove-Item -LiteralPath $Build.ResultPath, $Build.LogPath -Force -ErrorAction SilentlyContinue
+    }
+    elseif ($Build.Process) {
+        $Build.Process.WaitForExit()
+        Save-LocalStepTiming 'coreBuildMs' $Build.Stopwatch
+        if ($Build.Process.ExitCode -ne 0) { throw "cargo build exited with $($Build.Process.ExitCode)" }
+    }
+    else {
+        return $Build.Binary
+    }
     if ($FastDirect -and $fastPlan) {
         & node $fastDirectHelper --action=assert-core-source "--plan=$FastPlanPath" "--source-root=$coreBuildRoot" | Out-Host
         if ($LASTEXITCODE -ne 0) { Write-Warning 'Core sources in the checkout changed while building; installing the core cargo built.' }
@@ -697,17 +924,23 @@ function Invoke-Build {
             # source file, but intentionally omits the release-only typecheck and
             # NSIS compression stages.
             Invoke-FastDirectChangedOutputs $Plan
+            $brandSw = [Diagnostics.Stopwatch]::StartNew()
             & npm.cmd run brand:win
             if ($LASTEXITCODE -ne 0) { throw "brand:win exited with $LASTEXITCODE" }
+            Save-LocalStepTiming 'brandWinMs' $brandSw
+            $builderSw = [Diagnostics.Stopwatch]::StartNew()
             $npx = (Get-Command npx.cmd -ErrorAction Stop).Source
             $builder = Start-Process -FilePath $npx `
                 -ArgumentList @('electron-builder', '--dir', '--win', '--x64', '--publish', 'never', "-c.extraMetadata.version=$OverrideVersion") `
                 -WorkingDirectory $desktopDir -NoNewWindow -Wait -PassThru
             if ($builder.ExitCode -ne 0) { throw "electron-builder --dir exited with $($builder.ExitCode)" }
+            Save-LocalStepTiming 'electronBuilderMs' $builderSw
             # The same integrity check the release package passes, for this machine's package only (no server bundles).
+            $verifySw = [Diagnostics.Stopwatch]::StartNew()
             & node (Join-Path $PSScriptRoot 'verify-staged-package.mjs') "--resources=$(Join-Path $unpackedDir 'resources')" --platform=win32 --arch=x64 --host-only | Out-Host
             if ($LASTEXITCODE -ne 0) { throw "verify-staged-package exited with $LASTEXITCODE" }
             Assert-DesktopCoreArtifact $unpackedDir
+            Save-LocalStepTiming 'verifyStagedMs' $verifySw
             Write-Step 'complete win-unpacked fallback ready'
             return
         }
@@ -724,6 +957,8 @@ function Invoke-Build {
         if (-not [string]::IsNullOrWhiteSpace($OverrideVersion)) { $builderArguments += "-c.extraMetadata.version=$OverrideVersion" }
         & npx.cmd @builderArguments
         if ($LASTEXITCODE -ne 0) { throw "electron-builder exited with $LASTEXITCODE" }
+        & node (Join-Path $PSScriptRoot 'verify-staged-package.mjs') "--resources=$(Join-Path $unpackedDir 'resources')" --platform=win32 --arch=x64 --host-only | Out-Host
+        if ($LASTEXITCODE -ne 0) { throw "verify-staged-package exited with $LASTEXITCODE" }
         & npm.cmd run verify:update-metadata
         if ($LASTEXITCODE -ne 0) { throw "verify:update-metadata exited with $LASTEXITCODE" }
     }
@@ -734,8 +969,11 @@ function Invoke-Build {
 
 function Get-FastDirectPlan {
     param([switch]$ForceFull)
-    $output = & node $fastDirectHelper --action=plan "--install-dir=$InstallDir" `
-        "--state=$FastStatePath" "--plan=$FastPlanPath" "--force-full=$([bool]$ForceFull)"
+    $planArgs = @(
+        $fastDirectHelper, '--action=plan', "--install-dir=$InstallDir",
+        "--state=$FastStatePath", "--plan=$FastPlanPath", "--force-full=$([bool]$ForceFull)"
+    )
+    $output = & node @planArgs
     if ($LASTEXITCODE -ne 0) { throw "FastDirect planning exited with $LASTEXITCODE" }
     return ($output | Out-String | ConvertFrom-Json)
 }
@@ -754,14 +992,26 @@ function Test-FastDirectNoOp {
         -not [bool]$Plan.full -and
         @($Plan.targets).Count -eq 0 -and
         -not [bool]$Plan.core -and
-        -not [bool]$Plan.runtime
+        -not [bool]$Plan.runtime -and
+        -not (Test-RelayEnvChanged)
     )
 }
 
 function Complete-FastDirectNoOp {
     # `exit` inside a function ends the whole script, not just this function.
+    Stop-UnattachedEarlyCore
     Write-Host 'FastDirect inputs are unchanged; nothing to build, stop, or restart.' -ForegroundColor Green
-    Write-FastDirectReceipt -Status 'completed' -Detail 'no changes'
+    if ($BuildOnly) {
+        Write-FastDirectReceipt -Status 'build-noop' -Detail 'no local changes'
+    }
+    elseif ($PreSwapCheckOnly) {
+        Write-Step 'pre-swap checks passed (no local changes)'
+    }
+    else {
+        Write-Host "installed app relay : $(Format-RelayDisplay (Get-TargetRelayEnv))"
+        Write-FastDirectReceipt -Status 'completed' -Detail 'no changes'
+        Remove-HandedOffSnapshot
+    }
     exit 0
 }
 
@@ -944,31 +1194,40 @@ function Invoke-FastDirectChangedOutputs {
         }
         if ($buildTargets.Count -gt 0) {
             Write-Step "building changed Electron target(s): $($buildTargets -join ', ')"
+            $electronSw = [Diagnostics.Stopwatch]::StartNew()
             Invoke-SelectedElectronBuild $buildTargets
+            Save-LocalStepTiming 'electronBuildMs' $electronSw
         }
         if ($Plan.full) {
             Push-Location $desktopDir
             try {
                 Write-Step 'preparing the production runtime for the complete fallback'
+                $runtimeSw = [Diagnostics.Stopwatch]::StartNew()
                 & npm.cmd run prepare:runtime -- --platform=win32 --arch=x64
                 if ($LASTEXITCODE -ne 0) { throw "prepare:runtime exited with $LASTEXITCODE" }
+                Save-LocalStepTiming 'runtimePrepareMs' $runtimeSw
             }
             finally {
                 Pop-Location
             }
-            Install-LocalCoreIntoRuntime (Wait-LocalCoreBuild $coreBuild)
+            $builtCore = Wait-LocalCoreBuild $coreBuild
             $coreBuild = $null
+            $stageCoreSw = [Diagnostics.Stopwatch]::StartNew()
+            Install-LocalCoreIntoRuntime $builtCore
+            Save-LocalStepTiming 'stageCoreMs' $stageCoreSw
             return
         }
         if ([bool]$Plan.runtime) {
             Push-Location $desktopDir
             try {
                 Write-Step 'preparing the changed runtime package'
+                $runtimeSw = [Diagnostics.Stopwatch]::StartNew()
                 # Through npm like prepare:runtime: the script packs via npm_execpath.
                 & npm.cmd run prepare:fast-runtime-code -- `
                     "--dependency-hash=$($Plan.groups.runtimeDependencies.hash)" `
                     "--runtime-hash=$($Plan.groups.runtime.hash)"
                 if ($LASTEXITCODE -ne 0) { throw "prepare-fast-runtime-code exited with $LASTEXITCODE" }
+                Save-LocalStepTiming 'runtimePrepareMs' $runtimeSw
             }
             finally {
                 Pop-Location
@@ -987,13 +1246,17 @@ function Invoke-FastDirectChangedOutputs {
 function Invoke-FastDirectIncrementalBuild {
     param([object]$Plan)
     Invoke-FastDirectChangedOutputs $Plan
+    $assertSw = [Diagnostics.Stopwatch]::StartNew()
     Assert-FastDirectPlanCurrent
+    Save-LocalStepTiming 'buildAssertCurrentMs' $assertSw
     $targets = @($Plan.targets)
     if ($targets.Count -gt 0) {
         Write-Step 'staging incremental app.asar'
+        $stageSw = [Diagnostics.Stopwatch]::StartNew()
         & node $fastDirectHelper --action=stage-shell "--install-dir=$InstallDir" `
             "--plan=$FastPlanPath" "--artifact=$FastArtifactDir"
         if ($LASTEXITCODE -ne 0) { throw "FastDirect shell staging exited with $LASTEXITCODE" }
+        Save-LocalStepTiming 'stageShellMs' $stageSw
     }
 }
 
@@ -1040,6 +1303,7 @@ function Install-UnpackedBuild {
         } while ($true)
     }
     try {
+        $swapSw = [Diagnostics.Stopwatch]::StartNew()
         New-Item -ItemType Directory -Path $backupDir -ErrorAction Stop | Out-Null
         # Every entry the build produced is app-owned: an Electron upgrade also
         # changes the Chromium files beside Mixdog.exe, and a new executable
@@ -1054,7 +1318,9 @@ function Install-UnpackedBuild {
             $replaced.Add([pscustomobject]@{ Installed = $installed; Backup = $backup; HadInstalled = $hadInstalled })
             Move-WithRetry $entry.FullName $installed "install $($entry.Name)"
         }
+        Save-LocalStepTiming 'swapArtifactsMs' $swapSw
         if (-not $NoLaunch) {
+            $relaunchSw = [Diagnostics.Stopwatch]::StartNew()
             Write-Step 'starting the fast-deployed app'
             Start-DetachedMixdogApp
             $fresh = Wait-ForFreshDaemon -Previous $daemonBefore -RelaunchExe $installedExe -DetachedRelaunch
@@ -1064,6 +1330,7 @@ function Install-UnpackedBuild {
                 throw 'Fast-deployed Mixdog did not open a visible application window.'
             }
             $script:daemonAfter = $fresh
+            Save-LocalStepTiming 'relaunchAndReadyMs' $relaunchSw
         }
         Remove-Item -LiteralPath $backupDir -Recurse -Force -ErrorAction Stop
     }
@@ -1090,12 +1357,15 @@ function Install-UnpackedBuild {
 }
 
 function Install-IncrementalBuild {
-    param([object]$Plan)
+    param(
+        [object]$Plan,
+        [bool]$RelayEnvChanged = $false
+    )
     $shellChanged = @($Plan.targets).Count -gt 0
     $runtimeChanged = [bool]$Plan.runtime
     $coreChanged = [bool]$Plan.core
-    # The core reads the package root at start and holds mixdogd.exe open, so either change restarts it.
-    $coreRestartRequired = $runtimeChanged -or $coreChanged
+    # The core reads the package root and MIXDOG_RELAY_URL at start and holds mixdogd.exe open.
+    $coreRestartRequired = $runtimeChanged -or $coreChanged -or $RelayEnvChanged
     $appRestartRequired = $shellChanged -or $coreRestartRequired
     $installedResources = Join-Path $InstallDir 'resources'
     $backupDir = Join-Path $env:TEMP ("mixdog-fast-incremental-backup-" + [guid]::NewGuid().ToString('N'))
@@ -1146,6 +1416,7 @@ function Install-IncrementalBuild {
             Write-Step 'waiting for every installed Mixdog process to release files'
             Stop-InstalledMixdogProcess
         }
+        $swapSw = [Diagnostics.Stopwatch]::StartNew()
         if ($shellChanged) {
             Backup-InstalledArtifact (Join-Path $InstallDir 'Mixdog.exe') 'Mixdog.exe'
             Backup-InstalledArtifact (Join-Path $installedResources 'app.asar') 'app.asar'
@@ -1192,8 +1463,10 @@ function Install-IncrementalBuild {
             New-Item -ItemType Directory -Force -Path (Split-Path -Parent $installedTemplates) | Out-Null
             Copy-Item -LiteralPath $builtTemplates -Destination $installedTemplates -Recurse -Force
         }
+        Save-LocalStepTiming 'swapArtifactsMs' $swapSw
 
         if (-not $NoLaunch) {
+            $relaunchSw = [Diagnostics.Stopwatch]::StartNew()
             if ($appRestartRequired -or $appBefore.Count -eq 0) {
                 Write-Step 'starting the incrementally deployed app'
                 Start-DetachedMixdogApp
@@ -1209,10 +1482,13 @@ function Install-IncrementalBuild {
                 }
                 $script:daemonAfter = Get-DaemonRecord
             }
+            Save-LocalStepTiming 'relaunchAndReadyMs' $relaunchSw
         }
+        $commitSw = [Diagnostics.Stopwatch]::StartNew()
         & node $fastDirectHelper --action=commit "--install-dir=$InstallDir" `
             "--state=$FastStatePath" "--plan=$FastPlanPath"
         if ($LASTEXITCODE -ne 0) { throw "FastDirect state commit exited with $LASTEXITCODE" }
+        Save-LocalStepTiming 'commitStateMs' $commitSw
         Remove-Item -LiteralPath $backupDir -Recurse -Force
     }
     catch {
@@ -1236,15 +1512,24 @@ $appBefore = @(Get-AppProcess)
 $daemonBefore = Get-DaemonRecord
 $daemonProcessesBefore = @(Get-DaemonProcess)
 $installedBefore = Get-InstalledVersion
+$sourceDesktopVersion = [string](Get-Content -Raw -LiteralPath (Join-Path $desktopDir 'package.json') | ConvertFrom-Json).version
 $targetVersion = if ($ViaUpdater) {
     if ([string]::IsNullOrWhiteSpace($Version)) { Get-NextDevVersion } else { $Version }
 }
 elseif ($FastDirect) {
     # The shell carries the source's version, the one the core is built with: the core refuses a client of another
     # version (versionRefused), so a shell stamped with the installed version cannot talk to a core built after a bump.
-    if ([string]::IsNullOrWhiteSpace($Version)) { [string](Get-Content -Raw -LiteralPath (Join-Path $desktopDir 'package.json') | ConvertFrom-Json).version } else { $Version }
+    if ([string]::IsNullOrWhiteSpace($Version)) { $sourceDesktopVersion } else { $Version }
 }
 else { $Version }
+
+if ($UseProductionRelay -and -not [string]::IsNullOrWhiteSpace($SetRelayEnv)) {
+    throw '-UseProductionRelay and -SetRelayEnv are mutually exclusive.'
+}
+if (-not [string]::IsNullOrWhiteSpace($SetRelayEnv)) {
+    Assert-ValidDevRelayEnv $SetRelayEnv
+}
+$targetRelayDisplay = Format-RelayDisplay (Get-TargetRelayEnv)
 
 if ($ViaUpdater -and $FastDirect) {
     throw 'ViaUpdater and FastDirect are mutually exclusive.'
@@ -1262,6 +1547,7 @@ Write-Host "installer       : $installer$(if (Test-Path -LiteralPath $installer)
 Write-Host "runtime root    : $runtimeRoot"
 Write-Host "installed now   : $(if ($installedBefore) { $installedBefore } else { '(not installed)' })"
 if ($targetVersion) { Write-Host "target version  : $targetVersion" }
+Write-Host "installed relay : $targetRelayDisplay"
 Write-Host "app pid(s)      : $(if ($appBefore.Count) { ($appBefore.ProcessId -join ', ') } else { '(none)' })"
 Write-Host "daemon pid(s)   : $(if ($daemonProcessesBefore.Count) { ($daemonProcessesBefore.ProcessId -join ', ') } else { '(none)' })"
 Write-Host "daemon record   : $(if ($daemonBefore) { "pid=$($daemonBefore.pid) port=$($daemonBefore.port)" } else { '(none)' })"
@@ -1282,7 +1568,8 @@ if ($ViaUpdater) { Assert-InstalledUpdaterNamesBuild }
 # under the installed version number, so a behind branch is never deployed.
 # The detached worker runs after the front process already checked. A
 # FastDirect snapshot is a detached copy; its source checkout holds the branch.
-if (-not $FastDirectWorker) {
+if (-not $FastDirectWorker -and -not $SkipUpstreamCheck) {
+    $upstreamSw = [Diagnostics.Stopwatch]::StartNew()
     $upstreamCheckRoot = if ($env:MIXDOG_FASTDIRECT_SOURCE_ROOT) { $env:MIXDOG_FASTDIRECT_SOURCE_ROOT } else { $repoRoot }
     # Work branches are never pushed, so one has no upstream and no release commits to be behind.
     # --quiet: no stderr text, which a native command under ErrorActionPreference=Stop would raise as an error.
@@ -1300,32 +1587,40 @@ if (-not $FastDirectWorker) {
     if ($hasUpstream -and [int]$behind -gt 0) {
         throw "The working tree is $behind commit(s) behind its upstream. Pull them first: release commits carry the version and runtime manifest updates."
     }
+    Save-LocalStepTiming 'upstreamCheckMs' $upstreamSw
 }
 
 if ($FastDirect -and $SkipBuild) {
     $fastPlan = Get-Content -LiteralPath $FastPlanPath -Raw | ConvertFrom-Json
+    $assertSw = [Diagnostics.Stopwatch]::StartNew()
     Assert-FastDirectPlanCurrent
+    Save-LocalStepTiming 'swapAssertCurrentMs' $assertSw
 }
 if ($FastDirect -and -not $FastDirectWorker -and -not $SkipBuild) {
-    Remove-Item -LiteralPath $ReceiptPath -Force -ErrorAction SilentlyContinue
     Write-FastDirectReceipt -Status 'building'
 }
 if (-not $SkipBuild) {
     if ($FastDirect) {
         Write-Step 'fingerprinting FastDirect inputs'
+        $planSw = [Diagnostics.Stopwatch]::StartNew()
         $forceFull = [bool]$targetVersion -and ((Get-InstalledSemVer) -ne $targetVersion)
         $fastPlan = Get-FastDirectPlan -ForceFull:$forceFull
+        Save-LocalStepTiming 'planMs' $planSw
         if (Test-FastDirectNoOp $fastPlan) { Complete-FastDirectNoOp }
         if ($fastPlan.full) {
             Stop-FastRendererWatch
             Write-Step 'native/package inputs changed; building complete win-unpacked fallback'
             Invoke-Build $targetVersion -DirectoryOnly -Plan $fastPlan
+            $assertSw = [Diagnostics.Stopwatch]::StartNew()
             Assert-FastDirectPlanCurrent
+            Save-LocalStepTiming 'buildAssertCurrentMs' $assertSw
         }
         else {
             if (-not $ReuseBuild -and [bool]$fastPlan.changed.renderer -and
                 -not [bool]$fastPlan.prebuilt.renderer) {
+                $watchSw = [Diagnostics.Stopwatch]::StartNew()
                 $fastPlan = Complete-FastRendererWatchBuild $fastPlan
+                Save-LocalStepTiming 'rendererWatchMs' $watchSw
             }
             Invoke-FastDirectIncrementalBuild $fastPlan
         }
@@ -1347,6 +1642,7 @@ elseif (-not (Test-Path -LiteralPath $installer)) {
 if ($FastDirect -and (Test-FastDirectNoOp $fastPlan)) { Complete-FastDirectNoOp }
 
 if ($FastDirect -and $BuildOnly) {
+    Stop-UnattachedEarlyCore
     Write-Step 'FastDirect build stage complete; rerun with -SkipBuild to swap'
     exit 0
 }
@@ -1355,6 +1651,11 @@ if ($FastDirect -and $BuildOnly) {
 $controlCore = Get-DeployedCore
 if (($FastDirect -or -not $KeepDaemon) -and -not (Test-Path -LiteralPath $controlCore -PathType Leaf)) {
     throw "The core this deploy installs, which sends its stop, is missing: $controlCore. Build without -SkipBuild, or name one with -CoreBinary. Nothing was stopped."
+}
+
+if ($FastDirect -and $PreSwapCheckOnly) {
+    Write-Step 'pre-swap upstream and FastDirect plan checks passed'
+    exit 0
 }
 
 if ($FastDirect -and -not $FastDirectWorker) {
@@ -1367,19 +1668,20 @@ if ($FastDirect -and -not $FastDirectWorker) {
         Write-Host "  1. close the app: $(if ($appBefore.Count) { 'pid ' + ($appBefore.ProcessId -join ', ') } else { '(not running)' })"
         Write-Host "  2. $drain"
         Write-Host '  3. force-stop what still holds files under the install dir (after 10 s)'
-        Write-Host "  4. $(if ($fastPlan.full) { "replace every entry of $InstallDir with $unpackedDir (the old ones are kept aside until the new app has published a core)" } else { "swap the changed artifacts (shell: $(@($fastPlan.targets).Count -gt 0), core: $([bool]$fastPlan.core), runtime package: $([bool]$fastPlan.runtime))" })"
+        Write-Host "  4. $(if ($fastPlan.full) { "replace every entry of $InstallDir with $unpackedDir (the old ones are kept aside until the new app has published a core)" } else { "swap the changed artifacts (shell: $(@($fastPlan.targets).Count -gt 0), core: $([bool]$fastPlan.core), runtime package: $([bool]$fastPlan.runtime), MIXDOG_RELAY_URL changed: $(Test-RelayEnvChanged))" })"
         Write-Host '  5. start the app and wait for a fresh daemon.json and a visible window; on failure restore step 4'
-        Write-Host "plan current: yes (inputs match the plan); installed now: $installedBefore; target: $targetVersion; core: $(Get-BuiltCorePath)"
+        Write-Host "plan current: yes (inputs match the plan); installed now: $installedBefore; target: $targetVersion; installed app relay: $targetRelayDisplay; core: $(Get-BuiltCorePath)"
         exit 0
     }
-    Remove-Item -LiteralPath $ReceiptPath -Force -ErrorAction SilentlyContinue
     $workerPid = Start-FastDirectWorker
     Write-Step "fast deploy handed to detached worker pid=$workerPid"
-    Write-Host "receipt         : $ReceiptPath"
+    Write-Host "receipt             : $ReceiptPath"
+    Write-Host "installed app relay : $targetRelayDisplay"
     exit 0
 }
 
 if ($ViaUpdater) {
+    Sync-RelayEnvironment
     Write-Step "serving $distDir on http://127.0.0.1:$FeedPort"
     $node = (Get-Command node.exe -ErrorAction Stop).Source
     $feed = Start-Process -FilePath $node -ArgumentList @(
@@ -1408,36 +1710,53 @@ if ($ViaUpdater) {
     }
 }
 elseif ($FastDirect) {
+    $workerTotalSw = [Diagnostics.Stopwatch]::StartNew()
     try {
         Write-FastDirectReceipt -Status 'worker-started'
+        $relayEnvChanged = Test-RelayEnvChanged
+        Sync-RelayEnvironment
         # Let the launching Mixdog shell return before this independent worker
         # terminates the app and daemon that owned it.
+        $settleSw = [Diagnostics.Stopwatch]::StartNew()
         Start-Sleep -Seconds 2
+        Save-LocalStepTiming 'workerSettleMs' $settleSw
         Write-Step 'stopping the installed app'
+        $stopAppSw = [Diagnostics.Stopwatch]::StartNew()
         Stop-MixdogApp
+        Save-LocalStepTiming 'stopAppMs' $stopAppSw
         Write-Step 'stopping the session daemon'
+        $stopCoreSw = [Diagnostics.Stopwatch]::StartNew()
         Stop-Daemon
         Write-Step 'waiting for every installed Mixdog process to release files'
         Stop-InstalledMixdogProcess
+        Save-LocalStepTiming 'stopCoreMs' $stopCoreSw
         if ($fastPlan.full) {
             Write-Step 'atomically replacing the installed directory'
             Install-UnpackedBuild
+            $commitSw = [Diagnostics.Stopwatch]::StartNew()
             & node $fastDirectHelper --action=commit "--install-dir=$InstallDir" `
                 "--state=$FastStatePath" "--plan=$FastPlanPath"
             if ($LASTEXITCODE -ne 0) { throw "FastDirect state commit exited with $LASTEXITCODE" }
+            Save-LocalStepTiming 'commitStateMs' $commitSw
         }
         else {
             Write-Step 'atomically replacing changed installed artifacts'
-            Install-IncrementalBuild $fastPlan
+            Install-IncrementalBuild -Plan $fastPlan -RelayEnvChanged $relayEnvChanged
         }
+        Save-LocalStepTiming 'workerTotalMs' $workerTotalSw
         Write-FastDirectReceipt -Status 'completed'
     }
     catch {
+        Save-LocalStepTiming 'workerTotalMs' $workerTotalSw
         Write-FastDirectReceipt -Status 'failed' -Detail $_.Exception.Message
         throw
     }
+    finally {
+        Remove-HandedOffSnapshot
+    }
 }
 else {
+    Sync-RelayEnvironment
     Write-Step 'stopping the installed app'
     Stop-MixdogApp
     if (-not $KeepDaemon) {
@@ -1479,6 +1798,7 @@ $appAfter = @(Get-AppProcess)
 Write-Host ''
 Write-Host 'result' -ForegroundColor Green
 Write-Host "  installed version : $installedBefore -> $(Get-InstalledVersion)"
+Write-Host "  installed relay   : $(Format-RelayDisplay (Get-UserRelayEnv))"
 Write-Host "  app pid(s)        : $(if ($appAfter.Count) { ($appAfter.ProcessId -join ', ') } else { '(none)' })"
 Write-Host "  session daemon    : $(if ($daemonBefore) { "pid=$($daemonBefore.pid)" } else { '(none)' }) -> $(if ($daemonAfter) { "pid=$($daemonAfter.pid) port=$($daemonAfter.port)" } elseif ($NoLaunch) { '(stopped)' } else { '(did not appear)' })"
 if (-not $NoLaunch -and -not $daemonAfter -and -not $KeepDaemon) {

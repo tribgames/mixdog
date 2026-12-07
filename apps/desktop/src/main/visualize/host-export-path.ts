@@ -14,7 +14,12 @@ import {
   stackedDocument,
   tiledDocument,
 } from './export-offscreen';
-import { renderPageExport, renderPageExportDetailed, renderPageThumbnail } from './export-render';
+import {
+  type PageThumbnailResult,
+  renderPageExport,
+  renderPageExportDetailed,
+  renderPageThumbnail,
+} from './export-render';
 
 /** What an export draws with: a hidden window per page, and the pane files. */
 export interface ExportRenderers {
@@ -29,7 +34,8 @@ export interface ExportRenderers {
    *  document's page count (the host's `documentPreviewPagesIn`). */
   documentPages(
     file: string,
-    pages: number[]
+    pages: number[],
+    signal?: AbortSignal
   ): Promise<{ pageCount: number; pages: Array<{ mime: string; bytes: Buffer }> }>;
 }
 
@@ -51,21 +57,49 @@ export const exportRenderers: ExportRenderers = {
   },
 };
 
+class ThumbnailRefused extends Error {}
+
+export function isThumbnailRefused(error: unknown): boolean {
+  return error instanceof ThumbnailRefused;
+}
+
 /** `base` drawing a chat card's picture instead of an export: every page
- *  only its first screen (`renderPageThumbnail`, which refuses a page showing
- *  a password field), stopped once `signal` aborts. */
-export function thumbnailRenderers(base: ExportRenderers, signal: AbortSignal): ExportRenderers {
+ *  only its first screen (`renderPageThumbnail`, which fails closed on a
+ *  password field), stopped once `signal` aborts. */
+export function thumbnailRenderers(
+  base: ExportRenderers,
+  signal: AbortSignal,
+  onUnstable?: () => void
+): ExportRenderers {
+  const unwrap = async (result: Promise<PageThumbnailResult>): Promise<Buffer> => {
+    const rendered = await result;
+    if (rendered.refused) throw new ThumbnailRefused();
+    if (!rendered.stable) onUnstable?.();
+    return rendered.data;
+  };
   return {
     ...base,
-    page: (url, _format, allowNetwork) => renderPageThumbnail(url, allowNetwork, { signal }),
-    // A document's first page is its picture.
+    page: (url, _format, allowNetwork) => unwrap(renderPageThumbnail(url, allowNetwork, { signal })),
+    // A document's first page is its picture; aborts immediately if cancelled.
     documentPages: async (file) => {
-      const first = await base.documentPages(file, [1]);
-      return { pageCount: 1, pages: first.pages.slice(0, 1) };
+      if (signal.aborted) throw new Error('the thumbnail capture was cancelled');
+      let onAbort: (() => void) | undefined;
+      const aborted = new Promise<never>((_resolve, reject) => {
+        onAbort = () => reject(new Error('the thumbnail capture was cancelled'));
+        signal.addEventListener('abort', onAbort, { once: true });
+      });
+      const pending = base.documentPages(file, [1], signal);
+      pending.catch(() => undefined);
+      try {
+        const first = await Promise.race([pending, aborted]);
+        return { pageCount: 1, pages: first.pages.slice(0, 1) };
+      } finally {
+        if (onAbort) signal.removeEventListener('abort', onAbort);
+      }
     },
     async document({ files, ready }) {
       const url = await coreLocalPages().virtual(files);
-      return renderPageThumbnail(url, false, { signal, ...(ready ? { ready } : {}) });
+      return unwrap(renderPageThumbnail(url, false, { signal, ...(ready ? { ready } : {}) }));
     },
   };
 }

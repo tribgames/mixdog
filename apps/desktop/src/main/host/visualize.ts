@@ -85,9 +85,11 @@ async function sendVisualizeValue(
 
 export function createVisualizeHost(
   connection: HostConnection,
-  control: () => VisualizeControl,
+  control: () => VisualizeControl | Promise<VisualizeControl>,
   /** The claim-time snapshot could not be sent (change events report through the publisher's own path). */
-  onPublishFailed: (error: unknown) => void
+  onPublishFailed: (error: unknown) => void,
+  /** Synchronous peek at an already-loaded visualize host (when omitted, `control()` is used directly). */
+  loadedControl?: () => VisualizeControl | null
 ) {
   connection.handleRequest(HOST_VISUALIZE_COMMAND, async (params) => {
     const command = objectParams<HostVisualizeCommandParams>(params, HOST_VISUALIZE_COMMAND);
@@ -97,9 +99,9 @@ export function createVisualizeHost(
         // `visualizeExport` host method ran (remote-visualize.ts:329, index.ts `visualizeExport`).
         const valid = requiredVisualizeTabCommand({ ...(command.input as object), action: 'export' });
         if (valid.action !== 'export' || valid.format === 'project') throw new TypeError('export format is invalid.');
-        return (await control().exportForDevice(valid)) ?? null;
+        return (await (await control()).exportForDevice(valid)) ?? null;
       }
-      return (await control().execute(command)) ?? null;
+      return (await (await control()).execute(command)) ?? null;
     } catch (error) {
       throw new HostRpcError(HOST_COMMAND_FAILED, (error as Error)?.message || String(error));
     }
@@ -122,7 +124,17 @@ export function createVisualizeHost(
     /** After a claim: the core learns every session's tabs again, in one value (it replaces the core's whole map). */
     start(): void {
       try {
-        void enqueue(control().snapshot().map(visualizeWireState)).catch(onPublishFailed);
+        if (loadedControl) {
+          const loaded = loadedControl();
+          void enqueue(loaded ? loaded.snapshot().map(visualizeWireState) : []).catch(onPublishFailed);
+          return;
+        }
+        const resolved = control();
+        if (resolved instanceof Promise) {
+          void resolved.then((ready) => enqueue(ready.snapshot().map(visualizeWireState))).catch(onPublishFailed);
+          return;
+        }
+        void enqueue(resolved.snapshot().map(visualizeWireState)).catch(onPublishFailed);
       } catch (error) {
         onPublishFailed(error);
       }

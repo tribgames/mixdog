@@ -16,6 +16,7 @@ import {
 } from './surface-slots';
 import { cachedShellProfiles, loadShellProfiles } from './terminal-shell-profiles';
 import { syncExpandedSurfaceFlag } from './expanded-surface-flag';
+import { registerTerminalPathOpener, type TerminalPathRequest } from './terminal-links';
 
 type TerminalSurfaceSlot = {
   active: boolean;
@@ -330,6 +331,7 @@ export function SessionTerminalSlot({
   foreground,
   cwd,
   exiting = false,
+  onOpenPath,
 }: {
   controller: SessionTerminalSurfaceController;
   sessionId: string;
@@ -337,8 +339,17 @@ export function SessionTerminalSlot({
   foreground: boolean;
   cwd: string | null;
   exiting?: boolean;
+  /** Opens a `path:line:column` the terminal links, in this slot's dock. */
+  onOpenPath?(request: TerminalPathRequest): void;
 }) {
   const slotRef = useRef<HTMLDivElement | null>(null);
+  const openPath = useRef(onOpenPath);
+  openPath.current = onOpenPath;
+  const opens = Boolean(onOpenPath);
+  useEffect(() => {
+    if (!active || !opens) return undefined;
+    return registerTerminalPathOpener(sessionId, (request) => openPath.current?.(request));
+  }, [active, opens, sessionId]);
   useLayoutEffect(() => {
     const node = slotRef.current;
     if (!node) return undefined;

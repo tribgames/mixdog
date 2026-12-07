@@ -32,6 +32,9 @@ export const sequenceActions = defineBrowserActions({
         }
         if (pinnedRefs) state.for(guest).refSet = pinnedRefs;
         if (pinnedAccessibilityRefs) state.for(guest).accessibilityRefs = pinnedAccessibilityRefs;
+        const rawSteps = (command as unknown as { _approvedSequenceSteps?: unknown })._approvedSequenceSteps;
+        const approvedSteps = Array.isArray(rawSteps) ? rawSteps : undefined;
+        const approvedStepBinding = approvedSteps?.[index];
         const result = await measureBrowserStep(index + 1, () =>
           runCommand(
             {
@@ -40,13 +43,18 @@ export const sequenceActions = defineBrowserActions({
               tab: command.tab,
               background: command.background,
               internalStep: true,
+              ...(approvedStepBinding && typeof approvedStepBinding === 'object'
+                ? { _approvedStepBinding: approvedStepBinding }
+                : typeof approvedStepBinding === 'string'
+                  ? { _approvedStepKey: approvedStepBinding }
+                  : {}),
               session_id: command.session_id,
               turn_id: command.turn_id,
               ...(command.session_life ? { session_life: command.session_life } : {}),
               ...(command.unattended_run === true
                 ? { unattended_run: true, unattended_agent: command.unattended_agent }
                 : {}),
-            },
+            } as typeof command,
             signal
           )
         );

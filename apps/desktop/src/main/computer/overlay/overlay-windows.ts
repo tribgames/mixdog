@@ -1,8 +1,8 @@
 import { errorMessage } from '../shared/common';
-import { join } from 'node:path';
 
-import { app, BrowserWindow, type Display, screen } from 'electron';
+import { BrowserWindow, type Display, screen } from 'electron';
 
+import { builtPreloadPath } from '../../browser/preload-path';
 import { tagRendererSurface } from '../../process-memory-diagnostics';
 import { overlayHtml, overlayScript } from './content';
 import type { createComputerOverlayController, ComputerUseOverlayControls } from './controls';
@@ -35,13 +35,6 @@ export interface OverlayWindowsHost {
 const RENDERER_BACKOFF_BASE_MS = 5_000;
 const RENDERER_BACKOFF_MAX_MS = 60_000;
 
-// The built main process is CommonJS; runners loading the TypeScript sources as ESM have no `__dirname`.
-function overlayPreloadPath(): string {
-  const directory =
-    typeof __dirname === 'string' ? join(__dirname, '../preload') : join(app.getAppPath(), 'out/preload');
-  return join(directory, 'computer-overlay.js');
-}
-
 /** The shared overlay surface, always on top and carrying the controls preload. */
 export function pillWindowOptions(display: Display): Electron.BrowserWindowConstructorOptions {
   const shared = overlayWindowOptions();
@@ -49,7 +42,7 @@ export function pillWindowOptions(display: Display): Electron.BrowserWindowConst
     ...overlayBounds(display),
     ...shared,
     alwaysOnTop: true,
-    webPreferences: { ...shared.webPreferences, preload: overlayPreloadPath() },
+    webPreferences: { ...shared.webPreferences, preload: builtPreloadPath('computer-overlay.js') },
   };
 }
 

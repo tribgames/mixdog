@@ -166,6 +166,7 @@ export default function EditorPane({
     lightTheme,
   });
   const syncLspRef = useRef<(kind?: 'change' | 'save') => Promise<boolean>>(async () => false);
+  const withLspDocumentRef = useRef<<T>(run: () => Promise<T>) => Promise<T>>((run) => run());
   const {
     load,
     preview,
@@ -207,7 +208,7 @@ export default function EditorPane({
   } = useEditorFileSession({
     editorRef,
     modelRef,
-    formatDocument: () => formatEditorDocumentForSave(editorRef, modelRef),
+    formatDocument: () => formatEditorDocumentForSave(editorRef, modelRef, (run) => withLspDocumentRef.current(run)),
     projectPath,
     relPath,
     accessToken,
@@ -246,6 +247,7 @@ export default function EditorPane({
     acceptLspState,
     syncLsp,
     requestLsp,
+    withLspDocument,
     applyWorkspaceEdit,
     updateOutline,
     disposeLsp,
@@ -262,6 +264,7 @@ export default function EditorPane({
     onLanguageError: (reason) => setSaveError(caughtNotice(reason)),
   });
   syncLspRef.current = syncLsp;
+  withLspDocumentRef.current = withLspDocument;
   const { portal: callHierarchyPortal, start: startCallHierarchy } = useEditorCallHierarchy({
     editorRef,
     graphContextRef,

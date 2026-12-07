@@ -53,6 +53,8 @@ export function useBorrowedBrowserTab(viewerSessionId: string): BorrowedBrowserT
 /** The viewer's strip while it shows a borrowed page: that one tab, titled
  *  under its owner; empty once the owner no longer has it. */
 export function borrowedStripTabs(ownerTabs: readonly DesktopBrowserTab[], tab: BorrowedBrowserTab): BrowserStripTab[] {
-  const page = ownerTabs.find((candidate) => candidate.id === tab.tabId);
+  const page = tab.tabId
+    ? ownerTabs.find((candidate) => candidate.id === tab.tabId)
+    : (ownerTabs.find((candidate) => candidate.active) ?? ownerTabs[0]);
   return page ? [{ ...page, active: true, owner: tab.ownerName }] : [];
 }

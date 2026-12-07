@@ -2,7 +2,7 @@ import { Plus, RefreshCw } from 'lucide-react';
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { type AcpAgentGroup, type AcpAgentStatus, acpAgentGroups, acpAgentsOf } from '../acp-agent-status';
-import { ErrorNotice } from '../ErrorNotice';
+import { ErrorNotice, screenNoticeText } from '../ErrorNotice';
 import { t } from '../i18n';
 import { ProviderIcon, providerDisplayName } from '../provider-display';
 import { type ProviderAccountPool, type ProviderAccountSource, ProviderAccountsList } from '../ProviderAccountsList';
@@ -23,7 +23,7 @@ import {
   failureReasonSummary,
   OAuthLoginDialog,
   oauthWaitText,
-  pasteErrorText,
+  pasteErrorNotice,
   useOAuthLoginFlow,
 } from './oauth-login-flow';
 
@@ -447,7 +447,7 @@ function AcpAgentRow({
       setHidden(true);
       return;
     }
-    const ending = signInEnding(flow, login.error);
+    const ending = signInEnding(flow, screenNoticeText(login.error));
     if (current && ending) setSignInFault({ id: current.id, text: ending });
     endSignIn();
   }
@@ -631,7 +631,7 @@ function AcpAgentRow({
                         if (next) login.mergeFlow(record(next));
                       })
                       .catch((reason) => {
-                        if (form.isConnected) login.setPasteError(pasteErrorText(reason));
+                        if (form.isConnected) login.setPasteError(pasteErrorNotice(reason));
                       });
                   },
                 }

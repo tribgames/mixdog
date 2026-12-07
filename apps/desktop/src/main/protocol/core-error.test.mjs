@@ -57,6 +57,31 @@ test('a coded worktree refusal keeps no details beside its message', () => {
   assert.equal(Object.hasOwn(shown, 'details'), false);
 });
 
+test('a refused undo reaches the window with its closed cause as detail and its code beside it', () => {
+  const pending = coreErrorForWindow(
+    rpcFailure({
+      reason: 'domainError',
+      domain: 'session',
+      code: 'undoPending',
+      message: 'An undo operation is pending on this thread.',
+      detail: { type: 'undoError', reason: 'undoPending' },
+    })
+  );
+  assert.equal(pending.message, 'An undo operation is pending on this thread.');
+  assert.equal(pending.code, 'undoPending');
+  assert.deepEqual(pending.detail, { kind: 'undoError', reason: 'undoPending' });
+  const ineligible = coreErrorForWindow(
+    rpcFailure({
+      reason: 'domainError',
+      domain: 'session',
+      code: 'undoTargetNotUserPrompt',
+      message: 'Not a prompt.',
+      detail: { type: 'undoIneligible', reason: 'notUserPrompt' },
+    })
+  );
+  assert.deepEqual(ineligible.detail, { kind: 'undoIneligible', reason: 'notUserPrompt' });
+});
+
 test('an uncoded domain error without a text and other failures are left as they are', () => {
   const noDetail = rpcFailure({ reason: 'domainError', domain: 'config' });
   const other = rpcFailure({ reason: 'methodNotFound', method: 'm' });

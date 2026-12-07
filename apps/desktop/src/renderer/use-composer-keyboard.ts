@@ -1,6 +1,7 @@
 import { useCallback, useRef, type Dispatch, type KeyboardEvent, type RefObject, type SetStateAction } from 'react';
 import type { DesktopRendererComposerActionDiagnostic } from '../shared/contract';
-import { isComposerNewlineChord, shouldInterruptPrompt, shouldNavigatePromptHistory } from './renderer-logic.mjs';
+import { shouldInterruptPrompt, shouldNavigatePromptHistory } from './renderer-logic.mjs';
+import { composerEnterAction, type SendWay } from './composer-send-way';
 import { foldAttachmentTokens } from './composer-attachment-restore';
 import type { ComposerAttachment, ComposerHistoryEntry } from './composer-support';
 import type { DesktopSlashCommand } from './slash-commands';
@@ -75,14 +76,16 @@ interface ComposerKeyboardOptions {
   };
   selector: {
     open: boolean;
-    /** There may be a prompt to rewind to: Esc-Esc on an empty draft asks for them. */
+    /** There is a prompt to rewind to: Esc-Esc opens the picker instead of clearing the draft. */
     hasTargets: boolean;
+    /** The stored history can be asked: Esc-Esc on an empty draft opens the picker on its answer. */
+    canList: boolean;
     setOpen(open: boolean): void;
     index: number;
     setIndex: Dispatch<SetStateAction<number>>;
     messages: Array<{ id: string; text: string }>;
     openSelector(): void;
-    rewindToMessage(messageId: string): Promise<void>;
+    pickMessage(messageId: string): void;
   };
   history: {
     entries: ComposerHistoryEntry[];
@@ -93,12 +96,18 @@ interface ComposerKeyboardOptions {
   };
   runtime: {
     turnBusy: boolean;
+    /** How plain Enter sends while the turn runs. */
+    way: SendWay;
+    /** The send disc offers the two ways: Ctrl+Enter sends the one `way` is not. */
+    wayOffered: boolean;
     draftMode?: boolean;
     /** The prompt this pane sent last that has not settled yet. */
     pendingSubmissionId: string;
     attachments: ComposerAttachment[];
     escapeClearAt: RefObject<number>;
     showNotice(message: string): void;
+    /** An undo holds the draft: no key fills, recalls or clears it. */
+    draftLocked?: boolean;
   };
   ime: {
     composing: RefObject<boolean>;
@@ -106,7 +115,12 @@ interface ComposerKeyboardOptions {
     newline: RefObject<ComposerImeNewline>;
   };
   actions: {
-    send(slashOverride?: string, source?: DesktopRendererComposerActionDiagnostic['source']): Promise<void>;
+    send(
+      slashOverride?: string,
+      source?: DesktopRendererComposerActionDiagnostic['source'],
+      submitted?: undefined,
+      way?: SendWay
+    ): Promise<void>;
     stop(
       preserveDraft?: boolean,
       submissionId?: string,
@@ -312,7 +326,7 @@ export function useComposerKeyboard({
       if (selector.messages.length === 0) return false;
       if (event.key === 'Enter') {
         event.preventDefault();
-        void selector.rewindToMessage(selector.messages[selector.index]?.id || '');
+        selector.pickMessage(selector.messages[selector.index]?.id || '');
         return true;
       }
       const last = selector.messages.length - 1;
@@ -347,6 +361,7 @@ export function useComposerKeyboard({
 
   const navigateHistory = useCallback(
     (event: TextareaKeyEvent) => {
+      if (runtime.draftLocked) return false;
       const historyIntent = shouldNavigatePromptHistory({
         key: event.key,
         value: draft.value,
@@ -384,7 +399,7 @@ export function useComposerKeyboard({
       }
       return false;
     },
-    [applyHistoryEntry, draft, history]
+    [applyHistoryEntry, draft, history, runtime.draftLocked]
   );
 
   const handleEscape = useCallback(
@@ -400,8 +415,13 @@ export function useComposerKeyboard({
         // Messages sent behind a turn live in the transcript, not a queue
         // the editor takes back.
         hasQueuedMessages: false,
-        hasMessages: selector.hasTargets,
-        value: draft.value || (runtime.attachments.length ? 'attachment' : ''),
+        hasMessages: selector.hasTargets || (selector.canList && !draft.value && !runtime.attachments.length),
+        // With a prompt to go back to, Esc-Esc opens the picker over a draft instead of clearing it: the undo it
+        // leads to keeps the draft.
+        value:
+          selector.hasTargets || runtime.draftLocked
+            ? ''
+            : draft.value || (runtime.attachments.length ? 'attachment' : ''),
         lastClearPressAt: runtime.escapeClearAt.current,
       });
       runtime.escapeClearAt.current = escapeIntent.nextClearPressAt;
@@ -449,13 +469,15 @@ export function useComposerKeyboard({
       // Windows names a key the IME takes `Process`; its code still says Enter.
       const imeEnter = composing && (event.code === 'Enter' || event.code === 'NumpadEnter');
       const key = imeEnter ? 'Enter' : event.key;
-      const newlineChord = isComposerNewlineChord({
-        key,
-        shiftKey: event.shiftKey,
-        ctrlKey: event.ctrlKey,
-        metaKey: event.metaKey,
-        altKey: event.altKey,
-      });
+      const enterAction =
+        key === 'Enter'
+          ? composerEnterAction(
+              { shiftKey: event.shiftKey, ctrlKey: event.ctrlKey, metaKey: event.metaKey, altKey: event.altKey },
+              runtime.way,
+              runtime.wayOffered
+            )
+          : null;
+      const newlineChord = enterAction === 'newline';
       if (!composing) ime.suppressLineBreak.current = false;
       if (composing && key === 'Enter' && !mobile) {
         ime.suppressLineBreak.current = true;
@@ -526,8 +548,8 @@ export function useComposerKeyboard({
       if (event.key === 'Enter') {
         if (mobile) return;
         event.preventDefault();
-        if (newlineChord) insertNewline(event.currentTarget);
-        else void actions.send('', 'keyboard-enter');
+        if (enterAction === 'newline') insertNewline(event.currentTarget);
+        else if (enterAction) void actions.send('', 'keyboard-enter', undefined, enterAction);
       }
     },
     [

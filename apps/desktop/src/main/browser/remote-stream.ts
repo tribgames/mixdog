@@ -18,7 +18,8 @@ import type { BrowserUrlPolicy } from './url-policy';
 
 export interface BrowserRemoteControlHost {
   state: BrowserGuestStateStore;
-  cdp: Pick<BrowserGuestCdp, 'call' | 'guestDebugger' | 'waitForInitialDocument'>;
+  cdp: Pick<BrowserGuestCdp, 'call' | 'guestDebugger' | 'waitForInitialDocument'> &
+    Partial<Pick<BrowserGuestCdp, 'stopDriving' | 'waitForWebAuthn'>>;
   urlPolicy: BrowserUrlPolicy;
   ensureGuest(sessionId: string, options?: { reveal?: boolean; user?: boolean }): Promise<WebContents>;
   /** The page the session currently shows, or null when it has none. */
@@ -34,7 +35,12 @@ export interface BrowserRemoteControlHost {
   dialog?(guest: WebContents): DesktopBrowserPageDialog | undefined;
   assertResolvedUrlAllowed(url: string, pageGenerated: boolean): Promise<void>;
   /** The local pane's CDP input dispatch, under the caller's document guard. */
-  dispatchPageInput(guest: WebContents, input: DesktopBrowserPageControl, assertCurrent: () => void): Promise<void>;
+  dispatchPageInput(
+    guest: WebContents,
+    input: DesktopBrowserPageControl,
+    assertCurrent: () => void,
+    signal?: AbortSignal
+  ): Promise<void>;
   /** Hands one frame to the service, which paces it per client. */
   publishFrame(frame: DesktopRemoteBrowserStreamFrame): Promise<void>;
   /** The stream locked a new geometry generation (start, PC-side change, or

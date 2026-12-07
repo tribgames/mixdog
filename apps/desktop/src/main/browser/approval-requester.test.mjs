@@ -184,7 +184,7 @@ test('a group-room member is its bot like the home chat; its sub-agents are no b
 });
 
 test('only a bot own session asks; a coding Lead, any sub-agent and a task session run every kind with no card', async () => {
-  const allowed = new Set(['agent-12c3dee5bf\nbrowser_upload']);
+  const allowed = new Set(['agent-12c3dee5bf\nbrowser_upload_site:https://example.test']);
   const audits = [];
   const remembered = [];
   setBrowserApprovalHooks({
@@ -200,9 +200,9 @@ test('only a bot own session asks; a coding Lead, any sub-agent and a task sessi
     isFocused: () => true,
     webContents: contents,
   });
-  const ask = (sessionId, kinds) => ({
+  const ask = (sessionId, kinds, url = 'https://example.test/form') => ({
     action: 'click',
-    url: 'https://example.test/form',
+    url,
     sessionId,
     target: 'Go',
     paths: [],
@@ -217,11 +217,15 @@ test('only a bot own session asks; a coding Lead, any sub-agent and a task sessi
     assert.deepEqual(sent, [], 'no card for any session that is not a bot own');
     assert.deepEqual(remembered, []);
     assert.deepEqual(audits, []);
-    // The bot's own chat still runs on its allow, audited, and asks for the rest.
-    assert.equal(await requestBrowserApproval(window, ask('sess_home_agent-12c3dee5bf', ['upload'])), true);
+    // The bot's own chat still runs on its upload allow for the receiving site, audited, and asks for another site.
+    const upload = { ...ask('sess_home_agent-12c3dee5bf', ['upload']), receiverOrigin: 'https://example.test' };
+    assert.equal(await requestBrowserApproval(window, upload), true);
     await new Promise((resolve) => setImmediate(resolve));
     assert.deepEqual(audits, [['agent-12c3dee5bf', ['browser_upload'], 'remembered']]);
-    const own = requestBrowserApproval(window, ask('sess_home_agent-12c3dee5bf', ['submit']));
+    const own = requestBrowserApproval(
+      window,
+      ask('sess_home_agent-12c3dee5bf', ['submit'], 'https://other.test/form')
+    );
     await waitUntil(() => sent.length > 0, 'the approval card to be sent');
     assert.deepEqual(sent[0].remember, { kinds: ['submit'] });
     decideBrowserApproval(contents, sent[0].id, 'always');

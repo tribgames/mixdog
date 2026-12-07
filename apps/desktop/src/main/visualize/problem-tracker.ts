@@ -243,34 +243,39 @@ export function createProblemTracker(
       if (!classified || !found) return;
       recordPageProblem(found, { ...classified, source: report.sourceId, line: report.lineNumber });
     },
-    /** A pane's page (re)committed: its earlier problems are stale. An error
-     *  response is itself a problem. */
-    reportNavigation(url: string, httpResponseCode: number): void {
+    /** A pane's page (re)committed: its earlier problems are stale. A nested
+     *  child frame's navigation never clears the pane's earlier problems. An
+     *  error response is itself a problem. */
+    reportNavigation(url: string, httpResponseCode: number, options?: { childFrame?: boolean }): void {
       const found = paneOfUrl([url]);
       if (!found) return;
       const { sessionId, tab, index } = found;
-      const kept = tab.problems.filter((problem) => problem.pane !== index);
-      const cleared = kept.length !== tab.problems.length;
-      tab.problems = kept;
-      tab.problemSeq += 1;
+      const childFrame = options?.childFrame === true;
+      let cleared = false;
+      if (!childFrame) {
+        const kept = tab.problems.filter((problem) => problem.pane !== index);
+        cleared = kept.length !== tab.problems.length;
+        tab.problems = kept;
+        tab.problemSeq += 1;
+      }
       if (httpResponseCode < 400) {
         const pane = displayedPanes(tab)[index];
         const prefix = pane?.kind === 'html' ? leasePrefixOf(pane.url) : '';
         if (prefix) {
           const targetPath = normalizedLeasePath(url);
           rememberConfirmedPath(tab, prefix, targetPath);
-          if (targetPath === normalizedLeasePath(pane.url)) recoveryPrefixes.get(tab)?.delete(prefix);
+          if (!childFrame && targetPath === normalizedLeasePath(pane.url)) recoveryPrefixes.get(tab)?.delete(prefix);
         }
         if (cleared) publish(sessionId);
         return;
       }
       const draft = {
         kind: 'load' as const,
-        message: `The page responded with HTTP ${httpResponseCode}`,
-        source: url,
+        message: childFrame ? `${url} (${httpResponseCode})` : `The page responded with HTTP ${httpResponseCode}`,
+        source: childFrame ? '' : url,
         line: 0,
       };
-      if (httpResponseCode === 404 && tryRecoverExpiredLease(found, draft, { url, is404: true })) {
+      if (!childFrame && httpResponseCode === 404 && tryRecoverExpiredLease(found, draft, { url, is404: true })) {
         if (cleared) publish(sessionId);
         return;
       }

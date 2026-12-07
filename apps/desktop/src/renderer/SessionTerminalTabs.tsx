@@ -1,10 +1,10 @@
 import { Plus, Terminal, X } from 'lucide-react';
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 
 import { ReadyTerminalPane } from './app-shell-components';
 import { t } from './i18n';
 import { reportBootSurfaceReady, reportBootSurfaceStage } from './boot-metrics';
-import { disposeTerminalPane, terminalPaneModule } from './lazy-widgets';
+import { clearTerminalPane, disposeTerminalPane, terminalPaneModule } from './lazy-widgets';
 import { useForegroundMedia } from './media-lifecycle';
 import { getTerminalActivityStates, holdTerminalFocus, subscribeTerminalActivity } from './terminal-activity-store';
 import type { TerminalActivityState } from '../shared/terminal-activity';
@@ -15,11 +15,13 @@ import {
   getSessionTerminalTabs,
   followSessionTerminalRoot,
   openSessionTerminalTab,
+  renameSessionTerminalTab,
   selectSessionTerminalTab,
   subscribeSessionTerminalTabs,
   type SessionTerminalTab,
   terminalRootLabel,
 } from './session-terminal-tabs';
+import { requestTerminalFocus } from './terminal-command-request';
 import {
   cachedShellProfiles,
   loadShellProfiles,
@@ -82,6 +84,7 @@ export function terminalTabTitles(
   const mixedRoots = new Set(tabs.map((tab) => tab.cwd || '')).size > 1;
   return new Map(
     tabs.map((tab) => {
+      if (tab.name) return [tab.id, tab.name];
       const name = shellName(tab.shell);
       const count = (nameCounts.get(name) ?? 0) + 1;
       nameCounts.set(name, count);
@@ -121,6 +124,46 @@ function shellMenuActions(
   ];
 }
 
+/** The tab's name edited in place: Enter or leaving the field keeps it, Esc
+ *  drops it. `onDone(null)` is a cancel. */
+function TerminalTabRename({ title, onDone }: { title: string; onDone(name: string | null): void }) {
+  const input = useRef<HTMLInputElement | null>(null);
+  const done = useRef(false);
+  const finish = (name: string | null) => {
+    if (done.current) return;
+    done.current = true;
+    onDone(name);
+  };
+  useLayoutEffect(() => {
+    input.current?.focus();
+    input.current?.select();
+  }, []);
+  return (
+    <div className="browser-tab is-active is-renaming">
+      <Terminal size={15} aria-hidden="true" />
+      <input
+        ref={input}
+        className="browser-tab-rename"
+        defaultValue={title}
+        aria-label={t('Rename')}
+        spellCheck={false}
+        onKeyDown={(event) => {
+          if (event.nativeEvent.isComposing) return;
+          if (event.key === 'Enter') {
+            event.preventDefault();
+            finish(event.currentTarget.value);
+          } else if (event.key === 'Escape') {
+            event.preventDefault();
+            event.stopPropagation();
+            finish(null);
+          }
+        }}
+        onBlur={(event) => finish(event.currentTarget.value)}
+      />
+    </div>
+  );
+}
+
 function TerminalTabItem({
   id,
   title,
@@ -129,6 +172,7 @@ function TerminalTabItem({
   onSelect,
   onClose,
   onMenu,
+  onRename,
 }: {
   id: string;
   title: string;
@@ -138,15 +182,20 @@ function TerminalTabItem({
   onSelect(): void;
   onClose(): void;
   onMenu(title: string, point: { x: number; y: number }): void;
+  onRename(): void;
 }) {
   return (
-    // biome-ignore lint/a11y/noStaticElementInteractions: middle-click close is a pointer shortcut; the tab's close button is the keyboard path.
+    // biome-ignore lint/a11y/noStaticElementInteractions: middle-click close and double-click rename are pointer shortcuts; the tab's close button and context menu are the keyboard paths.
     <div
       className={`browser-tab${isActive ? ' is-active' : ''}`}
       onMouseDown={(event) => {
         if (event.button !== 1) return;
         event.preventDefault();
         onClose();
+      }}
+      onDoubleClick={(event) => {
+        if ((event.target as Element).closest('.browser-tab-close')) return;
+        onRename();
       }}
       onContextMenu={(event) => {
         event.preventDefault();
@@ -276,11 +325,12 @@ export function SessionTerminalTabs({
   const strip = useRef<HTMLDivElement | null>(null);
   const followedRoot = useRef<string | null>(null);
   const hasTabs = state.tabs.length > 0;
-  // biome-ignore lint/correctness/useExhaustiveDependencies: hasTabs re-binds a tab reopened after the last one closed.
+  const hasUnboundTab = state.tabs.some((tab) => !tab.cwd);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: hasTabs/hasUnboundTab bind newly opened tabs to the session execution root without reselecting.
   useEffect(() => {
     followSessionTerminalRoot(sessionId, cwd, followedRoot.current !== null && followedRoot.current !== cwd);
     followedRoot.current = cwd;
-  }, [sessionId, cwd, hasTabs]);
+  }, [sessionId, cwd, hasTabs, hasUnboundTab]);
   // Showing a closed terminal creates its fresh tab (in the execution root).
   useEffect(() => {
     if (active && !getSessionTerminalTabs(sessionId).tabs.length) openSessionTerminalTab(sessionId, '', cwd ?? '');
@@ -322,12 +372,56 @@ export function SessionTerminalTabs({
     setTimeout(() => void disposeTerminalPane(id), 0);
   };
   const [menu, setMenu] = useState<ScmContextMenuState | null>(null);
+  const [renamingId, setRenamingId] = useState('');
+  // A restarting tab's pane stays unmounted until its old process is gone, so
+  // the remount starts a fresh shell under the same tab.
+  const [restartingId, setRestartingId] = useState('');
+  useEffect(() => {
+    if (!restartingId) return undefined;
+    let live = true;
+    void disposeTerminalPane(restartingId)
+      .catch(() => {})
+      .finally(() => {
+        if (live) setRestartingId('');
+      });
+    return () => {
+      live = false;
+    };
+  }, [restartingId]);
+  const startRename = (id: string) => {
+    selectSessionTerminalTab(sessionId, id);
+    setRenamingId(id);
+  };
+  const endRename = (id: string, name: string | null) => {
+    if (name !== null) renameSessionTerminalTab(sessionId, id, name);
+    setRenamingId('');
+    requestAnimationFrame(() => strip.current?.querySelector<HTMLElement>('[aria-selected="true"]')?.focus());
+  };
   const openMenu = (id: string, title: string, point: { x: number; y: number }) =>
     setMenu({
       label: title,
       ...point,
       items: [
-        { id: 'close-tab', label: t('Close tab'), onSelect: () => closeTab(id) },
+        { id: 'rename', label: t('Rename'), onSelect: () => startRename(id) },
+        {
+          id: 'restart',
+          label: t('Restart'),
+          onSelect: () => {
+            selectSessionTerminalTab(sessionId, id);
+            setRestartingId(id);
+            requestTerminalFocus(sessionId, id);
+          },
+        },
+        {
+          id: 'clear',
+          label: t('Clear'),
+          onSelect: () => {
+            selectSessionTerminalTab(sessionId, id);
+            void clearTerminalPane(id);
+            requestTerminalFocus(sessionId, id);
+          },
+        },
+        { id: 'close-tab', label: t('Close tab'), separatorBefore: true, onSelect: () => closeTab(id) },
         {
           id: 'close-others',
           label: t('Close Others'),
@@ -338,7 +432,10 @@ export function SessionTerminalTabs({
         },
       ],
     });
-  const openTab = (shell: string) => openSessionTerminalTab(sessionId, shell, cwd ?? '');
+  const openTab = (shell: string) => {
+    const created = openSessionTerminalTab(sessionId, shell, cwd ?? '');
+    requestTerminalFocus(sessionId, created.id);
+  };
   const shellActions = shellMenuActions(shells, defaultShellLabel, openTab, () => setShells({ status: 'loading' }));
 
   return (
@@ -368,18 +465,30 @@ export function SessionTerminalTabs({
                 strip.current?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[next]?.focus();
               }}
             >
-              {state.tabs.map((tab) => (
-                <TerminalTabItem
-                  key={tab.id}
-                  id={tab.id}
-                  title={tabTitles.get(tab.id) ?? ''}
-                  isActive={tab.id === state.activeId}
-                  activity={activity.get(tab.id)}
-                  onSelect={() => selectSessionTerminalTab(sessionId, tab.id)}
-                  onClose={() => closeTab(tab.id)}
-                  onMenu={(title, point) => openMenu(tab.id, title, point)}
-                />
-              ))}
+              {state.tabs.map((tab) =>
+                tab.id === renamingId ? (
+                  <TerminalTabRename
+                    key={tab.id}
+                    title={tabTitles.get(tab.id) ?? ''}
+                    onDone={(name) => endRename(tab.id, name)}
+                  />
+                ) : (
+                  <TerminalTabItem
+                    key={tab.id}
+                    id={tab.id}
+                    title={tabTitles.get(tab.id) ?? ''}
+                    isActive={tab.id === state.activeId}
+                    activity={activity.get(tab.id)}
+                    onSelect={() => {
+                      selectSessionTerminalTab(sessionId, tab.id);
+                      requestTerminalFocus(sessionId, tab.id);
+                    }}
+                    onClose={() => closeTab(tab.id)}
+                    onMenu={(title, point) => openMenu(tab.id, title, point)}
+                    onRename={() => startRename(tab.id)}
+                  />
+                )
+              )}
             </div>
             <ScmContextMenu state={menu} onClose={() => setMenu(null)} />
             <button
@@ -396,7 +505,7 @@ export function SessionTerminalTabs({
       />
       <div className="session-terminal-tab-panels">
         {state.tabs
-          .filter((tab) => tab.id === state.activeId)
+          .filter((tab) => tab.id === state.activeId && tab.id !== restartingId)
           .map((tab) => (
             <div key={tab.id} className="session-terminal-tab-panel">
               <SessionTerminalPane

@@ -106,6 +106,29 @@ function launchFailedOf(error: unknown): BootFailure | null {
   );
 }
 
+function isValidCloseCode(code: unknown): code is number {
+  return (
+    typeof code === 'number' &&
+    Number.isInteger(code) &&
+    ((code >= 1000 && code <= 1014 && code !== 1004 && code !== 1005 && code !== 1006) ||
+      (code >= 3000 && code <= 4999))
+  );
+}
+
+/** RFC 6455 close frames carry at most 123 UTF-8 bytes of reason text. */
+function closeFrameReason(reason: string): string {
+  if (Buffer.byteLength(reason, 'utf8') <= 123) return reason;
+  let bytes = 0;
+  let out = '';
+  for (const ch of reason) {
+    const n = Buffer.byteLength(ch, 'utf8');
+    if (bytes + n > 123) break;
+    out += ch;
+    bytes += n;
+  }
+  return out;
+}
+
 function defaultSocket(url: string, headers: Record<string, string>): RelaySocket {
   return new WebSocket(url, {
     headers,
@@ -303,7 +326,7 @@ export class CorePortRelay {
         socket.send(data);
         return;
       }
-      const note = data as { t?: unknown; token?: unknown; text?: unknown } | null;
+      const note = data as { t?: unknown; token?: unknown; text?: unknown; code?: unknown; reason?: unknown } | null;
       if (note?.t === 'send' && typeof note.token === 'number' && typeof note.text === 'string') {
         const token = note.token;
         const receipt = (ok: boolean): void => {
@@ -317,8 +340,11 @@ export class CorePortRelay {
       } else if (note?.t === 'settle' && typeof note.token === 'number') {
         port.postMessage({ t: 'settled', token: note.token });
       } else if (note?.t === 'close') {
-        entry.finish('window', 1000, 'window closed the port');
-        socket.close(1000, 'window closed the port');
+        const code = isValidCloseCode(note.code) ? note.code : 1000;
+        const reason =
+          typeof note.reason === 'string' && note.reason.trim().length > 0 ? note.reason : 'window closed the port';
+        entry.finish('window', code, reason);
+        socket.close(code, closeFrameReason(reason));
       }
     });
     port.on('close', () => {

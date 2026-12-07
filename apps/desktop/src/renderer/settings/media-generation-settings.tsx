@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { CapabilityIcon } from '../CapabilityIcon';
+import { ErrorNotice } from '../ErrorNotice';
 import { t } from '../i18n';
 import { providerDisplayName } from '../provider-display';
 import { record } from '../record-utils';
@@ -302,7 +303,12 @@ function GeneratorRow({ kind, data }: { kind: MediaKind; data: MediaGenerationDa
 export function MediaGenerationSettings({ data }: { data: MediaGenerationData }) {
   const catalogErrors = (data.lanes ?? [])
     .filter((lane) => lane.authenticated && lane.catalogError)
-    .map((lane) => lane.catalogError as string);
+    .map((lane) => ({
+      key: `${lane.id}:${lane.catalogErrorCode ?? ''}:${lane.catalogError}`,
+      error: lane.catalogErrorCode
+        ? { message: lane.catalogError as string, code: lane.catalogErrorCode }
+        : (lane.catalogError as string),
+    }));
   const canRetry = data.laneError || data.pinError || catalogErrors.length > 0;
   // A kind is listed once a signed-in provider makes it or is still listing its models; every kind until
   // the providers are read.
@@ -327,14 +333,12 @@ export function MediaGenerationSettings({ data }: { data: MediaGenerationData })
       ) : (
         <ExtensionNote>{t('Sign in to a provider that generates images, videos, or audio to choose a default.')}</ExtensionNote>
       )}
-      {catalogErrors.map((message) => (
-        <ExtensionNote key={message} tone="danger">
-          {message}
-        </ExtensionNote>
+      {catalogErrors.map(({ key, error }) => (
+        <ErrorNotice key={key} error={error} />
       ))}
-      {data.laneError ? <ExtensionNote tone="danger">{data.laneError}</ExtensionNote> : null}
-      {data.pinError ? <ExtensionNote tone="danger">{data.pinError}</ExtensionNote> : null}
-      {data.error ? <ExtensionNote tone="danger">{data.error}</ExtensionNote> : null}
+      {data.laneError ? <ErrorNotice error={data.laneError} /> : null}
+      {data.pinError ? <ErrorNotice error={data.pinError} /> : null}
+      {data.error ? <ErrorNotice error={data.error} /> : null}
     </ExtensionSection>
   );
 }

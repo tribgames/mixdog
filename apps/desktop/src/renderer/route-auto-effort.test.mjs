@@ -158,7 +158,7 @@ test('a newly chosen model preserves savedEffortAuto and omits effortAuto when u
   await mount(t, {
     models: [
       option(true),
-      other('saved-off', { savedEffortAuto: false }),
+      other('saved-off', { savedEffortAuto: false, savedEffort: 'low' }),
       other('saved-on', { savedEffortAuto: true }),
       other('plain'),
     ],
@@ -187,24 +187,25 @@ test('a newly chosen model preserves savedEffortAuto and omits effortAuto when u
       ['plain', false, undefined],
     ]
   );
+  assert.deepEqual(
+    selections.map((selection) => selection.effort),
+    ['low', undefined, undefined],
+    'the effort saved for a model travels with its pick; an unchosen default is not stored'
+  );
   await setMaster({ installed: true, enabled: true, supported: true });
 });
 
-test('legacy switch off still offers Auto in the picker; judge uninstalled hides Auto and preserves route value', async (t) => {
+test('master switch off or judge uninstalled hides Auto in the picker and preserves route value', async (t) => {
   await setMaster({ installed: true, enabled: false, supported: true });
-  const selections = [];
   await mount(t, {
     models: [option(true)],
     value: { provider: 'anthropic', model: 'opus', effort: 'high', effortAuto: false },
-    onChange: (selection) => selections.push(selection),
+    onChange() {},
   });
   await openEffort();
-  assert.notEqual(autoItem(), null, 'Auto remains offered as an effort choice when legacy switch is off');
-  assert.equal(autoItem().getAttribute('aria-checked'), 'false');
-  await act(async () => autoItem().click());
-  assert.equal(selections[0].effortAuto, true, 'user can explicitly choose Auto regardless of legacy switch');
+  assert.equal(autoItem(), null, 'master switch off hides Auto in the picker');
 
-  await setMaster({ installed: false, enabled: false, supported: true });
+  await setMaster({ installed: false, enabled: true, supported: true });
   await act(async () => document.querySelector('.model-trigger').click());
   await act(async () => document.querySelector('.model-trigger').click());
   await openEffort();
@@ -216,7 +217,7 @@ test('legacy switch off still offers Auto in the picker; judge uninstalled hides
   assert.equal(autoItem().getAttribute('aria-checked'), 'false', 'the route kept its own off value');
 });
 
-test('labels read ONLY explicit effortAuto and never consult the legacy switch at display time', async (t) => {
+test('labels require both explicit effortAuto and master switch on', async (t) => {
   const host = document.createElement('div');
   document.body.append(host);
   const root = createRoot(host);
@@ -233,13 +234,14 @@ test('labels read ONLY explicit effortAuto and never consult the legacy switch a
     return host.textContent;
   };
   await setMaster({ installed: true, enabled: true, supported: true });
-  assert.equal(await text({}), 'Opus High', 'absent effortAuto never reads the legacy switch');
+  assert.equal(await text({}), 'Opus High', 'absent effortAuto never activates Auto');
   assert.equal(await text({ effortAuto: true }), 'Opus Auto');
+  assert.equal(await text({ effortAuto: true, turnEffort: 'low' }), 'Opus Auto (Low)');
   assert.equal(await text({ effortAuto: false }), 'Opus High');
   await setMaster({ installed: true, enabled: false, supported: true });
   assert.equal(await text({}), 'Opus High');
-  assert.equal(await text({ effortAuto: true }), 'Opus Auto', 'explicit effortAuto true stays Auto');
-  assert.equal(await text({ effortAuto: true, turnEffort: 'low' }), 'Opus Auto (Low)');
+  assert.equal(await text({ effortAuto: true }), 'Opus High', 'master switch off shows saved manual effort');
+  assert.equal(await text({ effortAuto: true, turnEffort: 'low' }), 'Opus High');
   await setMaster({ installed: true, enabled: true, supported: true });
 });
 

@@ -55,7 +55,16 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 // when its feed pushes the completed status. `holdSetup` parks the provider-setup read the
 // completed flow refreshes, so the completed step stays on screen.
 function daemon({ accounts }) {
-  const state = { accounts, complete: false, expired: false, holdSetup: false, held: [], cancels: 0, setupReads: 0 };
+  const state = {
+    accounts,
+    complete: false,
+    expired: false,
+    holdSetup: false,
+    held: [],
+    cancels: 0,
+    setupReads: 0,
+    beginError: null,
+  };
   const answer = async (capability) => {
     switch (capability) {
       case 'getProviderSetup':
@@ -65,6 +74,7 @@ function daemon({ accounts }) {
       case 'getProviderAccounts':
         return { selectedId: state.accounts[0]?.id ?? null, auto: true, accounts: structuredClone(state.accounts) };
       case 'beginOAuthProviderLogin':
+        if (state.beginError) throw state.beginError;
         return { flowId: 'flow-1', state: 'pending', url: 'https://auth.test/authorize' };
       case 'getOAuthProviderLoginStatus':
         if (state.expired) return { flowId: 'flow-1', state: 'expired', error: 'OAuth login expired.' };
@@ -242,4 +252,29 @@ test('a lost feed with unreadable status still lets the user cancel the sign-in'
   await click(footerClose());
   assert.equal(dialog(), null);
   assert.equal(host.state.cancels, 1, 'closing the waiting dialog cancels the flow on the core');
+});
+
+test('a sign-in that fails to start keeps its classification and its raw cause', async (t) => {
+  const host = daemon({ accounts: [] });
+  const root = createRoot(document.querySelector('main'));
+  t.after(async () => {
+    await act(async () => root.unmount());
+  });
+  await act(async () =>
+    root.render(React.createElement(CapabilitySettings, { api: host.api, category: 'providers', active: true }))
+  );
+  await settle(50);
+  const notice = () => document.querySelector('.error-notice');
+  host.state.beginError = Object.assign(new Error('EACCES: permission denied, open token.json'), { code: 'EACCES' });
+  await click(document.querySelector('button[aria-label="Add account"]'));
+  assert.equal(dialog(), null);
+  assert.equal(
+    notice().querySelector('.error-notice-copy').textContent,
+    "You don't have permission to access this file."
+  );
+  await click(notice().querySelector('[aria-expanded]'));
+  assert.match(notice().querySelector('.error-notice-details').textContent, /permission denied, open token\.json/);
+  host.state.beginError = new Error('upstream said no');
+  await click(document.querySelector('button[aria-label="Add account"]'));
+  assert.equal(notice().querySelector('.error-notice-copy').textContent, 'upstream said no');
 });

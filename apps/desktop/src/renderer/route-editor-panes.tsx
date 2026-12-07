@@ -188,6 +188,7 @@ export type RouteAutoEffort = { enabled: boolean; pending: boolean; unavailable?
 
 export function routeEffortPane({
   effort,
+  effortExplicit = true,
   turnEffort = '',
   effortOptions,
   autoEffort = null,
@@ -198,6 +199,7 @@ export function routeEffortPane({
   onOptionKeyDown,
 }: {
   effort: string;
+  effortExplicit?: boolean;
   turnEffort?: string;
   effortOptions: Array<{ value: string; label: string }>;
   /** Present only for a model that supports Auto: adds "Auto" as the first item. */
@@ -240,7 +242,7 @@ export function routeEffortPane({
             aria-checked={selected}
             disabled={tuningDisabled}
             onClick={() => {
-              if (option.value !== effort || autoEffort?.enabled) onChangeEffort(option.value);
+              if (option.value !== effort || !effortExplicit || autoEffort?.enabled) onChangeEffort(option.value);
             }}
             onKeyDown={onOptionKeyDown}
           >

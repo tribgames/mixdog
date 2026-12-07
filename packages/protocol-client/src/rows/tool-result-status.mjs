@@ -26,6 +26,9 @@ export function shellCommandExitCode(text) {
 
 // Adapters label non-zero process exits as tool errors, so a recognized shell exit outranks the envelope error flag.
 export function toolCallOutcome(message, rawText) {
+  if (toolResultTerminalStatus(rawText) === 'outcome-unknown') {
+    return { isCallError: false, isExitError: false, exitCode: null };
+  }
   if (normalizeToolName(message?.toolName || message?.name) === 'git') {
     const exitCode = gitResultExitCode(rawText);
     if (exitCode !== null) return { isCallError: false, isExitError: !hasBenignExitOutcome(rawText), exitCode };
@@ -50,13 +53,17 @@ export function toolCallOutcome(message, rawText) {
   };
 }
 
-export function failureDetailText({ succeeded = 0, realErrors = 0, exitErrors = 0, exitCode } = {}) {
+export function failureDetailText({ succeeded = 0, realErrors = 0, exitErrors = 0, unknown = 0, exitCode } = {}) {
   const parts = [];
   if (succeeded > 0) parts.push(`${succeeded} Ok`);
   if (realErrors > 0) parts.push(`${realErrors} Failed`);
   if (exitErrors > 0) {
-    const solo = exitErrors === 1 && realErrors === 0 && succeeded === 0;
+    const solo = exitErrors === 1 && realErrors === 0 && succeeded === 0 && unknown === 0;
     parts.push(solo && Number.isFinite(exitCode) ? `Exited ${exitCode}` : `${exitErrors} Exited non-zero`);
+  }
+  if (unknown > 0) {
+    const solo = unknown === 1 && realErrors === 0 && exitErrors === 0 && succeeded === 0;
+    parts.push(solo ? 'Interrupted' : `${unknown} Interrupted`);
   }
   return parts.join(' · ');
 }
@@ -64,7 +71,8 @@ export function failureDetailText({ succeeded = 0, realErrors = 0, exitErrors = 
 const CANCELLED_RESULT_STATUS_LINE = '[status: cancelled]';
 
 function itemHasKnownTerminalStatus(item, texts = []) {
-  const settled = (token) => token === 'completed' || token === 'failed' || token === 'cancelled';
+  const settled = (token) =>
+    token === 'completed' || token === 'failed' || token === 'cancelled' || token === 'outcome-unknown';
   if (settled(normalizeToolTerminalStatus(item?.args?.status))) return true;
   for (const text of texts) {
     if (settled(toolResultTerminalStatus(text))) return true;
@@ -232,10 +240,15 @@ export function* aggregateResultPatchSteps(aggregate, allCalls, completedCount) 
   let errors = 0;
   let callErrors = 0;
   let exitErrors = 0;
+  let unknown = 0;
   let firstExit;
   let seen = 0;
   for (const r of allCalls) {
     if (++seen % STEP === 0) yield;
+    if (toolResultTerminalStatus(r?.resultText ?? r?.rawResultText) === 'outcome-unknown') {
+      unknown++;
+      continue;
+    }
     if (r.isError) errors++;
     if (r.isCallError) callErrors++;
     if (r.isExitError) {
@@ -243,13 +256,14 @@ export function* aggregateResultPatchSteps(aggregate, allCalls, completedCount) 
       firstExit ??= r;
     }
   }
-  const succeeded = Math.max(0, completedCount - errors - exitErrors);
+  const succeeded = Math.max(0, completedCount - errors - exitErrors - unknown);
   const displayDetail =
-    errors > 0 || exitErrors > 0
+    errors > 0 || exitErrors > 0 || unknown > 0
       ? failureDetailText({
           succeeded,
           realErrors: callErrors,
           exitErrors,
+          unknown,
           exitCode: firstExit?.exitCode,
         })
       : yield* formatAggregateDetailSteps(yield* aggregateSummariesSteps(aggregate));
@@ -260,6 +274,7 @@ export function* aggregateResultPatchSteps(aggregate, allCalls, completedCount) 
     errorCount: errors,
     callErrorCount: callErrors,
     exitErrorCount: exitErrors,
+    ...(unknown > 0 ? { unknownCount: unknown } : {}),
     count: allCalls.length,
     toolMembers: yield* aggregateToolMembersSteps(allCalls),
   };

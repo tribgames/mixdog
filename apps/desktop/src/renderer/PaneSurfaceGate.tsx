@@ -1,12 +1,7 @@
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 
-import {
-  createBootSurfaceBarrier,
-  desktopBootCoverTimeoutAllowed,
-  markBootStage,
-  onFirstConversationPaint,
-} from './boot-metrics';
+import { createBootSurfaceBarrier, markBootStage, onFirstConversationPaint } from './boot-metrics';
 import { useBootFailure, useBootProgress, useBootUpdating } from './boot-progress';
 import { isSshConnectionWindow } from './desktop-connection';
 import { useLocalCoreLink, useLocalCoreLinkFailure } from './local-core-link';
@@ -223,13 +218,11 @@ function useSurfaceHold(hold: boolean): boolean {
  */
 export function DesktopBootGate({
   ready,
-  restorePending = false,
   enabled = true,
   label = t('Starting Mixdog…'),
   children,
 }: {
   ready: boolean;
-  restorePending?: boolean;
   enabled?: boolean;
   label?: string;
   children: ReactNode;
@@ -276,19 +269,11 @@ export function DesktopBootGate({
     if (revealRequested && !revealed) setRevealed(true);
   }, [revealRequested, revealed]);
   useEffect(() => {
-    if (
-      remote ||
-      !enabled ||
-      !windowShown ||
-      revealed ||
-      coreLink === 'opening' ||
-      coreLink === 'failed' ||
-      !desktopBootCoverTimeoutAllowed(restorePending)
-    )
+    if (remote || !enabled || !windowShown || revealed || coreLink === 'opening' || coreLink === 'failed')
       return undefined;
     const timer = window.setTimeout(() => setTimedOut(true), DESKTOP_BOOT_COVER_MAX_MS);
     return () => window.clearTimeout(timer);
-  }, [remote, enabled, restorePending, revealed, windowShown, coreLink]);
+  }, [remote, enabled, revealed, windowShown, coreLink]);
   useEffect(() => {
     if (timedOut) {
       markBootStage('desktop-boot-timeout', surfaces.pendingKeys.join(','));

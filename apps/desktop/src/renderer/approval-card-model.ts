@@ -134,9 +134,35 @@ export function alwaysAllowScope(agent: string, action: string): string {
   return t("With Always allow, {{agent}}'s {{action}} won't ask again", { agent, action });
 }
 
+/** What the scope line says "Always allow on this site" changes on a browser submit/post card. */
+export function alwaysAllowSiteScope(agent: string, site: string): string {
+  return t("With Always allow on this site, {{agent}}'s form submits and posts on {{site}} won't ask again", {
+    agent,
+    site,
+  });
+}
+
+/** What the scope line says "Always allow on this site" changes on a browser upload card. */
+export function alwaysAllowUploadSiteScope(agent: string, site: string): string {
+  return t("With Always allow on this site, {{agent}}'s file uploads to {{site}} won't ask again", {
+    agent,
+    site,
+  });
+}
+
 /** What the scope line says "Allow for this conversation" changes on a browser card. */
 export function sessionAllowScope(agent: string, action: string): string {
   return t("In this conversation, {{agent}}'s {{action}} won't ask again, on any site", { agent, action });
+}
+
+/** What the scope line says "Allow for this conversation" changes on a per-site browser submit/post card. */
+export function sessionAllowSiteScope(agent: string, site: string): string {
+  return t("In this conversation, {{agent}}'s form submits and posts on {{site}} won't ask again", { agent, site });
+}
+
+/** What the scope line says "Allow for this conversation" changes on a per-site browser upload card. */
+export function sessionAllowUploadSiteScope(agent: string, site: string): string {
+  return t("In this conversation, {{agent}}'s file uploads to {{site}} won't ask again", { agent, site });
 }
 
 function sessionAllowToolScope(tool: string): string {
@@ -459,7 +485,7 @@ export function approvalCardRows(
       ...(choices.includes('auto')
         ? [{ label: t('Always allow'), decision: { ...approveClickDecision(), scope: 'auto' } }]
         : []),
-      { ...cancel, label: t('Deny') },
+      { ...cancel, label: t('Approval: Deny') },
     ];
   }
   if (model.kind === 'permission') {
@@ -467,7 +493,7 @@ export function approvalCardRows(
     return [
       ...(once ? [{ label: t('Allow just once'), decision: permissionAllowDecision(once) }] : []),
       ...(always ? [{ label: t('Always allow'), decision: permissionAllowDecision(always) }] : []),
-      { ...cancel, label: t('Deny') },
+      { ...cancel, label: t('Approval: Deny') },
     ];
   }
   if (model.office) {
@@ -481,7 +507,7 @@ export function approvalCardRows(
   if (model.action === 'payment') {
     return [
       { label: t('Allow payment'), decision: approveClickDecision() },
-      { ...cancel, label: t('Deny') },
+      { ...cancel, label: t('Approval: Deny') },
     ];
   }
   if (model.action === 'delete') {
@@ -490,7 +516,7 @@ export function approvalCardRows(
         label: t('Delete {{n}} permanently', { n: model.details.count || '1' }),
         decision: approveClickDecision(),
       },
-      { ...cancel, label: t('Deny') },
+      { ...cancel, label: t('Approval: Deny') },
     ];
   }
   // Each remembered choice names what is stored: the action category (for any
@@ -517,7 +543,9 @@ export function approvalCardRows(
       ? [
           {
             label: t('Allow for this agent'),
-            desc: categoryName ? agentAllowCategoryScope(agentName, categoryName) : agentAllowToolScope(agentName, toolName),
+            desc: categoryName
+              ? agentAllowCategoryScope(agentName, categoryName)
+              : agentAllowToolScope(agentName, toolName),
             decision: { approved: true, remember: 'agent' as const },
             edits: true,
           },
@@ -537,6 +565,6 @@ export function approvalCardRows(
           },
         ]
       : []),
-    { ...cancel, label: t('Deny') },
+    { ...cancel, label: t('Approval: Deny') },
   ];
 }

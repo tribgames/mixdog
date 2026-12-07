@@ -1,5 +1,6 @@
 // The session panel's Agents and Shells categories: the island's own rows and
 // handlers (useSessionJobs), in the panel's sections.
+import { useEffect, useMemo, useState } from 'react';
 import type { IslandAgentRow } from './agent-activity-model';
 import { type JobRow, shellFinishedLabel } from './background-jobs-model';
 import { agentStateWords } from './agent-row-meta';
@@ -10,8 +11,6 @@ import {
   islandAgentCounts,
   widestAgentClocks,
   AgentsSummary,
-  clearableAgents,
-  clearFinishedAgents,
   dismissShellRows,
   jobsTabMark,
   ShellJobItem,
@@ -21,6 +20,7 @@ import {
 import { t } from './i18n';
 import { RailSection } from './session-rail-parts';
 import { useShellStops } from './shell-job-controls';
+import { ShellJobOutputView } from './ShellJobOutputView';
 import { useClock } from './use-clock';
 
 const shellTerminalStateWords = () => [
@@ -61,13 +61,13 @@ function StateColumnSizer({
  *  kind and one line an agent; as To-do's, it is as tall as its open folds,
  *  with no scroll of its own. Its head ends with the mark and how many are in
  *  progress, neither with none in progress. Its foot
- *  is the agents' own usage and Clean up, the Lead's usage being Info's row. */
+ *  is the agents' own usage, the Lead's usage being Info's row. A concluded
+ *  row leaves on its own (ComposerIsland.tsx useAutoDismissConcluded). */
 export function AgentsSection({
   sessionId,
   agents,
   poolRows,
   busy,
-  shellKeys,
   open,
   onToggle,
   onOpenSession,
@@ -77,7 +77,6 @@ export function AgentsSection({
   poolRows: Parameters<typeof useAgentsUsage>[0]['poolRows'];
   /** The session's turn runs: a settled turn asks for the usage again. */
   busy: boolean;
-  shellKeys: ReadonlySet<string> | null;
   open: boolean;
   onToggle(): void;
   onOpenSession?(sessionId: string, title: string, ownerSessionId: string): void;
@@ -105,12 +104,6 @@ export function AgentsSection({
       open={open}
       onToggle={onToggle}
       foot={<AgentsSummary usage={usage} />}
-      tidy={{
-        kind: 'clear-finished',
-        description: t('Clear finished'),
-        disabled: clearableAgents(agents).length === 0,
-        onClick: () => clearFinishedAgents(sessionId, agents, shellKeys),
-      }}
     >
       <AgentGroupList
         sessionId={sessionId}
@@ -142,8 +135,16 @@ export function ShellsSection({
   const running = shells.filter((row) => !row.finished).length;
   const clock = useClock(open && running > 0);
   const { stopOf, releasingOf, stop } = useShellStops(sessionId);
-  if (shells.length === 0) return null;
-  const finished = shells.filter((row) => row.finished);
+  const [selectedJob, setSelectedJob] = useState<JobRow | null>(null);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: sessionId resets the selected shell job
+  useEffect(() => {
+    setSelectedJob(null);
+  }, [sessionId]);
+  const activeJob = useMemo(() => {
+    if (!selectedJob) return null;
+    return shells.find((row) => row.taskId && row.taskId === selectedJob.taskId) ?? selectedJob;
+  }, [shells, selectedJob]);
+  if (shells.length === 0 && !activeJob) return null;
   return (
     <RailSection
       category="shells"
@@ -159,28 +160,36 @@ export function ShellsSection({
       }
       open={open}
       onToggle={onToggle}
-      scroll
-      tidy={{
-        kind: 'close-all',
-        description: t('Clear ended shells'),
-        disabled: finished.length === 0,
-        onClick: () => dismissShellRows(sessionId, finished, shellKeys),
-      }}
+      scroll={!activeJob}
     >
-      <ul className="composer-island-jobs">
-        {shells.map((row) => (
-          <ShellJobItem
-            key={row.key}
-            row={row}
-            clock={clock}
-            stop={stopOf(row)}
-            releasing={releasingOf(row)}
-            onStop={stop}
-            onDismiss={(dismissed) => dismissShellRows(sessionId, [dismissed], shellKeys)}
-          />
-        ))}
-        <StateColumnSizer element="li" clocks={widestClocks()} words={shellTerminalStateWords()} />
-      </ul>
+      {activeJob ? (
+        <ShellJobOutputView
+          sessionId={sessionId}
+          row={activeJob}
+          clock={clock}
+          stop={stopOf(activeJob)}
+          releasing={releasingOf(activeJob)}
+          onBack={() => setSelectedJob(null)}
+          onStop={stop}
+          onDismiss={(dismissed) => dismissShellRows(sessionId, [dismissed], shellKeys)}
+        />
+      ) : (
+        <ul className="composer-island-jobs">
+          {shells.map((row) => (
+            <ShellJobItem
+              key={row.key}
+              row={row}
+              clock={clock}
+              stop={stopOf(row)}
+              releasing={releasingOf(row)}
+              onStop={stop}
+              onDismiss={(dismissed) => dismissShellRows(sessionId, [dismissed], shellKeys)}
+              onSelect={setSelectedJob}
+            />
+          ))}
+          <StateColumnSizer element="li" clocks={widestClocks()} words={shellTerminalStateWords()} />
+        </ul>
+      )}
     </RailSection>
   );
 }

@@ -166,3 +166,20 @@ test('a page whose facts cannot be read inside its own event keeps the event for
   );
   stop();
 });
+
+test('a page with no <title> whose getTitle() returns its URL sends an empty title instead of leaking query/fragment', () => {
+  const { guest, publisher } = harness();
+  guest.url = 'http://127.0.0.1:55322/signin/callback?email=a%40b.com&code=secret123#frag';
+  guest.title = '127.0.0.1:55322/signin/callback?email=a%40b.com&code=secret123#frag';
+  assert.equal(publisher.facts(guest).title, '');
+  // IDN host (punycode URL vs Unicode title).
+  guest.url = 'http://xn--bcher-kva.localhost:55322/p?email=a%40b.com#frag';
+  guest.title = 'bücher.localhost:55322/p?email=a%40b.com#frag';
+  assert.equal(publisher.facts(guest).title, '');
+  // Middle-truncated >4096-char URL with query tail.
+  guest.url = `http://127.0.0.1:55322/${'a'.repeat(5000)}?email=a%40b.com#frag`;
+  guest.title = `127.0.0.1:55322/${'a'.repeat(2000)}…${'a'.repeat(2000)}?email=a%40b.com#frag`;
+  assert.equal(publisher.facts(guest).title, '');
+  guest.title = 'Callback Sign In';
+  assert.equal(publisher.facts(guest).title, 'Callback Sign In');
+});

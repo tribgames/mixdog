@@ -99,7 +99,12 @@ export const SessionSidebarRow = React.memo(function SessionSidebarRow({
   forkNumber?: number;
   onToggleFork?(sessionId: string): void;
   /** Right-click / Menu key: the sidebar owns the menu and its items. */
-  onOpenMenu?(session: DesktopSessionSummary, point: { x: number; y: number }, rowKey: string): void;
+  onOpenMenu?(
+    session: DesktopSessionSummary,
+    point: { x: number; y: number },
+    rowKey: string,
+    shownTitle: string
+  ): void;
   /** Row identifier; the inline editor opens on one row only. */
   rowKey: string;
   editingRowKey: string;
@@ -133,7 +138,7 @@ export const SessionSidebarRow = React.memo(function SessionSidebarRow({
       titleInvalid={sessionTitleInvalid}
       onArchiveSession={onArchiveSession}
       onFavoriteSession={onFavoriteSession}
-      onOpenMenu={onOpenMenu && ((target, point) => onOpenMenu(target, point, rowKey))}
+      onOpenMenu={onOpenMenu && ((target, point, shownTitle) => onOpenMenu(target, point, rowKey, shownTitle))}
       forkKind={forkKind}
       forkExpanded={forkExpanded}
       forkNumber={forkNumber}
@@ -364,7 +369,7 @@ const SessionRow = React.memo(function SessionRow({
   forkExpanded?: boolean;
   forkNumber?: number;
   onToggleFork?(sessionId: string): void;
-  onOpenMenu?(session: DesktopSessionSummary, point: { x: number; y: number }): void;
+  onOpenMenu?(session: DesktopSessionSummary, point: { x: number; y: number }, shownTitle: string): void;
   editing: boolean;
   titleDraft: string;
   titleInvalid: boolean;
@@ -483,7 +488,7 @@ const SessionRow = React.memo(function SessionRow({
         finalizeOpen();
         if (!onOpenMenu || editing || deleting) return;
         event.preventDefault();
-        onOpenMenu(session, pointerMenuPoint(event));
+        onOpenMenu(session, pointerMenuPoint(event), label);
       }}
       onDoubleClick={(event) => {
         if (
@@ -542,7 +547,7 @@ const SessionRow = React.memo(function SessionRow({
           }
           if (!onOpenMenu || !isContextMenuKey(event)) return;
           event.preventDefault();
-          onOpenMenu(session, elementMenuPoint(event.currentTarget));
+          onOpenMenu(session, elementMenuPoint(event.currentTarget), label);
         }}
       >
         {/* The 16px leading slot: every row's name starts on one line. */}

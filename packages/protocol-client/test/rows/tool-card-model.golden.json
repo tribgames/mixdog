@@ -924,6 +924,14 @@
     "hasRawResult": false,
     "labelText": "Spawn Worker",
     "summaryText": "",
+    "failureInfo": {
+      "kind": "failed",
+      "head": "Failed",
+      "reasonKind": "",
+      "duration": "",
+      "reason": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "label": "Failed · xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+    },
     "headerFailureText": "",
     "detailLine": "Failed · status: failed",
     "detailIsPlaceholder": false,

@@ -21,7 +21,11 @@ test('1: a send in flight for the outgoing session that fails stays with it, nev
   host.submit = async () => true;
   await act(async () => fail(Object.assign(new Error('connection lost'), { code: 'ECONNRESET' })));
   assert.equal(input().value, 'for b', 'the failed message does not join the picked draft');
-  assert.deepEqual(toasts.filter((toast) => toast.tone === 'error'), [], 'nor is its failure reported there');
+  assert.deepEqual(
+    toasts.filter((toast) => toast.tone === 'error'),
+    [],
+    'nor is its failure reported there'
+  );
   await show({ shown: 'sess_b1', selected: 'sess_b1' });
   await act(async () => {});
   assert.deepEqual(
@@ -224,32 +228,47 @@ test('6: an edit or clear drops a send waiting for the lane', async (t) => {
   assert.deepEqual(submits, []);
 });
 
-test('7: double Escape while the lane is held neither lists nor rewinds the outgoing session’s prompts', async (t) => {
+test('7: double Escape while the lane is held neither lists nor undoes the outgoing session’s prompts', async (t) => {
   const pane = await mountConversation(t);
-  const { document, show, input, key, ran } = pane;
+  const { window, document, show, input, key, ran } = pane;
+  const { setHistoryPositions } = await import('../../../../packages/protocol-client/src/rows.ts');
+  // Committed prompts, as the core stores them: the picker offers what an undo can reach.
+  const lane = (session) => ({
+    items: [
+      setHistoryPositions(
+        { kind: 'user', id: `u-${session}`, text: `question ${session}` },
+        `pos-${session}`,
+        `pos-${session}`
+      ),
+    ],
+  });
+  const previews = [];
+  window.mixdogDesktop.previewUndo = async (sessionId, position) => {
+    previews.push([sessionId, position]);
+    return new Promise(() => {});
+  };
+  window.mixdogDesktop.undoToPoint = async () => ({});
   const selector = () => document.querySelector('form.composer[data-composer-palette-open]');
   const listed = () => document.querySelector('.slash-palette')?.textContent ?? '';
-  await show({ shown: 'sess_a7', selected: 'sess_a7' });
-  await show({ shown: 'sess_a7', selected: 'sess_b7' });
+  await show({ shown: 'sess_a7', selected: 'sess_a7', lane: lane('sess_a7') });
+  await show({ shown: 'sess_a7', selected: 'sess_b7', lane: lane('sess_a7') });
   await key('Escape');
   await key('Escape');
   assert.equal(selector(), null, 'the outgoing prompts are not offered');
   assert.ok(!listed().includes('question sess_a7'));
   await key('Enter');
-  assert.deepEqual(ran('rewindToItem', 'sess_a7'), [], 'nor rewound');
+  assert.deepEqual(previews, [], 'nor is an undo of them asked for');
   assert.equal(input().value, '');
-  await show({ shown: 'sess_b7', selected: 'sess_b7' });
+  await show({ shown: 'sess_b7', selected: 'sess_b7', lane: lane('sess_b7') });
   await key('Escape');
   await key('Escape');
   assert.ok(selector(), 'once landed, the picked session’s own prompts are');
   assert.ok(listed().includes('question sess_b7') && !listed().includes('question sess_a7'));
   await key('Enter');
-  assert.deepEqual(
-    ran('rewindToItem', 'sess_b7').map((request) => request.args),
-    [['u-sess_b7']]
-  );
-  assert.deepEqual(ran('rewindToItem', 'sess_a7'), []);
-  assert.equal(input().value, 'rewound sess_b7');
+  assert.deepEqual(previews, [['sess_b7', 'pos-sess_b7']], 'the pick asks for the landed session’s undo');
+  assert.ok(document.querySelector('[role="alertdialog"]'), 'the undo dialog takes it from there');
+  assert.deepEqual(ran('rewindToItem', 'sess_b7'), []);
+  assert.equal(input().value, '', 'the draft is not touched');
 });
 
 test('8: Send, slash commands, a failed send and a handed-back prompt each stay with their own session', async (t) => {

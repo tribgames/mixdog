@@ -1,12 +1,47 @@
 import { withHeadScript } from '../shared/sandbox-storage-shim';
+import type { VisualizeResourceFailure } from '../shared/visualize';
+import { t } from './i18n';
+import { RemoteFileChangedError, RemoteFileTooLargeError } from './remote-file-range';
 
 export const PAGE_FETCH_REQUEST = 'mixdog-page-fetch';
 export const PAGE_FETCH_RESPONSE = 'mixdog-page-fetch-result';
-/** Requests one page may have outstanding; more answer 429. */
+/** Requests one page may have outstanding; more wait for a slot. */
 export const PAGE_FETCH_MAX_INFLIGHT = 16;
 const MAX_REFERENCE_LENGTH = 4096;
+const EXTERNAL_REFERENCE = /^(?:[a-z][a-z0-9+.-]*:|\/\/|#)/i;
 
 const FAKE_ORIGIN = 'https://mixdog-page.invalid';
+
+/** Project-relative path of a page reference, or '' when it is external or
+ *  would climb out of the project root. */
+export function resolvePageReference(pagePath: string, reference: string): string {
+  const raw = reference.trim();
+  if (!raw || EXTERNAL_REFERENCE.test(raw)) return '';
+  let path = raw.split(/[?#]/, 1)[0];
+  try {
+    path = decodeURIComponent(path);
+  } catch {
+    return '';
+  }
+  const segments: string[] = path.startsWith('/') ? [] : pagePath.split('/').slice(0, -1);
+  for (const part of path.split('/')) {
+    if (!part || part === '.') continue;
+    if (part === '..') {
+      if (!segments.length) return '';
+      segments.pop();
+    } else {
+      segments.push(part);
+    }
+  }
+  return segments.join('/');
+}
+
+/** Canonical project-relative reference for failure reporting and dedupe
+ *  (`/site/a%20b.png` -> `site/a b.png`), falling back to trimmed text when
+ *  external or outside the project root. */
+function normalizeResourceReference(reference: string): string {
+  return resolvePageReference('', reference) || reference.trim();
+}
 
 /** The in-page half (plain ES5, no `</script`). `page` is the page's path
  *  relative to its root: relative URLs resolve against it. */
@@ -19,7 +54,10 @@ export function pageFetchBridgeScript(page: string): string {
   var BASE = ${base};
   var docBase = String(document.baseURI || '');
   var docDir = docBase.slice(0, docBase.lastIndexOf('/') + 1);
+  var MAX_INFLIGHT = ${PAGE_FETCH_MAX_INFLIGHT};
   var pending = Object.create(null);
+  var active = 0;
+  var waiting = [];
   var seq = 0;
   function reference(raw) {
     var text = String(raw);
@@ -41,25 +79,61 @@ export function pageFetchBridgeScript(page: string): string {
       return aborted;
     }
   }
-  // The bridge protocol has no cancel message: forgetting the id drops a late
-  // reply, and the parent's read finishes unobserved.
-  function cancel(id) { delete pending[id]; }
+  function pump() {
+    while (active < MAX_INFLIGHT && waiting.length) {
+      var next = waiting.shift();
+      if (!next.cancelled) next.send();
+    }
+  }
+  function releaseSlot() {
+    active -= 1;
+    pump();
+  }
+  // The bridge protocol has no cancel message: queued requests drop before
+  // posting, while in-flight requests keep their slot reserved until the
+  // parent's late reply arrives so the page side never exceeds MAX_INFLIGHT.
+  function cancel(handle) {
+    if (!handle) return;
+    if (handle.entry) {
+      handle.entry.cancelled = true;
+      handle.entry = null;
+      return;
+    }
+    if (handle.id && pending[handle.id]) pending[handle.id] = function () {};
+  }
   function request(ref, signal, handle) {
     return new Promise(function (resolve, reject) {
       if (signal && signal.aborted) { reject(abortReason(signal)); return; }
-      seq += 1;
-      var id = seq;
-      if (handle) handle.id = id;
+      var settled = false;
+      var id = 0;
+      var entry = { cancelled: false, send: null };
+      if (handle) handle.entry = entry;
       var onAbort = function () {
-        delete pending[id];
+        if (settled) return;
+        settled = true;
+        entry.cancelled = true;
+        if (handle && handle.entry === entry) handle.entry = null;
+        if (id && pending[id]) pending[id] = function () {};
         reject(abortReason(signal));
       };
-      pending[id] = function (data) {
-        if (signal) signal.removeEventListener('abort', onAbort);
-        resolve(data);
-      };
       if (signal) signal.addEventListener('abort', onAbort);
-      parentWindow.postMessage({ type: ${JSON.stringify(PAGE_FETCH_REQUEST)}, id: id, reference: ref }, '*');
+      entry.send = function () {
+        if (entry.cancelled || settled) return;
+        if (handle && handle.entry === entry) handle.entry = null;
+        seq += 1;
+        id = seq;
+        if (handle) handle.id = id;
+        active += 1;
+        pending[id] = function (data) {
+          if (signal) signal.removeEventListener('abort', onAbort);
+          if (settled) return;
+          settled = true;
+          resolve(data);
+        };
+        parentWindow.postMessage({ type: ${JSON.stringify(PAGE_FETCH_REQUEST)}, id: id, reference: ref }, '*');
+      };
+      if (active < MAX_INFLIGHT) entry.send();
+      else waiting.push(entry);
     });
   }
   window.addEventListener('message', function (event) {
@@ -68,6 +142,7 @@ export function pageFetchBridgeScript(page: string): string {
     if (!data || data.type !== ${JSON.stringify(PAGE_FETCH_RESPONSE)} || !pending[data.id]) return;
     var done = pending[data.id];
     delete pending[data.id];
+    releaseSlot();
     done(data);
   });
   function readable(method) { method = String(method || 'GET').toUpperCase(); return method === 'GET' || method === 'HEAD'; }
@@ -103,7 +178,7 @@ export function pageFetchBridgeScript(page: string): string {
     var retire = function (xhr) {
       var job = xhr.__mixdogJob;
       xhr.__mixdogGeneration = generation(xhr) + 1;
-      if (job && job.handle.id) cancel(job.handle.id);
+      if (job) cancel(job.handle);
     };
     XHR.prototype.open = function (method, url) {
       var ref = reference(url);
@@ -198,7 +273,10 @@ export function pageFetchBridgeScript(page: string): string {
   function objectUrl(ref) {
     if (!objectUrls[ref]) {
       objectUrls[ref] = mediaRequest(ref).then(function (reply) {
-        return reply.ok ? URL.createObjectURL(new Blob([reply.body], { type: reply.mime || '' })) : null;
+        if (reply.ok) {
+          return { url: URL.createObjectURL(new Blob([reply.body], { type: reply.mime || '' })), refused: false };
+        }
+        return { url: null, refused: true };
       });
     }
     return objectUrls[ref];
@@ -216,13 +294,13 @@ export function pageFetchBridgeScript(page: string): string {
         var element = this;
         element.__mixdogSrc = value;
         element.__mixdogRefused = undefined;
-        objectUrl(ref).then(function (url) {
+        objectUrl(ref).then(function (result) {
           if (element.__mixdogSrc !== value) return;
-          if (!url) element.__mixdogRefused = value;
-          property.set.call(element, url || value);
+          if (result.refused) element.__mixdogRefused = value;
+          property.set.call(element, result.url || value);
           // A source already in a player is not read again on its own.
           var player = element.parentNode;
-          if (url && window.HTMLSourceElement && element instanceof window.HTMLSourceElement && player && player.load) player.load();
+          if (result.url && window.HTMLSourceElement && element instanceof window.HTMLSourceElement && player && player.load) player.load();
         });
       }
     });
@@ -272,12 +350,44 @@ export function withPageFetchBridge(html: string, page: string): string {
 
 type PageFetcher = (reference: string) => Promise<{ bytes: Uint8Array; mime: string }>;
 
+/** User-facing reason for a failed remote page resource. */
+export function resourceFailureReason(error: unknown): string {
+  if (error instanceof RemoteFileTooLargeError) {
+    return t('This file is too large to preview over remote access.');
+  }
+  if (error instanceof RemoteFileChangedError) {
+    return t('This file changed while it was being read.');
+  }
+  return error instanceof Error && error.message ? error.message : String(error || t('Resource failed to load.'));
+}
+
+/** Deduplicates resource failures at the source by `(reference, reason)`. */
+export function createResourceFailureReporter(
+  onFailure?: (failure: VisualizeResourceFailure) => void
+): (reference: string, reason: string) => void {
+  const reported = new Set<string>();
+  return (reference, reason) => {
+    if (!onFailure) return;
+    const key = `${reference}\0${reason}`;
+    if (reported.has(key)) return;
+    reported.add(key);
+    onFailure({ reference, reason });
+  };
+}
+
 /** Answers `frame`'s bridge requests with `fetcher` (which resolves and
  *  contains the reference). Only messages from the frame's own window count.
+ *  Calls `onFailure` whenever a request fails. Requests past the in-flight cap wait for a slot.
  *  Returns the cleanup. */
-export function servePageFetches(frame: HTMLIFrameElement, fetcher: PageFetcher): () => void {
+export function servePageFetches(
+  frame: HTMLIFrameElement,
+  fetcher: PageFetcher,
+  onFailure?: (failure: VisualizeResourceFailure) => void
+): () => void {
+  const report = createResourceFailureReporter(onFailure);
   let inflight = 0;
   let stopped = false;
+  const waiting: Array<() => void> = [];
   const onMessage = (event: MessageEvent): void => {
     const target = frame.contentWindow;
     if (!target || event.source !== target) return;
@@ -293,26 +403,38 @@ export function servePageFetches(frame: HTMLIFrameElement, fetcher: PageFetcher)
       reply({ ok: false, status: 400 });
       return;
     }
-    if (inflight >= PAGE_FETCH_MAX_INFLIGHT) {
-      reply({ ok: false, status: 429 });
-      return;
-    }
-    inflight += 1;
-    fetcher(data.reference)
-      .then(
-        ({ bytes, mime }) => {
-          const body = bytes.slice().buffer as ArrayBuffer;
-          reply({ ok: true, status: 200, mime, body }, [body]);
-        },
-        () => reply({ ok: false, status: 404 })
-      )
-      .finally(() => {
+    const reference = data.reference;
+    const start = (): void => {
+      inflight += 1;
+      const finish = (message: Record<string, unknown>, transfer: Transferable[] = []): void => {
         inflight -= 1;
-      });
+        reply(message, transfer);
+        if (!stopped) waiting.shift()?.();
+      };
+      fetcher(reference).then(
+        ({ bytes, mime }) => {
+          const body =
+            bytes.byteOffset === 0 &&
+            bytes.byteLength === bytes.buffer.byteLength &&
+            bytes.buffer instanceof ArrayBuffer
+              ? bytes.buffer
+              : (bytes.slice().buffer as ArrayBuffer);
+          finish({ ok: true, status: 200, mime, body }, [body]);
+        },
+        (error) => {
+          if (!stopped) report(normalizeResourceReference(reference), resourceFailureReason(error));
+          finish({ ok: false, status: 404 });
+        }
+      );
+    };
+    // A document that replaced the frame's earlier one may ask while that one's reads still hold the slots.
+    if (inflight < PAGE_FETCH_MAX_INFLIGHT) start();
+    else waiting.push(start);
   };
   window.addEventListener('message', onMessage);
   return () => {
     stopped = true;
+    waiting.length = 0;
     window.removeEventListener('message', onMessage);
   };
 }

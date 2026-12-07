@@ -3,13 +3,16 @@ import { realpath } from 'node:fs/promises';
 import { basename, isAbsolute, relative } from 'node:path';
 import type { BrowserWindow, WebContents } from 'electron';
 import { DESKTOP_IPC } from '../../shared/contract-ipc';
+import { browserSiteAction, browserUploadSiteAction } from '../../shared/login-site';
 import { withHumanOnlyApproval } from '../human-only-approval';
+import { registerBrowserApprovalSessionEnder } from '../session-runtime-end';
 import {
   browserNotApproved,
   originOfUrl,
   type BrowserApprovalKind,
   type BrowserApprovalRequest,
 } from './action-approval';
+import { cleanPageTitle, createUploadImageThumbnails } from './approval-card-media';
 import { type ApprovalRequester, ownBotOfSession } from './approval-requester';
 import { redactBrowserUrl } from './redaction';
 import { createSessionGrants } from '../../shared/core-src/runtime/agent/orchestrator/session/human-gate/session-grants.mjs';
@@ -27,6 +30,7 @@ const sessionGrants = createSessionGrants();
 export function endBrowserApprovalSession(sessionId: string): void {
   sessionGrants.end(sessionId);
 }
+registerBrowserApprovalSessionEnder(endBrowserApprovalSession);
 const pending = new Map<
   string,
   { owner: WebContents; sessionIds: string[]; finish: (decision: Decision, reason?: string) => void }
@@ -48,14 +52,30 @@ const inside = (root: string, path: string) => {
 /** An upload's files for the card: name, full path, size, and whether the file
  *  lies outside the session's working directory and Downloads. Unknown (no
  *  working directory) is not marked. */
-async function cardFiles(files: Array<{ path: string; size: number }>, cwd: string, downloads: string) {
-  const roots = await Promise.all([cwd, downloads].filter(Boolean).map((root) => realpath(root).catch(() => root)));
-  return files.map(({ path, size }) => ({
-    name: basename(path),
-    path,
-    size,
-    outside: cwd ? !roots.some((root) => inside(root, path)) : false,
-  }));
+async function cardFiles(
+  files: Array<{ path: string; size: number }>,
+  cwd: string,
+  downloads: string,
+  signal?: AbortSignal
+) {
+  const [roots, thumbnails] = await Promise.all([
+    Promise.all([cwd, downloads].filter(Boolean).map((root) => realpath(root).catch(() => root))),
+    createUploadImageThumbnails(files, {
+      signal,
+      ...(hooks.uploadThumbnailBudgetMs !== undefined ? { budgetMs: hooks.uploadThumbnailBudgetMs } : {}),
+      ...(hooks.createUploadThumbnail ? { createThumbnail: hooks.createUploadThumbnail } : {}),
+    }),
+  ]);
+  return files.map(({ path, size }, index) => {
+    const thumbnail = thumbnails[index];
+    return {
+      name: basename(path),
+      path,
+      size,
+      outside: cwd ? !roots.some((root) => inside(root, path)) : false,
+      ...(thumbnail ? { thumbnail } : {}),
+    };
+  });
 }
 
 /** The store actions of the kinds that have one (`confirm` has none): what a
@@ -108,9 +128,15 @@ export interface BrowserApprovalHooks {
   notify?(window: BrowserWindow, requester: { sessionId: string; name: string }): void;
   /** The top-level chat a session's card docks in (a sub-agent's root chat). */
   surfaceSessionId?(sessionId: string): string;
-  /** Every session with a card waiting, after each change (empty once none
-   *  waits): paired devices mark them. Ids only; the card stays on this PC. */
+  /** Every session with an Electron-local card waiting, after each change
+   *  (empty once none waits): paired devices mark them by id. Core-routed
+   *  approvals (`item/browser/requestApproval`) deliver the card to paired
+   *  devices directly. */
   onPendingSessions?(sessionIds: string[]): void;
+  /** Optional override for upload thumbnail generation (tests). */
+  createUploadThumbnail?(filePath: string, size: number): Promise<string | undefined>;
+  /** Optional override for total thumbnail time budget in ms (tests). */
+  uploadThumbnailBudgetMs?: number;
 }
 let hooks: BrowserApprovalHooks = {};
 
@@ -195,6 +221,7 @@ interface ApprovalStanding {
   ownBot: string;
   bot: string;
   actions: string[] | null;
+  siteAction: string;
   life: string;
 }
 
@@ -202,10 +229,63 @@ function auditStanding({ bot, actions }: ApprovalStanding, decision: string): vo
   if (bot && actions) auditStep(bot, actions, decision);
 }
 
+/** URL carried by a card prompt: scheme + host[:port] + path only, never query parameters, fragments, or userinfo. */
+function cardDisplayUrl(raw: string): string {
+  const trimmed = String(raw ?? '').trim();
+  if (!trimmed) return '';
+  try {
+    const parsed = new URL(trimmed);
+    parsed.search = '';
+    parsed.hash = '';
+    parsed.username = '';
+    parsed.password = '';
+    return redactBrowserUrl(parsed.toString());
+  } catch {
+    return redactBrowserUrl(trimmed.split(/[?#]/, 1)[0]);
+  }
+}
+
+function isCertainPayment(request: BrowserApprovalRequest): boolean {
+  return request.payment === true;
+}
+
+function hasSubmitRisk(request: BrowserApprovalRequest): boolean {
+  return request.kinds.includes('submit') && request.submitRisk !== 'clear';
+}
+
+/** Site grant key = bot + the page's registrable site, applicable ONLY when the
+ *  receiver (form action / default submitter formaction / upload receiver / frame)
+ *  is confirmed and on the same registrable site as the page. Uploads use their
+ *  own `browser_upload_site:<origin>` grant separate from submit/post grants
+ *  (`browser_site:<origin>`); mixed submit+upload requests cannot be remembered. */
+export function siteGrantAction(
+  request: Pick<BrowserApprovalRequest, 'url' | 'receiverOrigin' | 'receiverUnconfirmed' | 'files'> & {
+    kinds?: readonly BrowserApprovalKind[];
+  }
+): string {
+  if (request.receiverUnconfirmed === true) return '';
+  const hasUpload = Boolean(request.files?.length) || Boolean(request.kinds?.includes('upload'));
+  const hasNonUpload = Boolean(request.kinds?.some((kind) => kind !== 'upload'));
+  if (hasUpload && hasNonUpload) return '';
+  const keyFor = hasUpload ? browserUploadSiteAction : browserSiteAction;
+  const pageSite = keyFor(request.url);
+  if (!pageSite) return '';
+  if (request.receiverOrigin?.trim()) {
+    const receiverSite = keyFor(request.receiverOrigin);
+    if (!receiverSite || receiverSite !== pageSite) return '';
+    return pageSite;
+  }
+  if (hasUpload) return '';
+  return pageSite;
+}
+
 async function allowedWithoutCard(request: BrowserApprovalRequest, standing: ApprovalStanding): Promise<boolean> {
-  const { ownBot, bot, actions, life } = standing;
+  const { ownBot, bot, actions, siteAction, life } = standing;
   const audit = (decision: string) => auditStanding(standing, decision);
-  if (request.unattended === true && request.payment === true) throw new Error(PAYMENT_IN_RUN);
+  // Unattended runs refuse certain payment always.
+  if (request.unattended === true && isCertainPayment(request)) {
+    throw new Error(PAYMENT_IN_RUN);
+  }
   if (request.unattended === true && !request.kinds.includes('confirm')) {
     // The run's owning bot is the one recorded for the run (never the
     // requester, whose lookup can time out or name no bot for a task session).
@@ -226,7 +306,8 @@ async function allowedWithoutCard(request: BrowserApprovalRequest, standing: App
     runAudit('run-allowed');
     return true;
   }
-  if (ownBot && request.unattended !== true && request.payment !== true && (await allowsAllActions())) {
+  if (isCertainPayment(request)) return false;
+  if (ownBot && request.unattended !== true && (await allowsAllActions())) {
     const stepActions = kindActions(request.kinds);
     const auditAs = (decision: string) => {
       if (stepActions.length) auditStep(ownBot, stepActions, decision);
@@ -238,19 +319,34 @@ async function allowedWithoutCard(request: BrowserApprovalRequest, standing: App
     auditAs('dev-allow-all');
     return true;
   }
-  if (bot && actions && (await standingAllow(bot, actions))) {
-    audit('remembered');
-    return true;
-  }
+  // Structurally risk-free submits run unasked by default unless blocked (matches core `BrowserApprovals::judge`).
   if (
     bot &&
     actions &&
-    life &&
-    actions.every((action) => sessionGrants.has({ sessionId: request.sessionId, agentId: bot, action, mark: life })) &&
+    !hasSubmitRisk(request) &&
+    request.kinds.length > 0 &&
+    request.kinds.every((kind) => kind === 'submit') &&
     !(await blockedBy(bot, actions))
   ) {
-    audit('session-remembered');
     return true;
+  }
+  if (bot && actions && !(await blockedBy(bot, actions))) {
+    // Per-kind standing allows cover every site; already-saved per-site rows keep working for their site.
+    if ((await standingAllow(bot, actions)) || (siteAction && (await standingAllow(bot, [siteAction])))) {
+      audit('remembered');
+      return true;
+    }
+    if (
+      life &&
+      (actions.every((action) =>
+        sessionGrants.has({ sessionId: request.sessionId, agentId: bot, action, mark: life })
+      ) ||
+        (siteAction &&
+          sessionGrants.has({ sessionId: request.sessionId, agentId: bot, action: siteAction, mark: life })))
+    ) {
+      audit('session-remembered');
+      return true;
+    }
   }
   return false;
 }
@@ -261,13 +357,16 @@ export async function requestBrowserApproval(
   signal?: AbortSignal
 ): Promise<boolean> {
   const ownBot = ownBotOfSession(request.sessionId);
-  if (!ownBot && request.unattended !== true) return !signal?.aborted;
+  const certainPayment = isCertainPayment(request);
+  if (!ownBot && request.unattended !== true && !certainPayment) return !signal?.aborted;
   const requester = await requesterOf(request.sessionId);
-  const actions = request.payment === true ? null : grantActions(request.kinds);
+  const actions = certainPayment ? null : grantActions(request.kinds);
+  const siteAction = actions ? siteGrantAction(request) : '';
   const standing: ApprovalStanding = {
     ownBot,
     bot: actions ? ownBot : '',
     actions,
+    siteAction,
     life: request.sessionLife || '',
   };
   if (await allowedWithoutCard(request, standing)) return !signal?.aborted;
@@ -282,14 +381,25 @@ async function askOnCard(
   signal?: AbortSignal
 ): Promise<boolean> {
   const { ownBot, bot, actions, life } = standing;
+  const canRemember = Boolean(bot && actions && !request.receiverUnconfirmed);
   const audit = (decision: string) => auditStanding(standing, decision);
   const asked = withHumanOnlyApproval(async () => {
     if (signal?.aborted || window.isDestroyed() || window.webContents.isDestroyed()) return false;
     const contents = window.webContents;
     const id = randomUUID();
-    const files = request.files
-      ? await cardFiles(request.files, requester.cwd || '', hooks.downloadsDir?.() || '')
-      : [];
+    const [files, captured] = await Promise.all([
+      request.files
+        ? cardFiles(request.files, requester.cwd || '', hooks.downloadsDir?.() || '', signal)
+        : Promise.resolve([]),
+      request.captureCard && (!request.pageTitle || !request.favicon || !request.snapshot)
+        ? request.captureCard().catch(() => null)
+        : Promise.resolve(null),
+    ]);
+    if (signal?.aborted || window.isDestroyed() || window.webContents.isDestroyed()) return false;
+    const pageTitle =
+      cleanPageTitle(request.pageTitle, request.url) ?? cleanPageTitle(captured?.pageTitle, request.url);
+    const favicon = request.favicon || captured?.favicon;
+    const snapshot = request.snapshot || captured?.snapshot;
     const send = (payload: unknown) => {
       if (!window.isDestroyed() && !contents.isDestroyed()) contents.send(DESKTOP_IPC.browserApproval, payload);
     };
@@ -316,13 +426,16 @@ async function askOnCard(
         if (decision === 'deny' && reason) reject(new Error(browserNotApproved(reason)));
         else resolve(decision !== 'deny');
         audit(decision === 'deny' ? 'deny' : 'approve');
-        if (decision === 'session' && bot && actions && life) {
-          const stored = actions.map((action) =>
-            sessionGrants.grant({ sessionId: request.sessionId, agentId: bot, action, mark: life })
-          );
-          if (stored.every(Boolean)) audit('session-granted');
+        if (decision === 'session' && canRemember && life && actions) {
+          let granted = false;
+          for (const action of actions) {
+            if (sessionGrants.grant({ sessionId: request.sessionId, agentId: bot, action, mark: life })) {
+              granted = true;
+            }
+          }
+          if (granted) audit('session-granted');
         }
-        if (decision === 'always' && bot && actions) {
+        if (decision === 'always' && canRemember && actions) {
           // Not saved (store unreachable): this action ran once, the next asks
           // again, and the person is told so.
           void (async () => hooks.remember?.(bot, actions))().then(
@@ -339,22 +452,32 @@ async function askOnCard(
       contents.on('render-process-gone', onDocumentGone);
       contents.once('destroyed', onDocumentGone);
       window.once('closed', onDocumentGone);
+      const pageOrigin = originOfUrl(request.url);
+      const safeReceiverOrigin = request.receiverOrigin ? originOfUrl(request.receiverOrigin) : '';
       send({
         id,
         action: request.action,
-        url: redactBrowserUrl(request.url),
+        url: cardDisplayUrl(request.url),
         sessionId: request.sessionId,
         surfaceSessionId,
         agentId: ownBot,
         requester: requester.name || ownBot,
         target: request.target,
+        ...(request.steps?.length ? { steps: request.steps } : {}),
+        ...(request.details ? { details: request.details } : {}),
+        ...(pageTitle ? { pageTitle } : {}),
+        ...(favicon ? { favicon } : {}),
+        ...(snapshot ? { snapshot } : {}),
+        ...(request.formFields?.length ? { formFields: request.formFields } : {}),
         paths: request.paths,
         ...(files.length
-          ? { origin: originOfUrl(request.url), receiverOrigin: request.receiverOrigin || '', files }
-          : {}),
-        // What "always allow" would change, or why this one only asks once.
-        remember: bot ? { kinds: request.kinds, ...(life ? { session: true } : {}) } : null,
-        ...(request.payment === true ? { payment: true } : {}),
+          ? { origin: pageOrigin, receiverOrigin: safeReceiverOrigin, files }
+          : safeReceiverOrigin
+            ? { origin: pageOrigin, receiverOrigin: safeReceiverOrigin }
+            : {}),
+        // What "always allow" would change, or null when it only asks once.
+        remember: canRemember ? { kinds: request.kinds, ...(life ? { session: true } : {}) } : null,
+        ...(isCertainPayment(request) ? { payment: true } : {}),
       });
       if (!window.isDestroyed() && !window.isFocused()) {
         hooks.notify?.(window, { sessionId: request.sessionId, name: requester.name || ownBot });

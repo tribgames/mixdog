@@ -805,6 +805,27 @@ test('a waiting move gives way only to a later move of its own reader: a page as
   assert.equal(client.wants.length, 2, "B's three reads were one move, and asked nothing");
 });
 
+test('an older page a reader asked for by name is still asked when its later move replaces the waiting one', async () => {
+  // A tail long enough that a reader at its end is past the row lead: only a read that names older rows pages them.
+  const many = Array.from({ length: 200 }, (_, i) => unit(`g${String(i).padStart(3, '0')}`, 1_000 + i));
+  const client = fakeClient(snapshot(many));
+  const sent = client as unknown as ProtocolClient<SessionFold>;
+  const opened = moveTranscriptWindow(sent, 't', { kind: 'at', position: pos('z9'), reader: 'C' });
+  await settled();
+  assert.equal(client.wants.length, 1);
+  const atEnd = { kind: 'read', first: 'g199', last: 'g199', end: true, reader: 'A' } as const;
+  const named = moveTranscriptWindow(sent, 't', { ...atEnd, older: true });
+  const plain = moveTranscriptWindow(sent, 't', atEnd);
+  client.land({ ...client.fold, held: { ...client.fold.held!, version: client.fold.held!.version + 1 } });
+  await settled();
+  assert.equal(client.wants.length, 2, 'the page named is asked of the core');
+  assert.deepEqual(client.wants[1]!.ranges.at(-1), { at: 'before', position: pos('g000'), rows: WINDOW_PAGE_ROWS });
+  client.land({ ...client.fold, held: { ...client.fold.held!, version: client.fold.held!.version + 1 } });
+  await settled();
+  assert.deepEqual(await Promise.all([named, plain]), [true, true]);
+  assert.equal(await opened, false);
+});
+
 test('aborted or withdrawn provisional tool calls are removed on positioned and non-positioned folds without dropping committed ones', () => {
   // 1. Positioned fold: withdrawn item/completed removes provisional row immediately; turn/completed strips leftovers while keeping committed units.
   let posFold = snapshot([unit('r1', 10)]);

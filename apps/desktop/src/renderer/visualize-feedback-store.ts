@@ -55,11 +55,22 @@ export type VisualizeRegionTarget = Extract<VisualizePinTarget, { type: 'region'
 
 /** The smallest page element wholly holding an HTML region: its selector,
  *  the region as fractions (0-1) of its border box, and (when it is not
- *  body/html) its human path, outermost first. */
+ *  body/html) its human path, outermost first. `seen`: selectors of what was
+ *  on top under the region when it was made; the page shows it only there. */
 export interface VisualizeRegionAnchor {
   selector: string;
   rect: VisualizeFeedbackRect;
   path?: string[];
+  seen?: string[];
+  seenKey?: string;
+}
+
+/** The `seen` fields an anchor has, to pass on with it. */
+export function visualizeAnchorSeen(anchor: Pick<VisualizeRegionAnchor, 'seen' | 'seenKey'> | undefined) {
+  return {
+    ...(anchor?.seen ? { seen: anchor.seen } : {}),
+    ...(anchor?.seenKey ? { seenKey: anchor.seenKey } : {}),
+  };
 }
 
 export interface VisualizePin {
@@ -120,7 +131,15 @@ function storedAnchor(value: unknown): VisualizeRegionAnchor | null {
   const area = rect ? visualizeUnitRect(rect) : null;
   if (!raw || typeof raw.selector !== 'string' || !raw.selector || !area) return null;
   const path = stringList(raw.path);
-  return { selector: raw.selector, rect: area, ...(path.length ? { path } : {}) };
+  const seen = stringList(raw.seen);
+  const seenKey = typeof raw.seenKey === 'string' && raw.seenKey ? { seenKey: raw.seenKey } : {};
+  return {
+    selector: raw.selector,
+    rect: area,
+    ...(path.length ? { path } : {}),
+    ...(seen.length ? { seen } : {}),
+    ...seenKey,
+  };
 }
 
 function storedRegion(raw: Record<string, unknown>, paged: boolean): VisualizePinTarget | null {
@@ -209,6 +228,8 @@ export interface VisualizeChoice {
   group: string;
   choice: string;
   label: string;
+  /** The picked option's thumbnail (secret fields painted over), for its composer card. */
+  image?: VisualizePinImage;
 }
 
 /** The tweak values the user moved off a page's defaults (one set per tab and
@@ -277,7 +298,11 @@ function store(map: Map<string, VisualizeFeedback>): void {
     try {
       const textOnly = [...map].map(([id, value]) => [
         id,
-        { ...value, pins: value.pins.map(({ image: _image, ...pin }) => pin) },
+        {
+          ...value,
+          pins: value.pins.map(({ image: _image, ...pin }) => pin),
+          choices: value.choices.map(({ image: _image, ...choice }) => choice),
+        },
       ]);
       sessionStorage.setItem(STORAGE_KEY, JSON.stringify(textOnly));
     } catch {
@@ -371,6 +396,10 @@ export function removeVisualizePin(sessionId: string, id: string): void {
 const choiceSlot = (choice: Pick<VisualizeChoice, 'tabId' | 'pane' | 'group'>): string =>
   `${choice.tabId}\0${choice.pane}\0${choice.group}`;
 
+/** A queued pick's identity: its group's slot and the option picked. */
+export const visualizeChoiceKey = (choice: Pick<VisualizeChoice, 'tabId' | 'pane' | 'group' | 'choice'>): string =>
+  `${choiceSlot(choice)}\0${choice.choice}`;
+
 /** A pick replaces the earlier one of its group; an unpick drops it. A new
  *  group past MAX_VISUALIZE_CHOICE_GROUPS is refused (returns false). */
 export function setVisualizeChoice(sessionId: string, choice: VisualizeChoice, selected: boolean): boolean {
@@ -382,9 +411,21 @@ export function setVisualizeChoice(sessionId: string, choice: VisualizeChoice, s
   return true;
 }
 
-export function clearVisualizeChoices(sessionId: string): void {
+/** Whether this pick is still queued (not replaced, sent or removed). */
+export function visualizeChoiceQueued(sessionId: string, choice: VisualizeChoice): boolean {
+  const key = visualizeChoiceKey(choice);
+  return visualizeFeedbackFor(sessionId).choices.some((entry) => visualizeChoiceKey(entry) === key);
+}
+
+/** The thumbnail arrives after the pick; a pick since replaced, sent or removed ignores it. */
+export function setVisualizeChoiceImage(sessionId: string, choice: VisualizeChoice, image: VisualizePinImage): void {
+  if (!visualizeChoiceQueued(sessionId, choice)) return;
+  const key = visualizeChoiceKey(choice);
   const current = visualizeFeedbackFor(sessionId);
-  update(sessionId, { ...current, choices: [] });
+  update(sessionId, {
+    ...current,
+    choices: current.choices.map((entry) => (visualizeChoiceKey(entry) === key ? { ...entry, image } : entry)),
+  });
 }
 
 /** Queue a pane's changed tweak values (replacing its earlier set); no
@@ -405,12 +446,12 @@ export function clearVisualizeTweaks(sessionId: string): void {
  *  meanwhile stays too: the message carried its old note, not this one. */
 export function consumeVisualizeFeedback(sessionId: string, sent: VisualizeFeedback): void {
   const notes = new Map(sent.pins.map((pin) => [pin.id, pin.note]));
-  const choices = new Set(sent.choices);
+  const choices = new Set(sent.choices.map(visualizeChoiceKey));
   const tweaks = new Set(sent.tweaks);
   const current = visualizeFeedbackFor(sessionId);
   update(sessionId, {
     pins: current.pins.filter((pin) => notes.get(pin.id) !== pin.note),
-    choices: current.choices.filter((choice) => !choices.has(choice)),
+    choices: current.choices.filter((choice) => !choices.has(visualizeChoiceKey(choice))),
     tweaks: current.tweaks.filter((set) => !tweaks.has(set)),
   });
 }
@@ -505,7 +546,14 @@ export function visualizePaneMarkers(
     }
     regions.push({ n, pin, target: pin.target });
     const { anchor } = pin.target;
-    if (anchor) markers.push({ n, selector: anchor.selector, region: { pin: pin.id, rect: anchor.rect } });
+    if (anchor) {
+      markers.push({
+        n,
+        selector: anchor.selector,
+        region: { pin: pin.id, rect: anchor.rect },
+        ...visualizeAnchorSeen(anchor),
+      });
+    }
   });
   return { markers, regions, next: value.pins.length + 1 };
 }
@@ -526,7 +574,7 @@ export function visualizePinChip(pin: VisualizePin, n: number): string {
 }
 
 export function visualizeChoicesChip(choices: readonly VisualizeChoice[]): string {
-  return `☑ ${choices.map((choice) => (choice.group ? `${choice.group}: ` : '') + (choice.label || choice.choice)).join(', ')}`;
+  return `☑ ${choices.map((choice) => choice.label || choice.choice).join(', ')}`;
 }
 
 /** `accent: #2f6fed (was #3b82f6), density: compact (was cozy)` */

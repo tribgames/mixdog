@@ -274,7 +274,6 @@ async function handOverPane(t) {
           layout: leaf,
           leaves: [leaf],
           restoredFromStorage: true,
-          restorePending: false,
           focusedLeaf: leaf,
           focusedLeafId: leaf.id,
           focusLeaf: noop,
@@ -451,6 +450,49 @@ test("a New Task's panel rows follow each pick: project, branch, model, workflow
   await view.settle();
   assert.match(modelText(), /Low/);
   assert.doesNotMatch(modelText(), /High/);
+  await act(async () => view.root.render(null));
+});
+
+test("a session's panel rows follow its route: effort, workflow and delegation, each with the model unchanged", async (t) => {
+  const view = await setup(t);
+  await import('./SessionRail.tsx');
+  const selection = { kind: 'session', id: 's-route' };
+  // A new snapshot on every render, as each snapshot of a turn reaches the dock.
+  const render = (route = {}) => {
+    const snapshot = {
+      sessionId: 's-route',
+      provider: MODEL.provider,
+      model: MODEL.model,
+      effort: 'high',
+      workflow: { id: 'default', name: 'Default' },
+      orchestrationMode: 'balanced',
+      ...route,
+    };
+    return act(async () =>
+      view.root.render(
+        React.createElement(
+          'div',
+          { 'data-leaf': 'route' },
+          view.card('route', selection),
+          view.conversation(selection, 'route', { snapshot, routeSnapshot: snapshot })
+        )
+      )
+    );
+  };
+  const body = () => view.document.querySelector('[data-leaf="route"] .session-rail-body');
+  const model = () => body().querySelector('.session-rail-model')?.textContent ?? '';
+  const choice = (title) => body().querySelector(`button[title="${title}"] .session-rail-cut`)?.textContent ?? '';
+  await render();
+  await view.settle();
+  assert.match(model(), /Rail draft model.*High/);
+  assert.equal(choice('Workflow'), 'Default');
+  assert.equal(choice('Delegation mode'), 'Collaborative');
+  await render({ effort: 'low' });
+  assert.match(model(), /Rail draft model.*Low/, "the model row shows the route's new effort");
+  await render({ effort: 'low', orchestrationMode: 'swarm' });
+  assert.equal(choice('Delegation mode'), 'Swarm');
+  await render({ effort: 'low', orchestrationMode: 'swarm', workflow: { id: 'review', name: 'Review' } });
+  assert.equal(choice('Workflow'), 'Review');
   await act(async () => view.root.render(null));
 });
 

@@ -1231,7 +1231,7 @@ test('a release is recorded where the scroll that let go took the view, with the
   }
 });
 
-test('a selection dragged out on a row holds follow: no end is written under it while output streams, and its collapse pins the end', async () => {
+test('a selection dragged out on a row holds follow: no end is written under it while output streams, and its collapse moves nothing', async () => {
   const rig = await mountFollowRig({ sessionKey: 'selection-hold', startedAt: 600_000 });
   const { React, viewport, VIEWPORT, state, writes, flush, grow, advance } = rig;
   const hold = (held) => React.act(async () => rig.follow.handleSelectionHold(held));
@@ -1258,20 +1258,16 @@ test('a selection dragged out on a row holds follow: no end is written under it 
     assert.equal(rig.follow.followingRef.current, true, 'the selection never releases follow');
     assert.deepEqual(writes, [], 'no end is written under the selected text');
     assert.equal(state.native, selectedAt, 'the selected text does not move');
-    // The selection collapses: the end is pinned again, and new output follows.
+    // The selection collapses with output streamed under it: the click moves nothing, and follow is off from there.
     await hold(false);
     await flush();
-    assert.deepEqual(writes, [state.content - VIEWPORT], 'its collapse pins the end');
+    assert.deepEqual(writes, [], 'its collapse writes no end');
+    assert.equal(state.native, selectedAt, 'the view stays where the selection held it');
+    assert.equal(rig.follow.followingRef.current, false, 'follow is off above the end');
     advance(1_000);
     await grow(40);
-    assert.equal(state.native, state.content - VIEWPORT, 'and new output follows');
-    assert.equal(rig.follow.followingRef.current, true);
+    assert.deepEqual(writes, [], 'and new output does not move it');
     // A selection made after the reader left holds nothing to take back.
-    writes.length = 0;
-    await React.act(async () => rig.follow.handleWheel({ deltaY: -100, target: viewport, currentTarget: viewport }));
-    state.native -= 600;
-    await React.act(async () => rig.follow.handleScroll());
-    assert.equal(rig.follow.followingRef.current, false);
     await hold(true);
     await hold(false);
     advance(1_000);

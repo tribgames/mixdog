@@ -110,6 +110,7 @@ test('a failed command reads "<Failed> · <why>" with the tool text untranslated
       completedAt: 1,
     });
     assert.equal(failed.resultLabel, `${catalog.Failed} · Image`);
+    assert.equal(failed.outputText, 'Image');
   }));
 
 test('shell exit-code and status markers produce no result label in any language', async () => {

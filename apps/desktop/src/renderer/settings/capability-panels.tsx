@@ -2,6 +2,7 @@ import { Fragment, type ReactNode } from 'react';
 import { ErrorNotice } from '../ErrorNotice';
 
 import type { DesktopApi } from '../../shared/contract';
+import { PANE_SPLIT_SHORTCUT, WORKSPACE_SHORTCUT_SPECS, type WorkspaceShortcutGroup } from '../app-workspace-shortcuts';
 import { requestOpenDoctor } from '../command-surface-doctor-event';
 import { t } from '../i18n';
 import { customProviderDisplayNames, resolveProviderDisplayName } from '../model-catalog';
@@ -77,38 +78,22 @@ export function CategoryPanel({ category, context }: { category: CapabilityCateg
   return <GeneralPanel {...context} />;
 }
 
-// Read-only reference for the workbench and focused surfaces.
-const SHORTCUT_GROUPS: ReadonlyArray<readonly [string, ReadonlyArray<readonly [ReadonlyArray<string>, string]>]> = [
-  [
-    'Tasks and tabs',
-    [
-      [['Ctrl+N'], 'New task'],
-      [['Ctrl+Alt+N'], 'New task without a project'],
-      [['Ctrl+W'], 'Close tab'],
-      [['Ctrl+Tab', 'Ctrl+Shift+Tab'], 'Switch recently used tabs'],
-      [['Ctrl+Shift+]'], 'Next tab'],
-      [['Ctrl+Shift+['], 'Previous tab'],
-      [['Ctrl+1–8', 'Ctrl+9'], 'Go to tab / last tab'],
-      [['Ctrl+[', 'Ctrl+]'], 'Go back / forward'],
-    ],
-  ],
-  [
-    'Find and move',
-    [
-      [['Ctrl+P'], 'Quick Open'],
-      [['Ctrl+Shift+P', 'Ctrl+K', 'Ctrl+/'], 'Command Palette'],
-      [['Ctrl+F'], 'Search sessions (no tab open)'],
-      [['Ctrl+←', 'Ctrl+→'], 'Switch tab / pane'],
-      [['Ctrl+↑', 'Ctrl+↓'], 'Focus pane above / below'],
-    ],
-  ],
+const workspaceShortcutRows = (
+  group: WorkspaceShortcutGroup
+): ReadonlyArray<readonly [ReadonlyArray<string>, string]> =>
+  WORKSPACE_SHORTCUT_SPECS.filter((spec) => spec.group === group).map((spec) => [spec.keys, spec.label]);
+
+// Read-only reference derived from the live workbench keymap plus surface-owned keys.
+export const SHORTCUT_GROUPS: ReadonlyArray<
+  readonly [string, ReadonlyArray<readonly [ReadonlyArray<string>, string]>]
+> = [
+  ['Tasks and tabs', workspaceShortcutRows('Tasks and tabs')],
+  ['Find and move', workspaceShortcutRows('Find and move')],
   [
     'Layout',
     [
-      [['Ctrl+Shift+B'], 'Toggle left side bar'],
-      [['Ctrl+B'], 'Toggle right utility panel'],
-      [['Ctrl+J'], 'Toggle bottom panel'],
-      [['Ctrl+,'], 'Open settings'],
+      [PANE_SPLIT_SHORTCUT.keys, PANE_SPLIT_SHORTCUT.label],
+      ...workspaceShortcutRows('Layout'),
       [['Esc'], 'Close menus and popovers'],
     ],
   ],
@@ -128,12 +113,13 @@ const SHORTCUT_GROUPS: ReadonlyArray<readonly [string, ReadonlyArray<readonly [R
     [
       [['PageUp', 'PageDown'], 'Scroll conversation'],
       [['Home', 'End'], 'First / latest message'],
-      [['Ctrl+O'], 'Expand or collapse all tool activity'],
+      ...workspaceShortcutRows('Conversation'),
     ],
   ],
   [
     'Editor',
     [
+      [['Alt+Z'], 'Toggle word wrap'],
       [['F2'], 'Rename symbol'],
       [['Ctrl+.'], 'Quick Fix'],
       [['Shift+Alt+F'], 'Format document'],

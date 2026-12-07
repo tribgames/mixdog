@@ -31,6 +31,23 @@ export function requiredGitPaths(value: unknown, family?: string): string[] {
   return value.map((path) => requiredGitPath(path, family));
 }
 
+export function optionalGitPaths(value: unknown, family?: string): string[] | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (!Array.isArray(value) || value.length > 500) {
+    throw new TypeError('git paths are invalid.');
+  }
+  return value.map((path) => requiredGitPath(path, family));
+}
+
+export function optionalGitCommitHash(value: unknown): string | undefined {
+  if (value === undefined || value === null || value === '') return undefined;
+  const hash = typeof value === 'string' ? value.trim() : '';
+  if (hash.length < 4 || hash.length > 64 || !/^[0-9a-fA-F]+$/.test(hash)) {
+    throw new TypeError('A commit hash is required.');
+  }
+  return hash;
+}
+
 /** Island Git request: the listed files (may be empty) and an optional base branch. */
 export function requiredGitRequestContextInput(value: unknown, family?: string): { paths: string[]; base: string } {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new TypeError('git request input is invalid.');

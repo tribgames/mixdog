@@ -1,8 +1,15 @@
 import type { WebContents } from 'electron';
 
 import type { BrowserActionServices } from './actions';
+import {
+  type ApprovalBox,
+  type ApprovalViewport,
+  type BoundPageCardContext,
+  captureBoundPageCardContext,
+} from './approval-card-media';
 import { type BrowserAutoSignInDeps, createBrowserAutoSignIn, httpsOrigin } from './auto-sign-in';
 import { createBrowserAgentBridge } from './agent-bridge';
+import type { CoreRequest } from './bridge-forward';
 import { type BrowserCommand, COMMAND_TIMEOUT_MS, READ_ONLY_ACTIONS } from './host-types';
 import { ownBotOfSession } from './approval-requester';
 import { browserDocumentId } from './host-state';
@@ -402,6 +409,12 @@ export async function handoffPageFacts(
     document(guest: WebContents, signal?: AbortSignal): Promise<string>;
     inspect: Toolkit['credentialFill']['inspectSecretField'];
     accounts(url: string): Promise<Array<{ id: string; label: string }>>;
+    /** Optional ask-time card metadata + snapshot reader for the bound page. */
+    pageCard?: (
+      guest: WebContents,
+      options: { expectedUrl?: string; targetRect?: ApprovalBox; viewport?: ApprovalViewport },
+      signal?: AbortSignal
+    ) => Promise<BoundPageCardContext>;
   },
   sessionId: string,
   action: string,
@@ -411,6 +424,17 @@ export async function handoffPageFacts(
 ): Promise<Record<string, unknown>> {
   const text = (key: string) => (typeof input[key] === 'string' ? String(input[key]).trim() : '');
   const guest = host.guest(sessionId, text('tab'));
+  if (action === 'page_card') {
+    if (!guest || guest.isDestroyed() || !host.pageCard) return {};
+    const expectedUrl = text('url') || undefined;
+    const card = await host.pageCard(guest, { expectedUrl }, signal).catch((): BoundPageCardContext => ({}));
+    return {
+      ...(card.url ? { url: card.url } : {}),
+      ...(card.pageTitle ? { pageTitle: card.pageTitle } : {}),
+      ...(card.favicon ? { favicon: card.favicon } : {}),
+      ...(card.snapshot ? { snapshot: card.snapshot } : {}),
+    };
+  }
   if (action === 'login_accounts') {
     const origin = httpsOrigin(text('url'));
     const onOrigin = (page: WebContents) => !page.isDestroyed() && httpsOrigin(page.getURL()) === origin;
@@ -423,8 +447,16 @@ export async function handoffPageFacts(
     // The page moved while its logins were read: nothing is bound or offered.
     if (!onOrigin(guest) || (await host.document(guest, signal)) !== document) return { accounts: [] };
     const binding = { sessionId, pageId: host.pageId(guest), document, origin, form: 'login' as const, targets };
+    const card = host.pageCard
+      ? await host
+          .pageCard(guest, { expectedUrl: text('url'), targetRect: info.rect, viewport: info.viewport }, signal)
+          .catch((): BoundPageCardContext => ({}))
+      : {};
     return {
       accounts: accounts.length && registry.bind(text('request_id'), binding, LOGIN_FILL_BINDING_MS) ? accounts : [],
+      ...(card.pageTitle ? { pageTitle: card.pageTitle } : {}),
+      ...(card.favicon ? { favicon: card.favicon } : {}),
+      ...(card.snapshot ? { snapshot: card.snapshot } : {}),
     };
   }
   if (!guest || guest.isDestroyed()) return {};
@@ -447,7 +479,19 @@ export async function handoffPageFacts(
     form: info.form,
     targets: info.targets,
   });
-  return { origin, form: info.form, ...(info.length ? { length: info.length } : {}) };
+  const card = host.pageCard
+    ? await host
+        .pageCard(guest, { expectedUrl: url, targetRect: info.rect, viewport: info.viewport }, signal)
+        .catch((): BoundPageCardContext => ({}))
+    : {};
+  return {
+    origin,
+    form: info.form,
+    ...(info.length ? { length: info.length } : {}),
+    ...(card.pageTitle ? { pageTitle: card.pageTitle } : {}),
+    ...(card.favicon ? { favicon: card.favicon } : {}),
+    ...(card.snapshot ? { snapshot: card.snapshot } : {}),
+  };
 }
 
 /** A turn's end: its temporary pages close, and the implicit blank page the
@@ -518,6 +562,7 @@ export function createBrowserHostAgent(options: {
     | 'commandChains'
     | 'pendingReads'
     | 'linkedSignIns'
+    | 'pageIdentity'
   >;
   tools: Omit<Toolkit, 'dispatchInput'>;
   lifecycle: ReturnType<typeof createBrowserGuestLifecycle>;
@@ -532,6 +577,8 @@ export function createBrowserHostAgent(options: {
   /** The engine lane's view of the pages (the wiring builds it from the engine context): the core's secret
    *  and saved-login writes are held to their `expect` through it. Absent without the lane. */
   engine?: FillEngine;
+  /** When given, the loopback bridge forwards every command through the core instead of running local approval dialogs. */
+  forwardBridgeCommand?: CoreRequest;
 }) {
   const { base, tools, lifecycle, taskLifecycle } = options;
   const autoSignInEnabled = options.autoSignInEnabled || (() => true);
@@ -619,6 +666,7 @@ export function createBrowserHostAgent(options: {
     linkedSignIn,
     drivePage,
     services,
+    pageIdentity: base.pageIdentity.store,
     onDiagnostic: options.onDiagnostic,
   });
   /** A page of the session by its page ID (shown or in the background). */
@@ -645,6 +693,7 @@ export function createBrowserHostAgent(options: {
     commandTimeoutMs: COMMAND_TIMEOUT_MS,
   });
   const bridge = createBrowserAgentBridge({
+    forward: options.forwardBridgeCommand,
     chains: commandChains,
     pendingReads,
     execute: (command, signal) => queue.executeSerialized(command, signal),
@@ -682,6 +731,22 @@ export function createBrowserHostAgent(options: {
           document: tools.credentialFill.pageDocument,
           inspect: tools.credentialFill.inspectSecretField,
           accounts: (url) => base.profileImporter.credentialSuggestions(url),
+          pageCard: (guest, cardOptions, cardSignal) => {
+            const owner = sessions.sessionIdForGuest(guest);
+            const bg = owner ? sessions.backgroundPageForGuest(owner, guest) : undefined;
+            const isBackground = bg !== undefined && bg.kind !== 'user';
+            return captureBoundPageCardContext({
+              guest,
+              background: isBackground,
+              expectedUrl: cardOptions.expectedUrl,
+              pageIdentity: base.pageIdentity.store,
+              captureScreenshot: tools.screenshots.capture,
+              evaluateFrames: (expression, evalSignal) => base.documents.collect(guest, expression, evalSignal),
+              targetRect: cardOptions.targetRect,
+              viewport: cardOptions.viewport,
+              signal: cardSignal,
+            });
+          },
         },
         sessionId,
         action,

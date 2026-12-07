@@ -1,4 +1,6 @@
 /** Pixel acquisition; no accessibility state. Zoom lives in capture-zoom. */
+import { computerCaptureSize } from '../../../shared/core-src/runtime/computer-bridge/capture-size.mjs';
+import { encodeBitmapOffThread, isDecodedBitmapImage, isRealNativeImage } from '../../capture-image-worker';
 import { attachCaptureAttempts, type CaptureAttempt } from '../shared/capture-attempts';
 import type { ComputerCommand, ScreenshotCapture } from '../shared/types';
 import { pixelUnavailable } from './analysis';
@@ -6,7 +8,7 @@ import type { CaptureEngineHost } from './capture';
 import type { CaptureBackendMemory } from './capture-backend-memory';
 import { createCaptureSources, fitCaptureImage } from './capture-sources';
 import { createZoomCapture } from './capture-zoom';
-import { frameQualityIssue } from './frame-quality';
+import { frameQualityIssue, frameQualityIssueFromBitmap } from './frame-quality';
 import { screenshotCapture, screenshotFrame, unavailableCapture } from './screenshot-frame';
 import {
   capturedGeometry,
@@ -102,19 +104,75 @@ export function createPixelCapture(host: PixelCaptureHost, backendMemory?: Captu
         return unavailableCapture(captureAttempts, target.windowId, selected.unavailable!);
       }
       const { surface } = selected;
-      const capturedImage = fitCaptureImage(surface.image, maxWidth);
-      const captureSize = capturedImage.getSize();
-      const geometry = capturedGeometry(target, surface, captureSize);
-      const qualityIssue = frameQualityIssue(
-        capturedImage,
-        geometry.width || target.sourceWidth,
-        geometry.height || target.sourceHeight
-      );
-      if (qualityIssue) {
-        sources.forgetBackend(command, target.windowId);
-        return unavailableCapture(captureAttempts, target.windowId, qualityIssue);
+      const sourceSize = surface.image.getSize();
+      const rawBitmap =
+        sourceSize.width > 0 &&
+        sourceSize.height > 0 &&
+        !surface.image.isEmpty() &&
+        typeof surface.image.toBitmap === 'function'
+          ? surface.image.toBitmap()
+          : null;
+      const hasFullBitmap = rawBitmap !== null && rawBitmap.length === sourceSize.width * sourceSize.height * 4;
+      let captureSize: { width: number; height: number };
+      let geometry: ReturnType<typeof capturedGeometry>;
+      let jpeg: Buffer | undefined;
+      let ocrPng: Buffer | undefined;
+
+      if (hasFullBitmap) {
+        captureSize = computerCaptureSize(sourceSize.width, sourceSize.height, maxWidth);
+        geometry = capturedGeometry(target, surface, captureSize);
+        const qualityIssue = frameQualityIssueFromBitmap(
+          rawBitmap,
+          sourceSize,
+          geometry.width || target.sourceWidth,
+          geometry.height || target.sourceHeight,
+          undefined,
+          captureSize
+        );
+        if (qualityIssue) {
+          sources.forgetBackend(command, target.windowId);
+          return unavailableCapture(captureAttempts, target.windowId, qualityIssue);
+        }
+        const needsResize = sourceSize.width !== captureSize.width || sourceSize.height !== captureSize.height;
+        const reuseEncodedPng =
+          preserveOcrPixels && isDecodedBitmapImage(surface.image) ? surface.image.__encodedPng : undefined;
+        const needsOcrEncode = preserveOcrPixels && !reuseEncodedPng;
+        const jpegPromise = encodeBitmapOffThread({
+          bitmap: rawBitmap,
+          width: sourceSize.width,
+          height: sourceSize.height,
+          ...(needsResize ? { resize: { ...captureSize, kernel: 'lanczos3' as const } } : {}),
+          format: 'jpeg',
+          quality,
+          transfer: !needsOcrEncode && isRealNativeImage(surface.image),
+        });
+        const ocrPromise = needsOcrEncode
+          ? encodeBitmapOffThread({
+              bitmap: rawBitmap,
+              width: sourceSize.width,
+              height: sourceSize.height,
+              format: 'png',
+            })
+          : null;
+        const [encodedJpeg, encodedOcr] = await Promise.all([jpegPromise, ocrPromise]);
+        jpeg = encodedJpeg?.bytes;
+        ocrPng = reuseEncodedPng ?? encodedOcr?.bytes;
+      } else {
+        const capturedImage = fitCaptureImage(surface.image, maxWidth);
+        captureSize = capturedImage.getSize();
+        geometry = capturedGeometry(target, surface, captureSize);
+        const qualityIssue = frameQualityIssue(
+          capturedImage,
+          geometry.width || target.sourceWidth,
+          geometry.height || target.sourceHeight
+        );
+        if (qualityIssue) {
+          sources.forgetBackend(command, target.windowId);
+          return unavailableCapture(captureAttempts, target.windowId, qualityIssue);
+        }
+        jpeg = capturedImage.toJPEG(quality);
       }
-      const jpeg = capturedImage.toJPEG(quality);
+
       if (!jpeg || jpeg.length === 0) {
         sources.forgetBackend(command, target.windowId);
         return unavailableCapture(
@@ -138,6 +196,7 @@ export function createPixelCapture(host: PixelCaptureHost, backendMemory?: Captu
         target,
         surface,
         jpeg,
+        ocrPng,
         quality,
         captureAttempts,
         includeOcrPixels: preserveOcrPixels,

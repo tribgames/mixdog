@@ -7,12 +7,15 @@ export function useFollowContentObserver({
   contentMounted,
   sessionKey,
   scheduleScrollState,
+  onResize,
 }: {
   viewport: RefObject<HTMLDivElement | null>;
   content: RefObject<HTMLDivElement | null>;
   contentMounted: boolean;
   sessionKey: string;
   scheduleScrollState(element: HTMLDivElement): void;
+  /** The timeline's extent or the viewport changed size, read in the same observer pass. */
+  onResize: RefObject<() => void>;
 }) {
   // biome-ignore lint/correctness/useExhaustiveDependencies: contentMounted and sessionKey are re-attach triggers
   useEffect(() => {
@@ -24,11 +27,12 @@ export function useFollowContentObserver({
     // intentionally omits it in tests that do not exercise layout delivery.
     if (typeof ResizeObserver !== 'function') return undefined;
     const observer = new ResizeObserver(() => {
+      onResize.current?.();
       const root = viewport.current;
       if (root) scheduleScrollState(root);
     });
     observer.observe(element);
     observer.observe(target);
     return () => observer.disconnect();
-  }, [content, contentMounted, scheduleScrollState, sessionKey, viewport]);
+  }, [content, contentMounted, onResize, scheduleScrollState, sessionKey, viewport]);
 }

@@ -125,6 +125,10 @@ registerHooks({
 });
 
 const { createBrowserGuestLifecycle, offscreenWindowOptions } = await import('./guest-lifecycle.ts');
+const { createBrowserGuestCdp } = await import('./cdp.ts');
+const { createBrowserNativeViews } = await import('./native-view.ts');
+const { createLeases } = await import('../host/browser-engine/lease.ts');
+const { waitUntil } = await import('../../shared/core-src/runtime/shared/wait-until.test-support.mjs');
 
 const { BrowserGuestStateStore } = await import('./guest-state.ts');
 const { browserDocumentId } = await import('./host-state.ts');
@@ -154,6 +158,9 @@ function harness(overrides = {}) {
     attachOpenedPage: (guest) => {
       cdpCalls.push(['attachOpenedPage', guest.id]);
       return Promise.resolve();
+    },
+    inheritDrive: (opener, popup) => {
+      cdpCalls.push(['inheritDrive', opener.id, popup.id]);
     },
   };
   const guests = [];
@@ -609,4 +616,128 @@ test('losing the last page folds its panel', async () => {
   page.window.destroy();
   assert.deepEqual(h.surfaceRequests, [{ sessionId: 's1', hide: true }]);
   h.lifecycle.destroyBackgroundPage('s1', 'research', page);
+});
+
+test('agent-opened popups inherit drive and agent actor before attachOpenedPage; person popups do not', async () => {
+  const h = harness();
+  const opener = await h.lifecycle.ensureGuest('s1');
+  h.cdpCalls.length = 0;
+
+  h.state.for(opener).actor = 'agent';
+  assert.equal(
+    opener.openHandler({ url: 'https://accounts.google.com/o/oauth2', disposition: 'new-window' }).action,
+    'allow'
+  );
+  const agentPopup = openPopup(opener, 'https://accounts.google.com/o/oauth2');
+  assert.equal(h.state.peek(agentPopup.webContents)?.actor, 'agent');
+  assert.deepEqual(h.cdpCalls, [
+    ['inheritDrive', opener.id, agentPopup.webContents.id],
+    ['attachOpenedPage', agentPopup.webContents.id],
+  ]);
+
+  h.cdpCalls.length = 0;
+  h.state.for(opener).actor = 'person';
+  h.state.for(opener).personDialogAnswerAt = Date.now();
+  assert.equal(
+    opener.openHandler({ url: 'https://accounts.google.com/signin', disposition: 'new-window' }).action,
+    'allow'
+  );
+  const personPopup = openPopup(opener, 'https://accounts.google.com/signin');
+  assert.equal(h.state.peek(personPopup.webContents)?.actor, undefined);
+  assert.deepEqual(h.cdpCalls, [['attachOpenedPage', personPopup.webContents.id]]);
+});
+
+test('native PC input on an agent-held page reaches the page untouched, drops the lease and removes WebAuthn suppression; a failed removal does not block the agent afterwards', async () => {
+  const shell = Object.assign(new FakeWindow(), {
+    contentView: { children: [], addChildView() {}, removeChildView() {} },
+    isVisible: () => true,
+    isMinimized: () => false,
+  });
+  const state = new BrowserGuestStateStore();
+  let disableGate = Promise.withResolvers();
+  let rejectDisable = false;
+  const cdpCalls = [];
+  const guest = new FakeGuest();
+  guest.url = 'https://signin.test/';
+  guest.getUserAgent = () => 'Fixture/1.0';
+  const replayed = [];
+  guest.sendInputEvent = (ev) => replayed.push(ev);
+  let attached = false;
+  guest.debugger = Object.assign(new EventEmitter(), {
+    isAttached: () => attached,
+    attach: () => {
+      attached = true;
+    },
+    detach: () => {
+      attached = false;
+      guest.debugger.emit('detach', {}, 'test detach');
+    },
+    sendCommand: (method, params) => {
+      cdpCalls.push({ method, params });
+      if (method === 'WebAuthn.disable') {
+        if (rejectDisable) return Promise.reject(new Error('native disable failed'));
+        return disableGate.promise;
+      }
+      return Promise.resolve({});
+    },
+  });
+  const cdp = createBrowserGuestCdp({
+    state,
+    interceptFetchPatterns: () => [],
+    matchInterceptRule: () => undefined,
+  });
+  const pageId = state.pageId(guest);
+  const leases = createLeases(
+    { notify() {}, handleNotification() {}, onClose() {} },
+    { page: (id) => (id === pageId ? { guest, state: state.for(guest) } : undefined) },
+    undefined,
+    (id) => (id === pageId ? cdp.drive(guest) : undefined)
+  );
+  const nativeViews = createBrowserNativeViews({
+    shell,
+    currentGuest: () => guest,
+    humanInput: (g, typing) => {
+      leases.onUserInput(pageId, typing ? 'key' : 'pointer');
+      return cdp.stopDriving(g);
+    },
+  });
+  nativeViews.watch(guest);
+
+  const leaseId = leases.acquire(pageId, 'cmd-native', 30_000);
+  await cdp.guestDebugger(guest);
+  assert.equal(leases.leaseOn(pageId), leaseId);
+  assert.equal(cdp.isWebAuthnSuppressed(guest), true);
+
+  guest.emit('input-event', {}, { type: 'mouseDown', modifiers: ['leftbuttondown'] });
+  assert.equal(leases.leaseOn(pageId), undefined, 'native PC takeover must drop the held agent lease');
+  await waitUntil(() => cdpCalls.some((call) => call.method === 'WebAuthn.disable'));
+  disableGate.resolve({});
+  await waitUntil(() => !cdp.isWebAuthnSuppressed(guest));
+  assert.deepEqual(replayed, [], 'the host never re-sends input the page already received');
+
+  // A removal Chromium never acknowledged leaves either side possible: the
+  // agent's next drive starts from a disable and ends acknowledged.
+  const first = cdp.drive(guest);
+  await cdp.waitForWebAuthn(guest);
+  first();
+  rejectDisable = true;
+  guest.emit('input-event', {}, { type: 'rawKeyDown', keyCode: 'Enter', modifiers: [] });
+  await waitUntil(() => cdpCalls.filter((call) => call.method === 'WebAuthn.disable').length === 2);
+  await flush();
+  rejectDisable = false;
+  disableGate = Promise.withResolvers();
+  disableGate.resolve({});
+  cdpCalls.length = 0;
+  const release = cdp.drive(guest);
+  await cdp.waitForWebAuthn(guest);
+  assert.deepEqual(
+    cdpCalls
+      .map((call) => call.method)
+      .filter((method) => method.startsWith('WebAuthn.'))
+      .slice(0, 2),
+    ['WebAuthn.disable', 'WebAuthn.enable']
+  );
+  assert.equal(cdp.isWebAuthnSuppressed(guest), true);
+  release();
+  await cdp.detach(guest);
 });

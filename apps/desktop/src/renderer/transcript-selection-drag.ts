@@ -65,6 +65,14 @@ export function attachTranscriptSelectionDrag(options: TranscriptSelectionDragOp
   /** A mouse press on a row that has not moved yet. A click never becomes a
    *  gesture, so it never marks, pins or reads the Selection on release. */
   let pressed: TranscriptSelectionEndpoint | null = null;
+  /** A mouse press on the transcript came down on a held selection: Chromium collapses that selection at once, but the
+   *  hold lasts until the press resolves (released as a click, or dragged into a new selection). */
+  let pressKeepsHold = false;
+  let holding = false;
+  const reportHold = (held: boolean) => {
+    holding = held;
+    onHold(held);
+  };
   let lastPointer = { x: 0, y: 0 };
   let lastScrollTop = 0;
 
@@ -186,12 +194,13 @@ export function attachTranscriptSelectionDrag(options: TranscriptSelectionDragOp
     // and a caret in a text field is never a transcript range.
     if (!selecting && isTextFieldElement(document.activeElement)) {
       setPin(null);
-      onHold(false);
+      reportHold(false);
       return;
     }
     const selection = window.getSelection();
-    // A press still within its slop is a click: what its tremor selected holds nothing yet.
-    onHold(selecting || (!pressed && coversTranscript(selection)));
+    // A press still within its slop is a click: what its tremor selected holds nothing yet, and a hold it came down on
+    // lasts until it is released.
+    reportHold(selecting || pressKeepsHold || (!pressed && coversTranscript(selection)));
     if (!selection || selection.rangeCount === 0 || selection.isCollapsed) {
       if (!selecting) setPin(null);
       return;
@@ -225,14 +234,21 @@ export function attachTranscriptSelectionDrag(options: TranscriptSelectionDragOp
     finishing = true;
     scheduleOutsideSync();
   };
+  /** The press is released (or lost) without a drag: the hold it kept is read from the selection it left. */
+  const resolvePress = () => {
+    const kept = pressKeepsHold;
+    pressKeepsHold = false;
+    pressed = null;
+    if (kept && !selecting) syncPin();
+  };
   const handlePointerUp = (event: PointerEvent) => {
-    if (event.button === 0) pressed = null;
+    if (event.button === 0) resolvePress();
     if (!selecting || finishing || event.button !== 0) return;
     lastPointer = { x: event.clientX, y: event.clientY };
     requestFinish();
   };
   const cancelGesture = () => {
-    pressed = null;
+    resolvePress();
     requestFinish();
   };
   const handlePointerDown = (event: PointerEvent) => {
@@ -240,28 +256,33 @@ export function attachTranscriptSelectionDrag(options: TranscriptSelectionDragOp
     // A fresh press supersedes any deferred finish without rewriting its range.
     finishSelection();
     pressed = null;
+    pressKeepsHold = false;
     const target = event.target as Node | null;
     if (isTextFieldElement(target instanceof Element ? target : null)) return;
+    pressKeepsHold = holding;
     pressed = endpointForNode(target);
     lastPointer = { x: event.clientX, y: event.clientY };
   };
   const startSelection = (endpoint: TranscriptSelectionEndpoint) => {
     selecting = true;
+    // The drag holds for itself from here on.
+    pressKeepsHold = false;
     seed = endpoint;
     lastScrollTop = root.scrollTop;
     markSelecting(true);
-    onHold(true);
+    reportHold(true);
     // Pin the press row now, before native autoscroll can move it out of the
     // virtual range on the first frame of the drag.
     setPin({ anchor: endpoint, focus: endpoint });
   };
   const handlePointerMove = (event: PointerEvent) => {
+    // Without the button the release happened outside: a press not dragged out (on a row, or on the gap between
+    // rows, which starts no drag) was a click.
+    if ((pressed || pressKeepsHold) && !transcriptSelectionPrimaryButtonDown(event.buttons)) {
+      resolvePress();
+      return;
+    }
     if (pressed) {
-      // Without the button the release happened outside: it was a click.
-      if (!transcriptSelectionPrimaryButtonDown(event.buttons)) {
-        pressed = null;
-        return;
-      }
       // A pointer trembling within the slop is still a click.
       if (Math.hypot(event.clientX - lastPointer.x, event.clientY - lastPointer.y) <= SELECTION_SLOP_PX) return;
       const endpoint = pressed;
@@ -316,9 +337,10 @@ export function attachTranscriptSelectionDrag(options: TranscriptSelectionDragOp
     finishing = false;
     seed = null;
     pressed = null;
+    pressKeepsHold = false;
     cancelOutsideSync();
     markSelecting(false);
     setPin(null);
-    onHold(false);
+    reportHold(false);
   };
 }

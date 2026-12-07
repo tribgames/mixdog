@@ -17,6 +17,10 @@ export type JobRow = {
   status?: string;
   /** Finished shell: epoch ms it ended; 0 when unknown. */
   finishedAt?: number;
+  /** Finished shell whose result the core delivered to the conversation. */
+  delivered?: true;
+  /** Finished shell whose completion notice is not pending and will never be sent. */
+  undeliverable?: true;
   /** Shell job id (what stopping addresses). */
   taskId?: string;
   /** Shell working directory; '' when unknown. */
@@ -66,27 +70,9 @@ export function shellFinishedLabel(row: Pick<JobRow, 'status' | 'exitCode'>): st
   return shellFinishedOk(row) ? t('Island: Exited') : t('Failed');
 }
 
-/** How long a cleanly exited shell stays listed after it finished. */
-export const SHELL_AUTO_DISMISS_MS = 60_000;
-
-/** The cleanly exited rows whose listing time is over (`seenAt` stands in for
- *  an unknown finish time), and when the next one lapses (0 when none waits).
- *  Failed and stopped rows stay until the user dismisses them. */
-export function expiredShellRows(
-  rows: readonly JobRow[],
-  now: number,
-  seenAt: (row: JobRow) => number,
-  holdMs: number = SHELL_AUTO_DISMISS_MS
-): { keys: string[]; nextAt: number } {
-  const keys: string[] = [];
-  let nextAt = 0;
-  for (const row of rows) {
-    if (!row.finished || !shellFinishedOk(row)) continue;
-    const due = (row.finishedAt || seenAt(row)) + holdMs;
-    if (due <= now) keys.push(row.key);
-    else if (!nextAt || due < nextAt) nextAt = due;
-  }
-  return { keys, nextAt };
+/** The finished rows whose result the core delivered, or will never deliver. */
+export function concludedShellRows(rows: readonly JobRow[]): JobRow[] {
+  return rows.filter((row) => row.finished === true && (row.delivered === true || row.undeliverable === true));
 }
 
 /** A shell command's title for its row: the first command, without what it is
@@ -132,6 +118,8 @@ export function backgroundJobRows(snapshot: Snapshot, dismissed: ReadonlySet<str
       finishedAt: timeMs(job.finishedAt),
       taskId: String(job.taskId || job.task_id || ''),
       cwd: String(job.cwd || ''),
+      ...(job.delivered === true ? { delivered: true as const } : {}),
+      ...(job.undeliverable === true ? { undeliverable: true as const } : {}),
     }))
     .filter((row) => !dismissed.has(row.key))
     .sort((a, b) => b.finishedAt - a.finishedAt);

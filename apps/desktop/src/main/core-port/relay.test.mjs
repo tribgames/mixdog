@@ -232,6 +232,37 @@ test("a close the window asks for is written as the window's, once, not as the c
   assert.equal(sockets[0].closed.reason, 'window closed the port');
 });
 
+test('a close from the window preserves its real close code and reason in both the socket close and diagnostics', async () => {
+  const { relay, ports, sockets, diags } = harness();
+  await relay.open(webContents());
+  ports[0].emit('message', { data: { t: 'close', code: 1000, reason: 'core silent' } });
+  await flush();
+  const close = diags.filter((d) => d.event === 'core-link-close');
+  assert.equal(close.length, 1);
+  assert.equal(close[0].initiator, 'window');
+  assert.equal(close[0].code, 1000);
+  assert.equal(close[0].reason, 'core silent');
+  assert.deepEqual(sockets[0].closed, { code: 1000, reason: 'core silent' });
+
+  // Protocol-violation close code is preserved too, and an invalid close code falls back to 1000.
+  const second = harness();
+  await second.relay.open(webContents());
+  second.ports[0].emit('message', { data: { t: 'close', code: 1002, reason: 'feed gap on t1' } });
+  await flush();
+  assert.deepEqual(second.sockets[0].closed, { code: 1002, reason: 'feed gap on t1' });
+  assert.equal(second.diags.find((d) => d.event === 'core-link-close').code, 1002);
+  assert.equal(second.diags.find((d) => d.event === 'core-link-close').reason, 'feed gap on t1');
+
+  const third = harness();
+  await third.relay.open(webContents());
+  const overlong = 'x'.repeat(200);
+  third.ports[0].emit('message', { data: { t: 'close', code: 1006, reason: overlong } });
+  await flush();
+  assert.equal(third.sockets[0].closed.code, 1000);
+  assert.equal(Buffer.byteLength(third.sockets[0].closed.reason, 'utf8'), 123);
+  assert.equal(third.diags.find((d) => d.event === 'core-link-close').reason, overlong);
+});
+
 test('a throwing diagnostics sink does not break opening or closing a link', async () => {
   const throwing = new CorePortRelay({
     coreWindowScope: async () => 1,

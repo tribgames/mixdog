@@ -1,13 +1,12 @@
 /* ── Session panel ──
    The session's categories in a side panel at the pane's right edge, from
-   its top beside the tab strip, in the left panel's surface: beside the
+   its top beside the tab strip, in the left panel's surface, beside the
    conversation while it keeps its floor (giving up the panel's band so the
-   reading column centres left of it), over the conversation when it does not,
-   and over the whole pane when that is too narrow
-   (session-rail-layout.ts sessionRailFit, data-presentation). The 8px it
-   takes beside its width (SESSION_RAIL_GAP) are its two edges' 4px. A dock
-   open at the pane's side covers it: it is not drawn meanwhile, and keeps
-   its body (pane-side-dock.tsx paneDockRailLayout). */
+   reading column centres left of it), never over it
+   (session-rail-layout.ts sessionRailFit). The 8px it takes beside its width
+   (SESSION_RAIL_GAP) are its two edges' 4px. A dock open at the pane's side
+   covers it, and a pane too narrow for it hides it: it is not drawn
+   meanwhile, and keeps its body (pane-side-dock.tsx paneDockRailLayout). */
 .pane-cell {
   --session-rail-surface: var(--mx-window-band);
 }
@@ -33,26 +32,10 @@ html:is([data-window-material="mica"], [data-mixdog-skin]) .pane-cell {
 .pane-cell > .session-rail[hidden] {
   display: none;
 }
-/* Over the conversation, which keeps its width under it: the dock's overlay
-   shadow (pane-layout.css .pane-side-dock[data-overlay]). */
-.pane-cell > .session-rail[data-presentation="overlay"] {
-  box-shadow:
-    var(--mx-overlay),
-    inset 1px 0 0 var(--mx-border-muted);
-}
-/* Over the whole pane: the conversation's whole width, under the tab strip,
-   which keeps the panel's toggle. */
-.pane-cell > .session-rail[data-presentation="full"] {
-  grid-row: 2;
-  justify-self: stretch;
-  border-top-right-radius: 0;
-  border-bottom-left-radius: calc(var(--mx-cell-corner) * var(--no-bottom) * var(--no-left) * var(--folded));
-  box-shadow: none;
-}
 /* The tab strip, its end buttons with it, ends at the panel's edge
    (--session-rail-band, the panel's whole width). */
 :root:not([data-mixdog-mobile-tabs])
-  .pane-cell:has(> .session-rail:not([hidden], [data-presentation="full"]))
+  .pane-cell:has(> .session-rail:not([hidden]))
   > .workspace-tabs-shell {
   margin-right: var(--session-rail-band);
   border-top-right-radius: 0;
@@ -64,17 +47,6 @@ html:is([data-window-material="mica"], [data-mixdog-skin]) .pane-cell {
 .pane-conversation-slot > .conversation-persistent-surface > .workspace {
   box-sizing: border-box;
   padding-right: var(--session-rail-reserve, 0px);
-}
-/* Over the conversation the reading column runs on under the panel, and the
-   composer gives up what sessionRailFit leaves it (--session-rail-composer-
-   reserve): its input and send button end at the panel's edge while a column
-   is left there, and keep their whole row under the panel when not. */
-:root:not([data-mixdog-mobile-tabs])
-  .pane-cell:has(> .session-rail[data-presentation="overlay"]:not([hidden]))
-  > .pane-surface-stack
-  > .pane-conversation-slot
-  .composer-region {
-  padding-right: calc(var(--pane-inset) + var(--session-rail-composer-reserve, 0px));
 }
 /* The left rail's type ramp (30-dialogs.css "Rail type ramp"): names and
    items 14, supporting figures 13 and 12. */
@@ -335,8 +307,7 @@ html:is([data-window-material="mica"], [data-mixdog-skin]) .pane-cell {
     100% 100%;
   mask-repeat: no-repeat;
 }
-/* The foot, as the island panels' (IslandPanelFoot): the category's own line
-   or actions from the left, its Clean up at the right end. */
+/* The foot: the category's own line or actions from the left. */
 .session-rail-ft {
   display: flex;
   flex-wrap: nowrap;
@@ -356,12 +327,7 @@ html:is([data-window-material="mica"], [data-mixdog-skin]) .pane-cell {
   gap: 6px;
   margin-left: auto;
 }
-.session-rail-ft > .session-rail-tidy {
-  flex: none;
-  margin-left: auto;
-}
-/* The island's usage line (AgentsSummary) takes the foot's free room, flush
-   with the inset, on Clean up's row as on the island panels' foot. */
+/* The island's usage line (AgentsSummary) takes the foot's room, flush with the inset. */
 .session-rail .session-rail-ft > .composer-usage-readout {
   min-width: 0;
   flex: 1 1 0;

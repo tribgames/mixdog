@@ -431,7 +431,14 @@ function applyPositioned(s: SessionFold, held: HeldWindow, n: JsonRpcNotificatio
       return {
         ...withHeld(s, cut, [], false, null),
         live: null,
-        history: p.hasOlder === true ? 'older' : s.history,
+        history:
+          typeof p.hasOlder === 'boolean'
+            ? p.hasOlder
+              ? 'older'
+              : 'held'
+            : boundary === undefined
+              ? 'held'
+              : s.history,
         generation: (s.generation ?? 0) + 1,
       };
     }
@@ -572,6 +579,8 @@ const SECTIONS: Readonly<Record<string, SectionDef>> = {
   'thread/shellJobs/updated': { stateKey: 'shellJobs', field: 'shellJobs' },
   'thread/workspace/updated': { stateKey: 'workspace', field: 'workspace' },
   'thread/promptRestore': { stateKey: 'promptRestore', field: 'promptRestore' },
+  'thread/pendingUndo/updated': { stateKey: 'pendingUndo', field: 'pendingUndo' },
+  'thread/undoScope/updated': { stateKey: 'undoScope', field: 'undoScope' },
   'thread/providerAccount/changed': { stateKey: 'providerAccountChange', field: 'providerAccountChange' },
   'thread/remote/updated': { stateKey: 'remoteEnabled', field: 'remoteEnabled' },
   'thread/setupUiRequest/updated': { stateKey: 'setupUiRequest', field: 'setupUiRequest' },
@@ -1153,7 +1162,7 @@ function recordsCall(items: readonly Obj[], callId: string): boolean {
 
 const requestKey = (id: RequestId): string => JSON.stringify(id);
 const NO_HELD: readonly HeldQuestion[] = [];
-/** Browser approvals render through their own PC-only card (`BrowserApprovalHost`), never `toolApproval`. */
+/** Browser approvals render through their own card (`BrowserApprovalHost`), never `toolApproval`. */
 const BROWSER_APPROVAL_METHOD = 'item/browser/requestApproval';
 
 /** The session projection's `RequestBook`. Each `ask_user` question is kept by the thread that asks it and its call, with one
@@ -1216,7 +1225,8 @@ class QuestionBook implements RequestBook<SessionFold> {
   folded(threadId: string, state: SessionFold): SessionFold {
     const result = asObj(state.fields.toolApprovalResult);
     for (const asked of this.asked.values())
-      if (asked.thread === threadId && !asked.held && result.id === asked.card) this.end(asked, askUserResultEnd(asked, result));
+      if (asked.thread === threadId && !asked.held && result.id === asked.card)
+        this.end(asked, askUserResultEnd(asked, result));
     return this.shown(threadId, state);
   }
 
@@ -1437,6 +1447,7 @@ export function desktopSessionState(
     sessionProvider: null,
     sessionModel: null,
     promptRestore: null,
+    pendingUndo: null,
     workspace: null,
     goal: null,
     quotaResume: null,

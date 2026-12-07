@@ -78,14 +78,19 @@ let onLive = null;
 const live = [];
 
 let requestId = 0;
-/** Whether the session admits `url` for the window `webContentsId`. */
-function admitted(session, url, webContentsId) {
+/** Whether the session admits `url` for the window `webContentsId`; an admitted request then finishes, unless `pending`. */
+function admitted(session, url, webContentsId, pending = false) {
   let decision;
-  session.listeners.before({ id: ++requestId, url, webContentsId }, (answer) => (decision = !answer.cancel));
+  const id = ++requestId;
+  session.listeners.before({ id, url, webContentsId }, (answer) => (decision = !answer.cancel));
+  if (decision && !pending) session.listeners.completed({ id, url, webContentsId, statusCode: 200, error: 'net::OK' });
   return decision;
 }
 
 let onLoadConsole = [];
+let passwordCheckHook = null;
+let captureHook = null;
+let loadUrlHook = null;
 
 class FakeWindow {
   constructor(options) {
@@ -95,21 +100,35 @@ class FakeWindow {
     this.loaded = null;
     this.servedDuring = null;
     this.events = {};
+    this.captures = 0;
     this.webContents = {
       id: windows.length + 1,
       session: this.session,
       on: (name, handler) => {
-        (this.events[name] ??= []).push(handler);
+        const handlers = this.events[name] ?? [];
+        handlers.push(handler);
+        this.events[name] = handlers;
       },
       setWindowOpenHandler: () => undefined,
-      executeJavaScript: async () => false,
-      capturePage: async () => ({
-        getSize: () => ({ width: 10 }),
-        isEmpty: () => false,
-        toPNG: () => Buffer.from('png'),
-      }),
+      executeJavaScript: async (script) => {
+        if (passwordCheckHook && script.includes('input[type="password"]')) return passwordCheckHook(script, this);
+        return false;
+      },
+      capturePage: async () => {
+        this.captures += 1;
+        const bytes = captureHook ? await captureHook(this.captures, this) : Buffer.from('png');
+        return {
+          getSize: () => ({ width: 10 }),
+          isEmpty: () => false,
+          toBitmap: () => bytes,
+          toPNG: () => bytes,
+        };
+      },
     };
     windows.push(this);
+  }
+  emit(name, ...args) {
+    for (const handler of this.events[name] ?? []) handler(...args);
   }
   async loadURL(url) {
     const { id } = this.webContents;
@@ -122,6 +141,7 @@ class FakeWindow {
     for (const entry of onLoadConsole) {
       for (const handler of this.events['console-message'] ?? []) handler(entry);
     }
+    if (loadUrlHook) await loadUrlHook(this, url);
     if (hold) {
       live.push(this);
       onLive?.();
@@ -384,13 +404,16 @@ test('own-origin proxy drops synthetic origin and host headers so CORS font load
 });
 
 test('off-screen console handler filters ResizeObserver deferrals and Electron warnings while keeping real errors', async () => {
+  assert.equal(exportConsoleProblem('error', 'ResizeObserver loop completed with undelivered notifications.', 0), null);
+  assert.equal(exportConsoleProblem('error', 'ResizeObserver loop limit exceeded', 0), null);
   assert.equal(
-    exportConsoleProblem('error', 'ResizeObserver loop completed with undelivered notifications.', 0),
+    exportConsoleProblem('warning', '%cElectron Security Warning (Insecure Content-Security-Policy)', 0),
     null
   );
-  assert.equal(exportConsoleProblem('error', 'ResizeObserver loop limit exceeded', 0), null);
-  assert.equal(exportConsoleProblem('warning', '%cElectron Security Warning (Insecure Content-Security-Policy)', 0), null);
-  assert.equal(exportConsoleProblem('error', 'ReferenceError: x is not defined', 12), 'error: ReferenceError: x is not defined (line 12)');
+  assert.equal(
+    exportConsoleProblem('error', 'ReferenceError: x is not defined', 12),
+    'error: ReferenceError: x is not defined (line 12)'
+  );
 
   onLoadConsole = [
     { level: 'error', message: 'ResizeObserver loop completed with undelivered notifications.', lineNumber: 0 },
@@ -404,5 +427,66 @@ test('off-screen console handler filters ResizeObserver deferrals and Electron w
     assert.deepEqual(read.problems, ['error: TypeError: boom (line 7)']);
   } finally {
     onLoadConsole = [];
+  }
+});
+
+test('renderPageThumbnail returns a typed refusal and never captures when the password check fails or returns non-false (req 1)', async () => {
+  windows.length = 0;
+  try {
+    // Normal page settles across two matching captures and returns { refused: false, data }.
+    passwordCheckHook = null;
+    const ok = await renderPageThumbnail('http://127.0.0.1:4100/ok/', false, { quietMs: 5 });
+    assert.equal(ok.refused, false);
+    assert.deepEqual(ok.data, Buffer.from('png'));
+    assert.equal(windows.at(-1).captures, 2);
+
+    // Rejected password check fails closed without calling capturePage.
+    passwordCheckHook = async () => {
+      throw new Error('execution failed');
+    };
+    const rejected = await renderPageThumbnail('http://127.0.0.1:4100/err/', false, { quietMs: 5 });
+    assert.deepEqual(rejected, { refused: true });
+    assert.equal(windows.at(-1).captures, 0);
+
+    // Non-false return value fails closed without calling capturePage.
+    passwordCheckHook = async () => undefined;
+    const ambiguous = await renderPageThumbnail('http://127.0.0.1:4100/undef/', false, { quietMs: 5 });
+    assert.deepEqual(ambiguous, { refused: true });
+    assert.equal(windows.at(-1).captures, 0);
+
+    // A password field appearing during capturePage is caught by post-capture check and dropped.
+    let checks = 0;
+    passwordCheckHook = async () => {
+      checks += 1;
+      return checks >= 2;
+    };
+    const midCapture = await renderPageThumbnail('http://127.0.0.1:4100/mid/', false, { quietMs: 5 });
+    assert.deepEqual(midCapture, { refused: true });
+    assert.equal(windows.at(-1).captures, 1);
+  } finally {
+    passwordCheckHook = null;
+  }
+});
+
+test('an off-screen picture is settled by two matching captures with no request under way, and marked when not', async () => {
+  windows.length = 0;
+  try {
+    // The page draws after its load (blank -> drawn -> drawn).
+    captureHook = async (n) => Buffer.from(n === 1 ? 'blank' : 'drawn-after-fetch');
+    const settled = await renderPageThumbnail('http://127.0.0.1:4100/async-draw/', false, { quietMs: 5 });
+    assert.deepEqual(settled, { refused: false, data: Buffer.from('drawn-after-fetch'), stable: true });
+    assert.equal(windows.at(-1).captures, 3, 'waited until two consecutive captures matched');
+
+    // A slow image is still on its way: the page holds still, but it is not the settled page.
+    captureHook = async () => Buffer.from('white-where-the-image-goes');
+    loadUrlHook = async (win) => {
+      admitted(win.session, `${win.loaded ?? 'http://127.0.0.1:4100/slow/'}slow.png`, win.webContents.id, true);
+    };
+    const loading = await renderPageThumbnail('http://127.0.0.1:4100/slow/', false, { quietMs: 5 });
+    assert.equal(loading.refused, false);
+    assert.equal(loading.stable, false, 'a picture taken with a request under way is provisional');
+  } finally {
+    captureHook = null;
+    loadUrlHook = null;
   }
 });

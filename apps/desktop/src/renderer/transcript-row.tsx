@@ -1,8 +1,9 @@
-import { ChevronDown, GitCommitHorizontal, GitPullRequest, SlidersHorizontal, Upload } from 'lucide-react';
+import { ChevronDown, GitCommitHorizontal, GitPullRequest, SlidersHorizontal, Undo2, Upload } from 'lucide-react';
 import { parseIslandGitRequestText } from './island-git-request';
 import {
   createContext,
   memo,
+  type ReactNode,
   type RefObject,
   useCallback,
   useContext,
@@ -21,7 +22,8 @@ import { t, uiFormatLocale } from './i18n';
 import { timeFormatOptions } from './time-format-preference';
 import { useRoomContacts } from './agent-room-parts';
 import { stripAgentMessageEnvelope } from '../shared/core-src/runtime/shared/agent-message-envelope.mjs';
-import { localizeHeartbeatBreakerNotice, localizeRouteFallbackNotice } from './error-notice-copy';
+import { NoticeDetailDisclosure } from './ErrorNotice';
+import { localizeSessionNotice } from './session-notice';
 import MarkdownBody from './MarkdownBody';
 import { MarkdownResponse } from './MarkdownResponse';
 import type { MarkdownAstRoot } from './markdown-ast';
@@ -41,6 +43,7 @@ import {
   syncMarkdownParserLoad,
 } from './markdown-worker-client';
 import { CopyControl } from './transcript-primitives';
+import { announceStatus } from './status-announcer';
 import { REVEAL_JOIN_CHARS, useTranscriptTextReveal } from './use-transcript-text-reveal';
 import { type BackgroundWorkCounts, CompletionStatus, ModelSwitchDivider } from './transcript-status';
 import { ToolCard } from './transcript-tool-ui';
@@ -49,15 +52,17 @@ import { AppliedSkills, SkillMentionText, appliedSkillsOf } from './composer-ski
 // biome-ignore format: @ts-expect-error must precede the specifier
 // @ts-expect-error The shared runtime module is plain ESM and has no declaration file.
 import { isInternalTranscriptDisplayText, isProcessRestartStatusText, isTranscriptCancelledStatusText } from '../../../../packages/protocol-client/src/shared/tool-execution-contract.mjs';
-import { isTranscriptHiddenToolRow } from '../../../../packages/protocol-client/src/rows.ts';
+import { historyPositionOf, isTranscriptHiddenToolRow } from '../../../../packages/protocol-client/src/rows.ts';
 import { stripInjectedDisplayText, stripSessionEnvelope } from '../shared/session-title.mjs';
 import { routineNoticeText } from './routine-notice';
 import { RoomAddressChip, RoomTranscriptRow } from './agent-room-transcript';
 import { HeldRequestCard } from './ApprovalCard';
 import { AgentTaskLine } from './agent-task-line';
 import { MessageReactions, messageReactionsOf } from './message-reactions';
-import { asRecord } from './text-format';
-import { splitLeadingQuotes } from './reply-quotes';
+import { asRecord, copyTextToClipboard } from './text-format';
+import { draftWithReplyQuotes, splitLeadingQuotes } from './reply-quotes';
+import { isUndoTarget, noHoverPointer, useMessageUndo } from './message-undo';
+import { RowOverflowMenu } from './RowOverflowMenu';
 
 export { routineNoticeText };
 export { loadAttachmentThumbnail, ReturnedAttachments } from './transcript-attachments';
@@ -179,20 +184,6 @@ export function originalImagesMissingText(count: unknown): string | null {
     : t('The full-size originals of {{count}} images could not be found, so they were sent at their smaller size.', {
         count,
       });
-}
-
-/** A runtime notice in the reader's language: the fixed notices by their
- *  English text, the heartbeat's breaker warning by its
- *  pattern, anything else as sent. */
-function noticeText(text: string | undefined) {
-  if (text === 'The model refused to respond (safety refusal) — retry or rephrase your prompt.') {
-    return t('The model refused to respond (safety refusal) — retry or rephrase your prompt.');
-  }
-  if (text === 'Allowed this once. The setting could not be saved.') {
-    return t('Allowed this once. The setting could not be saved.');
-  }
-  const value = String(text || '');
-  return localizeHeartbeatBreakerNotice(value) ?? text;
 }
 
 function gitRequestIcon(action: string) {
@@ -331,9 +322,13 @@ export function TranscriptResponseFooter({
   backgroundWork,
   trailing = false,
   revealKey = '',
+  trailingAction,
+  copyText,
 }: {
   item: TranscriptItem;
   completion: TranscriptItem;
+  /** What Copy response writes: the whole turn's replies (default: this item's text). */
+  copyText?: string;
   animateComplete?: boolean;
   completionActivityKey?: string;
   backgroundWork?: BackgroundWorkCounts;
@@ -342,6 +337,8 @@ export function TranscriptResponseFooter({
   /** Row reveal key of the closing assistant part so a trailing footer waits
    *  until paced text drain / final parse finishes before showing Completed. */
   revealKey?: string;
+  /** Inline 24px action rendered in the footer's existing row (e.g. held shell-only turn changes). */
+  trailingAction?: ReactNode;
 }) {
   const subscribe = useCallback(
     (listener: () => void) => (trailing && revealKey ? subscribeRowStreaming(revealKey, listener) : () => {}),
@@ -356,7 +353,7 @@ export function TranscriptResponseFooter({
   // Only the footer shows the time. Formatting it per render cost the live
   // row a locale lookup on every streamed commit.
   const metadata = messageMetadata(item);
-  const text = String(item.text || '');
+  const text = copyText ?? String(item.text || '');
   return (
     // biome-ignore lint/a11y/useSemanticElements: the footer names a group of response details; a <fieldset> would restyle it.
     <footer
@@ -371,6 +368,7 @@ export function TranscriptResponseFooter({
         backgroundWork={backgroundWork}
       />
       {metadata?.shortTime && <time className="message-time">{metadata.shortTime}</time>}
+      {trailingAction}
       {text && <CopyControl value={text} label="Copy response" className="message-actions response-copy" />}
     </footer>
   );
@@ -394,11 +392,18 @@ function NoticeRow({ item, sessionId }: { item: TranscriptItem; sessionId: strin
   if (task?.kind === 'task') return <AgentTaskLine routine={task} />;
   const tone = item.tone === 'error' || item.tone === 'warn' ? item.tone : '';
   const routine = routineNoticeText(item.routine);
-  const fallback = routine == null ? localizeRouteFallbackNotice(item.text ?? '') : null;
-  if (fallback) return <ModelSwitchDivider label={fallback} />;
+  const coded = routine == null ? localizeSessionNotice(item) : null;
+  const body = routine ?? coded?.text ?? item.text;
+  const rawDetail =
+    coded?.detail ?? (typeof item.detail === 'string' && item.detail.trim() ? item.detail.trim() : undefined);
+  const detail = rawDetail && rawDetail !== body ? rawDetail : undefined;
+  if (coded && (coded.code === 'route-switched' || coded.code === 'route-recovered')) {
+    return <ModelSwitchDivider label={coded.text} detail={detail} />;
+  }
   return (
     <div className={`notice ${tone}`} role={item.tone === 'error' ? 'alert' : 'status'}>
-      {routine ?? noticeText(item.text)}
+      {body}
+      {detail ? <NoticeDetailDisclosure details={[detail]} /> : null}
     </div>
   );
 }
@@ -506,6 +511,92 @@ function foldUserContent(item: TranscriptItem, text: string, pastedTexts: readon
   return { attachedImages, markerChips, pastedFold, fileFold, tweaksFold };
 }
 
+/** A user row's text as the row shows it: quotes, typed text with each inline paste expanded, tweaks lines. */
+function userCopyText(
+  sent: ReturnType<typeof splitLeadingQuotes>,
+  tweaksLines: readonly string[],
+  pastedTexts: readonly (string | undefined)[]
+): string {
+  const parts = splitInlinePastes(sent.rest).map((part) =>
+    'paste' in part ? (pastedTexts[part.paste] ?? '') : part.text.trim()
+  );
+  return draftWithReplyQuotes(sent.quotes, [...parts, ...tweaksLines].join('\n'));
+}
+
+/** The actions under a user row, in its one foot line (.message-user-foot) before the steer line. Without hover
+ *  (touch, the phone) a row with more than copy shows one visible ⋯ that holds them all. */
+function UserMessageActions({ item, copyText }: { item?: TranscriptItem; copyText: string }) {
+  const undo = useMessageUndo();
+  const bar = useRef<HTMLDivElement>(null);
+  const [copied, setCopied] = useState<'' | 'Copied' | 'Copy failed'>('');
+  useEffect(() => {
+    if (copied !== 'Copied') return undefined;
+    const timer = window.setTimeout(() => setCopied(''), 1_600);
+    return () => window.clearTimeout(timer);
+  }, [copied]);
+  const position = item && undo?.available && isUndoTarget(item) ? historyPositionOf(item) : undefined;
+  if (!copyText && !position) return null;
+  const openUndo = (anchor: HTMLElement | null) => {
+    if (position) undo?.open({ position, text: copyText }, anchor);
+  };
+  if (position && noHoverPointer()) {
+    const items = [
+      ...(copyText
+        ? [
+            {
+              id: 'copy',
+              label: t('Copy message'),
+              onSelect: () =>
+                void copyTextToClipboard(copyText).then(
+                  () => {
+                    setCopied('Copied');
+                    announceStatus(t('Copied'));
+                  },
+                  () => {
+                    setCopied('Copy failed');
+                    announceStatus(t('Copy failed'));
+                  }
+                ),
+            },
+          ]
+        : []),
+      {
+        id: 'undo',
+        label: t('Action: Undo'),
+        onSelect: () => openUndo(bar.current?.querySelector<HTMLElement>('.row-overflow-trigger') ?? null),
+      },
+    ];
+    return (
+      <div className="message-user-actions" data-touch="" data-undo-position={position} ref={bar}>
+        {copied && (
+          <span className="message-user-actions-feedback" aria-hidden="true">
+            {t(copied)}
+          </span>
+        )}
+        <RowOverflowMenu label={t('Message actions')} tooltip={t('Message actions')} items={items} />
+      </div>
+    );
+  }
+  return (
+    <div className="message-user-actions">
+      {copyText && <CopyControl value={copyText} label="Copy message" className="message-actions" />}
+      {position && (
+        <button
+          type="button"
+          className="message-actions"
+          data-undo-position={position}
+          aria-label={t('Action: Undo')}
+          data-tooltip={t('Action: Undo')}
+          data-tooltip-side="top"
+          onClick={(event) => openUndo(event.currentTarget)}
+        >
+          <Undo2 size={14} aria-hidden="true" />
+        </button>
+      )}
+    </div>
+  );
+}
+
 const NO_USER_FOLD: ReturnType<typeof foldUserContent> = {
   attachedImages: [],
   markerChips: [],
@@ -526,7 +617,10 @@ export const TranscriptRow = memo(
     revealKey = '',
     paced = false,
     footerAfterCards = false,
+    responseCopyText,
   }: {
+    /** What the response footer copies: the turn's replies (TranscriptResponseFooter `copyText`). */
+    responseCopyText?: string;
     /** The turn's cards follow this row: its response footer is rendered by the
      *  caller after them (TranscriptResponseFooter), not inside the message. */
     footerAfterCards?: boolean;
@@ -584,6 +678,9 @@ export const TranscriptRow = memo(
             <RequestIcon size={15} aria-hidden="true" />
             <b>{gitRequest.label}</b>
             {gitRequest.meta ? <span className="island-git-request-meta">{gitRequest.meta}</span> : null}
+          </div>
+          <div className="message-user-foot">
+            <UserMessageActions copyText={gitRequest.label} />
           </div>
         </article>
       );
@@ -673,12 +770,17 @@ export const TranscriptRow = memo(
           {user && multiDevice && isOtherDevice(item.device, viewerDevice) && (
             <small className="message-device">{t('from {{device}}', { device: item.device })}</small>
           )}
-          {user && <SteerStatus item={item} />}
           {user && originalMissingNote ? (
             <small className="message-original-missing" role="status">
               {originalMissingNote}
             </small>
           ) : null}
+          {user && (
+            <div className="message-user-foot">
+              <UserMessageActions item={item} copyText={userCopyText(sent, tweaksFold.lines, pastedTexts)} />
+              <SteerStatus item={item} />
+            </div>
+          )}
           {showFooter && completion && !footerAfterCards && (
             <TranscriptResponseFooter
               item={item}
@@ -686,6 +788,7 @@ export const TranscriptRow = memo(
               animateComplete={animateComplete}
               completionActivityKey={completionActivityKey}
               backgroundWork={backgroundWork}
+              copyText={responseCopyText}
             />
           )}
         </article>
@@ -706,6 +809,7 @@ export const TranscriptRow = memo(
     previous.backgroundWork?.agent === next.backgroundWork?.agent &&
     previous.attachedUser === next.attachedUser &&
     previous.footerAfterCards === next.footerAfterCards &&
+    previous.responseCopyText === next.responseCopyText &&
     previous.revealKey === next.revealKey &&
     previous.paced === next.paced &&
     previous.disclosureScope === next.disclosureScope

@@ -41,8 +41,6 @@ const TERMINAL_LANE = 'terminal';
 /** The terminal lane's feed: every tab's output as Node's relay pushed it, each frame naming its tab (`processHandle`). */
 const LANE_FEED = 'process:relay';
 const FILES_LANE = 'files';
-/** How many request ids are remembered; the core re-delivers app-feed events after a reconnect. */
-const REMEMBERED_RUNS = 256;
 
 /** The device (`D:`, `\\server\share`) of the working directory of the host's Windows core: what a rooted path (`\dir`) resolves onto. The
  *  phone cannot know it; the host's own resolution of `\` says it (`projectFs/statLocal`). */
@@ -218,7 +216,10 @@ export function followTerminalOutput(
     const named = terminalOf(row.terminal);
     const order = named ? compare(named, held) : undefined;
     if (!named || order === undefined || order < 0) return;
-    if (row.running === false) return forget(id);
+    if (row.running === false) {
+      forget(id);
+      return;
+    }
     if (order > 0) tab.terminal = { id: named };
     tab.terminal.listed = true;
   };
@@ -236,14 +237,19 @@ export function followTerminalOutput(
     hold(id: string, terminal?: unknown) {
       if (!id) return;
       let tab = tabs.get(id);
-      if (!tab) tabs.set(id, (tab = { terminal: {} }));
+      if (!tab) {
+        tab = { terminal: {} };
+        tabs.set(id, tab);
+      }
       follow(id, tab, terminalOf(terminal));
     },
     forget,
     /** The `terminalTabs` section the store holds now; a row with `tab: false` is a size claim on an id with no tab. */
     listed(section: unknown) {
       list = Array.isArray(section)
-        ? new Map((section as ListedTab[]).filter((row) => row.tab !== false).map((row) => [String(row.id), row] as const))
+        ? new Map(
+            (section as ListedTab[]).filter((row) => row.tab !== false).map((row) => [String(row.id), row] as const)
+          )
         : undefined;
       for (const [id, tab] of tabs) judge(id, tab);
     },
@@ -331,7 +337,6 @@ function wire(host: PhoneProtocolHost, client: Client): () => void {
     window.addEventListener('mixdog:remote-terminal-gap', onGap);
     const watchDirs = (): Map<string, string> =>
       new Map([...(watches.get(ctx) ?? [])].map(([, watch]) => [watch.watchId, watch.dir]));
-    const ranRequests = new Set<string>();
     const offEvents = client.on((event) => {
       if (event.type === 'status' && event.status.state === 'ready') output.ready();
       if (event.type !== 'notification') return;
@@ -344,13 +349,6 @@ function wire(host: PhoneProtocolHost, client: Client): () => void {
         const dir = watchDirs().get(feed.id.slice('fs:'.length));
         if (dir !== undefined && ctx.activeLanes.has(FILES_LANE)) ctx.fanOut(ctx.folderChangeListeners, dir);
       } else if (method === 'ui/openRequested' && params?.kind === 'terminal') {
-        // The core re-delivers app-feed events after a reconnect: a request is handed over once.
-        const requestId = params.requestId;
-        if (typeof requestId === 'string' && requestId) {
-          if (ranRequests.has(requestId)) return;
-          ranRequests.add(requestId);
-          if (ranRequests.size > REMEMBERED_RUNS) ranRequests.delete(ranRequests.values().next().value as string);
-        }
         const run = terminalRunPush(params);
         if (run) ctx.fanOut(ctx.terminalRunListeners, run);
       }

@@ -31,11 +31,24 @@ function zoomKeyInput(key: string): ZoomKey | null {
 
 const enabledTargets = () => [...targets].filter((target) => target.enabled());
 
-/** The target a keyboard zoom belongs to: focus decides, hover is the fallback. */
+/** The innermost of `candidates`: a target nested in another (a viewer in a
+ *  panel) is the one a gesture inside it belongs to. */
+function innermost(candidates: ZoomTarget[]): ZoomTarget | undefined {
+  return candidates.find(
+    (target) => !candidates.some((other) => other !== target && target.element.contains(other.element))
+  );
+}
+
+/** The target a keyboard zoom belongs to: focus decides, hover is the
+ *  fallback; within either, the innermost target. */
 function keyZoomTarget(): ZoomTarget | null {
   const live = enabledTargets();
   const active = document.activeElement;
-  return live.find((target) => target.element.contains(active)) ?? live.find((target) => target.hovered()) ?? null;
+  return (
+    innermost(live.filter((target) => target.element.contains(active))) ??
+    innermost(live.filter((target) => target.hovered())) ??
+    null
+  );
 }
 
 /** A zoom host (editor preview, Visualize panel) would take this zoom key now. */
@@ -70,7 +83,7 @@ export function dispatchZoomKey(input: ZoomKey): void {
 /** A gesture made inside a frame at `point`: the target that frame is in. */
 export function dispatchZoomAt(input: ZoomKey, point: ZoomPoint, wheel?: ZoomWheel, pinch?: number): void {
   const hit = document.elementFromPoint(point.x, point.y);
-  const target = enabledTargets().find((candidate) => candidate.element.contains(hit));
+  const target = innermost(enabledTargets().filter((candidate) => candidate.element.contains(hit)));
   if (pinch === undefined) target?.command(input, point, wheel);
   else target?.command(input, point, wheel, pinch);
 }

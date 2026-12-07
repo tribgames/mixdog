@@ -6,9 +6,20 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 
 import '../desktop/github-device-code.css';
-import { ErrorNotice, safeErrorDetails } from '../ErrorNotice';
+import {
+  caughtNotice,
+  ErrorNotice,
+  errorSummary,
+  errorWording,
+  safeErrorDetails,
+  type ScreenNotice,
+  screenNoticeProps,
+  screenNoticeText,
+  WordedError,
+} from '../ErrorNotice';
 import { errorMessage } from '../editor-pane-session-errors';
 import { t } from '../i18n';
+import { localizeCodedError } from '../localized-error';
 import { localizeOAuthFailure } from '../oauth-failure-copy';
 import { scrimDismiss } from '../scrim-dismiss';
 import { registerMobileBack } from '../mobile-back';
@@ -92,9 +103,10 @@ export function oauthWaitText(
 
 export function useOAuthLoginFlow(options: OAuthLoginFlowOptions) {
   const [flow, setFlow] = useState<RecordValue | null>(null);
-  const [error, setError] = useState('');
+  const [errorCause, setErrorCause] = useState<unknown>('');
+  const error = caughtNotice(errorCause);
   // The paste form's own error: a status poll failure must not replace or clear it.
-  const [pasteError, setPasteErrorState] = useState('');
+  const [pasteError, setPasteErrorState] = useState<ScreenNotice>('');
   const [pastedKey, setPastedKey] = useState<string | null>(null);
   const completedFlowRef = useRef('');
   const latest = useRef(options);
@@ -119,7 +131,7 @@ export function useOAuthLoginFlow(options: OAuthLoginFlowOptions) {
     let receivedUpdate = false;
     let timer = 0;
     const fail = () => {
-      if (!cancelled && !settled) setError(latest.current.statusError);
+      if (!cancelled && !settled) setErrorCause(new WordedError(latest.current.statusError));
     };
     const adopt = (next: RecordValue) => {
       if (cancelled || settled || (!terminal(next.state) && next.state !== 'pending')) return;
@@ -128,7 +140,7 @@ export function useOAuthLoginFlow(options: OAuthLoginFlowOptions) {
         settled = true;
         window.clearTimeout(timer);
       }
-      setError('');
+      setErrorCause('');
       setFlow((current) =>
         current?.flowId === flowId && current.state === 'pending'
           ? mergeFlowStatus(current, { ...next, flowId })
@@ -191,7 +203,7 @@ export function useOAuthLoginFlow(options: OAuthLoginFlowOptions) {
     const finish = (failure: string | undefined) => {
       if (completedFlowRef.current !== flowId) return;
       if (failure) {
-        setError(failure);
+        setErrorCause(new WordedError(failure));
         return;
       }
       setFlow((current) => (String(current?.flowId || '') === flowId ? null : current));
@@ -200,7 +212,7 @@ export function useOAuthLoginFlow(options: OAuthLoginFlowOptions) {
     void latest.current.refresh().then(finish, () => finish(latest.current.statusError));
   }, [flowId, flowState]);
   const start = async (begin: (remote: boolean) => Promise<unknown>) => {
-    setError('');
+    setErrorCause('');
     setPasteErrorState('');
     setPastedKey(null);
     completedFlowRef.current = '';
@@ -212,7 +224,7 @@ export function useOAuthLoginFlow(options: OAuthLoginFlowOptions) {
         if (remote && started.state === 'pending') openSignInPage(started.manualUrl || started.url);
       }
     } catch (reason) {
-      setError(errorMessage(reason));
+      setErrorCause(reason);
     }
   };
   const close = () => {
@@ -220,7 +232,7 @@ export function useOAuthLoginFlow(options: OAuthLoginFlowOptions) {
     const currentState = String(flow?.state || '');
     completedFlowRef.current = '';
     setFlow(null);
-    setError('');
+    setErrorCause('');
     setPasteErrorState('');
     setPastedKey(null);
     if (currentFlowId && currentState === 'pending') {
@@ -240,7 +252,7 @@ export function useOAuthLoginFlow(options: OAuthLoginFlowOptions) {
         ? mergeFlowStatus(current, next)
         : current
     );
-  const setPasteError = (next: string) => {
+  const setPasteError = (next: ScreenNotice) => {
     setPasteErrorState(next);
     if (next) setPastedKey(null);
   };
@@ -249,20 +261,28 @@ export function useOAuthLoginFlow(options: OAuthLoginFlowOptions) {
   const markPasted = () => {
     if (flow) setPastedKey(pasteKey);
   };
-  return { flow, mergeFlow, error, pasteError, setPasteError, pasted, markPasted, remote, start, close };
+  return { flow, mergeFlow, error, errorCause, pasteError, setPasteError, pasted, markPasted, remote, start, close };
 }
 
-// The runtime's fixed message for a pasted address that is not the sign-in redirect.
-const INVALID_PASTE = /pasted sign-in url is invalid/i;
-
-/** The text shown under the paste field for a failed completion. */
-export function pasteErrorText(reason: unknown): string {
+function pasteErrorWording(reason: unknown): string {
+  const coded = localizeCodedError(reason);
+  if (coded) return coded;
   const message = errorMessage(reason);
   const failure = localizeOAuthFailure(message);
   if (failure) return `${failure.summary} ${failure.recovery}`;
-  return INVALID_PASTE.test(message)
-    ? t('Invalid sign-in address. Paste the full address you were redirected to after signing in.')
-    : message;
+  return errorWording(reason);
+}
+
+/** The text shown under the paste field for a failed completion. */
+export function pasteErrorText(reason: unknown): string {
+  return pasteErrorWording(reason) || errorSummary(reason);
+}
+
+/** Paste completion failure preserving the raw diagnostic behind details. */
+export function pasteErrorNotice(reason: unknown): ScreenNotice {
+  if (reason instanceof WordedError) return reason.message;
+  const worded = pasteErrorWording(reason);
+  return worded ? { summary: worded, error: reason } : { failed: t("Sign-in didn't finish."), error: reason };
 }
 
 function loginHost(url: string): string {
@@ -294,7 +314,7 @@ type OAuthPaste = {
   title: string;
   placeholder: string;
   ariaLabel: string;
-  error: string;
+  error: ScreenNotice;
   onSubmit(value: string, form: HTMLFormElement): void;
 };
 
@@ -318,7 +338,7 @@ export function OAuthLoginDialog({
   id: string;
   closeLabel: string;
   flow: RecordValue;
-  error: string;
+  error: ScreenNotice;
   /** What the wait says while the sign-in starts and before its sign-in page has arrived. */
   startingLabel?: string;
   /** What the wait says once the sign-in page is shown and the user finishes in the browser. */
@@ -359,7 +379,15 @@ export function OAuthLoginDialog({
   const waitText = oauthWaitText(flow, { startingLabel, waitingLabel, settlingLabel }, pasted);
   const flowFailure = typeof flow.error === 'string' ? flow.error.trim() : '';
   const flowFailureSummary = flowFailure ? failureReasonSummary(flowFailure) : '';
-  const errorSummaryText = showFailureReason && error ? failureReasonSummary(error) : error;
+  const flowError =
+    flow.error || flow.errorCode
+      ? typeof flow.errorCode === 'string' && flow.errorCode
+        ? {
+            message: typeof flow.error === 'string' ? flow.error : errorMessage(flow.error),
+            code: flow.errorCode,
+          }
+        : flow.error
+      : undefined;
   const copyLink = () => {
     void navigator.clipboard?.writeText(url).then(
       () => {
@@ -474,11 +502,14 @@ export function OAuthLoginDialog({
                   {t('Complete')}
                 </button>
               </div>
-              {Boolean(paste.error) && (
-                <p className="settings-oauth-paste-error" role="alert">
-                  {paste.error}
-                </p>
-              )}
+              {Boolean(paste.error) &&
+                (typeof paste.error === 'string' ? (
+                  <p className="settings-oauth-paste-error" role="alert">
+                    {paste.error}
+                  </p>
+                ) : (
+                  <ErrorNotice className="settings-oauth-paste-error" {...screenNoticeProps(paste.error)} />
+                ))}
             </form>
           )}
           <div className="settings-oauth-wait" role="status">
@@ -496,15 +527,23 @@ export function OAuthLoginDialog({
             <ErrorNotice
               summary={t('This sign-in expired before it was finished.')}
               recovery={t('Close this dialog and sign in again.')}
-              errors={[flow.error]}
+              errors={flowError ? [flowError] : undefined}
             />
           ) : showFailureReason && flowFailureSummary ? (
-            <ErrorNotice summary={flowFailureSummary} errors={[flow.error]} />
+            <ErrorNotice summary={flowFailureSummary} errors={flowError ? [flowError] : undefined} />
           ) : (
-            <ErrorNotice failed={t("Sign-in didn't finish.")} errors={[flow.error]} />
+            <ErrorNotice failed={t("Sign-in didn't finish.")} errors={flowError ? [flowError] : undefined} />
           )}
-          {/* While a flow is open the hook's error is its own status or refresh sentence. */}
-          {error && <ErrorNotice summary={errorSummaryText} errors={showFailureReason ? [error] : undefined} />}
+          {/* While a flow is open the hook's error is its own status or refresh sentence, or a failure. */}
+          {Boolean(error) &&
+            (showFailureReason ? (
+              <ErrorNotice
+                summary={failureReasonSummary(screenNoticeText(error))}
+                errors={[typeof error === 'string' ? error : error.error]}
+              />
+            ) : (
+              <ErrorNotice {...screenNoticeProps(error)} />
+            ))}
         </div>
         <footer>
           {/* Dismissal writes nothing, so a settings mutation or provider refresh in flight (`disabled`) must never lock it. */}

@@ -10,6 +10,9 @@ import { promisify } from 'node:util';
 import { extractFile, listPackage, statFile } from '@electron/asar';
 import { createAsarPackage } from './asar-pack.mjs';
 import { treeDigest } from './stage-js-bundle.mjs';
+import { assertBuiltOutputPathsInAsar } from './verify-built-paths.mjs';
+
+export { assertBuiltOutputPathsInAsar };
 
 const require = createRequire(import.meta.url);
 const { readAsarHeader } = require('app-builder-lib/out/asar/asar.js');
@@ -377,6 +380,7 @@ async function mapPool(items, limit, run) {
 export function packagingManifestForFingerprint(manifest) {
   const normalized = structuredClone(manifest);
   delete normalized.scripts;
+  if (normalized.packageManager === 'traversal@0.0.0') delete normalized.packageManager;
   return normalized;
 }
 
@@ -433,7 +437,12 @@ async function ignoredFiles(inputs, root) {
     ['-C', root, 'ls-files', '--others', '--ignored', '--exclude-standard', '-z', '--', ...inputs],
     { maxBuffer: 64 * 1024 * 1024 }
   );
-  return new Set(stdout.split('\0').filter(Boolean).map((file) => resolve(root, file)));
+  return new Set(
+    stdout
+      .split('\0')
+      .filter(Boolean)
+      .map((file) => resolve(root, file))
+  );
 }
 
 /** The core's inputs as the deploy's snapshot holds them, read from the checkout the core is built in. */
@@ -606,6 +615,57 @@ async function readState(statePath) {
     if (error?.code === 'ENOENT') return null;
     throw error;
   }
+}
+
+export function decideNeedsCoreBuild({
+  previous,
+  installDir,
+  installedCoreExe,
+  coreHash,
+  packageHash,
+  runtimeDependenciesHash,
+  forceFull = false,
+}) {
+  if (forceFull) return { needsCoreBuild: true, reason: 'force-full' };
+  if (!previous || previous.schemaVersion !== schemaVersion || previous.installDir !== resolve(installDir)) {
+    return { needsCoreBuild: true, reason: 'no-matching-state' };
+  }
+  if (previous.installed?.coreExe !== installedCoreExe) {
+    return { needsCoreBuild: true, reason: 'installed-core-changed' };
+  }
+  if (previous.groups?.core?.hash !== coreHash) {
+    return { needsCoreBuild: true, reason: 'core-sources-changed' };
+  }
+  if (
+    previous.groups?.package?.hash !== packageHash ||
+    previous.groups?.runtimeDependencies?.hash !== runtimeDependenciesHash
+  ) {
+    return { needsCoreBuild: true, reason: 'full-deploy-required' };
+  }
+  return { needsCoreBuild: false, reason: 'core-unchanged' };
+}
+
+async function checkNeedsCoreBuild({ installDir, statePath, sourceRoot, forceFull = false }) {
+  if (!(await pathExists(installDir))) {
+    return { needsCoreBuild: false, reason: 'install-dir-missing' };
+  }
+  const coreName = process.platform === 'win32' ? 'mixdogd.exe' : 'mixdogd';
+  const [previous, installedCoreExe, coreGroup, packageGroup, runtimeDepsGroup] = await Promise.all([
+    readState(statePath),
+    hashCoreExe(join(installDir, 'resources', 'core', coreName)),
+    coreSourceFingerprint(sourceRoot),
+    fingerprint(targetInputs.package),
+    fingerprint(targetInputs.runtimeDependencies),
+  ]);
+  return decideNeedsCoreBuild({
+    previous,
+    installDir,
+    installedCoreExe,
+    coreHash: coreGroup.hash,
+    packageHash: packageGroup.hash,
+    runtimeDependenciesHash: runtimeDepsGroup.hash,
+    forceFull,
+  });
 }
 
 async function createPlan({ installDir, statePath, planPath, forceFull = false }) {
@@ -847,6 +907,7 @@ async function stageShell({ installDir, artifactDir }) {
     }
   }
   await assertPackagedProductionDependencyClosure(artifactArchive);
+  assertBuiltOutputPathsInAsar(artifactArchive);
   const artifactExe = join(artifactDir, 'Mixdog.exe');
   await cp(join(installDir, 'Mixdog.exe'), artifactExe);
   // app.asar is the only archive the package carries.
@@ -904,6 +965,16 @@ async function main() {
   if (action === 'prebuilt') {
     const groups = await currentGroups();
     process.stdout.write(`${JSON.stringify(await currentPrebuilt(groups))}\n`);
+    return;
+  }
+  if (action === 'needs-core-build') {
+    const result = await checkNeedsCoreBuild({
+      installDir,
+      statePath,
+      sourceRoot: resolve(args['source-root'] || repoRoot),
+      forceFull: String(args['force-full']).toLowerCase() === 'true',
+    });
+    process.stdout.write(`${JSON.stringify(result)}\n`);
     return;
   }
   if (action === 'stamp-core-binary' || action === 'assert-core-binary') {

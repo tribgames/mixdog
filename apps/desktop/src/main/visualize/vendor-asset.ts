@@ -1,20 +1,16 @@
-import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
-import { join } from 'node:path';
+
+import { resolveBuiltMainAssetPath } from '../built-paths';
 
 const requireFromHere = createRequire(import.meta.url);
 
 /** Resolves a visualize vendor script shipped as an asset file beside the main
- *  bundle (`out/main/assets/<fileName>`), falling back to the package path in
- *  source/test runs. */
-export function resolveVisualizeVendorAssetPath(
-  fileName: string,
-  packageSpecifier: string,
-  baseDir: string = import.meta.dirname
-): string {
-  const bundled = join(baseDir, 'assets', fileName);
-  if (existsSync(bundled)) return bundled;
+ *  bundle (`out/main/assets/<fileName>`), independent of chunk location, falling
+ *  back to the package path in source/test runs. */
+export function resolveVisualizeVendorAssetPath(fileName: string, packageSpecifier: string, baseDir?: string): string {
+  const bundled = resolveBuiltMainAssetPath(fileName, baseDir);
+  if (bundled) return bundled;
   return requireFromHere.resolve(packageSpecifier);
 }
 

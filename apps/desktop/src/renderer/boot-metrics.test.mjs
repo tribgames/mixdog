@@ -4,7 +4,6 @@ import test from 'node:test';
 import {
   _resetBootMetricsForTest,
   beginBootSurface,
-  desktopBootCoverTimeoutAllowed,
   createBootSurfaceBarrier,
   desktopBootPrerequisitesReady,
   holdBootSurface,
@@ -12,7 +11,7 @@ import {
 } from './boot-metrics.ts';
 import { startupRestoreCatalogPending } from './use-app-startup-restore.ts';
 
-test('desktop boot stays covered until pane layout restoration completes', () => {
+test('desktop boot prerequisites require hydration, onboarding, updater and startup settlement', () => {
   const prerequisites = {
     snapshotHydrated: true,
     onboardingReady: true,
@@ -20,20 +19,8 @@ test('desktop boot stays covered until pane layout restoration completes', () =>
     startupSettled: true,
   };
 
-  assert.equal(
-    desktopBootPrerequisitesReady({
-      ...prerequisites,
-      restorePending: true,
-    }),
-    false
-  );
-  assert.equal(
-    desktopBootPrerequisitesReady({
-      ...prerequisites,
-      restorePending: false,
-    }),
-    true
-  );
+  assert.equal(desktopBootPrerequisitesReady({ ...prerequisites, startupSettled: false }), false);
+  assert.equal(desktopBootPrerequisitesReady(prerequisites), true);
 });
 
 test('fresh New Task shell does not wait for the project catalog', () => {
@@ -51,7 +38,6 @@ test('fresh New Task shell does not wait for the project catalog', () => {
       onboardingReady: true,
       updaterStateReady: true,
       startupSettled: true,
-      restorePending: false,
     }),
     true
   );
@@ -82,11 +68,6 @@ test('persisted startup routes still wait for the project catalog', () => {
     }),
     false
   );
-});
-
-test('desktop boot cover cannot time out while pane layout restoration is active', () => {
-  assert.equal(desktopBootCoverTimeoutAllowed(true), false);
-  assert.equal(desktopBootCoverTimeoutAllowed(false), true);
 });
 
 test('cold boot barrier releases on first paint instead of waiting for ready', async () => {

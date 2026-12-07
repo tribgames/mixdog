@@ -12,6 +12,7 @@ import { syncTranscriptWidths } from './transcript-list-resize-patch';
 import type { RecordValue, Snapshot, TranscriptItem } from './desktop-types';
 import type { ConversationIsland } from './use-conversation-island';
 import type { ConversationSubmission } from './use-conversation-submission';
+import type { PendingPromptItem } from './conversation-prompt-items';
 import { PaneHandOverContext, sessionRailPlace, useSessionRailSlot } from './session-rail-layout';
 import { SurfaceActiveContext, useSurfaceActive } from './surface-activity';
 import { deferredModule, useDeferredModule } from './deferred-module';
@@ -72,6 +73,8 @@ export type ConversationComposerDockProps = Pick<
   settledItems: TranscriptItem[];
   openFile: ComponentProps<typeof Composer>['onOpenFile'];
   recoveryScope: string;
+  /** Messages held for the running turn's end, in the order they run (the queue tray on the prompt card). */
+  heldItems: PendingPromptItem[];
   hasConversation: boolean;
 };
 
@@ -229,7 +232,7 @@ export function ConversationComposerDock(props: ConversationComposerDockProps) {
   const route = {
     provider: routeProvider,
     model: routeModel,
-    effort: String(draftModelSelection?.effort ?? routeSnapshot.effort ?? ''),
+    effort: String(draftModelSelection ? (draftModelSelection.effort ?? '') : (routeSnapshot.effort ?? '')),
     turnEffort: draftModelSelection || !sameSessionModel ? '' : String(routeSnapshot.turnEffort || ''),
     fast: draftModelSelection?.fast ?? Boolean(routeSnapshot.fast),
     fastCapable: Boolean(routeSnapshot.fastCapable),
@@ -258,6 +261,62 @@ export function ConversationComposerDock(props: ConversationComposerDockProps) {
   );
   const reviewSessionId = draftMode ? '' : String(sessionAddress || routeSnapshot.sessionId || '');
   const railSessionId = draftMode ? '' : reviewSessionId || String(snapshot.sessionId || '');
+  const commandBusy = Boolean(routeSnapshot.commandBusy);
+  const {
+    effort: routeEffort,
+    turnEffort: routeTurnEffort,
+    fast: routeFast,
+    fastCapable: routeFastCapable,
+    effortAuto: routeEffortAuto,
+    modelParameters: routeModelParameters,
+    contextPercent: routeContextPercent,
+    contextTokens: routeContextTokensValue,
+  } = route;
+  // The panel is drawn again when its model row changes, not with every snapshot of a running turn.
+  const railModel = useMemo(
+    () => ({
+      provider: routeProvider,
+      model: routeModel,
+      effort: routeEffort,
+      turnEffort: routeTurnEffort,
+      fast: routeFast,
+      fastCapable: routeFastCapable,
+      effortAuto: routeEffortAuto,
+      modelParameters: routeModelParameters,
+      contextPercent: routeContextPercent,
+      contextTokens: routeContextTokensValue,
+      sessionId: railSessionId || routeSessionId,
+      modelDisabled: transitioning,
+      tuningDisabled: commandBusy || transitioning,
+      invokeResult: actions.composerInvokeResult,
+      applySnapshot: actions.composerApplySnapshot,
+      onOpenSettings: actions.composerOnOpenSettings,
+      onDraftModelSelection: draftMode ? onDraftModelSelection : undefined,
+      onRoutePreferenceApplied,
+    }),
+    [
+      routeProvider,
+      routeModel,
+      routeEffort,
+      routeTurnEffort,
+      routeFast,
+      routeFastCapable,
+      routeEffortAuto,
+      routeModelParameters,
+      routeContextPercent,
+      routeContextTokensValue,
+      railSessionId,
+      routeSessionId,
+      transitioning,
+      commandBusy,
+      actions.composerInvokeResult,
+      actions.composerApplySnapshot,
+      actions.composerOnOpenSettings,
+      draftMode,
+      onDraftModelSelection,
+      onRoutePreferenceApplied,
+    ]
+  );
   const pendingInput = !draftMode && submission.steerItems.length > 0;
   const reviewBusy = Boolean(snapshot.busy || routeSnapshot.commandBusy);
   // The pane's session panel draws the session or draft the pane shows, from
@@ -284,9 +343,10 @@ export function ConversationComposerDock(props: ConversationComposerDockProps) {
   const railHeld = useRailHeld(railShown);
   // When rail ownership flips (shrinking or growing the composer dock),
   // re-measure the transcript dock inset before paint so the transcript never bounces.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `railShown` is not read inside; its flip must re-measure
   useLayoutEffect(() => {
     syncTranscriptWidths({ dockInset: true });
-  }, [railShown, railPlace.taken]);
+  }, [railShown]);
   let projectScope = routeProject;
   if (draftMode) projectScope = activeProjectPath;
   else if (held) projectScope = '';
@@ -313,17 +373,7 @@ export function ConversationComposerDock(props: ConversationComposerDockProps) {
                 reviewActive={reviewActive && railShown}
                 reviewBusy={reviewBusy}
                 pendingInput={pendingInput}
-                model={{
-                  ...route,
-                  sessionId: railSessionId || routeSessionId,
-                  modelDisabled: transitioning,
-                  tuningDisabled: Boolean(routeSnapshot.commandBusy) || transitioning,
-                  invokeResult: actions.composerInvokeResult,
-                  applySnapshot: actions.composerApplySnapshot,
-                  onOpenSettings: actions.composerOnOpenSettings,
-                  onDraftModelSelection: draftMode ? onDraftModelSelection : undefined,
-                  onRoutePreferenceApplied,
-                }}
+                model={railModel}
                 sessionChoices={sessionChoices}
                 onOpenSessionDiff={onOpenSessionDiff}
                 onOpenAgentSession={onOpenAgentSession}
@@ -405,6 +455,7 @@ export function ConversationComposerDock(props: ConversationComposerDockProps) {
           usageReadout={draftMode || held ? undefined : usageReadout}
           agentMode={held ? heldAgentMode : agentMode}
           steerItems={held ? NOTHING_LOADED : submission.steerItems}
+          heldItems={held ? NOTHING_LOADED : props.heldItems}
           pendingSubmissionIds={held ? NOTHING_LOADED : submission.pendingPromptIds}
           onQueuedRestored={actions.composerQueuedRestored}
           onSlashHeld={submission.holdSlashCommand}

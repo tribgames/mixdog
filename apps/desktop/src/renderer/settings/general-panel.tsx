@@ -6,7 +6,15 @@ import {
   SUPPORTED_UI_LANGUAGES,
   t,
   type UiLanguagePreference,
+  uiFormatLocale,
 } from '../i18n';
+import {
+  DEFAULT_TERMINAL_SCROLLBACK,
+  getTerminalScrollback,
+  setTerminalScrollback,
+  subscribeTerminalScrollback,
+  TERMINAL_SCROLLBACK_CHOICES,
+} from '../terminal-scrollback-preference';
 import type { DesktopApi, DesktopEditorSettings } from '../../shared/contract';
 import { DEFAULT_DESKTOP_EDITOR_SETTINGS } from '../../shared/editor-settings';
 import { getLinkPreview, setLinkPreview, subscribeLinkPreview } from '../link-preview-preference';
@@ -31,6 +39,8 @@ import {
   type SidePanelMode,
   type SidePanelPosition,
 } from '../side-panel-preferences';
+import { setSessionTabMode, useSessionTabMode, type SessionTabMode } from '../session-tab-mode';
+import { useMobileRemoteSurface } from '../mobile-surface';
 import { followHostDisplay } from '../host-display-sync';
 import { ActionButton, AutoSaveRow, Group, ResourceRow, SelectRow, ToggleRow } from './capability-controls';
 import { label, rows, type PanelContext } from './capability-data';
@@ -253,7 +263,29 @@ function SidePanelChoices({ pending }: Pick<PanelContext, 'pending'>) {
         ]}
         onChange={(next) => setSidePanelPosition(next as SidePanelPosition)}
       />
+      <SessionTabModeChoice pending={pending} />
     </>
+  );
+}
+
+/** Renderer-only; applies to open panes at once and keeps every tab they hold. */
+function SessionTabModeChoice({ pending }: Pick<PanelContext, 'pending'>) {
+  const mode = useSessionTabMode();
+  const phone = useMobileRemoteSurface();
+  if (phone) return null;
+  return (
+    <SelectRow
+      title={t('Session tabs')}
+      description={t('Show every open session as a tab, or only the current session.')}
+      showDescription
+      value={mode}
+      disabled={Boolean(pending)}
+      options={[
+        { value: 'multiple', label: t('Multiple tabs') },
+        { value: 'single', label: t('Single tab') },
+      ]}
+      onChange={(next) => setSessionTabMode(next as SessionTabMode)}
+    />
   );
 }
 
@@ -295,6 +327,36 @@ export function DisplayPanel({ pending }: PanelContext) {
   );
 }
 
+/** Per-device; applies to open terminals at once. A failed save keeps the previous value. */
+export function TerminalScrollbackGroup({ pending }: Pick<PanelContext, 'pending'>) {
+  const lines = useSyncExternalStore(subscribeTerminalScrollback, getTerminalScrollback, getTerminalScrollback);
+  const [error, setError] = useState('');
+  const locale = uiFormatLocale();
+  return (
+    <Group title={t('Terminal')}>
+      <SelectRow
+        title={t('Scrollback')}
+        description={t('Lines of output each tab keeps to scroll back through')}
+        showDescription
+        value={String(lines)}
+        disabled={Boolean(pending)}
+        options={TERMINAL_SCROLLBACK_CHOICES.map((choice) => {
+          const text = t('{{count}} lines', { count: choice.toLocaleString(locale) });
+          return {
+            value: String(choice),
+            label: choice === DEFAULT_TERMINAL_SCROLLBACK ? `${text} ${t('(default)')}` : text,
+          };
+        })}
+        onChange={(next) => {
+          if (Number(next) === lines) return;
+          setError(setTerminalScrollback(Number(next)) ? '' : t('The setting could not be saved.'));
+        }}
+      />
+      {error && <p role="alert">{error}</p>}
+    </Group>
+  );
+}
+
 /** Opens the dialog that copies Codex / Claude Code / Cowork conversations into new sessions. */
 function ImportConversationsRow({ pending }: Pick<PanelContext, 'pending'>) {
   const [open, setOpen] = useState(false);
@@ -303,9 +365,7 @@ function ImportConversationsRow({ pending }: Pick<PanelContext, 'pending'>) {
       <div className="mixdog-settings__row">
         <div className="mixdog-settings__copy">
           <span className="mixdog-settings__row-title">{t('Import conversations from other apps')}</span>
-          <span className="mixdog-settings__row-desc">
-            {t('Continue Codex, Claude Code, or Cowork chats here.')}
-          </span>
+          <span className="mixdog-settings__row-desc">{t('Continue Codex, Claude Code, or Cowork chats here.')}</span>
         </div>
         <div className="settings-row-control">
           <ActionButton disabled={Boolean(pending)} onClick={() => setOpen(true)}>
@@ -367,19 +427,17 @@ export function GeneralPanel({ data, pending, run }: PanelContext) {
           <MarkdownDefaultViewChoice pending={pending} />
         </Group>
       )}
+      <TerminalScrollbackGroup pending={pending} />
       <SessionRetentionSettings pending={pending} />
     </>
   );
 }
 
-/** Settings → Work style: how sessions work (tools, instruction files, Auto
- *  reasoning); worktrees have their own page (worktrees-panel.tsx). */
+/** Settings → Work style: how sessions work (tools, instruction files);
+ *  worktrees have their own page (worktrees-panel.tsx). */
 export function WorkPanel({ data, pending, run }: PanelContext) {
   const webSearchModule = record(record(data.toolModules).webSearch);
   const rawInstructionFiles = record(data.toolModules).instructionFiles;
-  const autoEffortBase = ['low', 'medium', 'high'].includes(String(record(data.toolModules).autoEffortBase))
-    ? String(record(data.toolModules).autoEffortBase)
-    : 'medium';
   const instructionFilesMode = ['all', 'agents', 'claude', 'off'].includes(String(rawInstructionFiles))
     ? String(rawInstructionFiles)
     : 'off';
@@ -407,20 +465,6 @@ export function WorkPanel({ data, pending, run }: PanelContext) {
           { value: 'off', label: t('Off') },
         ]}
         onChange={(mode) => void run('setInstructionFiles', [mode])}
-      />
-      <SelectRow
-        title={t('Auto reasoning base')}
-        description={t(
-          'The reasoning effort Auto works around: it goes lower for easy requests and higher for hard ones.'
-        )}
-        value={autoEffortBase}
-        disabled={busy}
-        options={[
-          { value: 'low', label: t('Low') },
-          { value: 'medium', label: t('Medium') },
-          { value: 'high', label: t('High') },
-        ]}
-        onChange={(level) => void run('setAutoEffortBase', [level])}
       />
     </Group>
   );

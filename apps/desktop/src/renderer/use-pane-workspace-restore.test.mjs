@@ -212,8 +212,6 @@ test('localStorage empty + file present: the stored split tree restores from the
   assert.equal(calls.fileReads, 1);
   // First paint already carries the file's geometry, before the catalog answers; restoring is local and gates nothing.
   assert.deepEqual(shape(renders[0].state.layout), STORED_SHAPE);
-  assert.equal(renders[0].restorePending, false);
-  assert.equal(current().restorePending, false);
   assert.deepEqual(shape(current().state.layout), STORED_SHAPE);
   assert.equal(current().state.focusedLeafId, 'top');
   assert.equal(current().restoredFromStorage, true);
@@ -295,7 +293,6 @@ test('edits made before a late pool survive it, and both stored copies hold the 
   const advance = fakeTimers(t);
   const { api, calls } = bridge({ catalog: LEAD, sections: true });
   const { current } = await mount(t, { desktop: api, local: workerStored(session('w1'), session('gone')) });
-  assert.equal(current().restorePending, false);
   await editLeft(current);
   await advance(300);
   assert.equal(persisted(), JSON.stringify(current().state), 'persisted while the pool is unknown');
@@ -317,7 +314,6 @@ test('a pool that never arrives keeps worker tabs in place, gates nothing, and p
     desktop: api,
     local: workerStored(session('w1'), session('gone')),
   });
-  assert.equal(current().restorePending, false);
   assert.deepEqual(shape(current().state.layout), [
     'row',
     ['session:s1', 'file:/p:a.ts'],

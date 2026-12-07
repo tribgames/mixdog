@@ -22,7 +22,9 @@ import { useConversationRowRenderer } from './use-conversation-row-renderer';
 import { useConversationSubmission } from './use-conversation-submission';
 import { useConversationTranscriptSource } from './use-conversation-transcript-source';
 import { useConversationViewport } from './use-conversation-viewport';
-import { SteerContext, useSteerActions } from './steer-actions';
+import { useSteerActions } from './steer-actions';
+import { ComposerQueueTray } from './composer-queue-tray';
+import { MessageUndoProvider, useUndoLocked } from './message-undo';
 import { useSessionEntry } from './transcript-list-reader-place';
 
 export function Conversation(props: ConversationProps) {
@@ -72,6 +74,7 @@ export function Conversation(props: ConversationProps) {
     timelineMounted: view.timelineMounted,
     suppressDraftSubmitPaintHandoff,
     following: view.follow.following,
+    agentMode,
   });
   // The live rows: a history window the reader scrolled into is the
   // timeline's alone. They are read with their own turn keys (`timeline.liveTurnKeys`).
@@ -96,6 +99,8 @@ export function Conversation(props: ConversationProps) {
     pendingItems.length > 0 ||
     submission.steerItems.length > 0;
   useConversationReleaseHold(() => working);
+  // An undo in flight holds the turn cards too: their revert and keep would change files under it.
+  const undoLocked = useUndoLocked(draftMode ? '' : routeSessionId, routeSnapshot.pendingUndo);
   // A waiting question is read at action time (the island resolves it below).
   const answerQuestionRef = useRef<((reply: string) => Promise<unknown>) | null>(null);
   const steer = useSteerActions({
@@ -121,6 +126,7 @@ export function Conversation(props: ConversationProps) {
     optimisticActivityStartedAt,
     // A group room's band is its typing slot (use-conversation-row-renderer.ts).
     room: Boolean(roomIdOfSession(routeSessionId)),
+    agentMode,
     listHeld: props.transcriptListHeld,
     onEntryRevealed,
     onTranscriptHiddenChange,
@@ -143,7 +149,7 @@ export function Conversation(props: ConversationProps) {
     // Per-turn changed-files cards. A read-only view mounts none: their
     // Undo/Reapply mutate the session.
     turnChangesSessionId: draftMode || readOnly ? '' : routeSessionId,
-    turnChangesBusy: Boolean(snapshot.busy || snapshot.commandBusy),
+    turnChangesBusy: Boolean(snapshot.busy || snapshot.commandBusy) || undoLocked,
     turnChangesRunning: reveal
       ? reveal.trailingTurnRunning
       : trailingTurnRuns(snapshot.busy, pendingItems.length, timeline.pastLastEnd),
@@ -182,7 +188,12 @@ export function Conversation(props: ConversationProps) {
   }, [readOnly, draftMode, routeSessionId, handoffQuestions, agentMode, relayId, relayDrafts]);
 
   return (
-    <SteerContext.Provider value={readOnly ? null : steer.context}>
+    <MessageUndoProvider
+      steer={readOnly ? null : steer.context}
+      sessionId={draftMode ? '' : routeSessionId}
+      pendingUndo={routeSnapshot.pendingUndo}
+      enabled={!readOnly && !draftMode}
+    >
       <section
         className={`conversation${readOnly ? ' conversation-read-only' : ''}`}
         ref={view.conversation}
@@ -240,8 +251,15 @@ export function Conversation(props: ConversationProps) {
             settledItems={settledItems}
             openFile={links.openFile}
             recoveryScope={source.transcriptIdentity.current}
+            heldItems={steer.heldItems}
             hasConversation={itemCount > 0 || (Array.isArray(snapshot.queued) && snapshot.queued.length > 0)}
           />
+        )}
+        {/* A read-only view mounts no composer: its held messages keep their tray, with no actions (no steering context). */}
+        {readOnly && steer.heldItems.length > 0 && (
+          <div className="composer-region">
+            <ComposerQueueTray items={steer.heldItems} />
+          </div>
         )}
         {botDeleted && (
           <p className="conversation-deleted-notice" role="status">
@@ -249,6 +267,6 @@ export function Conversation(props: ConversationProps) {
           </p>
         )}
       </section>
-    </SteerContext.Provider>
+    </MessageUndoProvider>
   );
 }

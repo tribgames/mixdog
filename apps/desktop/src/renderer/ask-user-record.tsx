@@ -5,7 +5,7 @@ import type { TranscriptItem } from './desktop-types';
 import { carriedLast } from './list-carry';
 import { t } from './i18n';
 import { asRecord } from './text-format';
-import { desktopToolDisplayIdentity } from './transcript-tool-core';
+import { desktopToolDisplayIdentity, toolCallOutcome } from './transcript-tool-core';
 import { askUserAnswers, askUserChatReply, toolActivityResultValue } from './transcript-tool-result';
 
 /** The ask_user arguments of a call, direct or through the call_tool bridge; null for any other call.
@@ -26,6 +26,12 @@ const isWaitingAskUser = (item: TranscriptItem): boolean => askUserArgs(item) !=
 /** The calls a transcript item stands for: a roll-up's members, else the item itself. */
 export const toolCallsOf = (item: TranscriptItem): TranscriptItem[] =>
   item.aggregate === true && Array.isArray(item.toolMembers) ? (item.toolMembers as TranscriptItem[]) : [item];
+
+/** Whether a transcript item (or a roll-up member) is a question, answered or waiting: the one kind of tool call
+ *  a chat without tool rows still paints. */
+export function holdsAskUser(item: TranscriptItem): boolean {
+  return toolCallsOf(item).some((call) => askUserArgs(call) !== null);
+}
 
 /** Whether a transcript item (or a roll-up member) is a question still waiting
  *  for its answer: its row stays mounted so the live card keeps its state. */
@@ -127,10 +133,12 @@ function closedNote(result: string): string {
   return t('Question closed · the agent decided');
 }
 
-/** A finished login takeover: "로그인됨 · <site>" (or not signed in), one head line. */
-function LoginRecord({ url, done }: { url: string; done: boolean }) {
+/** A finished login takeover: "로그인됨 · <site>" (or not signed in), one head line. A takeover whose result a restart
+ *  lost claims neither. */
+function LoginRecord({ url, done, unknown }: { url: string; done: boolean; unknown: boolean }) {
   const site = loginSiteLabel(url);
-  const title = done ? t('Signed in') : t('Not signed in');
+  let title = done ? t('Signed in') : t('Not signed in');
+  if (unknown) title = t('Interrupted');
   return (
     <article className="question-card" data-settled data-approval="login" aria-label={title}>
       <div className="question-head">
@@ -154,12 +162,16 @@ export function AskUserRecord({ item }: { item: TranscriptItem }) {
   const answerUnknown = item.answerUnknown === true;
   const args = askUserArgs(item);
   const handoff = asRecord(args?.handoff);
-  if (handoff?.purpose === 'login') return <LoginRecord url={String(handoff.url ?? '')} done={result === 'done'} />;
+  const unknown = toolCallOutcome(item).state === 'unknown';
+  if (handoff?.purpose === 'login') {
+    return <LoginRecord url={String(handoff.url ?? '')} done={result === 'done'} unknown={unknown} />;
+  }
   const questions = (Array.isArray(args?.questions) ? (args.questions as unknown[]) : [])
     .map((entry) => asRecord(entry))
     .filter((entry): entry is Record<string, unknown> => Boolean(entry));
   const { reply } = askUserChatReply(result);
-  const note = answerUnknown ? '' : closedNote(result);
+  let note = answerUnknown ? '' : closedNote(result);
+  if (unknown) note = t('Interrupted');
   const parsed = askUserAnswers(result);
   const rows = questions.map((question) => {
     const text = String(question.question ?? '');
@@ -176,7 +188,7 @@ export function AskUserRecord({ item }: { item: TranscriptItem }) {
   if (single) title = rows[0].text;
   // A chat reply stands for the unpicked questions.
   const shown = reply ? rows.filter((row) => row.answers.length > 0) : rows;
-  const emptyAnswer = answerUnknown ? '…' : t('No answer');
+  const emptyAnswer = answerUnknown || unknown ? '…' : t('No answer');
   return (
     <section className="ask-user-record" aria-label={t('Agent question')}>
       <div className="question-head">

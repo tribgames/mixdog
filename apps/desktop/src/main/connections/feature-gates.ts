@@ -73,10 +73,7 @@ const FEATURE_CHANNELS: ReadonlyArray<readonly [string, readonly string[]]> = [
   ],
   // Opening this PC's files as the server's project files; attachments from
   // this PC upload into the server instead (serverUpload*).
-  [
-    "Opening this PC's files",
-    [DESKTOP_IPC.chooseFile, DESKTOP_IPC.chooseFiles, DESKTOP_IPC.chooseWorkspace, DESKTOP_IPC.saveWorkspace],
-  ],
+  ["Opening this PC's files", [DESKTOP_IPC.chooseFile, DESKTOP_IPC.chooseFiles]],
   // Handing a server path to this PC's shell or file manager; the window
   // downloads to this PC explicitly (serverDownload*) or reveals in its tree.
   [

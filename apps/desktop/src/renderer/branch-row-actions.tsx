@@ -2,7 +2,7 @@ import { Copy, FolderOpen, GitMerge, MoreHorizontal, Trash2 } from 'lucide-react
 import type React from 'react';
 import { useCallback, useRef, useState } from 'react';
 import type { DesktopBranchActionState, DesktopBranchManagementAction } from '../shared/contract';
-import { showDesktopToast } from './desktop-toasts';
+import { showDesktopToast, showErrorToast, showLocalizedErrorToast } from './desktop-toasts';
 import { confirmAction } from './app-confirm';
 import { t } from './i18n';
 import { ScmContextMenu, type ScmContextMenuItem } from './ScmContextMenu';
@@ -105,10 +105,11 @@ function confirmBranchAction(
   });
 }
 
-// A coded worktree refusal is worded by its code; any other failure is raw text.
+// A coded worktree refusal is worded by its code; any other failure is classified with raw details.
 const failBranchAction = (error: unknown) => {
   const failure = worktreeFailure(error);
-  showDesktopToast(worktreeFailureText(failure), 'error', { headline: failure.code !== null });
+  if (failure.code !== null) showErrorToast(worktreeFailureText(failure), error);
+  else showLocalizedErrorToast(error);
 };
 
 /** A branch row menu's Merge or Remove worktree folder for `branch`, read and

@@ -237,9 +237,14 @@ test('discovery failure on save blocks save, opens manual entry and categorizes 
   const { render } = mount(t, { calls, handlers: { discoverCustomProviderModels: () => ({ models: [], error }) } });
   await render();
   await fillNew();
-  for (const [next, pattern, open] of [
+  for (const [next, pattern, open, cause] of [
     [{ kind: 'authentication', status: 401, message: 'x' }, /Check the API key/, false],
-    [{ kind: 'request', message: 'timeout' }, /Model discovery failed: timeout.*retry/, false],
+    [
+      { kind: 'request', message: 'timeout' },
+      /Model discovery failed\. Check your connection and retry\./,
+      false,
+      'timeout',
+    ],
     [
       { kind: 'unavailable', status: 404, message: 'x' },
       /could not be loaded \(HTTP 404\).*add model IDs manually/,
@@ -249,6 +254,10 @@ test('discovery failure on save blocks save, opens manual entry and categorizes 
     error = next;
     await submit();
     assert.match(alerts(), pattern);
+    if (cause) {
+      await click(button('Show details'));
+      assert.match(alerts(), new RegExp(cause), 'the raw cause stays behind Show details');
+    }
     assert.equal(document.querySelector('details').open, open);
     assert.equal(
       calls.some((c) => c.capability === 'saveCustomProvider'),
@@ -446,6 +455,23 @@ test('failed connection test and save show errors without reporting success', as
   await submit();
   assert.ok([...document.querySelectorAll('[role=alert]')].some((el) => /disk full/.test(el.textContent)));
   assert.ok(customForm());
+});
+
+test('a save failing as the connection test did shows its error once', async (t) => {
+  const error = { kind: 'authentication', status: 401, message: 'x' };
+  const { render } = mount(t, {
+    calls: [],
+    handlers: {
+      testCustomProvider: () => ({ ok: false, phase: 'discovery', error }),
+      discoverCustomProviderModels: () => ({ models: [], error }),
+    },
+  });
+  await render();
+  await fillNew();
+  await click(button('Test connection'));
+  assert.equal(alerts().match(/Check the API key/g)?.length, 1);
+  await submit();
+  assert.equal(alerts().match(/Check the API key/g)?.length, 1);
 });
 
 test('non-local HTTP base URLs are rejected before any backend call', async (t) => {

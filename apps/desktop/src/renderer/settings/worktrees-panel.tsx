@@ -2,6 +2,7 @@
 // worktree list, then the collapsed advanced group. The groups sit directly in
 // the settings content so they take its shared spacing.
 import { useSyncExternalStore } from 'react';
+import { ErrorNotice } from '../ErrorNotice';
 import { t } from '../i18n';
 import { ActionButton } from './capability-controls';
 import type { PanelContext } from './capability-data';
@@ -23,15 +24,14 @@ export function WorktreesPanel({ active = true }: Pick<PanelContext, 'active'>) 
   return (
     <>
       {problems.save !== null && (
-        <p className="settings-error" role="alert">
-          {t('Could not save worktree settings.')} {problems.save}
-        </p>
+        <ErrorNotice failed={t('Could not save worktree settings.')} error={problems.save} />
       )}
       {problems.read !== null && (
-        <div className="settings-error" role="status">
-          {t('Could not refresh worktree settings.')} {problems.read}{' '}
-          <ActionButton onClick={() => void refreshWorktreeSettings()}>{t('Retry')}</ActionButton>
-        </div>
+        <ErrorNotice
+          failed={t('Could not refresh worktree settings.')}
+          error={problems.read}
+          action={<ActionButton onClick={() => void refreshWorktreeSettings()}>{t('Retry')}</ActionButton>}
+        />
       )}
       <WorktreeSettings active={active} />
       <WorktreeList active={active} />

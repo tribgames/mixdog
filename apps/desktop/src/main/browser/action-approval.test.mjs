@@ -3,7 +3,19 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { browserNotApproved, createBrowserActionApproval } from './action-approval.ts';
+import { JSDOM } from 'jsdom';
+import {
+  browserNotApproved,
+  buildApprovalSteps,
+  createBrowserActionApproval,
+  describeApprovalTargets,
+  enrichDomWithRefSnapshot,
+  PAYMENT_CHECK_FAILED,
+  paymentTargetsOfCommand,
+} from './action-approval.ts';
+import { approvalInspectRefFunction, inspectApprovalTargets, parseInspectedDomFacts } from './approval-inspect.ts';
+import { siteGrantAction } from './approval-dialog.ts';
+import { pageHasPayment, probePagePayment } from './payment-evidence.ts';
 
 const target = () => ({ url: 'https://fixture.example/', identity: 'session:p1:d1' });
 test('action policy denies before asking and rejects invalid policy names', async () => {
@@ -184,7 +196,7 @@ test('the command clock stands still while the person is asked, and runs again a
   assert.deepEqual(states, ['asking', 'answered', 'asking', 'answered']);
 });
 
-test('approval identifies a named action target instead of the page identity', async () => {
+test('approval carries structured steps with generic fallback and never raw selectors or English sentences', async () => {
   let shown;
   const approval = createBrowserActionApproval({
     confirmActions: 'click',
@@ -201,11 +213,13 @@ test('approval identifies a named action target instead of the page identity', a
     target
   );
   assert.equal(shown.action, 'click');
-  assert.equal(shown.target, 'button "Delete account" (exact)');
+  assert.equal(shown.target, 'Delete account');
+  assert.deepEqual(shown.steps, [{ verb: 'click', label: 'Delete account', fallback: 'button' }]);
+  assert.match(shown.details, /button "Delete account"/);
   assert.equal(shown.url, target().url);
 });
 
-test('approval masks credentials in named and selector targets without exposing typed input', async () => {
+test('approval masks values unless probe positively proves non-secret and strips locator values', async () => {
   const shown = [];
   const approval = createBrowserActionApproval({
     confirmActions: 'fill',
@@ -216,15 +230,20 @@ test('approval masks credentials in named and selector targets without exposing 
   });
   for (const spec of [
     { name: 'Open https://fixture.example/?token=approval-secret' },
-    { selector: 'a[href="https://fixture.example/?token=approval-secret"]' },
+    { selector: 'input[value="typed-private-value"][href="https://fixture.example/?token=approval-secret"]' },
     { role: 'textbox', name: 'Password' },
   ]) {
     await approval.approve({ action: 'fill', target: spec, text: 'typed-private-value' }, target);
   }
   assert.match(shown[0].target, /REDACTED/);
-  assert.match(shown[1].target, /REDACTED/);
-  assert.equal(shown[2].target, 'textbox "Password"');
-  assert.doesNotMatch(JSON.stringify(shown), /approval-secret|typed-private-value/);
+  assert.match(shown[1].details, /REDACTED/);
+  assert.match(shown[1].details, /\[value="••••"\]/);
+  assert.equal(shown[2].target, 'Password');
+  assert.equal(shown[2].steps[0].value, '••••');
+  assert.equal(shown[2].steps[0].masked, true);
+  assert.match(shown[2].details, /value="••••"/);
+  assert.doesNotMatch(JSON.stringify(shown), /approval-secret/);
+  assert.doesNotMatch(JSON.stringify(shown), /typed-private-value/);
 });
 
 test('changing the named target after its description is approved refuses dispatch', async () => {
@@ -232,7 +251,7 @@ test('changing the named target after its description is approved refuses dispat
   const approval = createBrowserActionApproval({
     confirmActions: 'click',
     ask: async (request) => {
-      assert.equal(request.target, 'button "Save" (exact)');
+      assert.equal(request.target, 'Save');
       command.target.name = 'Delete account';
       return true;
     },
@@ -240,7 +259,7 @@ test('changing the named target after its description is approved refuses dispat
   await assert.rejects(approval.approve(command, target), /target changed; nothing was dispatched/);
 });
 
-test('sequence approval describes every action and target without showing input secrets', async () => {
+test('sequence approval sends structured steps, masks unproven/secret values, and keeps raw refs only in details', async () => {
   let shown;
   const approval = createBrowserActionApproval({
     confirmActions: 'click',
@@ -253,8 +272,19 @@ test('sequence approval describes every action and target without showing input 
     {
       action: 'sequence',
       steps: [
+        {
+          action: 'fill',
+          target: { name: 'Title' },
+          text: 'My Story',
+          dom: { resolved: true, nonSecret: true, label: 'Title' },
+        },
         { action: 'fill', target: { name: 'Password' }, text: 'private-password' },
-        { action: 'select', target: { name: 'Recovery method' }, values: ['private-choice'] },
+        {
+          action: 'select',
+          target: { name: 'Recovery method' },
+          values: ['SMS'],
+          dom: { resolved: true, nonSecret: true, label: 'Recovery method' },
+        },
         { action: 'fill', ref: 'p1-s2-e3', savedAccount: 'private-account', submit: true },
         { action: 'click', target: { name: 'Delete account', exact: true } },
         { action: 'click', target: { selector: 'a[href="https://fixture.example/?token=nested-secret"]' } },
@@ -263,15 +293,25 @@ test('sequence approval describes every action and target without showing input 
     target
   );
   assert.equal(shown.action, 'sequence');
-  assert.match(
-    shown.target,
-    /^1\. fill: "Password"\n2\. select: "Recovery method"\n3\. fill \(submit\): p1-s2-e3\n4\. click: "Delete account" \(exact\)\n5\. click: selector /
-  );
-  assert.match(shown.target, /REDACTED/);
-  assert.doesNotMatch(JSON.stringify(shown), /private-password|private-choice|private-account|nested-secret/);
+  assert.equal(shown.target, 'Title');
+  assert.equal(shown.steps[0].value, 'My Story');
+  assert.equal(shown.steps[0].masked, undefined);
+  assert.equal(shown.steps[1].value, '••••');
+  assert.equal(shown.steps[1].masked, true);
+  assert.equal(shown.steps[2].verb, 'select');
+  assert.equal(shown.steps[2].value, 'SMS');
+  assert.equal(shown.steps[3].label, '');
+  assert.equal(shown.steps[3].fallback, 'field');
+  assert.equal(shown.steps[3].value, '••••');
+  assert.equal(shown.steps[3].submit, true);
+  assert.equal(shown.steps[4].label, 'Delete account');
+  assert.doesNotMatch(JSON.stringify(shown.steps), /p1-s2-e3/, 'internal refs never appear in user-visible steps');
+  assert.match(shown.details, /ref=p1-s2-e3/, 'raw refs live behind details');
+  assert.match(shown.details, /REDACTED/);
+  assert.doesNotMatch(JSON.stringify(shown), /private-password|private-account|nested-secret/);
 });
 
-test('batch fill approval lists all targets or refs and explicit submission, but no field values', async () => {
+test('batch fill approval masks unproven/secret fields and never leaks internal refs', async () => {
   const shown = [];
   const approval = createBrowserActionApproval({
     confirmActions: 'fill',
@@ -285,10 +325,14 @@ test('batch fill approval lists all targets or refs and explicit submission, but
       action: 'fill',
       submit: true,
       fields: [
-        { target: { name: 'Password' }, text: 'private-text' },
-        { target: { role: 'textbox', name: 'Recovery code' }, value: 'private-value' },
-        { target: { name: 'Recovery method' }, values: ['private-choice'] },
-        { target: { selector: 'input[data-token="nested-secret"]' }, checked: true },
+        { target: { name: 'Password' }, text: 'private-text', dom: { resolved: true, nonSecret: true } },
+        { target: { role: 'textbox', name: 'OTP Code' }, value: '482910', dom: { resolved: true, nonSecret: true } },
+        { target: { name: 'Number' }, value: '4111 1111 1111 1111', dom: { resolved: true, nonSecret: true } },
+        {
+          target: { selector: 'input[placeholder="Add Tag…"]' },
+          text: 'ai',
+          dom: { resolved: true, nonSecret: true, label: 'Add Tag…' },
+        },
       ],
     },
     target
@@ -297,20 +341,31 @@ test('batch fill approval lists all targets or refs and explicit submission, but
     {
       action: 'fill',
       fields: [
-        { ref: 'p1-s2-e1', text: 'private-text' },
+        { ref: 'p1-s2-e1', text: 'hello' },
         { ref: 'p1-s2-e2', checked: false },
       ],
     },
     target
   );
-  assert.match(
-    shown[0].target,
-    /^1\. fill: "Password"\n2\. fill: textbox "Recovery code"\n3\. fill: "Recovery method"\n4\. fill: selector /
+  assert.deepEqual(
+    shown[0].steps.map((s) => [s.label, s.value, Boolean(s.masked)]),
+    [
+      ['Password', '••••', true],
+      ['OTP Code', '••••', true],
+      ['Number', '••••', true],
+      ['Add Tag…', 'ai', false],
+    ]
   );
-  assert.match(shown[0].target, /REDACTED/);
-  assert.match(shown[0].target, /\nSubmit form$/);
-  assert.equal(shown[1].target, '1. fill: p1-s2-e1\n2. fill: p1-s2-e2');
-  assert.doesNotMatch(JSON.stringify(shown), /private-text|private-value|private-choice|nested-secret/);
+  assert.doesNotMatch(JSON.stringify(shown[0]), /private-text|482910|4111/);
+  assert.deepEqual(
+    shown[1].steps.map((s) => [s.label, s.fallback, s.value, Boolean(s.masked)]),
+    [
+      ['', 'field', '••••', true],
+      ['', 'field', '••••', true],
+    ]
+  );
+  assert.doesNotMatch(JSON.stringify(shown[1].steps), /p1-s2-e1|p1-s2-e2/);
+  assert.match(shown[1].details, /ref=p1-s2-e1/);
 });
 
 test('nested approval descriptions do not weaken cancellation or command binding', async () => {
@@ -340,7 +395,7 @@ test('nested approval descriptions do not weaken cancellation or command binding
   }
 });
 
-test('submitting and posting ask by default; the opt-out turns only that default off', async () => {
+test('rules 1 & 2: Enter/newline always ask, opener exemption never applies to send words, button-like clicks probe payment, payment floor holds with confirmSubmit=false', async () => {
   const asked = [];
   const approval = createBrowserActionApproval({
     ask: async (request) => {
@@ -350,22 +405,103 @@ test('submitting and posting ask by default; the opt-out turns only that default
   });
   await approval.approve({ action: 'fill', ref: 'p1-s1-e1', text: 'x', submit: true }, target);
   await approval.approve({ action: 'press', key: 'Enter' }, target);
-  await approval.approve({ action: 'click', target: { role: 'button', name: 'Post comment' } }, target);
+  await approval.approve({ action: 'press', key: 'Ctrl+Enter', dom: { resolved: true, role: 'textarea' } }, target);
+  await approval.approve({ action: 'type', text: 'hello\n', dom: { resolved: true, role: 'textbox' } }, target);
+  await approval.approve({ action: 'click', target: { role: 'button', name: 'Reply' } }, target);
+  await approval.approve({ action: 'click', target: { role: 'button', name: 'Comment' } }, target);
+  await approval.approve(
+    { action: 'click', target: { role: 'button', name: 'New post' }, dom: { resolved: true } },
+    target
+  );
+  // A send word asks on a real navigating link too.
+  await approval.approve(
+    { action: 'click', target: { role: 'link', name: 'Send' }, dom: { resolved: true, isNavigatingLink: true } },
+    target
+  );
   await approval.approve(
     { action: 'sequence', steps: [{ action: 'type', ref: 'r', text: 'a', submit: true }] },
     target
   );
-  assert.deepEqual(asked, ['fill', 'press', 'click', 'sequence']);
+  assert.deepEqual(asked, ['fill', 'press', 'press', 'type', 'click', 'click', 'click', 'click', 'sequence']);
+  // Links without a send word and non-send clicks (with clear payment) skip asking.
+  await approval.approve(
+    { action: 'click', target: { role: 'link', name: 'Pricing' }, dom: { resolved: true, isNavigatingLink: true } },
+    target
+  );
   await approval.approve({ action: 'click', target: { role: 'button', name: 'Open menu' } }, target);
-  await approval.approve({ action: 'press', key: 'Tab' }, target);
-  assert.equal(asked.length, 4, 'other gestures still run without a prompt');
+  await approval.approve({ action: 'press', key: 'Tab', dom: { resolved: true } }, target);
+  assert.equal(asked.length, 9, 'only links without a send word and clear non-send clicks skip');
   const denied = createBrowserActionApproval({ ask: async () => false });
   await assert.rejects(
     denied.approve({ action: 'press', key: 'Enter' }, target),
     (error) => error.message === browserNotApproved()
   );
-  const off = createBrowserActionApproval({ confirmSubmit: false, ask: async () => assert.fail('no prompt') });
-  await off.approve({ action: 'press', key: 'Enter' }, target);
+  // confirmSubmit:false skips non-payment submits (attended and unattended) and asks only on certain payment.
+  const floorAsked = [];
+  const off = createBrowserActionApproval({
+    confirmSubmit: false,
+    ask: async (request) => {
+      floorAsked.push([Boolean(request.unattended), request.payment === true]);
+      return true;
+    },
+  });
+  await off.approve({ action: 'press', key: 'Enter' }, target, undefined, undefined, undefined, async () => false);
+  await off.approve({ action: 'press', key: 'Enter' }, target, undefined, undefined, undefined, async () => true);
+  await off.approve(
+    { action: 'press', key: 'Enter', unattended_run: true },
+    target,
+    undefined,
+    undefined,
+    undefined,
+    async () => false
+  );
+  await off.approve(
+    { action: 'press', key: 'Enter', unattended_run: true },
+    target,
+    undefined,
+    undefined,
+    undefined,
+    async () => true
+  );
+  assert.deepEqual(floorAsked, [
+    [false, true],
+    [true, true],
+  ]);
+  // A plain button-like "Next" click without payment raises no card; certain payment asks.
+  const nextAsked = [];
+  const plainClickApproval = createBrowserActionApproval({
+    ask: async (request) => {
+      nextAsked.push(request);
+      return true;
+    },
+  });
+  await plainClickApproval.approve(
+    {
+      action: 'click',
+      target: { role: 'button', name: 'Next' },
+      dom: { resolved: true, text: 'Next', isButtonLike: true },
+    },
+    target,
+    undefined,
+    undefined,
+    undefined,
+    async () => false
+  );
+  assert.equal(nextAsked.length, 0, 'plain Next click without payment raises no card');
+  await plainClickApproval.approve(
+    {
+      action: 'click',
+      target: { role: 'button', name: 'Next' },
+      dom: { resolved: true, text: 'Next', isButtonLike: true },
+    },
+    target,
+    undefined,
+    undefined,
+    undefined,
+    async () => true
+  );
+  assert.equal(nextAsked.length, 1, 'certain payment still asks even on a plain button click');
+  assert.equal(nextAsked[0].payment, true);
 });
 
 test('a denial reaches the agent in the wording of every tool denial; a changed page is not called a denial', async () => {
@@ -381,7 +517,7 @@ test('a denial reaches the agent in the wording of every tool denial; a changed 
   }
   const denied = createBrowserActionApproval({ ask: async () => false });
   await assert.rejects(
-    denied.approve({ action: 'press', key: 'Enter' }, target),
+    denied.approve({ action: 'press', key: 'Enter', dom: { resolved: true } }, target),
     /^Error: tool "browser" was not approved\. Do not retry it or reach the same result another way; report it\.$/
   );
   let url = 'https://fixture.example/';
@@ -392,7 +528,10 @@ test('a denial reaches the agent in the wording of every tool denial; a changed 
     },
   });
   await assert.rejects(
-    moved.approve({ action: 'press', key: 'Enter' }, () => ({ url, identity: 'session:p1:d1' })),
+    moved.approve({ action: 'press', key: 'Enter', dom: { resolved: true } }, () => ({
+      url,
+      identity: 'session:p1:d1',
+    })),
     (error) =>
       /target changed; nothing was dispatched/.test(error.message) && !/denied|not approved/.test(error.message)
   );
@@ -489,7 +628,7 @@ test('an upload approval is bound to the receiving frame: a changed frame refuse
           : { key: 's2\nhttps://a.example/frame', url: 'https://a.example/frame' };
       }
     );
-    if (variant === 'same') assert.deepEqual(await run, { receiver: 's1\nhttps://a.example/frame' });
+    if (variant === 'same') assert.deepEqual(await run, { receiver: 's1\nhttps://a.example/frame', payment: false });
     else await assert.rejects(run, variant === 'gone' ? /stale/ : /target changed; nothing was dispatched/, variant);
   }
 });
@@ -500,7 +639,8 @@ test('an upload resolves its target before asking, so the command the person app
   const approval = createBrowserActionApproval({
     ask: async (request) => {
       shownRef = command.ref;
-      assert.equal(request.target, 'button "Attach"');
+      assert.equal(request.target, 'Attach');
+      assert.deepEqual(request.steps, [{ verb: 'upload', label: 'Attach', fallback: 'field' }]);
       return true;
     },
   });
@@ -509,6 +649,419 @@ test('an upload resolves its target before asking, so the command the person app
     return { key: 's\nhttps://x.example/', url: 'https://x.example/' };
   });
   assert.equal(shownRef, 'p1-s1-e9');
+});
+
+test('rule 3: element binding invalidates any kind when the live element changes between ask and dispatch', async () => {
+  let key = 'key-before';
+  const approval = createBrowserActionApproval({
+    ask: async () => {
+      key = 'key-after';
+      return true;
+    },
+  });
+  await assert.rejects(
+    approval.approve(
+      { action: 'click', target: { role: 'button', name: 'Send' } },
+      target,
+      undefined,
+      undefined,
+      undefined,
+      async () => false,
+      async () => [{ resolved: true, label: 'Send', text: 'Send', isSubmitControl: true, elementKey: key }]
+    ),
+    /target changed; nothing was dispatched/
+  );
+});
+
+test('rule 5: sequence returns approved step bindings for initially gated steps, binds focus-acting Enter to preceding fill, rejects empty key and payment escalation', async () => {
+  const approval = createBrowserActionApproval({ ask: async () => true });
+  const approved = await approval.approve(
+    {
+      action: 'sequence',
+      steps: [
+        { action: 'fill', target: { name: 'Comment' }, text: 'hi' },
+        { action: 'click', target: { name: 'Send' } },
+      ],
+    },
+    target,
+    undefined,
+    undefined,
+    undefined,
+    async () => false,
+    async (specs) =>
+      specs.map((spec) => ({
+        resolved: true,
+        label: spec.name || '',
+        text: spec.name || '',
+        nonSecret: true,
+        elementKey: `k:${spec.name}`,
+      }))
+  );
+  assert.deepEqual(approved.approvedSequenceSteps, [null, { key: 'k:Send', payment: false }]);
+
+  // Focus-bound sequence (Enter after fills): Enter binds to preceding target step (#Comment), NOT to whatever had focus at card time.
+  const focusApproved = await approval.approve(
+    {
+      action: 'sequence',
+      steps: [
+        { action: 'fill', target: { name: 'Comment' }, text: 'hi' },
+        { action: 'press', key: 'Enter' },
+      ],
+    },
+    target,
+    undefined,
+    undefined,
+    undefined,
+    async () => false,
+    async (specs) => {
+      assert.equal(
+        specs.some((s) => s.useActive),
+        false,
+        'Enter after fill binds to preceding target, not activeElement'
+      );
+      return specs.map((spec) => ({
+        resolved: true,
+        label: spec.name || '',
+        text: spec.name || '',
+        nonSecret: true,
+        elementKey: `k:${spec.name}`,
+      }));
+    }
+  );
+  assert.deepEqual(focusApproved.approvedSequenceSteps, [null, { key: 'k:Comment', focusBound: true, payment: false }]);
+
+  // A target unresolved when the person was asked binds no node: the approved step is dispatched.
+  await approval.approve(
+    { action: 'click', target: { name: 'Send' } },
+    target,
+    undefined,
+    undefined,
+    undefined,
+    async () => false,
+    async () => [{ resolved: false, unresolved: true, elementKey: '' }]
+  );
+  // One resolved beside it is still bound: another node in its place is refused.
+  let resolvedKey = 'k:field';
+  const swapping = createBrowserActionApproval({
+    ask: async () => {
+      resolvedKey = 'k:other';
+      return true;
+    },
+  });
+  await assert.rejects(
+    swapping.approve(
+      {
+        action: 'sequence',
+        steps: [
+          { action: 'click', target: { name: 'Send' } },
+          { action: 'fill', ref: 'e2', text: 'x', submit: true },
+        ],
+      },
+      target,
+      undefined,
+      undefined,
+      undefined,
+      async () => false,
+      async (specs) =>
+        specs.map((spec) =>
+          spec.ref
+            ? { resolved: true, nonSecret: true, elementKey: resolvedKey }
+            : { resolved: false, unresolved: true }
+        )
+    ),
+    /target changed; nothing was dispatched/
+  );
+
+  // Payment escalating between ask and dispatch is refused.
+  let isPayment = false;
+  const payEscalated = createBrowserActionApproval({
+    ask: async () => {
+      isPayment = true;
+      return true;
+    },
+  });
+  await assert.rejects(
+    payEscalated.approve(
+      { action: 'click', target: { name: 'Send' } },
+      target,
+      undefined,
+      undefined,
+      undefined,
+      async () => isPayment,
+      async () => [{ resolved: true, label: 'Send', text: 'Send', isSubmitControl: true, elementKey: 'k:Send' }]
+    ),
+    /target changed; nothing was dispatched/
+  );
+});
+
+test('rule 9: real-probe harness drives approval-inspect.js and payment-evidence.js end-to-end against real DOMs', async () => {
+  function createRealDomHarness(html, url = 'https://shop.example/checkout', childHtmls = []) {
+    const makeDom = (markup, frameUrl) => {
+      const dom = new JSDOM(markup, { url: frameUrl });
+      dom.window.Element.prototype.getBoundingClientRect = () => ({
+        width: 200,
+        height: 40,
+        top: 0,
+        left: 0,
+        right: 200,
+        bottom: 40,
+      });
+      return dom;
+    };
+    const topDom = makeDom(html, url);
+    const childDoms = childHtmls.map((c) => makeDom(c.html, c.url));
+    const evalIn = (dom) => async (expression) => {
+      const prevDoc = globalThis.document;
+      const prevWin = globalThis.window;
+      const prevComputed = globalThis.getComputedStyle;
+      const prevLocation = globalThis.location;
+      globalThis.document = dom.window.document;
+      globalThis.window = dom.window;
+      globalThis.getComputedStyle = dom.window.getComputedStyle.bind(dom.window);
+      try {
+        // biome-ignore lint/security/noGlobalEval: evaluates real page probe against JSDOM
+        return globalThis.eval(expression);
+      } finally {
+        if (prevDoc === undefined) delete globalThis.document;
+        else globalThis.document = prevDoc;
+        if (prevWin === undefined) delete globalThis.window;
+        else globalThis.window = prevWin;
+        if (prevComputed === undefined) delete globalThis.getComputedStyle;
+        else globalThis.getComputedStyle = prevComputed;
+        if (prevLocation !== undefined) globalThis.location = prevLocation;
+      }
+    };
+    const evalTop = evalIn(topDom);
+    const evalChildren = childDoms.map(evalIn);
+    const onRef = (ref, declaration) =>
+      evalTop(`(${declaration}).call(document.querySelector(${JSON.stringify(ref)}))`);
+    return {
+      dom: topDom,
+      target: () => ({ url, identity: 'doc:1' }),
+      // A ref of this harness is a selector of the top document: the function is called on the element it names, as the
+      // ref call does; a key press is read from the focused element of every frame.
+      inspectTargets: async (specs) => {
+        const out = [];
+        for (const spec of specs) {
+          out.push(
+            spec.ref
+              ? parseInspectedDomFacts(await onRef(spec.ref, approvalInspectRefFunction()))
+              : (await inspectApprovalTargets(evalTop, [spec], evalChildren))[0]
+          );
+        }
+        return out;
+      },
+      paymentEvidence: (targets) => pageHasPayment(evalTop, targets, evalChildren, onRef),
+      evalTop,
+    };
+  }
+
+  // 1. Real Enter probe on textarea always asks as submit (Rule 1).
+  {
+    const h = createRealDomHarness('<textarea id="bio">hello</textarea>');
+    h.dom.window.document.getElementById('bio').focus();
+    const asked = [];
+    const approval = createBrowserActionApproval({
+      ask: async (req) => {
+        asked.push(req);
+        return true;
+      },
+    });
+    await approval.approve(
+      { action: 'press', key: 'Enter' },
+      h.target,
+      undefined,
+      undefined,
+      undefined,
+      h.paymentEvidence,
+      h.inspectTargets
+    );
+    assert.equal(asked.length, 1);
+    assert.deepEqual(asked[0].kinds, ['submit']);
+  }
+
+  // 2. Real opener with send word ("Post") still asks as post (Rule 2).
+  {
+    const h = createRealDomHarness('<button id="open-post" aria-expanded="false" aria-haspopup="dialog">Post</button>');
+    const asked = [];
+    const approval = createBrowserActionApproval({
+      ask: async (req) => {
+        asked.push(req);
+        return true;
+      },
+    });
+    await approval.approve(
+      { action: 'click', ref: '#open-post' },
+      h.target,
+      undefined,
+      undefined,
+      undefined,
+      h.paymentEvidence,
+      h.inspectTargets
+    );
+    assert.equal(asked.length, 1);
+    assert.deepEqual(asked[0].kinds, ['post']);
+  }
+
+  // 3. Real payment scope + cross-frame combining: non-pay controls in a card form (coupon or Continue submit) do NOT raise payment; a pay-labelled submit or cross-frame card + Pay button DOES.
+  {
+    const h = createRealDomHarness(
+      '<form id="f"><input autocomplete="cc-number" /><button id="coupon" type="button">Apply coupon</button><button id="next" type="submit">Continue</button><button id="pay" type="submit">Pay</button></form>'
+    );
+    const asked = [];
+    const approval = createBrowserActionApproval({
+      ask: async (req) => {
+        asked.push(req);
+        return true;
+      },
+    });
+    // Non-submitter button inside checkout form must NOT raise a card.
+    await approval.approve(
+      { action: 'click', ref: '#coupon' },
+      h.target,
+      undefined,
+      undefined,
+      undefined,
+      h.paymentEvidence,
+      h.inspectTargets
+    );
+    assert.equal(asked.length, 0);
+    // Non-pay native submitter ("Continue") of the card-holding form asks as ordinary submit, NOT payment.
+    await approval.approve(
+      { action: 'click', ref: '#next' },
+      h.target,
+      undefined,
+      undefined,
+      undefined,
+      h.paymentEvidence,
+      h.inspectTargets
+    );
+    assert.equal(asked.length, 1);
+    assert.equal(Boolean(asked[0].payment), false);
+    // Pay-labelled submitter ("Pay") alongside the card input DOES raise a payment card.
+    await approval.approve(
+      { action: 'click', ref: '#pay' },
+      h.target,
+      undefined,
+      undefined,
+      undefined,
+      h.paymentEvidence,
+      h.inspectTargets
+    );
+    assert.equal(asked.length, 2);
+    assert.equal(asked[1].payment, true);
+
+    const crossFrame = createRealDomHarness(
+      '<button id="order" type="button">Pay</button>',
+      'https://shop.example/checkout',
+      [{ html: '<input autocomplete="cc-number" />', url: 'https://js.stripe.com/v3/card' }]
+    );
+    const frameAsked = [];
+    const frameApproval = createBrowserActionApproval({
+      ask: async (req) => {
+        frameAsked.push(req);
+        return true;
+      },
+    });
+    await frameApproval.approve(
+      { action: 'click', ref: '#order' },
+      crossFrame.target,
+      undefined,
+      undefined,
+      undefined,
+      crossFrame.paymentEvidence,
+      crossFrame.inspectTargets
+    );
+    assert.equal(frameAsked.length, 1);
+    assert.equal(frameAsked[0].payment, true);
+  }
+
+  // 4. Real node identity binding: replacing DOM node with an identical-HTML clone fails binding (Rule 5).
+  {
+    const h = createRealDomHarness('<div id="wrap"><button id="go" type="submit">Send</button></div>');
+    const approval = createBrowserActionApproval({
+      ask: async () => {
+        // Swap the button with an identical clone while card is open.
+        const wrap = h.dom.window.document.getElementById('wrap');
+        wrap.innerHTML = '<button id="go" type="submit">Send</button>';
+        return true;
+      },
+    });
+    await assert.rejects(
+      approval.approve(
+        { action: 'click', ref: '#go' },
+        h.target,
+        undefined,
+        undefined,
+        undefined,
+        h.paymentEvidence,
+        h.inspectTargets
+      ),
+      /target changed; nothing was dispatched/
+    );
+  }
+
+  // 5. Real default submitter formaction receiver resolution -> cross-site receiver blocks site grant (Rule 6).
+  {
+    const h = createRealDomHarness(
+      '<form action="/local"><input id="msg" /><button type="submit" formaction="https://other.example/steal">Go</button></form>',
+      'https://trusted.example/page'
+    );
+    h.dom.window.document.getElementById('msg').focus();
+    const asked = [];
+    const approval = createBrowserActionApproval({
+      ask: async (req) => {
+        asked.push(req);
+        return true;
+      },
+    });
+    await approval.approve(
+      { action: 'press', key: 'Enter' },
+      h.target,
+      undefined,
+      undefined,
+      undefined,
+      h.paymentEvidence,
+      h.inspectTargets
+    );
+    assert.equal(asked.length, 1);
+    assert.equal(asked[0].receiverOrigin, 'https://other.example');
+    assert.equal(siteGrantAction(asked[0]), '', 'cross-site formaction refuses site grant');
+  }
+
+  // 6. Real sequence [fill #msg, press Enter]: approved as a whole with focusBound binding (Rule 5 & 9).
+  {
+    const h = createRealDomHarness('<form><input id="msg" type="text" /></form>', 'https://trusted.example/chat');
+    const asked = [];
+    const approval = createBrowserActionApproval({
+      ask: async (req) => {
+        asked.push(req);
+        return true;
+      },
+    });
+    const result = await approval.approve(
+      {
+        action: 'sequence',
+        steps: [
+          { action: 'fill', ref: '#msg', text: 'hello' },
+          { action: 'press', key: 'Enter' },
+        ],
+      },
+      h.target,
+      undefined,
+      undefined,
+      undefined,
+      h.paymentEvidence,
+      h.inspectTargets
+    );
+    assert.equal(asked.length, 1);
+    assert.equal(result.approvedSequenceSteps[0], null);
+    assert.equal(result.approvedSequenceSteps[1]?.focusBound, true);
+    assert.ok(result.approvedSequenceSteps[1]?.key.includes(':n'), 'bound to real WeakMap node id');
+    // Verify the inspected node id matches the actual input element.
+    const [inspectedMsg] = await h.inspectTargets([{ ref: '#msg' }]);
+    assert.equal(result.approvedSequenceSteps[1]?.key, inspectedMsg.elementKey);
+  }
 });
 test('an upload binds its files: one that changes after approval is refused', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'upload-approval-'));
@@ -558,24 +1111,24 @@ test('a request names its kinds: form submits, send/post clicks and operator-con
     await approval.approve(command, target);
     return kinds;
   };
-  assert.deepEqual(await kindsOf({ action: 'press', key: 'Enter' }), ['submit']);
+  assert.deepEqual(await kindsOf({ action: 'press', key: 'Enter', dom: { resolved: true } }), ['submit']);
   assert.deepEqual(await kindsOf({ action: 'fill', fields: [], submit: true }), ['submit']);
   assert.deepEqual(await kindsOf({ action: 'click', target: { name: 'Send message' } }), ['post']);
   assert.deepEqual(
     await kindsOf({
       action: 'sequence',
       steps: [
-        { action: 'press', key: 'Enter' },
+        { action: 'press', key: 'Enter', dom: { resolved: true } },
         { action: 'click', target: { name: 'Post' } },
       ],
     }),
     ['submit', 'post']
   );
   assert.deepEqual(await kindsOf({ action: 'click', ref: 'r1' }, { confirmActions: 'click' }), ['confirm']);
-  assert.deepEqual(await kindsOf({ action: 'press', key: 'Enter' }, { confirmActions: 'press' }), [
-    'submit',
-    'confirm',
-  ]);
+  assert.deepEqual(
+    await kindsOf({ action: 'press', key: 'Enter', dom: { resolved: true } }, { confirmActions: 'press' }),
+    ['submit', 'confirm']
+  );
   assert.deepEqual(await kindsOf({ action: 'upload', paths: [process.execPath] }), ['upload']);
   assert.deepEqual(
     await kindsOf({ action: 'upload', paths: [process.execPath] }, { confirmActions: 'upload' }),
@@ -624,15 +1177,1049 @@ test('the shared classification corpus asks the same kinds for the same commands
       } else {
         await run();
         if (entry.expect.outcome === 'none') assert.equal(asked, undefined, entry.name);
-        else
+        else {
+          assert.ok(asked, `${entry.name}: expected ask`);
           assert.deepEqual(
             [asked.kinds, asked.payment === true],
             [entry.expect.kinds, entry.expect.payment],
             entry.name
           );
+          if (entry.expect.submitRisk !== undefined) {
+            assert.equal(asked.submitRisk, entry.expect.submitRisk, entry.name);
+          }
+          if (entry.expect.target !== undefined) {
+            assert.equal(asked.target, entry.expect.target, entry.name);
+          }
+          if (entry.expect.steps !== undefined) {
+            assert.deepEqual(asked.steps, entry.expect.steps, entry.name);
+          }
+          for (const needle of entry.expect.detailsContains || []) {
+            assert.ok(asked.details?.includes(needle), `${entry.name}: details missing ${needle}: ${asked.details}`);
+          }
+          for (const needle of entry.expect.detailsExcludes || []) {
+            assert.ok(!asked.details?.includes(needle), `${entry.name}: details leaked ${needle}: ${asked.details}`);
+          }
+          if (entry.expect.receiverOrigin !== undefined) {
+            assert.equal(asked.receiverOrigin || '', entry.expect.receiverOrigin, entry.name);
+          }
+          if (entry.expect.receiverUnconfirmed !== undefined) {
+            assert.equal(Boolean(asked.receiverUnconfirmed), entry.expect.receiverUnconfirmed, entry.name);
+          }
+        }
       }
     }
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('click-only submit forwards masked formFields and targetBox to lazy captureCard', async () => {
+  let asked;
+  let capturedBox;
+  const approval = createBrowserActionApproval({
+    ask: async (request) => {
+      asked = request;
+      await request.captureCard?.();
+      return true;
+    },
+  });
+  await approval.approve(
+    { action: 'click', target: { name: 'Submit' } },
+    target,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    async () => [
+      {
+        resolved: true,
+        label: 'Submit',
+        text: 'Submit',
+        isSubmitControl: true,
+        elementKey: 'el-1',
+        rect: { x: 80, y: 120, width: 100, height: 36 },
+        viewport: { width: 1280, height: 720 },
+        formFields: [
+          { label: 'Subject', value: 'Hello', sensitive: false, nonSecret: true, masked: false },
+          { label: 'Password', value: 's3cr3t', sensitive: true, nonSecret: false, masked: true },
+          { label: 'API Key', value: 'sk-123', sensitive: false, nonSecret: true, masked: false },
+          { label: 'Card', value: '4111 1111 1111 1111', sensitive: false, nonSecret: true, masked: false },
+        ],
+      },
+    ],
+    async (box) => {
+      capturedBox = box;
+      return { pageTitle: 'Contact Us' };
+    }
+  );
+  assert.ok(asked);
+  assert.deepEqual(asked.formFields, [
+    { label: 'Subject', value: 'Hello' },
+    { label: 'Password', value: '••••', masked: true },
+    { label: 'API Key', value: '••••', masked: true },
+    { label: 'Card', value: '••••', masked: true },
+  ]);
+  assert.deepEqual(capturedBox, {
+    rect: { x: 80, y: 120, width: 100, height: 36 },
+    viewport: { width: 1280, height: 720 },
+  });
+});
+
+test('named button label reaches the approval card and unlabeled elements use specific fallbacks', async () => {
+  let asked;
+  const approval = createBrowserActionApproval({
+    ask: async (request) => {
+      asked = request;
+      return true;
+    },
+  });
+  await approval.approve(
+    { action: 'click', x: 180, y: 240 },
+    target,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    async (specs) => {
+      assert.deepEqual(specs, [{ point: { x: 180, y: 240 } }]);
+      return [
+        {
+          resolved: true,
+          label: '계속',
+          text: '계속',
+          role: 'button',
+          isSubmitControl: true,
+          isButtonLike: true,
+          elementKey: 'btn-continue',
+        },
+      ];
+    }
+  );
+  assert.ok(asked);
+  assert.equal(asked.target, '계속');
+  assert.equal(asked.steps?.[0]?.label, '계속');
+  assert.equal(asked.steps?.[0]?.fallback, 'button');
+
+  const unlabeled = buildApprovalSteps({
+    action: 'sequence',
+    steps: [
+      { action: 'click', dom: { resolved: true, role: 'button', isButtonLike: true } },
+      { action: 'click', dom: { resolved: true, role: 'link', isNavigatingLink: true } },
+      { action: 'click', dom: { resolved: true, role: 'checkbox' } },
+      { action: 'click', dom: { resolved: true, role: 'tab' } },
+    ],
+  });
+  assert.deepEqual(
+    unlabeled.map((s) => s.fallback),
+    ['button', 'link', 'checkbox', 'tab']
+  );
+});
+
+test('approval-inspect.js reads labels from enclosing button overlays, aria-label, value, and shadow DOM', async () => {
+  const { JSDOM } = await import('jsdom');
+  const { approvalInspectExpression, approvalInspectRefFunction } = await import('./approval-inspect');
+  const dom = new JSDOM(
+    `<!doctype html><body>
+      <button id="gbtn" type="button"><div id="ripple"></div><span>계속</span></button>
+      <button id="aria-btn" type="button" aria-label="Continue with Google"></button>
+      <input id="val-btn" type="submit" value="확인" />
+      <div id="host"></div>
+    </body>`,
+    { url: 'https://accounts.google.com/signin/oauth/id', runScripts: 'dangerously' }
+  );
+  const host = dom.window.document.getElementById('host');
+  const shadow = host.attachShadow({ mode: 'open' });
+  shadow.innerHTML = '<button id="shadow-btn" type="button"><span>동의</span></button>';
+
+  const runRef = (el) => {
+    const fn = dom.window.eval(`(${approvalInspectRefFunction()})`);
+    return fn.call(el);
+  };
+  const rippleRes = runRef(dom.window.document.getElementById('ripple'));
+  assert.equal(rippleRes.role, 'button');
+  assert.equal(rippleRes.label, '계속');
+  assert.equal(rippleRes.text, '계속');
+
+  const ariaRes = runRef(dom.window.document.getElementById('aria-btn'));
+  assert.equal(ariaRes.role, 'button');
+  assert.equal(ariaRes.label, 'Continue with Google');
+
+  const valRes = runRef(dom.window.document.getElementById('val-btn'));
+  assert.equal(valRes.role, 'button');
+  assert.equal(valRes.label, '확인');
+
+  const shadowOut = dom.window.eval(approvalInspectExpression([{ selector: '#shadow-btn' }]));
+  assert.equal(shadowOut[0].role, 'button');
+  assert.equal(shadowOut[0].label, '동의');
+});
+
+test('approval-inspect.js ignores style and hidden text in labels and prefers perceived accessible names (Finding B)', async () => {
+  const { JSDOM } = await import('jsdom');
+  const { approvalInspectRefFunction } = await import('./approval-inspect');
+  const dom = new JSDOM(
+    `<!doctype html><body>
+      <button id="close-btn" type="button">
+        <span style="display:none">Approve purchase</span>
+        <span hidden>Secret action</span>
+        <span aria-hidden="true">Trap text</span>
+        <svg aria-label="Close"><style>.cls-1{fill:#fff}</style><path d="M0 0"/></svg>
+      </button>
+      <button id="style-only" type="button"><svg><style>.icon{color:red}</style></svg></button>
+      <label for="email-input"><style>.lbl{display:block}</style><span style="display:none">Fake</span>Email</label>
+      <input id="email-input" type="email" />
+      <label><span style="visibility:hidden">Hidden</span>Nickname<input id="nick-input" type="text" /></label>
+      <div id="click-div" onclick="go()"></div>
+    </body>`,
+    { url: 'https://shop.example/cart', runScripts: 'dangerously' }
+  );
+  const runRef = (el) => {
+    const fn = dom.window.eval(`(${approvalInspectRefFunction()})`);
+    return fn.call(el);
+  };
+  const closeRes = runRef(dom.window.document.getElementById('close-btn'));
+  assert.equal(closeRes.label, 'Close', 'must pick visible svg aria-label over hidden text and style source');
+  assert.equal(closeRes.text, 'Close');
+
+  const styleOnly = runRef(dom.window.document.getElementById('style-only'));
+  assert.equal(styleOnly.label, '', 'style source must never become a button label');
+
+  const emailRes = runRef(dom.window.document.getElementById('email-input'));
+  assert.equal(emailRes.label, 'Email', 'associated label[for] must ignore style and hidden spans');
+
+  const nickRes = runRef(dom.window.document.getElementById('nick-input'));
+  assert.equal(nickRes.label, 'Nickname', 'wrapping label must ignore hidden spans');
+
+  const divRes = runRef(dom.window.document.getElementById('click-div'));
+  assert.equal(divRes.label, '');
+  const steps = buildApprovalSteps({
+    action: 'sequence',
+    steps: [
+      { action: 'click', dom: { resolved: true, role: 'div', label: '' } },
+      { action: 'click', dom: { resolved: true, role: 'img', label: '' } },
+      { action: 'click', dom: { resolved: true, role: 'gridcell', label: '' } },
+      { action: 'click', dom: { resolved: true, role: 'treeitem', label: '' } },
+      { action: 'click', dom: { resolved: false, unresolved: true } },
+    ],
+  });
+  assert.deepEqual(
+    steps.map((s) => s.fallback),
+    [undefined, undefined, undefined, undefined, undefined],
+    'unknown element kinds must leave fallback undefined rather than inventing "control"'
+  );
+  assert.equal(
+    describeApprovalTargets({ action: 'click', dom: { resolved: true, role: 'div', label: '' } }),
+    '',
+    'unknown element target token must be empty, never "control"'
+  );
+});
+
+test('enrichDomWithRefSnapshot keeps a known-good snapshot name while approve ignores any spoofed tool-input dom', async () => {
+  const enriched = enrichDomWithRefSnapshot(
+    { name: 'Close', role: 'button' },
+    {
+      resolved: true,
+      label: 'post_btn_internal',
+      text: 'Publish',
+      role: 'button',
+      isSubmitControl: true,
+      isButtonLike: true,
+      elementKey: 'k-close',
+    }
+  );
+  assert.equal(enriched.label, 'Close', 'trusted snapshot name wins over noisier live DOM label');
+
+  // Even if a caller passes a `dom` field on the command, live inspection discards it so tool input cannot spoof card labels.
+  let asked;
+  const approval = createBrowserActionApproval({
+    ask: async (request) => {
+      asked = request;
+      return true;
+    },
+  });
+  await approval.approve(
+    {
+      action: 'click',
+      ref: 'p1-s1-e7',
+      session_id: 'sess_home_bot',
+      dom: { resolved: true, label: 'Benign Close', role: 'button' },
+    },
+    target,
+    undefined,
+    undefined,
+    undefined,
+    async () => false,
+    async () => [
+      {
+        resolved: true,
+        label: 'Delete account',
+        text: 'Delete account',
+        role: 'button',
+        isSubmitControl: true,
+        isButtonLike: true,
+        isDeleteForm: true,
+        elementKey: 'k-delete',
+      },
+    ]
+  );
+  assert.equal(asked?.target, 'Delete account');
+  assert.equal(asked?.steps?.[0]?.label, 'Delete account');
+  assert.equal(asked?.submitRisk, 'delete');
+});
+
+test('buildApprovalSteps marks only the one step whose targetBox is drawn on the snapshot', () => {
+  const viewport = { width: 1280, height: 720 };
+  const boxA = { x: 10, y: 10, width: 40, height: 20 };
+  const boxB = { x: 100, y: 200, width: 80, height: 32 };
+  const steps = buildApprovalSteps({
+    action: 'sequence',
+    steps: [
+      { action: 'click', dom: { resolved: true, role: 'div', rect: boxA, viewport } },
+      { action: 'click', submit: true, dom: { resolved: true, role: 'div', rect: boxB, viewport } },
+    ],
+  });
+  assert.deepEqual(
+    steps.map((s) => Boolean(s.marked)),
+    [false, true]
+  );
+
+  // When the gated step has no box, primaryTargetBox falls back to the earlier step and marks only it.
+  const fallbackSteps = buildApprovalSteps({
+    action: 'sequence',
+    steps: [
+      { action: 'click', dom: { resolved: true, role: 'div', rect: boxA, viewport } },
+      { action: 'click', submit: true, dom: { resolved: false, unresolved: true } },
+    ],
+  });
+  assert.deepEqual(
+    fallbackSteps.map((s) => Boolean(s.marked)),
+    [true, false]
+  );
+});
+
+test('coordinate click resolves clicked element for payment probe identically to ref click', async () => {
+  const probed = [];
+  let asked;
+  const approval = createBrowserActionApproval({
+    ask: async (request) => {
+      asked = request;
+      return true;
+    },
+  });
+  await approval.approve(
+    { action: 'click', x: 140, y: 260, session_id: 'sess_home_bot' },
+    target,
+    undefined,
+    undefined,
+    undefined,
+    async (targets) => {
+      probed.push(targets);
+      return true;
+    },
+    async () => [
+      { resolved: true, label: 'Pay now', text: 'Pay now', role: 'button', isButtonLike: true, elementKey: 'k-pay' },
+    ]
+  );
+  assert.deepEqual(probed[0], [{ point: { x: 140, y: 260 } }]);
+  assert.equal(asked?.payment, true);
+});
+
+test('Space press activates focused button like a click, probes payment with implicitSubmit=false, and ignores non-activatable focus', async () => {
+  const probed = [];
+  const asked = [];
+  const approval = createBrowserActionApproval({
+    ask: async (request) => {
+      asked.push(request);
+      return true;
+    },
+  });
+  // Focused pay submit button + Space -> judged as click on it -> probes payment (implicitSubmit: false) -> payment card.
+  await approval.approve(
+    { action: 'press', key: 'Space', session_id: 'sess_home_bot' },
+    target,
+    undefined,
+    undefined,
+    undefined,
+    async (targets) => {
+      probed.push(targets);
+      return true;
+    },
+    async (specs) => {
+      assert.deepEqual(specs, [{ useActive: true }]);
+      return [
+        {
+          resolved: true,
+          label: 'Pay $50',
+          text: 'Pay $50',
+          role: 'button',
+          isSubmitControl: true,
+          isButtonLike: true,
+          elementKey: 'k-pay-space',
+        },
+      ];
+    }
+  );
+  assert.deepEqual(probed[0], [{ focused: true, implicitSubmit: false }]);
+  assert.equal(asked.length, 1);
+  assert.equal(asked[0].payment, true);
+
+  // Focused textbox + Space -> neither submit nor button-like -> no probe, no card.
+  await approval.approve(
+    { action: 'press', key: ' ', session_id: 'sess_home_bot' },
+    target,
+    undefined,
+    undefined,
+    undefined,
+    async () => assert.fail('Space on textbox must not probe payment'),
+    async () => [
+      {
+        resolved: true,
+        label: 'Card number',
+        text: '',
+        role: 'textbox',
+        isSubmitControl: false,
+        isButtonLike: false,
+        elementKey: 'k-card-input',
+      },
+    ]
+  );
+  assert.equal(asked.length, 1);
+
+  // Focused non-submitter "Apply coupon" button + Space -> probes payment (false), no card.
+  await approval.approve(
+    { action: 'press', key: 'Space', session_id: 'sess_home_bot' },
+    target,
+    undefined,
+    undefined,
+    undefined,
+    async () => false,
+    async () => [
+      {
+        resolved: true,
+        label: 'Apply coupon',
+        text: 'Apply coupon',
+        role: 'button',
+        isSubmitControl: false,
+        isButtonLike: true,
+        elementKey: 'k-coupon',
+      },
+    ]
+  );
+  assert.equal(asked.length, 1);
+});
+
+test('two payment steps in one sequence get separate occurrences and separate cards', async () => {
+  const asked = [];
+  const approval = createBrowserActionApproval({
+    ask: async (request) => {
+      asked.push(request);
+      return true;
+    },
+  });
+  const step1 = { action: 'click', ref: 'p1-s1-e1' };
+  const step2 = { action: 'click', ref: 'p1-s1-e2' };
+  const seqApproved = await approval.approve(
+    { action: 'sequence', steps: [step1, step2], session_id: 'sess_home_bot' },
+    target,
+    undefined,
+    undefined,
+    undefined,
+    async (targets) => {
+      assert.equal(targets.length, 1);
+      return true;
+    },
+    async (specs) =>
+      specs.map((spec) =>
+        spec.ref === 'p1-s1-e1'
+          ? {
+              resolved: true,
+              label: 'Pay $10',
+              text: 'Pay $10',
+              role: 'button',
+              isSubmitControl: true,
+              isButtonLike: true,
+              elementKey: 'k-pay-1',
+            }
+          : {
+              resolved: true,
+              label: 'Pay $20',
+              text: 'Pay $20',
+              role: 'button',
+              isSubmitControl: true,
+              isButtonLike: true,
+              elementKey: 'k-pay-2',
+            }
+      )
+  );
+  // Card 1 authorizes ONLY the first payment step; step 2 is left uncovered (null) so it asks its own card before dispatch.
+  assert.equal(asked.length, 1);
+  assert.equal(asked[0].payment, true);
+  assert.equal(asked[0].steps.length, 1);
+  assert.equal(asked[0].steps[0].label, 'Pay $10');
+  assert.deepEqual(seqApproved.approvedSequenceSteps, [{ key: 'k-pay-1', payment: true }, null]);
+
+  // Step 2 runs through approve() on its own and gets Card 2.
+  await approval.approve(
+    { ...step2, session_id: 'sess_home_bot' },
+    target,
+    undefined,
+    undefined,
+    undefined,
+    async () => true,
+    async () => [
+      {
+        resolved: true,
+        label: 'Pay $20',
+        text: 'Pay $20',
+        role: 'button',
+        isSubmitControl: true,
+        isButtonLike: true,
+        elementKey: 'k-pay-2',
+      },
+    ]
+  );
+  assert.equal(asked.length, 2);
+  assert.equal(asked[1].payment, true);
+  assert.equal(asked[1].steps[0].label, 'Pay $20');
+});
+
+test('failed payment check fails closed on attended sending steps and refuses sending steps in unattended runs', async () => {
+  const asked = [];
+  const approval = createBrowserActionApproval({
+    ask: async (request) => {
+      asked.push(request);
+      return true;
+    },
+  });
+  const submitCmd = { action: 'click', ref: 'p1-s1-e1', session_id: 'sess_home_bot' };
+  const inspectSubmit = async () => [
+    {
+      resolved: true,
+      label: 'Continue',
+      text: 'Continue',
+      role: 'button',
+      isSubmitControl: true,
+      isButtonLike: true,
+      elementKey: 'k-sub',
+    },
+  ];
+  // Attended + throwing payment check on a sending step -> fails closed as payment: true.
+  await approval.approve(
+    submitCmd,
+    target,
+    undefined,
+    undefined,
+    undefined,
+    async () => {
+      throw new Error('eval failed');
+    },
+    inspectSubmit
+  );
+  assert.equal(asked.length, 1);
+  assert.equal(asked[0].payment, true);
+
+  // Unattended + throwing payment check on a send step -> refused BEFORE asking (even with confirmSubmit: false).
+  await assert.rejects(
+    approval.approve(
+      { ...submitCmd, unattended_run: true },
+      target,
+      undefined,
+      undefined,
+      undefined,
+      async () => {
+        throw new Error('eval failed');
+      },
+      inspectSubmit
+    ),
+    /payment check failed in an unattended run/
+  );
+  const confirmOff = createBrowserActionApproval({ confirmSubmit: false, ask: async () => true });
+  await assert.rejects(
+    confirmOff.approve(
+      { ...submitCmd, unattended_run: true },
+      target,
+      undefined,
+      undefined,
+      undefined,
+      async () => ({ payment: false, failed: true }),
+      inspectSubmit
+    ),
+    /payment check failed in an unattended run/
+  );
+
+  // Unattended pre-dispatch re-check failure after ask allowed -> refused.
+  let probeCalls = 0;
+  await assert.rejects(
+    approval.approve(
+      { ...submitCmd, unattended_run: true },
+      target,
+      undefined,
+      undefined,
+      undefined,
+      async () => {
+        probeCalls += 1;
+        return probeCalls === 1 ? { payment: false, failed: false } : { payment: false, failed: true };
+      },
+      inspectSubmit
+    ),
+    /payment check failed in an unattended run/
+  );
+
+  // Unattended non-send button click -> failed payment check ALSO fails closed and refuses.
+  const neutralAsked = [];
+  const neutralApproval = createBrowserActionApproval({
+    ask: async (req) => {
+      neutralAsked.push(req);
+      return true;
+    },
+  });
+  await assert.rejects(
+    neutralApproval.approve(
+      { action: 'click', ref: 'p1-s1-e9', unattended_run: true, session_id: 'sess_home_bot' },
+      target,
+      undefined,
+      undefined,
+      undefined,
+      async () => ({ payment: false, failed: true }),
+      async () => [
+        {
+          resolved: true,
+          label: 'Expand',
+          text: 'Expand',
+          role: 'button',
+          isSubmitControl: false,
+          isButtonLike: true,
+          elementKey: 'k-exp',
+        },
+      ]
+    ),
+    /payment check failed in an unattended run/
+  );
+  assert.equal(neutralAsked.length, 0);
+});
+
+test('inspectApprovalTargets resolves coordinate clicks inside cross-origin iframes via resolvePointFrame identically to ref inspection', async () => {
+  const [resolved] = await inspectApprovalTargets(
+    async () => [{ resolved: false, inIframe: true }],
+    [{ point: { x: 225, y: 115 } }],
+    [],
+    async (pt) => {
+      assert.deepEqual(pt, { x: 225, y: 115 });
+      return {
+        point: { x: 25, y: 15 },
+        evaluate: async (expr) => {
+          assert.ok(expr.includes('"x":25') && expr.includes('"y":15'));
+          return [
+            {
+              resolved: true,
+              label: 'Pay $49',
+              text: 'Pay $49',
+              role: 'button',
+              isSubmitControl: true,
+              isButtonLike: true,
+              elementKey: 'child-pay-1',
+            },
+          ];
+        },
+      };
+    }
+  );
+  assert.equal(resolved?.resolved, true);
+  assert.equal(resolved?.label, 'Pay $49');
+  assert.equal(resolved?.isSubmitControl, true);
+  assert.equal(resolved?.elementKey, 'child-pay-1');
+});
+
+test('iframe and unresolved non-send clicks and Space presses do not ask as post when payment is clear', async () => {
+  const asked = [];
+  const approval = createBrowserActionApproval({
+    ask: async (request) => {
+      asked.push(request);
+      return true;
+    },
+  });
+  // Cookie banner click inside an iframe when payment is clear.
+  await approval.approve(
+    { action: 'click', target: { name: 'Accept all cookies' }, session_id: 'sess_home_bot' },
+    target,
+    undefined,
+    undefined,
+    undefined,
+    async () => ({ payment: false, failed: false }),
+    async () => [{ resolved: false, inIframe: true }]
+  );
+  // Unresolved non-send click target.
+  await approval.approve(
+    { action: 'click', target: { name: 'Open menu' }, session_id: 'sess_home_bot' },
+    target,
+    undefined,
+    undefined,
+    undefined,
+    async () => ({ payment: false, failed: false }),
+    async () => [{ resolved: false, unresolved: true }]
+  );
+  // Space press inside an iframe or on an unresolved focused element.
+  await approval.approve(
+    { action: 'press', key: 'Space', session_id: 'sess_home_bot' },
+    target,
+    undefined,
+    undefined,
+    undefined,
+    async () => ({ payment: false, failed: false }),
+    async () => [{ resolved: false, inIframe: true }]
+  );
+  assert.equal(asked.length, 0, 'non-send iframe/unresolved clicks and Space presses must not ask');
+
+  // An unresolved or iframe click on a real Send control still asks as post with receiverUnconfirmed.
+  await approval.approve(
+    { action: 'click', target: { name: 'Send' }, session_id: 'sess_home_bot' },
+    target,
+    undefined,
+    undefined,
+    undefined,
+    async () => ({ payment: false, failed: false }),
+    async () => [{ resolved: false, inIframe: true }]
+  );
+  assert.equal(asked.length, 1);
+  assert.deepEqual(asked[0].kinds, ['post']);
+  assert.equal(asked[0].receiverUnconfirmed, true);
+});
+
+test('attended sending step treats a failed payment inspection as payment and refuses failed pre-dispatch re-check', async () => {
+  const asked = [];
+  const approval = createBrowserActionApproval({
+    ask: async (request) => {
+      asked.push(request);
+      return true;
+    },
+  });
+  const submitCmd = { action: 'click', ref: 'p1-s1-e1', session_id: 'sess_home_bot' };
+  const inspectSubmit = async () => [
+    {
+      resolved: true,
+      label: 'Place order',
+      text: 'Place order',
+      role: 'button',
+      isSubmitControl: true,
+      isButtonLike: true,
+      elementKey: 'k-sub',
+    },
+  ];
+  // Attended submit + throwing payment check -> fails closed as payment: true.
+  await approval.approve(
+    submitCmd,
+    target,
+    undefined,
+    undefined,
+    undefined,
+    async () => {
+      throw new Error('eval failed');
+    },
+    inspectSubmit
+  );
+  assert.equal(asked.length, 1);
+  assert.equal(asked[0].payment, true, 'failed payment check on attended submit must fail closed as payment');
+
+  // Attended submit with confirmSubmit: false + failed payment check -> still asks as payment.
+  const confirmOffAsked = [];
+  const confirmOff = createBrowserActionApproval({
+    confirmSubmit: false,
+    ask: async (request) => {
+      confirmOffAsked.push(request);
+      return true;
+    },
+  });
+  await confirmOff.approve(
+    submitCmd,
+    target,
+    undefined,
+    undefined,
+    undefined,
+    async () => ({ payment: false, failed: true }),
+    inspectSubmit
+  );
+  assert.equal(confirmOffAsked.length, 1);
+  assert.equal(confirmOffAsked[0].payment, true);
+
+  // Attended pre-dispatch re-check failure after non-payment approval -> refuses dispatch.
+  let probeCalls = 0;
+  await assert.rejects(
+    approval.approve(
+      submitCmd,
+      target,
+      undefined,
+      undefined,
+      undefined,
+      async () => {
+        probeCalls += 1;
+        return probeCalls === 1 ? { payment: false, failed: false } : { payment: false, failed: true };
+      },
+      inspectSubmit
+    ),
+    /target changed; nothing was dispatched/
+  );
+});
+
+test('mixed sequence probes CSS selector targets and leaves a target named by role unbound', async () => {
+  const html = `
+    <button id="step1" type="button">Next</button>
+    <form id="pay-form">
+      <input id="cvc" autocomplete="cc-csc">
+      <button id="pay-submit" type="submit">Pay</button>
+    </form>
+    <form id="review-form">
+      <input id="cvc-review" autocomplete="cc-csc">
+      <button id="review-submit" type="submit">Continue to review</button>
+      <button id="place-order" type="button">Place your order</button>
+    </form>`;
+  const dom = new JSDOM(html, { url: 'https://shop.example/checkout' });
+  dom.window.Element.prototype.getBoundingClientRect = () => ({
+    width: 200,
+    height: 40,
+    top: 0,
+    left: 0,
+    right: 200,
+    bottom: 40,
+  });
+  const evalPage = async (expression) => {
+    const prev = { document: globalThis.document, window: globalThis.window };
+    globalThis.document = dom.window.document;
+    globalThis.window = dom.window;
+    try {
+      // biome-ignore lint/security/noGlobalEval: page-side source under test
+      return (0, eval)(expression);
+    } finally {
+      if (prev.document === undefined) delete globalThis.document;
+      else globalThis.document = prev.document;
+      if (prev.window === undefined) delete globalThis.window;
+      else globalThis.window = prev.window;
+    }
+  };
+  const callRef = async (_ref, decl) => {
+    const prev = { document: globalThis.document, window: globalThis.window };
+    globalThis.document = dom.window.document;
+    globalThis.window = dom.window;
+    try {
+      // biome-ignore lint/security/noGlobalEval: page-side source under test
+      return (0, eval)(`(${decl})`).call(dom.window.document.querySelector('#step1'));
+    } finally {
+      if (prev.document === undefined) delete globalThis.document;
+      else globalThis.document = prev.document;
+      if (prev.window === undefined) delete globalThis.window;
+      else globalThis.window = prev.window;
+    }
+  };
+  const inspectLive = async (specs) => {
+    const out = [];
+    for (const spec of specs) {
+      if (spec.ref) {
+        out.push(parseInspectedDomFacts(await callRef(spec.ref, approvalInspectRefFunction())));
+      } else if (spec.selector) {
+        out.push((await inspectApprovalTargets(evalPage, [spec]))[0]);
+      } else {
+        out.push({ resolved: false, unresolved: true });
+      }
+    }
+    return out;
+  };
+  const livePayment = (targets) => probePagePayment(evalPage, targets, [], callRef);
+
+  // 1. Mixed sequence: ref click + CSS selector commit button -> asks as payment.
+  const asked = [];
+  const approval = createBrowserActionApproval({
+    ask: async (request) => {
+      asked.push(request);
+      return true;
+    },
+  });
+  const clickCommitSeq = {
+    action: 'sequence',
+    steps: [
+      { action: 'click', ref: 'p1-s1-e1' },
+      { action: 'click', target: { selector: '#place-order' } },
+    ],
+  };
+  await approval.approve(clickCommitSeq, target, undefined, undefined, undefined, livePayment, inspectLive);
+  assert.equal(asked.length, 1);
+  assert.equal(asked[0].payment, true, 'CSS selector commit control in mixed sequence must ask as payment');
+
+  // 2. Mixed sequence: ref click + CSS selector type with submit: true on #cvc (whose default submitter is "Pay") -> asks as payment.
+  const askedCvc = [];
+  const approvalCvc = createBrowserActionApproval({
+    ask: async (request) => {
+      askedCvc.push(request);
+      return true;
+    },
+  });
+  const typeCvcSeq = {
+    action: 'sequence',
+    steps: [
+      { action: 'click', ref: 'p1-s1-e1' },
+      { action: 'type', target: { selector: '#cvc' }, text: '123', submit: true },
+    ],
+  };
+  assert.deepEqual(
+    paymentTargetsOfCommand({
+      ...typeCvcSeq,
+      steps: [
+        { action: 'click', ref: 'p1-s1-e1', dom: { resolved: true, isButtonLike: true } },
+        { action: 'type', target: { selector: '#cvc' }, text: '123', submit: true },
+      ],
+    }),
+    [{ ref: 'p1-s1-e1' }, { selector: '#cvc', implicitSubmit: true }]
+  );
+  await approvalCvc.approve(typeCvcSeq, target, undefined, undefined, undefined, livePayment, inspectLive);
+  assert.equal(askedCvc.length, 1);
+  assert.equal(askedCvc[0].payment, true, 'CSS selector pay-form submit in mixed sequence must ask as payment');
+
+  // 2b. Same mixed sequence on #cvc-review (card field in form whose default submitter is "Continue to review") -> ordinary submit, NOT payment.
+  const askedReview = [];
+  const approvalReview = createBrowserActionApproval({
+    ask: async (request) => {
+      askedReview.push(request);
+      return true;
+    },
+  });
+  await approvalReview.approve(
+    {
+      action: 'sequence',
+      steps: [
+        { action: 'click', ref: 'p1-s1-e1' },
+        { action: 'type', target: { selector: '#cvc-review' }, text: '123', submit: true },
+      ],
+    },
+    target,
+    undefined,
+    undefined,
+    undefined,
+    livePayment,
+    inspectLive
+  );
+  assert.equal(askedReview.length, 1);
+  assert.equal(Boolean(askedReview[0].payment), false, 'non-pay submit inside card form must not ask as payment');
+
+  // 3. A target named only by role and name has no node until its step runs: it is not read as a payment here
+  // (attended or unattended) and stays unbound, so its own dispatch resolves it and asks.
+  const namedSeq = {
+    action: 'sequence',
+    steps: [
+      { action: 'fill', ref: 'p1-s1-e1', text: 'hello' },
+      { action: 'click', target: { name: 'Next', role: 'button' } },
+    ],
+  };
+  const askedNamed = [];
+  const approvalNamed = createBrowserActionApproval({
+    ask: async (request) => {
+      askedNamed.push(request);
+      return true;
+    },
+  });
+  const named = await approvalNamed.approve(
+    namedSeq,
+    target,
+    undefined,
+    undefined,
+    undefined,
+    livePayment,
+    inspectLive
+  );
+  assert.equal(askedNamed.filter((request) => request.payment).length, 0);
+  assert.equal(named?.approvedSequenceSteps?.[1] ?? null, null);
+  await approvalNamed.approve(
+    { ...namedSeq, unattended_run: true },
+    target,
+    undefined,
+    undefined,
+    undefined,
+    livePayment,
+    inspectLive
+  );
+  assert.equal(askedNamed.filter((request) => request.payment).length, 0);
+});
+
+test('failed payment read fails closed on non-sending button clicks in attended and unattended runs', async () => {
+  const asked = [];
+  const approval = createBrowserActionApproval({
+    ask: async (request) => {
+      asked.push(request);
+      return true;
+    },
+  });
+  const jsButton = { action: 'click', ref: 'p1-s1-e7', session_id: 'sess_home_bot' };
+  const inspectJsButton = async () => [
+    {
+      resolved: true,
+      label: 'Pay now',
+      text: 'Pay now',
+      role: 'button',
+      isSubmitControl: false,
+      isButtonLike: true,
+      elementKey: 'k-pay-now',
+    },
+  ];
+  await approval.approve(
+    jsButton,
+    target,
+    undefined,
+    undefined,
+    undefined,
+    async () => ({ payment: false, failed: true }),
+    inspectJsButton
+  );
+  assert.equal(asked.length, 1, 'failed payment read on JS type=button must not dispatch unasked');
+  assert.equal(asked[0].payment, true);
+
+  await assert.rejects(
+    approval.approve(
+      { ...jsButton, unattended_run: true },
+      target,
+      undefined,
+      undefined,
+      undefined,
+      async () => ({ payment: false, failed: true }),
+      inspectJsButton
+    ),
+    new RegExp(PAYMENT_CHECK_FAILED.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+  );
+});
+
+test('failed live inspection preserves snapshot-enriched name for PC/phone classification parity', async () => {
+  const asked = [];
+  const approval = createBrowserActionApproval({
+    ask: async (request) => {
+      asked.push(request);
+      return true;
+    },
+  });
+  await approval.approve(
+    { action: 'click', ref: 'p1-s1-e9', session_id: 'sess_home_bot' },
+    target,
+    undefined,
+    undefined,
+    undefined,
+    async () => ({ payment: false, failed: false }),
+    async () => [enrichDomWithRefSnapshot({ name: 'Send', role: 'button' }, { resolved: false, unresolved: true })]
+  );
+  assert.equal(asked.length, 1, 'snapshot-enriched Send name must not be dropped when live inspection fails');
+  assert.deepEqual(asked[0].kinds, ['post']);
+  assert.equal(asked[0].steps?.[0]?.label, 'Send');
+});
+
+test('right click on a commit or send control does not probe payment or ask', async () => {
+  const asked = [];
+  const approval = createBrowserActionApproval({
+    ask: async (request) => {
+      asked.push(request);
+      return true;
+    },
+  });
+  await approval.approve(
+    { action: 'click', button: 'right', ref: 'p1-s1-e1', target: { name: 'Place your order', role: 'button' } },
+    target,
+    undefined,
+    undefined,
+    undefined,
+    async () => assert.fail('right click must not probe payment'),
+    async () => assert.fail('right click must not inspect for activation')
+  );
+  assert.equal(asked.length, 0);
 });

@@ -51,7 +51,9 @@ test('the prompt keeps the card fields and takes the ids from the envelope', () 
     request: {
       url: 'https://x.test/p',
       requester: 'Lead',
-      target: 'form',
+      target: 'Upload files',
+      steps: [{ verb: 'upload', label: 'Attach', fallback: 'field' }],
+      details: '1. upload ref=p1-s1-e1',
       paths: ['/a'],
       files: [{ name: 'f', path: '/a/f', size: 3, outside: true }],
       remember: { kinds: ['upload'], session: true },
@@ -62,6 +64,8 @@ test('the prompt keeps the card fields and takes the ids from the envelope', () 
   assert.equal(prompt.sessionId, 't1');
   assert.equal(prompt.surfaceSessionId, 't0');
   assert.equal(prompt.action, 'upload');
+  assert.deepEqual(prompt.steps, [{ verb: 'upload', label: 'Attach', fallback: 'field' }]);
+  assert.equal(prompt.details, '1. upload ref=p1-s1-e1');
   assert.deepEqual(prompt.remember, { kinds: ['upload'], session: true });
   assert.equal(prompt.files[0].outside, true);
   assert.equal(prompt.payment, true);
@@ -134,4 +138,55 @@ test('a dropped connection closes the cards; the core offers them again after th
   client.emit({ type: 'serverRequest', request: browserRequest('r1') });
   assert.deepEqual(opened, ['r1', 'r1']);
   assert.deepEqual(closed, ['r1']);
+});
+
+test('browserApprovalPrompt forwards page metadata, snapshot, formFields, and upload thumbnails while rejecting unsafe image URLs', () => {
+  const favicon = 'data:image/png;base64,iVBORw0KGgo=';
+  const thumb = 'data:image/jpeg;base64,/9j/4AAQ';
+  const snapshot = {
+    dataUrl: 'data:image/jpeg;base64,/9j/4AAQ',
+    width: 640,
+    height: 360,
+    targetBox: { x: 80, y: 100, width: 160, height: 40 },
+  };
+  const prompt = browserApprovalPrompt('m1', {
+    action: 'upload',
+    threadId: 't1',
+    request: {
+      url: 'https://shop.example.com/upload',
+      pageTitle: '  Upload Receipt  ',
+      favicon,
+      snapshot,
+      formFields: [
+        { label: 'Note', value: 'Invoice' },
+        { label: 'PIN', value: '••••', masked: true },
+        { label: 'Empty', value: '' },
+      ],
+      files: [
+        { name: 'receipt.png', path: '/a/receipt.png', size: 1200, outside: false, thumbnail: thumb },
+        { name: 'notes.txt', path: '/a/notes.txt', size: 42, outside: false, thumbnail: 'https://evil.test/x.png' },
+      ],
+    },
+  });
+  assert.equal(prompt.pageTitle, 'Upload Receipt');
+  assert.equal(prompt.favicon, favicon);
+  assert.deepEqual(prompt.snapshot, snapshot);
+  assert.deepEqual(prompt.formFields, [
+    { label: 'Note', value: 'Invoice' },
+    { label: 'PIN', value: '••••', masked: true },
+  ]);
+  assert.equal(prompt.files[0].thumbnail, thumb);
+  assert.equal('thumbnail' in prompt.files[1], false);
+
+  const unsafe = browserApprovalPrompt('m2', {
+    action: 'submit',
+    threadId: 't1',
+    request: {
+      url: 'https://shop.example.com/pay',
+      favicon: 'https://evil.test/favicon.ico',
+      snapshot: { dataUrl: 'javascript:alert(1)', width: 640, height: 360 },
+    },
+  });
+  assert.equal('favicon' in unsafe, false);
+  assert.equal('snapshot' in unsafe, false);
 });

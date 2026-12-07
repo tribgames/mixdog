@@ -76,6 +76,7 @@ export const UtilityDock = memo(function UtilityDock({
   onOpenFileAt,
   activeFileKey = '',
   onRenameProjectEntry,
+  onMoveProjectEntry,
   sessions = [],
   sessionsReady = true,
   selectedSessionId = '',
@@ -120,6 +121,8 @@ export const UtilityDock = memo(function UtilityDock({
   activeFileKey?: string;
   /** Explorer rename that keeps the workspace's open tabs attached. */
   onRenameProjectEntry?(projectPath: string, relPath: string, newName: string): Promise<void>;
+  /** Explorer move that keeps the workspace's open tabs attached. */
+  onMoveProjectEntry?(projectPath: string, relPath: string, targetDirRel: string): Promise<void>;
   onOpenLeadSession?(sessionId: string): void;
   onOpenAgentSession?(sessionId: string, title: string, ownerSessionId: string, replaceKey?: string): void;
   /** A sub-agent row of the Agents pane: its conversation beside the chat. */
@@ -269,6 +272,7 @@ export const UtilityDock = memo(function UtilityDock({
                 onOpenFile={onOpenFile}
                 onOpenFileAt={onOpenFileAt}
                 onRenameEntry={onRenameProjectEntry}
+                onMoveEntry={onMoveProjectEntry}
                 headerActionSlot={showTitle && paneActive('search') ? headerActionSlot : null}
               />
             </DockPane>

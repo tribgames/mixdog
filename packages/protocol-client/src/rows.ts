@@ -434,6 +434,7 @@ function turnEndRow(item: Obj, m: Obj): Obj {
     ...present('messageId', m.messageId),
     ...(isObj(item.quota) ? { quota: item.quota as Json } : {}),
     ...(isObj(item.errorKind) ? { errorKind: item.errorKind as Json } : {}),
+    ...(isObj(item.changes) ? { changes: item.changes as Json } : {}),
   };
 }
 
@@ -537,14 +538,15 @@ function toolRow(
   // `attachRestoredToolResult` -> `assignUiDiffFromMessage`: the result message's diff is the card's.
   Object.assign(row, node.stringUiDiffPatch(run.uiDiff), toolMetaField(run.toolMeta ?? ext.toolMeta));
   if (typeof run.rawResult === 'string') row.rawResult = run.rawResult;
-  // A cancel/crash body is not a red failure (restore.mjs): it shows the Cancelled tone.
-  const cancelled = node.toolResultTerminalStatus(result) === 'cancelled';
-  const { isCallError, isExitError } = cancelled
-    ? { isCallError: false, isExitError: false }
-    : node.toolCallOutcome(
-        { isError: failed || stopped || ext.isError === true || run.isError === true, toolName: name },
-        result
-      );
+  // A cancel/crash body is not a red failure (restore.mjs): it shows its own non-error tone.
+  const terminal = node.toolResultTerminalStatus(result);
+  const { isCallError, isExitError } =
+    terminal === 'cancelled' || terminal === 'outcome-unknown'
+      ? { isCallError: false, isExitError: false }
+      : node.toolCallOutcome(
+          { isError: failed || stopped || ext.isError === true || run.isError === true, toolName: name },
+          result
+        );
   row.isError = isCallError;
   row.errorCount = isCallError ? 1 : 0;
   row.callErrorCount = isCallError ? 1 : 0;

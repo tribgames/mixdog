@@ -20,8 +20,8 @@ const { dom } = installTestDom(null, {
   ],
 });
 window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
-window.requestAnimationFrame = (callback) => window.setTimeout(callback, 0);
-window.cancelAnimationFrame = (handle) => window.clearTimeout(handle);
+window.requestAnimationFrame = (callback) => setImmediate(() => callback(performance.now()));
+window.cancelAnimationFrame = (handle) => clearImmediate(handle);
 globalThis.ResizeObserver = class {
   observe() {}
   unobserve() {}
@@ -158,7 +158,11 @@ function studioApi(calls = []) {
   };
 }
 
-const settle = (ms = 25) => new Promise((resolve) => setTimeout(resolve, ms));
+const settle = async () => {
+  for (let round = 0; round < 6; round += 1) {
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+};
 
 async function mount(element) {
   const host = document.createElement('main');

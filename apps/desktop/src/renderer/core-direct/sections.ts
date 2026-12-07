@@ -39,6 +39,9 @@ export function createSectionsApi(ctx: DirectContext): Pick<DesktopApi, 'section
     loginFeedLost(flowId) {
       for (const listener of [...lostListeners]) listener({ flowId });
     },
+    fsWatchLost(watchId) {
+      for (const listener of [...fsListeners]) listener({ watchId, changedPaths: [], kind: 'lost' });
+    },
   };
   connection.attach(window);
 

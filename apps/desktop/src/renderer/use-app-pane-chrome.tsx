@@ -3,7 +3,8 @@ import type { Dispatch, MutableRefObject, ReactNode, SetStateAction } from 'reac
 import type { DesktopSessionSummary } from '../shared/contract';
 import { displaySessionTitle, sessionDisplayTitle } from './session-display-title';
 import { WorkspaceTabStrip, type NavigationSelection, type WorkspaceSelection, type WorkspaceTab } from './navigation';
-import type { PaneLeaf } from './pane-layout';
+import { paneActiveSelection, type PaneLeaf } from './pane-layout';
+import { useSessionTabMode } from './session-tab-mode';
 import type { usePaneWorkspace } from './pane-workspace-state';
 import { t } from './i18n';
 import { browserTabTitle, displayProject, navigationKey } from './text-format';
@@ -37,6 +38,7 @@ export function useAppPaneChrome({
   closeTab,
   pinPaneTab,
   renameSession,
+  favoriteSession,
   stripTrailing,
   lastSessionStorageKey,
 }: {
@@ -58,6 +60,7 @@ export function useAppPaneChrome({
   closeTab(leafId: string, tab: WorkspaceTab): void;
   pinPaneTab(leafId: string, key: string): void;
   renameSession(sessionId: string, title: string): Promise<void>;
+  favoriteSession?(sessionId: string, favorite: boolean): Promise<void>;
   /** Right-edge strip controls per leaf (desktop status island). */
   stripTrailing?(leaf: PaneLeaf): ReactNode;
   lastSessionStorageKey: string;
@@ -67,6 +70,7 @@ export function useAppPaneChrome({
   const homeTabOpen = tabs.some((tab) => tab.selection.kind === 'session' && isAgentHomeSessionId(tab.selection.id));
   const { values: homeAgents } = useSidebarReferences(window.mixdogDesktop, HOME_TITLE_REFERENCE_KEYS, homeTabOpen);
   const studioTitle = useStudioBoardTitle();
+  const single = useSessionTabMode() === 'single';
   const selectionTitle = (selection: WorkspaceSelection): string => {
     switch (selection.kind) {
       case 'session': {
@@ -138,6 +142,18 @@ export function useAppPaneChrome({
     }
   };
 
+  /** The pane leaves the split; its tabs wait behind the neighbor's, and when
+   *  it had focus the app follows the pane that takes it. */
+  const closePane = (leafId: string) => {
+    const wasFocused = paneWorkspace.now().focusedLeafId === leafId;
+    paneWorkspace.closePaneKeepingTabs(leafId);
+    if (!wasFocused) return;
+    const { leaves, focusedLeafId } = paneWorkspace.now();
+    const focused = leaves.find((entry) => entry.id === focusedLeafId);
+    const selection = focused ? paneActiveSelection(focused) : null;
+    if (selection) activatePaneSurface(selection);
+  };
+
   const paneStripFor = (leaf: PaneLeaf) => {
     // A bot chat is a tab of the shared strip like any session, on the phone too.
     if (leaf.tabs.length === 0) return null;
@@ -182,10 +198,13 @@ export function useAppPaneChrome({
         onReorderTab={(sourceKey, targetKey) => paneWorkspace.reorderTab(leaf.id, sourceKey, targetKey)}
         onPinTab={(tab) => pinPaneTab(leaf.id, tab.key)}
         onRenameSession={renameSession}
+        onFavoriteSession={favoriteSession}
         onNewTask={() => {
           paneWorkspace.focusLeaf(leaf.id);
           startTask();
         }}
+        single={single}
+        onClosePane={single && paneWorkspace.leaves.length > 1 ? () => closePane(leaf.id) : undefined}
       />
     );
   };

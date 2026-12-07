@@ -210,7 +210,6 @@ test('a newly opened Studio mounts its gallery and composer in the tab-switch co
   const workspaceFor = (leaf) => ({
     layout: leaf,
     restoredFromStorage: true,
-    restorePending: false,
     leaves: [leaf],
     focusedLeaf: leaf,
     focusedLeafId: leaf.id,

@@ -60,11 +60,13 @@ function RouteControls({
   models,
   disabled,
   composerParity = false,
+  ignoreSavedEffort = false,
   fallbacks,
   providerNames,
   onChange,
 }: {
   composerParity?: boolean;
+  ignoreSavedEffort?: boolean;
   fallbacks?: boolean;
   label: string;
   route: RecordValue;
@@ -81,6 +83,7 @@ function RouteControls({
         providerNames={providerNames}
         disabled={disabled}
         composerParity={composerParity}
+        ignoreSavedEffort={ignoreSavedEffort}
         fallbacks={fallbacks}
         route={route}
         onChange={onChange}
@@ -229,6 +232,7 @@ export function AgentEditorDialog({
   const [formError, setFormError] = useState('');
   const [body, setBody] = useState(() => String(agent?.body || ''));
   const [persona, setPersona] = useState(() => String(agent?.persona || ''));
+  const [noFileEdits, setNoFileEdits] = useState(() => record(agent).noFileEdits === true);
   // An agent is either off or pinned to a model: switching it on waits for
   // one, and an on agent with an empty model cannot be saved.
   const needsModel = enabled && !routeChainComplete(route);
@@ -272,6 +276,7 @@ export function AgentEditorDialog({
               name: text('agent-name'),
               description: text('agent-description'),
               ...routeField,
+              noFileEdits,
               persona: persona.trim(),
               body: body.trim() || agentBodyFromBrief(text('agent-name'), text('agent-description')),
             });
@@ -314,6 +319,16 @@ export function AgentEditorDialog({
               />
             </div>
           </div>
+          <label className="workflows-dialog-check">
+            <input
+              type="checkbox"
+              name="agent-no-file-edits"
+              checked={noFileEdits}
+              disabled={busy}
+              onChange={(event) => setNoFileEdits(event.currentTarget.checked)}
+            />
+            <span>{t('Read-only')}</span>
+          </label>
           <div className="schedules-field workflows-md-field">
             <span>{t('Personality and how it works')}</span>
             <AgentInstructionEditors
@@ -415,7 +430,14 @@ export function RouteEditorDialog({
                 providerNames={providerNames}
                 disabled={busy}
                 composerParity={target.modelKind !== 'webSearch'}
-                onChange={(selection) => setRoute(selection as unknown as RecordValue)}
+                ignoreSavedEffort={target.modelKind === 'webSearch'}
+                onChange={(selection) => {
+                  const picked = selection as unknown as RecordValue;
+                  setRoute(picked);
+                  // An agent left off for want of a model is switched on by picking one.
+                  if (usageEditable && !enabled && !routeChainComplete(target.route) && routeChainComplete(picked))
+                    setEnabled(true);
+                }}
               />
             </div>
           </div>

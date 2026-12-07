@@ -35,6 +35,9 @@ import { SessionBrowserSlot } from './session-browser-surfaces';
 import { SessionTerminalSlot } from './session-terminal-surfaces';
 import { prewarmSessionTerminal } from './SessionTerminalTabs';
 import { resolveTerminalCwd } from './session-terminal-tabs';
+import type { TerminalPathRequest } from './terminal-links';
+import { resolveAbsoluteLocalPath } from './local-link-resolver';
+import { showErrorToast } from './desktop-toasts';
 import { prefetchSessionChanges } from './session-changes-store';
 import { sessionDiffStripHasTabs } from './use-session-diff-tabs';
 import type { useSessionPaneSurfaces } from './use-session-pane-surfaces';
@@ -45,6 +48,22 @@ import type {
   WorkbenchSideViewDescriptor,
   WorkbenchSideViewId,
 } from './workbench-side-view-layout';
+
+/** An absolute `path:line:column` Ctrl+clicked in a session terminal: the file
+ *  opens in this pane's side editor at that spot. */
+function openTerminalFile(
+  guard: ReturnType<typeof createSideFileGuard>,
+  leafId: string,
+  sessionId: string,
+  { path, line, column }: TerminalPathRequest
+): void {
+  resolveAbsoluteLocalPath(path, sessionId)
+    .then((target) => {
+      if (!target.directory)
+        guard.openFileInSideDock(leafId, target.project, target.path, line, target.accessToken, column);
+    })
+    .catch((error: unknown) => showErrorToast(t('Unable to open file'), error));
+}
 
 /** The Files tree (Explorer) is no first screen's surface: its chunk loads on
  *  first mount or from the idle lane, behind the delayed loading surface. */
@@ -67,6 +86,7 @@ interface PaneDockContext {
   openFileTab: (project: string, rel: string, line?: number, accessToken?: string) => void;
   sideFileGuard: ReturnType<typeof createSideFileGuard>;
   renameProjectEntry?: (projectPath: string, relPath: string, newName: string) => Promise<void>;
+  moveProjectEntry?: (projectPath: string, relPath: string, targetDirRel: string) => Promise<void>;
   renderFileProblems: (file: PaneSideDockFile) => React.ReactNode;
   handleFileDirty: (key: string, dirty: boolean) => void;
   registerEditorSaveHandle: (key: string, save: EditorSaveHandle | null, released?: EditorSaveHandle) => void;
@@ -202,6 +222,7 @@ export function renderPaneSideDockView(leaf: PaneLeaf, focused: boolean, context
                 )
               }
               onRenameEntry={context.renameProjectEntry}
+              onMoveEntry={context.moveProjectEntry}
               onClose={side.onClose}
             />
           )}
@@ -232,6 +253,7 @@ export function renderPaneSideDockView(leaf: PaneLeaf, focused: boolean, context
                 active={surfaceActive}
                 foreground={surfaceActive && focused && !exiting}
                 exiting={exiting}
+                onOpenPath={(request) => openTerminalFile(context.sideFileGuard, leaf.id, terminalSession, request)}
               />
             );
           }}
@@ -433,6 +455,7 @@ export function renderPaneDockStripTrailing(
         activeRoot={null}
         sessionBound={false}
         sessionPanel
+        leafId={leaf.id}
         onSelect={() => {}}
         onClose={() => {}}
       />
@@ -457,6 +480,8 @@ export function renderPaneDockStripTrailing(
           descriptors={descriptors}
           activeRoot={paneDockActiveRoot(entry)}
           sessionBound={Boolean(sessionId)}
+          sessionId={sessionId}
+          leafId={leaf.id}
           sessionPanel
           dockOpen={paneGroups.length > 0 && paneDockOpenNow(entry)}
           onSelect={(id) => {

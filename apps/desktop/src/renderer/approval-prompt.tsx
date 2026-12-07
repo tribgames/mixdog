@@ -1,5 +1,4 @@
 import {
-  type CSSProperties,
   type KeyboardEvent,
   type ReactNode,
   type RefObject,
@@ -7,20 +6,16 @@ import {
   useContext,
   useEffect,
   useId,
+  useLayoutEffect,
   useRef,
   useState,
 } from 'react';
-import { type AgentAvatarValue, agentAvatar } from '../shared/core-src/runtime/shared/agent-avatar.mjs';
-import { isContactAgentRow, MIXY_AGENT_ID } from '../shared/agent-contacts';
-import { AgentAvatar } from './agent-avatar';
-import { useLeadAvatar } from './lead-avatar-store';
 import { OPEN_TASK_SESSION_EVENT } from './agent-task-events';
 import { ErrorNotice, type ScreenNotice, screenNoticeProps } from './ErrorNotice';
 import { t } from './i18n';
-import { mixyAvatar } from './mixy-identity';
-import { bindCardKeys, cardKeysChanged, isTypingTarget, ownsKeyboard, watchCardKeyOwner } from './question-card-keys';
+import { ImageLightbox } from './image-lightbox';
+import { bindCardKeys, isTypingTarget } from './question-card-keys';
 import { useSurfaceActive } from './surface-activity';
-import { useSidebarReferences } from './sidebar-reference-cache';
 import { touchPrimaryPointer } from './surface-input-focus';
 import { isComposerComposing } from './use-composer-ime';
 
@@ -29,42 +24,15 @@ export const ApprovalOpenSessionContext = createContext<((sessionId: string) => 
 
 // A key that answered one card must not answer the next queued one: a card
 // takes no key for a moment after it appears or after any card decided.
+// 400 ms: long enough that the press that answered one card cannot answer the next, as is common practice.
 const KEY_SETTLE_MS = 400;
 let lastDecisionAt = 0;
 export const noteApprovalDecision = () => {
   lastDecisionAt = Date.now();
-  // Every other card settles again: its chips go off for the window.
-  cardKeysChanged();
 };
 /** Milliseconds left of a card's settling since it mounted at `mountedAt`. */
 const settleLeft = (mountedAt: number) =>
   Math.max(0, KEY_SETTLE_MS - (Date.now() - Math.max(mountedAt, lastDecisionAt)));
-
-const AGENT_KEYS = ['agents'] as const;
-
-/** A face as its catalog row stores it for a bot (Mixy's from its identity);
- *  every other agent (a role, a Workflows agent) wears the shared Lead face. */
-function useAgentFace(agentId: string): AgentAvatarValue {
-  const api = typeof window === 'undefined' ? undefined : window.mixdogDesktop;
-  const { values } = useSidebarReferences(api, AGENT_KEYS, Boolean(agentId) && agentId !== MIXY_AGENT_ID);
-  const lead = useLeadAvatar();
-  if (agentId === MIXY_AGENT_ID) return agentAvatar(MIXY_AGENT_ID, mixyAvatar());
-  const row = Array.isArray(values.agents)
-    ? (values.agents as Array<{ id?: unknown; avatar?: unknown; kind?: unknown }>).find(
-        (entry) => entry?.id === agentId
-      )
-    : undefined;
-  if (row && !isContactAgentRow(row)) return lead;
-  return agentAvatar(agentId, row?.avatar);
-}
-
-/** The requester's face: a bot's own avatar, or the LEAD mark of a coding session. */
-export function ApprovalFace({ agentId }: { agentId: string }) {
-  const avatar = useAgentFace(agentId);
-  // The mark is drawn by CSS (a brand label, not translated text).
-  if (!agentId) return <span className="approval-lead-mark" aria-hidden="true" />;
-  return <AgentAvatar agentId={agentId} avatar={avatar} className="approval-face-avatar" />;
-}
 
 export interface ApprovalButton {
   label: string;
@@ -79,26 +47,113 @@ export interface ApprovalButton {
   /** Its tooltip and accessible description (what "Always allow" changes,
    *  why a click is required); the label otherwise. */
   hint?: string;
-  /** Its own full-width row above the others (a takeover's "Open"). */
-  wide?: boolean;
   onClick?: () => void;
+}
+
+/** A URL as the plate's dimmed address: site and path only, no scheme, query, fragment, or trailing slash. */
+export function addressOf(url: string): string {
+  const trimmed = url.trim();
+  if (!trimmed) return '';
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      const path = parsed.pathname === '/' ? '' : parsed.pathname.replace(/\/$/, '');
+      return `${parsed.host}${path}`;
+    }
+  } catch {
+    // Non-URL or schemeless addresses fall through to string cleanup below.
+  }
+  return trimmed
+    .replace(/^[a-z][a-z0-9+.-]*:\/\//i, '')
+    .replace(/[?#].*$/, '')
+    .replace(/\/$/, '');
+}
+
+import {
+  MAX_FAVICON_URL_CHARS,
+  type ApprovalPageBox,
+  type ApprovalPageSnapshotData,
+  parseApprovalPageSnapshot,
+  safeApprovalImageUrl,
+} from './approval-prompt-media';
+export { type ApprovalPageBox, type ApprovalPageSnapshotData, parseApprovalPageSnapshot, safeApprovalImageUrl };
+
+/** Cropped ask-time page snapshot with an optional target highlight box; clicking enlarges it in the image lightbox. */
+export function ApprovalPageSnapshot({ snapshot, label }: { snapshot: ApprovalPageSnapshotData; label?: string }) {
+  const [open, setOpen] = useState(false);
+  const box = snapshot.targetBox;
+  const highlight = box
+    ? {
+        left: box.x / snapshot.width,
+        top: box.y / snapshot.height,
+        width: box.width / snapshot.width,
+        height: box.height / snapshot.height,
+        aspectRatio: snapshot.width / snapshot.height,
+      }
+    : undefined;
+  const title = label?.trim() || t('Open image');
+  return (
+    <>
+      <button
+        type="button"
+        className="approval-page-snapshot"
+        aria-label={t('Open image')}
+        data-tooltip={t('Open image')}
+        onClick={(event) => {
+          event.stopPropagation();
+          setOpen(true);
+        }}
+      >
+        <img src={snapshot.dataUrl} alt="" />
+        {box && (
+          <span
+            className="approval-target-box"
+            aria-hidden="true"
+            style={{
+              left: `${(box.x / snapshot.width) * 100}%`,
+              top: `${(box.y / snapshot.height) * 100}%`,
+              width: `${(box.width / snapshot.width) * 100}%`,
+              height: `${(box.height / snapshot.height) * 100}%`,
+            }}
+          />
+        )}
+      </button>
+      {open && (
+        <ImageLightbox
+          items={[{ id: 'approval-snapshot', src: snapshot.dataUrl, name: title, highlight }]}
+          startId="approval-snapshot"
+          onClose={() => setOpen(false)}
+        />
+      )}
+    </>
+  );
+}
+
+/** The plate's header line: what the request touches and where. */
+export interface ApprovalPlateHead {
+  /** The site's favicon; `icon` stands in without one. */
+  favicon?: string;
+  icon?: ReactNode;
+  /** The page's title, or the source's name ("Terminal", "Gmail"). */
+  title: string;
+  /** The raw name behind a friendly title (its tooltip). */
+  tooltip?: string;
+  /** Dimmed after the title: the page's address, a folder, an endpoint. */
+  address?: string;
+  /** Bound web page: keep the real address fully visible on its own wrapping
+   *  line so a long page title can never truncate or push it out of the plate. */
+  pinAddress?: boolean;
 }
 
 export interface ApprovalPromptProps {
   /** The question ("이 메일을 보낼까요?"). */
   title: string;
-  /** The requesting bot ('' = the coding session's Lead). */
-  faceAgentId: string;
   tone?: 'need' | 'done';
   /** "사무관 › Worker", the bot's name, or Lead. */
   requester: string;
-  /** The tool or service ("Gmail", "Browser"). */
-  service?: string;
-  /** The raw tool id behind a friendly service name (its tooltip). */
-  serviceTitle?: string;
   /** A session this chat handed work to whose request this is: the amber
-   *  chip beside the requester ("▣ {title}", or a bot's face and name). */
-  target?: { name: string; agentId?: string } | null;
+   *  chip beside the requester. */
+  target?: { name: string } | null;
   /** A sub-agent's own session: the "세션 열기" link. `handoff`: a session
    *  this chat handed work to, opened as any session is (not as a sub-agent). */
   sessionLink?: { sessionId: string; label: string; handoff?: boolean } | null;
@@ -109,8 +164,15 @@ export interface ApprovalPromptProps {
   /** When the request lapses: the top-left "15분 안에" (in place of the queue). */
   deadline?: number;
   corner?: string;
+  /** The plate's header; a plate without one is rows alone. */
+  head?: ApprovalPlateHead;
+  /** The plate's picture: the page, the diff, the document pages. */
+  visual?: ReactNode;
+  /** The plate's rows: the command, the message, the files, the fields. */
   preview?: ReactNode;
-  /** Left to right; the stacked phone layout puts the primary first. */
+  /** Rows shown only once the header's chevron opens the whole request. */
+  more?: ReactNode;
+  /** Left to right, the primary last. */
   buttons: ApprovalButton[];
   /** Which button takes focus: the allow, or deny for anything risky. */
   focus: 'deny' | 'primary';
@@ -127,8 +189,6 @@ export interface ApprovalPromptProps {
   busy?: boolean;
   kind?: string;
   agentMode?: boolean;
-  /** false: no Enter / Esc chips on the buttons (the keys still answer). */
-  keyChips?: boolean;
   data?: Record<`data-${string}`, string | undefined>;
   children?: ReactNode;
 }
@@ -249,34 +309,78 @@ function keysOpen(card: HTMLElement, active: Element | null): boolean {
 
 const phoneSurface = () => document.documentElement.hasAttribute('data-mixdog-mobile-tabs');
 
-function releaseIdleComposer(scope: Element | null): HTMLElement | null {
-  const active = document.activeElement;
-  if (!(active instanceof HTMLElement) || !scope?.contains(active) || !active.closest('.composer-input-row')) {
+/** This conversation's composer field, when it held the caret as the card arrived. */
+function arrivalComposer(scope: Element | null, arrival: Element | null): HTMLElement | null {
+  if (!(arrival instanceof HTMLElement) || !scope?.contains(arrival) || !arrival.closest('.composer-input-row')) {
     return null;
   }
-  const draft =
-    active instanceof HTMLTextAreaElement || active instanceof HTMLInputElement ? active.value : active.textContent;
-  if (draft?.trim() || isComposerComposing(active)) return null;
-  active.blur();
-  return active;
+  return arrival;
 }
 
-function useApprovalInitialFocus(ref: RefObject<HTMLElement | null>, decided: boolean) {
+const composerTyping = (field: HTMLElement): boolean => {
+  const draft =
+    field instanceof HTMLTextAreaElement || field instanceof HTMLInputElement ? field.value : field.textContent;
+  return Boolean(draft?.trim()) || isComposerComposing(field);
+};
+
+/** `arrival`: what held focus as the card rendered, before its commit hid the
+ *  composer row. `armed` goes false when the user was typing there: their
+ *  focus falls to the page with the row, and keys landing there are not
+ *  meant for the card. */
+function useApprovalInitialFocus(
+  ref: RefObject<HTMLElement | null>,
+  decided: boolean,
+  arrival: Element | null,
+  armed: { current: boolean }
+) {
   useEffect(() => {
     const node = ref.current;
     if (!node || decided) return;
-    const released = releaseIdleComposer(node.closest('.conversation'));
+    const composer = arrivalComposer(node.closest('.conversation'), arrival);
+    const typing = Boolean(composer && composerTyping(composer));
+    if (composer && !typing && document.activeElement === composer) composer.blur();
     const giveBack = () => {
-      if (!released?.isConnected || phoneSurface() || touchPrimaryPointer()) return;
+      if (!composer?.isConnected || phoneSurface() || touchPrimaryPointer()) return;
       if (!idle() && !node.contains(document.activeElement)) return;
-      released.focus({ preventScroll: true });
+      composer.focus({ preventScroll: true });
     };
+    if (typing) {
+      armed.current = false;
+      return giveBack;
+    }
     if (!idle() && !node.contains(document.activeElement)) return;
     const target = node.querySelector<HTMLElement>('[data-initial]') ?? node;
     target.focus({ preventScroll: true });
     node.scrollIntoView?.({ block: 'nearest' });
     return giveBack;
-  }, [ref, decided]);
+  }, [ref, decided, arrival, armed]);
+}
+
+/** A disarmed card takes keys again once the user comes to it on purpose: a
+ *  pointer press in it, or Tab moving focus into it. */
+function useDeliberateArming(ref: RefObject<HTMLElement | null>, armed: { current: boolean }) {
+  useEffect(() => {
+    const node = ref.current;
+    if (!node) return;
+    let tabbed = false;
+    const noteKey = (event: globalThis.KeyboardEvent) => {
+      tabbed = event.key === 'Tab';
+    };
+    const arm = () => {
+      armed.current = true;
+    };
+    const armOnTab = () => {
+      if (tabbed) arm();
+    };
+    document.addEventListener('keydown', noteKey, true);
+    node.addEventListener('pointerdown', arm, true);
+    node.addEventListener('focusin', armOnTab);
+    return () => {
+      document.removeEventListener('keydown', noteKey, true);
+      node.removeEventListener('pointerdown', arm, true);
+      node.removeEventListener('focusin', armOnTab);
+    };
+  }, [ref, armed]);
 }
 
 interface ApprovalLiveState {
@@ -288,30 +392,22 @@ interface ApprovalLiveState {
   onClose: (() => void) | undefined;
 }
 
-/** Whether Enter / Esc answer the card right now, with the key and focus
- *  listeners that decide it; the chips show on exactly this (`data-keys`). */
+/** Enter / Esc answer the card while it owns the keyboard. */
 function useApprovalKeys(
   ref: RefObject<HTMLElement | null>,
   decided: boolean,
   mountedAt: { current: number },
-  live: { current: ApprovalLiveState }
-): boolean {
-  const [keys, setKeys] = useState(false);
-  // Off screen (retained or parked conversation) the card owns no key, focus
-  // or window listener; it binds again when its conversation is shown.
+  live: { current: ApprovalLiveState },
+  armed: { current: boolean }
+): void {
+  // Off screen (retained or parked conversation) the card owns no key
+  // listener; it binds again when its conversation is shown.
   const surfaceActive = useSurfaceActive();
   useEffect(() => {
     const node = ref.current;
     if (!node || decided || !surfaceActive) return;
-    let settleEnd = 0;
-    const refresh = (active: Element | null = document.activeElement) => {
-      const wait = settleLeft(mountedAt.current);
-      window.clearTimeout(settleEnd);
-      if (wait > 0) settleEnd = window.setTimeout(() => refresh(), wait);
-      setKeys(wait === 0 && document.hasFocus() && keysOpen(node, active) && ownsKeyboard(node, active));
-    };
-    const unbind = bindCardKeys(node, (event) => {
-      if (isTypingTarget(event.target)) return;
+    return bindCardKeys(node, (event) => {
+      if (!armed.current || isTypingTarget(event.target)) return;
       const target = event.target instanceof Node ? event.target : null;
       const inside = Boolean(target && node.contains(target));
       if (!document.hasFocus() || !keysOpen(node, document.activeElement)) return;
@@ -339,50 +435,24 @@ function useApprovalKeys(
       handled();
       state.press(state.buttons[state.primaryIndex]);
     });
-    const onFocusIn = () => refresh();
-    let settleTimer = 0;
-    const onFocusOut = (event: FocusEvent) => {
-      refresh(event.relatedTarget instanceof Element ? event.relatedTarget : null);
-      window.clearTimeout(settleTimer);
-      settleTimer = window.setTimeout(() => refresh(), 0);
-    };
-    const onWindowBlur = () => refresh();
-    const onWindowFocus = () => refresh();
-    document.addEventListener('focusin', onFocusIn, true);
-    document.addEventListener('focusout', onFocusOut, true);
-    window.addEventListener('blur', onWindowBlur);
-    window.addEventListener('focus', onWindowFocus);
-    const unwatch = watchCardKeyOwner(refresh);
-    refresh();
-    return () => {
-      unwatch();
-      window.clearTimeout(settleTimer);
-      window.clearTimeout(settleEnd);
-      document.removeEventListener('focusin', onFocusIn, true);
-      document.removeEventListener('focusout', onFocusOut, true);
-      window.removeEventListener('blur', onWindowBlur);
-      window.removeEventListener('focus', onWindowFocus);
-      unbind();
-    };
-  }, [ref, decided, surfaceActive, mountedAt, live]);
-  return keys;
+  }, [ref, decided, surfaceActive, mountedAt, live, armed]);
 }
 
 export function ApprovalPrompt(props: ApprovalPromptProps) {
   const {
     title,
-    faceAgentId,
     tone = 'need',
     requester,
     target,
-    service,
-    serviceTitle,
     sessionLink,
     queue,
     expiresAt,
     deadline,
     corner,
+    head,
+    visual,
     preview,
+    more,
     buttons,
     focus,
     enterAllows,
@@ -393,7 +463,6 @@ export function ApprovalPrompt(props: ApprovalPromptProps) {
     busy = false,
     kind,
     agentMode = false,
-    keyChips = true,
     data,
     children,
   } = props;
@@ -420,15 +489,16 @@ export function ApprovalPrompt(props: ApprovalPromptProps) {
   const live = useRef({ press, buttons, primaryIndex, denyIndex, enterAllows: enterPresses, onClose });
   live.current = { press, buttons, primaryIndex, denyIndex, enterAllows: enterPresses, onClose };
 
-  useApprovalInitialFocus(ref, decided);
-
-  const keys = useApprovalKeys(ref, decided, mountedAt, live);
+  // Read during render: by the effects the commit may already have hidden the composer and dropped its focus.
+  // A static render (renderToStaticMarkup) has no document.
+  const [arrival] = useState(() => (typeof document === 'undefined' ? null : document.activeElement));
+  const armed = useRef(true);
+  useApprovalInitialFocus(ref, decided, arrival, armed);
+  useDeliberateArming(ref, armed);
+  useApprovalKeys(ref, decided, mountedAt, live, armed);
 
   const left = expiresAt && !status ? t('{{left}} left', { left: clock(expiresAt - now) }) : '';
-  // A wide button takes its own row; the others share the row below it.
-  const lead = buttons.some((button) => button.wide);
-  const rowCount = buttons.filter((button) => !button.wide).length;
-  const columns = rowCount > 3 ? 1 : Math.max(1, rowCount);
+  const cornerText = corner ?? left;
   return (
     <section
       ref={ref}
@@ -440,13 +510,13 @@ export function ApprovalPrompt(props: ApprovalPromptProps) {
       data-approval={kind}
       data-agent-mode={agentMode || undefined}
       data-settled={decided || undefined}
-      data-keys={(keys && !decided) || undefined}
       aria-busy={busy || undefined}
       {...data}
     >
-      <div className="approval-prompt-top">
-        <span className="approval-queue">{queue || (deadline && !status ? deadlineText(deadline - now) : '')}</span>
-        <span className="approval-corner">{corner ?? left}</span>
+      <div className="approval-title-row">
+        <h3 id={titleId} className="approval-title">
+          {title}
+        </h3>
         {onClose && !decided && (
           <button
             type="button"
@@ -459,76 +529,48 @@ export function ApprovalPrompt(props: ApprovalPromptProps) {
           </button>
         )}
       </div>
-      <div className="approval-face">
-        <ApprovalFace agentId={faceAgentId} />
-        <span className="approval-need-dot" aria-hidden="true" />
-      </div>
-      <h3 id={titleId} className="approval-title">
-        {title}
-      </h3>
-      {(requester || target || service || sessionLink) && (
-        <div className="approval-who">
-          {requester && (
-            <span className="approval-chip" title={requester}>
-              {faceAgentId && (
-                <span className="approval-chip-face" aria-hidden="true">
-                  <ApprovalFace agentId={faceAgentId} />
-                </span>
-              )}
-              <span className="approval-chip-name">{requester}</span>
-            </span>
-          )}
-          {target && (
-            <span className="approval-chip approval-target-chip" title={target.name}>
-              {target.agentId ? (
-                <span className="approval-chip-face" aria-hidden="true">
-                  <ApprovalFace agentId={target.agentId} />
-                </span>
-              ) : (
-                <span className="approval-target-mark" aria-hidden="true">
-                  ▣
-                </span>
-              )}
-              <span className="approval-chip-name">{target.name}</span>
-            </span>
-          )}
-          {service && (
-            <span className="approval-service" title={serviceTitle}>
-              {service}
-            </span>
-          )}
-          {sessionLink && (
-            <button
-              type="button"
-              className="approval-link"
-              onClick={() => (sessionLink.handoff ? openAnySession : openSession)(sessionLink.sessionId)}
-            >
-              {sessionLink.label}
-            </button>
-          )}
-        </div>
-      )}
-      {preview && <div className="approval-preview">{preview}</div>}
+      {(head || visual || preview) && <ApprovalPlate head={head} visual={visual} rows={preview} more={more} />}
       {children}
       {error && <ErrorNotice {...screenNoticeProps(error)} />}
-      {status ? (
-        <p className="approval-status" role="status">
-          {status}
-        </p>
-      ) : (
-        <>
-          {buttons.length > 0 && (
-            <div
-              className="approval-buttons"
-              data-count={String(columns === 1 && buttons.length > 1 ? 'many' : buttons.length)}
-              data-lead={lead || undefined}
-              style={{ '--approval-columns': columns } as CSSProperties}
-            >
+      <div className="approval-actions">
+        <span className="approval-lead">
+          <span className="approval-queue">{queue || (deadline && !status ? deadlineText(deadline - now) : '')}</span>
+          {cornerText && <span className="approval-corner">{cornerText}</span>}
+          {(requester || target || sessionLink) && (
+            <span className="approval-who">
+              {requester && (
+                <span className="approval-chip" title={requester}>
+                  <span className="approval-chip-name">{requester}</span>
+                </span>
+              )}
+              {target && (
+                <span className="approval-chip approval-target-chip" title={target.name}>
+                  <span className="approval-chip-name">{target.name}</span>
+                </span>
+              )}
+              {sessionLink && (
+                <button
+                  type="button"
+                  className="approval-link"
+                  onClick={() => (sessionLink.handoff ? openAnySession : openSession)(sessionLink.sessionId)}
+                >
+                  {sessionLink.label}
+                </button>
+              )}
+            </span>
+          )}
+        </span>
+        {status ? (
+          <p className="approval-status" role="status">
+            {status}
+          </p>
+        ) : (
+          buttons.length > 0 && (
+            <div className="approval-buttons" data-count={buttons.length}>
               {buttons.map((button, index) => {
                 let shortcut = '';
                 if (button.deny && !onClose) shortcut = 'Esc';
                 else if (index === primaryIndex && enterPresses) shortcut = 'Enter';
-                const chip = keyChips ? shortcut : '';
                 const pointerOnly = !enterAllows && !button.deny;
                 const blockKey = (event: KeyboardEvent<HTMLButtonElement>) => {
                   if (pointerOnly && (event.key === 'Enter' || event.key === ' ')) event.preventDefault();
@@ -541,7 +583,6 @@ export function ApprovalPrompt(props: ApprovalPromptProps) {
                     className="approval-button"
                     data-tone={button.tone}
                     data-deny={button.deny || undefined}
-                    data-wide={button.wide || undefined}
                     data-initial={index === initialIndex || undefined}
                     disabled={busy || button.disabled}
                     title={button.hint || button.label}
@@ -554,24 +595,140 @@ export function ApprovalPrompt(props: ApprovalPromptProps) {
                     onClick={() => press(button)}
                   >
                     <span className="approval-button-label">{button.label}</span>
-                    {chip && <kbd className="approval-kbd">{chip}</kbd>}
                   </button>
                 );
               })}
+              {/* The hints as accessible descriptions only; never drawn. */}
+              {buttons.map((button, index) =>
+                button.hint ? (
+                  // biome-ignore lint/suspicious/noArrayIndexKey: buttons are positional and never reorder
+                  <span key={index} id={`${titleId}-hint-${index}`} hidden>
+                    {button.hint}
+                  </span>
+                ) : null
+              )}
+            </div>
+          )
+        )}
+      </div>
+    </section>
+  );
+}
+
+/** Rows show four lines, eight once the header's chevron opens them; past that
+ *  they scroll inside the plate under a thin overlay thumb, the edge with more
+ *  fading. */
+function ApprovalPlate({
+  head,
+  visual,
+  rows,
+  more,
+}: {
+  head?: ApprovalPlateHead;
+  visual?: ReactNode;
+  rows?: ReactNode;
+  more?: ReactNode;
+}) {
+  const [open, setOpen] = useState(false);
+  const [scrolls, setScrolls] = useState(false);
+  const scrollRef = useRef<HTMLElement | null>(null);
+  const barRef = useRef<HTMLElement | null>(null);
+  // Every render: the rows' content, the chevron and the plate's width all move the thumb.
+  useLayoutEffect(() => {
+    const box = scrollRef.current;
+    const bar = barRef.current;
+    if (!box || !bar) return;
+    const edge = () => {
+      const over = box.scrollHeight > box.clientHeight + 1;
+      box.toggleAttribute('data-more', over && box.scrollTop + box.clientHeight < box.scrollHeight - 1);
+      box.toggleAttribute('data-less', over && box.scrollTop > 1);
+      setScrolls(over);
+      if (!over) return;
+      bar.style.height = `${(box.clientHeight * box.clientHeight) / box.scrollHeight}px`;
+      bar.style.top = `${box.offsetTop + (box.scrollTop / box.scrollHeight) * box.clientHeight}px`;
+    };
+    edge();
+    box.addEventListener('scroll', edge, { passive: true });
+    window.addEventListener('resize', edge);
+    return () => {
+      box.removeEventListener('scroll', edge);
+      window.removeEventListener('resize', edge);
+    };
+  });
+  const openable = Boolean(more) || scrolls || open;
+  const hasRows = Boolean(rows) || (open && Boolean(more));
+  const favicon = safeApprovalImageUrl(head?.favicon, MAX_FAVICON_URL_CHARS);
+  const pinnedAddress = Boolean(head?.pinAddress && head.address);
+  return (
+    <div className="approval-preview" data-visual={visual ? '' : undefined}>
+      {head && (
+        <div className="approval-plate-head" data-pinned-address={pinnedAddress ? '' : undefined}>
+          {favicon ? (
+            <img className="approval-favicon" src={favicon} alt="" />
+          ) : (
+            <span className="approval-plate-mark" aria-hidden="true">
+              {head.icon}
+            </span>
+          )}
+          {pinnedAddress ? (
+            <span className="approval-plate-head-text">
+              <span className="approval-plate-title" title={head.tooltip || head.title}>
+                {head.title}
+              </span>
+              <span className="approval-plate-address" title={head.address}>
+                {head.address}
+              </span>
+            </span>
+          ) : (
+            <>
+              <span className="approval-plate-title" title={head.tooltip}>
+                {head.title}
+              </span>
+              {head.address && (
+                <span className="approval-plate-address" title={head.address}>
+                  {head.address}
+                </span>
+              )}
+            </>
+          )}
+          {openable && (
+            <button
+              type="button"
+              className="approval-plate-toggle"
+              aria-expanded={open}
+              aria-label={open ? t('Show less') : t('Show more')}
+              title={open ? t('Show less') : t('Show more')}
+              onClick={() => setOpen(!open)}
+            >
+              <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
+                <path d="m6 9 6 6 6-6" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+              </svg>
+            </button>
+          )}
+        </div>
+      )}
+      {(visual || hasRows) && (
+        <div className="approval-plate-body">
+          {visual && <div className="approval-visual">{visual}</div>}
+          {hasRows && (
+            <div className="approval-rows" data-scrolls={scrolls || undefined}>
+              {/* Rows that scroll take the keyboard's arrows. */}
+              <section
+                ref={scrollRef}
+                className="approval-rows-scroll"
+                aria-label={t('Details')}
+                tabIndex={scrolls ? 0 : undefined}
+                data-open={open || undefined}
+              >
+                {rows}
+                {open && more}
+              </section>
+              <i ref={barRef} className="approval-sbar" aria-hidden="true" />
             </div>
           )}
-          {/* The hints as accessible descriptions only; never drawn. */}
-          {buttons.map((button, index) =>
-            button.hint ? (
-              // biome-ignore lint/suspicious/noArrayIndexKey: buttons are positional and never reorder
-              <span key={index} id={`${titleId}-hint-${index}`} hidden>
-                {button.hint}
-              </span>
-            ) : null
-          )}
-        </>
+        </div>
       )}
-    </section>
+    </div>
   );
 }
 

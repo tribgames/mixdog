@@ -4,6 +4,7 @@ import { t, uiFormatLocale } from './i18n';
 import { uiTimeUnit } from './ui-format';
 import { MxIcon } from './MxIcon';
 import { copyTextToClipboard } from './text-format';
+import { announceStatus } from './status-announcer';
 import { lockDecorativeLoops } from './decorative-motion-sync';
 
 const tokenFormatters = new Map<string, Intl.NumberFormat>();
@@ -127,10 +128,12 @@ export function CopyControl({
       await copyTextToClipboard(value);
       if (requestGeneration !== generation.current) return;
       setStatus('copied');
+      announceStatus(t('Copied'));
       copiedTimer.current = window.setTimeout(() => setStatus('idle'), 1_600);
     } catch {
       if (requestGeneration !== generation.current) return;
       setStatus('failed');
+      announceStatus(t('Copy failed'));
     } finally {
       if (requestGeneration === generation.current) pending.current = false;
     }
@@ -152,9 +155,6 @@ export function CopyControl({
       data-tooltip-side={tooltipSide}
     >
       {copied ? <MxIcon name="check" size={14} /> : <MxIcon name="copy" size={14} />}
-      <span className="sr-only" role="status" aria-live="polite">
-        {feedback}
-      </span>
     </button>
   );
 }

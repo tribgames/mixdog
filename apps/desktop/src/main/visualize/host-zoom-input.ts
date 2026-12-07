@@ -1,10 +1,11 @@
 // A pane's own frame takes the wheel and keyboard, so zoom gestures in it never
 // reach the panel's document; the main window's webContents still sees them.
 import * as electron from 'electron';
-import type { Input, WebContents } from 'electron';
+import type { Input, WebContents, WebFrameMain } from 'electron';
 
 import { DESKTOP_IPC } from '../../shared/contract';
 import type { DesktopVisualizeEvent, VisualizeZoomInput } from '../../shared/visualize';
+import { FILE_PREVIEW_SCHEME } from '../file-preview';
 
 /** The zoom a keyboard event asks for: Ctrl/Cmd + = / + / − / _ / 0. */
 export function visualizeZoomKey(
@@ -18,6 +19,15 @@ export function visualizeZoomKey(
 }
 
 const watched = new WeakSet<WebContents>();
+
+/** Whether `frame` lies in a pane's document viewer: the pane frame under
+ *  `main` loads a `mixdog-media:` preview (a PDF or converted Office file),
+ *  which Chromium's own viewer shows and zooms. */
+function inDocumentViewer(frame: WebFrameMain, main: WebFrameMain): boolean {
+  let pane = frame;
+  while (pane.parent && pane.parent !== main) pane = pane.parent;
+  return pane.url.startsWith(`${FILE_PREVIEW_SCHEME}://preview/`);
+}
 
 type Point = { x: number; y: number };
 
@@ -41,7 +51,8 @@ function cursorInPage(contents: WebContents): Point | undefined {
  *  Ctrl+wheel that the page did not take arrives as `zoom-changed` (carrying
  *  no position, so it goes out with where the pointer is, `pointerOf`);
  *  keys count only while a subframe holds focus (the panel's own document
- *  handles the rest itself, so nothing is applied twice). */
+ *  handles the rest itself, so nothing is applied twice), and never in a
+ *  document viewer, which zooms itself. */
 export function watchVisualizeZoomInput(
   contents: WebContents,
   pointerOf: (contents: WebContents) => Point | undefined = cursorInPage
@@ -53,32 +64,13 @@ export function watchVisualizeZoomInput(
     const event: DesktopVisualizeEvent = { sessionId: '', zoom, ...(point ? { point } : {}) };
     contents.send(DESKTOP_IPC.visualizeChanged, event);
   };
-  const sendModifier = (zoomModifier: boolean) => {
-    if (!contents.isDestroyed()) contents.send(DESKTOP_IPC.visualizeChanged, { sessionId: '', zoomModifier });
-  };
-  let held = false;
   contents.on('zoom-changed', (_event, direction) => forward(direction, pointerOf(contents)));
-  // The renderer clears its modifier state when the window loses focus.
-  contents.on('blur', () => {
-    held = false;
-  });
   contents.on('before-input-event', (event, input) => {
-    // The release of Ctrl/Meta itself may still carry its own flag, so the
-    // key's own event decides there.
-    const modifier =
-      input.key === 'Control' || input.key === 'Meta' ? input.type === 'keyDown' : Boolean(input.control || input.meta);
-    const changed = modifier !== held;
-    // Tracked in every frame, so a change made while the main frame has focus
-    // is not mistaken for the state last reported.
-    held = modifier;
     const focused = contents.focusedFrame;
-    if (!focused || focused === contents.mainFrame) return;
-    // With focus in a frame the panel's document gets no key events: say when
-    // Ctrl/Cmd changes, so a document frame can let the wheel through.
-    if (changed) sendModifier(modifier);
+    if (!focused || focused === contents.mainFrame || inDocumentViewer(focused, contents.mainFrame)) return;
     const zoom = visualizeZoomKey(input);
     if (!zoom) return;
-    // The frame (Chromium's PDF viewer) must not also act on the key.
+    // The frame must not also act on the key.
     event.preventDefault();
     forward(zoom);
   });

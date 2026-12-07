@@ -40,6 +40,11 @@ export async function disposeTerminalPane(id: string): Promise<void> {
   await module.disposeTerminalPane(id);
 }
 
+export async function clearTerminalPane(id: string): Promise<void> {
+  const module = await terminalPaneModule.load();
+  module.clearTerminal(id);
+}
+
 /** One shared in-flight import per chunk; a failed import clears itself so the
  *  next call retries. */
 function createChunkPrefetch(load: () => Promise<unknown>) {

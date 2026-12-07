@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -601,6 +602,151 @@ test('a teardown timeout firing after the root core exits still awaits the in-fl
   assert.equal(events.at(-1), 'exit');
   assert.ok(events.includes('timeout:done'));
   assert.equal(await forceEndCore(core, { platform: 'win32', spawnImpl }), false, 'cleared after completion');
+});
+
+test('forceEndCore writes who killed the core and why before the kill, and waitForExit waits on the child exit event so the capture is recorded before quit exits', async (t) => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'mixdog-force-end-record-'));
+  t.after(() => rmSync(dataDir, { recursive: true, force: true }));
+  const capture = beginDaemonSpawnCapture({ launcher: 'core', dataDir, log: () => {}, prune: false });
+  const child = Object.assign(new EventEmitter(), { pid: 54321, exitCode: null, signalCode: null });
+  capture.track(child, { detached: false });
+  capture.noteReady();
+  writeFileSync(capture.capturePath, 'core stderr before kill\n');
+
+  let recordAtKillSpawn = null;
+  const kills = [];
+  const spawnImpl = () => {
+    recordAtKillSpawn = JSON.parse(readFileSync(capture.recordPath, 'utf8'));
+    const kill = new EventEmitter();
+    kill.kill = () => {};
+    kill.unref = () => {};
+    kills.push(kill);
+    return kill;
+  };
+
+  let quitExited = false;
+  const sequence = createDesktopQuitSequence({
+    windows: () => [],
+    teardown: async () => {
+      await forceEndCore(child, {
+        platform: 'win32',
+        spawnImpl,
+        by: 'desktop-quit',
+        reason: 'core did not stop within 12000ms (request=sent)',
+        waitForExit: true,
+      });
+    },
+    exit: () => {
+      quitExited = true;
+    },
+    relaunch: () => {},
+  });
+
+  const quit = sequence.begin();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(kills.length, 1);
+  assert.equal(recordAtKillSpawn.forcedTermination.by, 'desktop-quit');
+  assert.equal(recordAtKillSpawn.forcedTermination.reason, 'core did not stop within 12000ms (request=sent)');
+  assert.match(recordAtKillSpawn.exitReason, /killed by desktop-quit: core did not stop within 12000ms/);
+
+  // taskkill finishes before the child's exit event reaches Node: quit must still wait for the child exit event.
+  kills[0].emit('exit', 0);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(quitExited, false, 'quit waits on the child exit event instead of exiting before noteExit runs');
+
+  child.exitCode = 1;
+  child.emit('exit', 1, null);
+  await quit;
+  assert.equal(quitExited, true);
+
+  const recorded = JSON.parse(readFileSync(capture.recordPath, 'utf8'));
+  assert.ok(recorded.exitedAt, 'child exit was recorded before quit exited');
+  assert.equal(recorded.exitCode, 1);
+  assert.equal(recorded.stderrBytes, Buffer.byteLength('core stderr before kill\n'));
+  assert.equal(recorded.forcedTermination.by, 'desktop-quit');
+  assert.match(recorded.exitReason, /killed by desktop-quit: core did not stop within 12000ms/);
+});
+
+test('forceEndCore with waitForExit records a real child exit and stderr size before resolving', async (t) => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'mixdog-force-end-real-'));
+  const capture = beginDaemonSpawnCapture({ launcher: 'core', dataDir, log: () => {}, prune: false });
+  const child = spawn(
+    process.execPath,
+    [
+      '-e',
+      "process.stderr.write('stuck core output\\n'); process.stdout.write('ready\\n'); setInterval(() => {}, 60000);",
+    ],
+    { stdio: ['ignore', 'pipe', capture.stderrStdio], windowsHide: true }
+  );
+  t.after(() => {
+    try {
+      if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+    } catch {}
+    rmSync(dataDir, { recursive: true, force: true });
+  });
+  capture.track(child, { detached: false });
+  await new Promise((resolve, reject) => {
+    child.stdout.once('data', resolve);
+    child.once('error', reject);
+    child.once('exit', () => reject(new Error('child exited before ready')));
+  });
+  capture.noteReady();
+
+  const killed = await forceEndCore(child, {
+    by: 'desktop-quit',
+    reason: 'core did not stop during quit',
+    waitForExit: true,
+  });
+  assert.equal(killed, true);
+
+  const recorded = JSON.parse(readFileSync(capture.recordPath, 'utf8'));
+  assert.ok(recorded.exitedAt, 'exitedAt was written before forceEndCore resolved');
+  assert.equal(recorded.stderrBytes, Buffer.byteLength('stuck core output\n'));
+  assert.equal(recorded.forcedTermination.by, 'desktop-quit');
+  assert.equal(recorded.forcedTermination.reason, 'core did not stop during quit');
+  assert.match(recorded.exitReason, /killed by desktop-quit: core did not stop during quit/);
+});
+
+test('forceEndCore waitForExit on non-win32 settles on timeoutMs when a child never emits exit', async (t) => {
+  const killed = [];
+  t.mock.method(process, 'kill', (pid, signal) => {
+    killed.push({ pid, signal });
+    return true;
+  });
+
+  // Normal case: settles immediately once exit fires.
+  const normal = Object.assign(new EventEmitter(), { pid: 61001, exitCode: null, signalCode: null });
+  let settled = false;
+  const waiting = forceEndCore(normal, { platform: 'linux', waitForExit: true, timeoutMs: 2_000 }).then((v) => {
+    settled = true;
+    return v;
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(settled, false);
+  normal.emit('exit', null, 'SIGKILL');
+  assert.equal(await waiting, true);
+  assert.equal(normal.listenerCount('exit'), 0);
+
+  // Stuck case: a child that never emits exit is bounded by timeoutMs and detaches its listener.
+  const stuck = Object.assign(new EventEmitter(), { pid: 61002, exitCode: null, signalCode: null });
+  let guardTimer;
+  const guard = new Promise((resolve) => {
+    guardTimer = setTimeout(() => resolve('hung'), 500);
+  });
+  try {
+    const outcome = await Promise.race([
+      forceEndCore(stuck, { platform: 'linux', waitForExit: true, timeoutMs: 25 }),
+      guard,
+    ]);
+    assert.equal(outcome, true, 'non-win32 waitForExit must not hang when the child never emits exit');
+    assert.equal(stuck.listenerCount('exit'), 0, 'exit listener is cleaned up on timeout');
+  } finally {
+    clearTimeout(guardTimer);
+  }
+  assert.deepEqual(killed, [
+    { pid: 61001, signal: 'SIGKILL' },
+    { pid: 61002, signal: 'SIGKILL' },
+  ]);
 });
 
 const booting = (rebuild) => ({ state: 'booting', rpcPort: null, blocked: null, rebuild });

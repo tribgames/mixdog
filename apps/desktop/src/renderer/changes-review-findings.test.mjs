@@ -11,7 +11,19 @@ import { TurnReviewFilesMenu } from './turn-review-files-menu.tsx';
 const h = React.createElement;
 const patchFor = (path) => `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n@@ -1 +1 @@\n-a\n+b\n`;
 // Landed file patches are announced in one batch per 100ms.
-const settle = () => act(async () => new Promise((resolve) => setTimeout(resolve, 150)));
+let activeMockTimers = null;
+const settle = () =>
+  act(async () => {
+    if (!activeMockTimers) {
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      return;
+    }
+    await new Promise((resolve) => setImmediate(resolve));
+    activeMockTimers.tick(150);
+    await new Promise((resolve) => setImmediate(resolve));
+    activeMockTimers.tick(150);
+    await new Promise((resolve) => setImmediate(resolve));
+  });
 const dom = (t) =>
   installTestDom(t, {
     expose: ['navigator', 'HTMLElement', 'Node', 'Event', 'MouseEvent', 'KeyboardEvent'],
@@ -65,6 +77,12 @@ function gitDesktop(view, cwd, list) {
 
 /** The chip's reader (holds the list) plus `panes` docks on the session. */
 async function showDocks(t, sessionId, list, panes = 1, extra = {}) {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  activeMockTimers = t.mock.timers;
+  t.after(() => {
+    activeMockTimers = null;
+    t.mock.timers.reset();
+  });
   const view = dom(t);
   const cwd = `C:/${sessionId}`;
   gitDesktop(view, cwd, list);

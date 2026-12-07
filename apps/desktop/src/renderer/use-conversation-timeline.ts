@@ -9,7 +9,8 @@ import type { TranscriptRowModel } from './transcript-rows';
 import { useTranscriptRows } from './use-conversation-rows';
 import type { ConversationTranscriptSource } from './use-conversation-transcript-source';
 import type { ConversationViewport } from './use-conversation-viewport';
-import { useTranscriptHistoryFill } from './use-transcript-history';
+import { TRANSCRIPT_HISTORY_TOP_PX, useTranscriptHistoryFill } from './use-transcript-history';
+import { transcriptScrollExtent, transcriptScrollPosition } from './use-transcript-follow';
 import { NOTIFICATION_JUMP_LATEST_EVENT } from './use-push-notification-navigation';
 import { useTranscriptReveal } from './use-transcript-reveal';
 import { usePaneKey } from './pane-key-context';
@@ -56,6 +57,7 @@ export function useConversationTimeline({
   steerItems,
   optimisticActivityStartedAt,
   room,
+  agentMode = false,
   listHeld = false,
   onEntryRevealed,
   onTranscriptHiddenChange,
@@ -74,7 +76,7 @@ export function useConversationTimeline({
     | 'resetTranscriptToLive'
     | 'transcriptHistoryRevision'
     | 'transcriptOlderReading'
-  >;
+  > & { transcriptOlderCapped?: boolean };
   sessionKey: string;
   draftMode: boolean;
   snapshot: Snapshot;
@@ -84,6 +86,9 @@ export function useConversationTimeline({
   optimisticActivityStartedAt: number;
   /** A group room: the live band is its typing slot (use-conversation-rows.ts). */
   room?: boolean;
+  /** An agent chat or bot room: hidden tool/thinking rows take zero height, so older
+   *  history paging must follow visible viewport fill rather than raw row counts. */
+  agentMode?: boolean;
   /** The list is not mounted yet (held one frame behind the cover): the
    *  reveal and the entry record start only once it is. */
   listHeld?: boolean;
@@ -114,6 +119,7 @@ export function useConversationTimeline({
     commandActivityStartedAt: commandActivityStartedAt(snapshot),
     optimisticActivityStartedAt,
     room,
+    footerFollowsCards: !agentMode,
   });
   const liveTurnKeys = useMemo(() => {
     if (settledItems === liveSettledItems) return settledTurnKeys;
@@ -145,9 +151,29 @@ export function useConversationTimeline({
   const readerPlaced = useCallback(() => pendingReaderPlace(pane, sessionKey) === null, [pane, sessionKey]);
   const readerAt = source.transcriptReaderAt;
   const revision = source.transcriptHistoryRevision;
+  const rowsRef = useRef(transcriptRows);
+  rowsRef.current = transcriptRows;
+  const fillRequestEarlier = useCallback(() => {
+    if (!agentMode || !readerAt) {
+      requestEarlierTranscript();
+      return;
+    }
+    const root = viewport.current;
+    const at = root ? readerItems(root, rowsRef.current) : null;
+    if (at) readerAt(at.first, at.last, true);
+    else requestEarlierTranscript();
+  }, [agentMode, readerAt, requestEarlierTranscript, viewport]);
   // A short first window (down to 8 huge rows) may not fill the pane, and
-  // with nothing to scroll the top threshold is never crossed.
-  const fillAsking = useTranscriptHistoryFill(viewport, requestEarlierTranscript, revision, populated && !readerAt);
+  // with nothing to scroll the top threshold is never crossed. In bot rooms
+  // hidden tool/thinking rows take zero height, so positioned windows also fill
+  // by visible viewport extent rather than raw row count.
+  const fillAsking = useTranscriptHistoryFill(
+    viewport,
+    fillRequestEarlier,
+    revision,
+    populated && (!readerAt || agentMode),
+    Boolean(readerAt && agentMode)
+  );
   const transcriptRevealed = useTranscriptReveal({
     identity,
     visit: presentation.visit,
@@ -174,15 +200,25 @@ export function useConversationTimeline({
   }, [onTranscriptHiddenChange, transcriptRevealed]);
   // A positioned transcript pages by where the reader is: the pane says so on every scroll and whenever the window shown
   // changes; the window decides what that view is near.
-  const rowsRef = useRef(transcriptRows);
-  rowsRef.current = transcriptRows;
   /** Tells the window where the reader is: the rows under the viewport as it stands when this is called, which is where a
    *  scroll arrived when its event is heard. */
   const reportReader = useCallback(() => {
     const root = viewport.current;
     const at = root ? readerItems(root, rowsRef.current) : null;
-    if (at) readerAt?.(at.first, at.last);
-  }, [readerAt, viewport]);
+    if (!agentMode) {
+      if (at) readerAt?.(at.first, at.last);
+      return;
+    }
+    let askOlder = false;
+    if (root) {
+      const position = transcriptScrollPosition(root);
+      if (position.viewportHeight > 0 && position.maxScrollTop < 1) askOlder = true;
+      else if (!following && position.top <= Math.max(TRANSCRIPT_HISTORY_TOP_PX, position.viewportHeight))
+        askOlder = true;
+    }
+    if (at) readerAt?.(at.first, at.last, askOlder);
+    else if (askOlder) requestEarlierTranscript();
+  }, [agentMode, following, readerAt, requestEarlierTranscript, viewport]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: the window's revision and the rows' count are the triggers
   useEffect(() => {
     if (readerAt && transcriptRevealed) reportReader();
@@ -214,6 +250,10 @@ export function useConversationTimeline({
   });
   // A jump the entry brings opens its place after the entry's arm, so it is called here, after it.
   useTranscriptJump({ sessionId: draftMode || sessionKey === 'new-task' ? '' : sessionKey, leaveTail: follow.pause });
+  const olderHistoryCapped =
+    agentMode &&
+    Boolean(source.transcriptOlderCapped) &&
+    (!viewport.current || transcriptScrollExtent(viewport.current).maxScrollTop < 1);
   return {
     /** The turn keys of the rows shown (`source.settledItems`, a history window's while the reader is in one). */
     settledTurnKeys,
@@ -236,6 +276,8 @@ export function useConversationTimeline({
     shouldAnchorTranscriptBottom,
     /** A positioned transcript: tells the window where the reader is; null for a window paged by scroll offsets. */
     reportTranscriptReader: readerAt ? reportReader : null,
+    /** Bot room only: older messages lie past the window retention bound with no visible rows filling the pane. */
+    olderHistoryCapped,
   };
 }
 

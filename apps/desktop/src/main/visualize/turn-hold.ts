@@ -6,6 +6,7 @@ import type { VisualizeServiceContext } from './context';
 import type { HistoryEntry } from './history';
 import type { VisualizeServiceDeps } from './service';
 import {
+  activePanelTab,
   displayedPanes,
   requestedPathsKey,
   type SessionState,
@@ -487,6 +488,7 @@ export function createTurnHolds(
     // A failed step still ends the hold with the final publish below (the
     // panel and the turn's cards wait for it); the failure is raised after.
     let failure: unknown = null;
+    let opened: TabState[] = [];
     try {
       // The version each tab the turn opened ends it on is the turn's own: its
       // card reads it from the state, on any device, after any reload. (A tab
@@ -503,9 +505,10 @@ export function createTurnHolds(
       // Then each opened tab's card picture of its final version, so its
       // card appears with it (or with its placeholder once that takes too long).
       const tabs = ctx.sessions.get(sessionId)?.tabs ?? [];
-      const opened = reveal.flatMap((id) => tabs.filter((tab) => tab.id === id && !tab.url));
+      opened = reveal.flatMap((id) => tabs.filter((tab) => tab.id === id && !tab.url && !tab.compare));
       // A tab the turn only changed (a new kept version) gets its picture too.
-      for (const tab of hold.reloads) if (!tab.url && tabs.includes(tab) && !opened.includes(tab)) opened.push(tab);
+      for (const tab of hold.reloads)
+        if (!tab.url && !tab.compare && tabs.includes(tab) && !opened.includes(tab)) opened.push(tab);
       await ctx.thumbnails.takeAtTurnEnd(sessionId, opened);
     } catch (error) {
       failure = error;
@@ -553,6 +556,15 @@ export function createTurnHolds(
       else if (state && hold.dirty) ctx.publish(sessionId);
       else if (!state && hold.dirty) ctx.publishParked?.(sessionId);
       releaseAllDeferredRevokes(hold, ctx.deps?.revokeInlinePage);
+    }
+    if (state && !failure) {
+      const active = activePanelTab(state);
+      if (active) ctx.thumbnails.whenMissing(sessionId, active, { fallbackOffscreen: opened.includes(active) });
+      // Every other shown tile's tab that missed the turn-end deadline gets a
+      // background off-screen capture because it is not the active panel tab.
+      for (const tab of opened) {
+        if (tab !== active && state.tabs.includes(tab)) ctx.thumbnails.whenMissingOffscreen(sessionId, tab);
+      }
     }
     if (!next && hold.closeVerify !== false) await ctx.onTurnIdle?.(sessionId);
     if (failure) throw failure;

@@ -22,7 +22,7 @@ interface BrowserGuestLifecycleHost {
   ensurePartitionReady?: () => Promise<void>;
   state: BrowserGuestStateStore;
   sessions: BrowserSessionRegistry;
-  cdp: Pick<BrowserGuestCdp, 'guestDebugger' | 'attachOpenedPage'>;
+  cdp: Pick<BrowserGuestCdp, 'guestDebugger' | 'attachOpenedPage'> & Partial<Pick<BrowserGuestCdp, 'inheritDrive'>>;
   urlPolicy: BrowserUrlPolicy;
   /** A background page mid-command must not be reclaimed as idle. */
   isBackgroundBusy(sessionId: string, name: string): boolean;
@@ -115,10 +115,20 @@ export function createBrowserGuestLifecycle(host: BrowserGuestLifecycleHost) {
     ensurePartition();
     return createBrowserPageWindow(offscreenWindowOptions(host.nativeView === true), host.nativeView);
   };
-  const backgroundPages = createBrowserBackgroundPages(host, {
-    create: createPage,
-    initialize: (guest, attach) => guests.initializeGuest(guest, attach),
-  });
+  const backgroundPages = createBrowserBackgroundPages(
+    {
+      ...host,
+      beforePopupInit: (opener, popup, selected) => {
+        if (selected) return;
+        host.cdp.inheritDrive?.(opener, popup);
+        if (state.peek(opener)?.actor === 'agent') state.for(popup).actor = 'agent';
+      },
+    },
+    {
+      create: createPage,
+      initialize: (guest, attach) => guests.initializeGuest(guest, attach),
+    }
+  );
   const popupOpening: PopupOpeningHost = {
     state,
     urlPolicy,

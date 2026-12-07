@@ -5,14 +5,17 @@ import { installTestDom } from './test-support/test-dom.mjs';
 import MarkdownAstBody from './MarkdownAstBody';
 import { parseMarkdownToHast } from './markdown-ast';
 import { MarkdownSessionContext } from './MarkdownLink';
-import { TERMINAL_SHOWN_WAIT_MS } from '../shared/terminal-command';
 import { activeSessionTerminalId, getSessionTerminalTabs, releaseSessionTerminalTabs } from './session-terminal-tabs';
 import {
+  clearTerminalFocusRequest,
+  consumeTerminalFocus,
   handleTerminalRunRequest,
-  markTerminalShown,
   onTerminalCommandRequested,
   onTerminalRevealRequested,
+  registerActiveTerminalFocus,
   requestTerminalCommand,
+  requestTerminalFocus,
+  revealSessionTerminalTab,
   sessionTerminalId,
   terminalCommandInput,
 } from './terminal-command-request';
@@ -101,34 +104,14 @@ test('Run controls follow a terminal host registered after the first render', as
   assert.equal(buttons(), 1);
 });
 
-function withWindow(claims, delays = []) {
-  const previous = globalThis.window;
-  globalThis.window = {
-    setTimeout: (callback, delay) => {
-      delays.push(delay);
-      return globalThis.setTimeout(callback, delay);
-    },
-    clearTimeout: globalThis.clearTimeout.bind(globalThis),
-    mixdogDesktop: {
-      claimTerminalRun: async (requestId) => {
-        claims.push(requestId);
-        return true;
-      },
-    },
-  };
-  return () => {
-    globalThis.window = previous;
-  };
-}
-const settle = () => new Promise((resolve) => setTimeout(resolve, 5));
-
-test("an agent run builds this device's tab list from main, selects the target tab and reveals the dock", () => {
+test('an agent run quietly adopts tabs with their shells without opening the dock, switching tabs, or focusing', () => {
   const sid = 'sess-agent-tabs';
   const first = sessionTerminalId(sid);
   const revealed = [];
   const stopReveal = onTerminalRevealRequested((sessionId) => revealed.push(sessionId));
+  clearTerminalFocusRequest();
   try {
-    // This device only knows tab 1; main runs tabs 1 and 3 and ran the command in 3.
+    // This device only knows tab 1 (OS default shell); core runs tabs 1 and 3 and ran the command in 3.
     assert.deepEqual(
       getSessionTerminalTabs(sid).tabs.map((tab) => tab.id),
       [first]
@@ -137,17 +120,21 @@ test("an agent run builds this device's tab list from main, selects the target t
       sessionId: sid,
       terminalId: `${first}:3`,
       tabs: [
-        { id: first, tab: 1, cwd: '/a' },
-        { id: `${first}:3`, tab: 3, cwd: '/c' },
+        { id: first, tab: 1, shell: 'pwsh', cwd: '/a' },
+        { id: `${first}:3`, tab: 3, shell: 'git-bash', cwd: '/c' },
       ],
     });
     assert.deepEqual(
-      getSessionTerminalTabs(sid).tabs.map((tab) => tab.id),
-      [first, `${first}:3`]
+      getSessionTerminalTabs(sid).tabs.map((tab) => ({ id: tab.id, shell: tab.shell, cwd: tab.cwd })),
+      [
+        { id: first, shell: '', cwd: undefined },
+        { id: `${first}:3`, shell: 'git-bash', cwd: '/c' },
+      ]
     );
-    assert.equal(getSessionTerminalTabs(sid).tabs[1].cwd, '/c');
-    assert.equal(activeSessionTerminalId(sid), `${first}:3`);
-    assert.deepEqual(revealed, [sid]);
+    assert.equal(activeSessionTerminalId(sid), first, 'active tab stays unchanged');
+    assert.deepEqual(revealed, [], 'dock is never opened');
+    assert.equal(consumeTerminalFocus(`${first}:3`), false, 'terminal focus is never requested');
+    assert.equal(consumeTerminalFocus(first), false, 'existing tab is not focused either');
     // No command is queued for a pane: the process already has it.
     const entered = [];
     onTerminalCommandRequested(`${first}:3`, (input) => entered.push(input))();
@@ -164,54 +151,60 @@ test("an agent run builds this device's tab list from main, selects the target t
     );
   } finally {
     stopReveal();
+    clearTerminalFocusRequest();
     releaseSessionTerminalTabs(sid);
   }
 });
 
-test('main is told the run is shown only once a pane shows that terminal', async () => {
-  const sid = 'sess-agent-shown';
-  const terminalId = sessionTerminalId(sid);
-  const claims = [];
-  const restore = withWindow(claims);
-  const stopReveal = onTerminalRevealRequested(() => {});
+test('a user reveal (e.g. clicking Terminal · View) adopts tabs, selects the target tab, focuses it, and reveals the dock', () => {
+  const sid = 'sess-user-reveal';
+  const first = sessionTerminalId(sid);
+  const revealed = [];
+  const stopReveal = onTerminalRevealRequested((sessionId) => revealed.push(sessionId));
+  clearTerminalFocusRequest();
   try {
-    handleTerminalRunRequest({ sessionId: sid, terminalId, requestId: 'r-late' });
-    await settle();
-    assert.deepEqual(claims, [], 'no pane shows it yet');
-    // The dock opens in response to the reveal and its pane mounts.
-    const unmark = markTerminalShown(terminalId);
-    await settle();
-    assert.deepEqual(claims, ['r-late']);
-    handleTerminalRunRequest({ sessionId: sid, terminalId, requestId: 'r-now' });
-    await settle();
-    assert.deepEqual(claims, ['r-late', 'r-now'], 'already shown claims at once');
-    unmark();
-    // A relayed reveal (a phone) carries no request id and claims nothing.
-    handleTerminalRunRequest({ sessionId: sid, terminalId });
-    await settle();
-    assert.deepEqual(claims, ['r-late', 'r-now']);
+    revealSessionTerminalTab(sid, `${first}:2`, [
+      { id: first, tab: 1, shell: 'pwsh' },
+      { id: `${first}:2`, tab: 2, shell: 'cmd', cwd: '/c' },
+    ]);
+    assert.equal(activeSessionTerminalId(sid), `${first}:2`);
+    assert.deepEqual(revealed, [sid]);
+    assert.equal(consumeTerminalFocus(`${first}:2`), true, 'explicit user reveal requests focus once');
+    assert.equal(consumeTerminalFocus(`${first}:2`), false, 'focus request is consumed once');
   } finally {
-    restore();
     stopReveal();
+    clearTerminalFocusRequest();
     releaseSessionTerminalTabs(sid);
   }
 });
 
-test('the renderer watches for a pane for the shared wait that main also counts on', async () => {
-  const delays = [];
-  const restore = withWindow([], delays);
-  const stopReveal = onTerminalRevealRequested(() => {});
+test('terminal focus requests focus a mounted active pane immediately or queue once until mount, and clear on dismiss', () => {
+  const sid = 'sess-focus-gate';
+  const first = sessionTerminalId(sid);
+  clearTerminalFocusRequest();
   try {
-    handleTerminalRunRequest({ sessionId: 'sess-wait', terminalId: sessionTerminalId('sess-wait'), requestId: 'r' });
-    assert.deepEqual(delays, [TERMINAL_SHOWN_WAIT_MS]);
-    assert.equal(TERMINAL_SHOWN_WAIT_MS > 1000, true, 'a pane appearing after one second still counts');
-    // End the wait while the stubbed window exists: its timer would otherwise fire after the stub is gone.
-    const unmark = markTerminalShown(sessionTerminalId('sess-wait'));
-    await settle();
-    unmark();
+    assert.equal(consumeTerminalFocus(first), false, 'no focus without user action');
+    requestTerminalFocus(sid, first);
+    clearTerminalFocusRequest(sid);
+    assert.equal(consumeTerminalFocus(first), false, 'clearing drops an unconsumed focus request');
+
+    requestTerminalFocus(sid, first);
+    assert.equal(consumeTerminalFocus(first), true);
+    assert.equal(consumeTerminalFocus(first), false);
+
+    let focused = 0;
+    const stop = registerActiveTerminalFocus(first, () => {
+      focused += 1;
+    });
+    try {
+      requestTerminalFocus(sid);
+      assert.equal(focused, 1, 'an already active pane is focused synchronously');
+      assert.equal(consumeTerminalFocus(first), false, 'synchronous focus leaves nothing pending');
+    } finally {
+      stop();
+    }
   } finally {
-    restore();
-    stopReveal();
-    releaseSessionTerminalTabs('sess-wait');
+    clearTerminalFocusRequest();
+    releaseSessionTerminalTabs(sid);
   }
 });

@@ -80,7 +80,6 @@ async function mountSidebarProbe(t) {
       first: { type: 'leaf', id: 'left', tabs: [session('a'), session('b')], activeKey: 'session:a' },
       second: { type: 'leaf', id: 'right', tabs: [session(bot)], activeKey: `session:${bot}` },
     },
-    restorePending: false,
     activateTab(leafId, key) {
       this.layout = activateTabInPaneLeaf(this.layout, leafId, key);
     },
@@ -167,15 +166,13 @@ async function harness(t, { url, ...initial } = {}) {
       };
     },
   };
-  let currentLayout = layout();
   let props = {
     ready: true,
-    desktopReady: true,
     openSession: (id) => opened.push(id),
     focusDesktopSession: (id) =>
       focusOpenNotificationSession(
         {
-          layout: currentLayout,
+          layout: layout(),
           activateTab: (leafId, key) => selected.push([leafId, key]),
         },
         id,
@@ -198,9 +195,6 @@ async function harness(t, { url, ...initial } = {}) {
     selected,
     render,
     subscriptions: () => subscriptions,
-    closeTabs: () => {
-      currentLayout = { type: 'leaf', id: 'left', tabs: [session('a')], activeKey: 'session:a' };
-    },
     click: async (id) => {
       await act(async () => click(id));
     },
@@ -238,15 +232,6 @@ test('a newer click on an open tab cancels an older closed session still waiting
   assert.deepEqual(h.opened, [], 'the older click no longer opens over the newer one');
 });
 
-test('a newer tap replaces a desktop click still waiting for pane restoration', async (t) => {
-  const h = await harness(t, { desktopReady: false, ready: false });
-  await h.click('b');
-  await h.push('phone-session');
-  await h.render({ desktopReady: true, ready: true });
-  assert.deepEqual(h.selected, []);
-  assert.deepEqual(h.opened, ['phone-session']);
-});
-
 test('a notification for a session the catalog no longer has opens nothing, before or after it loads', async (t) => {
   const h = await harness(t, { ready: false, hasSession: (id) => id !== 'deleted' });
   await h.click('deleted');
@@ -256,26 +241,6 @@ test('a notification for a session the catalog no longer has opens nothing, befo
   assert.deepEqual(h.opened, []);
   await h.click('kept');
   assert.deepEqual(h.opened, ['kept']);
-});
-
-test('an early desktop click waits for pane restoration, then selects exactly once', async (t) => {
-  const h = await harness(t, { desktopReady: false });
-  await h.click('b');
-  assert.deepEqual(h.selected, []);
-  await h.render({ desktopReady: true });
-  assert.deepEqual(h.selected, [['right', 'session:b']]);
-  await h.render();
-  assert.equal(h.selected.length, 1);
-  assert.deepEqual(h.opened, []);
-});
-
-test('a tab closed before restoration completes is opened, not revealed, by a queued click', async (t) => {
-  const h = await harness(t, { desktopReady: false });
-  await h.click('b');
-  h.closeTabs();
-  await h.render({ desktopReady: true });
-  assert.deepEqual(h.selected, []);
-  assert.deepEqual(h.opened, ['b']);
 });
 
 test('a moved tab uses the latest focus callback without reinstalling the IPC listener', async (t) => {
@@ -289,7 +254,7 @@ test('a moved tab uses the latest focus callback without reinstalling the IPC li
 });
 
 test('phone push still opens its session, including a click received before catalog readiness', async (t) => {
-  const h = await harness(t, { ready: false, desktopReady: false });
+  const h = await harness(t, { ready: false });
   await h.push('phone-session');
   assert.deepEqual(h.opened, []);
   await h.render({ ready: true });

@@ -87,6 +87,27 @@ function utf8Over(text: string, limit: number, start = 0, end = text.length): bo
   return utf8ByteLength(text, start, end) > limit;
 }
 
+/** Count added and deleted lines in a unified diff without allocating hunk rows. */
+export function sessionDiffPatchStats(patch: string): { additions: number; deletions: number } {
+  let additions = 0;
+  let deletions = 0;
+  let header = true;
+  let start = 0;
+  while (start < patch.length) {
+    let end = patch.indexOf('\n', start);
+    if (end < 0) end = patch.length;
+    const marker = patch[start];
+    if (marker === 'd' && patch.startsWith('diff ', start)) header = true;
+    else if (marker === '@' && patch.startsWith('@@', start)) header = false;
+    else if (!header) {
+      if (marker === '+') additions += 1;
+      else if (marker === '-') deletions += 1;
+    }
+    start = end + 1;
+  }
+  return { additions, deletions };
+}
+
 /** A patch past the per-file byte limit, or holding one changed line past the
  *  per-line limit. `+++`/`---` are file headers only before a file section's
  *  first `@@`; inside a hunk they are changed lines like any other. */

@@ -1,5 +1,6 @@
 import type { WebContents } from 'electron';
 
+import { READ_REF_NODE_IDENTITY_FN, inspectApprovalTargets } from '../approval-inspect';
 import { OFFSCREEN_VIEWPORT } from '../host-types';
 import { normalizeModifierMask, normalizeMouseButton } from '../input';
 import { redactBrowserText } from '../redaction';
@@ -60,6 +61,18 @@ export const pointerActions = defineBrowserActions({
     const finishGuard = effectiveRef ? await services.refPoints.guardRef(guest, effectiveRef, signal) : undefined;
     services.state.invalidateInteraction(guest);
     try {
+      if (context.approvedElementKey && effectiveRef) {
+        const liveKey = await services.refActions.callRef<string>(
+          guest,
+          effectiveRef,
+          READ_REF_NODE_IDENTITY_FN,
+          [],
+          signal
+        );
+        if (!liveKey || liveKey !== context.approvedElementKey) {
+          throw new Error('Browser Use approval target changed; nothing was dispatched');
+        }
+      }
       if (pointer === 'touch') {
         if (command.doubleClick || command.button !== undefined || command.modifiers !== undefined) {
           throw new Error('click pointer=touch does not accept button, modifiers, or doubleClick');
@@ -111,7 +124,27 @@ export const pointerActions = defineBrowserActions({
     return finish(context, semantic);
   },
 
-  async press({ guest, command, signal, actionSnapshot, services }) {
+  async press({ guest, command, signal, actionSnapshot, services, approvedElementKey }) {
+    if (approvedElementKey) {
+      const childEvaluators = [...services.state.for(guest).cdpSessions]
+        .filter(([, entry]) => entry.type === 'iframe')
+        .map(([sessionId]) => async (expression: string) => {
+          const response = await services.cdp.call<{
+            result?: { value?: unknown };
+            exceptionDetails?: unknown;
+          }>(guest, 'Runtime.evaluate', { expression, returnByValue: true }, signal, { sessionId });
+          if (response.exceptionDetails) throw new Error('child frame eval failed');
+          return response.result?.value;
+        });
+      const [dom] = await inspectApprovalTargets(
+        (expression) => services.cdp.evaluate(guest, expression, signal),
+        [{ useActive: true }],
+        childEvaluators
+      );
+      if (!dom?.resolved || !dom.elementKey || dom.elementKey !== approvedElementKey) {
+        throw new Error('Browser Use approval target changed; nothing was dispatched');
+      }
+    }
     services.state.invalidateInteraction(guest);
     await services.input.pressKey(guest, command.key || '', signal);
     return actionSnapshot();

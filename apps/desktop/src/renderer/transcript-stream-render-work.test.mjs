@@ -1,5 +1,5 @@
 import { renderCount, resetRenderCount } from './test-support/react-render-count.mjs';
-import test from 'node:test';
+import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 
 import React, { act } from 'react';
@@ -24,20 +24,28 @@ class QuietIntersectionObserver {
 }
 
 const ROW =
-  '<!doctype html><html><body><div style="overflow-y: auto; height: 600px">' +
-  '<div class="transcript-virtual-row" id="root"></div></div></body></html>';
+  '<!doctype html><html><body><div id="scroller" style="overflow-y: auto; height: 600px"></div></body></html>';
+
+const { dom, restore } = installTestDom(null, {
+  html: ROW,
+  jsdom: { url: 'http://localhost/' },
+  expose: ['MutationObserver', 'getComputedStyle', 'Element', 'Node', 'HTMLElement'],
+  globals: { IntersectionObserver: QuietIntersectionObserver },
+});
+after(() => restore());
+await preloadMarkdownBody();
+await preloadSyncMarkdownParser();
 
 /** What one update of a live reply from `before` to `after` costs: what React
  *  rendered and visited, the block boundaries the splitter looked at, and the
  *  block entries parking looked at. */
 async function workOfOneUpdate(before, after, { beforeParseStepMs = 0 } = {}) {
-  const { dom, restore } = installTestDom(null, {
-    html: ROW,
-    jsdom: { url: 'http://localhost/' },
-    expose: ['MutationObserver', 'getComputedStyle', 'Element', 'Node', 'HTMLElement'],
-    globals: { IntersectionObserver: QuietIntersectionObserver },
-  });
-  const root = createRoot(dom.window.document.getElementById('root'));
+  const scroller = dom.window.document.getElementById('scroller');
+  const host = dom.window.document.createElement('div');
+  host.className = 'transcript-virtual-row';
+  host.id = 'root';
+  scroller.replaceChildren(host);
+  const root = createRoot(host);
   const realNow = performance.now.bind(performance);
   let clockMs = 0;
   let stepMs = beforeParseStepMs;
@@ -46,8 +54,6 @@ async function workOfOneUpdate(before, after, { beforeParseStepMs = 0 } = {}) {
     return clockMs;
   };
   try {
-    await preloadMarkdownBody();
-    await preloadSyncMarkdownParser();
     const render = (text) =>
       act(async () => root.render(React.createElement(MarkdownResponse, { text, streaming: true })));
     resetMarkdownWorkCounts();
@@ -63,12 +69,12 @@ async function workOfOneUpdate(before, after, { beforeParseStepMs = 0 } = {}) {
     await act(async () => {});
     assert.equal(dom.window.document.querySelector('[data-transcript-pending]'), null, 'updated reply settled');
     const blocks = dom.window.document.querySelectorAll('[data-md-unit]').length;
-    const textContent = dom.window.document.getElementById('root').textContent ?? '';
+    const textContent = host.textContent ?? '';
     return { ...renderCount(), ...markdownWorkCounts, joined, blocks, textContent };
   } finally {
     performance.now = realNow;
     await act(async () => root.unmount());
-    restore();
+    host.remove();
   }
 }
 

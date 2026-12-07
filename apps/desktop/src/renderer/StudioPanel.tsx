@@ -2,7 +2,7 @@ import { ChevronDown, ChevronRight, LayoutGrid, Plus, Search } from 'lucide-reac
 import { useCallback, useContext, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { confirmAction } from './app-confirm';
-import { showDesktopToast } from './desktop-toasts';
+import { showLocalizedErrorToast } from './desktop-toasts';
 import { t } from './i18n';
 import { useStudioPanelState } from './studio-panel-bridge';
 import {
@@ -18,7 +18,6 @@ import { contextMenuRowProps, ScmContextMenu, type ScmContextMenuState } from '.
 import { SidebarPanelHeaderSlot, toggleHeading } from './session-sidebar-sections';
 import { SessionRowStatusIcon } from './session-status-mark';
 import { mediaJobInFlight, type StudioApi } from './studio-support';
-import { errorMessage } from './editor-pane-session-errors';
 import { emptyStateHost } from './empty-state-host';
 
 /** The count at a row's end, or the running spinner while a run in it is in flight. */
@@ -63,7 +62,7 @@ export function StudioPanel({
   const needle = searching ? query.trim().toLowerCase() : '';
   const shownBoards = needle ? boards.filter((board) => board.name.toLowerCase().includes(needle)) : boards;
 
-  const fail = (reason: unknown) => showDesktopToast(errorMessage(reason), 'error');
+  const fail = (reason: unknown) => showLocalizedErrorToast(reason);
   const open = (id: string) => {
     openStudioBoard(id);
     onShowStudio();

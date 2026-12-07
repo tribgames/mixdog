@@ -60,7 +60,10 @@ export function handleWindowOpens(guest: WebContents, host: PopupOpeningHost): v
               true,
               (options as { webContents?: WebContents }).webContents
             );
-            setImmediate(() => host.adoptPopup(guest, popup, select));
+            // Adopt synchronously before returning the guest to Electron so
+            // agent suppression and the initial-document Fetch fence attach
+            // before the popup's first document loads.
+            host.adoptPopup(guest, popup, select);
             return popup.guest;
           },
         };

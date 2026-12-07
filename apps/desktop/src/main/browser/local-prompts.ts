@@ -24,6 +24,8 @@ export function createBrowserLocalPrompts(host: {
   /** Site permission requests, asked as a `permission` dialog only a person
    *  answers; the agent's handle_dialog never reaches them. */
   permissions?: Pick<BrowserPermissions, 'pending' | 'answer'>;
+  /** A person answered a dialog or file chooser on `owner`, taking control from the agent. */
+  onPersonControl?(owner: WebContents, signal?: AbortSignal): Promise<void> | void;
 }) {
   const ids = new WeakMap<object, string>();
   const picking = new WeakSet<object>();
@@ -92,6 +94,8 @@ export function createBrowserLocalPrompts(host: {
       }
       const guard = guardFor(() => host.state.for(owner).pendingDialog, dialog, input.requestId, assertCurrent, signal);
       guard();
+      await host.onPersonControl?.(owner, signal);
+      guard();
       // Set before the page resumes: a window it opens next (an alert, then
       // window.open) is the person's to see.
       host.state.for(owner).actor = 'person';
@@ -145,6 +149,8 @@ export function createBrowserLocalPrompts(host: {
         guard();
         if (result.canceled) record.pendingFileChooser = null;
         else {
+          await host.onPersonControl?.(guest, signal);
+          guard();
           const attached = beginEdit(record, 'userEdits');
           await host.uploads.uploadRef(guest, undefined, result.filePaths, signal, guard);
           attached();

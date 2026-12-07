@@ -269,6 +269,14 @@ test('the commit identity follows the connected account without an identity step
   assert.ok(![...document.querySelectorAll('button')].some((entry) => /commit identity/i.test(entry.textContent)));
 });
 
+test('the connected Git step points to the Extensions entry where Git is managed', async (t) => {
+  const { BUILT_IN_FEATURES } = await import('./built-in-feature-registry.ts');
+  const git = BUILT_IN_FEATURES.find((feature) => feature.id === 'git');
+  await mountSignedInGit(t, { config: { name: 'Me', email: 'me@example.com', defaultBranch: '' } });
+  const pointer = document.querySelector('.onboarding-card-actions small').textContent;
+  assert.ok(pointer.includes(`Extensions → ${git.title}`), pointer);
+});
+
 test('an existing commit identity is left alone', async (t) => {
   const writes = await mountSignedInGit(t, { config: { name: 'Me', email: 'me@example.com', defaultBranch: '' } });
   assert.deepEqual(writes, []);

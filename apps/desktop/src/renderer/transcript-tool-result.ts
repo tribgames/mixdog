@@ -1,7 +1,9 @@
 import type { TranscriptItem } from './desktop-types';
+import { errorMessageText } from './ErrorNotice';
 import { t } from './i18n';
+import { localizeCodedError } from './localized-error';
 import { asRecord } from './text-format';
-import { boundedTextOf } from './transcript-tool-core';
+import { boundedTextOf, type ToolHeaderFailure } from './transcript-tool-core';
 // @ts-expect-error Shared runtime module is JavaScript.
 import { parseTaskNotification } from '../../../../packages/protocol-client/src/shared/task-notification-envelope.mjs';
 import {
@@ -530,11 +532,65 @@ export function toolActivityShellFailureFacts(output: string): { exit: string; r
   return { exit: exit?.[1] ?? '', reason: toolActivityShortError(first ?? '') };
 }
 
+/** A tool failure reason: a structured code's sentence in the UI language, else the tool's own text as it is. Its
+ *  words or an HTTP status are never classified: they are the tool's, not a provider's. */
+export function localizeToolFailureReason(error: unknown): string {
+  const text = errorMessageText(error);
+  if (!text) return '';
+  return localizeCodedError(error) || text;
+}
+
+/** Localizes a structured tool card failure (`kind`, `reasonKind`, `duration`)
+ *  produced by `backgroundTaskFailureStatusParts`, never re-parsing English labels. */
+export function localizeToolHeaderFailure(
+  failure: ToolHeaderFailure | null | undefined,
+  rawError?: unknown
+): string {
+  if (!failure) return '';
+  let head: string;
+  let isTimeout = false;
+  switch (failure.kind) {
+    case 'cancelled':
+      head = t('Cancelled');
+      break;
+    case 'timeout':
+      head = t('Timed out');
+      isTimeout = true;
+      break;
+    case 'stale':
+      head = t('Stale');
+      break;
+    default:
+      head = t('Failed');
+      break;
+  }
+  switch (failure.reasonKind) {
+    case 'context_too_large':
+      return `${head} · ${t('Context too large')}`;
+    case 'no_first_response':
+      return failure.duration
+        ? `${head} · ${t('No first response ({{duration}})', { duration: failure.duration })}`
+        : head;
+    case 'no_progress':
+      return failure.duration ? `${head} · ${t('No progress ({{duration}})', { duration: failure.duration })}` : head;
+    default:
+      break;
+  }
+  // The raw error adds only its structured code; the words are the failure's own short reason.
+  const classified =
+    (rawError !== undefined ? localizeCodedError(rawError) : '') ||
+    (failure.reason ? localizeToolFailureReason(toolActivityShortError(failure.reason)) : '');
+  if (!classified) return head;
+  if (isTimeout && classified === t('The request timed out. Try again.')) return head;
+  return `${head} · ${classified}`;
+}
+
 /** A failed foreground command: "실패 · fatal: permission denied", or the exit
  *  when the command said nothing. */
-export function toolActivityShellFailureLabel(facts: { exit: string; reason: string }, current: string): ToolOutcome {
+export function toolActivityShellFailureLabel(facts: { exit: string; reason: string }, _current: string): ToolOutcome {
   const code = facts.exit && Number(facts.exit) !== 0 ? t('Exit {{code}}', { code: facts.exit }) : '';
-  return toolActivityOutcome(t('Failed'), code || current, '', facts.reason);
+  const reason = localizeToolFailureReason(facts.reason);
+  return toolActivityOutcome(t('Failed'), code, '', reason);
 }
 
 /** The closed row's reason: the first line of the error, cut to a short phrase. */
@@ -571,7 +627,7 @@ function toolActivityBackgroundOutcome(
   if (timeout) statusLabel = toolStatusLabel('timeout');
   else if (failed && (!normalized || toolActivityIsCompleted(normalized))) statusLabel = toolStatusLabel('failed');
   const exit = badExit ? t('Exit {{code}}', { code }) : '';
-  const reason = failed ? toolActivityShortError(error) : '';
+  const reason = failed ? localizeCodedError(error) || toolActivityShortError(error) : '';
   return {
     statusLabel,
     exit,

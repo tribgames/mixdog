@@ -14,9 +14,7 @@ import { ipcErrorEnvelope } from '../shared/coded-error';
 import { translateNativeUi } from '../shared/native-ui';
 import type { DesktopService } from './desktop-service-contract';
 import type { DesktopSettingsStore } from './settings-store';
-import type { BrowserHost } from './browser/host-types';
-import type { BrowserLoginPopup } from './browser/login-popup';
-import { registerBrowserIpc } from './ipc-browser';
+import { type BrowserIpcHost, type BrowserLoginIpcHost, registerBrowserIpc } from './ipc-browser';
 import type { ProtocolConnection } from './protocol/connection';
 import { registerComputerIpc, type ComputerIpcHost } from './ipc-computer';
 import { registerFileDialogIpc } from './ipc-file-dialogs';
@@ -74,36 +72,16 @@ interface DesktopIpcDependencies {
   /** Settings → Notifications: play the notification sound at the saved volume. */
   previewNotificationSound?: () => Promise<string>;
   /** Browser Use pane: local profile import without renderer-visible secrets. */
-  browserHost?: Pick<
-    BrowserHost,
-    | 'browserImportSources'
-    | 'browserImport'
-    | 'browserCookieAutoImportStatus'
-    | 'browserCookieAutoImportConfigure'
-    | 'browserCookieAutoImportForgetKey'
-    | 'browserHistorySearch'
-    | 'releaseSession'
-    | 'setGuestActive'
-    | 'browserPanelShown'
-    | 'configureGuestViewport'
-    | 'browserCredentialSuggestions'
-    | 'browserCredentialFill'
-    | 'browserPageFrame'
-    | 'browserPageControl'
-    | 'browserPageMetadata'
-    | 'browserPresentNative'
-    | 'browserPageIdentity'
-    | 'browserSignedInSites'
-    | 'browserSignOutSite'
-    | 'browserClearSignIns'
-    | 'browserVaultLogins'
-    | 'browserVaultSave'
-    | 'browserVaultDelete'
-    | 'browserLinkedSignIns'
-    | 'browserLinkedSignInDelete'
-  >;
+  browserHost?: BrowserIpcHost;
   /** Login takeovers' sign-in windows (this PC's window only). */
-  browserLogin?: Pick<BrowserLoginPopup, 'open' | 'status'>;
+  browserLogin?: BrowserLoginIpcHost;
+  /** Resolves an in-app browser approval dialog. */
+  decideBrowserApproval?: (
+    sender: Electron.WebContents,
+    id: unknown,
+    decision: unknown,
+    reason: unknown
+  ) => void | Promise<void>;
   /** Extensions → Computer Use: OS readiness reads and one-press fixes. */
   computer?: ComputerIpcHost;
   /** Agent `visualize` tabs (this PC's window only). */
@@ -263,6 +241,7 @@ export function registerDesktopIpc(
     previewNotificationSound,
     browserHost,
     browserLogin,
+    decideBrowserApproval,
     updater,
     computer,
     remoteHosts,
@@ -301,7 +280,6 @@ export function registerDesktopIpc(
     window,
     connectionKind,
     dialog,
-    host,
     handle,
     invokeDesktopOperation,
     nativeT,
@@ -328,7 +306,7 @@ export function registerDesktopIpc(
     uploads: serverUploads,
   });
   registerSessionIpc({ handle, remoteHosts, core: protocol });
-  registerBrowserIpc({ handle, browserHost, browserLogin });
+  registerBrowserIpc({ handle, browserHost, browserLogin, decideApproval: decideBrowserApproval });
   registerComputerIpc({ handle, shell, computer, invokeDesktopOperation });
   registerVisualizeIpc({ handle, visualize });
   const confirmAllowAllActions = createAllowAllActionsConfirm({ window, nativeT });

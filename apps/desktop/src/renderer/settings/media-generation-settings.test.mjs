@@ -289,7 +289,11 @@ test('a slow gateway catalog lists as loading, re-polls until its models land, a
   try {
     const rows = await imageRows();
     assert.match(rows.find((row) => row.text.includes('NanoGPT')).text, /Couldn't load models/);
-    assert.match(document.querySelector('[data-media-generation]').textContent, /Model catalog request timed out/);
+    const section = document.querySelector('[data-media-generation]');
+    assert.match(section.textContent, /The request timed out\. Try again\./);
+    assert.doesNotMatch(section.textContent, /Model catalog request timed out/);
+    await click(section.querySelector('.error-notice [aria-expanded]'));
+    assert.match(section.querySelector('.error-notice pre').textContent, /Model catalog request timed out/);
     const calls = laneCalls.length;
     nanoState = loaded;
     await click(retryButton());

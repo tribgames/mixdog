@@ -25,6 +25,8 @@ export type TranscriptMove =
       readonly first: string;
       readonly last: string;
       readonly end?: boolean;
+      /** Ask for an older page above the held stretch even when the row lead is already met. */
+      readonly older?: boolean;
       readonly reader?: string;
     }
   | { readonly kind: 'at'; readonly position: string; readonly reader?: string };
@@ -170,11 +172,7 @@ function standOf(held: HeldWindow, run: WindowRun, move: TranscriptMove): Stand 
  *  paged in again from above. Twice: a record is read anew at most once, and the tail never asks for less than the core
  *  gives. Without `fresh`, the tail is taken as given. */
 export function windowOwes(held: HeldWindow, fresh?: number): boolean {
-  return (
-    held.gap !== undefined ||
-    !held.followTail ||
-    (fresh !== undefined && rangeRows(held, TAIL_RANGE) > 2 * fresh)
-  );
+  return held.gap !== undefined || !held.followTail || (fresh !== undefined && rangeRows(held, TAIL_RANGE) > 2 * fresh);
 }
 
 /** What to ask the core to hold for `move`, from the window held now; null when what it holds already serves it.
@@ -282,14 +280,28 @@ export function windowWant(
         if (!run.tail) return anew(keptNear(held, run, at));
         return anew([], aroundStand(run, at.upTo, at));
       }
+      let near: ReturnType<typeof keptNear> | undefined;
+      const kept = () => {
+        near ??= keptNear(held, run, at);
+        return near;
+      };
+      let explicitOlder = false;
+      if (move.older === true && run.older !== null) {
+        const oldest = run.positions[0];
+        const oldestRange =
+          oldest === undefined
+            ? undefined
+            : run.ranges.find((id) => held.ranges.find((range) => range.id === id)?.positions.includes(oldest));
+        explicitOlder = oldestRange === TAIL_RANGE || (oldestRange !== undefined && kept().has(oldestRange));
+      }
       // Near both ends (a short stretch), the older one is paged first; the other is asked by the reader's next move.
-      const older = run.older !== null && at.rowsBefore < WINDOW_LEAD_ROWS;
+      const older = run.older !== null && (at.rowsBefore < WINDOW_LEAD_ROWS || explicitOlder);
       const newer = !run.tail && run.newer !== null && at.rowsAfter < WINDOW_LEAD_ROWS;
       if (!older && !newer) return null;
       const edgePosition = older ? run.positions[0] : run.positions.at(-1);
       if (edgePosition === undefined) return null;
       return within(
-        keptNear(held, run, at),
+        kept(),
         older
           ? { at: 'before', position: edgePosition, rows: WINDOW_PAGE_ROWS }
           : { at: 'after', position: edgePosition, rows: WINDOW_PAGE_ROWS }
@@ -522,7 +534,10 @@ function drive(client: ProtocolClient<SessionFold>, threadId: string, move: Step
             (asked) => asked.move.kind !== 'at' && asked.move.kind !== 'keep' && (asked.move.reader ?? '') === reader
           );
     if (waiting) {
-      waiting.move = move;
+      // An older page the waiting move asked for by name stays asked: the reader's newer place replaces only where it is.
+      const asked = waiting.move;
+      const olderAsked = asked.kind === 'read' && asked.older === true && move.kind === 'read' && move.older !== true;
+      waiting.move = olderAsked ? { ...move, older: true } : move;
       waiting.settle.push(resolve);
     } else {
       lane.queue.push({ move, settle: [resolve] });

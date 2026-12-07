@@ -452,35 +452,26 @@ test('termActivity without the section fails as the operation lane did', async (
   await assert.rejects(setup().api.termActivity(), { code: 'sectionUnavailable' });
 });
 
-test('a terminal run reveal reaches the page without its kind; the claim goes to the core once, id validated', async () => {
+test('a terminal run notice reaches the page without its kind and carries tab shells', async () => {
   const rig = setup();
   const runs = [];
   rig.api.onTerminalRunRequested((r) => runs.push(r));
   const open = (params) => rig.emit({ type: 'notification', notification: { method: 'ui/openRequested', params } });
-  open({ kind: 'terminal', sessionId: 's1', terminalId: 't1', requestId: 'run-1' });
+  open({
+    kind: 'terminal',
+    sessionId: 's1',
+    terminalId: 't1',
+    tabs: [{ id: 't1', tab: 1, shell: 'pwsh', cwd: '/w' }],
+  });
   open({ kind: 'browser', sessionId: 's1' });
   open({ kind: 'terminal', sessionId: '' });
-  assert.deepEqual(runs, [{ sessionId: 's1', terminalId: 't1', requestId: 'run-1' }]);
-  assert.equal(await rig.api.claimTerminalRun('run-1'), true);
-  assert.deepEqual(rig.notes, [{ method: 'ui/terminalRun/claimed', params: { requestId: 'run-1' } }]);
-  for (const bad of ['', 7, null, 'x'.repeat(129)]) await assert.rejects(rig.api.claimTerminalRun(bad));
-  assert.equal(rig.notes.length, 1);
-});
-
-test('claimTerminalRun with no open core link resolves false and sends nothing; a bad id still rejects', async () => {
-  const rig = setup();
-  rig.api = createTerminalApi({
-    connection: {
-      ...rig.connection,
-      notify: () => {
-        throw new Error('The core connection is not open.');
-      },
+  assert.deepEqual(runs, [
+    {
+      sessionId: 's1',
+      terminalId: 't1',
+      tabs: [{ id: 't1', tab: 1, shell: 'pwsh', cwd: '/w' }],
     },
-    call: async () => ({}),
-  });
-  assert.equal(await rig.api.claimTerminalRun('run-1'), false);
-  assert.equal(rig.notes.length, 0);
-  await assert.rejects(rig.api.claimTerminalRun(''));
+  ]);
 });
 
 test('termDetach unsubscribes the feed, resumes paused flow, drops stale frames, and serializes reopen through terminal/attach', async () => {

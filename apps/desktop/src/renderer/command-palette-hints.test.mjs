@@ -15,6 +15,7 @@ globalThis.React = React;
 
 const { createRoot } = await import('react-dom/client');
 const { WorkbenchQuickAccess } = await import('./WorkbenchOverlays.tsx');
+const { clearActiveEditorDocument, setActiveEditorDocument } = await import('./editor-language-store.ts');
 
 test('command palette shortcut hints show on desktop and are hidden on the phone surface', async (t) => {
   const root = document.documentElement;
@@ -44,4 +45,61 @@ test('command palette shortcut hints show on desktop and are hidden on the phone
   assert.deepEqual(await render(), ['Ctrl+B']);
   root.setAttribute('data-mixdog-mobile-tabs', '');
   assert.deepEqual(await render(), []);
+});
+
+test('Quick Open # project symbols explains why results are empty when no project editor is open or LSP is unavailable', async (t) => {
+  const typeQuery = async (props, query, desktop) => {
+    window.mixdogDesktop = desktop;
+    const host = document.createElement('main');
+    document.body.append(host);
+    const reactRoot = createRoot(host);
+    await act(async () =>
+      reactRoot.render(
+        React.createElement(WorkbenchQuickAccess, {
+          mode: 'files',
+          recentFiles: [],
+          commands: [],
+          onOpenFile() {},
+          onClose() {},
+          ...props,
+        })
+      )
+    );
+    const input = document.querySelector('.workbench-quick-input input');
+    const setValue = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+    await act(async () => {
+      setValue.call(input, query);
+      input.dispatchEvent(new window.Event('input', { bubbles: true }));
+    });
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 180)));
+    const statusText = document.querySelector('.workbench-quick-results')?.textContent || '';
+    await act(async () => reactRoot.unmount());
+    host.remove();
+    delete window.mixdogDesktop;
+    return statusText;
+  };
+
+  // No project open at all.
+  assert.match(await typeQuery({ projectPath: '' }, '#foo', {}), /Open a project to search project symbols\./);
+
+  // An editor is open, but for a DIFFERENT project.
+  const otherUri = 'file:///other/a.ts';
+  setActiveEditorDocument({ projectPath: 'C:/other', relPath: 'a.ts', uri: otherUri, languageId: 'typescript' });
+  t.after(() => clearActiveEditorDocument(otherUri));
+  assert.match(
+    await typeQuery({ projectPath: 'C:/demo' }, '#foo', { lspRequest: async () => ({ available: true, result: [] }) }),
+    /Open a file in this project to search project symbols\./
+  );
+  clearActiveEditorDocument(otherUri);
+
+  // An editor in THIS project (with trailing-slash spelling difference), but LSP is unavailable.
+  const demoUri = 'file:///demo/src/app.ts';
+  setActiveEditorDocument({ projectPath: 'C:/demo/', relPath: 'src/app.ts', uri: demoUri, languageId: 'typescript' });
+  t.after(() => clearActiveEditorDocument(demoUri));
+  const unavailableText = await typeQuery({ projectPath: 'C:/demo' }, '#foo', {
+    lspRequest: async () => ({ available: false, result: [], detail: 'tsserver offline' }),
+  });
+  assert.match(unavailableText, /Project symbols are unavailable\./);
+  assert.doesNotMatch(unavailableText, /No project symbols match\./);
+  clearActiveEditorDocument(demoUri);
 });

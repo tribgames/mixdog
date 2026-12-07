@@ -29,7 +29,11 @@ function installMicrophone(t, window) {
       this.onstop();
     }
   }
-  for (const [key, value] of Object.entries({ MediaRecorder: Recorder, Blob: window.Blob, FileReader: window.FileReader })) {
+  for (const [key, value] of Object.entries({
+    MediaRecorder: Recorder,
+    Blob: window.Blob,
+    FileReader: window.FileReader,
+  })) {
     const previous = Object.getOwnPropertyDescriptor(globalThis, key);
     Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
     t.after(() => (previous ? Object.defineProperty(globalThis, key, previous) : delete globalThis[key]));
@@ -40,7 +44,7 @@ function installMicrophone(t, window) {
  *  shows the sent message, whether the recording overlay is up, and how many attachment chips the composer holds. */
 async function mountVoicePane(t) {
   const commits = [];
-  const asked = { transcriptions: 0 };
+  const asked = { transcriptions: 0, lastTranscription: null };
   let pane;
   const record = () => {
     if (!pane) return;
@@ -64,11 +68,17 @@ async function mountVoicePane(t) {
       return undefined;
     },
   });
+  const invokeCapability = pane.window.mixdogDesktop.invokeCapability;
+  pane.window.mixdogDesktop.invokeCapability = (request, options) => {
+    const promise = invokeCapability(request, options);
+    if (request.capability === 'transcribeAudio') asked.lastTranscription = promise;
+    return promise;
+  };
   installMicrophone(t, pane.window);
   const settle = async (done) => {
     for (let round = 0; round < 50 && !done(); round += 1) {
       await act(async () => {
-        await new Promise((resolve) => setTimeout(resolve, 10));
+        await new Promise((resolve) => setImmediate(resolve));
       });
       await pane.frame();
     }
@@ -122,11 +132,25 @@ async function sendWaitingOnChipDigest(t, pane, session) {
   const digest = subtle.digest.bind(subtle);
   let releaseDigest;
   const digested = new Promise((resolve) => (releaseDigest = resolve));
+  const digestPromises = [];
   Object.defineProperty(subtle, 'digest', {
     configurable: true,
-    value: (...args) => digested.then(() => digest(...args)),
+    value: (...args) => {
+      const pending = digested.then(() => digest(...args));
+      digestPromises.push(pending);
+      return pending;
+    },
   });
   t.after(() => delete subtle.digest);
+  const finishDigest = async () => {
+    await act(async () => {
+      releaseDigest();
+      await Promise.all(digestPromises);
+    });
+    await act(async () => {
+      await new Promise((resolve) => setImmediate(resolve));
+    });
+  };
   await show({ shown: session, selected: session });
   for (let frames = 0; frames < 5; frames += 1) await frame();
   await type('Please');
@@ -151,19 +175,23 @@ async function sendWaitingOnChipDigest(t, pane, session) {
   await click(document.querySelector('button.send-button'));
   await settle(() => asked.transcriptions > 0);
   await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await asked.lastTranscription;
   });
+  await act(async () => {
+    await new Promise((resolve) => setImmediate(resolve));
+  });
+  assert.ok(digestPromises.length > 0, 'the chip digest is in flight');
   assert.deepEqual(submits, [], 'the send waits on the digest');
   assert.equal(input().value, 'Please', 'with the words out of the field');
   assert.ok(overlay(), 'and the overlay up');
-  return { releaseDigest, overlay };
+  return { finishDigest, overlay };
 }
 
 test('a voice send with an attachment keeps the overlay up until the send clears the draft and chip with its row', async (t) => {
   const pane = await mountVoicePane(t);
   const { frame, submits, commits, settle } = pane;
-  const { releaseDigest, overlay } = await sendWaitingOnChipDigest(t, pane, 'sess_v4');
-  await act(async () => releaseDigest());
+  const { finishDigest, overlay } = await sendWaitingOnChipDigest(t, pane, 'sess_v4');
+  await finishDigest();
   await settle(() => !overlay());
   for (let frames = 0; frames < 5; frames += 1) await frame();
   assert.equal(submits.length, 1);
@@ -183,9 +211,9 @@ test('a voice send with an attachment keeps the overlay up until the send clears
 test('× on the overlay while a voice send waits cancels it: nothing goes out and the words land in the draft', async (t) => {
   const pane = await mountVoicePane(t);
   const { frame, input, document, submits, click, settle } = pane;
-  const { releaseDigest, overlay } = await sendWaitingOnChipDigest(t, pane, 'sess_v7');
+  const { finishDigest, overlay } = await sendWaitingOnChipDigest(t, pane, 'sess_v7');
   await click(overlay().querySelector('button'));
-  await act(async () => releaseDigest());
+  await finishDigest();
   await settle(() => input().value !== 'Please');
   for (let frames = 0; frames < 5; frames += 1) await frame();
   assert.deepEqual(submits, [], 'nothing is sent');
@@ -252,23 +280,30 @@ test('a voice send before the picked lane lands keeps its words in the draft and
   assert.equal(input().value, '');
 });
 
-/** Holds every transcription until `held.release()` answers the latest one with `text`. */
+/** Holds every transcription until `held.finish()` answers the latest one with `text` and flushes its consumer. */
 function holdTranscription(pane, text = WORDS) {
   const transcribe = pane.window.mixdogDesktop.invokeCapability;
-  const held = { release: null, capabilities: [] };
-  pane.window.mixdogDesktop.invokeCapability = (request) => {
+  const held = { finish: null, capabilities: [] };
+  pane.window.mixdogDesktop.invokeCapability = (request, options) => {
     held.capabilities.push(request.capability);
-    return request.capability === 'transcribeAudio'
-      ? new Promise((resolve) => (held.release = () => resolve({ value: text })))
-      : transcribe(request);
+    if (request.capability === 'transcribeAudio') {
+      let resolveTranscription;
+      const promise = new Promise((resolve) => (resolveTranscription = resolve));
+      held.finish = async () => {
+        await act(async () => {
+          resolveTranscription({ value: text });
+          await promise;
+        });
+        await act(async () => {
+          await new Promise((resolve) => setImmediate(resolve));
+        });
+      };
+      return promise;
+    }
+    return transcribe(request, options);
   };
   return held;
 }
-
-const pause = () =>
-  act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 20));
-  });
 
 test('a take left recording by a session switch transcribes for its own session while the picked one dictates freely', async (t) => {
   const pane = await mountVoicePane(t);
@@ -282,17 +317,16 @@ test('a take left recording by a session switch transcribes for its own session 
   assert.ok(mic().classList.contains('is-recording'), 'the take records in the outgoing session');
 
   await show({ shown: 'sess_d6', selected: 'sess_e6' });
-  await settle(() => held.release);
-  assert.ok(held.release, 'the outgoing take is being transcribed');
+  await settle(() => held.finish);
+  assert.ok(held.finish, 'the outgoing take is being transcribed');
   assert.equal(document.querySelector('.composer-dictation-overlay'), null, 'no overlay in the picked composer');
   assert.ok(!mic().classList.contains('is-recording'));
 
   await click(mic());
   await settle(() => mic().classList.contains('is-recording'));
   assert.ok(mic().classList.contains('is-recording'), 'the picked session dictates while the other transcribes');
-  const picked = held.release;
-  await act(async () => picked());
-  await pause();
+  const finishOutgoing = held.finish;
+  await finishOutgoing();
   assert.ok(mic().classList.contains('is-recording'), 'the outgoing words leave the picked take alone');
   assert.equal(input().value, '', 'and never reach the picked draft');
   await act(async () => {
@@ -308,11 +342,10 @@ test('a take left recording by a session switch transcribes for its own session 
 test('a take switched away from and back to while its send waits on a digest sends nothing; its words land in the draft', async (t) => {
   const pane = await mountVoicePane(t);
   const { show, input, document, submits } = pane;
-  const { releaseDigest, overlay } = await sendWaitingOnChipDigest(t, pane, 'sess_v8');
+  const { finishDigest, overlay } = await sendWaitingOnChipDigest(t, pane, 'sess_v8');
   await show({ shown: 'sess_v8', selected: 'sess_x8' });
   await show({ shown: 'sess_v8', selected: 'sess_v8' });
-  await act(async () => releaseDigest());
-  await pause();
+  await finishDigest();
   assert.deepEqual(submits, [], 'nothing is sent');
   assert.equal(input().value, `Please ${WORDS}`, 'the words land in the draft');
   assert.equal(document.querySelectorAll('.composer-attachments > *').length, 1, 'with the chip');
@@ -322,10 +355,9 @@ test('a take switched away from and back to while its send waits on a digest sen
 test('a pane closed while a voice send waits on a digest sends nothing; the words wait in its stored draft', async (t) => {
   const pane = await mountVoicePane(t);
   const { show, close, input, document, submits } = pane;
-  const { releaseDigest } = await sendWaitingOnChipDigest(t, pane, 'sess_v9');
+  const { finishDigest } = await sendWaitingOnChipDigest(t, pane, 'sess_v9');
   await close();
-  await act(async () => releaseDigest());
-  await pause();
+  await finishDigest();
   assert.deepEqual(submits, [], 'nothing is sent');
   await show({ shown: 'sess_v9', selected: 'sess_v9' });
   assert.equal(input().value, `Please ${WORDS}`, 'the words wait in the draft');
@@ -343,11 +375,10 @@ for (const [index, spoken] of [WORDS, '/compact'].entries()) {
     await click(document.querySelector('button.composer-mic'));
     await settle(() => document.querySelector('button.composer-mic.is-recording'));
     await click(document.querySelector('button.send-button'));
-    await settle(() => held.release);
-    assert.ok(held.release, 'the take is being transcribed');
+    await settle(() => held.finish);
+    assert.ok(held.finish, 'the take is being transcribed');
     await close();
-    await act(async () => held.release());
-    await pause();
+    await held.finish();
     assert.deepEqual(submits, [], 'nothing is sent');
     assert.ok(!held.capabilities.includes('compact'), 'no command runs');
     await show({ shown: session, selected: session });

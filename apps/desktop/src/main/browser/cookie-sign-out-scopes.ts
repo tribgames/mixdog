@@ -1,12 +1,11 @@
 import { readFile, rm } from 'node:fs/promises';
 import { writeJsonAtomicAsync } from '../../../../../src/runtime/shared/atomic-file.mjs';
+import { validSignOutSite } from './signed-in-site-name';
+
+export { validSignOutSite };
 
 export function cookieHost(domain: unknown): string {
   return typeof domain === 'string' ? domain.replace(/^\./, '').toLowerCase() : '';
-}
-
-export function validSignOutSite(site: string): boolean {
-  return site.length <= 253 && /^[a-z0-9-]+(?:\.[a-z0-9-]+)*$/.test(site);
 }
 
 function parent(host: string): string {

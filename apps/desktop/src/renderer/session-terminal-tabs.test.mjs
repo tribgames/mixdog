@@ -163,22 +163,22 @@ test('terminal cwd follows the workspace root; a root change opens a new tab, ne
   releaseSessionTerminalTabs(sid);
 });
 
-test("adopting main's terminals adds the missing tabs in order and keeps the active tab", () => {
+test("adopting main's terminals adds the missing tabs in order with their shells, keeps an existing tab's shell, and keeps the active tab", () => {
   const sid = 'tabs-adopt';
   const first = sessionTerminalId(sid);
   adoptSessionTerminalTabs(sid, [
-    { id: `${first}:3`, tab: 3, cwd: '/c' },
-    { id: first, tab: 1, cwd: '/a' },
+    { id: `${first}:3`, tab: 3, shell: 'git-bash', cwd: '/c' },
+    { id: first, tab: 1, shell: 'pwsh', cwd: '/a' },
     { id: `${first}:3`, tab: 3 },
     { id: 'session-terminal:other', tab: 2 },
     { id: `${first}:0`, tab: 0 },
   ]);
   const { tabs, activeId, nextN } = getSessionTerminalTabs(sid);
   assert.deepEqual(
-    tabs.map((tab) => [tab.id, tab.cwd]),
+    tabs.map((tab) => [tab.id, tab.shell, tab.cwd]),
     [
-      [first, undefined],
-      [`${first}:3`, '/c'],
+      [first, '', undefined],
+      [`${first}:3`, 'git-bash', '/c'],
     ]
   );
   assert.equal(activeId, first);

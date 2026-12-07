@@ -5,6 +5,7 @@ import { Check, Copy } from 'lucide-react';
 import { type ReactNode, useEffect, useMemo, useState } from 'react';
 
 import type { VisualizePaneText, VisualizePaneView } from '../shared/visualize';
+import { errorMessageText, errorSummary, WordedError } from './ErrorNotice';
 import { t } from './i18n';
 import { highlightSourceLines, type SourceToken, visualizeSourceLanguage } from './visualize-source';
 import { emptyStateHost } from './empty-state-host';
@@ -31,15 +32,15 @@ export function VisualizeSource({
   const [loaded, setLoaded] = useState<VisualizePaneText | null>(() =>
     pane.inline ? { text: pane.inline.source, truncated: false } : null
   );
-  const [error, setError] = useState('');
+  const [error, setError] = useState<unknown>(null);
   const [copied, setCopied] = useState(false);
   useEffect(() => {
     if (pane.inline) return;
     let alive = true;
     const read = window.mixdogDesktop?.visualizePaneText;
-    (read ? read(sessionId, tabId, index) : Promise.reject(new Error(t('Source unavailable')))).then(
+    (read ? read(sessionId, tabId, index) : Promise.reject(new WordedError(t('Source unavailable')))).then(
       (text) => alive && setLoaded(text),
-      (reason: unknown) => alive && setError(reason instanceof Error ? reason.message : String(reason))
+      (reason: unknown) => alive && setError(reason)
     );
     return () => {
       alive = false;
@@ -55,8 +56,12 @@ export function VisualizeSource({
   }, [copied]);
   if (error)
     return (
-      <div className="visualize-empty mx-empty-state" ref={emptyStateHost}>
-        {error}
+      <div
+        className="visualize-empty mx-empty-state"
+        ref={emptyStateHost}
+        title={error instanceof WordedError ? undefined : errorMessageText(error) || undefined}
+      >
+        {errorSummary(error)}
       </div>
     );
   if (!loaded)

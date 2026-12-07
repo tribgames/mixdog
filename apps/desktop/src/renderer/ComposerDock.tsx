@@ -274,11 +274,12 @@ export function ComposerDock({
   // carry: a live approval card, a waiting quota resume (its cancel), and an
   // approval's result notice while it shows.
   const flashShowing = useFlashShowing(islandFlash);
-  const islandMounted =
-    !showProjectSelector &&
-    !awaitingLane &&
-    (!islandHidden || Boolean(dockedApproval) || Boolean(quotaResume) || flashShowing);
-  const islandShown = islandMounted && Boolean(reviewSessionId);
+  const islandCarries = !islandHidden || Boolean(dockedApproval) || Boolean(quotaResume) || flashShowing;
+  // Hidden beside the panel, the island stays mounted with nothing in it (no box): a card docking, answered and its
+  // slot closing then change the dock's height through the slot's motion and grace, not by the island mounting and
+  // unmounting under the transcript's tail.
+  const islandMounted = !showProjectSelector && !awaitingLane;
+  const islandShown = islandMounted && islandCarries && Boolean(reviewSessionId);
   useLayoutEffect(() => {
     if (islandShown) islandSession.current = reviewSessionId;
   });
@@ -302,8 +303,10 @@ export function ComposerDock({
       )}
       {islandMounted && (
         <ComposerIsland
+          // One island per session whatever the panel's place: a docked card, its typed fields included, survives it.
           key={reviewSessionId}
-          routeSessionId={reviewSessionId}
+          // Hidden, it rests empty: no resting height is remembered for the session from it.
+          routeSessionId={islandHidden ? '' : reviewSessionId}
           // Beside the session panel the island carries the approval card alone.
           sessionId={islandHidden ? '' : sessionId}
           onOpenAgentSession={openAgentSession}

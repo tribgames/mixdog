@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import test, { after, mock } from 'node:test';
 
 import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
@@ -36,8 +36,26 @@ window.matchMedia = () => ({
   addEventListener() {},
   removeEventListener() {},
 });
+mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+after(() => mock.timers.reset());
+window.setTimeout = (...args) => globalThis.setTimeout(...args);
+window.clearTimeout = (id) => globalThis.clearTimeout(id);
+window.setInterval = (...args) => globalThis.setInterval(...args);
+window.clearInterval = (id) => globalThis.clearInterval(id);
 window.requestAnimationFrame = (callback) => window.setTimeout(callback, 0);
 window.cancelAnimationFrame = (handle) => window.clearTimeout(handle);
+
+const advance = async (ms = 20) => {
+  const step = Math.max(1, Math.ceil(ms / 4));
+  for (let elapsed = 0; elapsed < ms; elapsed += step) {
+    await new Promise((resolve) => setImmediate(resolve));
+    mock.timers.tick(Math.min(step, ms - elapsed));
+  }
+  await new Promise((resolve) => setImmediate(resolve));
+  mock.timers.tick(0);
+  await new Promise((resolve) => setImmediate(resolve));
+};
+const settle = (ms = 20) => act(() => advance(ms));
 globalThis.ResizeObserver = class {
   observe() {}
   unobserve() {}
@@ -158,7 +176,7 @@ async function renderDetailStudio() {
   const root = createRoot(host);
   await act(async () => {
     root.render(React.createElement(StudioPane, { api, referenceStore }));
-    await new Promise((resolve) => setTimeout(resolve, 25));
+    await advance(25);
   });
   return {
     host,
@@ -542,7 +560,7 @@ test('the area editor keeps its picture on the RPC fallback when the viewer unde
     // Another board opens: the viewer under the editor closes, the editor stays on its picture.
     await act(async () => {
       openStudioBoard('b-other');
-      await new Promise((resolve) => setTimeout(resolve, 20));
+      await advance(20);
     });
     assert.equal(host.querySelector('.studio-detail:not(.studio-paint)'), null, 'the viewer closed');
     assert.ok(host.querySelector('.studio-paint'), 'the editor stays open');
@@ -581,7 +599,7 @@ test('a Select all answered after the selection changed by hand leaves that sele
     await act(async () => host.querySelectorAll('.studio-tile-open')[1].click());
     await act(async () => {
       answer();
-      await new Promise((resolve) => setTimeout(resolve, 10));
+      await advance(10);
     });
     assert.equal(count(), '1 selected', 'the late answer does not replace what was picked since');
   } finally {
@@ -621,7 +639,7 @@ test('Studio detail keeps an expanded prompt until another asset opens', async (
   try {
     await act(async () => {
       root.render(React.createElement(StudioPane, { api, referenceStore }));
-      await new Promise((resolve) => setTimeout(resolve, 25));
+      await advance(25);
     });
     await act(async () => host.querySelectorAll('.studio-tile-open')[0].click());
     await act(async () => host.querySelector('.studio-detail-prompt').click());
@@ -631,7 +649,7 @@ test('Studio detail keeps an expanded prompt until another asset opens', async (
     // that must not fold the prompt the reader just expanded.
     await act(async () => {
       host.querySelector('.studio-detail-media-open img').dispatchEvent(new window.Event('error'));
-      await new Promise((resolve) => setTimeout(resolve, 10));
+      await advance(10);
     });
     assert.equal(host.querySelector('.studio-detail-prompt')?.textContent, 'Newer image');
     assert.equal(promptOpen(), true);
@@ -682,7 +700,7 @@ test('Studio becomes ready while its first thumbnail is still loading', async ()
     });
     for (let attempt = 0; attempt < 10 && readyCount === 0; attempt += 1) {
       await act(async () => {
-        await new Promise((resolve) => setTimeout(resolve, 10));
+        await advance(10);
       });
     }
     assert.equal(readyCount, 1);
@@ -734,7 +752,7 @@ test('Studio becomes ready while a stand-in shows for a remembered model it cann
     });
     for (let attempt = 0; attempt < 10 && readyCount === 0; attempt += 1) {
       await act(async () => {
-        await new Promise((resolve) => setTimeout(resolve, 10));
+        await advance(10);
       });
     }
     assert.equal(readyCount, 1);
@@ -935,7 +953,7 @@ async function renderStudio(api, referenceStore) {
   const root = createRoot(host);
   await act(async () => {
     root.render(React.createElement(StudioPane, { api, referenceStore }));
-    await new Promise((resolve) => setTimeout(resolve, 25));
+    await advance(25);
   });
   return {
     host,
@@ -946,7 +964,6 @@ async function renderStudio(api, referenceStore) {
   };
 }
 
-const settle = (ms = 20) => act(async () => new Promise((resolve) => setTimeout(resolve, ms)));
 const detailPrompt = (host) => host.querySelector('.studio-detail-prompt')?.textContent;
 const detailAction = (host, label) =>
   [...host.querySelectorAll('.studio-detail-actions button')].find((button) => button.textContent.includes(label));

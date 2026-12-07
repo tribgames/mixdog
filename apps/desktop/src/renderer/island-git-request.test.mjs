@@ -131,12 +131,39 @@ test('the total patch budget omits later files', () => {
   assert.ok(content.length < 40_000);
 });
 
-test('the base ref is read for PRs and non-default branches only', async () => {
+test('the base ref is read for PRs and non-default branches only, using the resolved remote', async () => {
   const { islandGitBaseRef } = await import('./island-git-request');
-  assert.equal(islandGitBaseRef('pr', { branch: 'main', detached: false }, 'main'), 'origin/main');
-  assert.equal(islandGitBaseRef('commit', { branch: 'main', detached: false }, 'main'), '');
-  assert.equal(islandGitBaseRef('commit', { branch: 'f', detached: false }, 'main'), 'origin/main');
-  assert.equal(islandGitBaseRef('pr', { branch: '', detached: true }, 'main'), '');
+  assert.equal(
+    islandGitBaseRef('pr', { branch: 'main', detached: false, remoteName: 'upstream' }, 'main'),
+    'upstream/main'
+  );
+  assert.equal(islandGitBaseRef('commit', { branch: 'main', detached: false, remoteName: 'upstream' }, 'main'), '');
+  assert.equal(
+    islandGitBaseRef('commit', { branch: 'f', detached: false, upstreamName: 'fork/f', remoteName: 'fork' }, 'main'),
+    'fork/main'
+  );
+  assert.equal(
+    islandGitBaseRef(
+      'pr',
+      { branch: 'f', detached: false, upstreamName: 'main', remoteName: 'origin', remote: true },
+      'main'
+    ),
+    'origin/main'
+  );
+  assert.equal(
+    islandGitBaseRef('pr', { branch: 'f', detached: false, upstreamName: 'main', remote: true }, 'main'),
+    ''
+  );
+  assert.equal(
+    islandGitBaseRef('pr', { branch: 'f', detached: false, upstreamName: 'release/v1', remote: true }, 'main'),
+    ''
+  );
+  assert.equal(
+    islandGitBaseRef('pr', { branch: 'f', detached: false, upstreamName: 'release/v1', remote: false }, 'main'),
+    ''
+  );
+  assert.equal(islandGitBaseRef('pr', { branch: 'f', detached: false }, 'main'), '');
+  assert.equal(islandGitBaseRef('pr', { branch: '', detached: true, remoteName: 'origin' }, 'main'), '');
 });
 
 test('a request rows as its card and never rides a typed message back to the composer', () => {

@@ -11,7 +11,8 @@ interface CommitSelection {
 export function sourceControlCommitSelection(
   visibleFiles: readonly DesktopGitFile[],
   freshFiles: readonly DesktopGitFile[],
-  isIncluded: (file: DesktopGitFile) => boolean
+  isIncluded: (file: DesktopGitFile) => boolean,
+  options?: { allowEmpty?: boolean }
 ): CommitSelection {
   const conflicts = freshFiles.filter((file) => file.conflicted);
   if (conflicts.length) {
@@ -24,7 +25,10 @@ export function sourceControlCommitSelection(
 
   const seen = new Set(visibleFiles.flatMap(pathsFor));
   const selected = freshFiles.filter((file) => seen.has(file.path) && isIncluded(file));
-  if (!selected.length) throw new Error(t('Select one or more files to commit.'));
+  if (!selected.length) {
+    if (options?.allowEmpty) return { paths: [], partiallyStaged: [] };
+    throw new Error(t('Select one or more files to commit.'));
+  }
 
   const paths = [...new Set(selected.flatMap(pathsFor))];
   const unseen = paths.filter((path) => !seen.has(path));

@@ -258,6 +258,7 @@ export function useConversationApprovals(
         key={browserPrompts[0].id}
         prompt={browserPrompts[0]}
         queueLabel={browserPrompts.length > 1 ? `1/${browserPrompts.length}` : undefined}
+        hostSessionId={decidedSessionId}
       />
     );
   }

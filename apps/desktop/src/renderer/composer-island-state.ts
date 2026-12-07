@@ -18,15 +18,18 @@ export const ComposerIslandContext = createContext<{
   expanded: ComposerIslandTab;
   setExpanded: Dispatch<SetStateAction<ComposerIslandTab>>;
   /** The pill advance (width plus separator margin) reserved for each
-   *  late-reading segment that has not decided yet; 0 when none is known. */
+   *  late-reading segment that has not decided yet, one per form of the fit;
+   *  empty when none is known. */
   reserves: IslandSegmentReserves;
 } | null>(null);
 
 /** Segments whose presence waits on a read (the session's branch menu, its
  *  changes, the repository status) after the island mounts. */
 export type IslandReservedSegment = 'branch' | 'files' | 'git';
-export type IslandSegmentReserves = Record<IslandReservedSegment, number>;
+export type IslandSegmentReserves = Record<IslandReservedSegment, readonly number[]>;
 
+/** The segment's room while it reads: the fit sizes it to the segment's width
+ *  in each form (data-reserve-widths, useIslandFit); the full form's until then. */
 export function IslandSegmentPending({
   kind,
   holdEntry = false,
@@ -34,14 +37,15 @@ export function IslandSegmentPending({
   kind: IslandReservedSegment;
   holdEntry?: boolean;
 }) {
-  const reserve = useContext(ComposerIslandContext)?.reserves[kind] ?? 0;
+  const widths = useContext(ComposerIslandContext)?.reserves[kind] ?? [];
   const marks = { 'data-island-pending': kind, ...(holdEntry ? { 'data-entry-pending': '' } : {}) };
-  if (reserve <= 0) return createElement('span', { hidden: true, ...marks });
+  if (!widths.some((width) => width > 0)) return createElement('span', { hidden: true, ...marks });
   return createElement('span', {
     className: 'composer-island-reserve',
     'aria-hidden': true,
-    style: { width: `${reserve}px` },
+    'data-reserve-widths': widths.join(' '),
     ...marks,
+    style: { width: `${widths[0]}px` },
   });
 }
 

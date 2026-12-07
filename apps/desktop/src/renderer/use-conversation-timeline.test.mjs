@@ -6,10 +6,25 @@ import { useConversationTimeline } from './use-conversation-timeline';
 import { NOTIFICATION_JUMP_LATEST_EVENT } from './use-push-notification-navigation';
 import { forgetTranscriptVirtualSnapshot, rememberTranscriptVirtualMeasurements } from './transcript-virtual-cache';
 import { PaneKeyContext } from './pane-key-context';
-import { openReaderPlace, readerPlace, useSessionEntry } from './transcript-list-reader-place';
+import {
+  openReaderPlace,
+  readerPlace,
+  useReaderPlace,
+  useSessionEntry,
+  voidReaderPlace,
+} from './transcript-list-reader-place';
 import { transcriptTurnKeys } from './renderer-logic.mjs';
 import { turnPromptText } from './transcript-rows';
 import { useConversationRowRenderer } from './use-conversation-row-renderer';
+import { useConversationTranscriptSource } from './use-conversation-transcript-source';
+import { registerTranscriptScrollGeometry } from './use-transcript-follow';
+import { paintsNothing } from './transcript-list-row-nodes';
+import {
+  desktopSessionState,
+  sessionReducer,
+  WINDOW_VIEW_MAX_ROWS,
+  windowWant,
+} from '../../../../packages/protocol-client/src/index.ts';
 
 const ITEMS = [
   { id: 'u1', kind: 'user', text: 'hello' },
@@ -260,4 +275,844 @@ test('a slow dock chrome holds the hidden report until it answers, however long 
   entry.tick(60_032);
   assert.equal(entry.hidden(), false);
   assert.deepEqual(entry.calls.revealed, ['session-a']);
+});
+
+test('a bot room entered mid-turn pages past 32+ hidden tool rows until earlier visible rows fill the pane, while normal sessions keep row-count paging', async () => {
+  const pos = (id) => `pos:${id}`;
+  const cont = (position) => ({ kind: 'continuation', position });
+  const end = { kind: 'end' };
+  const makeRecords = (visibleCount, hiddenCount) => {
+    const out = [];
+    for (let i = 0; i < visibleCount; i += 1) {
+      const id = `m${i}`;
+      out.push({
+        id,
+        unit: {
+          position: pos(id),
+          items: [
+            i % 2 === 0
+              ? { type: 'userMessage', id, content: [{ type: 'text', text: `prompt ${i}` }], meta: { ext: { historyPosition: pos(id) } } }
+              : { type: 'agentMessage', id, text: `reply ${i}`, meta: { ext: { historyPosition: pos(id) } } },
+          ],
+        },
+      });
+    }
+    for (let i = 0; i < hiddenCount; i += 1) {
+      const id = `t${i}`;
+      out.push({
+        id,
+        unit: {
+          position: pos(id),
+          items: [
+            {
+              type: 'subAgentActivity',
+              id,
+              agent: `worker-${i}`,
+              meta: { status: 'completed', ext: { historyPosition: pos(id) } },
+            },
+          ],
+        },
+      });
+    }
+    return out;
+  };
+
+  async function runScenario({ agentMode, visibleCount, hiddenCount, viewportHeight = 600, rowHeight = 100 }) {
+    const records = makeRecords(visibleCount, hiddenCount);
+    const tailStart = Math.max(0, records.length - 32);
+    const ranges = new Map([['tail', { older: tailStart > 0 ? pos(records[tailStart].id) : null, newer: null }]]);
+    let version = 1;
+    let pageSeq = 0;
+    let fold = sessionReducer.initial({
+      thread: { id: 'bot-room' },
+      state: { busy: true },
+      items: [],
+      hasOlder: tailStart > 0,
+      window: {
+        windowVersion: version,
+        lineage: 1,
+        ranges: [{ id: 'tail', older: tailStart > 0 ? cont(pos(records[tailStart].id)) : end, newer: end }],
+        added: [{ range: 'tail', units: records.slice(tailStart).map((r) => r.unit) }],
+        followTail: true,
+      },
+    });
+    const moves = [];
+    let frameId = 0;
+    const frames = new Map();
+    const { root, document, restore } = installTestDom(null, {
+      html: '<!doctype html><div id="root"></div><section id="scope"><div id="viewport"><div id="content" class="transcript-virtual-space" style="height:48px"><div class="transcript-virtual-row" data-index="0" style="top:0px"></div></div></div></section>',
+      rootId: 'root',
+      globals: {
+        requestAnimationFrame(callback) {
+          frames.set(++frameId, callback);
+          return frameId;
+        },
+        cancelAnimationFrame(id) {
+          frames.delete(id);
+        },
+      },
+    });
+    const viewportEl = document.getElementById('viewport');
+    const contentEl = document.getElementById('content');
+    let measuredContentHeight = 48;
+    const unregister = registerTranscriptScrollGeometry(viewportEl, {
+      viewportHeight: () => viewportHeight,
+      contentHeight: () => measuredContentHeight,
+      scrollTop: () => Math.max(0, measuredContentHeight - viewportHeight),
+    });
+    const view = {
+      viewport: { current: viewportEl },
+      content: { current: contentEl },
+      conversation: { current: document.getElementById('scope') },
+      scrollToEndRef: { current: () => {} },
+      timelineMounted: { current: false },
+      follow: {
+        following: true,
+        hasScrollGesture: () => false,
+        resume() {},
+        arm() {},
+        pause() {},
+      },
+    };
+    const suppressDraftSubmitPaintHandoff = { current: false };
+    let latestTimeline = null;
+    const snapshotOf = () => ({
+      sessionId: 'bot-room',
+      ...desktopSessionState(fold, []),
+      busy: true,
+    });
+    let currentSnapshot = snapshotOf();
+    const pendingMoves = [];
+    const renderApp = () =>
+      act(async () => {
+        root.render(React.createElement(Harness, { snapshot: currentSnapshot }));
+      });
+    window.mixdogDesktop = {
+      moveTranscriptWindow: (_sessionId, move) => {
+        const deferred = Promise.withResolvers();
+        pendingMoves.push({ move, resolve: deferred.resolve });
+        return deferred.promise;
+      },
+    };
+    const flushMoves = async () => {
+      while (pendingMoves.length > 0) {
+        const { move, resolve } = pendingMoves.shift();
+        moves.push(move);
+        const want = windowWant(fold.held, move);
+        if (want) {
+          const kept = new Map();
+          const added = [];
+          for (const range of want.ranges) {
+            if (range.at === 'retain') {
+              const known = ranges.get(range.id);
+              if (known) kept.set(range.id, known);
+              continue;
+            }
+            if (range.at === 'before') {
+              const at = records.findIndex((r) => pos(r.id) === range.position);
+              const from = Math.max(0, at - range.rows);
+              const slice = records.slice(from, at + 1);
+              const id = `q:${++pageSeq}`;
+              kept.set(id, { older: from > 0 ? pos(slice[0].id) : null, newer: pos(slice.at(-1).id) });
+              added.push({ range: id, units: slice.map((r) => r.unit) });
+            }
+          }
+          ranges.clear();
+          for (const [id, r] of kept) ranges.set(id, r);
+          version += 1;
+          fold = sessionReducer.apply(fold, {
+            method: 'thread/window/changed',
+            params: {
+              threadId: 'bot-room',
+              subscriptionId: 'sub',
+              requestId: `w:${version}`,
+              windowVersion: version,
+              lineage: 1,
+              atFeedPosition: { epoch: 'e', seq: version },
+              ranges: [...kept].map(([id, r]) => ({
+                id,
+                older: r.older ? cont(r.older) : end,
+                newer: r.newer ? cont(r.newer) : end,
+              })),
+              removed: [],
+              added,
+              followTail: true,
+            },
+          });
+          currentSnapshot = snapshotOf();
+        }
+        await act(async () => {
+          root.render(React.createElement(Harness, { snapshot: currentSnapshot }));
+          resolve(true);
+        });
+      }
+    };
+    function Harness({ snapshot }) {
+      const source = useConversationTranscriptSource({
+        snapshot,
+        historySessionId: 'bot-room',
+        transcriptSessionKey: 'bot-room',
+        transcriptPending: false,
+        timelineMounted: view.timelineMounted,
+        suppressDraftSubmitPaintHandoff,
+        following: true,
+        agentMode,
+      });
+      const timeline = useConversationTimeline({
+        view,
+        source,
+        sessionKey: 'bot-room',
+        draftMode: false,
+        snapshot,
+        pendingItems: [],
+        optimisticActivityStartedAt: 0,
+        agentMode,
+      });
+      const { renderTranscriptRow } = useConversationRowRenderer({
+        snapshot,
+        disclosureScope: 'bot-room',
+        readOnly: false,
+        transitioning: false,
+        onOpenSettings() {},
+        ...timeline.rowItems,
+        optimisticActivityStartedAt: 0,
+        submit: async () => true,
+        questionCard: null,
+        agentMode,
+      });
+      // Measure actual visible row heights from what the renderer paints (blank rows contribute 0px).
+      let total = 0;
+      for (let i = 0; i < timeline.transcriptRows.length; i += 1) {
+        const row = timeline.transcriptRows[i];
+        const node = renderTranscriptRow(row, i, timeline.transcriptRows);
+        if (!paintsNothing(node)) total += row._tag === 'Thinking' ? 48 : rowHeight;
+      }
+      measuredContentHeight = total;
+      contentEl.style.height = `${total}px`;
+      latestTimeline = timeline;
+      return null;
+    }
+    try {
+      await renderApp();
+      await flushMoves();
+      return {
+        moves,
+        pagesLoaded: pageSeq,
+        rowIds: latestTimeline.rowItems.settledItems.map((item) => item.id),
+        visibleHeight: measuredContentHeight,
+        hasOlder: currentSnapshot.transcriptHasOlder === true,
+      };
+    } finally {
+      unregister();
+      await act(async () => root.unmount());
+      restore();
+    }
+  }
+
+  // Case 1: Bot room with 160 hidden tool rows above 120 earlier visible messages.
+  // Must keep paging past the 96-row threshold until the pane fills, then stop while older history remains.
+  const botFilled = await runScenario({ agentMode: true, visibleCount: 120, hiddenCount: 160 });
+  assert.equal(botFilled.pagesLoaded, 2, `expected 2 older pages past 160 hidden rows, got ${botFilled.pagesLoaded}`);
+  assert.ok(botFilled.visibleHeight >= 600, `pane filled with visible rows (${botFilled.visibleHeight}px >= 600px)`);
+  assert.equal(botFilled.hasOlder, true, 'stopped once pane filled without fetching the entire thread');
+  assert.ok(
+    botFilled.rowIds.some((id) => id.startsWith('m')),
+    'earlier visible conversation is loaded above the hidden tool rows'
+  );
+
+  // Case 2: Short bot room with 140 hidden tool rows above a 2-message exchange at the start of the thread (200px < 600px).
+  // Must page until the thread start is reached (hasOlder becomes false) and then stop.
+  const botStart = await runScenario({ agentMode: true, visibleCount: 2, hiddenCount: 140 });
+  assert.equal(botStart.hasOlder, false, 'reached the start of the thread');
+  assert.ok(botStart.rowIds.includes('m0') && botStart.rowIds.includes('m1'), 'loaded the thread-start exchange');
+
+  // Case 3: Normal (non-bot) session with the exact same 160 tool rows: tool rows are visible, and paging keeps the
+  // existing single initial backfill (32 -> 128 rows) without visible-only fill or older: true overrides.
+  const coding = await runScenario({ agentMode: false, visibleCount: 120, hiddenCount: 160 });
+  assert.equal(coding.pagesLoaded, 1, 'normal session does only its single initial backfill');
+  assert.equal(coding.hasOlder, true, 'normal session stops once 96+ rows are held');
+  assert.equal(
+    coding.moves.some((move) => move.older === true),
+    false,
+    'normal session never sends older: true overrides'
+  );
+});
+
+test('a bot room whose initial tail already exceeds 96 raw tool rows before a trailing reply still fills the unfilled viewport before reveal', async () => {
+  const pos = (id) => `pos:${id}`;
+  const cont = (position) => ({ kind: 'continuation', position });
+  const end = { kind: 'end' };
+  const records = [];
+  for (let i = 0; i < 20; i += 1) {
+    const id = `old${i}`;
+    records.push({
+      id,
+      unit: {
+        position: pos(id),
+        items: [
+          i % 2 === 0
+            ? {
+                type: 'userMessage',
+                id,
+                content: [{ type: 'text', text: `prompt ${i}` }],
+                meta: { ext: { historyPosition: pos(id) } },
+              }
+            : { type: 'agentMessage', id, text: `reply ${i}`, meta: { ext: { historyPosition: pos(id) } } },
+        ],
+      },
+    });
+  }
+  for (let i = 0; i < 120; i += 1) {
+    const id = `tool${i}`;
+    records.push({
+      id,
+      unit: {
+        position: pos(id),
+        items: [
+          {
+            type: 'toolCall',
+            id,
+            name: 'shell',
+            input: { command: `echo ${i}` },
+            meta: { status: 'completed', ext: { historyPosition: pos(id) } },
+          },
+        ],
+      },
+    });
+  }
+  for (const [id, type, extra] of [
+    ['tail-u', 'userMessage', { content: [{ type: 'text', text: 'last prompt' }] }],
+    ['tail-a', 'agentMessage', { text: 'last reply' }],
+  ]) {
+    records.push({
+      id,
+      unit: { position: pos(id), items: [{ type, id, ...extra, meta: { ext: { historyPosition: pos(id) } } }] },
+    });
+  }
+  // Initial tail holds 122 raw records (120 collapsed tool calls + 2 messages): raw rowsBefore at tail-a is 121 >= 96,
+  // while merged items.length is 3 < 96 and visible height is 200px < 600px viewport.
+  const tailStart = 20;
+  const ranges = new Map([['tail', { older: pos(records[tailStart].id), newer: null }]]);
+  let version = 1;
+  let pageSeq = 0;
+  let fold = sessionReducer.initial({
+    thread: { id: 'bot-tail' },
+    state: { busy: false },
+    items: [],
+    hasOlder: true,
+    window: {
+      windowVersion: version,
+      lineage: 1,
+      ranges: [{ id: 'tail', older: cont(pos(records[tailStart].id)), newer: end }],
+      added: [{ range: 'tail', units: records.slice(tailStart).map((r) => r.unit) }],
+      followTail: true,
+    },
+  });
+  const { root, document, restore } = installTestDom(null, {
+    html: '<!doctype html><div id="root"></div><section id="scope"><div id="viewport"><div id="content" class="transcript-virtual-space" style="height:200px"><div class="transcript-virtual-row" data-index="0" style="top:0px"></div></div></div></section>',
+    rootId: 'root',
+  });
+  const viewportEl = document.getElementById('viewport');
+  const contentEl = document.getElementById('content');
+  let measuredContentHeight = 200;
+  const unregister = registerTranscriptScrollGeometry(viewportEl, {
+    viewportHeight: () => 600,
+    contentHeight: () => measuredContentHeight,
+    scrollTop: () => Math.max(0, measuredContentHeight - 600),
+  });
+  const view = {
+    viewport: { current: viewportEl },
+    content: { current: contentEl },
+    conversation: { current: document.getElementById('scope') },
+    scrollToEndRef: { current: () => {} },
+    timelineMounted: { current: false },
+    follow: { following: true, hasScrollGesture: () => false, resume() {}, arm() {}, pause() {} },
+  };
+  const suppressDraftSubmitPaintHandoff = { current: false };
+  const snapshotOf = () => ({ sessionId: 'bot-tail', ...desktopSessionState(fold, []), busy: false });
+  let currentSnapshot = snapshotOf();
+  const pendingMoves = [];
+  window.mixdogDesktop = {
+    moveTranscriptWindow: (_sessionId, move) => {
+      const deferred = Promise.withResolvers();
+      pendingMoves.push({ move, resolve: deferred.resolve });
+      return deferred.promise;
+    },
+  };
+  function Harness({ snapshot }) {
+    const source = useConversationTranscriptSource({
+      snapshot,
+      historySessionId: 'bot-tail',
+      transcriptSessionKey: 'bot-tail',
+      transcriptPending: false,
+      timelineMounted: view.timelineMounted,
+      suppressDraftSubmitPaintHandoff,
+      following: true,
+      agentMode: true,
+    });
+    const timeline = useConversationTimeline({
+      view,
+      source,
+      sessionKey: 'bot-tail',
+      draftMode: false,
+      snapshot,
+      pendingItems: [],
+      optimisticActivityStartedAt: 0,
+      agentMode: true,
+    });
+    const { renderTranscriptRow } = useConversationRowRenderer({
+      snapshot,
+      disclosureScope: 'bot-tail',
+      readOnly: false,
+      transitioning: false,
+      onOpenSettings() {},
+      ...timeline.rowItems,
+      optimisticActivityStartedAt: 0,
+      submit: async () => true,
+      questionCard: null,
+      agentMode: true,
+    });
+    let total = 0;
+    for (let i = 0; i < timeline.transcriptRows.length; i += 1) {
+      const row = timeline.transcriptRows[i];
+      const node = renderTranscriptRow(row, i, timeline.transcriptRows);
+      if (!paintsNothing(node)) total += 100;
+    }
+    measuredContentHeight = total;
+    contentEl.style.height = `${total}px`;
+    return null;
+  }
+  try {
+    await act(async () => root.render(React.createElement(Harness, { snapshot: currentSnapshot })));
+    while (pendingMoves.length > 0) {
+      const { move, resolve } = pendingMoves.shift();
+      const want = windowWant(fold.held, move);
+      if (want) {
+        const kept = new Map();
+        const added = [];
+        for (const range of want.ranges) {
+          if (range.at === 'retain') {
+            const known = ranges.get(range.id);
+            if (known) kept.set(range.id, known);
+          } else if (range.at === 'before') {
+            const at = records.findIndex((r) => pos(r.id) === range.position);
+            const from = Math.max(0, at - range.rows);
+            const slice = records.slice(from, at + 1);
+            const id = `q:${++pageSeq}`;
+            kept.set(id, { older: from > 0 ? pos(slice[0].id) : null, newer: pos(slice.at(-1).id) });
+            added.push({ range: id, units: slice.map((r) => r.unit) });
+          }
+        }
+        ranges.clear();
+        for (const [id, r] of kept) ranges.set(id, r);
+        version += 1;
+        fold = sessionReducer.apply(fold, {
+          method: 'thread/window/changed',
+          params: {
+            threadId: 'bot-tail',
+            subscriptionId: 'sub',
+            requestId: `w:${version}`,
+            windowVersion: version,
+            lineage: 1,
+            atFeedPosition: { epoch: 'e', seq: version },
+            ranges: [...kept].map(([id, r]) => ({
+              id,
+              older: r.older ? cont(r.older) : end,
+              newer: r.newer ? cont(r.newer) : end,
+            })),
+            removed: [],
+            added,
+            followTail: true,
+          },
+        });
+        currentSnapshot = snapshotOf();
+      }
+      await act(async () => {
+        root.render(React.createElement(Harness, { snapshot: currentSnapshot }));
+        resolve(true);
+      });
+    }
+    assert.ok(pageSeq >= 1, `expected older page above 120 collapsed tool calls, got ${pageSeq}`);
+    assert.ok(measuredContentHeight >= 600, `expected filled viewport (${measuredContentHeight}px >= 600px)`);
+  } finally {
+    unregister();
+    await act(async () => root.unmount());
+    restore();
+  }
+});
+
+test('a bot room with an all-hidden turn longer than WINDOW_VIEW_MAX_ROWS stays within the retention bound and signals olderHistoryCapped', async () => {
+  const pos = (id) => `pos:${id}`;
+  const cont = (position) => ({ kind: 'continuation', position });
+  const end = { kind: 'end' };
+  const hiddenCount = WINDOW_VIEW_MAX_ROWS + 300;
+  const records = [];
+  for (let i = 0; i < 4; i += 1) {
+    const id = `m${i}`;
+    records.push({
+      id,
+      unit: {
+        position: pos(id),
+        items: [
+          i % 2 === 0
+            ? { type: 'userMessage', id, content: [{ type: 'text', text: `prompt ${i}` }], meta: { ext: { historyPosition: pos(id) } } }
+            : { type: 'agentMessage', id, text: `reply ${i}`, meta: { ext: { historyPosition: pos(id) } } },
+        ],
+      },
+    });
+  }
+  for (let i = 0; i < hiddenCount; i += 1) {
+    const id = `t${i}`;
+    records.push({
+      id,
+      unit: {
+        position: pos(id),
+        items: [
+          {
+            type: 'subAgentActivity',
+            id,
+            agent: `worker-${i}`,
+            meta: { status: 'completed', ext: { historyPosition: pos(id) } },
+          },
+        ],
+      },
+    });
+  }
+  const tailStart = records.length - 32;
+  const ranges = new Map([['tail', { older: pos(records[tailStart].id), newer: null }]]);
+  let version = 1;
+  let pageSeq = 0;
+  let fold = sessionReducer.initial({
+    thread: { id: 'bot-long' },
+    state: { busy: false },
+    items: [],
+    hasOlder: true,
+    window: {
+      windowVersion: version,
+      lineage: 1,
+      ranges: [{ id: 'tail', older: cont(pos(records[tailStart].id)), newer: end }],
+      added: [{ range: 'tail', units: records.slice(tailStart).map((r) => r.unit) }],
+      followTail: true,
+    },
+  });
+  const { root, document, restore } = installTestDom(null, {
+    html: '<!doctype html><div id="root"></div><section id="scope"><div id="viewport"><div id="content" class="transcript-virtual-space" style="height:0px"></div></div></section>',
+    rootId: 'root',
+  });
+  const viewportEl = document.getElementById('viewport');
+  const contentEl = document.getElementById('content');
+  let measuredContentHeight = 0;
+  const unregister = registerTranscriptScrollGeometry(viewportEl, {
+    viewportHeight: () => 600,
+    contentHeight: () => measuredContentHeight,
+    scrollTop: () => Math.max(0, measuredContentHeight - 600),
+  });
+  const view = {
+    viewport: { current: viewportEl },
+    content: { current: contentEl },
+    conversation: { current: document.getElementById('scope') },
+    scrollToEndRef: { current: () => {} },
+    timelineMounted: { current: false },
+    follow: { following: true, hasScrollGesture: () => false, resume() {}, arm() {}, pause() {} },
+  };
+  const suppressDraftSubmitPaintHandoff = { current: false };
+  const snapshotOf = () => ({ sessionId: 'bot-long', ...desktopSessionState(fold, []), busy: false });
+  let currentSnapshot = snapshotOf();
+  let latestTimeline = null;
+  const moves = [];
+  const pendingMoves = [];
+  window.mixdogDesktop = {
+    moveTranscriptWindow: (_sessionId, move) => {
+      const deferred = Promise.withResolvers();
+      pendingMoves.push({ move, resolve: deferred.resolve });
+      return deferred.promise;
+    },
+  };
+  function Harness({ snapshot }) {
+    const source = useConversationTranscriptSource({
+      snapshot,
+      historySessionId: 'bot-long',
+      transcriptSessionKey: 'bot-long',
+      transcriptPending: false,
+      timelineMounted: view.timelineMounted,
+      suppressDraftSubmitPaintHandoff,
+      following: true,
+      agentMode: true,
+    });
+    const timeline = useConversationTimeline({
+      view,
+      source,
+      sessionKey: 'bot-long',
+      draftMode: false,
+      snapshot,
+      pendingItems: [],
+      optimisticActivityStartedAt: 0,
+      agentMode: true,
+    });
+    const { renderTranscriptRow } = useConversationRowRenderer({
+      snapshot,
+      disclosureScope: 'bot-long',
+      readOnly: false,
+      transitioning: false,
+      onOpenSettings() {},
+      ...timeline.rowItems,
+      optimisticActivityStartedAt: 0,
+      submit: async () => true,
+      questionCard: null,
+      agentMode: true,
+    });
+    let total = 0;
+    for (let i = 0; i < timeline.transcriptRows.length; i += 1) {
+      const row = timeline.transcriptRows[i];
+      const node = renderTranscriptRow(row, i, timeline.transcriptRows);
+      if (!paintsNothing(node)) total += 100;
+    }
+    measuredContentHeight = total;
+    contentEl.style.height = `${total}px`;
+    latestTimeline = timeline;
+    return null;
+  }
+  try {
+    await act(async () => root.render(React.createElement(Harness, { snapshot: currentSnapshot })));
+    let maxNonTailRows = 0;
+    let steps = 0;
+    while (pendingMoves.length > 0 && steps < 64) {
+      steps += 1;
+      const { move, resolve } = pendingMoves.shift();
+      moves.push(move);
+      const want = windowWant(fold.held, move);
+      if (want) {
+        const kept = new Map();
+        const added = [];
+        for (const range of want.ranges) {
+          if (range.at === 'retain') {
+            const known = ranges.get(range.id);
+            if (known) kept.set(range.id, known);
+          } else if (range.at === 'before') {
+            const at = records.findIndex((r) => pos(r.id) === range.position);
+            const from = Math.max(0, at - range.rows);
+            const slice = records.slice(from, at + 1);
+            const id = `q:${++pageSeq}`;
+            kept.set(id, { older: from > 0 ? pos(slice[0].id) : null, newer: pos(slice.at(-1).id) });
+            added.push({ range: id, units: slice.map((r) => r.unit) });
+          }
+        }
+        ranges.clear();
+        for (const [id, r] of kept) ranges.set(id, r);
+        version += 1;
+        fold = sessionReducer.apply(fold, {
+          method: 'thread/window/changed',
+          params: {
+            threadId: 'bot-long',
+            subscriptionId: 'sub',
+            requestId: `w:${version}`,
+            windowVersion: version,
+            lineage: 1,
+            atFeedPosition: { epoch: 'e', seq: version },
+            ranges: [...kept].map(([id, r]) => ({
+              id,
+              older: r.older ? cont(r.older) : end,
+              newer: r.newer ? cont(r.newer) : end,
+            })),
+            removed: [],
+            added,
+            followTail: true,
+          },
+        });
+        const nonTailPositions = new Set(
+          fold.held.ranges.filter((r) => r.id !== 'tail').flatMap((r) => r.positions)
+        );
+        maxNonTailRows = Math.max(maxNonTailRows, nonTailPositions.size);
+        currentSnapshot = snapshotOf();
+      }
+      await act(async () => {
+        root.render(React.createElement(Harness, { snapshot: currentSnapshot }));
+        resolve(true);
+      });
+    }
+    assert.equal(pendingMoves.length, 0, 'paging settles cleanly without looping');
+    assert.ok(maxNonTailRows <= WINDOW_VIEW_MAX_ROWS, `held non-tail rows (${maxNonTailRows}) stay within WINDOW_VIEW_MAX_ROWS (${WINDOW_VIEW_MAX_ROWS})`);
+    assert.equal(
+      moves.every((m) => m.first === m.last),
+      true,
+      'older-page requests never report first..last of the whole held stretch as viewport'
+    );
+    assert.equal(latestTimeline.olderHistoryCapped, true, 'signals cap notice instead of a silent empty pane');
+  } finally {
+    unregister();
+    await act(async () => root.unmount());
+    restore();
+  }
+});
+
+test('reportReader in an unfilled bot pane always reports the real reader position in addition to requesting older history', async () => {
+  const pos = (id) => `pos:${id}`;
+  const cont = (position) => ({ kind: 'continuation', position });
+  const end = { kind: 'end' };
+  const makeMsg = (id, text) => ({
+    position: pos(id),
+    items: [{ type: 'userMessage', id, content: [{ type: 'text', text }], meta: { ext: { historyPosition: pos(id) } } }],
+  });
+  // Short detached view (m10, m11 = 200px < 600px viewport) with newer history available, and tail apart at t99.
+  const makeFold = (viewHasOlder) =>
+    sessionReducer.initial({
+      thread: { id: 'bot-detached' },
+      state: { busy: false },
+      items: [],
+      hasOlder: true,
+      window: {
+        windowVersion: viewHasOlder ? 2 : 1,
+        lineage: 1,
+        ranges: [
+          { id: 'tail', older: cont(pos('t99')), newer: end },
+          { id: 'v:1', older: viewHasOlder ? cont(pos('m10')) : end, newer: cont(pos('m11')) },
+        ],
+        added: [
+          { range: 'tail', units: [makeMsg('t99', 'latest')] },
+          { range: 'v:1', units: [makeMsg('m10', 'first'), makeMsg('m11', 'second')] },
+        ],
+        followTail: true,
+      },
+    });
+
+  let frameId = 0;
+  const { root, document, restore } = installTestDom(null, {
+    html: '<!doctype html><div id="root"></div><section id="scope"><div id="viewport"><div id="content" class="transcript-virtual-space" style="height:200px"></div></div></section>',
+    rootId: 'root',
+    globals: {
+      requestAnimationFrame: () => ++frameId,
+      cancelAnimationFrame() {},
+    },
+  });
+  window.requestAnimationFrame = () => ++frameId;
+  window.cancelAnimationFrame = () => {};
+  const viewportEl = document.getElementById('viewport');
+  const contentEl = document.getElementById('content');
+  const unregister = registerTranscriptScrollGeometry(viewportEl, {
+    viewportHeight: () => 600,
+    contentHeight: () => 200,
+    scrollTop: () => 0,
+  });
+  const view = {
+    viewport: { current: viewportEl },
+    content: { current: contentEl },
+    conversation: { current: document.getElementById('scope') },
+    scrollToEndRef: { current: () => {} },
+    timelineMounted: { current: false },
+    follow: { following: false, hasScrollGesture: () => false, resume() {}, arm() {}, pause() {} },
+  };
+  const suppressDraftSubmitPaintHandoff = { current: false };
+  const moves = [];
+  window.mixdogDesktop = {
+    moveTranscriptWindow: (_sessionId, move) => {
+      moves.push(move);
+      return Promise.resolve(true);
+    },
+  };
+  const pane = 'pane-detached';
+  openReaderPlace(pane, 'bot-detached', { position: pos('m10'), top: 0 });
+  let latestTimeline = null;
+  function Harness({ snapshot }) {
+    const source = useConversationTranscriptSource({
+      snapshot,
+      historySessionId: 'bot-detached',
+      transcriptSessionKey: 'bot-detached',
+      transcriptPending: false,
+      timelineMounted: view.timelineMounted,
+      suppressDraftSubmitPaintHandoff,
+      following: false,
+      agentMode: true,
+    });
+    const timeline = useConversationTimeline({
+      view,
+      source,
+      sessionKey: 'bot-detached',
+      draftMode: false,
+      snapshot,
+      pendingItems: [],
+      optimisticActivityStartedAt: 0,
+      agentMode: true,
+    });
+    const rowsRef = React.useRef(timeline.transcriptRows);
+    rowsRef.current = timeline.transcriptRows;
+    // Populate row elements in the viewport before useReaderPlace's layout effect resolves the handed place.
+    contentEl.replaceChildren(
+      ...timeline.transcriptRows.map((row) => {
+        const el = document.createElement('div');
+        el.className = 'transcript-virtual-row';
+        el.dataset.timelineKey = String(row.key);
+        return el;
+      })
+    );
+    const virtualizerRef = React.useRef({
+      measurementsCache: [],
+      scrollRect: { height: 600 },
+      scrollOffset: 0,
+      scrollAdjustments: 0,
+      options: { anchorTo: 'start' },
+      getSize: () => 600,
+      getTotalSize: () => 200,
+    });
+    virtualizerRef.current.measurementsCache = timeline.transcriptRows.map((row, index) => ({
+      key: String(row.key),
+      index,
+      start: index * 50,
+      end: (index + 1) * 50,
+      size: 50,
+    }));
+    const scrollInset = React.useRef(0);
+    const anchorHold = React.useRef(null);
+    useReaderPlace({
+      sessionKey: 'bot-detached',
+      viewport: view.viewport,
+      rowsRef,
+      virtualizerRef,
+      scrollInset,
+      deviation: { amount: () => 0 },
+      anchorHold,
+      restoreReadingAnchor() {},
+      flushDeferredResizes() {},
+      syncDockInset() {},
+    });
+    latestTimeline = timeline;
+    return null;
+  }
+  const renderSnap = (snapshot) =>
+    act(async () =>
+      root.render(
+        React.createElement(PaneKeyContext.Provider, { value: pane }, React.createElement(Harness, { snapshot }))
+      )
+    );
+  try {
+    // Case A: unfilled detached stretch with older: false, newer: true -> reports real position so newer history can page.
+    const foldNoOlder = makeFold(false);
+    const snapNoOlder = { sessionId: 'bot-detached', ...desktopSessionState(foldNoOlder, []) };
+    await renderSnap(snapNoOlder);
+    await renderSnap({ ...snapNoOlder });
+    moves.length = 0;
+    await act(async () => latestTimeline.reportTranscriptReader());
+    assert.deepEqual(moves, [{ kind: 'read', first: 'm10', last: 'm11', reader: pane }]);
+    const wantNewer = windowWant(foldNoOlder.held, moves[0]);
+    assert.deepEqual(wantNewer.ranges.at(-1), { at: 'after', position: pos('m11'), rows: 96 });
+
+    // Case B: unfilled detached stretch with older: true, newer: true -> reports real position AND older: true together,
+    // and a repeat reportReader on the same version still reports the real position without duplicating older: true.
+    const foldWithOlder = makeFold(true);
+    moves.length = 0;
+    await renderSnap({ sessionId: 'bot-detached', ...desktopSessionState(foldWithOlder, []) });
+    assert.ok(
+      moves.some(
+        (m) => m.kind === 'read' && m.first === 'm10' && m.last === 'm11' && m.older === true && m.reader === pane
+      ),
+      'reports real position with older: true together'
+    );
+    moves.length = 0;
+    await act(async () => latestTimeline.reportTranscriptReader());
+    assert.deepEqual(moves, [{ kind: 'read', first: 'm10', last: 'm11', reader: pane }]);
+  } finally {
+    unregister();
+    await act(async () => root.unmount());
+    voidReaderPlace(pane, 'bot-detached');
+    restore();
+  }
 });

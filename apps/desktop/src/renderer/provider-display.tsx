@@ -36,6 +36,7 @@ const PROVIDER_LABELS: Readonly<Record<string, string>> = {
   'openai-oauth': 'OpenAI OAuth',
   'opencode-go-oauth': 'OpenCode Go OAuth',
   openrouter: 'OpenRouter',
+  stepfun: 'StepFun',
   xai: 'xAI API',
   'xai-api': 'xAI API',
 };
@@ -62,6 +63,7 @@ const PROVIDER_RANKS: Readonly<Record<string, number>> = {
   'xai-api': 70,
   deepseek: 90,
   'deepseek-api': 90,
+  stepfun: 95,
   'mixdog-local': 100,
   // OpenRouter lists hundreds of models, so keep it behind every other provider.
   openrouter: 950,

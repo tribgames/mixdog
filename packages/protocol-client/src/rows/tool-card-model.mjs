@@ -96,6 +96,8 @@ export function deriveToolCardModel(input = {}, options = {}) {
     ...(identity.via ? { via: identity.via } : {}),
     labelText: header.labelText,
     summaryText: header.summaryText,
+    ...(status.headerFailure ? { headerFailure: status.headerFailure } : {}),
+    ...(status.failureInfo ? { failureInfo: status.failureInfo } : {}),
     headerFailureText: status.headerFailureText,
     detailLine: detail.detailLine,
     detailIsPlaceholder: detail.detailIsPlaceholder,

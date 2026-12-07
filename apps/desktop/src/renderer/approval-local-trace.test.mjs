@@ -245,11 +245,13 @@ test('after a refusal the core did not confirm, a request still held leaves the 
   const ui = await mountCard('s1');
   try {
     dom.window.mixdogDesktop.resyncSessionState = async () => true;
+    // 항상 허용 the request does not offer stays disabled throughout.
+    const offered = ui.buttons().filter((button) => !button.disabled);
     await click(ui.buttons()[0]);
     assert.equal(answers.length, 1);
     assert.ok(ui.buttons().length > 0, 'the card stays');
     assert.ok(
-      ui.buttons().every((button) => !button.disabled && button.getAttribute('aria-disabled') !== 'true'),
+      offered.every((button) => !button.disabled && button.getAttribute('aria-disabled') !== 'true'),
       'and is answerable again'
     );
     accept = true;
@@ -270,8 +272,9 @@ test('the card is answerable again even when the refresh never completes', async
   const ui = await mountCard('s1');
   try {
     dom.window.mixdogDesktop.resyncSessionState = () => new Promise(() => {});
+    const offered = ui.buttons().filter((button) => !button.disabled);
     await click(ui.buttons()[0]);
-    assert.ok(ui.buttons().every((button) => !button.disabled && button.getAttribute('aria-disabled') !== 'true'));
+    assert.ok(offered.every((button) => !button.disabled && button.getAttribute('aria-disabled') !== 'true'));
     await click(ui.buttons()[0]);
     assert.equal(answers.length, 2);
   } finally {

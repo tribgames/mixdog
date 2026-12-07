@@ -1,12 +1,9 @@
-import { join } from 'node:path';
-
 import { app } from 'electron';
 
-/** A preload the build emits (electron-vite's preload inputs). The built main
- *  process is CommonJS (`__dirname` is its output); sources loaded as ESM
- *  have none, so the app path stands in. */
+import { resolveBuiltPreloadPath } from '../built-paths';
+
+/** A preload the build emits (`out/preload/<file>`), resolved from the main output
+ *  root regardless of which chunk the caller was split into. */
 export function builtPreloadPath(file: string): string {
-  const directory =
-    typeof __dirname === 'string' ? join(__dirname, '../preload') : join(app.getAppPath(), 'out/preload');
-  return join(directory, file);
+  return resolveBuiltPreloadPath(file, () => app?.getAppPath?.());
 }

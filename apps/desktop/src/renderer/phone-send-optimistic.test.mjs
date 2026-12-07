@@ -192,7 +192,10 @@ async function keyCapture({ shellHeight } = {}) {
     scrollTo: (options) => log.push(['scrollTo', options.top]),
   };
   const composer = { focus: (options) => log.push(['focus', options.preventScroll]) };
-  const press = (key, { inField = false, paletteOpen = false, ctrlKey = false, readOnly = false } = {}) =>
+  const press = (
+    key,
+    { inField = false, onButton = false, paletteOpen = false, ctrlKey = false, readOnly = false } = {}
+  ) =>
     conversationKeyDownCapture(
       {
         key,
@@ -200,7 +203,10 @@ async function keyCapture({ shellHeight } = {}) {
         metaKey: false,
         altKey: false,
         shiftKey: false,
-        target: { closest: (selector) => (inField && selector.includes('textarea') ? {} : null) },
+        target: {
+          closest: (selector) =>
+            (inField && selector.includes('textarea')) || (onButton && selector === 'button') ? {} : null,
+        },
         currentTarget: {
           querySelector: (selector) => (selector.includes('composer-input-row') ? composer : paletteOpen ? {} : null),
         },
@@ -269,4 +275,16 @@ test('key capture: a printable or IME key pressed outside a field refocuses the 
   press('a', { ctrlKey: true });
   press('Shift');
   assert.deepEqual(log, []);
+});
+
+test('key capture: Space on a focused button presses it instead of moving to the composer', async () => {
+  const { log, press } = await keyCapture();
+  press(' ', { onButton: true });
+  assert.deepEqual(log, [], 'the send-way chevron opens its menu on Space');
+  press('a', { onButton: true });
+  press(' ');
+  assert.deepEqual(log, [
+    ['focus', true],
+    ['focus', true],
+  ]);
 });

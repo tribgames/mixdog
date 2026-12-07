@@ -133,7 +133,7 @@ export function buildCapturePlan(
 }
 
 function defaultCapturePlan(host: NativeSurfaceHost, request: CaptureSourceRequest): CapturePlanEntry[] {
-  const { command, sourceTitle, windowId, maxWidth, preserveResolution = false, attempts } = request;
+  const { command, sourceTitle, windowId, attempts } = request;
   const owned = windowId ? electronWindowForNativeId(windowId) : null;
   const plan: CapturePlanEntry[] = [];
   if (owned && !owned.isDestroyed() && !owned.webContents.isDestroyed()) {
@@ -147,7 +147,7 @@ function defaultCapturePlan(host: NativeSurfaceHost, request: CaptureSourceReque
         );
         const ownedBounds = nativeContentBounds(owned);
         return {
-          image: preserveResolution ? image : fitCaptureImage(image, maxWidth),
+          image,
           sourceId: `browser-window:${windowId}`,
           sourceName: sourceTitle,
           route: 'app_owned',

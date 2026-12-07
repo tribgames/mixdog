@@ -31,8 +31,10 @@ export function useConversationIsland({
     draftMode,
     snapshot,
     sessionId: String(routeSnapshot.sessionId || ''),
-    chatProvider: String(routeSnapshot.sessionProvider || ''),
-    chatModel: String(routeSnapshot.sessionModel || ''),
+    // A model switch on a stopped chat is held in pendingRoute until the next turn starts,
+    // so provider/model reflect the chosen route while sessionProvider/sessionModel still hold the stopped turn's.
+    chatProvider: String(routeSnapshot.provider || routeSnapshot.sessionProvider || ''),
+    chatModel: String(routeSnapshot.model || routeSnapshot.sessionModel || ''),
     settledItems,
     settledTurnKeys,
     pendingPromptCount,

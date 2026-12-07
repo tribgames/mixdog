@@ -44,20 +44,20 @@ function stopCopy(card: ComposerQuotaCardModel): { title: string; guidance: stri
 }
 
 function resumeCopy(card: ComposerQuotaCardModel, time: string, stopGuidance: string) {
-  if (card.reserved) {
-    return {
-      guidance: t('Resume reserved · click to cancel'),
-      buttonLabel: t('Cancel resume'),
-      buttonIcon: 'loading' as const,
-      buttonAction: card.onToggleResume,
-    };
-  }
   if (card.onResume) {
     return {
       guidance: t('Continue from where you left off.'),
       buttonLabel: t('Resume with changed model'),
       buttonIcon: 'play' as const,
       buttonAction: card.onResume,
+    };
+  }
+  if (card.reserved) {
+    return {
+      guidance: t('Resume reserved · click to cancel'),
+      buttonLabel: t('Cancel resume'),
+      buttonIcon: 'loading' as const,
+      buttonAction: card.onToggleResume,
     };
   }
   return {
@@ -70,7 +70,7 @@ function resumeCopy(card: ComposerQuotaCardModel, time: string, stopGuidance: st
 
 function useGuidanceOverflow(guideRef: RefObject<HTMLSpanElement | null>, watched: readonly unknown[]): boolean {
   const [hidden, setHidden] = useState(false);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the watched values change the guidance text, so the overflow must be re-measured.
+  // The watched values change the guidance text, so the overflow must be re-measured.
   useEffect(() => {
     const guide = guideRef.current;
     if (!guide) return undefined;
@@ -88,7 +88,7 @@ function useGuidanceOverflow(guideRef: RefObject<HTMLSpanElement | null>, watche
 export function ComposerQuotaCard({ card }: { card: ComposerQuotaCardModel }) {
   const remaining = useQuotaRemaining(card.resetAt);
   const time = card.resetAt === null ? '' : quotaResetLabel(card.resetAt);
-  const resumeNow = Boolean(card.onResume && !card.reserved);
+  const resumeNow = Boolean(card.onResume);
   const { title, guidance: stopGuidance } = stopCopy(card);
   const { guidance, buttonLabel, buttonIcon, buttonAction } = resumeCopy(card, time, stopGuidance);
   const guidanceId = useId();
@@ -116,9 +116,9 @@ export function ComposerQuotaCard({ card }: { card: ComposerQuotaCardModel }) {
           type="button"
           className="composer-island-button composer-island-button-primary composer-quota-card-resume"
           aria-pressed={resumeNow ? undefined : card.reserved}
-          data-reserved={card.reserved ? 'true' : undefined}
+          data-reserved={!resumeNow && card.reserved ? 'true' : undefined}
           disabled={card.busy}
-          title={card.reserved ? t('Resume reserved · click to cancel') : undefined}
+          title={!resumeNow && card.reserved ? t('Resume reserved · click to cancel') : undefined}
           onClick={buttonAction}
         >
           <MxIcon name={buttonIcon} size={14} className="composer-quota-card-resume-icon" aria-hidden="true" />

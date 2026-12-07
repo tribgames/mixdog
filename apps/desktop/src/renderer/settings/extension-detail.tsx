@@ -1,5 +1,5 @@
 import { ChevronDown, ChevronRight } from 'lucide-react';
-import { useMemo, type FormEvent, type MouseEvent, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, type FormEvent, type MouseEvent, type ReactNode } from 'react';
 
 import type { DesktopProjectSummary } from '../../shared/contract';
 import { hostPlatform } from '../core-direct/host-platform';
@@ -127,9 +127,18 @@ export function ExtensionDetailDialog({
       {footer ? <footer className="extensions-dialog-actions">{footer}</footer> : null}
     </>
   );
+  // The layer's Escape and the card's controls answer only to focus inside it: a card with no field that takes focus
+  // takes it itself, so it is not left on the row behind the scrim.
+  const cardRef = useRef<HTMLElement>(null);
+  useEffect(() => {
+    const card = cardRef.current;
+    if (card && !card.contains(document.activeElement)) card.focus();
+  }, []);
   return (
     <SidebarDialogLayer onClose={onClose}>
       <section
+        ref={cardRef}
+        tabIndex={-1}
         className={`schedules-dialog extensions-dialog ${className}`.trim()}
         data-dialog-width={width}
         role="dialog"
@@ -255,6 +264,7 @@ export function ExtensionItemRow({
   icon,
   title,
   description,
+  descriptionTitle,
   status,
   tone = 'muted',
   fault,
@@ -264,6 +274,7 @@ export function ExtensionItemRow({
   icon?: ReactNode;
   title: string;
   description?: string;
+  descriptionTitle?: string;
   status?: string;
   tone?: ExtensionItemTone;
   /** What failed last, said under the item without replacing its state. */
@@ -292,7 +303,7 @@ export function ExtensionItemRow({
             </span>
           ) : null}
         </span>
-        {description ? <small>{description}</small> : null}
+        {description ? <small title={descriptionTitle || undefined}>{description}</small> : null}
         {fault ? (
           <small className="extensions-item-fault" role="status">
             {fault}
@@ -350,9 +361,19 @@ export function ExtensionItemBadge({ tag }: { tag?: SidebarResourceTag | null })
 }
 
 /** Muted guidance line inside a section; `danger` for a blocking condition. */
-export function ExtensionNote({ children, tone, role }: { children: ReactNode; tone?: 'danger'; role?: 'status' }) {
+export function ExtensionNote({
+  children,
+  tone,
+  role,
+  title,
+}: {
+  children: ReactNode;
+  tone?: 'danger';
+  role?: 'status';
+  title?: string;
+}) {
   return (
-    <p className="extensions-note" data-tone={tone} role={role}>
+    <p className="extensions-note" data-tone={tone} role={role} title={title}>
       {children}
     </p>
   );
@@ -384,7 +405,7 @@ export function ExtensionField({
   );
 }
 
-export function ExtensionFacts({ facts }: { facts: ReadonlyArray<readonly [string, string]> }) {
+export function ExtensionFacts({ facts }: { facts: ReadonlyArray<readonly [string, ReactNode]> }) {
   const visible = facts.filter(([, value]) => value);
   if (!visible.length) return null;
   return (

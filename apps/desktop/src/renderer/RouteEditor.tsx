@@ -51,6 +51,8 @@ interface RouteEditorProps {
   /** How the route signs in, shown beside the model on the trigger (route chain rows). */
   triggerProvider?: string;
   effort: string;
+  /** False when `effort` is only a fallback/resolved display value so clicking it can still save it explicitly. */
+  effortExplicit?: boolean;
   /** Effort Auto resolved for the current/last turn on this route. */
   turnEffort?: string;
   effortOptions: Array<{ value: string; label: string }>;
@@ -116,7 +118,15 @@ function routeSheetContent({
   autoEffort,
 }: Pick<
   RouteEditorProps,
-  'provider' | 'model' | 'effort' | 'turnEffort' | 'effortOptions' | 'fast' | 'fastVisible' | 'contextVisible' | 'autoEffort'
+  | 'provider'
+  | 'model'
+  | 'effort'
+  | 'turnEffort'
+  | 'effortOptions'
+  | 'fast'
+  | 'fastVisible'
+  | 'contextVisible'
+  | 'autoEffort'
 > & {
   modelParameterOptions: NonNullable<RouteEditorProps['modelParameterOptions']>;
   modelParameters: Record<string, string>;
@@ -175,6 +185,7 @@ export function RouteEditor({
   triggerModel,
   triggerProvider = '',
   effort,
+  effortExplicit = true,
   turnEffort = '',
   effortOptions,
   fast,
@@ -305,6 +316,7 @@ export function RouteEditor({
     modelParameters,
     tuningDisabled,
     effort,
+    effortExplicit,
     turnEffort,
     effortOptions,
     autoEffort,

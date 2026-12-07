@@ -8,13 +8,16 @@ import {
 } from '../shared/visualize-comment-kinds';
 import { t } from './i18n';
 import {
-  clearVisualizeChoices,
   clearVisualizeTweaks,
   removeVisualizePin,
   requestVisualizePinOpen,
+  setVisualizeChoice,
   useVisualizeFeedback,
+  type VisualizeChoice,
   type VisualizeFeedback,
+  visualizeChoiceKey,
   visualizeFeedbackPending,
+  type VisualizePinImage,
 } from './visualize-feedback-store';
 import { revealVisualizeTab } from './visualize-store';
 import './visualize-feedback.css';
@@ -34,12 +37,20 @@ export type VisualizeFeedbackCard =
       /** A video pin's time on the thumbnail. */
       time?: string;
     }
-  | { type: 'choices'; value: string; bar: string }
+  | {
+      type: 'choice';
+      choice: VisualizeChoice;
+      label: string;
+      /** Data URL of the picked option's thumbnail; absent: a check mark stands in. */
+      image?: string;
+    }
   | { type: 'tweaks'; value: string; color?: string; bar: string };
 
 const COLOR = /^(?:#[0-9a-f]{3,8}|(?:rgb|hsl)a?\([^)]*\))$/i;
 
-/** The cards for the queue: its pins in order, then one for the choices and one for the tweaks. */
+const dataUrl = (image: VisualizePinImage): string => `data:${image.mimeType};base64,${image.data}`;
+
+/** The cards for the queue: its pins in order, one per pick, then one for the tweaks. */
 export function visualizeFeedbackCards(value: VisualizeFeedback): VisualizeFeedbackCard[] {
   const cards: VisualizeFeedbackCard[] = value.pins.map((pin, index) => ({
     type: 'pin',
@@ -48,18 +59,18 @@ export function visualizeFeedbackCards(value: VisualizeFeedback): VisualizeFeedb
     n: index + 1,
     label: pin.label,
     note: pin.note,
-    ...(pin.image ? { image: `data:${pin.image.mimeType};base64,${pin.image.data}` } : {}),
+    ...(pin.image ? { image: dataUrl(pin.image) } : {}),
     icon: visualizeCommentIcon(pin.paneKind),
     ...(pin.target.type === 'region' && pin.target.time !== undefined
       ? { time: formatVisualizeTime(pin.target.time) }
       : {}),
   }));
-  if (value.choices.length) {
-    const groups = [...new Set(value.choices.map((choice) => choice.group).filter(Boolean))];
+  for (const choice of value.choices) {
     cards.push({
-      type: 'choices',
-      value: value.choices.map((choice) => choice.label || choice.choice).join(', '),
-      bar: groups.join(', '),
+      type: 'choice',
+      choice,
+      label: choice.label || choice.choice,
+      ...(choice.image ? { image: dataUrl(choice.image) } : {}),
     });
   }
   const changes = value.tweaks.flatMap((set) => set.changes);
@@ -142,7 +153,39 @@ export function VisualizeFeedbackCards({ sessionId }: { sessionId?: string }) {
             </div>
           );
         }
-        const isChoices = card.type === 'choices';
+        if (card.type === 'choice') {
+          return (
+            <div
+              key={visualizeChoiceKey(card.choice)}
+              className="attachment-card visualize-card"
+              data-tooltip={card.label}
+              data-visualize-card="choice"
+            >
+              <span className="visualize-card-number is-choice">
+                <Check size={10} strokeWidth={3} aria-hidden={true} />
+              </span>
+              <div className="attachment-card-file">
+                <span className={`visualize-card-clip${card.image ? '' : ' is-fallback'}`}>
+                  {card.image ? (
+                    <img src={card.image} alt="" draggable={false} />
+                  ) : (
+                    <>
+                      <Check size={18} aria-hidden={true} />
+                      <span className="visualize-card-label">{t('Chosen design')}</span>
+                    </>
+                  )}
+                </span>
+                <span className="attachment-card-bar">
+                  <span className="attachment-card-name">{card.label}</span>
+                </span>
+              </div>
+              <RemoveButton
+                label={t('Remove chosen design')}
+                onClick={() => setVisualizeChoice(sessionId, card.choice, false)}
+              />
+            </div>
+          );
+        }
         return (
           <div
             key={card.type}
@@ -153,17 +196,11 @@ export function VisualizeFeedbackCards({ sessionId }: { sessionId?: string }) {
             <div className="attachment-card-file">
               <span className="visualize-card-clip is-mini">
                 <span className="visualize-card-kind">
-                  {isChoices ? (
-                    <Check size={12} aria-hidden={true} />
-                  ) : (
-                    <SlidersHorizontal size={12} aria-hidden={true} />
-                  )}
-                  {isChoices ? t('Chosen design') : t('Tweaks')}
+                  <SlidersHorizontal size={12} aria-hidden={true} />
+                  {t('Tweaks')}
                 </span>
                 <span className="visualize-card-value">
-                  {card.type === 'tweaks' && card.color ? (
-                    <span className="visualize-card-swatch" style={{ background: card.color }} />
-                  ) : null}
+                  {card.color ? <span className="visualize-card-swatch" style={{ background: card.color }} /> : null}
                   {card.value}
                 </span>
               </span>
@@ -171,10 +208,7 @@ export function VisualizeFeedbackCards({ sessionId }: { sessionId?: string }) {
                 <span className="attachment-card-name">{card.bar}</span>
               </span>
             </div>
-            <RemoveButton
-              label={isChoices ? t('Remove chosen design') : t('Remove tweaks')}
-              onClick={() => (isChoices ? clearVisualizeChoices(sessionId) : clearVisualizeTweaks(sessionId))}
-            />
+            <RemoveButton label={t('Remove tweaks')} onClick={() => clearVisualizeTweaks(sessionId)} />
           </div>
         );
       })}

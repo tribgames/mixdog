@@ -11,7 +11,7 @@ import {
 import type { BackgroundPage } from './tabs-contract';
 
 export interface BackgroundReclaimHost {
-  sessions: Pick<BrowserSessionRegistry, 'allBackgroundEntries' | 'currentGuest' | 'turnFinishedAt'>;
+  sessions: Pick<BrowserSessionRegistry, 'allBackgroundEntries' | 'currentGuest' | 'turnFinishedAt' | 'turnLive'>;
   isBackgroundBusy(sessionId: string, name: string): boolean;
   /** What only the live document has: a person's edits, a pending dialog or
    *  file chooser, a secret typed for a sign-in, the agent's edits while the
@@ -38,7 +38,7 @@ export function createBackgroundReclaimer(host: BackgroundReclaimHost) {
   function evictionBlocker(sessionId: string, name: string, entry: BackgroundPage): string {
     const pin = pinned(sessionId, name, entry);
     if (pin) return pin;
-    return sessions.turnFinishedAt(sessionId) === undefined ? 'turn in progress' : '';
+    return sessions.turnLive(sessionId) ? 'turn in progress' : '';
   }
 
   /** Close every page that is due. */

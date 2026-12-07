@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
+import { createBrowserCommandRunner } from './agent-bridge.ts';
 import { createBackgroundReclaimer } from './background-reclaim.ts';
+import { beginEdit, BrowserGuestStateStore } from './host-state.ts';
 import { BrowserSessionRegistry } from './session-registry.ts';
 import { BACKGROUND_PAGE_IDLE_MS, FINISHED_TURN_PAGE_IDLE_MS } from './tab-policy.ts';
 
@@ -142,13 +144,96 @@ test('a new turn that only reasons keeps the previous turn pages out of reclaim 
   assert.deepEqual(h.closed, []);
 });
 
-test('any command of the session, even without a turn id, makes its finished pages live again', () => {
+test('a turn-less command after a finished turn does not reopen it or keep its pages from reclaim', () => {
   const h = harness();
   h.add('s', 'a');
   h.finish('s', 10_000);
   h.sessions.beginTurn('s', 0);
   h.reclaimer.sweep(10_000 + FINISHED_TURN_PAGE_IDLE_MS);
-  assert.deepEqual(h.closed, []);
+  assert.deepEqual(h.closed, ['s/a']);
+});
+
+test('a status/list command after a finished turn does not pin agent-edited pages, an unknown turn end keeps a running turn live, and a running turn keeps its edited page', async () => {
+  const sessions = new BrowserSessionRegistry();
+  const state = new BrowserGuestStateStore();
+  const closed = [];
+  let now = 1_000;
+  const reclaimer = createBackgroundReclaimer({
+    sessions,
+    now: () => now,
+    isBackgroundBusy: () => false,
+    holdsUnfinishedWork: (sessionId, guest) => state.holdsUnfinishedWork(guest, sessions.turnLive(sessionId)),
+    close: (sessionId, name, entry) => {
+      closed.push(`${sessionId}/${name}`);
+      sessions.deleteBackgroundPage(sessionId, name, entry);
+    },
+  });
+  const runner = createBrowserCommandRunner({
+    chains: new Map(),
+    pendingReads: new Map(),
+    execute: async () => ({ text: 'ok' }),
+    beginTurn: (sessionId, turnId) => sessions.beginTurn(sessionId, turnId),
+    finishTurn: (sessionId, turnId) => {
+      sessions.finishTurn(sessionId, turnId, now);
+      return 0;
+    },
+    visibleGuests: () => [],
+    lifecycle: { attachDebuggerEagerly() {}, destroyAllBackgroundPages() {} },
+  });
+  const signal = new AbortController().signal;
+  let nextId = 0;
+  const addEdited = (sessionId, name) => {
+    const guest = { id: ++nextId, isDestroyed: () => false };
+    const entry = { window: { isDestroyed: () => false }, guest, lastUsedAt: now, kind: 'agent' };
+    sessions.setBackgroundPage(sessionId, name, entry);
+    beginEdit(state.for(guest), 'agentEdits')();
+    return entry;
+  };
+
+  // Genuinely running turn keeps its edited page well past the idle fallback.
+  await runner.execute({ action: 'begin_turn', session_id: 'live', turn_id: 1 }, signal);
+  addEdited('live', 'form');
+  now += BACKGROUND_PAGE_IDLE_MS * 3;
+  reclaimer.sweep(now);
+  assert.deepEqual(closed, [], 'an agent-edited page of a genuinely running turn stays held');
+
+  // Once the turn finishes, turn-less status and list_tabs commands do not make its page unreclaimable.
+  const finishedAt = now;
+  await runner.execute({ action: 'finish_turn', session_id: 'live', turn_id: 1 }, signal);
+  await runner.execute({ action: 'status', session_id: 'live' }, signal);
+  await runner.execute({ action: 'list_tabs', session_id: 'live' }, signal);
+  assert.equal(sessions.turnLive('live'), false);
+  now = finishedAt + FINISHED_TURN_PAGE_IDLE_MS;
+  reclaimer.sweep(now);
+  assert.deepEqual(closed, ['live/form']);
+
+  // An end for an unknown turn never recorded as started leaves the newer running turn live and its edited page held.
+  await runner.execute({ action: 'begin_turn', session_id: 'ooo', turn_id: 5 }, signal);
+  addEdited('ooo', 'draft');
+  const unknownEndAt = now;
+  await runner.execute({ action: 'finish_turn', session_id: 'ooo', turn_id: 3 }, signal);
+  assert.equal(sessions.turnLive('ooo'), true);
+  now = unknownEndAt + FINISHED_TURN_PAGE_IDLE_MS;
+  reclaimer.sweep(now);
+  assert.deepEqual(closed, ['live/form']);
+
+  // Once the running turn itself finishes, its edited page becomes eligible for reclaim.
+  const oooFinishedAt = now;
+  await runner.execute({ action: 'finish_turn', session_id: 'ooo', turn_id: 5 }, signal);
+  assert.equal(sessions.turnLive('ooo'), false);
+  now = oooFinishedAt + FINISHED_TURN_PAGE_IDLE_MS;
+  reclaimer.sweep(now);
+  assert.deepEqual(closed, ['live/form', 'ooo/draft']);
+});
+
+test('a forgotten session is not blocked from eviction as a turn in progress', () => {
+  const h = harness();
+  fillKept(h);
+  h.add('gone', 'p', { lastUsedAt: 50 });
+  h.sessions.beginTurn('gone', 1);
+  h.sessions.forgetTurn('gone');
+  h.reclaimer.admit('req');
+  assert.deepEqual(h.closed, ['gone/p']);
 });
 
 test('a live turn is never evicted for another session', () => {

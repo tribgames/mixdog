@@ -67,6 +67,8 @@ test('a quota fallback renders a switch divider with the localized reason and bo
     await i18n.changeLanguage('ko');
     const item = {
       kind: 'notice',
+      code: 'route-switched',
+      params: { from: 'Claude Fable 5.2', to: 'GPT-6.2-Astra', reason: 'quota_exhausted' },
       text: 'Claude Fable 5.2 usage limit reached — switched to GPT-6.2-Astra.',
     };
     const row = JSDOM.fragment(renderToStaticMarkup(React.createElement(TranscriptRow, { item })));

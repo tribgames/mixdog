@@ -7,9 +7,10 @@ import type { RoomMemberLabel } from './agent-room-parts';
 import { ComposerGoalDialog } from './ComposerGoalDialog';
 import { ModelSelector } from './model-controls';
 import { persistAgentChatRoute } from './agent-chat-route';
-import { errorMessageText } from './ErrorNotice';
-import { showDesktopToast } from './notifications';
+import { showLocalizedErrorToast } from './notifications';
 import { DictationButton, SendButton } from './composer-surfaces';
+import type { SendWay } from './composer-send-way';
+import { SendWayPill } from './composer-send-way-menu';
 import { ReadoutLayoutContext } from './composer-usage-readout';
 import { useConnectionLink } from './connection-link-store';
 import { t } from './i18n';
@@ -67,9 +68,7 @@ export function useAgentChatRouteApplied(
   const applyAgentRoute = useCallback<NonNullable<ModelProps['onRoutePreferenceApplied']>>(
     (selection, options) => {
       onRoutePreferenceApplied?.(selection, options);
-      persistAgentChatRoute(String(sessionId || ''), selection).catch((reason) =>
-        showDesktopToast(errorMessageText(reason), 'error')
-      );
+      persistAgentChatRoute(String(sessionId || ''), selection).catch((reason) => showLocalizedErrorToast(reason));
     },
     [onRoutePreferenceApplied, sessionId]
   );
@@ -189,12 +188,18 @@ export function ComposerFooter({
   stopOnly,
   voiceSend,
   sendable,
+  sendWay = null,
+  onChooseWay,
   onStop,
   agentMode = false,
   sessionId,
   onOpenSettings,
   modelControls = null,
 }: Pick<ModelProps, 'sessionId' | 'onOpenSettings'> & {
+  /** While a turn runs and the draft has something to send: the way the disc sends, offered with the other one in
+   *  the pill's menu. Null draws the plain disc. */
+  sendWay?: SendWay | null;
+  onChooseWay?(way: SendWay): void;
   /** The model picker and gauge the card's bottom row carries right after
    *  the + (a phone's coding composer); null leaves them on the line below. */
   modelControls?: ReactNode;
@@ -248,6 +253,21 @@ export function ComposerFooter({
   const openSkillSettings = useStableCallback(() => onOpenSettings('skills'));
   const stop = useStableCallback(() => onStop());
   const stopDictationAndSend = useStableCallback(() => void dictation.stopDictationAndSend());
+  const chooseWay = useStableCallback((way: SendWay) => onChooseWay?.(way));
+  const sendButton = (
+    <SendButton
+      stopOnly={stopOnly}
+      voiceSend={voiceSend}
+      way={sendWay}
+      submitting={submitting}
+      transitioning={transitioning}
+      hasConversation={hasConversation}
+      dictationState={dictation.dictationState}
+      sendable={sendable}
+      onStop={stop}
+      onStopDictationAndSend={stopDictationAndSend}
+    />
+  );
   return (
     <div className="composer-footer">
       <input
@@ -295,17 +315,13 @@ export function ComposerFooter({
             onToggle={() => void dictation.toggleDictation()}
           />
         )}
-        <SendButton
-          stopOnly={stopOnly}
-          voiceSend={voiceSend}
-          submitting={submitting}
-          transitioning={transitioning}
-          hasConversation={hasConversation}
-          dictationState={dictation.dictationState}
-          sendable={sendable}
-          onStop={stop}
-          onStopDictationAndSend={stopDictationAndSend}
-        />
+        {sendWay && onChooseWay ? (
+          <SendWayPill way={sendWay} onChoose={chooseWay} textarea={textarea}>
+            {sendButton}
+          </SendWayPill>
+        ) : (
+          sendButton
+        )}
       </span>
     </div>
   );

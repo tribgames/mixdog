@@ -163,7 +163,7 @@ test('the Agents pane shows the failure with its reason, and Clear finished remo
   assert.deepEqual(tags().sort(), ['busy', 'lead:lead-a', 'rested']);
 });
 
-test("the composer island's head reads as its segment, a failure is its row's state, and Clear finished leaves only work that is not finished", async (t) => {
+test("the composer island's head reads as its segment, a failure is its row's state, and its foot has no Clean up", async (t) => {
   const { root, document, publishPool } = mount(t);
   await act(async () =>
     root.render(
@@ -198,22 +198,46 @@ test("the composer island's head reads as its segment, a failure is its row's st
   // counts beside it.
   assert.equal(document.querySelector('.composer-island-phead').textContent, 'Agents1');
   assert.ok(document.querySelector('.composer-island-phead .composer-island-head-count + .composer-island-mark-slot'));
-  // The footer's right-end "Clean up", what it clears in its tooltip and
-  // description; the header keeps only the close button.
+  // The header keeps only the close button; the foot, with finished rows listed, holds no button at all.
   assert.equal(document.querySelectorAll('.composer-island-phead button').length, 1);
-  const clear = document.querySelector('.composer-island-panel-foot-end [data-kind="clear-finished"]');
-  assert.equal(clear.textContent, 'Clean up');
-  assert.equal(clear.getAttribute('aria-label'), 'Clean up');
-  assert.equal(clear.title, 'Clear finished');
-  assert.ok(clear.querySelector('svg.lucide-brush-cleaning'));
-  await act(async () => clear.click());
-  assert.equal(document.querySelector('.composer-island-panel-foot-end [data-kind="clear-finished"]'), clear);
-  assert.equal(clear.getAttribute('aria-disabled'), 'true');
-  await act(async () => clear.click());
-  assert.deepEqual(
-    [...document.querySelectorAll('.agent-pool-row')].map((node) => node.dataset.agentTag),
-    ['busy']
+  assert.ok(document.querySelector('.composer-island-panel-foot'));
+  assert.equal(document.querySelector('.composer-island-panel-foot button'), null);
+});
+
+test('a settled agent stays in the island while its report is coming, leaves once delivered, and at once when it never will be', async (t) => {
+  const { root, document, publishPool } = mount(t);
+  await act(async () =>
+    root.render(
+      React.createElement(
+        ComposerDock,
+        {
+          sessionId: 'lead-a',
+          goalSubmissionId: '',
+          showProjectSelector: false,
+          reviewItems: [],
+          reviewActive: true,
+          reviewBusy: false,
+          reviewSessionId: '',
+          reviewCwd: '',
+        },
+        React.createElement('form', { className: 'composer' })
+      )
+    )
   );
+  const busy = worker('busy', { status: 'running', stage: 'running', idleSince: null, settledAt: null });
+  const owed = worker('owed', { status: 'failed', stage: 'failed' });
+  await publishPool([
+    lead,
+    busy,
+    owed,
+    worker('told', { delivered: true }),
+    worker('stopped', { status: 'cancelled', stage: 'cancelled', undeliverable: true }),
+  ]);
+  await act(async () => document.querySelector('.composer-island-seg-agents').click());
+  const tags = () => [...document.querySelectorAll('.agent-pool-row')].map((node) => node.dataset.agentTag);
+  assert.deepEqual(tags(), ['busy', 'owed']);
+  await publishPool([lead, busy, { ...owed, delivered: true }]);
+  assert.deepEqual(tags(), ['busy']);
 });
 
 test('agent rows show no quiet or wait-reason line, however long a running agent is quiet', async (t) => {

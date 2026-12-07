@@ -5,22 +5,28 @@ import { monaco } from './monaco-setup';
  *  hidden tab, on a short-lived command surface over its model. */
 export async function formatEditorDocumentForSave(
   editorRef: RefObject<import('monaco-editor').editor.IStandaloneCodeEditor | null>,
-  modelRef: RefObject<import('monaco-editor').editor.ITextModel | null>
+  modelRef: RefObject<import('monaco-editor').editor.ITextModel | null>,
+  withLspDocument?: <T>(run: () => Promise<T>) => Promise<T>
 ): Promise<void> {
-  const mounted = editorRef.current;
-  if (mounted) {
-    await mounted.getAction('editor.action.formatDocument')?.run();
-    return;
-  }
-  const model = modelRef.current;
-  if (!model) return;
-  // Saving a hidden tab can still request format-on-save. Its short-lived
-  // command surface must not steal the pane's visible editor or its model.
-  const temporary = monaco.editor.create(document.createElement('div'), { model });
-  try {
-    await temporary.getAction('editor.action.formatDocument')?.run();
-  } finally {
-    temporary.setModel(null);
-    temporary.dispose();
-  }
+  if (!editorRef.current && !modelRef.current) return;
+  const run = async (): Promise<void> => {
+    const mounted = editorRef.current;
+    if (mounted) {
+      await mounted.getAction('editor.action.formatDocument')?.run();
+      return;
+    }
+    const model = modelRef.current;
+    if (!model) return;
+    // Saving a hidden tab can still request format-on-save. Its short-lived
+    // command surface must not steal the pane's visible editor or its model.
+    const temporary = monaco.editor.create(document.createElement('div'), { model });
+    try {
+      await temporary.getAction('editor.action.formatDocument')?.run();
+    } finally {
+      temporary.setModel(null);
+      temporary.dispose();
+    }
+  };
+  if (withLspDocument) await withLspDocument(run);
+  else await run();
 }

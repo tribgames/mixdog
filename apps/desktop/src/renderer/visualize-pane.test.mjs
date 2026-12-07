@@ -398,31 +398,136 @@ test('Ctrl+wheel scales by the wheel delta and keeps the point under the pointer
   }
 });
 
-test('a PDF cannot zoom on its own: main reports Ctrl and the document frame yields the wheel', async () => {
+test('a PDF or Office viewer zooms itself: its frame is never scaled and the pill leaves it alone', async () => {
   setZoomBarVisible(true);
-  putTab({
-    id: 't8',
-    label: 'a.pdf',
-    revision: 0,
-    panes: [{ kind: 'pdf', label: 'a.pdf', target: 'a.pdf', url: 'http://127.0.0.1:1/tok/a.pdf' }],
-  });
-  const root = await mount();
+  const pdf = { kind: 'pdf', label: 'a.pdf', target: 'a.pdf', url: 'mixdog-media://preview/tok/a.pdf' };
+  const office = { kind: 'document', label: 'b.docx', target: 'b.docx', url: 'mixdog-media://preview/tok/b.pdf' };
+  putTab({ id: 't8', label: 'a.pdf', revision: 0, panes: [pdf] });
+  let root = await mount();
   try {
     const panel = document.querySelector('.visualize-pane');
     assert.ok(panel.querySelector('iframe.visualize-document-frame'));
-    assert.equal(panel.hasAttribute('data-zoom-modifier'), false);
-    // Focus inside the viewer: main sees Ctrl go down and up.
-    await act(async () => applyVisualizeEvent({ sessionId: '', zoomModifier: true }));
-    assert.equal(panel.hasAttribute('data-zoom-modifier'), true);
-    await act(async () => applyVisualizeEvent({ sessionId: '', zoomModifier: false }));
-    assert.equal(panel.hasAttribute('data-zoom-modifier'), false);
-    // The document's own key events keep it in step too.
-    await act(async () =>
-      document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Control', ctrlKey: true, bubbles: true }))
-    );
-    assert.equal(panel.hasAttribute('data-zoom-modifier'), true);
-    await act(async () => document.dispatchEvent(new window.KeyboardEvent('keyup', { key: 'Control', bubbles: true })));
-    assert.equal(panel.hasAttribute('data-zoom-modifier'), false);
+    assert.equal(document.querySelector('.browser-zoom-pill'), null);
+    // Zoom keys and Ctrl+wheel over the panel are the viewer's own.
+    await act(async () => panel.dispatchEvent(new window.Event('pointerenter')));
+    await key('=');
+    await key('=');
+    const wheel = new window.WheelEvent('wheel', { deltaY: -40, ctrlKey: true, bubbles: true, cancelable: true });
+    await act(async () => layer().dispatchEvent(wheel));
+    assert.equal(wheel.defaultPrevented, false);
+    assert.equal(layer().style.transform, '');
+    assert.equal(layer().style.width, '');
+  } finally {
+    await act(async () => root.unmount());
+  }
+  // Beside a page, the page zooms as before and the Office viewer stays unscaled.
+  putTab({
+    id: 't8s',
+    label: 'split',
+    revision: 0,
+    panes: [{ kind: 'html', label: 'a.html', target: 'a.html', url: 'http://127.0.0.1:1/tok/a.html' }, office],
+  });
+  root = await mount();
+  try {
+    await click(document.querySelector('[aria-label="Zoom in"]'));
+    assert.equal(percent(), '125%');
+    const [pageLayer, officeLayer] = document.querySelectorAll('.visualize-zoom-layer');
+    assert.equal(pageLayer.style.transform, 'scale(1.25)');
+    assert.ok(officeLayer.querySelector('iframe.visualize-document-frame'));
+    assert.equal(officeLayer.style.transform, '');
+    // The Office pane shown alone: the pill keeps its view switch and offers no zoom.
+    await click(document.querySelector('.visualize-view-pick[data-pane="1"]'));
+    assert.ok(document.querySelector('.browser-zoom-pill [aria-label="Side by side"]'));
+    assert.equal(document.querySelector('[aria-label="Zoom in"]'), null);
+    assert.equal(document.querySelector('.browser-zoom-percent'), null);
+    await click(document.querySelector('.visualize-view-pick[data-pane="0"]'));
+    assert.ok(document.querySelector('[aria-label="Zoom in"]'));
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
+
+async function withPageBesideViewer(run) {
+  setZoomBarVisible(true);
+  const page = { kind: 'html', label: 'a.html', target: 'a.html', url: 'http://127.0.0.1:1/tok/a.html' };
+  const pdf = { kind: 'pdf', label: 'b.pdf', target: 'b.pdf', url: 'mixdog-media://preview/tok/b.pdf' };
+  putTab({ id: 't8v', label: 'split', revision: 0, panes: [page, pdf] });
+  const root = await mount();
+  const [pageContent, viewerContent] = document.querySelectorAll('.visualize-pane-content');
+  const pageFrame = pageContent.querySelector('iframe');
+  pageFrame.setAttribute('tabindex', '0');
+  const viewerFrame = viewerContent.querySelector('iframe.visualize-document-frame');
+  const hover = (element, over) =>
+    act(async () => element.dispatchEvent(new window.Event(over ? 'pointerenter' : 'pointerleave')));
+  const gesture = (input, point) => act(async () => applyVisualizeEvent({ sessionId: '', zoom: input, point }));
+  try {
+    await run({ pageContent, viewerContent, pageFrame, viewerFrame, hover, gesture });
+  } finally {
+    delete document.elementFromPoint;
+    await act(async () => root.unmount());
+  }
+}
+
+test('a forwarded Ctrl+wheel over the document viewer beside a page zooms neither pane', async () => {
+  await withPageBesideViewer(async ({ pageFrame, viewerFrame, gesture }) => {
+    let hit = viewerFrame;
+    document.elementFromPoint = () => hit;
+    await gesture('in', { x: 600, y: 5 });
+    assert.equal(percent(), '100%');
+    // Not even while the page beside it holds focus.
+    await act(async () => pageFrame.focus());
+    await gesture('in', { x: 600, y: 5 });
+    assert.equal(percent(), '100%');
+    hit = pageFrame;
+    await gesture('in', { x: 5, y: 5 });
+    assert.equal(percent(), '125%');
+  });
+});
+
+test('a zoom key goes to the focused page beside a document viewer; the viewer under the pointer keeps it only from an unfocused window', async () => {
+  await withPageBesideViewer(async ({ pageFrame, viewerFrame, hover }) => {
+    const over = (element) =>
+      act(async () => element.dispatchEvent(new window.Event('pointerover', { bubbles: true })));
+    await hover(document.querySelector('.visualize-pane'), true);
+    await act(async () => document.activeElement.blur());
+    await over(viewerFrame);
+    const event = new window.KeyboardEvent('keydown', { key: '=', ctrlKey: true, bubbles: true, cancelable: true });
+    await act(async () => document.dispatchEvent(event));
+    assert.equal(event.defaultPrevented, true, 'the key is the viewer’s, not the window’s UI scale');
+    assert.equal(percent(), '100%');
+    // The pointer left the window from inside the viewer and came back over the page: the viewer no longer holds keys.
+    await over(pageFrame);
+    await key('=');
+    assert.equal(percent(), '125%');
+    // With the page focused, its key is its own even while the pointer rests on the viewer.
+    await over(viewerFrame);
+    await act(async () => pageFrame.focus());
+    await key('=');
+    assert.equal(percent(), '150%');
+  });
+});
+
+test('a zoom key over a document viewer shown alone is not the window’s UI scale', async () => {
+  const { zoomTargetClaimsKey } = await import('./zoom-target.ts');
+  setZoomBarVisible(true);
+  putTab({
+    id: 't8a',
+    label: 'a.pdf',
+    revision: 0,
+    panes: [{ kind: 'pdf', label: 'a.pdf', target: 'a.pdf', url: 'mixdog-media://preview/tok/a.pdf' }],
+  });
+  const root = await mount();
+  try {
+    const content = document.querySelector('.visualize-pane-content');
+    assert.equal(zoomTargetClaimsKey(), false);
+    const frame = content.querySelector('iframe.visualize-document-frame');
+    await act(async () => frame.dispatchEvent(new window.Event('pointerover', { bubbles: true })));
+    assert.equal(zoomTargetClaimsKey(), true);
+    const event = new window.KeyboardEvent('keydown', { key: '-', ctrlKey: true, bubbles: true, cancelable: true });
+    await act(async () => document.dispatchEvent(event));
+    assert.equal(event.defaultPrevented, true);
+    await act(async () => content.dispatchEvent(new window.Event('pointerleave')));
+    assert.equal(zoomTargetClaimsKey(), false);
   } finally {
     await act(async () => root.unmount());
   }
@@ -451,11 +556,6 @@ test('the panel holds no blocking wheel listener while the pointer is over a pan
     assert.equal(await zoomWheel(), true);
     // Over the page frame the wheel is the frame's own: nothing holds it.
     await over(frame);
-    assert.equal(await zoomWheel(), false);
-    // Ctrl/Cmd held (a document frame yields the wheel then): taken again.
-    await act(async () => applyVisualizeEvent({ sessionId: '', zoomModifier: true }));
-    assert.equal(await zoomWheel(), true);
-    await act(async () => applyVisualizeEvent({ sessionId: '', zoomModifier: false }));
     assert.equal(await zoomWheel(), false);
     // Back over the panel's own content, Ctrl+wheel zooms there.
     await over(content);
@@ -539,11 +639,22 @@ const fromFrame = (frame, data) =>
 const wait = (ms) => act(async () => new Promise((resolve) => setTimeout(resolve, ms)));
 
 test('a reload loads into a hidden second frame and swaps in once loaded, with no remount', async () => {
+  const sent = [];
+  const prevCommand = window.mixdogDesktop.visualizeCommand;
+  window.mixdogDesktop.visualizeCommand = async (command) => {
+    sent.push(command);
+    return {};
+  };
   putTab({ id: 'b1', label: 'a.html', revision: 0, panes: [htmlPane] });
   const root = await mount();
   try {
     const [shown] = frames();
     assert.ok(shown);
+    await act(async () => shown.dispatchEvent(new window.Event('load')));
+    assert.deepEqual(
+      sent.filter((c) => c.action === 'ready'),
+      [{ sessionId: 's1', tabId: 'b1', action: 'ready', revision: 0 }]
+    );
     const cell = document.querySelector('.visualize-pane-cell');
     // The file changed: same URL, newer revision.
     await act(async () => putTab({ id: 'b1', label: 'a.html', revision: 1, panes: [htmlPane] }));
@@ -554,14 +665,61 @@ test('a reload loads into a hidden second frame and swaps in once loaded, with n
     const pending = frames()[1];
     assert.ok(pending.classList.contains('visualize-frame-pending'));
     assert.equal(pending.getAttribute('aria-hidden'), 'true');
-    // Not swapped until the new document has loaded.
+    // Not swapped until the new document has loaded; no ready IPC for revision 1 yet.
     await wait(20);
     assert.equal(frames().length, 2);
+    assert.equal(sent.filter((c) => c.action === 'ready').length, 1);
     await act(async () => pending.dispatchEvent(new window.Event('load')));
     assert.equal(frames().length, 1);
     assert.equal(frames()[0], pending, 'the loaded frame itself is shown (no second load)');
     assert.equal(pending.classList.contains('visualize-frame-pending'), false);
+    assert.deepEqual(
+      sent.filter((c) => c.action === 'ready'),
+      [
+        { sessionId: 's1', tabId: 'b1', action: 'ready', revision: 0 },
+        { sessionId: 's1', tabId: 'b1', action: 'ready', revision: 1 },
+      ]
+    );
   } finally {
+    window.mixdogDesktop.visualizeCommand = prevCommand;
+    await act(async () => root.unmount());
+  }
+});
+
+test('an endless-subresource page that never fires load still reports ready and swaps on page ready (finding 1)', async () => {
+  const sent = [];
+  const prevCommand = window.mixdogDesktop.visualizeCommand;
+  window.mixdogDesktop.visualizeCommand = async (command) => {
+    sent.push(command);
+    return {};
+  };
+  putTab({ id: 'e1', label: 'mjpeg.html', revision: 0, panes: [htmlPane] });
+  const root = await mount();
+  try {
+    const [shown] = frames();
+    // Never fires iframe load; page script announces DOMContentLoaded readiness via postMessage.
+    await fromFrame(shown, { type: 'ready' });
+    assert.deepEqual(
+      sent.filter((c) => c.action === 'ready'),
+      [{ sessionId: 's1', tabId: 'e1', action: 'ready', revision: 0 }]
+    );
+
+    // Buffered reload whose pending frame never fires load still swaps and reports ready on page ready.
+    await act(async () => putTab({ id: 'e1', label: 'mjpeg.html', revision: 1, panes: [htmlPane] }));
+    assert.equal(frames().length, 2);
+    const pending = frames()[1];
+    await fromFrame(pending, { type: 'ready' });
+    assert.equal(frames().length, 1);
+    assert.equal(frames()[0], pending);
+    assert.deepEqual(
+      sent.filter((c) => c.action === 'ready'),
+      [
+        { sessionId: 's1', tabId: 'e1', action: 'ready', revision: 0 },
+        { sessionId: 's1', tabId: 'e1', action: 'ready', revision: 1 },
+      ]
+    );
+  } finally {
+    window.mixdogDesktop.visualizeCommand = prevCommand;
     await act(async () => root.unmount());
   }
 });

@@ -492,3 +492,57 @@ test('outside-root exact targets never match a relative lead tab of the same suf
   const withWorktree = { sessionId: 's1', tabs: [leadRelTab, worktreeTab], active: 'v1' };
   assert.equal(visualizeTabForTargets(withWorktree, [worktreeTarget], true)?.id, 'v3');
 });
+
+test('an unkept reload (version 0) never falls back to a remembered kept version', () => {
+  const session = 'unkept-session';
+  const call = {
+    id: 'u1',
+    pending: false,
+    targets: ['site/a.html'],
+    label: 'A',
+    tabId: 'v1',
+    version: 2,
+    at: 10,
+  };
+  noteVisualizeCards(session, [call]);
+  const keptTab = {
+    id: 'v1',
+    label: 'A',
+    revision: 2,
+    panes: [{ kind: 'html', label: 'a.html', target: 'site/a.html', url: '' }],
+    versions: [
+      { n: 1, at: 1 },
+      { n: 2, at: 2 },
+    ],
+    thumbnail: 'data:image/png;base64,VjI=',
+    thumbnailVersion: 2,
+  };
+  // Record version 2 in cardVersions while keptTab is live.
+  assert.equal(visualizeCardOwnVersion(session, call, visualizeCardVersion(keptTab), true, keptTab), 2);
+
+  // Now live reloads unkept (e.g. file too large or history full): version becomes 0.
+  const unkeptTab = {
+    ...keptTab,
+    revision: 3,
+    version: null,
+    liveUnkept: true,
+  };
+  assert.equal(visualizeCardVersion(unkeptTab), 0);
+  assert.equal(
+    visualizeCardOwnVersion(session, call, visualizeCardVersion(unkeptTab), true, unkeptTab),
+    0,
+    'never falls back to remembered version 2'
+  );
+  assert.equal(
+    visualizeCardLiveThumbnail(unkeptTab, 0),
+    undefined,
+    'stale v2 thumbnail is never shown as the unkept reload picture'
+  );
+  const withOwnPicture = { ...unkeptTab, thumbnail: 'data:image/png;base64,VjA=', thumbnailVersion: 0 };
+  assert.equal(visualizeCardLiveThumbnail(withOwnPicture, 0), 'data:image/png;base64,VjA=');
+
+  // Stepping back to kept version 2 while liveUnkept is true still reports version 2.
+  const stepped = { ...unkeptTab, version: 2 };
+  assert.equal(visualizeCardVersion(stepped), 2);
+  assert.equal(visualizeCardOwnVersion(session, call, visualizeCardVersion(stepped), true, stepped), 2);
+});

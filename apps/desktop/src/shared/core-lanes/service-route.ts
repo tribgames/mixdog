@@ -121,6 +121,8 @@ const SINGLE: Readonly<Record<string, Single>> = {
   cancelQuotaResume: ([threadId]) => one('thread/quotaResume/cancel', { threadId }),
   stopShellJob: ([threadId, taskId]) => one('thread/backgroundTerminals/terminate', { threadId, taskId }),
   releaseShellJob: ([threadId, taskId]) => one('thread/backgroundTerminals/release', { threadId, taskId }),
+  readShellJobOutput: ([threadId, taskId, offset, waitMs]) =>
+    one('thread/backgroundTerminals/output', given({ threadId, taskId, offset, waitMs })),
   // `quotaAutoResume` is the config key the core reads; Node's `quotaResume.autoResume` is moved to it by the 1.4.5 migration.
   setQuotaAutoResume: ([enabled]) => one('config/value/write', { path: 'quotaAutoResume', value: enabled }),
   readSessionFinalAnswer: ([threadId, startedAt]) => one('thread/finalAnswer/read', { threadId, startedAt }),

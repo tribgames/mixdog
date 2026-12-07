@@ -11,6 +11,8 @@ import {
 } from '../shared/git-contract.mjs';
 import { SCM_OPERATION_ROUTES, SCM_REPLIES } from '../shared/scm-operation-route';
 import {
+  optionalGitCommitHash,
+  optionalGitPaths,
   optionalGithubLoginOptions,
   requiredGitBranchName,
   requiredGitDiscardMode,
@@ -148,11 +150,19 @@ const calls: Record<string, NodeCall> = {
     requiredString(message, 'commit message', 20_000),
     requiredGitPaths(paths, os),
   ]),
-  gitAmend: operation('gitAmend', ([cwd, message], os) => [
-    requiredRepositoryCwd(cwd, os),
-    requiredGitOptionalMessage(message),
-  ]),
-  gitUndoLastCommit: cwdOnly('gitUndoLastCommit'),
+  gitAmend: operation('gitAmend', ([cwd, message, paths, expectedHead], os) => {
+    const dir = requiredRepositoryCwd(cwd, os);
+    const text = requiredGitOptionalMessage(message);
+    const validatedPaths = optionalGitPaths(paths, os);
+    const head = optionalGitCommitHash(expectedHead);
+    if (head !== undefined) return [dir, text, validatedPaths, head];
+    return validatedPaths === undefined ? [dir, text] : [dir, text, validatedPaths];
+  }),
+  gitUndoLastCommit: operation('gitUndoLastCommit', ([cwd, expectedHead], os) => {
+    const dir = requiredRepositoryCwd(cwd, os);
+    const head = optionalGitCommitHash(expectedHead);
+    return head === undefined ? [dir] : [dir, head];
+  }),
   gitRevert: operation('gitRevertFile', ([cwd, path, untracked, mode], os) => [
     requiredRepositoryCwd(cwd, os),
     requiredGitPath(path, os),

@@ -82,6 +82,7 @@ export const navigationActions = defineBrowserActions({
     if (!history.canGoBack()) {
       return { text: 'Cannot go back: no earlier history entry.' };
     }
+    await services.cdp.guestDebugger(guest);
     services.state.invalidateInteraction(guest);
     history.goBack();
     return actionSnapshot();

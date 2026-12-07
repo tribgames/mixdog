@@ -41,12 +41,21 @@ async function mountSession(api, relPath, model) {
   return { root, session };
 }
 
+/** A buffer with the ITextModel calls a load and a revert without a mounted editor make. */
 function fakeModel(initial) {
   let value = initial;
   return {
     getValue: () => value,
     setValue: (next) => {
       value = next;
+    },
+    getEOL: () => '\n',
+    pushEOL() {},
+    pushStackElement() {},
+    getFullModelRange: () => ({}),
+    pushEditOperations(_before, edits) {
+      value = edits[0].text;
+      return null;
     },
   };
 }

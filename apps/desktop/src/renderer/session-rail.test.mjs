@@ -11,11 +11,7 @@ import {
   sessionRailHost,
   sessionRailSlot,
 } from './session-rail-layout.ts';
-import {
-  PANE_SIDE_DOCK_MIN_WIDTH,
-  PANE_SIDE_DOCK_SHEET_FRAME_WIDTH,
-  SESSION_RAIL_WIDTH_KEY,
-} from './pane-side-dock-model.ts';
+import { PANE_SIDE_DOCK_SHEET_FRAME_WIDTH, SESSION_RAIL_WIDTH_KEY } from './pane-side-dock-model.ts';
 import { sessionProjectMove } from './session-project-move.ts';
 import { islandAgentRows } from './agent-activity-model.ts';
 import { requestOpenModelPicker, OPEN_MODEL_PICKER_EVENT } from './model-picker-event.ts';
@@ -25,72 +21,35 @@ const FRAME = PANE_SIDE_DOCK_SHEET_FRAME_WIDTH;
 
 // The pane width in which the conversation at its floor and a panel `width` wide, with its edges, just fit.
 const paneFor = (width) => DESKTOP_WORKSPACE_MIN_WIDTH + SESSION_RAIL_GAP + width;
-// The narrowest pane every side-dock surface stands beside the conversation in.
-const BESIDE_FROM = DESKTOP_WORKSPACE_MIN_WIDTH + FRAME + PANE_SIDE_DOCK_MIN_WIDTH;
-
-test('the panel takes what the conversation at its floor leaves it: it yields to its minimum, then lies over the conversation', () => {
+test('the panel takes what the conversation at its floor leaves it, down to its minimum, then gives way', () => {
   // A panel the user widened to 400.
   const fit = (cellWidth) => sessionRailFit({ cellWidth, railPref: 400 });
-  const beside = (width, reserve) => ({ width, reserve, presentation: 'beside', composerReserve: 0 });
-  assert.deepEqual(fit(3000), beside(400, 400 + SESSION_RAIL_GAP), 'no wider than its preferred width');
-  assert.deepEqual(fit(paneFor(400)), beside(400, 400 + SESSION_RAIL_GAP));
-  assert.deepEqual(fit(paneFor(400) - 1), beside(399, 399 + SESSION_RAIL_GAP), 'then the panel gives up width');
+  const beside = (width) => ({ width, reserve: width + SESSION_RAIL_GAP });
+  assert.deepEqual(fit(3000), beside(400), 'no wider than its preferred width');
+  assert.deepEqual(fit(paneFor(400)), beside(400));
+  assert.deepEqual(fit(paneFor(400) - 1), beside(399), 'then the panel gives up width');
+  assert.deepEqual(fit(paneFor(SESSION_RAIL_MIN_WIDTH)), beside(SESSION_RAIL_MIN_WIDTH));
   assert.deepEqual(
-    fit(paneFor(SESSION_RAIL_MIN_WIDTH)),
-    beside(SESSION_RAIL_MIN_WIDTH, SESSION_RAIL_MIN_WIDTH + SESSION_RAIL_GAP)
+    fit(paneFor(SESSION_RAIL_MIN_WIDTH) - 1),
+    { width: 0, reserve: 0 },
+    'the conversation at its floor leaves less than its minimum: no panel, nothing given up'
   );
-  // Beside down to the pane width every side-dock surface stands beside the conversation in, at its own minimum.
-  assert.deepEqual(fit(BESIDE_FROM), beside(SESSION_RAIL_MIN_WIDTH, SESSION_RAIL_MIN_WIDTH + SESSION_RAIL_GAP));
-  assert.deepEqual(
-    fit(BESIDE_FROM - 1),
-    { width: 400, reserve: 0, presentation: 'overlay', composerReserve: 0 },
-    'the conversation at its floor would not fit a side sheet beside it: the panel at its width over the conversation'
-  );
-  // Above its minimum, no panel width beside the conversation leaves it under its floor.
-  for (const pref of [SESSION_RAIL_MIN_WIDTH + 1, 400, 560]) {
-    for (let cellWidth = BESIDE_FROM; cellWidth <= 1800; cellWidth += 1) {
-      const fitted = sessionRailFit({ cellWidth, railPref: pref });
-      if (fitted.width === SESSION_RAIL_MIN_WIDTH) continue;
-      assert.ok(
-        cellWidth - fitted.width - SESSION_RAIL_GAP >= DESKTOP_WORKSPACE_MIN_WIDTH,
-        `${pref}px panel in a ${cellWidth}px pane`
-      );
-    }
-  }
 });
 
-test('beside the panel the conversation gives up its whole band at every pane width, so its column centres left of the panel', () => {
-  for (const pref of [SESSION_RAIL_MIN_WIDTH, 400]) {
-    for (let cellWidth = BESIDE_FROM; cellWidth <= 3000; cellWidth += 1) {
-      const fitted = sessionRailFit({ cellWidth, railPref: pref });
-      assert.equal(fitted.reserve, fitted.width + SESSION_RAIL_GAP, `${pref}px panel in a ${cellWidth}px pane`);
-    }
-  }
-});
-
-test('over the conversation the composer ends at the panel while a column is left beside it, and keeps its whole row under the panel when none is', () => {
-  const fit = (cellWidth, railPref = SESSION_RAIL_MIN_WIDTH) => sessionRailFit({ cellWidth, railPref });
-  const band = SESSION_RAIL_MIN_WIDTH + SESSION_RAIL_GAP;
-  // The narrowest pane that holds a column beside a panel at its minimum.
-  const holds = PANE_SIDE_DOCK_MIN_WIDTH + band;
-  assert.equal(fit(BESIDE_FROM - 1).presentation, 'overlay');
-  assert.equal(fit(BESIDE_FROM - 1).composerReserve, band, "the input and send button end at the panel's edge");
-  assert.equal(fit(holds).composerReserve, band);
-  assert.equal(fit(holds - 1).composerReserve, 0, 'no column beside the panel: the composer keeps its row');
-  assert.equal(fit(BESIDE_FROM - 1, 560).composerReserve, 0, 'nor beside a widened panel');
-  assert.equal(fit(BESIDE_FROM).composerReserve, 0, 'beside the panel the whole conversation gives up the band');
+test('at no pane width does the panel take the conversation below its floor or lie over it', () => {
   for (const pref of [SESSION_RAIL_MIN_WIDTH, 400, 560]) {
-    for (let cellWidth = 200; cellWidth < BESIDE_FROM; cellWidth += 1) {
-      const fitted = fit(cellWidth, pref);
-      if (fitted.presentation !== 'overlay') continue;
+    for (let cellWidth = 1; cellWidth <= 3000; cellWidth += 1) {
+      const fitted = sessionRailFit({ cellWidth, railPref: pref });
       const label = `${pref}px panel in a ${cellWidth}px pane`;
+      if (fitted.width === 0) {
+        assert.equal(fitted.reserve, 0, `${label}: nothing given up`);
+        continue;
+      }
+      assert.ok(fitted.width >= SESSION_RAIL_MIN_WIDTH, `${label}: at least its minimum`);
+      assert.equal(fitted.reserve, fitted.width + SESSION_RAIL_GAP, `${label}: the conversation gives up its band`);
       assert.ok(
-        cellWidth - fitted.composerReserve >= PANE_SIDE_DOCK_MIN_WIDTH,
-        `${label}: the composer keeps a column`
-      );
-      assert.ok(
-        fitted.composerReserve === 0 || fitted.composerReserve === fitted.width + SESSION_RAIL_GAP,
-        `${label}: the composer ends at the panel`
+        cellWidth - fitted.reserve >= DESKTOP_WORKSPACE_MIN_WIDTH,
+        `${label}: the conversation keeps its floor`
       );
     }
   }
@@ -403,7 +362,7 @@ const shell = (key, finished) => ({
   cwd: '',
 });
 
-test('a category is absent when it has nothing, and its body and Clean up show only while it is open', async (t) => {
+test('a category is absent when it has nothing, and its body shows only while it is open', async (t) => {
   const { ShellsSection } = await import('./session-rail-jobs.tsx');
   const element = (shells, open) =>
     React.createElement(ShellsSection, { sessionId: LEAD, shells, shellKeys: null, open, onToggle() {} });
@@ -412,7 +371,6 @@ test('a category is absent when it has nothing, and its body and Clean up show o
   await act(async () => root.render(element([shell('build', true)], false)));
   const section = document.querySelector('[data-category="shells"]');
   assert.ok(section);
-  assert.equal(section.querySelector('[data-kind="close-all"]'), null, 'no Clean up while closed');
   assert.equal(section.querySelector('.session-rail-bd'), null);
   assert.equal(section.querySelector('.session-rail-ft'), null);
   // The head's figures stand at its end: the mark, then how many still run; the chevron right after the name.
@@ -431,13 +389,8 @@ test('a category is absent when it has nothing, and its body and Clean up show o
     'the name, then the chevron'
   );
   await act(async () => root.render(element([shell('build', true)], true)));
-  // Clean up at the foot's right end, the island panels' button, named by what it removes; nothing else in the foot.
-  const foot = document.querySelector('[data-category="shells"] .session-rail-ft');
-  assert.equal(foot?.children.length, 1);
-  const tidy = foot.lastElementChild;
-  assert.ok(tidy.matches('button.composer-island-button.session-rail-tidy[data-kind="close-all"]'), tidy.outerHTML);
-  assert.equal(tidy.getAttribute('aria-label'), 'Clean up', 'Clean up while open');
-  assert.equal(tidy.title, 'Clear ended shells');
+  // Ended shells leave on their own: the section has no Clean up, so no foot.
+  assert.equal(document.querySelector('[data-category="shells"] .session-rail-ft'), null);
   assert.ok(
     document.querySelector('[data-category="shells"] .session-rail-bd .composer-island-row'),
     "the island's shell row"
@@ -454,14 +407,13 @@ test('a category is absent when it has nothing, and its body and Clean up show o
   assert.equal(figures()[0].querySelector('.composer-island-dot-idle'), null, 'a running shell: the mark pulses');
 });
 
-test("each foot's Clean up: Shells' and Agents' stay mounted and disabled while nothing is clearable", async (t) => {
+test('Shells and Agents list their rows with no Clean up of their own', async (t) => {
   const { ShellsSection, AgentsSection } = await import('./session-rail-jobs.tsx');
   const shells = (rows) =>
     React.createElement(ShellsSection, { sessionId: LEAD, shells: rows, shellKeys: null, open: true, onToggle() {} });
   const { document, root } = await mount(t, shells([shell('dev', false)]));
-  const tidy = () => document.querySelector('.session-rail-ft > .session-rail-tidy[data-kind]');
-  assert.ok(document.querySelector('[data-category="shells"] .session-rail-ft'), 'Shells foot stays stably mounted');
-  assert.equal(tidy().getAttribute('aria-disabled'), 'true', 'a running shell has nothing to clear');
+  const tidy = () => document.querySelector('.session-rail-sec [data-kind="close-all"], [data-kind="clear-finished"]');
+  assert.equal(tidy(), null);
   const sizerTexts = [...document.querySelectorAll('[data-category="shells"] .composer-island-col-sizer > span')].map(
     (node) => node.textContent
   );
@@ -471,7 +423,7 @@ test("each foot's Clean up: Shells' and Agents' stay mounted and disabled while 
   );
   assert.ok(sizerTexts.includes('Failed'), 'sizer covers terminal shell state words');
   await act(async () => root.render(shells([shell('dev', false), shell('test', true)])));
-  assert.equal(tidy().getAttribute('aria-disabled'), null);
+  assert.equal(tidy(), null, 'an ended shell brings no Clean up');
 
   const lead = {
     tag: `lead:${LEAD}`,
@@ -491,19 +443,10 @@ test("each foot's Clean up: Shells' and Agents' stay mounted and disabled while 
       open: true,
       onToggle() {},
     });
-  await act(async () => root.render(agents([agent('a', 'running', 'streaming')])));
-  assert.equal(tidy().getAttribute('aria-disabled'), 'true', 'a running agent has nothing to clear');
-  assert.equal(tidy().getAttribute('aria-label'), 'Clean up');
   const finished = { ...agent('b', 'completed'), settledAt: Date.now() - 1_000 };
   await act(async () => root.render(agents([agent('a', 'running', 'streaming'), finished])));
-  assert.equal(tidy().getAttribute('aria-disabled'), null);
-  // The foot holds Clean up alone at its right end: the session's usage is Info's row.
+  assert.equal(tidy(), null, 'a finished agent brings no Clean up');
   const section = document.querySelector('[data-category="agents"]');
-  const foot = section.querySelector('.session-rail-ft');
-  assert.deepEqual(
-    [...foot.children].map((part) => part.className),
-    ['composer-island-button session-rail-tidy']
-  );
   // The island's list, one row an agent, the finished one among them (its kind opened).
   await openKinds(document);
   assert.deepEqual(
@@ -785,12 +728,7 @@ test("the Agents section is the island's list: a fold a kind, a line an agent wi
   assert.equal(fold('Worker').getAttribute('aria-label'), 'Worker: 7 agents, 6 not finished, Needs you 1');
   assert.deepEqual(
     parts(fold('Worker')).map(([kind]) => kind.split(' ')[0]),
-    [
-      'composer-island-agent-fold-name',
-      'svg',
-      'composer-island-attention',
-      'composer-island-agent-fold-count',
-    ],
+    ['composer-island-agent-fold-name', 'svg', 'composer-island-attention', 'composer-island-agent-fold-count'],
     'folded: kind, chevron, then the mark and the count at the end'
   );
   const mark = ':scope > :is(.composer-island-mark-slot, .composer-island-attention)';
@@ -832,7 +770,7 @@ test("the Agents section is the island's list: a fold a kind, a line an agent wi
   assert.deepEqual(opened, ['fold-rules', 'audit']);
 });
 
-test("one kind on several routes is one fold, above a kind started after its first agent; its line shows a route only when its agents share one", async (t) => {
+test('one kind on several routes is one fold, above a kind started after its first agent; its line shows a route only when its agents share one', async (t) => {
   const { AgentsSection } = await import('./session-rail-jobs.tsx');
   const now = Date.now();
   const run = (id, createdAt, provider, model, kind = 'worker') => ({
@@ -1082,11 +1020,11 @@ test("an agent's ledger total is its row's tooltip and description, a lower boun
   assert.equal(description('floored'), floored);
   assert.equal(row('exact').title, worded('200'));
   assert.equal(description('exact'), worded('200'));
-  // The Lead's usage is Info's row: the foot holds the agents' own total (1.7k, not the Lead's 1k added), then Clean up.
+  // The Lead's usage is Info's row: the foot holds the agents' own total alone (1.7k, not the Lead's 1k added).
   const foot = document.querySelector('[data-category="agents"] .session-rail-ft');
   assert.deepEqual(
     [...foot.children].map((part) => part.className),
-    ['composer-usage-readout composer-island-summary', 'composer-island-button session-rail-tidy']
+    ['composer-usage-readout composer-island-summary']
   );
   assert.equal(foot.firstElementChild.firstElementChild.textContent.replace(/·$/, ''), worded('1.7k'));
 });
@@ -1365,7 +1303,11 @@ test('the island is not drawn while the panel is shown, the composer is', async 
   await act(async () => root.render(element(true)));
   assert.equal(document.querySelector('.probe-goal'), null, 'panel shown: no island');
   assert.ok(document.querySelector('form.composer'));
-  assert.equal(document.querySelector('.composer-island'), null);
+  assert.equal(
+    document.querySelector('.composer-island-slot')?.getAttribute('data-presence'),
+    'closed',
+    'the island carries nothing and takes no room'
+  );
 
   // Under the panel the island still holds what the panel has no place for.
   const withIsland = (extra) =>
@@ -1387,6 +1329,48 @@ test('the island is not drawn while the panel is shown, the composer is', async 
     "an approval's result notice has its island from the first frame"
   );
   assert.equal(document.querySelector('.probe-goal'), null);
+});
+
+test('a docked card keeps what was typed into it while the session panel takes the island’s place and gives it back', async (t) => {
+  const { ComposerDock } = await import('./ComposerDock.tsx');
+  let mounts = 0;
+  const typing = {};
+  function Card() {
+    const [code, setCode] = React.useState('');
+    typing.type = setCode;
+    React.useEffect(() => {
+      mounts += 1;
+    }, []);
+    return React.createElement(
+      'div',
+      { className: 'approval-prompt' },
+      React.createElement('input', { className: 'probe-code', value: code, readOnly: true })
+    );
+  }
+  const element = (islandHidden) =>
+    React.createElement(
+      ComposerDock,
+      {
+        sessionId: 'dock',
+        goalSubmissionId: '',
+        showProjectSelector: false,
+        reviewItems: [],
+        reviewActive: true,
+        reviewBusy: false,
+        reviewSessionId: 'dock',
+        reviewCwd: 'C:/work/app',
+        approval: React.createElement(Card),
+        islandHidden,
+      },
+      React.createElement('form', { className: 'composer' })
+    );
+  const { document, root } = await mount(t, element(false));
+  await act(async () => typing.type('483920'));
+  for (const hidden of [true, false, true]) {
+    await act(async () => root.render(element(hidden)));
+    assert.equal(document.querySelector('.probe-code')?.value, '483920', `panel shown: ${hidden}`);
+  }
+  assert.equal(mounts, 1, 'the card was never mounted again');
 });
 
 const goalSnapshot = (goal, todo) => ({ sessionId: LEAD, goal, ...(todo ? { todo } : {}) });

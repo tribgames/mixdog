@@ -38,12 +38,17 @@ function attachmentCardType(
 const PDF_PAGE_CACHE_LIMIT = 12;
 export const pdfPages = new Map<string, Promise<string>>();
 
-export function pdfPageKey(data: string, contentId?: string): Promise<string> {
-  return contentId ? Promise.resolve(`id:${contentId}`) : sha256Hex(data).then((digest) => `sha256:${digest}`);
+export function pdfPageKey(data: string, contentId?: string, contentDigest?: Promise<string>): Promise<string> {
+  if (contentId) return Promise.resolve(`id:${contentId}`);
+  return (contentDigest ?? sha256Hex(data)).then((digest) => `sha256:${digest}`);
 }
 
-async function pdfFirstPage(data: string, contentId: string | undefined): Promise<string> {
-  const key = await pdfPageKey(data, contentId);
+async function pdfFirstPage(
+  data: string,
+  contentId: string | undefined,
+  contentDigest: Promise<string> | undefined
+): Promise<string> {
+  const key = await pdfPageKey(data, contentId, contentDigest);
   let page = pdfPages.get(key);
   if (!page) {
     page = import('unpdf').then(({ renderPageAsImage }) =>
@@ -61,11 +66,21 @@ async function pdfFirstPage(data: string, contentId: string | undefined): Promis
 
 /** First page of an attached PDF, rendered in the renderer (no file path
  *  exists for it); the drawn sheet stands in until it arrives or if it fails. */
-function PdfFirstPage({ data, contentId, tone }: { data: string; contentId?: string; tone: FileTone }) {
+function PdfFirstPage({
+  data,
+  contentId,
+  contentDigest,
+  tone,
+}: {
+  data: string;
+  contentId?: string;
+  contentDigest?: Promise<string>;
+  tone: FileTone;
+}) {
   const [page, setPage] = useState({ data: '', src: '' });
   useEffect(() => {
     let active = true;
-    pdfFirstPage(data, contentId).then(
+    pdfFirstPage(data, contentId, contentDigest).then(
       (src) => {
         if (active) setPage({ data, src });
       },
@@ -74,7 +89,7 @@ function PdfFirstPage({ data, contentId, tone }: { data: string; contentId?: str
     return () => {
       active = false;
     };
-  }, [data, contentId]);
+  }, [data, contentId, contentDigest]);
   return page.data === data && page.src ? (
     <span className="attachment-card-frame">
       <img className="file-page" src={page.src} alt="" />
@@ -108,6 +123,7 @@ export function AttachmentCard({
   imageUrl,
   content,
   contentId,
+  contentDigest,
   meta,
   menu,
   onOpen,
@@ -127,6 +143,8 @@ export function AttachmentCard({
   /** An identity that always names this same `content` (a sent attachment's
    *  message and token); without one the content's SHA-256 stands for it. */
   contentId?: string;
+  /** Pre-started SHA-256 hex digest of `content`, avoiding a second hash. */
+  contentDigest?: Promise<string>;
   meta?: string;
   /** Context-menu handlers from `useAttachmentContextMenu().menuProps`. */
   menu?: HTMLAttributes<HTMLElement>;
@@ -174,7 +192,7 @@ export function AttachmentCard({
         </span>
       );
     else if (kind === 'pdf' && content)
-      thumbnail = <PdfFirstPage data={content} contentId={contentId} tone={type.tone} />;
+      thumbnail = <PdfFirstPage data={content} contentId={contentId} contentDigest={contentDigest} tone={type.tone} />;
     if (!tooltip && meta) hover = pasted ? label : `${name} · ${meta}`;
     const parts = (
       <>

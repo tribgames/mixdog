@@ -312,14 +312,12 @@ export function useAppPersistentPaneSurfaces({
   >();
   for (const leaf of paneWorkspace.leaves) {
     const active = paneActiveSelection(leaf);
-    const handoffKey = paneWorkspace.restorePending
-      ? null
-      : resolveOutgoingUtilityHandoffKey(
-          leaf,
-          committedLeaves.current.get(leaf.id),
-          publishedUtilityHandoffs.get(leaf.id),
-          hasActivePaneHandoffWorkspace()
-        );
+    const handoffKey = resolveOutgoingUtilityHandoffKey(
+      leaf,
+      committedLeaves.current.get(leaf.id),
+      publishedUtilityHandoffs.get(leaf.id),
+      hasActivePaneHandoffWorkspace()
+    );
     for (const selection of leaf.tabs) {
       if (!isUtilitySelection(selection)) continue;
       const key = navigationKey(selection);

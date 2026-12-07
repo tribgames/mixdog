@@ -1,5 +1,5 @@
 import { basename, dirname } from 'node:path';
-import type { BrowserWindow, NativeImage, WebContents } from 'electron';
+import type { BrowserWindow, NativeImage, WebContents, WebFrameMain } from 'electron';
 
 import { DESKTOP_IPC } from '../../shared/contract';
 import { isSessionOnScreen } from '../screen-sessions';
@@ -10,21 +10,26 @@ import {
   type VisualizeHostEvent,
   type VisualizeTabView,
 } from '../../shared/visualize';
-import { INLINE_CHART_RENDERED } from '../../shared/visualize-inline-page';
 import { visualizeInspectScript } from '../../shared/visualize-inspect';
 import { visualizeOverlayScript } from '../../shared/visualize-annotations';
 import { actScriptStillRunning, runActSteps } from './act-steps';
 import {
   actPageOffscreen,
+  framesShowPassword,
   inspectPageOffscreen,
+  pageReadyScript,
+  RENDER_TIMEOUT_MS,
   renderPageExportDetailed,
-  VISIBLE_PASSWORD_SCRIPT,
+  STABILITY_QUIET_MS,
+  STABILITY_ROUNDS,
+  stabilitySample,
 } from './export-render';
 import {
   chooseExportPath,
   type ExportRenderers,
   exportRenderers,
   exportTabBytes,
+  isThumbnailRefused,
   thumbnailRenderers,
 } from './host-export-path';
 import { watchFile } from './host-file-watch';
@@ -43,7 +48,7 @@ import { watchPageContents, watchPageRequests } from './host-page-observer';
 import { actPane, annotatePanes, inspectPanes, requireShownWindow, shownHtmlFrames } from './host-page-ops';
 import { watchVisualizeZoomInput } from './host-zoom-input';
 import { preparePaneFrame } from './host-pane-frame';
-import { createVisualizeService, type VisualizeService } from './service';
+import { createVisualizeService, type VisualizeService, type VisualizeThumbnailResult } from './service';
 
 export { resizePaneFramesScript, restorePaneFramesScript } from './host-page-ops';
 
@@ -61,15 +66,6 @@ const REMOTE_ONLY_INSPECT =
 const REMOTE_ONLY_ACT =
   'act runs the page in the Mixdog desktop window, and this tab is shown only on a paired remote device; ask the user to open the visualize panel on the desktop, then retry';
 
-/** A card picture is taken once two captures this far apart match… */
-const THUMBNAIL_QUIET_MS = 400;
-/** …or as the page looks after this many rounds (about 1.2 s): a page that
- *  never holds still (an animation) costs at most this many captures. */
-const THUMBNAIL_SETTLE_ROUNDS = 4;
-/** Captures are compared at this width: whether the picture still moves, not
- *  every pixel of a full-resolution bitmap. */
-const THUMBNAIL_COMPARE_WIDTH = 64;
-
 /** `sleep` that ends early once `signal` aborts. */
 const pause = (ms: number, signal: AbortSignal) =>
   new Promise<void>((resolve) => {
@@ -83,6 +79,28 @@ const pause = (ms: number, signal: AbortSignal) =>
     signal.addEventListener('abort', done, { once: true });
   });
 
+/** Races `promise` against `signal`; swallows late rejections after abort. */
+async function raceAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<{ ok: true; value: T } | { ok: false }> {
+  if (signal.aborted) {
+    promise.catch(() => undefined);
+    return { ok: false };
+  }
+  let onAbort: (() => void) | undefined;
+  const aborted = new Promise<{ ok: false }>((resolve) => {
+    onAbort = () => resolve({ ok: false });
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+  const wrapped = promise.then(
+    (value): { ok: true; value: T } => ({ ok: true, value }),
+    (): { ok: false } => ({ ok: false })
+  );
+  try {
+    return await Promise.race([wrapped, aborted]);
+  } finally {
+    if (onAbort) signal.removeEventListener('abort', onAbort);
+  }
+}
+
 /** Each page pane of the tab with the live frames of its lease. */
 function htmlPaneFrames(window: BrowserWindow, tab: VisualizeTabView) {
   const all = window.webContents.mainFrame.framesInSubtree;
@@ -94,45 +112,110 @@ function htmlPaneFrames(window: BrowserWindow, tab: VisualizeTabView) {
     });
 }
 
-/** Whether every page pane of the tab has loaded, and a chart page has
- *  drawn its last frame (ECharts `finished`, animations included). */
-async function pagesReady(window: BrowserWindow, tab: VisualizeTabView): Promise<boolean> {
-  for (const { pane, frames } of htmlPaneFrames(window, tab)) {
-    const frame = frames[0];
-    if (!frame) return false;
-    const check =
-      pane.inline?.kind === 'chart'
-        ? `document.readyState === 'complete' && document.documentElement.hasAttribute(${JSON.stringify(INLINE_CHART_RENDERED)})`
-        : `document.readyState === 'complete'`;
-    if (!(await frame.executeJavaScript(check).catch(() => false))) return false;
-  }
-  return true;
+/** Awaits in-page readiness (DOM interactive/complete, fonts, same-origin
+ *  subframes, chart attribute, two paint frames) once across every HTML pane
+ *  of `tab` without hanging on endless subresources (`waitForLoad: false`). */
+async function awaitPagesReady(window: BrowserWindow, tab: VisualizeTabView, signal: AbortSignal): Promise<boolean> {
+  const panes = htmlPaneFrames(window, tab);
+  if (!panes.length) return true;
+  if (panes.some(({ frames }) => !frames.length)) return false;
+  const ready = Promise.all(
+    panes.map(({ pane, frames }) =>
+      frames[0].executeJavaScript(pageReadyScript({ chart: pane.inline?.kind === 'chart', waitForLoad: false }))
+    )
+  );
+  const outcome = await raceAbort(ready, signal);
+  return outcome.ok && !signal.aborted;
 }
 
-/** Whether a page pane of the tab shows a password field now. */
+/** Whether a page pane of the tab (or any frame nested inside it) shows a
+ *  password field now. Uses `framesInSubtree` directly and fails closed on
+ *  any error, rejection, or missing live frame. */
 async function showsPassword(window: BrowserWindow, tab: VisualizeTabView): Promise<boolean> {
-  for (const { frames } of htmlPaneFrames(window, tab)) {
-    for (const frame of frames) {
-      if ((await frame.executeJavaScript(VISIBLE_PASSWORD_SCRIPT).catch(() => false)) === true) return true;
+  try {
+    for (const { frames } of htmlPaneFrames(window, tab)) {
+      const seen = new Set<WebFrameMain>();
+      for (const root of frames) {
+        if (root.isDestroyed()) continue;
+        const subtree = Array.isArray(root.framesInSubtree) ? root.framesInSubtree : [root];
+        for (const frame of subtree) {
+          if (!frame.isDestroyed()) seen.add(frame);
+        }
+      }
+      if (!seen.size || (await framesShowPassword([...seen]))) return true;
     }
+    return false;
+  } catch {
+    return true;
   }
-  return false;
 }
 
-/** A small bitmap of `image` for the settle comparison. */
-function settleSample(image: NativeImage): Buffer {
-  const { width } = image.getSize();
-  return (
-    width > THUMBNAIL_COMPARE_WIDTH ? image.resize({ width: THUMBNAIL_COMPARE_WIDTH, quality: 'good' }) : image
-  ).toBitmap();
+interface BodyCaptureResult {
+  image: NativeImage | null;
+  /** True when a visible password field was found (or the check failed) before or after capturing a bitmap. */
+  refused: boolean;
+  /** False when the pages were still loading, or the picture still moving, as it was taken. */
+  settled: boolean;
 }
 
-/** The shown tab body once its picture holds still: pages loaded (charts
- *  done drawing), then two captures THUMBNAIL_QUIET_MS apart whose downscaled
- *  samples match. A page that never settles is taken as it is after the last
- *  round. Null when the tab is not (or no longer) on screen, or once `signal`
- *  aborts (checked between every step of every round). The picture returned
- *  is always a real full-size capture. */
+/** Whether every page pane of the tab has finished loading. */
+async function pagesLoaded(window: BrowserWindow, tab: VisualizeTabView): Promise<boolean> {
+  try {
+    const states = await Promise.all(
+      htmlPaneFrames(window, tab).map(({ frames }) =>
+        frames[0]?.executeJavaScript("document.readyState === 'complete'")
+      )
+    );
+    return states.every((state) => state === true);
+  } catch {
+    return false;
+  }
+}
+
+/** Captures the shown tab body once in-page readiness and pixel stability
+ *  settle, running the fail-closed password check across every frame in the
+ *  picture both before and immediately after every bitmap capture. */
+export async function settledBodyCapture(
+  window: BrowserWindow,
+  sessionId: string,
+  tab: VisualizeTabView,
+  signal: AbortSignal,
+  wait: (ms: number, signal: AbortSignal) => Promise<void> = pause,
+  options: { checkPassword?: boolean } = {}
+): Promise<BodyCaptureResult> {
+  const empty: BodyCaptureResult = { image: null, refused: false, settled: false };
+  const refused: BodyCaptureResult = { image: null, refused: true, settled: false };
+  const guarded = options.checkPassword !== false;
+  if (signal.aborted || window.isDestroyed()) return empty;
+  const initialRect = await bodyRectNow(window, sessionId, tab.id).catch(() => null);
+  if (!initialRect || signal.aborted) return empty;
+  if (!(await awaitPagesReady(window, tab, signal))) return empty;
+  let image: NativeImage | null = null;
+  let previous: Buffer | null = null;
+  for (let round = 0; round < STABILITY_ROUNDS; round += 1) {
+    if (signal.aborted || window.isDestroyed()) return empty;
+    const rect = await bodyRectNow(window, sessionId, tab.id).catch(() => null);
+    if (!rect || signal.aborted) return empty;
+    if (htmlPaneFrames(window, tab).some(({ frames }) => !frames.length)) return empty;
+    // Privacy check runs across all pane frames before any bitmap is captured.
+    if (guarded && (await showsPassword(window, tab))) return refused;
+    if (signal.aborted || window.isDestroyed()) return empty;
+    image = await captureWindowRect(window, rect);
+    if (signal.aborted) return empty;
+    // Check again after the capture: drop the bitmap if a password field appeared mid-capture.
+    if (guarded && (await showsPassword(window, tab))) return refused;
+    const sample = stabilitySample(image);
+    if (previous?.equals(sample)) return { image, refused: false, settled: await pagesLoaded(window, tab) };
+    previous = sample;
+    if (round < STABILITY_ROUNDS - 1) await wait(STABILITY_QUIET_MS, signal);
+  }
+  if (signal.aborted) return empty;
+  return { image, refused: false, settled: false };
+}
+
+/** The shown tab body once its picture holds still: pages ready, then two
+ *  captures STABILITY_QUIET_MS apart whose downscaled samples match. Null
+ *  when the tab is not (or no longer) on screen, refused, or once `signal` aborts. */
 export async function settledBodyImage(
   window: BrowserWindow,
   sessionId: string,
@@ -140,24 +223,7 @@ export async function settledBodyImage(
   signal: AbortSignal,
   wait: (ms: number, signal: AbortSignal) => Promise<void> = pause
 ): Promise<NativeImage | null> {
-  let image: NativeImage | null = null;
-  let previous: Buffer | null = null;
-  for (let round = 0; round < THUMBNAIL_SETTLE_ROUNDS; round += 1) {
-    if (signal.aborted || window.isDestroyed()) return null;
-    const rect = await bodyRectNow(window, sessionId, tab.id).catch(() => null);
-    if (!rect || signal.aborted) return null;
-    const last = round === THUMBNAIL_SETTLE_ROUNDS - 1;
-    if (last || (await pagesReady(window, tab))) {
-      if (signal.aborted) return null;
-      image = await captureWindowRect(window, rect);
-      if (signal.aborted) return null;
-      const sample = settleSample(image);
-      if (previous?.equals(sample)) return image;
-      previous = sample;
-    }
-    if (!last) await wait(THUMBNAIL_QUIET_MS, signal);
-  }
-  return signal.aborted ? null : image;
+  return (await settledBodyCapture(window, sessionId, tab, signal, wait)).image;
 }
 
 /** A downscaled PNG within the card thumbnail caps: the widest of a few steps
@@ -178,19 +244,59 @@ function fitVisualizeThumbnail(image: NativeImage): Buffer | null {
   return null;
 }
 
+const isBufferedPane = (pane: VisualizeTabView['panes'][number]): boolean =>
+  pane.kind === 'html' || pane.kind === 'pdf' || pane.kind === 'document';
+
+/** PNG of the displayed tab body once the frames of its revision are in (buffered panes report that) and its
+ *  picture holds still. One deadline for the whole capture, as an off-screen render has. */
+export async function captureTabBody(
+  window: BrowserWindow,
+  sessionId: string,
+  tab: VisualizeTabView,
+  ready: { isReady(): boolean; waitReady(signal: AbortSignal): Promise<boolean> }
+): Promise<Buffer> {
+  await shownBody(window, sessionId, tab);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), RENDER_TIMEOUT_MS);
+  const ended = (changed: string) =>
+    new Error(controller.signal.aborted ? 'the page took too long to render for the capture' : changed);
+  try {
+    if (tab.panes.some(isBufferedPane) && !ready.isReady() && !(await ready.waitReady(controller.signal))) {
+      throw ended('the tab changed while it was being captured; capture it again');
+    }
+    const { image } = await settledBodyCapture(window, sessionId, tab, controller.signal, pause, {
+      checkPassword: false,
+    });
+    if (!image) throw ended('the tab left the screen while it was being captured');
+    return capturedPng(image);
+  } finally {
+    clearTimeout(timer);
+    controller.abort();
+  }
+}
+
 async function cardThumbnail(
   window: BrowserWindow | null,
   sessionId: string,
   tab: VisualizeTabView,
   targets: Array<{ kind: string; path: string }>,
-  signal: AbortSignal
-): Promise<Buffer | null> {
+  signal: AbortSignal,
+  ready: { isReady(): boolean; waitReady(signal: AbortSignal): Promise<boolean> }
+): Promise<VisualizeThumbnailResult> {
   if (window?.isVisible() && !window.isMinimized()) {
-    const image = await settledBodyImage(window, sessionId, tab, signal);
-    // A page showing a password field is never pictured (nor stood in for).
-    if (image && (await showsPassword(window, tab))) return null;
-    const png = image ? fitVisualizeThumbnail(image) : null;
-    if (png) return png;
+    // A buffered pane shows its revision once the renderer says so: until then the frame on screen is the earlier one.
+    const waits =
+      tab.panes.some(isBufferedPane) &&
+      !ready.isReady() &&
+      (await bodyRectNow(window, sessionId, tab.id).catch(() => null)) !== null;
+    if (waits && !(await ready.waitReady(signal))) return null;
+    if (!signal.aborted) {
+      const result = await settledBodyCapture(window, sessionId, tab, signal);
+      // A page showing a password field (or failing the check) is never pictured or stood in for.
+      if (result.refused) return { png: null, refused: true };
+      const png = result.image ? fitVisualizeThumbnail(result.image) : null;
+      if (png) return { png, provisional: !result.settled };
+    }
   }
   if (signal.aborted) return null;
   const first = targets[0];
@@ -239,13 +345,13 @@ export function createDesktopVisualize(options: {
     if (observed.has(contents)) return;
     observed.add(contents);
     watchPageContents(contents, service);
-    // A pane page that loaded again within its revision gets the tab's marks
-    // back (the overlay lives on the page's window).
+    // A pane page that loaded again within its revision gets the tab's marks back.
     contents.on('did-frame-finish-load', (_event, isMainFrame, processId, routingId) => {
       if (isMainFrame) return;
       void import('electron').then(({ webFrameMain }) => {
         const frame = webFrameMain.fromId(processId, routingId);
-        if (frame) void preparePaneFrame(frame, service);
+        if (!frame || frame.isDestroyed()) return;
+        void preparePaneFrame(frame, service);
       });
     });
   };
@@ -259,11 +365,13 @@ export function createDesktopVisualize(options: {
     watchPageRequests(contents.session.webRequest, service);
   };
 
-  /** PNG of the displayed tab body, as it is on screen. */
+  /** PNG of the displayed tab body, once its switched-in revision is ready. */
   const captureBody = async (sessionId: string, tab: VisualizeTabView): Promise<Buffer> => {
     const window = requireWindow();
-    const rect = await shownBody(window, sessionId, tab);
-    return capturedPng(await captureWindowRect(window, rect));
+    return captureTabBody(window, sessionId, tab, {
+      isReady: () => service.isTabReady(sessionId, tab.id, tab.revision),
+      waitReady: (signal) => service.waitForTabReady(sessionId, tab.id, tab.revision, signal),
+    });
   };
 
   /** Rasterized pages of a pane's PDF / Office file, by the editor's own rasterizer. */
@@ -290,19 +398,33 @@ export function createDesktopVisualize(options: {
 
   const service: VisualizeService = createVisualizeService({
     ...(options.versionsDirectory ? { versions: { directory: options.versionsDirectory } } : {}),
-    thumbnail: (sessionId, tab, targets, signal) => cardThumbnail(liveWindow(), sessionId, tab, targets, signal),
+    thumbnail: (sessionId, tab, targets, signal) => {
+      const window = liveWindow();
+      return cardThumbnail(window, sessionId, tab, targets, signal, {
+        isReady: () => service.isTabReady(sessionId, tab.id, tab.revision),
+        waitReady: (waitSignal) => service.waitForTabReady(sessionId, tab.id, tab.revision, waitSignal),
+      });
+    },
     // Audio and video need the panel (the capture fallback): no picture.
     async thumbnailOffscreen(_sessionId, tab, files, signal) {
-      const png = await exportTabBytes(
-        () => Promise.reject(new Error('only the panel can draw this tab')),
-        tab,
-        'png',
-        0,
-        { files, renderers: thumbnailRenderers({ ...exportRenderers, documentPages }, signal), tiles: true }
-      );
+      let provisional = false;
+      let png: Buffer;
+      try {
+        png = await exportTabBytes(() => Promise.reject(new Error('only the panel can draw this tab')), tab, 'png', 0, {
+          files,
+          renderers: thumbnailRenderers({ ...exportRenderers, documentPages }, signal, () => {
+            provisional = true;
+          }),
+          tiles: true,
+        });
+      } catch (error) {
+        if (isThumbnailRefused(error)) return { png: null, refused: true };
+        throw error;
+      }
       if (signal.aborted) return null;
       const { nativeImage } = await import('electron');
-      return fitVisualizeThumbnail(nativeImage.createFromBuffer(png));
+      const fitted = fitVisualizeThumbnail(nativeImage.createFromBuffer(png));
+      return fitted ? { png: fitted, provisional } : null;
     },
     ...(options.sessionCwd ? { sessionCwd: options.sessionCwd } : {}),
     ...(options.ownerSessionId ? { ownerSessionId: options.ownerSessionId } : {}),

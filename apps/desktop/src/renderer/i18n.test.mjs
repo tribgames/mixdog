@@ -409,7 +409,7 @@ test('the phone app shell labels approval notification actions in the app’s ow
     await new Promise((resolve) => setTimeout(resolve, 0));
     assert.deepEqual(
       calls.filter(([method]) => method === 'setNotificationLabels'),
-      [['setNotificationLabels', { deny: '거절', allowOnce: '한 번만 허용' }]]
+      [['setNotificationLabels', { deny: '거부', allowOnce: '이번만 허용' }]]
     );
   } finally {
     delete window.mixdogNative;

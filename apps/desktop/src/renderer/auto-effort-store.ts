@@ -89,13 +89,14 @@ function judgeAvailable(master: AutoEffortState | null): boolean {
   return master?.installed === true && master.supported;
 }
 
-/** Whether Auto reasoning is active for a route: ONLY explicit `effortAuto === true`
- *  with the judge runtime installed & supported. Never reads the legacy feature switch. */
-export function routeAutoEffortActive(
-  effortAuto: boolean | null | undefined,
-  master: AutoEffortState | null
-): boolean {
-  return judgeAvailable(master) && readEffortAuto(effortAuto) === true;
+function masterActive(master: AutoEffortState | null): boolean {
+  return judgeAvailable(master) && master?.enabled === true;
+}
+
+/** Whether Auto reasoning is active for a route: explicit `effortAuto === true`
+ *  with the feature switch on and the judge runtime installed & supported. */
+export function routeAutoEffortActive(effortAuto: boolean | null | undefined, master: AutoEffortState | null): boolean {
+  return masterActive(master) && readEffortAuto(effortAuto) === true;
 }
 
 export function compactEffortName(effort: string | null | undefined): string {
@@ -122,8 +123,8 @@ export function routeAutoEffortCapable(option: { autoEffortCapable?: boolean } |
 }
 
 /** RouteEditor's Auto props for a model: Auto is offered as an effort choice
- *  whenever the model supports it, the host takes per-route Auto, and the judge
- *  runtime is installed and supported. */
+ *  whenever the model supports it, the host takes per-route Auto, and the feature
+ *  switch is on with the judge runtime installed and supported. */
 export function useAutoEffortRoute(
   capable: boolean,
   effortAuto: boolean | null | undefined,
@@ -133,7 +134,7 @@ export function useAutoEffortRoute(
   const hostSupportsRouteAuto = hostRouteAutoEffort();
   const wantsMaster = hostSupportsRouteAuto && (capable || modelKnown);
   const master = useAutoEffort(wantsMaster);
-  const available = hostSupportsRouteAuto && judgeAvailable(master);
+  const available = hostSupportsRouteAuto && masterActive(master);
   let autoEffort: { enabled: boolean; pending: boolean; unavailable?: boolean } | null = null;
   if (capable && available) autoEffort = { enabled: routeAutoEffortActive(effortAuto, master), pending: false };
   // The core says Auto cannot apply to this model: the sheet says so instead of
@@ -185,8 +186,7 @@ export function useAutoEffortState(wanted: boolean): AutoEffortState | null {
 
 /** The legacy feature switch is installed, supported and on; `wanted` triggers the first read. */
 export function useAutoEffortMasterOn(wanted: boolean): boolean {
-  const master = useAutoEffort(wanted);
-  return judgeAvailable(master) && master?.enabled === true;
+  return masterActive(useAutoEffort(wanted));
 }
 
 /** The switch state; `wanted` (the model supports it) triggers the first read. */

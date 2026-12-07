@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react';
 
 import { stepUiScale } from './appearance/font-settings';
+import { isMonacoChordPending } from './monaco-chord-state';
 import type { WorkspaceTab } from './navigation';
 import { openSessionSearch } from './session-search';
 import { isTextNavigationTarget, modalDialogPresented } from './surface-input-focus';
@@ -9,6 +10,36 @@ import { zoomTargetClaimsKey } from './zoom-target';
 
 /** Surfaces with their own back/forward or word motion: the in-app browser and the terminal. */
 const OWN_HISTORY_SURFACES = '.browser-pane, .browser-isolated-view, .xterm';
+
+export type WorkspaceShortcutGroup = 'Tasks and tabs' | 'Find and move' | 'Layout' | 'Conversation';
+
+interface WorkspaceShortcutSpec {
+  readonly id: string;
+  readonly group: WorkspaceShortcutGroup;
+  readonly keys: readonly string[];
+  readonly label: string;
+  resolve(ctx: ShortcutContext, actionsRef: ActionsRef): (() => void) | null;
+}
+
+/** Pane-split shortcut owned by the task lifecycle listener (`use-app-task-lifecycle.ts`),
+ *  defined beside the keymap so Settings cannot drift from the live handler. */
+export const PANE_SPLIT_SHORTCUT = {
+  keys: ['Ctrl+\\'] as readonly string[],
+  label: 'Split pane',
+  matches(event: globalThis.KeyboardEvent): boolean {
+    return Boolean((event.ctrlKey || event.metaKey) && !event.altKey && event.key === '\\');
+  },
+} as const;
+
+interface ShortcutContext {
+  event: globalThis.KeyboardEvent;
+  mod: boolean;
+  plain: boolean;
+  key: string;
+  target: Partial<Element> | null;
+  inEditor: boolean;
+  ownsHistoryKeys: boolean;
+}
 
 interface WorkspaceShortcutActions {
   tabs: WorkspaceTab[];
@@ -49,94 +80,263 @@ function closeActiveTab() {
   // The workspace handles keyboard and pointer close through one path.
   window.dispatchEvent(new window.CustomEvent('mixdog:close-active-tab'));
 }
+
+/** The live workbench keymap table: both `resolveShortcut` and Settings read this list,
+ *  so no bound key can be omitted from Settings. Zoom entries precede bracket codes
+ *  because some layouts type `+` on `BracketRight`. */
+export const WORKSPACE_SHORTCUT_SPECS: readonly WorkspaceShortcutSpec[] = [
+  {
+    id: 'newTask',
+    group: 'Tasks and tabs',
+    keys: ['Ctrl+N'],
+    label: 'New task',
+    resolve: ({ mod, plain, key }, actionsRef) =>
+      mod && plain && key === 'n' ? () => actionsRef.current.startTask() : null,
+  },
+  {
+    id: 'newProjectlessTask',
+    group: 'Tasks and tabs',
+    keys: ['Ctrl+Alt+N'],
+    label: 'New task without a project',
+    resolve: ({ event, mod, key }, actionsRef) =>
+      // Where Ctrl+Alt is AltGr the key types a character (Polish ń), so that layout keeps it.
+      mod &&
+      event.altKey &&
+      !event.shiftKey &&
+      (event.code === 'KeyN' || key === 'n') &&
+      !event.getModifierState?.('AltGraph')
+        ? () => actionsRef.current.startProjectlessTask()
+        : null,
+  },
+  {
+    id: 'closeTab',
+    group: 'Tasks and tabs',
+    keys: ['Ctrl+W', 'Ctrl+Q'],
+    label: 'Close tab',
+    resolve: ({ mod, plain, key }) => (mod && plain && (key === 'w' || key === 'q') ? closeActiveTab : null),
+  },
+  {
+    id: 'tabSwitcher',
+    group: 'Tasks and tabs',
+    keys: ['Ctrl+Tab', 'Ctrl+Shift+Tab'],
+    label: 'Switch recently used tabs',
+    resolve: ({ event, mod }, actionsRef) => {
+      if (!mod || event.altKey || event.key !== 'Tab') return null;
+      const offset = event.shiftKey ? -1 : 1;
+      return () => actionsRef.current.openTabSwitcher(offset);
+    },
+  },
+  {
+    id: 'goToTab',
+    group: 'Tasks and tabs',
+    keys: ['Ctrl+1–8', 'Ctrl+9'],
+    label: 'Go to tab / last tab',
+    resolve: ({ event, mod, plain }, actionsRef) => {
+      if (!mod || !plain || !/^[1-9]$/.test(event.key)) return null;
+      const { tabs, navigateTab } = actionsRef.current;
+      const tab = event.key === '9' ? tabs[tabs.length - 1] : tabs[Number(event.key) - 1];
+      return tab ? () => navigateTab(tab) : null;
+    },
+  },
+  {
+    id: 'quickOpen',
+    group: 'Find and move',
+    keys: ['Ctrl+P'],
+    label: 'Quick Open',
+    resolve: ({ mod, plain, key }, actionsRef) =>
+      mod && plain && key === 'p' ? () => actionsRef.current.openQuickAccess() : null,
+  },
+  {
+    id: 'commandPalette',
+    group: 'Find and move',
+    keys: ['Ctrl+Shift+P', 'Ctrl+K', 'Ctrl+/'],
+    label: 'Command Palette',
+    resolve: ({ event, mod, plain, key, target, inEditor }, actionsRef) => {
+      if (!mod || event.altKey) return null;
+      if (event.shiftKey && key === 'p') return () => actionsRef.current.openCommandPalette();
+      if (plain && (key === 'k' || key === '/')) {
+        if (inEditor || target?.closest?.('.xterm')) return null;
+        return () => actionsRef.current.openCommandPalette();
+      }
+      return null;
+    },
+  },
+  {
+    id: 'findInFiles',
+    group: 'Find and move',
+    keys: ['Ctrl+Shift+F'],
+    label: 'Find in files',
+    resolve: ({ event, mod, key }, actionsRef) =>
+      mod && !event.altKey && event.shiftKey && key === 'f' ? () => actionsRef.current.openFindInFiles() : null,
+  },
+  {
+    id: 'searchSessions',
+    group: 'Find and move',
+    keys: ['Ctrl+F'],
+    label: 'Search sessions (no tab open)',
+    resolve: ({ mod, plain, key }, actionsRef) =>
+      mod && plain && key === 'f' && actionsRef.current.tabs.length === 0 ? openSessionSearch : null,
+  },
+  {
+    id: 'switchTabOrPane',
+    group: 'Find and move',
+    keys: ['Ctrl+PageUp', 'Ctrl+PageDown'],
+    label: 'Switch tab / pane',
+    resolve: ({ event, mod, plain }, actionsRef) => {
+      if (!mod || !plain || (event.key !== 'PageUp' && event.key !== 'PageDown')) return null;
+      const offset = event.key === 'PageDown' ? 1 : -1;
+      return () => cycleTab(actionsRef, offset, true);
+    },
+  },
+  {
+    id: 'focusVerticalPane',
+    group: 'Find and move',
+    keys: ['Ctrl+↑', 'Ctrl+↓'],
+    label: 'Focus pane above / below',
+    resolve: ({ event, mod, plain, target, inEditor }, actionsRef) => {
+      if (!mod || !plain || (event.key !== 'ArrowUp' && event.key !== 'ArrowDown')) return null;
+      if (inEditor) return null;
+      // Cmd+Up/Down in a text field is the macOS jump to the start/end of the text.
+      if (event.metaKey && target?.closest?.('textarea, input, [contenteditable="true"]')) return null;
+      const direction = event.key === 'ArrowUp' ? 'up' : 'down';
+      return () => actionsRef.current.focusVerticalPane(direction);
+    },
+  },
+  {
+    id: 'toggleSidebar',
+    group: 'Layout',
+    keys: ['Ctrl+Shift+B'],
+    label: 'Toggle left side bar',
+    resolve: ({ event, mod, key }, actionsRef) =>
+      mod && !event.altKey && event.shiftKey && key === 'b' ? () => actionsRef.current.toggleSidebar() : null,
+  },
+  {
+    id: 'toggleDock',
+    group: 'Layout',
+    keys: ['Ctrl+B'],
+    label: 'Toggle right utility panel',
+    resolve: ({ mod, plain, key }, actionsRef) =>
+      mod && plain && key === 'b' ? () => actionsRef.current.toggleDock() : null,
+  },
+  {
+    id: 'togglePanel',
+    group: 'Layout',
+    keys: ['Ctrl+J'],
+    label: 'Toggle bottom panel',
+    resolve: ({ mod, plain, key }, actionsRef) =>
+      mod && plain && key === 'j' ? () => actionsRef.current.togglePanel() : null,
+  },
+  {
+    id: 'openSettings',
+    group: 'Layout',
+    keys: ['Ctrl+,'],
+    label: 'Open settings',
+    resolve: ({ mod, plain, key }, actionsRef) =>
+      mod && plain && key === ',' ? () => actionsRef.current.openSettings() : null,
+  },
+  {
+    id: 'zoomIn',
+    group: 'Layout',
+    keys: ['Ctrl+='],
+    label: 'Zoom in',
+    resolve: ({ event, mod }) =>
+      mod && !event.altKey && (event.key === '=' || event.key === '+') ? () => stepUiScale(1) : null,
+  },
+  {
+    id: 'zoomOut',
+    group: 'Layout',
+    keys: ['Ctrl+-'],
+    label: 'Zoom out',
+    resolve: ({ event, mod }) => (mod && !event.altKey && event.key === '-' ? () => stepUiScale(-1) : null),
+  },
+  {
+    id: 'resetZoom',
+    group: 'Layout',
+    keys: ['Ctrl+0'],
+    label: 'Reset zoom',
+    resolve: ({ event, mod }) => (mod && !event.altKey && event.key === '0' ? () => stepUiScale(0) : null),
+  },
+  {
+    id: 'nextTab',
+    group: 'Tasks and tabs',
+    keys: ['Ctrl+Shift+]'],
+    label: 'Next tab',
+    resolve: ({ event, mod, inEditor }, actionsRef) =>
+      mod && !event.altKey && event.shiftKey && event.code === 'BracketRight' && !inEditor
+        ? () => cycleTab(actionsRef, 1)
+        : null,
+  },
+  {
+    id: 'previousTab',
+    group: 'Tasks and tabs',
+    keys: ['Ctrl+Shift+['],
+    label: 'Previous tab',
+    resolve: ({ event, mod, inEditor }, actionsRef) =>
+      mod && !event.altKey && event.shiftKey && event.code === 'BracketLeft' && !inEditor
+        ? () => cycleTab(actionsRef, -1)
+        : null,
+  },
+  {
+    id: 'navigateHistory',
+    group: 'Tasks and tabs',
+    keys: ['Alt+←', 'Alt+→', 'Ctrl+[', 'Ctrl+]'],
+    label: 'Go back / forward',
+    resolve: ({ event, mod, inEditor, ownsHistoryKeys }, actionsRef) => {
+      // On macOS Option+Left/Right is word motion in text fields and Monaco; elsewhere Alt+Left/Right has no text meaning.
+      if (event.altKey && !mod && !event.shiftKey && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
+        if (ownsHistoryKeys) return null;
+        if (/Mac/i.test(navigator.platform) && (inEditor || isTextNavigationTarget(event.target))) return null;
+        return event.key === 'ArrowLeft'
+          ? () => actionsRef.current.navigateBack()
+          : () => actionsRef.current.navigateForward();
+      }
+      if (mod && !event.altKey && !event.shiftKey && (event.code === 'BracketLeft' || event.code === 'BracketRight')) {
+        // The browser page keeps its own back/forward; in a terminal Ctrl+[ is Escape.
+        if (inEditor || ownsHistoryKeys) return null;
+        return event.code === 'BracketLeft'
+          ? () => actionsRef.current.navigateBack()
+          : () => actionsRef.current.navigateForward();
+      }
+      return null;
+    },
+  },
+  {
+    id: 'toggleToolActivity',
+    group: 'Conversation',
+    keys: ['Ctrl+O'],
+    label: 'Expand or collapse all tool activity',
+    resolve: ({ mod, plain, key, target, inEditor }) => {
+      if (!mod || !plain || key !== 'o') return null;
+      if (inEditor || target?.closest?.('.xterm')) return null;
+      return toggleToolActivityExpandAll;
+    },
+  },
+];
+
+const ZOOM_KEYS = new Set(['=', '+', '-', '0']);
+
 /** The keymap itself: returns the command for an event, or null. */
 function resolveShortcut(event: globalThis.KeyboardEvent, actionsRef: ActionsRef) {
-  const mod = event.ctrlKey || event.metaKey;
   const target = event.target as Partial<Element> | null;
   const inEditor = Boolean(target?.closest?.('.monaco-editor'));
-  const ownsHistoryKeys = Boolean(target?.closest?.(OWN_HISTORY_SURFACES));
-  // On macOS Option+Left/Right is word motion in text fields and Monaco; elsewhere Alt+Left/Right has no text meaning.
-  if (event.altKey && !mod && !event.shiftKey && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
-    if (ownsHistoryKeys) return null;
-    if (/Mac/i.test(navigator.platform) && (inEditor || isTextNavigationTarget(event.target))) return null;
-    return event.key === 'ArrowLeft'
-      ? () => actionsRef.current.navigateBack()
-      : () => actionsRef.current.navigateForward();
+  if (inEditor && isMonacoChordPending()) return null;
+  const ctx: ShortcutContext = {
+    event,
+    mod: event.ctrlKey || event.metaKey,
+    plain: !event.shiftKey && !event.altKey,
+    key: event.key.toLowerCase(),
+    target,
+    inEditor,
+    ownsHistoryKeys: Boolean(target?.closest?.(OWN_HISTORY_SURFACES)),
+  };
+  // A zoom key its surface owns is that surface's alone: no later row may take it
+  // (Ctrl++ is BracketRight on German, Spanish and Italian layouts).
+  if (ctx.mod && !event.altKey && ZOOM_KEYS.has(event.key) && (ctx.ownsHistoryKeys || zoomTargetClaimsKey()))
+    return null;
+  for (const spec of WORKSPACE_SHORTCUT_SPECS) {
+    const command = spec.resolve(ctx, actionsRef);
+    if (command) return command;
   }
-  if (!mod) return null;
-  const key = event.key.toLowerCase();
-  const plain = !event.shiftKey && !event.altKey;
-  if (plain && event.key.startsWith('Arrow') && inEditor) return null;
-  // Matched by typed character before the bracket codes: some layouts type `+` on BracketRight.
-  if (!event.altKey && (event.key === '=' || event.key === '+' || event.key === '-' || event.key === '0')) {
-    if (ownsHistoryKeys || zoomTargetClaimsKey()) return null;
-    let direction: -1 | 0 | 1 = 1;
-    if (event.key === '-') direction = -1;
-    else if (event.key === '0') direction = 0;
-    return () => stepUiScale(direction);
-  }
-  if (!event.altKey && (event.code === 'BracketLeft' || event.code === 'BracketRight')) {
-    if (inEditor) return null;
-    const offset = event.code === 'BracketLeft' ? -1 : 1;
-    if (event.shiftKey) return () => cycleTab(actionsRef, offset);
-    // The browser page keeps its own back/forward; in a terminal Ctrl+[ is Escape.
-    if (ownsHistoryKeys) return null;
-    return offset < 0 ? () => actionsRef.current.navigateBack() : () => actionsRef.current.navigateForward();
-  }
-  if (plain && (key === 'k' || key === '/')) {
-    if (inEditor || target?.closest?.('.xterm')) return null;
-    return () => actionsRef.current.openCommandPalette();
-  }
-  if (plain && /^[1-9]$/.test(event.key)) {
-    const { tabs, navigateTab } = actionsRef.current;
-    const tab = event.key === '9' ? tabs[tabs.length - 1] : tabs[Number(event.key) - 1];
-    return tab ? () => navigateTab(tab) : null;
-  }
-  if (plain && key === 'f' && actionsRef.current.tabs.length === 0) return openSessionSearch;
-  if (plain && (event.key === 'ArrowUp' || event.key === 'ArrowDown')) {
-    // Cmd+Up/Down in a text field is the macOS jump to the start/end of the text.
-    if (event.metaKey && target?.closest?.('textarea, input, [contenteditable="true"]')) return null;
-    const direction = event.key === 'ArrowUp' ? 'up' : 'down';
-    return () => actionsRef.current.focusVerticalPane(direction);
-  }
-  if (plain && (event.key === 'PageUp' || event.key === 'PageDown')) {
-    const offset = event.key === 'PageDown' ? 1 : -1;
-    return () => cycleTab(actionsRef, offset, true);
-  }
-  if (event.key === 'Tab' && !event.altKey) {
-    const offset = event.shiftKey ? -1 : 1;
-    return () => actionsRef.current.openTabSwitcher(offset);
-  }
-  if (key === 'p' && !event.altKey) {
-    return event.shiftKey ? () => actionsRef.current.openCommandPalette() : () => actionsRef.current.openQuickAccess();
-  }
-  if (key === 'f' && event.shiftKey && !event.altKey) {
-    return () => actionsRef.current.openFindInFiles();
-  }
-  // Ctrl+B = right utility dock, Ctrl+Shift+B = left side bar (user).
-  if (key === 'b' && plain) return () => actionsRef.current.toggleDock();
-  if (key === 'b' && event.shiftKey && !event.altKey) {
-    return () => actionsRef.current.toggleSidebar();
-  }
-  // Ctrl+Alt+N = new task with no project. Where Ctrl+Alt is AltGr the key
-  // types a character (Polish ń), so that layout keeps it.
-  if (
-    event.altKey &&
-    !event.shiftKey &&
-    (event.code === 'KeyN' || key === 'n') &&
-    !event.getModifierState?.('AltGraph')
-  ) {
-    return () => actionsRef.current.startProjectlessTask();
-  }
-  if (!plain) return null;
-  if (key === 'n') return () => actionsRef.current.startTask();
-  if (key === ',') return () => actionsRef.current.openSettings();
-  if (key === 'j') return () => actionsRef.current.togglePanel();
-  if (key === 'o') {
-    if (inEditor || target?.closest?.('.xterm')) return null;
-    return toggleToolActivityExpandAll;
-  }
-  if (key === 'w' || key === 'q') return closeActiveTab;
   return null;
 }
 

@@ -43,8 +43,8 @@ export function useSourceControlCommit({
   };
   // Re-read Git status immediately before committing; the rendered status is
   // polled and may no longer describe the index.
-  const prepareCommitPaths = async (): Promise<string[] | null> => {
-    if (!api?.gitStatus || !api.gitCommitPaths) {
+  const prepareCommitPaths = async (options?: { allowEmpty?: boolean }): Promise<string[] | null> => {
+    if (!api?.gitStatus) {
       throw new Error(t('This build cannot commit selected files.'));
     }
     const fresh = await api.gitStatus(projectPath);
@@ -53,21 +53,22 @@ export function useSourceControlCommit({
         t('Finish the in-progress {{value0}} before committing.', { value0: fresh.operation.replace('-', ' ') })
       );
     }
-    const selection = sourceControlCommitSelection(files, fresh.files, isIncluded);
+    const selection = sourceControlCommitSelection(files, fresh.files, isIncluded, options);
     if (selection.partiallyStaged.length && !(await confirmAction(partialStagingWarning(selection.partiallyStaged))))
       return null;
     return selection.paths;
   };
+  const prepareAmendPaths = (allowEmpty: boolean): Promise<string[] | null> => prepareCommitPaths({ allowEmpty });
   /** The draft is cleared only after the commit lands, and a failing
    *  follow-up (push/sync) is reported without aborting run()'s refresh. */
   const runCommitFlow = (key: string, followUp?: () => Promise<unknown> | undefined) => {
     void run(key, async () => {
       if (!summary.trim()) throw new Error(t('A commit summary is required to commit.'));
+      if (!api?.gitCommitPaths) throw new Error(t('This build cannot commit selected files.'));
       const prepared = await prepareCommitPaths();
       if (!prepared) return;
       // A rejected commit must never clear the draft: it throws out of run(),
       // which reports it and leaves the composer untouched.
-      if (!api?.gitCommitPaths) throw new Error(t('This build cannot commit selected files.'));
       await api.gitCommitPaths(projectPath, commitMessage, prepared);
       clearDraft();
       if (!followUp) return;
@@ -82,5 +83,15 @@ export function useSourceControlCommit({
    *  at EVERY entry point (the operation banner's Continue owns that path). */
   const commitBlocked =
     Boolean(busy) || !summary.trim() || includedCount === 0 || Boolean(status?.operation) || conflictCount > 0;
-  return { summary, setSummary, description, setDescription, commitMessage, clearDraft, runCommitFlow, commitBlocked };
+  return {
+    summary,
+    setSummary,
+    description,
+    setDescription,
+    commitMessage,
+    clearDraft,
+    prepareAmendPaths,
+    runCommitFlow,
+    commitBlocked,
+  };
 }

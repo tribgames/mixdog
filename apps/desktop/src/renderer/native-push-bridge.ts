@@ -112,7 +112,7 @@ export async function openNativeNotificationSettings(deps: NativeDeps = {}): Pro
 }
 
 /** The words the shell puts on an approval notification's actions, in this
- *  app's language: the card's 거절 and 한 번만 허용. True once the shell took
+ *  app's language: the card's 거부 and 이번만 허용. True once the shell took
  *  them; false outside the phone app or for an older shell. */
 export async function publishNativeNotificationLabels(
   labels: { deny: string; allowOnce: string },

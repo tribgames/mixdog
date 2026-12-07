@@ -43,28 +43,54 @@ export function useEditorDiskWatch({
   // biome-ignore lint/correctness/useExhaustiveDependencies: api is the window bridge, re-read each render and kept as a dependency so a re-installed bridge restarts the watch.
   useEffect(() => {
     if (!active || !load || load.binary || load.tooLarge) return undefined;
-    return startEditorDiskWatch(
-      api,
-      projectPath,
-      relPath,
-      () => {
-        if (document.body.dataset.tabDragging) return;
-        void api
-          ?.statProjectFile?.(projectPath, relPath, accessToken)
-          .then((info) => {
-            if (!info || info.mtimeMs <= savedMtime.current) return;
-            const model = readModel();
-            const isDirty = Boolean(held?.current) || (model ? model.getValue() !== savedText.current : false);
-            if (isDirty) setDiskChanged(true);
-            else reload();
-          })
-          .catch((reason) => {
-            if (!readModel()) return;
-            setDiskChanged(true);
-            setSaveError(fileAccessError(reason));
+    let live = true;
+    let deferredDuringDrag = false;
+    let dragObserver: MutationObserver | null = null;
+    const stopDragObserver = () => {
+      dragObserver?.disconnect();
+      dragObserver = null;
+    };
+    const check = () => {
+      if (!live) return;
+      if (document.body.dataset.tabDragging) {
+        deferredDuringDrag = true;
+        const Observer = window.MutationObserver;
+        if (!dragObserver && typeof Observer === 'function') {
+          dragObserver = new Observer(() => {
+            if (!live || document.body.dataset.tabDragging) return;
+            stopDragObserver();
+            if (!deferredDuringDrag) return;
+            deferredDuringDrag = false;
+            check();
           });
-      },
-      { checkOnStart: true }
-    );
+          dragObserver.observe(document.body, {
+            attributes: true,
+            attributeFilter: ['data-tab-dragging'],
+          });
+        }
+        return;
+      }
+      deferredDuringDrag = false;
+      void api
+        ?.statProjectFile?.(projectPath, relPath, accessToken)
+        .then((info) => {
+          if (!live || !info || info.mtimeMs <= savedMtime.current) return;
+          const model = readModel();
+          const isDirty = Boolean(held?.current) || (model ? model.getValue() !== savedText.current : false);
+          if (isDirty) setDiskChanged(true);
+          else reload();
+        })
+        .catch((reason) => {
+          if (!live || !readModel()) return;
+          setDiskChanged(true);
+          setSaveError(fileAccessError(reason));
+        });
+    };
+    const stopWatch = startEditorDiskWatch(api, projectPath, relPath, check, { checkOnStart: true });
+    return () => {
+      live = false;
+      stopDragObserver();
+      stopWatch();
+    };
   }, [accessToken, active, api, readModel, load, projectPath, relPath, reload]);
 }

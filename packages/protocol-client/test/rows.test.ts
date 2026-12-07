@@ -337,6 +337,56 @@ test("a turn end is the turndone row, with the live end's counters from ext and 
   ]);
 });
 
+test('turnEndRow forwards sealed changes onto turndone and omits it when absent', () => {
+  const changes = {
+    root: '/repo',
+    files: [
+      { path: 'src/a.ts', status: 'M', additions: 3, deletions: 1, state: 'reverted' },
+      { path: 'src/renamed.ts', oldPath: 'src/old.ts', status: 'R', additions: 0, deletions: 0, state: 'applied' },
+      {
+        path: 'gen.txt',
+        status: 'A',
+        additions: 1,
+        deletions: 0,
+        outsideTools: true,
+        state: 'applied',
+        reason: 'changed during this turn, outside file tools',
+      },
+      { path: 'dist/out.bin', status: 'A', additions: 0, deletions: 0, binary: true, ignored: true, state: 'applied' },
+      {
+        path: '/elsewhere/note.md',
+        status: 'A',
+        additions: 2,
+        deletions: 0,
+        outside: true,
+        unmeasured: true,
+        state: 'applied',
+      },
+    ],
+  };
+  const [withChanges, withoutChanges] = project([
+    {
+      type: 'turnEnd',
+      id: 'e1',
+      status: 'done',
+      elapsedMs: 12,
+      checkpointId: 'cp1',
+      changes,
+      meta: { at: 1 },
+    },
+    {
+      type: 'turnEnd',
+      id: 'e2',
+      status: 'done',
+      elapsedMs: 5,
+      checkpointId: 'cp2',
+      meta: { at: 2 },
+    },
+  ]);
+  assert.deepEqual(withChanges?.changes, changes);
+  assert.equal('changes' in (withoutChanges ?? {}), false);
+});
+
 test('a user row carries the stored original of each image line the core states, so the transcript chip can draw the picture', () => {
   const ref = 'e'.repeat(64);
   const line = '[Image: source: image.png, 893x258, displayed at 893x258]';
@@ -651,4 +701,48 @@ test('a posted task report restores its typed stamp and downloadable artifact', 
     routine,
     attachments: [{ ...attachment, attachmentRef: id }],
   });
+});
+
+test('a recovered outcome-unknown tool call is neither a row error nor counted as completed in an aggregate', () => {
+  const body =
+    '[status: outcome-unknown]\nNo result was saved before the restart. Changes may already have taken effect.';
+  const shell = {
+    type: 'toolCall',
+    id: 's1',
+    name: 'shell',
+    input: { command: 'echo once >> a.txt' },
+    output: body,
+    run: { callId: 'c1', isError: true },
+    meta: { status: 'failed', at: 100 },
+  };
+  const row = rowOf(shell);
+  assert.equal(row?.isError, false);
+  assert.equal(row?.errorCount, 0);
+  assert.equal(row?.callErrorCount, 0);
+  assert.equal(row?.exitErrorCount, 0);
+
+  const okRead = {
+    type: 'toolCall',
+    id: 'r1',
+    name: 'read',
+    input: { path: 'a.txt' },
+    output: 'line 1',
+    run: { callId: 'c2' },
+    meta: { status: 'completed', at: 101 },
+  };
+  const recoveredRead = {
+    type: 'toolCall',
+    id: 'r2',
+    name: 'read',
+    input: { path: 'b.txt' },
+    output: body,
+    run: { callId: 'c3', isError: true },
+    meta: { status: 'failed', at: 102 },
+  };
+  const [group] = project([okRead, recoveredRead]);
+  assert.equal(group?.name, '__aggregate__');
+  assert.equal(group?.isError, false);
+  assert.equal(group?.errorCount, 0);
+  assert.equal(group?.unknownCount, 1);
+  assert.equal(group?.result, '1 Ok · 1 Interrupted');
 });

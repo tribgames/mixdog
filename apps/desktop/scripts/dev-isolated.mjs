@@ -38,7 +38,19 @@
 import { execFileSync, spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { accessSync, constants, existsSync, readdirSync, readFileSync, realpathSync, statSync, watch } from 'node:fs';
-import { copyFile, cp, lstat, mkdir, readdir, readFile, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import {
+  copyFile,
+  cp,
+  lstat,
+  mkdir,
+  readdir,
+  readFile,
+  realpath,
+  rename,
+  rm,
+  symlink,
+  writeFile,
+} from 'node:fs/promises';
 import { createServer, request as httpRequest } from 'node:http';
 import { homedir } from 'node:os';
 import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
@@ -46,12 +58,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 
 import { refreshStaleLocalBinaries } from '../../../scripts/native-release-status.mjs';
-import {
-  JS_RUNTIME_MANIFEST,
-  OFFICE_TEMPLATES_DIR,
-  ortBinaryDir,
-  stageOfficeTemplates,
-} from './core-layout.mjs';
+import { JS_RUNTIME_MANIFEST, OFFICE_TEMPLATES_DIR, ortBinaryDir, stageOfficeTemplates } from './core-layout.mjs';
 import { writeDevInstall } from './dev-core-install.mjs';
 import {
   assertSupportedUnitPlatform,
@@ -214,10 +221,7 @@ export async function updateLeaseLastUsed(root, name, startedAt, lastUsedAt) {
 
 /** A lease is stale only when its process is gone or its PID was reused by a different process;
  *  live instances are never swept as stale. */
-export function leaseIsStale(
-  lease,
-  { alive = isPidAlive, getCreated = getProcessCreationTimeMs } = {}
-) {
+export function leaseIsStale(lease, { alive = isPidAlive, getCreated = getProcessCreationTimeMs } = {}) {
   let runner;
   let expectedCreated;
   if (lease.supervisorPid !== undefined && lease.supervisorPid !== null) {
@@ -237,7 +241,14 @@ export function leaseIsStale(
 export async function acquireLease(
   root,
   name,
-  { ttlMs = DEFAULT_TTL_MS, now = Date.now(), alive = isPidAlive, getCreated = getProcessCreationTimeMs, list, devProfileDir } = {}
+  {
+    ttlMs = DEFAULT_TTL_MS,
+    now = Date.now(),
+    alive = isPidAlive,
+    getCreated = getProcessCreationTimeMs,
+    list,
+    devProfileDir,
+  } = {}
 ) {
   assertName(name);
   await mkdir(leasesDir(root), { recursive: true });
@@ -497,8 +508,7 @@ export async function touchInstance(root, portOrName) {
   const asPort = Number(portOrName);
   const lease = leases.find(
     (entry) =>
-      !leaseIsStale(entry) &&
-      (entry.name === portOrName || (Number.isInteger(asPort) && entry.cdpPort === asPort))
+      !leaseIsStale(entry) && (entry.name === portOrName || (Number.isInteger(asPort) && entry.cdpPort === asPort))
   );
   if (!lease) return null;
   const status = await querySupervisor(lease, '/touch', { method: 'POST' });
@@ -647,7 +657,7 @@ export async function sweep(
 ) {
   const session =
     all && !allSessions
-      ? caller ?? resolveCallerSession(process.env, { processes: list(), selfPid: process.pid })
+      ? (caller ?? resolveCallerSession(process.env, { processes: list(), selfPid: process.pid }))
       : null;
   const results = [];
   for (const lease of await readLeases(root)) {
@@ -1370,10 +1380,7 @@ export async function instanceEnv({ instanceDir, cdpPort, rendererPort, appDir, 
 
 /** Records the native desktop crate outputs and their Cargo dep-info inputs (`mixdog-main-native`,
  *  and `mixdog-window` on Windows) into `build-inputs.json` so native edits invalidate reuse. */
-export async function recordNativeBuildInputs(
-  manifestPath,
-  { repo = repoDir, platform = process.platform } = {}
-) {
+export async function recordNativeBuildInputs(manifestPath, { repo = repoDir, platform = process.platform } = {}) {
   const crates = ['mixdog-main-native', ...(platform === 'win32' ? ['mixdog-window'] : [])];
   const fold = (p) => (platform === 'win32' ? resolve(p).replaceAll('/', '\\').toLowerCase() : resolve(p));
   const repoPrefix = fold(repo) + (platform === 'win32' ? '\\' : '/');
@@ -1412,7 +1419,10 @@ export async function recordNativeBuildInputs(
       if (colon < 0) continue;
       const targetOut = text.slice(0, colon).trim().replaceAll('\\ ', ' ');
       if (targetOut) addFile(targetOut);
-      const firstLine = text.slice(colon + 2).split(/\r?\n/, 1)[0].trim();
+      const firstLine = text
+        .slice(colon + 2)
+        .split(/\r?\n/, 1)[0]
+        .trim();
       const deps = firstLine
         .split(/(?<!\\) /)
         .map((item) => item.replaceAll('\\ ', ' '))
@@ -1489,7 +1499,12 @@ export function areBuildInputsFresh(
 /** Locates cargo-gate.ps1 from explicit env or Cargo's own `rustc-wrapper` config (no hard-coded machine paths). */
 export function findCargoGateScript(
   env = process.env,
-  { platform = process.platform, cargoHome = env.CARGO_HOME || join(homedir(), '.cargo'), fileExists = existsSync, readText = (p) => readFileSync(p, 'utf8') } = {}
+  {
+    platform = process.platform,
+    cargoHome = env.CARGO_HOME || join(homedir(), '.cargo'),
+    fileExists = existsSync,
+    readText = (p) => readFileSync(p, 'utf8'),
+  } = {}
 ) {
   if (platform !== 'win32') return null;
   if (env.MIXDOG_CARGO_GATE && fileExists(env.MIXDOG_CARGO_GATE)) return resolve(env.MIXDOG_CARGO_GATE);
@@ -1514,10 +1529,7 @@ export function findCargoGateScript(
 }
 
 /** Queries the build gate's own `--placement` output for this checkout's cargo target directory. */
-export function queryCargoGateTarget(
-  gatePath,
-  { repo = repoDir, run = execFileSync } = {}
-) {
+function queryCargoGateTarget(gatePath, { repo = repoDir, run = execFileSync } = {}) {
   if (!gatePath) return null;
   try {
     const raw = run('pwsh', ['-NoProfile', '-NonInteractive', '-File', gatePath, '--placement'], {
@@ -1532,124 +1544,131 @@ export function queryCargoGateTarget(
   }
 }
 
-function scanNewerCoreSources(builtMs, repo = repoDir) {
-  const coreRoot = join(repo, 'native', 'core');
-  const skip = new Set(['node_modules', '.git', 'target']);
-  const newer = [];
-  const checkFile = (file) => {
-    try {
-      const info = statSync(file);
-      if (info.isFile() && info.mtimeMs > builtMs) newer.push(file);
-    } catch {
-      // Absent.
-    }
-  };
-  const walk = (dir) => {
-    let items;
-    try {
-      items = readdirSync(dir, { withFileTypes: true });
-    } catch {
-      return;
-    }
-    for (const item of items) {
-      if (item.isDirectory()) {
-        if (skip.has(item.name)) continue;
-        walk(join(dir, item.name));
-      } else if (item.isFile()) {
-        checkFile(join(dir, item.name));
-      }
-    }
-  };
-  checkFile(join(coreRoot, 'Cargo.toml'));
-  checkFile(join(coreRoot, 'Cargo.lock'));
-  walk(join(coreRoot, 'crates'));
-  return newer;
-}
-
 function formatCoreBuildCommand({ gatePath, platform = process.platform }) {
   if (gatePath && platform === 'win32') {
-    return `pwsh -NoProfile -File ${gatePath} build --manifest-path native/core/Cargo.toml -p mixdog-cli --bin mixdogd`;
+    return `cd native/core && pwsh -NoProfile -File ${gatePath} build -p mixdog-cli --bin mixdogd`;
   }
-  return 'cargo build --manifest-path native/core/Cargo.toml -p mixdog-cli --bin mixdogd';
+  return 'cd native/core && cargo build -p mixdog-cli --bin mixdogd';
 }
 
-/** Checks a dev `mixdogd` binary against cargo's `<bin>.d` dep-info and `native/core` sources.
+/** Checks a dev `mixdogd` binary against cargo's `<bin>.d` dep-info, the workspace manifests, and every
+ *  local crate `Cargo.toml` in its dependency closure, using the newest of `<bin>`, `<bin>.d`, and
+ *  cargo-gate's `<bin>.checked` stamp (cargo leaves `<bin>` and unchanged `<bin>.d` untouched on no-op builds).
  *  Returns `null` when up to date, or a structured warning describing the newer sources and build command. */
 export function inspectCoreBinaryFreshness(
   binPath,
-  {
-    repo = repoDir,
-    gatePath = null,
-    platform = process.platform,
-    checkTree = true,
-  } = {}
+  { repo = repoDir, gatePath = null, platform = process.platform } = {}
 ) {
   const resolvedBin = resolve(binPath);
   const builtMs = statSync(resolvedBin).mtimeMs;
   const buildCommand = formatCoreBuildCommand({ gatePath, platform });
-  const depInfo = `${resolvedBin.replace(/\.exe$/i, '')}.d`;
+  const stem = resolvedBin.replace(/\.exe$/i, '');
+  const depInfo = `${stem}.d`;
+  const checkedStamp = `${stem}.checked`;
   const fold = (p) => (platform === 'win32' ? resolve(p).replaceAll('/', '\\').toLowerCase() : resolve(p));
-  const repoPrefix = fold(repo) + (platform === 'win32' ? '\\' : '/');
+  const repoFolded = fold(repo);
+  const repoPrefix = repoFolded + (platform === 'win32' ? '\\' : '/');
 
-  if (existsSync(depInfo)) {
-    const text = readFileSync(depInfo, 'utf8');
-    const colon = text.indexOf(': ');
-    if (colon >= 0) {
-      const firstLine = text.slice(colon + 2).split(/\r?\n/, 1)[0].trim();
-      const sources = firstLine
-        .split(/(?<!\\) /)
-        .map((entry) => entry.replaceAll('\\ ', ' '))
-        .filter(Boolean);
-      const foreign = sources.filter((src) => {
-        const low = fold(src);
-        return (
-          (low.includes('\\native\\core\\crates\\') || low.includes('/native/core/crates/')) &&
-          !low.startsWith(repoPrefix)
-        );
-      });
-      if (foreign.length) {
-        const message = `Dev core binary ${resolvedBin} was built from another checkout (${foreign[0]}), not ${repo}. Rebuild with:\n  ${buildCommand}`;
-        return {
-          binary: resolvedBin,
-          reason: 'foreign-checkout',
-          newerCount: foreign.length,
-          sample: foreign.slice(0, 3),
-          buildCommand,
-          message,
-        };
+  if (!existsSync(depInfo)) return null;
+
+  // Cargo skips rewriting `<bin>.d` when its dep list is unchanged; `cargo-gate` refreshes `<bin>.checked`
+  // on every successful build so a no-op rebuild clears a content-neutral manifest touch.
+  const checkedMs = Math.max(
+    builtMs,
+    statSync(depInfo).mtimeMs,
+    existsSync(checkedStamp) ? statSync(checkedStamp).mtimeMs : 0
+  );
+  const text = readFileSync(depInfo, 'utf8');
+  const colon = text.indexOf(': ');
+  if (colon < 0) return null;
+
+  const firstLine = text
+    .slice(colon + 2)
+    .split(/\r?\n/, 1)[0]
+    .trim();
+  const sources = firstLine
+    .split(/(?<!\\) /)
+    .map((entry) => entry.replaceAll('\\ ', ' '))
+    .filter(Boolean);
+  const foreign = sources.filter((src) => {
+    const low = fold(src);
+    return (
+      (low.includes('\\native\\core\\crates\\') || low.includes('/native/core/crates/')) && !low.startsWith(repoPrefix)
+    );
+  });
+  if (foreign.length) {
+    const message = `Dev core binary ${resolvedBin} was built from another checkout (${foreign[0]}), not ${repo}. Rebuild with:\n  ${buildCommand}`;
+    return {
+      binary: resolvedBin,
+      reason: 'foreign-checkout',
+      newerCount: foreign.length,
+      sample: foreign.slice(0, 3),
+      buildCommand,
+      message,
+    };
+  }
+  const newer = sources.filter(
+    (src) => fold(src).startsWith(repoPrefix) && (!existsSync(src) || statSync(src).mtimeMs > checkedMs)
+  );
+  const manifestByDir = new Map();
+  const findNearestManifest = (startDir) => {
+    const visited = [];
+    let dir = resolve(startDir);
+    let found = null;
+    while (true) {
+      const key = fold(dir);
+      if (manifestByDir.has(key)) {
+        found = manifestByDir.get(key);
+        break;
       }
-      const newer = sources.filter(
-        (src) => fold(src).startsWith(repoPrefix) && (!existsSync(src) || statSync(src).mtimeMs > builtMs)
-      );
-      if (newer.length) {
-        const sample = newer.slice(0, 3).map((src) => relative(repo, src));
-        const message = `Dev core binary ${resolvedBin} is older than ${newer.length} of its sources (e.g. ${sample.join(', ')}). Rebuild with:\n  ${buildCommand}`;
-        return {
-          binary: resolvedBin,
-          reason: 'stale-sources',
-          newerCount: newer.length,
-          sample,
-          buildCommand,
-          message,
-        };
+      if (!key.startsWith(repoPrefix) && key !== repoFolded) break;
+      visited.push(key);
+      const candidate = join(dir, 'Cargo.toml');
+      if (existsSync(candidate)) {
+        found = candidate;
+        break;
       }
+      const parent = dirname(dir);
+      if (parent === dir) break;
+      dir = parent;
+    }
+    for (const key of visited) manifestByDir.set(key, found);
+    return found;
+  };
+  const manifests = new Map();
+  const addManifest = (manifestPath) => {
+    if (manifestPath) manifests.set(fold(manifestPath), manifestPath);
+  };
+  addManifest(join(repo, 'native', 'core', 'Cargo.toml'));
+  addManifest(join(repo, 'native', 'core', 'Cargo.lock'));
+  for (const raw of sources) {
+    const dotdot = raw.search(/[\\/]\.\.(?:[\\/]|$)/);
+    addManifest(findNearestManifest(dotdot >= 0 ? raw.slice(0, dotdot) : dirname(raw)));
+  }
+  const seenNewer = new Set(newer.map(fold));
+  for (const manifest of manifests.values()) {
+    const key = fold(manifest);
+    if (seenNewer.has(key)) continue;
+    try {
+      if (statSync(manifest).mtimeMs > checkedMs) {
+        newer.push(manifest);
+        seenNewer.add(key);
+      }
+    } catch {
+      // Absent.
     }
   }
-
-  if (checkTree && existsSync(join(repo, 'native', 'core', 'crates'))) {
-    const newer = scanNewerCoreSources(builtMs, repo);
-    if (newer.length) {
-      const sample = newer.slice(0, 3).map((src) => relative(repo, src));
-      const message = `Dev core binary ${resolvedBin} is older than ${newer.length} core source(s) (e.g. ${sample.join(', ')}). Rebuild with:\n  ${buildCommand}`;
-      return {
-        binary: resolvedBin,
-        reason: 'stale-sources',
-        newerCount: newer.length,
-        sample,
-        buildCommand,
-        message,
-      };
-    }
+  if (newer.length) {
+    const sample = newer.slice(0, 3).map((src) => relative(repo, src));
+    const message = `Dev core binary ${resolvedBin} is older than ${newer.length} of its sources (e.g. ${sample.join(', ')}). Rebuild with:\n  ${buildCommand}`;
+    return {
+      binary: resolvedBin,
+      reason: 'stale-sources',
+      newerCount: newer.length,
+      sample,
+      buildCommand,
+      message,
+    };
   }
   return null;
 }
@@ -1687,16 +1706,12 @@ export function resolveDevCore(
   if (env.MIXDOGD_BIN) {
     let staleWarning = null;
     if (checkFreshness && canRun(env.MIXDOGD_BIN)) {
-      const depInfo = `${resolve(env.MIXDOGD_BIN).replace(/\.exe$/i, '')}.d`;
-      if (existsSync(depInfo)) {
-        staleWarning = inspectCoreBinaryFreshness(env.MIXDOGD_BIN, {
-          repo,
-          gatePath: resolvedGate,
-          platform,
-          checkTree: false,
-        });
-        if (staleWarning && requireFreshCore) throw new Error(staleWarning.message);
-      }
+      staleWarning = inspectCoreBinaryFreshness(env.MIXDOGD_BIN, {
+        repo,
+        gatePath: resolvedGate,
+        platform,
+      });
+      if (staleWarning && requireFreshCore) throw new Error(staleWarning.message);
     }
     return { binary: env.MIXDOGD_BIN, staleWarning };
   }
@@ -1715,7 +1730,6 @@ export function resolveDevCore(
           repo,
           gatePath: resolvedGate,
           platform,
-          checkTree: true,
         });
         if (staleWarning && requireFreshCore) throw new Error(staleWarning.message);
       }
@@ -1731,11 +1745,7 @@ export function resolveDevCoreBinary(env, options = {}) {
 
 function findOrtLibrary(repo = repoDir, desktop = desktopDir, platform = process.platform, arch = process.arch) {
   const fileName =
-    platform === 'win32'
-      ? 'onnxruntime.dll'
-      : platform === 'darwin'
-        ? 'libonnxruntime.1.dylib'
-        : 'libonnxruntime.so.1';
+    platform === 'win32' ? 'onnxruntime.dll' : platform === 'darwin' ? 'libonnxruntime.1.dylib' : 'libonnxruntime.so.1';
   const sub = join('onnxruntime-node', ortBinaryDir(platform, arch), fileName);
   for (const base of [join(desktop, 'node_modules'), join(repo, 'node_modules')]) {
     const candidate = join(base, sub);
@@ -1838,7 +1848,9 @@ async function waitForRenderer({ cdpPort, rendererPort, launcher, timeoutMs, log
   const rendererOrigin = `http://127.0.0.1:${rendererPort}/`;
   while (Date.now() < deadline) {
     if (launcher.exitCode !== null) {
-      throw new Error(`Instance supervisor exited (${launcher.exitCode}) before the window loaded.\n${logTail(logPath)}`);
+      throw new Error(
+        `Instance supervisor exited (${launcher.exitCode}) before the window loaded.\n${logTail(logPath)}`
+      );
     }
     try {
       const targets = await fetch(`http://127.0.0.1:${cdpPort}/json/list`, { signal: AbortSignal.timeout(2000) }).then(
@@ -2074,10 +2086,7 @@ async function removeLockIfMatches(file, holder) {
 
 function lockStillMatches(current, holder) {
   return Boolean(
-    current &&
-      current.token === holder.token &&
-      current.startedAt === holder.startedAt &&
-      current.pid === holder.pid
+    current && current.token === holder.token && current.startedAt === holder.startedAt && current.pid === holder.pid
   );
 }
 
@@ -2419,89 +2428,84 @@ export async function ensureInstance({
   startFn = startInstance,
 } = {}) {
   const session =
-    caller ??
-    resolveCallerSession(process.env, { processes: listProcesses(), selfPid: process.pid, ownerPid });
+    caller ?? resolveCallerSession(process.env, { processes: listProcesses(), selfPid: process.pid, ownerPid });
   const targetName = name || session.defaultName;
   assertName(targetName);
   const mode = hmr ? 'hmr' : 'capture';
   const passEnvSig = normalizePassEnvSignature(passEnv);
   const wantConfig = { mode, phoneRelay, relay, copyAuth, skipOnboarding, configOverlay, passEnvSig, inspectMain };
 
-  return withEnsureLock(
-    root,
-    targetName,
-    async () => {
-      await sweep(root, { devProfileDir });
-      let currentCoreStamp = coreSourceStamp ?? null;
-      let coreStaleWarning = null;
-      if (!currentCoreStamp && coreSourceStamp === undefined) {
-        const resolved = resolveDevCore(process.env, {
-          checkFreshness: true,
-          requireFreshCore,
-        });
-        coreStaleWarning = resolved.staleWarning;
-        if (resolved.binary && existsSync(resolved.binary)) {
-          const st = statSync(resolved.binary);
-          currentCoreStamp = { path: resolve(resolved.binary), size: st.size, mtimeMs: st.mtimeMs };
-        }
-      }
-
-      if (!foreground) {
-        const leases = await readLeases(root);
-        const ownLeases = leases
-          .filter((lease) => leaseBelongsToSession(lease, session) && !leaseIsStale(lease))
-          .sort((a, b) => (a.name === targetName ? -1 : b.name === targetName ? 1 : 0));
-
-        for (const lease of ownLeases) {
-          if (
-            configMatches(lease, wantConfig) &&
-            sourcesAreFresh(lease, { mode, phoneRelay, currentCoreStamp, checkBuildInputs })
-          ) {
-            const touched = await querySupervisor(lease, '/touch', { method: 'POST' });
-            if (touched?.ok) {
-              if (coreStaleWarning) console.error(`Warning: ${coreStaleWarning.message}`);
-              return formatLeaseInfo(
-                { ...lease, leasePath: leasePath(root, lease.name) },
-                { reused: true, status: touched, coreStaleWarning }
-              );
-            }
-          }
-        }
-
-        // If this session already has an outdated or differently-configured live instance under `targetName`,
-        // stop it cleanly before rebuilding so one session never piles up multiple instances.
-        const existingSameName = ownLeases.find((lease) => lease.name === targetName);
-        if (existingSameName) {
-          const stopped = await stopInstance(root, existingSameName, { devProfileDir });
-          if (stopped.unsaved) {
-            throw new Error(`Could not replace outdated instance "${targetName}": ${stopped.unsaved}`);
-          }
-        }
-      }
-
-      const info = await startFn({
-        name: targetName,
-        ttlMs,
-        idleMs,
-        copyAuth,
-        skipOnboarding,
-        timeoutMs,
-        root,
-        relay,
-        phoneRelay,
-        hmr,
+  return withEnsureLock(root, targetName, async () => {
+    await sweep(root, { devProfileDir });
+    let currentCoreStamp = coreSourceStamp ?? null;
+    let coreStaleWarning = null;
+    if (!currentCoreStamp && coreSourceStamp === undefined) {
+      const resolved = resolveDevCore(process.env, {
+        checkFreshness: true,
         requireFreshCore,
-        devProfileDir,
-        configOverlay,
-        passEnv,
-        inspectMain,
-        ownerPid: session.ownerPid,
-        foreground,
-        caller: session,
       });
-      return { ...info, reused: false };
+      coreStaleWarning = resolved.staleWarning;
+      if (resolved.binary && existsSync(resolved.binary)) {
+        const st = statSync(resolved.binary);
+        currentCoreStamp = { path: resolve(resolved.binary), size: st.size, mtimeMs: st.mtimeMs };
+      }
     }
-  );
+
+    if (!foreground) {
+      const leases = await readLeases(root);
+      const ownLeases = leases
+        .filter((lease) => leaseBelongsToSession(lease, session) && !leaseIsStale(lease))
+        .sort((a, b) => (a.name === targetName ? -1 : b.name === targetName ? 1 : 0));
+
+      for (const lease of ownLeases) {
+        if (
+          configMatches(lease, wantConfig) &&
+          sourcesAreFresh(lease, { mode, phoneRelay, currentCoreStamp, checkBuildInputs })
+        ) {
+          const touched = await querySupervisor(lease, '/touch', { method: 'POST' });
+          if (touched?.ok) {
+            if (coreStaleWarning) console.error(`Warning: ${coreStaleWarning.message}`);
+            return formatLeaseInfo(
+              { ...lease, leasePath: leasePath(root, lease.name) },
+              { reused: true, status: touched, coreStaleWarning }
+            );
+          }
+        }
+      }
+
+      // If this session already has an outdated or differently-configured live instance under `targetName`,
+      // stop it cleanly before rebuilding so one session never piles up multiple instances.
+      const existingSameName = ownLeases.find((lease) => lease.name === targetName);
+      if (existingSameName) {
+        const stopped = await stopInstance(root, existingSameName, { devProfileDir });
+        if (stopped.unsaved) {
+          throw new Error(`Could not replace outdated instance "${targetName}": ${stopped.unsaved}`);
+        }
+      }
+    }
+
+    const info = await startFn({
+      name: targetName,
+      ttlMs,
+      idleMs,
+      copyAuth,
+      skipOnboarding,
+      timeoutMs,
+      root,
+      relay,
+      phoneRelay,
+      hmr,
+      requireFreshCore,
+      devProfileDir,
+      configOverlay,
+      passEnv,
+      inspectMain,
+      ownerPid: session.ownerPid,
+      foreground,
+      caller: session,
+    });
+    return { ...info, reused: false };
+  });
 }
 
 export async function startInstance({
@@ -2538,8 +2542,7 @@ export async function startInstance({
     const profile = join(instanceDir, 'profile');
     const mode = hmr ? 'hmr' : 'capture';
     const session =
-      caller ??
-      resolveCallerSession(process.env, { processes: listProcesses(), selfPid: process.pid, ownerPid });
+      caller ?? resolveCallerSession(process.env, { processes: listProcesses(), selfPid: process.pid, ownerPid });
     const controlToken = randomBytes(24).toString('hex');
     const passEnvSig = normalizePassEnvSignature(passEnv);
     const instanceConfig = {
@@ -2880,7 +2883,12 @@ async function main() {
         ...(values.chrome ? [`--chrome=${values.chrome}`] : []),
       ];
       const { stdout } = await runProbeScript(join(desktopDir, 'scripts', 'probes', 'phone-shot.mjs'), args);
-      const result = JSON.parse(stdout.split(/\r?\n/).reverse().find((line) => line.startsWith('{')) || '{}');
+      const result = JSON.parse(
+        stdout
+          .split(/\r?\n/)
+          .reverse()
+          .find((line) => line.startsWith('{')) || '{}'
+      );
       console.log(JSON.stringify({ reused: info.reused, ...warningField, instance: info, capture: result }));
     } else {
       const args = [String(info.cdpPort), resolve(values.out), ...(values.url ? [`--url=${values.url}`] : [])];
@@ -2912,7 +2920,10 @@ async function main() {
     return;
   }
   if (command === 'sweep') {
-    const results = await sweep(root, { all: values.all || values['all-sessions'], allSessions: values['all-sessions'] });
+    const results = await sweep(root, {
+      all: values.all || values['all-sessions'],
+      allSessions: values['all-sessions'],
+    });
     console.log(JSON.stringify({ swept: results }));
     if (results.some((result) => result.remaining.length || !result.removed)) process.exitCode = 1;
     return;

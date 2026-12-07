@@ -1,5 +1,5 @@
 import type { VisualizePaneView } from '../../shared/visualize';
-import { ACTIVATE_SETTLE_MS, type VisualizeServiceContext } from './context';
+import type { VisualizeServiceContext } from './context';
 import { summary, type TabState, type VisualizeResult } from './tab-state';
 import type { VisualizeRequest } from './targets';
 import { holdReferencesUrl } from './turn-hold';
@@ -79,6 +79,7 @@ export function createTabs(
     tab.unwatch = [];
     ctx.reloads.cancelScheduledReload(tab);
     ctx.thumbnails.cancel(tab);
+    ctx.thumbnails.closed(tab);
     releasePanes(tab.panes);
     if (tab.shown) releasePanes(tab.shown.panes);
   };
@@ -164,14 +165,14 @@ export function createTabs(
       sessionOf(sessionId).tabs.push(tab);
       enforceLimit(sessionId);
     },
-    /** Make `tab` the displayed one; resolves once a newly shown tab had time
-     *  to mount and load. */
+    /** Make `tab` the displayed one; clears cached ready state so callers
+     *  (`capture`, `export`) wait for the switched-in frame to confirm ready. */
     async display(sessionId: string, tab: TabState): Promise<void> {
       const state = sessionOf(sessionId);
       if (state.active === tab.id) return;
+      ctx.thumbnails.clearReady?.(tab);
       state.active = tab.id;
       ctx.publish(sessionId);
-      await ctx.delay(ACTIVATE_SETTLE_MS);
     },
     /** The agent's `close`: one tab, or every visualize tab of the session. */
     close(request: Extract<VisualizeRequest, { action: 'close' }>): VisualizeResult {

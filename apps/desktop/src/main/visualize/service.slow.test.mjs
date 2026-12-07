@@ -1515,7 +1515,10 @@ test('a desktop tab reaches the remote mirror with its file, and failed page ass
     });
     network.completed(fromPage({ url: asset('ok.css'), statusCode: 200, resourceType: 'stylesheet' }));
     network.completed(fromPage({ url: frame.url, statusCode: 404, resourceType: 'subFrame' }));
-    network.completed(fromPage({ url: 'http://127.0.0.1:1/other/x.css', statusCode: 404, resourceType: 'stylesheet' }));
+    // Another lease on the same page server is never attributed to this pane.
+    network.completed(
+      fromPage({ url: new URL('/other/x.css', frame.url).href, statusCode: 404, resourceType: 'stylesheet' })
+    );
     network.failed(fromPage({ url: asset('gone.js'), error: 'net::ERR_ABORTED', resourceType: 'script' }));
     // A failed lease-URL request of a frame that is not a pane of that lease,
     // or of no frame at all, is not this page's.
@@ -1527,11 +1530,16 @@ test('a desktop tab reaches the remote mirror with its file, and failed page ass
     assert.equal(problems(), undefined);
     network.completed(fromPage(failing));
     network.failed(fromPage({ url: asset('font.woff'), error: 'net::ERR_CONNECTION_RESET', resourceType: 'font' }));
+    // An external stylesheet 404 with outside network allowed (the default) is recorded on screen too.
+    network.completed(
+      fromPage({ url: 'https://cdn.example.com/missing.css', statusCode: 404, resourceType: 'stylesheet' })
+    );
     assert.deepEqual(
       problems().map((problem) => [problem.kind, problem.message]),
       [
         ['asset-failed', 'site/missing.css (404)'],
         ['asset-failed', 'site/font.woff (net::ERR_CONNECTION_RESET)'],
+        ['asset-failed', 'https://cdn.example.com/missing.css (404)'],
       ]
     );
     assert.doesNotMatch(JSON.stringify(problems()), /127\.0\.0\.1/);

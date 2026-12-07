@@ -6,11 +6,15 @@ import { createRoot } from 'react-dom/client';
 import { JSDOM } from 'jsdom';
 
 import { useComposerAttachments } from './use-composer-attachments.ts';
+import { useComposerSubmission } from './use-composer-submission.ts';
+import { attachmentContextNotice } from './composer-attachments.ts';
+import { stashComposerAttachments, takeStashedComposerAttachments } from './composer-draft.ts';
 import { localFilesFromPaths, MIXDOG_ABSOLUTE_PATHS_MIME, MIXDOG_PROJECT_PATHS_MIME } from './file-drag.ts';
 import {
   MAX_COMPOSER_ATTACHMENTS,
   MAX_INLINE_FILE_BASE64_TOTAL,
   MAX_INLINE_FILE_BYTES,
+  MAX_INLINE_IMAGE_BASE64_TOTAL,
   MAX_INLINE_TEXT_TOTAL,
   MAX_OFFICE_FILE_BYTES,
   MAX_PDF_FILE_BYTES,
@@ -23,7 +27,7 @@ const previous = new Map(
     Object.getOwnPropertyDescriptor(globalThis, key),
   ])
 );
-Object.defineProperty(dom.window.navigator, 'userAgent', { value: 'Electron' });
+Object.defineProperty(dom.window.navigator, 'userAgent', { configurable: true, value: 'Electron' });
 dom.window.HTMLElement.prototype.attachEvent = () => {};
 dom.window.HTMLElement.prototype.detachEvent = () => {};
 Object.defineProperties(globalThis, {
@@ -55,31 +59,67 @@ after(() => {
 });
 
 /** One conversation's composer: its draft, textarea and drop target around the attachments hook. */
-function ComposerHarness({ initialDraft = '', hidden = false, expose }) {
+function ComposerHarness({ initialDraft = '', hidden = false, submit, showNotice, executeSlash, expose }) {
   const [draft, setDraft] = useState(initialDraft);
   const draftRef = useRef(draft);
   draftRef.current = draft;
   const textarea = useRef(null);
   const historyNavigation = useRef({ index: 2, seed: 'history' });
   const transitioningRef = useRef(false);
+  const composingRef = useRef(false);
+  const submittingRef = useRef(false);
+  const submissionRetryRef = useRef(null);
+  const mountedRef = useRef(true);
   const dropTargetRef = useRef(null);
+  const [, setSubmitting] = useState(false);
+  const [, setSubmissionRecoveryVersion] = useState(0);
+  const attachmentsApi = useComposerAttachments({
+    draftRef,
+    setDraft,
+    textarea,
+    historyNavigation,
+    transitioningRef,
+    projectScope: 'C:/Project/demo',
+    recoveryScope: 'attachment-fallback',
+    submissionRecoveryVersion: 0,
+    dropTargetRef,
+  });
+  const submission = useComposerSubmission({
+    turnBusy: false,
+    commandBusy: false,
+    recoveryScope: 'attachment-fallback',
+    textarea,
+    draftRef,
+    attachmentsRef: attachmentsApi.attachmentsRef,
+    pendingLoads: attachmentsApi.pendingLoads,
+    transitioningRef,
+    composingRef,
+    submittingRef,
+    submissionRetryRef,
+    mountedRef,
+    historyNavigation,
+    setDraft,
+    setSubmitting,
+    setSubmissionRecoveryVersion,
+    clearNotice() {},
+    showNotice: showNotice ?? (() => {}),
+    setAttachmentError: attachmentsApi.setAttachmentError,
+    removeAttachments: attachmentsApi.removeAttachments,
+    mergeRestoredAttachments: attachmentsApi.mergeRestoredAttachments,
+    restoredAttachments: attachmentsApi.restoredAttachments,
+    executeSlash: executeSlash ?? (async () => true),
+    rememberPrompt() {},
+    submit: submit ?? (async () => true),
+    abort: async () => ({}),
+  });
   expose({
     draft,
     draftRef,
     textarea,
     historyNavigation,
     transitioningRef,
-    ...useComposerAttachments({
-      draftRef,
-      setDraft,
-      textarea,
-      historyNavigation,
-      transitioningRef,
-      projectScope: 'C:/Project/demo',
-      recoveryScope: 'attachment-fallback',
-      submissionRecoveryVersion: 0,
-      dropTargetRef,
-    }),
+    ...attachmentsApi,
+    send: submission.send,
   });
   return React.createElement(
     'div',
@@ -99,7 +139,7 @@ function mountHost(t) {
   return { host, root };
 }
 
-async function mountComposer(t, { api = {}, draft: initialDraft = '' } = {}) {
+async function mountComposer(t, { api = {}, draft: initialDraft = '', submit, showNotice, executeSlash } = {}) {
   window.mixdogDesktop = api;
   let current;
   const { host, root } = mountHost(t);
@@ -107,6 +147,9 @@ async function mountComposer(t, { api = {}, draft: initialDraft = '' } = {}) {
     root.render(
       React.createElement(ComposerHarness, {
         initialDraft,
+        submit,
+        showNotice,
+        executeSlash,
         expose: (value) => {
           current = value;
         },
@@ -174,10 +217,7 @@ test('native file-item drops fall back without needing a Files transfer entry', 
   });
   assert.equal(harness.current.draft, `${path} `);
   assert.equal(harness.current.attachments.length, 0);
-  assert.match(
-    harness.current.attachmentError,
-    /pelican\.svg: this file type can't be attached\. Its path was added/
-  );
+  assert.match(harness.current.attachmentError, /pelican\.svg: this file type can't be attached\. Its path was added/);
 });
 
 test('native directories insert only their path without reading or attaching them', async (t) => {
@@ -372,10 +412,7 @@ test('oversized files on this computer go by their path, told as information and
     api: { folderPathForFile: (file) => `C:/large/${file.name}` },
   });
   await harness.attach(OVERSIZED_FILES);
-  assert.equal(
-    harness.current.draft,
-    'C:/large/large.png C:/large/large.pdf C:/large/large.docx C:/large/large.txt '
-  );
+  assert.equal(harness.current.draft, 'C:/large/large.png C:/large/large.pdf C:/large/large.docx C:/large/large.txt ');
   assert.equal(harness.current.attachments.length, 0);
   assert.equal(harness.current.attachmentError, '');
   for (const { name } of OVERSIZED_FILES) {
@@ -453,10 +490,7 @@ test('internal absolute drops preserve source paths even for files with identica
   await harness.drop(pathTransfer(paths));
   assert.equal(harness.current.draft, `${paths.join(' ')} `);
   assert.equal(harness.current.attachments.length, 0);
-  assert.match(
-    harness.current.attachmentError,
-    /pelican\.svg: this file type can't be attached\. Its path was added/
-  );
+  assert.match(harness.current.attachmentError, /pelican\.svg: this file type can't be attached\. Its path was added/);
 });
 
 test('project SVG drops retain their existing project mention behavior', async (t) => {
@@ -782,4 +816,659 @@ test('a transition during a slow read reports the dropped file', async (t) => {
   });
   assert.equal(harness.current.attachments.length, 0);
   assert.match(harness.current.attachmentError, /slow\.png: not attached/);
+});
+
+/** Zero-delay timers wait for the returned flush; the real setTimeout comes back after the test. */
+function holdZeroDelayTimers(t) {
+  const realSetTimeout = globalThis.setTimeout;
+  const heldTimers = [];
+  globalThis.setTimeout = (fn, delay = 0, ...args) => {
+    if (delay === 0) {
+      heldTimers.push(() => fn(...args));
+      return 0;
+    }
+    return realSetTimeout(fn, delay, ...args);
+  };
+  t.after(() => {
+    globalThis.setTimeout = realSetTimeout;
+  });
+  return () => {
+    while (heldTimers.length) heldTimers.shift()();
+  };
+}
+
+/** A phone browser composer: images resize on a stub canvas, and each original upload waits in `stageGates`. */
+function installPhoneBrowserImages(t) {
+  const originalUserAgent = Object.getOwnPropertyDescriptor(dom.window.navigator, 'userAgent');
+  const originalCreateElement = dom.window.document.createElement.bind(dom.window.document);
+  const previousImage = Object.getOwnPropertyDescriptor(globalThis, 'Image');
+  const previousUrl = Object.getOwnPropertyDescriptor(globalThis, 'URL');
+  Object.defineProperty(dom.window.navigator, 'userAgent', { configurable: true, value: 'Mozilla/5.0 Mobile' });
+  class TestImage {
+    naturalWidth = 4_000;
+    naturalHeight = 1_000;
+    set src(_value) {
+      queueMicrotask(() => this.onload?.());
+    }
+  }
+  dom.window.document.createElement = (tagName, options) => {
+    if (String(tagName).toLowerCase() !== 'canvas') return originalCreateElement(tagName, options);
+    return {
+      width: 0,
+      height: 0,
+      getContext: () => ({ drawImage() {} }),
+      toBlob(callback, mimeType) {
+        callback(new Blob(['resized'], { type: mimeType }));
+      },
+    };
+  };
+  Object.defineProperties(globalThis, {
+    Image: { configurable: true, value: TestImage },
+    URL: { configurable: true, value: { createObjectURL: () => 'blob:phone', revokeObjectURL() {} } },
+  });
+  t.after(() => {
+    dom.window.document.createElement = originalCreateElement;
+    if (originalUserAgent) Object.defineProperty(dom.window.navigator, 'userAgent', originalUserAgent);
+    if (previousImage) Object.defineProperty(globalThis, 'Image', previousImage);
+    else delete globalThis.Image;
+    if (previousUrl) Object.defineProperty(globalThis, 'URL', previousUrl);
+    else delete globalThis.URL;
+  });
+  const stageGates = [];
+  const invokeCapability = (request) => {
+    if (request.capability === 'stageAttachmentOriginal') {
+      const deferred = Promise.withResolvers();
+      stageGates.push(deferred);
+      return deferred.promise;
+    }
+    throw new Error(`unexpected capability: ${request.capability}`);
+  };
+  return { stageGates, invokeCapability };
+}
+
+test('multiple images process concurrently, show ready chips immediately, and preserve user order', async (t) => {
+  const resizeCalls = [];
+  const firstResize = Promise.withResolvers();
+  const harness = await mountComposer(t, {
+    api: {
+      invokeCapability: async (request) => {
+        if (request.capability !== 'resizeImage') return { value: {} };
+        const filename = request.args[0].filename;
+        resizeCalls.push(filename);
+        if (filename === 'first.png') {
+          await firstResize.promise;
+          return { value: { data: Buffer.from('first-resized').toString('base64'), mimeType: 'image/webp' } };
+        }
+        return { value: { data: Buffer.from('second-resized').toString('base64'), mimeType: 'image/webp' } };
+      },
+    },
+  });
+  let load;
+  await act(async () => {
+    load = harness.current.attachFiles([
+      new File(['one'], 'first.png', { type: 'image/png' }),
+      new File(['two'], 'second.png', { type: 'image/png' }),
+    ]);
+    await setImmediate();
+  });
+  assert.deepEqual(resizeCalls, ['first.png', 'second.png'], 'both resize calls are issued concurrently');
+  assert.deepEqual(
+    harness.current.attachments.map(({ name }) => name),
+    ['second.png'],
+    'second chip appears while first resize is still held'
+  );
+  await act(async () => {
+    firstResize.resolve();
+    await load;
+  });
+  assert.deepEqual(
+    harness.current.attachments.map(({ name }) => name),
+    ['first.png', 'second.png'],
+    'final chip order matches the order the user gave'
+  );
+});
+
+test('remote browser image chip appears while original upload is pending, sends with originalRef, and reports upload failures', async (t) => {
+  const ORIGINAL_REF = 'b'.repeat(64);
+  const { stageGates, invokeCapability } = installPhoneBrowserImages(t);
+  const submitted = [];
+  const harness = await mountComposer(t, {
+    api: { invokeCapability },
+    submit: async (content, options) => {
+      submitted.push({ content, options });
+      return true;
+    },
+  });
+
+  // 1. Chip appears immediately while original upload is pending; send waits and includes originalRef.
+  await harness.attach([new File(['original-1'], 'phone1.jpg', { type: 'image/jpeg' })]);
+  assert.equal(stageGates.length, 1);
+  assert.deepEqual(
+    harness.current.attachments.map(({ name }) => name),
+    ['phone1.jpg']
+  );
+  assert.equal(harness.current.attachments[0].originalRef, undefined);
+  assert.equal(harness.current.pendingLoads.current, 0);
+
+  let sending;
+  await act(async () => {
+    sending = harness.current.send();
+    await setImmediate();
+  });
+  assert.equal(submitted.length, 0, 'send waits until originalRef upload settles');
+  await act(async () => {
+    stageGates[0].resolve({ value: { originalRef: ORIGINAL_REF } });
+    await sending;
+  });
+  assert.equal(submitted.length, 1);
+  assert.equal(Object.values(submitted[0].options.pastedImages)[0].originalRef, ORIGINAL_REF);
+
+  // 2. A chip sitting in the composer gains its originalRef when the upload settles.
+  await harness.attach([new File(['original-2'], 'phone2.jpg', { type: 'image/jpeg' })]);
+  assert.equal(harness.current.attachments[0].originalRef, undefined);
+  await act(async () => {
+    stageGates[1].resolve({ value: { originalRef: ORIGINAL_REF } });
+    await setImmediate();
+  });
+  assert.equal(harness.current.attachments[0].originalRef, ORIGINAL_REF);
+
+  // 3. A failed original upload is reported instead of silently dropped, while keeping the resized chip.
+  await harness.attach([new File(['original-3'], 'phone3.jpg', { type: 'image/jpeg' })]);
+  await act(async () => {
+    stageGates[2].reject(new Error('relay refused original'));
+    await setImmediate();
+  });
+  assert.match(harness.current.attachmentError, /phone3\.jpg: relay refused original/);
+  assert.ok(harness.current.attachments.some((item) => item.name === 'phone3.jpg'));
+});
+
+test('a server window shows the first chip while the second file upload is still pending', async (t) => {
+  const secondEntered = Promise.withResolvers();
+  const secondAnswered = Promise.withResolvers();
+  const api = {
+    connection: { kind: 'ssh' },
+    serverUploadBegin: async (name) => ({ uploadId: name, chunkBytes: 64, inFlightChunks: 1 }),
+    serverUploadChunk: async (id, offset, bytes) => {
+      if (id === 'two.txt') {
+        secondEntered.resolve();
+        await secondAnswered.promise;
+      }
+      return { received: offset + bytes.length };
+    },
+    serverUploadCommit: async (id) => ({
+      absolutePath: `/srv/staging/${id}`,
+      name: id,
+      dir: false,
+      size: 3,
+      accessToken: 't',
+    }),
+    serverUploadAbort: async () => true,
+  };
+  const harness = await mountComposer(t, { api });
+  let load;
+  await act(async () => {
+    load = harness.current.attachFiles(twoTextFiles());
+    await secondEntered.promise;
+    await setImmediate();
+  });
+  assert.deepEqual(
+    harness.current.attachments.map(({ name }) => name),
+    ['one.txt'],
+    'first chip is already present while second upload is pending'
+  );
+  await act(async () => {
+    secondAnswered.resolve();
+    await load;
+  });
+  assert.deepEqual(
+    harness.current.attachments.map(({ name }) => name),
+    ['one.txt', 'two.txt']
+  );
+});
+
+test('PDF is read once, shows its chip while page count is pending, and raises the page-limit notice before sending', async (t) => {
+  const flushTimers = holdZeroDelayTimers(t);
+
+  const pdfBytes = '%PDF-1.7\n<< /Type /Pages /Count 40 >>\n';
+  const file = new File([pdfBytes], 'manual.pdf', { type: 'application/pdf' });
+  let arrayBufferCalls = 0;
+  let sliceCalls = 0;
+  const origArrayBuffer = file.arrayBuffer.bind(file);
+  const origSlice = file.slice.bind(file);
+  file.arrayBuffer = () => {
+    arrayBufferCalls += 1;
+    return origArrayBuffer();
+  };
+  file.slice = (...args) => {
+    sliceCalls += 1;
+    return origSlice(...args);
+  };
+
+  const events = [];
+  const harness = await mountComposer(t, {
+    showNotice: (message, tone) => events.push(['notice', tone, message]),
+    submit: async () => {
+      events.push(['submit']);
+      return true;
+    },
+  });
+
+  await harness.attach([file]);
+  assert.equal(arrayBufferCalls, 1, 'PDF is read exactly once');
+  assert.equal(sliceCalls, 0, 'PDF header is checked on the single read buffer');
+  assert.deepEqual(
+    harness.current.attachments.map(({ name, kind }) => ({ name, kind })),
+    [{ name: 'manual.pdf', kind: 'pdf' }],
+    'PDF chip is present while page count is still pending'
+  );
+  assert.equal(harness.current.attachments[0].pageCount, undefined);
+  assert.ok(harness.current.attachments[0].pendingPageCount);
+
+  // Sending while page count is still pending waits, raises the page-limit notice, then sends.
+  let sending;
+  await act(async () => {
+    sending = harness.current.send();
+    await setImmediate();
+  });
+  assert.deepEqual(events, [], 'send waits for pending PDF page count before submitting');
+  await act(async () => {
+    flushTimers();
+    await sending;
+  });
+  assert.equal(events.length, 2);
+  assert.equal(events[0][0], 'notice');
+  assert.equal(events[0][1], 'info');
+  assert.match(events[0][2], /about 40 pages/);
+  assert.equal(events[1][0], 'submit');
+
+  // When not sent immediately, the chip settles its pageCount so attachmentContextNotice fires.
+  const second = new File([pdfBytes], 'manual-2.pdf', { type: 'application/pdf' });
+  await harness.attach([second]);
+  assert.equal(harness.current.attachments[0].pageCount, undefined);
+  await act(async () => {
+    flushTimers();
+    await setImmediate();
+  });
+  assert.equal(harness.current.attachments[0].pageCount, 40);
+  assert.match(attachmentContextNotice(harness.current.attachments), /about 40 pages/);
+});
+
+test('remote browser image removed after Send while its original uploads is neither sent nor reported', async (t) => {
+  const { stageGates, invokeCapability } = installPhoneBrowserImages(t);
+  const submitted = [];
+  const harness = await mountComposer(t, {
+    draft: 'keep this text',
+    api: { invokeCapability },
+    submit: async (content, options) => {
+      submitted.push({ content, options });
+      return true;
+    },
+  });
+
+  // 1. Text + image: removing the chip after pressing Send omits the image and silences its upload failure.
+  await harness.attach([new File(['original-1'], 'removed.jpg', { type: 'image/jpeg' })]);
+  const [firstChip] = harness.current.attachments;
+  let sending;
+  await act(async () => {
+    sending = harness.current.send();
+    await setImmediate();
+  });
+  assert.equal(submitted.length, 0);
+  await act(async () => {
+    harness.current.removeAttachment(firstChip);
+    await sending;
+  });
+  await act(async () => {
+    stageGates[0].reject(new Error('relay refused removed image'));
+    await setImmediate();
+  });
+  assert.equal(submitted.length, 1);
+  assert.equal(submitted[0].content, 'keep this text', 'removed image is excluded from sent content');
+  assert.equal(submitted[0].options.pastedImages, undefined);
+  assert.equal(harness.current.attachmentError, '', 'failed upload for a removed chip is not reported');
+
+  // 2. Image-only draft: removing the only chip while Send waits cancels the send and reports nothing.
+  await harness.attach([new File(['original-2'], 'only.jpg', { type: 'image/jpeg' })]);
+  const [secondChip] = harness.current.attachments;
+  let sendingOnly;
+  await act(async () => {
+    sendingOnly = harness.current.send();
+    await setImmediate();
+  });
+  await act(async () => {
+    harness.current.removeAttachment(secondChip);
+    await sendingOnly;
+  });
+  await act(async () => {
+    stageGates[1].reject(new Error('relay refused only image'));
+    await setImmediate();
+  });
+  assert.equal(submitted.length, 1, 'removing the sole chip aborts the empty send');
+  assert.equal(harness.current.attachmentError, '');
+});
+
+test('with one slot left, a slow earlier file keeps the last slot over a faster later file', async (t) => {
+  const firstResize = Promise.withResolvers();
+  const harness = await mountComposer(t, {
+    api: {
+      folderPathForFile: (file) => `C:/shots/${file.name}`,
+      invokeCapability: async (request) => {
+        if (request.capability !== 'resizeImage') return { value: {} };
+        const filename = request.args[0].filename;
+        if (filename === 'first.png') await firstResize.promise;
+        return { value: { data: Buffer.from(filename).toString('base64'), mimeType: 'image/webp' } };
+      },
+    },
+  });
+  await act(async () => {
+    harness.current.replaceAttachments(
+      Array.from({ length: MAX_COMPOSER_ATTACHMENTS - 1 }, (_, index) => ({
+        id: index + 1,
+        name: `existing-${index + 1}.txt`,
+        kind: 'text',
+        mimeType: 'text/plain',
+        data: 'x',
+        token: '',
+      }))
+    );
+  });
+
+  let load;
+  await act(async () => {
+    load = harness.current.attachFiles([
+      new File(['one'], 'first.png', { type: 'image/png' }),
+      new File(['two'], 'second.png', { type: 'image/png' }),
+    ]);
+    await setImmediate();
+  });
+  assert.equal(
+    harness.current.attachments.length,
+    MAX_COMPOSER_ATTACHMENTS - 1,
+    'faster second file waits instead of stealing the final slot'
+  );
+  await act(async () => {
+    firstResize.resolve();
+    await load;
+  });
+  assert.equal(harness.current.attachments.length, MAX_COMPOSER_ATTACHMENTS);
+  assert.equal(harness.current.attachments.at(-1).name, 'first.png');
+  assert.ok(harness.current.draft.includes('C:/shots/second.png'), 'second file falls back to its path');
+});
+
+test('aborted SSH upload batch reports its unfinished files as dropped', async (t) => {
+  const server = stagingServer();
+  const harness = await mountComposer(t, { api: server.api });
+  let load;
+  await act(async () => {
+    load = harness.current.attachFiles(twoTextFiles());
+    await server.firstChunkEntered;
+  });
+  await act(async () => harness.current.resetAttachments());
+  await act(async () => {
+    server.answerFirstChunk();
+    await load;
+  });
+  assert.deepEqual(server.calls, abortedAtFirstChunk);
+  assert.equal(harness.current.attachments.length, 0);
+  assert.match(harness.current.attachmentError, /one\.txt, two\.txt: not attached/);
+});
+
+test('combined image and PDF/Office budgets refuse later files in user order even when an earlier file is slower', async (t) => {
+  // 1. Nine screenshots with a slow first one: the 9th is refused / sent by path.
+  const firstShotGate = Promise.withResolvers();
+  const shotHarness = await mountComposer(t, {
+    api: {
+      folderPathForFile: (file) => `C:/shots/${file.name}`,
+      invokeCapability: async (request) => {
+        if (request.capability !== 'resizeImage') return { value: {} };
+        const filename = request.args[0].filename;
+        if (filename === 'shot-1.png') await firstShotGate.promise;
+        return { value: { data: Buffer.from(filename).toString('base64'), mimeType: 'image/webp' } };
+      },
+    },
+  });
+  const nineShots = Array.from(
+    { length: MAX_COMPOSER_ATTACHMENTS + 1 },
+    (_, i) => new File([`img-${i + 1}`], `shot-${i + 1}.png`, { type: 'image/png' })
+  );
+  let shotsLoad;
+  await act(async () => {
+    shotsLoad = shotHarness.current.attachFiles(nineShots);
+    await setImmediate();
+  });
+  await act(async () => {
+    firstShotGate.resolve();
+    await shotsLoad;
+  });
+  assert.deepEqual(
+    shotHarness.current.attachments.map(({ name }) => name),
+    Array.from({ length: MAX_COMPOSER_ATTACHMENTS }, (_, i) => `shot-${i + 1}.png`)
+  );
+  assert.ok(shotHarness.current.draft.includes('C:/shots/shot-9.png'));
+
+  // 2. Combined image base64 budget: 3 images of 12M each (budget 30M) with slow first -> 3rd goes by path.
+  const firstBigImgGate = Promise.withResolvers();
+  const bigImagePayload = 'A'.repeat(Math.floor(MAX_INLINE_IMAGE_BASE64_TOTAL * 0.4));
+  const imgHarness = await mountComposer(t, {
+    api: {
+      folderPathForFile: (file) => `C:/imgs/${file.name}`,
+      invokeCapability: async (request) => {
+        if (request.capability !== 'resizeImage') return { value: {} };
+        const filename = request.args[0].filename;
+        if (filename === 'img-1.png') await firstBigImgGate.promise;
+        return { value: { data: bigImagePayload, mimeType: 'image/webp' } };
+      },
+    },
+  });
+  let imgLoad;
+  await act(async () => {
+    imgLoad = imgHarness.current.attachFiles([
+      new File(['1'], 'img-1.png', { type: 'image/png' }),
+      new File(['2'], 'img-2.png', { type: 'image/png' }),
+      new File(['3'], 'img-3.png', { type: 'image/png' }),
+    ]);
+    await setImmediate();
+  });
+  await act(async () => {
+    firstBigImgGate.resolve();
+    await imgLoad;
+  });
+  assert.deepEqual(
+    imgHarness.current.attachments.map(({ name }) => name),
+    ['img-1.png', 'img-2.png']
+  );
+  assert.ok(imgHarness.current.draft.includes('C:/imgs/img-3.png'));
+
+  // 3. Combined PDF/Office budget: 2 PDFs whose combined base64 exceeds 28M, first delayed -> 2nd goes by path.
+  const pdfRawBytes = Math.ceil((MAX_INLINE_FILE_BASE64_TOTAL * 0.55 * 3) / 4);
+  const makePdfBytes = () => {
+    const buf = new Uint8Array(pdfRawBytes);
+    buf.set([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x37]);
+    return buf;
+  };
+  const slowPdf = new File([makePdfBytes()], 'doc-1.pdf', { type: 'application/pdf' });
+  const fastPdf = new File([makePdfBytes()], 'doc-2.pdf', { type: 'application/pdf' });
+  const slowPdfGate = Promise.withResolvers();
+  const origSlowBuf = slowPdf.arrayBuffer.bind(slowPdf);
+  slowPdf.arrayBuffer = async () => {
+    await slowPdfGate.promise;
+    return origSlowBuf();
+  };
+  const pdfHarness = await mountComposer(t, {
+    api: { folderPathForFile: (file) => `C:/docs/${file.name}` },
+  });
+  let pdfLoad;
+  await act(async () => {
+    pdfLoad = pdfHarness.current.attachFiles([slowPdf, fastPdf]);
+    await setImmediate();
+  });
+  assert.equal(pdfHarness.current.attachments.length, 0, 'second PDF waits because combined PDF budget fits only one');
+  await act(async () => {
+    slowPdfGate.resolve();
+    await pdfLoad;
+  });
+  assert.deepEqual(
+    pdfHarness.current.attachments.map(({ name }) => name),
+    ['doc-1.pdf']
+  );
+  assert.ok(pdfHarness.current.draft.includes('C:/docs/doc-2.pdf'));
+});
+
+test('a PDF parked across a tab switch finishes counting and raises the over-limit notice on return', async (t) => {
+  const flushTimers = holdZeroDelayTimers(t);
+
+  const file = new File(['%PDF-1.7\n<< /Type /Pages /Count 40 >>\n'], 'parked.pdf', { type: 'application/pdf' });
+  const harness = await mountComposer(t);
+
+  await harness.attach([file]);
+  assert.equal(harness.current.attachments[0].pageCount, undefined);
+
+  // Switch away to another tab while the PDF page count is still pending.
+  await act(async () => {
+    stashComposerAttachments('tab-a', harness.current.attachmentsRef.current);
+    harness.current.resetAttachments();
+    harness.current.replaceAttachments([]);
+  });
+  assert.equal(harness.current.attachments.length, 0);
+
+  // Page count finishes while the chip is parked on tab-a.
+  await act(async () => {
+    flushTimers();
+    await setImmediate();
+  });
+
+  // Switch back to tab-a: the restored chip receives its real count and notice.
+  await act(async () => {
+    const parked = takeStashedComposerAttachments('tab-a');
+    harness.current.resetAttachments();
+    harness.current.replaceAttachments(parked);
+    await setImmediate();
+  });
+  assert.equal(harness.current.attachments[0].pageCount, 40);
+  assert.match(attachmentContextNotice(harness.current.attachments), /about 40 pages/);
+});
+
+test('an abandoned failed SSH upload is reported once, not twice', async (t) => {
+  // 1. Transition happens before the upload fails: reported once as dropped, not also as upload failed.
+  const firstChunkGate = Promise.withResolvers();
+  const firstChunkEntered = Promise.withResolvers();
+  const harness1 = await mountComposer(t, {
+    api: {
+      connection: { kind: 'ssh' },
+      serverUploadBegin: async (name) => ({ uploadId: name, chunkBytes: 64, inFlightChunks: 1 }),
+      serverUploadChunk: async () => {
+        firstChunkEntered.resolve();
+        await firstChunkGate.promise;
+        throw new Error('disk full');
+      },
+      serverUploadCommit: async () => {
+        throw new Error('must not commit');
+      },
+      serverUploadAbort: async () => true,
+    },
+  });
+  let load1;
+  await act(async () => {
+    load1 = harness1.current.attachFiles([new File(['one'], 'one.txt', { type: 'text/plain' })]);
+    await firstChunkEntered.promise;
+  });
+  harness1.current.transitioningRef.current = true;
+  await act(async () => {
+    firstChunkGate.resolve();
+    await load1;
+  });
+  const lines1 = harness1.current.attachmentError.split('\n').filter(Boolean);
+  assert.equal(lines1.length, 1, `expected one error line, got: ${harness1.current.attachmentError}`);
+  assert.match(lines1[0], /one\.txt: not attached/);
+
+  // 2. First file fails before transition, second is in flight when transition happens: each reported once.
+  const secondEntered = Promise.withResolvers();
+  const secondGate = Promise.withResolvers();
+  const harness2 = await mountComposer(t, {
+    api: {
+      connection: { kind: 'ssh' },
+      serverUploadBegin: async (name) => ({ uploadId: name, chunkBytes: 64, inFlightChunks: 1 }),
+      serverUploadChunk: async (id, offset, bytes) => {
+        if (id === 'one.txt') throw new Error('disk full');
+        secondEntered.resolve();
+        await secondGate.promise;
+        return { received: offset + bytes.length };
+      },
+      serverUploadCommit: async (id) => ({
+        absolutePath: `/srv/staging/${id}`,
+        name: id,
+        dir: false,
+        size: 3,
+        accessToken: 't',
+      }),
+      serverUploadAbort: async () => true,
+    },
+  });
+  let load2;
+  await act(async () => {
+    load2 = harness2.current.attachFiles(twoTextFiles());
+    await secondEntered.promise;
+  });
+  harness2.current.transitioningRef.current = true;
+  await act(async () => {
+    secondGate.resolve();
+    await load2;
+  });
+  const lines2 = harness2.current.attachmentError.split('\n').filter(Boolean);
+  assert.equal(lines2.length, 2, `expected one error per file, got: ${harness2.current.attachmentError}`);
+  assert.match(lines2[0], /one\.txt: the upload to the server failed: disk full/);
+  assert.match(lines2[1], /two\.txt: not attached/);
+  assert.doesNotMatch(lines2[1], /one\.txt/, 'already-failed upload is not reported a second time as dropped');
+});
+
+test('a refused slash command restores a still-counting PDF chip with its real page count', async (t) => {
+  const flushTimers = holdZeroDelayTimers(t);
+
+  // 1. Slash command refuses before the PDF count finishes: restored chip finishes with 40 pages.
+  const harness1 = await mountComposer(t, {
+    draft: '/compact',
+    executeSlash: async () => false,
+  });
+  await harness1.attach([
+    new File(['%PDF-1.7\n<< /Type /Pages /Count 40 >>\n'], 'slash-after.pdf', { type: 'application/pdf' }),
+  ]);
+  assert.equal(harness1.current.attachments[0].pageCount, undefined);
+  await act(async () => {
+    await harness1.current.send();
+  });
+  assert.equal(harness1.current.attachments.length, 1);
+  await act(async () => {
+    flushTimers();
+    await setImmediate();
+  });
+  assert.equal(harness1.current.attachments[0].pageCount, 40);
+  assert.match(attachmentContextNotice(harness1.current.attachments), /about 40 pages/);
+
+  // 2. PDF count finishes while executeSlash is in flight, then slash refuses: restored chip still gets 40 pages.
+  const slashGate = Promise.withResolvers();
+  const harness2 = await mountComposer(t, {
+    draft: '/compact',
+    executeSlash: () => slashGate.promise,
+  });
+  await harness2.attach([
+    new File(['%PDF-1.7\n<< /Type /Pages /Count 40 >>\n'], 'slash-during.pdf', { type: 'application/pdf' }),
+  ]);
+  let sending;
+  await act(async () => {
+    sending = harness2.current.send();
+    await setImmediate();
+  });
+  assert.equal(harness2.current.attachments.length, 0);
+  await act(async () => {
+    flushTimers();
+    await setImmediate();
+  });
+  await act(async () => {
+    slashGate.resolve(false);
+    await sending;
+    await setImmediate();
+  });
+  assert.equal(harness2.current.attachments.length, 1);
+  assert.equal(harness2.current.attachments[0].pageCount, 40);
+  assert.match(attachmentContextNotice(harness2.current.attachments), /about 40 pages/);
 });

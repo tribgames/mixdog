@@ -28,6 +28,7 @@ export function ModelRouteEditor({
   catalogRefreshing = false,
   catalogError = '',
   providerSetupError = '',
+  ignoreSavedEffort = false,
   labelForModel,
   providerNames,
   providerLabel = false,
@@ -59,6 +60,8 @@ export function ModelRouteEditor({
   catalogRefreshing?: boolean;
   catalogError?: string;
   providerSetupError?: string;
+  /** Ignore the catalog row's Main `savedEffort` when displaying or checking defaults (Web Search). */
+  ignoreSavedEffort?: boolean;
   labelForModel?: (model: DesktopModelOption) => string;
   onChange(selection: DesktopModelSelection): unknown;
   onOpenProviders?: () => void;
@@ -66,9 +69,12 @@ export function ModelRouteEditor({
   const provider = String(value.provider || '');
   const model = String(value.model || '');
   const selected = models.find((option) => option.provider === provider && option.model === model);
-  const effort = selected?.effortOptions.some((option) => option.value === value.effort)
-    ? String(value.effort)
-    : preferredModelEffort(selected) || '';
+  const hasEffectiveEffort = 'effectiveEffort' in value;
+  const explicitEffort = String(value.effort || value.modelParameters?.thinkingLevel || '');
+  const routeEffort = String(hasEffectiveEffort ? value.effectiveEffort || '' : explicitEffort);
+  const unofferedEffort = hasEffectiveEffort ? '' : preferredModelEffort(selected, { includeSaved: false }) || '';
+  const effort = selected?.effortOptions.some((option) => option.value === routeEffort) ? routeEffort : unofferedEffort;
+  const effortExplicit = Boolean(selected?.effortOptions.some((option) => option.value === explicitEffort));
   const preferred = preferredModelParameters(selected, value.modelParameters || {});
   // For an already selected Fast slot, absence of a tier means ordinary Fast.
   // Catalog preferences seed a new model choice; they aren't the saved slot.
@@ -95,18 +101,23 @@ export function ModelRouteEditor({
     patch: Partial<DesktopModelSelection> = {}
   ): DesktopModelSelection => {
     const sameModel = option === selected;
-    const nextEffort = patch.effort ?? (sameModel ? effort : preferredModelEffort(option) || '');
+    // The effort the user saved for this model is their choice and travels with the pick; a resolved default does not.
+    const savedPick =
+      !ignoreSavedEffort &&
+      option.savedEffort &&
+      option.effortOptions.some((entry) => entry.value === option.savedEffort)
+        ? option.savedEffort
+        : '';
+    const nextEffort = patch.effort ?? (sameModel ? String(value.effort || '') : savedPick);
+    const effectiveNextEffort = nextEffort || preferredModelEffort(option, { includeSaved: false }) || '';
     const nextParameters = patch.modelParameters ?? preferredModelParameters(option, sameModel ? modelParameters : {});
     const requestedFast = patch.fast ?? (sameModel ? fast : option.fastPreferred);
-    const nextFast = modelFastAvailable(option, nextEffort, nextParameters) && requestedFast === true;
+    const nextFast = modelFastAvailable(option, effectiveNextEffort, nextParameters) && requestedFast === true;
     const nextContextPercent = patch.contextPercent ?? (sameModel ? value.contextPercent : undefined);
     // An exact window follows its own patch; a percent patch clears it.
     const keptContextTokens = sameModel ? value.contextTokens : undefined;
     const nextContextTokens = patch.contextPercent ? patch.contextTokens : keptContextTokens;
-    const nextEffortAuto = pickEffortAuto(
-      patch.effortAuto,
-      sameModel ? routeEffortAuto : option.savedEffortAuto
-    );
+    const nextEffortAuto = pickEffortAuto(patch.effortAuto, sameModel ? routeEffortAuto : option.savedEffortAuto);
     return {
       provider: option.provider,
       model: option.model,
@@ -155,6 +166,7 @@ export function ModelRouteEditor({
       triggerModel={triggerModel}
       triggerProvider={triggerProvider}
       effort={effort}
+      effortExplicit={effortExplicit}
       effortOptions={selected?.effortOptions || []}
       fast={fast}
       fastVisible={selected?.fastCapable === true}

@@ -25,6 +25,15 @@ registerHooks({
 });
 const { createBrowserScreenshotService } = await import('./screenshot.ts');
 const { FULL_PAGE_LAYOUT_PREPARE, FULL_PAGE_LAYOUT_RESTORE } = await import('./screenshot-policy.ts');
+const { parseEncodedImageDimensions } = await import('../capture-image-worker.ts');
+
+const isJpegBytes = (buf) =>
+  Buffer.isBuffer(buf) &&
+  buf.length >= 6 &&
+  buf[0] === 0xff &&
+  buf[1] === 0xd8 &&
+  buf[buf.length - 2] === 0xff &&
+  buf[buf.length - 1] === 0xd9;
 
 const bytes = Buffer.from([255, 216, 1, 2, 255, 217]);
 const image = {
@@ -229,12 +238,17 @@ test('screenshot fallback preserves foreground and background preferences and ac
             },
           }
     );
-    assert.deepEqual((await f.service.capture(f.guest, background)).bytes, bytes);
+    const shot = await f.service.capture(f.guest, background);
+    assert.ok(isJpegBytes(shot.bytes));
+    if (background) assert.deepEqual(shot.bytes, bytes);
+    else assert.deepEqual(parseEncodedImageDimensions(shot.bytes), { width: 800, height: 600 });
     assert.deepEqual(f.calls, background ? ['native', 'CDP'] : ['CDP', 'native']);
   }
   for (const data of ['', Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]).toString('base64')]) {
     const invalid = fixture({ cdpCapture: () => ({ data }) });
-    assert.deepEqual((await invalid.service.capture(invalid.guest, false)).bytes, bytes);
+    const shot = await invalid.service.capture(invalid.guest, false);
+    assert.ok(isJpegBytes(shot.bytes));
+    assert.deepEqual(parseEncodedImageDimensions(shot.bytes), { width: 800, height: 600 });
     assert.deepEqual(invalid.calls, ['CDP', 'native']);
   }
 });
@@ -302,7 +316,8 @@ test('a background full-page screenshot stitches viewport pixels without resizin
     cdpCapture: () => assert.fail('a full-size CDP bitmap can still contain blank offscreen pixels'),
   });
   const result = await f.service.capture(f.guest, true, { fullPage: true });
-  assert.deepEqual(result.bytes, bytes);
+  assert.ok(isJpegBytes(result.bytes));
+  assert.deepEqual(parseEncodedImageDimensions(result.bytes), { width: 2000, height: 1500 });
   assert.deepEqual([result.width, result.height], [2000, 1500]);
   assert.deepEqual(f.calls, ['prepare', ...Array(9).fill('native'), 'restore']);
   assert.deepEqual(f.size(), [320, 240]);
