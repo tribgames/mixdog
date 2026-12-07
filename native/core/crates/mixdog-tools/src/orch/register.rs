@@ -64,8 +64,8 @@ pub struct Services {
     /// Mints unique request ids (`secret_<uuid>`).
     pub ids: Arc<dyn Fn() -> String + Send + Sync>,
     pub host: Arc<dyn HostCommands>,
-    /// The pending UI waits (new-tab page ids, terminal claims); the same instance is the
-    /// domain service that receives `ui/newTab/created` and `ui/terminalRun/claimed`.
+    /// The pending UI waits (new-tab page ids); the same instance is the
+    /// domain service that receives `ui/newTab/created`.
     pub pending: crate::desktop::pending::PendingWaits,
     pub terminals: Arc<dyn TerminalPort>,
     pub command_policy: Arc<dyn CommandPolicy>,

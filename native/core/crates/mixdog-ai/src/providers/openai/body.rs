@@ -30,7 +30,6 @@ use super::profile::build_body;
 use crate::providers::compat::schema::report_exclusion;
 
 const DEFAULT_INSTRUCTIONS: &str = "You are a helpful assistant.";
-const DEFAULT_EFFORT: &str = "medium";
 const DEFAULT_VERBOSITY: &str = "low";
 
 /// The request body plus the facts later stages read.
@@ -103,7 +102,7 @@ pub(super) fn build_with_tool_outputs(
         parallel_tool_calls: ParallelToolCalls::Always,
         reasoning: caps.reasoning.then(|| ReasoningSpec {
             summary: caps.reasoning_summaries,
-            default_effort: Some(DEFAULT_EFFORT.to_owned()),
+            default_effort: Some(crate::effort::DEFAULT_EFFORT.to_owned()),
             effort_aliases: vec![("ultra".to_owned(), "max".to_owned())],
         }),
         store: config.store,

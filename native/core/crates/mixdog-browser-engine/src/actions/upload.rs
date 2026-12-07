@@ -4,13 +4,13 @@
 
 use std::fmt;
 
-use mixdog_app_protocol::v2::browser_engine::BrowserPendingFileChooser;
-use mixdog_app_protocol::v2::browser_engine::BrowserUploadReceiver;
-use mixdog_app_protocol::v2::browser_engine::BrowserUploadRoute;
-use mixdog_app_protocol::v2::browser_engine::HostBrowserUploadParams;
-use mixdog_app_protocol::v2::browser_engine::HostBrowserUploadReceiverParams;
-use mixdog_app_protocol::v2::browser_engine::PageFacts;
-use mixdog_app_protocol::v2::browser_engine::Precondition;
+use mixdog_app_protocol_host::v2::browser_engine::BrowserPendingFileChooser;
+use mixdog_app_protocol_host::v2::browser_engine::BrowserUploadReceiver;
+use mixdog_app_protocol_host::v2::browser_engine::BrowserUploadRoute;
+use mixdog_app_protocol_host::v2::browser_engine::HostBrowserUploadParams;
+use mixdog_app_protocol_host::v2::browser_engine::HostBrowserUploadReceiverParams;
+use mixdog_app_protocol_host::v2::browser_engine::PageFacts;
+use mixdog_app_protocol_host::v2::browser_engine::Precondition;
 use mixdog_rt::CancellationToken;
 use serde::Deserialize;
 
@@ -243,6 +243,12 @@ pub async fn upload_files(
             expect.snapshot_id = Some(target.snapshot_id.to_owned());
             let ref_target = RefTarget { page_id: target.page_id, snapshot_id: target.snapshot_id, ref_id, expect: Some(&expect) };
             let read = probe(host, &ref_target, cancel).await?;
+            if let Some(expected_key) = approved.and_then(|binding| binding.element_keys.first()).map(String::as_str).filter(|key| !key.is_empty()) {
+                let live_key = crate::approval::inspect::read_ref_node_identity(host, &ref_target, cancel).await;
+                if live_key.as_deref() != Some(expected_key) {
+                    return Err(UploadError::Failed(crate::approval::classify::ApprovalError::TargetChanged.to_string()));
+                }
+            }
             (choose_route(true, read.file_input), approved_key.to_owned())
         }
     };
@@ -342,6 +348,10 @@ mod tests {
             command_hash: "h".into(),
             files: vec![BoundFile { path: A.into(), size: 1, mtime: None, realpath: A.into() }],
             receiver_key: key.into(),
+            element_keys: Vec::new(),
+            payment: false,
+            unattended: false,
+            sends: false,
         }
     }
 

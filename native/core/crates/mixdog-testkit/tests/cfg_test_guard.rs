@@ -15,6 +15,68 @@ const LIBRARIES: &[&str] = &["mixdog-core", "mixdog-core-session"];
 /// `(file under the crates dir, the item the predicate is on, why it may stay bare)`.
 const ALLOWED: &[(&str, &str, &str)] = &[
     (
+        "mixdog-core-session/src/session/undo.rs",
+        "Err(DriveFailure::InjectedCrash(err)) => Err(err),",
+        "the crash points the inline undo tests alone arm: under `test-support` nothing arms them",
+    ),
+    (
+        "mixdog-core-session/src/session/undo.rs",
+        "pub(crate) const UNDO_PENDING_CODE",
+        "a reader of the inline undo tests alone: under `test-support` it would be unused",
+    ),
+    (
+        "mixdog-core-session/src/session/undo.rs",
+        "pub(crate) enum UndoCrashPoint {",
+        "the crash points the inline undo tests alone arm: under `test-support` nothing arms them",
+    ),
+    (
+        "mixdog-core-session/src/session/undo.rs",
+        "mod crash_hooks {",
+        "the crash points the inline undo tests alone arm: under `test-support` nothing arms them",
+    ),
+    (
+        "mixdog-core-session/src/session/undo.rs",
+        "pub(crate) fn arm_undo_crash(",
+        "the crash points the inline undo tests alone arm: under `test-support` nothing arms them",
+    ),
+    (
+        "mixdog-core-session/src/session/undo.rs",
+        "pub(crate) fn clear_undo_crash(",
+        "the crash points the inline undo tests alone arm: under `test-support` nothing arms them",
+    ),
+    ("mixdog-core-session/src/session/undo.rs", "fn check_crash(", "the crash points the inline undo tests alone arm: under `test-support` nothing arms them"),
+    (
+        "mixdog-core-session/src/session/undo.rs",
+        "pub(super) fn abandon_reason_for_refusals_for_test(",
+        "a reader of the inline undo tests alone: under `test-support` it would be unused",
+    ),
+    (
+        "mixdog-core-session/src/session/undo.rs",
+        "pub(super) fn attention_for_error_for_test(",
+        "a reader of the inline undo tests alone: under `test-support` it would be unused",
+    ),
+    (
+        "mixdog-core-session/src/session/undo.rs",
+        "InjectedCrash(CoreError),",
+        "the crash points the inline undo tests alone arm: under `test-support` nothing arms them",
+    ),
+    (
+        "mixdog-core-session/src/session/undo.rs",
+        "if let Err(err) = check_crash(",
+        "the crash points the inline undo tests alone arm: under `test-support` nothing arms them",
+    ),
+    (
+        "mixdog-core-session/src/session/undo.rs",
+        "let _ = ($thread_id, $op_id);",
+        "the crash points the inline undo tests alone arm: under `test-support` nothing arms them",
+    ),
+    (
+        "mixdog-core-session/src/session/run.rs",
+        "pub(crate) async fn finish_steer_attempt_for_test(",
+        "a driver of the inline steer tests alone: under `test-support` it would be unused",
+    ),
+    ("mixdog-core/src/run_host/factory/outside.rs", "fn told<'a>(", "a reader of the inline handoff tests alone: under `test-support` it would be unused"),
+    (
         "mixdog-core-session/src/session/store.rs",
         "pub(super) fn shape_now(",
         "a reader of the inline sensitive_carry tests alone: under `test-support` it would be unused",

@@ -602,9 +602,9 @@ fn tool_row(item: &Value, meta: Opt, name: &str, args: Option<Value>, output: Op
     if let raw @ Some(Value::String(_)) = fld(run, "rawResult") {
         put(&mut row, "rawResult", raw);
     }
-    // A cancel/crash body is not a red failure (restore.mjs): it shows the Cancelled tone.
-    let cancelled = tool_result_terminal_status(&result) == "cancelled";
-    let (is_call_error, is_exit_error) = if cancelled {
+    // A cancel/crash body is not a red failure (restore.mjs): it shows its own non-error tone.
+    let non_error_terminal = matches!(tool_result_terminal_status(&result), "cancelled" | "outcome-unknown");
+    let (is_call_error, is_exit_error) = if non_error_terminal {
         (false, false)
     } else {
         let errored = failed || stopped || fld(ext, "isError") == Some(&Value::Bool(true)) || fld(run, "isError") == Some(&Value::Bool(true));
@@ -1721,6 +1721,42 @@ mod tests {
         assert_eq!(cards[0]["name"], "__aggregate__");
         assert_eq!(cards[0]["headerFinalized"], true);
         assert!(cards[0]["result"].is_string());
+    }
+
+    #[test]
+    fn a_recovered_outcome_unknown_call_is_not_an_error_or_completed_count() {
+        let body = "[status: outcome-unknown]\nNo result was saved before the restart. Changes may already have taken effect.";
+        let recovered_shell = json!({
+            "type": "toolCall", "id": "s1", "name": "shell", "input": { "command": "echo once >> a.txt" },
+            "output": body, "run": { "callId": "c1", "isError": true }, "meta": { "status": "failed", "at": 100 }
+        });
+        let row = row_of(&recovered_shell).unwrap().value;
+        assert_eq!(
+            (row["isError"].clone(), row["errorCount"].clone(), row["callErrorCount"].clone(), row["exitErrorCount"].clone()),
+            (json!(false), json!(0), json!(0), json!(0))
+        );
+        let model = mixdog_view_model::card_model::derive_tool_card_model(&row, &mixdog_view_model::card_model::card_input::CardOptions::default());
+        assert_eq!(model["terminalStatus"], json!("outcome-unknown"));
+        assert_eq!(model["detailLine"], json!("Interrupted"));
+        let tone = mixdog_view_model::card_model::derive_tool_outcome_tone(&mixdog_view_model::card_model::terminal_status::OutcomeToneInput {
+            terminal_status: model["terminalStatus"].as_str().unwrap_or_default(),
+            ..Default::default()
+        });
+        assert_eq!(tone, "warning");
+
+        let ok_read = json!({
+            "type": "toolCall", "id": "r1", "name": "read", "input": { "path": "a.txt" },
+            "output": "line 1", "run": { "callId": "c2" }, "meta": { "status": "completed", "at": 101 }
+        });
+        let recovered_read = json!({
+            "type": "toolCall", "id": "r2", "name": "read", "input": { "path": "b.txt" },
+            "output": body, "run": { "callId": "c3", "isError": true }, "meta": { "status": "failed", "at": 102 }
+        });
+        let rows = merged(&[ok_read, recovered_read]);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["name"], "__aggregate__");
+        assert_eq!(rows[0]["result"], "1 Ok · 1 Interrupted");
+        assert_eq!((rows[0]["isError"].clone(), rows[0]["errorCount"].clone(), rows[0]["unknownCount"].clone()), (json!(false), json!(0), json!(1)));
     }
 
     #[test]

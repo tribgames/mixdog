@@ -65,7 +65,7 @@ fn has_word(text: &str, word: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use mixdog_app_protocol::v2::browser_engine::BrowserSnapshotElement;
+    use mixdog_app_protocol_host::v2::browser_engine::BrowserSnapshotElement;
 
     use super::super::ref_set::tests::element;
     use super::super::ref_set::tests::payload;

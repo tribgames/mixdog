@@ -342,20 +342,41 @@ pub fn filter_model_edit_tool_names(names: &[String], model: &str) -> Vec<String
 }
 
 /// `bindEditDialectDescription`: a static description names both edit dialects with one token; the
-/// session reads the one dialect its model can call. `None` for a description without the token.
-pub fn bind_edit_dialect(description: &str, model: &str) -> Option<String> {
+/// session reads the one dialect its model can call. A session that does not hold that tool (`held`)
+/// reads no clause naming it: each is left out from the `; ` before it. `None` for a description
+/// without the token.
+pub fn bind_edit_dialect(description: &str, model: &str, held: bool) -> Option<String> {
     const TOKEN: &str = "edit/apply_patch";
-    description.contains(TOKEN).then(|| description.replace(TOKEN, model_edit_tool_name(model)))
+    if !description.contains(TOKEN) {
+        return None;
+    }
+    if held {
+        return Some(description.replace(TOKEN, model_edit_tool_name(model)));
+    }
+    let mut text = description.to_owned();
+    while let Some(at) = text.find(TOKEN) {
+        let start = text[..at].rfind("; ").unwrap_or(at);
+        text.replace_range(start..at + TOKEN.len(), "");
+    }
+    Some(text)
+}
+
+/// Whether `session` holds the edit tool `model` calls (in its tools or a deferred catalog), not denied.
+pub fn holds_edit_tool(session: &Map<String, Value>, model: &str) -> bool {
+    let selected = model_edit_tool_name(model);
+    let named = |item: &Value| item.as_str().or_else(|| item.get("name").and_then(Value::as_str)).is_some_and(|name| name.eq_ignore_ascii_case(selected));
+    let in_list = |key: &str| session.get(key).and_then(Value::as_array).is_some_and(|items| items.iter().any(named));
+    !in_list("disallowedTools") && ["tools", "deferredToolCatalog", "deferredLateToolCatalog"].into_iter().any(in_list)
 }
 
 /// `filterModelEditTools`: every non-edit tool and only the edit dialect the model can call, the
-/// dialect token in static descriptions rewritten to it.
-pub fn filter_model_edit_tools(tools: &[Value], model: &str) -> Vec<Value> {
+/// dialect token in static descriptions rewritten to it (`held`: the session holds that tool).
+pub fn filter_model_edit_tools(tools: &[Value], model: &str, held: bool) -> Vec<Value> {
     let selected = model_edit_tool_name(model);
     tools
         .iter()
         .filter(|t| keeps_edit_tool(&t.get("name").map_or_else(String::new, lower), selected))
-        .map(|tool| match tool.get("description").and_then(Value::as_str).and_then(|description| bind_edit_dialect(description, model)) {
+        .map(|tool| match tool.get("description").and_then(Value::as_str).and_then(|description| bind_edit_dialect(description, model, held)) {
             Some(description) => {
                 let mut next = tool.clone();
                 next["description"] = Value::String(description);
@@ -582,7 +603,9 @@ impl ToolSurface<'_> {
             .collect();
         let mut denied = disallowed_of(session);
         denied.extend(options.disallowed.iter().cloned());
-        let candidates = filter_disallowed_tools(&filter_model_edit_tools(&candidates, &model), &denied);
+        let candidates = filter_disallowed_tools(&candidates, &denied);
+        let held = candidates.iter().any(|tool| tool_name(tool).eq_ignore_ascii_case(model_edit_tool_name(&model)));
+        let candidates = filter_model_edit_tools(&candidates, &model, held);
         let mut seen = HashSet::new();
         let by_name = candidates.into_iter().filter(|tool| {
             let name = tool_name(tool);
@@ -1403,7 +1426,7 @@ mod tests {
             assert!(names(&session).contains(&"web_search".to_owned()), "{provider}");
             // The gate closes mid-session: denied at dispatch, the definitions untouched.
             let sent = tools_of(&session).iter().map(Value::to_string).collect::<Vec<_>>().join("\n");
-            let moved = stage_tool_availability(session.as_object_mut().expect("object"), &["web_search".to_owned()], &[], 1).expect("the gate closed");
+            let moved = stage_tool_availability(session.as_object_mut().expect("object"), &["web_search".to_owned()], &[], &[], 1).expect("the gate closed");
             assert_eq!(moved.removed, ["web_search"], "{provider}");
             assert!(session["disallowedTools"].to_string().contains("web_search"));
             assert_eq!(tools_of(&session).iter().map(Value::to_string).collect::<Vec<_>>().join("\n"), sent, "{provider}: no edit of a live epoch");
@@ -1411,10 +1434,73 @@ mod tests {
             surface.apply(&mut session, "lead", &[], &ApplyOptions::default());
             assert!(!names(&session).contains(&"web_search".to_owned()), "{provider}: removed at the boundary");
             // The gate opens: the definition joins the late catalog, and a later boundary installs it again.
-            let reopened = stage_tool_availability(session.as_object_mut().expect("object"), &[], &[tool("web_search")], 2).expect("the gate opened");
+            let reopened = stage_tool_availability(session.as_object_mut().expect("object"), &[], &[], &[tool("web_search")], 2).expect("the gate opened");
             assert_eq!(reopened.added, ["web_search"], "{provider}");
             surface.apply(&mut session, "lead", &[], &ApplyOptions::default());
             assert!(names(&session).contains(&"web_search".to_owned()), "{provider}: back at a later boundary");
         }
+    }
+
+    /// Cause C regression (`deferred_select`): when `mcpStatus` reports `scopeOpen: false`, disconnected
+    /// servers belong to a session with no open MCP scope and must not be reported as "still connecting".
+    #[test]
+    fn render_tool_search_does_not_report_still_connecting_when_mcp_scope_is_closed() {
+        let schema = json!({ "type": "object", "properties": {} });
+        let tool = |name: &str| json!({ "name": name, "description": format!("{name}."), "inputSchema": schema });
+        let host = Host(vec![tool("load_tool")]);
+        let surface = ToolSurface { host: &host, clock: &Fixed };
+        let mut session = json!({ "provider": "anthropic", "model": "smoke", "toolSpec": "full", "tools": [tool("read"), tool("load_tool")] });
+
+        let closed_status = json!({
+            "scopeOpen": false,
+            "servers": [{ "name": "unity", "status": "disconnected" }],
+        });
+        let closed_out: Value = serde_json::from_str(&super::super::deferred_select::render_tool_search(
+            &surface,
+            &mut session,
+            &json!({ "names": ["mcp__unity__ping"] }),
+            "lead",
+            &[],
+            &closed_status,
+        ))
+        .expect("json");
+        assert!(closed_out.get("pendingMcpServers").is_none(), "closed scope must not list pendingMcpServers: {closed_out}");
+        let closed_note = closed_out["note"].as_str().unwrap_or("");
+        assert!(!closed_note.contains("still connecting"), "closed scope must not say still connecting: {closed_note}");
+        assert!(closed_note.contains("no open MCP scope"), "closed scope should explain no open MCP scope: {closed_note}");
+
+        let open_disconnected = json!({
+            "scopeOpen": true,
+            "servers": [{ "name": "unity", "status": "disconnected" }],
+        });
+        let disconnected_out: Value = serde_json::from_str(&super::super::deferred_select::render_tool_search(
+            &surface,
+            &mut session,
+            &json!({ "names": ["mcp__unity__ping"] }),
+            "lead",
+            &[],
+            &open_disconnected,
+        ))
+        .expect("json");
+        assert!(disconnected_out.get("pendingMcpServers").is_none(), "disconnected server must not list pendingMcpServers: {disconnected_out}");
+        let disconnected_note = disconnected_out["note"].as_str().unwrap_or("");
+        assert!(!disconnected_note.contains("still connecting"), "disconnected server must not say still connecting: {disconnected_note}");
+        assert!(disconnected_note.contains("disconnected MCP server"), "disconnected server should say unavailable: {disconnected_note}");
+
+        let open_pending = json!({
+            "scopeOpen": true,
+            "servers": [{ "name": "unity", "status": "pending" }],
+        });
+        let open_out: Value = serde_json::from_str(&super::super::deferred_select::render_tool_search(
+            &surface,
+            &mut session,
+            &json!({ "names": ["mcp__unity__ping"] }),
+            "lead",
+            &[],
+            &open_pending,
+        ))
+        .expect("json");
+        assert_eq!(open_out["pendingMcpServers"], json!(["unity"]));
+        assert!(open_out["note"].as_str().unwrap_or("").contains("still connecting"));
     }
 }

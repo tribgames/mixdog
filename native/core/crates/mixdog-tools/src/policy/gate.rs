@@ -235,8 +235,7 @@ fn session_allows(cx: &GateCx<'_>, action: &GrantKey) -> bool {
 /// a saved every-agent allow, else this session's own; `None` when none does.
 /// A bot's own "this agent" allow was never an answer to a hook's ask.
 async fn allowance_for_hook_ask(cx: &GateCx<'_>, action: &GrantKey) -> Result<Option<&'static str>, StoreError> {
-    let shared = cx.store.mode_for(&cx.facts.agent_id, action, true).await?;
-    if shared == PermissionMode::Allow {
+    if cx.store.mode_for(&cx.facts.agent_id, action, true).await? == PermissionMode::Allow {
         return Ok(Some("remembered"));
     }
     Ok(session_allows(cx, action).then_some(SESSION_REMEMBERED_DECISION))
@@ -302,8 +301,8 @@ pub async fn decide(cx: &GateCx<'_>, call: &GateCall<'_>) -> Result<GateVerdict,
     };
     let record = |decision: &str| cx.store.record_audit(audit.entry(decision, ""));
 
-    let mode = cx.store.mode_for(agent, &action, false).await?;
-    if mode == PermissionMode::Block {
+    let stored_mode = cx.store.mode_for(agent, &action, false).await?;
+    if stored_mode == PermissionMode::Block {
         record("blocked").await?;
         return Ok(GateVerdict::Deny { rule: DenyRule::Blocked, reason: BLOCKED_ACTION_REASON });
     }
@@ -321,7 +320,7 @@ pub async fn decide(cx: &GateCx<'_>, call: &GateCall<'_>) -> Result<GateVerdict,
                 return Ok(GateVerdict::Run { remembered: false });
             }
         } else {
-            if let Some(verdict) = answered_by_allowance(cx, &audit, grant, Some(mode)).await? {
+            if let Some(verdict) = answered_by_allowance(cx, &audit, grant, Some(stored_mode)).await? {
                 return Ok(verdict);
             }
             // Honour per-tool grants stored by 1.5.0 for calls of that tool.

@@ -293,6 +293,48 @@ fn apply_route_options(options: &mut mixdog_core_api::domain::provider::RequestO
     options.wire_pin = wire_pin_of(header.get("wireRoute"));
 }
 
+/// Resolves the request effort for a turn or hop through the single core effort resolver.
+fn resolve_request_effort_with(
+    header: &Header,
+    judged: Option<&str>,
+    model_meta: impl FnOnce(&str, &str) -> Value,
+    provider_effort: impl FnOnce(&str) -> Option<String>,
+    effort_rejection: impl FnOnce(&str, &str) -> Option<mixdog_ai::effort::RejectionEntry>,
+) -> Option<String> {
+    let provider_id = text(header, "provider");
+    let model_id = text(header, "model");
+    let route_effort = if header.contains_key("effort") {
+        Some(text(header, "effort")).filter(|e| !e.is_empty())
+    } else {
+        header.get("preset").and_then(|preset| preset.get("effort")).and_then(Value::as_str).map(mixdog_js::js_trim).filter(|e| !e.is_empty())
+    };
+    let meta = (!provider_id.is_empty() && !model_id.is_empty()).then(|| model_meta(provider_id, model_id));
+    let configured = (!provider_id.is_empty()).then(|| provider_effort(provider_id)).flatten();
+    let rejected = (!provider_id.is_empty() && !model_id.is_empty()).then(|| effort_rejection(provider_id, model_id)).flatten();
+    mixdog_ai::effort::resolve_route_effort(&mixdog_ai::effort::EffortResolveInput {
+        provider: provider_id,
+        model: model_id,
+        judged_effort: judged,
+        route_effort,
+        provider_effort: configured.as_deref(),
+        saved_tier: None,
+        model_meta: meta.as_ref(),
+        rejected: rejected.as_ref(),
+        fast: header.get("fast").and_then(Value::as_bool) == Some(true),
+        model_parameters: header.get("modelParameters").filter(|v| v.is_object()),
+    })
+}
+
+fn resolve_request_effort(header: &Header, judged: Option<&str>, facts: &dyn mixdog_core_ports::ports::route_facts::RouteFacts) -> Option<String> {
+    resolve_request_effort_with(
+        header,
+        judged,
+        |provider_id, model_id| facts.effort_meta(provider_id, model_id).unwrap_or_else(|| facts.model_meta(provider_id, model_id)),
+        |provider_id| facts.provider_effort(provider_id),
+        |provider_id, model_id| facts.effort_rejection(provider_id, model_id),
+    )
+}
+
 /// `selectedContextWindow: session.selectedContextWindow || session.contextWindow` (`ask-turn-loop-options.mjs:58`): the
 /// session's chosen window rides `model_parameters` beside the route's choices, where a provider that picks a variant by
 /// window (Cursor's Max mode) reads it. The desktop slider removes `context` from the saved parameters, so the header's own
@@ -349,16 +391,19 @@ fn refuse(message: impl Into<String>) -> TurnError {
     TurnError { message: message.into(), data: json!({}), provider_error: None }
 }
 
-fn preflight_failure_error(failure: PreflightFailure) -> TurnError {
+fn preflight_failure_error(failure: PreflightFailure, notice: Option<mixdog_agent::env::NoticePayload>) -> TurnError {
     let message = match &failure.reason {
-        PreflightReason::QuotaExhausted { refusal } | PreflightReason::Unauthenticated { refusal } | PreflightReason::Unavailable { refusal } => {
+        PreflightReason::QuotaExhausted { refusal, .. } | PreflightReason::Unauthenticated { refusal } | PreflightReason::Unavailable { refusal } => {
             refusal.clone()
         }
     };
-    let data = mixdog_core_session::session::failure_record::with_skipped_fallbacks(json!({}), failure.skipped);
+    let mut data = mixdog_core_session::session::failure_record::with_skipped_fallbacks(json!({}), failure.skipped);
+    if let Some(notice) = notice {
+        mixdog_core_session::session::failure_record::attach_failure_notice(&mut data, &notice);
+    }
     match failure.reason {
-        PreflightReason::QuotaExhausted { .. } => {
-            mixdog_core_session::session::failure_record::quota_turn_error(message, &failure.provider, &failure.model, None, data)
+        PreflightReason::QuotaExhausted { reset_at, scope, .. } => {
+            mixdog_core_session::session::failure_record::quota_turn_error(message, &failure.provider, &failure.model, reset_at, scope, data)
         }
         PreflightReason::Unauthenticated { .. } => mixdog_core_session::session::failure_record::auth_turn_error(message, &failure.provider, data),
         PreflightReason::Unavailable { .. } => TurnError { message, data, provider_error: None },
@@ -625,25 +670,32 @@ mod identity_tests {
         assert_eq!(request_of(&thread, &header).session_id, options.session_id);
     }
 
-    /// What creation recorded is what the request carries: a worker's message tail (`5m` under a ten-minute idle window), and a one-shot maintenance role
-    /// (the memory cycle's `cycle1-agent`) no message tail at all, on the shared prompt-cache scope.
+    /// What creation recorded is what the request carries: a worker's message tail (`1h`), a tool-free one-shot
+    /// maintenance role (`cycle1-agent`) no message tail at all, and a maintenance role whose header exposes tools a `5m`
+    /// message tail — both maintenance forms on the shared prompt-cache scope.
     #[test]
     fn a_created_agent_sessions_request_carries_the_cache_policy_its_creation_recorded() {
-        let options_of = |agent: &str| {
+        let options_of = |agent: &str, allowed: Option<Value>| {
             let mut header = Header::new();
             for (key, value) in [("provider", "anthropic-oauth"), ("agent", agent), ("owner", "agent")] {
                 header.insert(key.into(), json!(value));
             }
-            crate::run_host::session_cache_opts::stamp_cache_opts_with_env(&mut header, &json!({ "enabled": true, "idleMs": 600_000 }), "");
+            if let Some(allowed) = allowed {
+                header.insert("schemaAllowedTools".into(), allowed);
+            }
+            crate::run_host::session_cache_opts::stamp_cache_opts_with_env(&mut header, "");
             let mut options = mixdog_core_api::domain::provider::RequestOptions::default();
             apply_cache_opts(&mut options, &header);
             options
         };
-        let worker = options_of("worker");
-        assert_eq!(worker.model_parameters.unwrap()["cacheStrategy"]["messages"], "5m");
-        let cycle = options_of("cycle1-agent");
+        let worker = options_of("worker", None);
+        assert_eq!(worker.model_parameters.unwrap()["cacheStrategy"]["messages"], "1h");
+        let cycle = options_of("cycle1-agent", None);
         assert_eq!(cycle.model_parameters.unwrap()["cacheStrategy"]["messages"], "none");
         assert_eq!(cycle.prompt_cache_scope.as_deref(), Some("shared"));
+        let looping = options_of("cycle1-agent", Some(json!(["read"])));
+        assert_eq!(looping.model_parameters.unwrap()["cacheStrategy"], json!({ "tools": "none", "system": "1h", "tier3": "1h", "messages": "5m" }));
+        assert_eq!(looping.prompt_cache_scope.as_deref(), Some("shared"));
     }
 
     /// The session's chosen window reaches the request through the route-options assembly, beside the saved parameters, even
@@ -661,6 +713,159 @@ mod identity_tests {
         assert_eq!(options_of(json!({ "provider": "cursor-api", "selectedContextWindow": 272_000 })).unwrap()["selectedContextWindow"], json!(272_000));
         assert!(options_of(json!({ "provider": "cursor-api", "selectedContextWindow": null })).is_none());
         assert!(options_of(json!({ "provider": "cursor-api", "selectedContextWindow": 0 })).is_none());
+    }
+
+    #[test]
+    fn request_effort_defaults_to_high_across_provider_families_and_preserves_explicit_header_effort() {
+        let resolve = |header: serde_json::Value, judged: Option<&str>, meta: serde_json::Value| {
+            let header: Header = header.as_object().unwrap().clone();
+            resolve_request_effort_with(&header, judged, |_, _| meta.clone(), |_| None, |_, _| None)
+        };
+        // GPT subscription with catalog defaultEffort "low" sends "high".
+        assert_eq!(
+            resolve(
+                json!({ "provider": "openai-oauth", "model": "gpt-6.2-sol" }),
+                None,
+                json!({ "id": "gpt-6.2-sol", "provider": "openai-oauth", "display": "GPT-6.2 Sol", "defaultEffort": "low", "reasoningLevels": ["low", "medium", "high", "xhigh"] }),
+            )
+            .as_deref(),
+            Some("high")
+        );
+        // GPT API key sends "high".
+        assert_eq!(
+            resolve(
+                json!({ "provider": "openai", "model": "gpt-5.4" }),
+                None,
+                json!({ "id": "gpt-5.4", "provider": "openai", "display": "GPT-5.4", "reasoningLevels": ["none", "low", "medium", "high", "xhigh"] }),
+            )
+            .as_deref(),
+            Some("high")
+        );
+        // Claude Sonnet sends "high"; Haiku sends none.
+        assert_eq!(
+            resolve(
+                json!({ "provider": "anthropic-oauth", "model": "claude-sonnet-4-6" }),
+                None,
+                json!({ "id": "claude-sonnet-4-6", "provider": "anthropic-oauth", "family": "sonnet" }),
+            )
+            .as_deref(),
+            Some("high")
+        );
+        assert_eq!(
+            resolve(
+                json!({ "provider": "anthropic-oauth", "model": "claude-haiku-4-5" }),
+                None,
+                json!({ "id": "claude-haiku-4-5", "provider": "anthropic-oauth", "family": "haiku" }),
+            ),
+            None
+        );
+        // Gemini sends "high".
+        assert_eq!(
+            resolve(
+                json!({ "provider": "google", "model": "gemini-3.8-flash" }),
+                None,
+                json!({ "id": "gemini-3.8-flash", "provider": "google", "reasoningOptions": [{"type": "effort", "values": ["minimal", "low", "medium", "high"]}] }),
+            )
+            .as_deref(),
+            Some("high")
+        );
+        // Explicit header effort and judged Auto effort stay untouched.
+        let meta = json!({ "id": "gpt-6.2-sol", "provider": "openai-oauth", "reasoningLevels": ["low", "medium", "high", "xhigh"] });
+        assert_eq!(resolve(json!({ "provider": "openai-oauth", "model": "gpt-6.2-sol", "effort": "low" }), None, meta.clone()).as_deref(), Some("low"));
+        assert_eq!(resolve(json!({ "provider": "openai-oauth", "model": "gpt-6.2-sol", "effort": "low" }), Some("medium"), meta).as_deref(), Some("medium"));
+    }
+
+    #[test]
+    fn configured_provider_effort_wins_over_high_default_in_turn_assembly() {
+        let header: Header = json!({ "provider": "xai", "model": "grok-4.3" }).as_object().unwrap().clone();
+        let meta = json!({ "id": "grok-4.3", "provider": "xai", "reasoningLevels": ["low", "medium", "high", "xhigh"] });
+        let got = resolve_request_effort_with(&header, None, |_, _| meta.clone(), |p| (p == "xai").then(|| "low".into()), |_, _| None);
+        assert_eq!(got.as_deref(), Some("low"), "providers.xai.reasoningEffort must win over the high default");
+    }
+
+    #[test]
+    fn fallback_hop_resolves_default_high_effort_for_gemini_matching_next_turn() {
+        // Fallback hop header produced by `route_fields`: explicit `"effort": null`, even if primary had a preset.
+        let hop_header: Header = json!({
+            "provider": "google",
+            "model": "gemini-3.8-flash",
+            "effort": null,
+            "preset": { "id": "primary", "effort": "low" }
+        })
+        .as_object()
+        .unwrap()
+        .clone();
+        let meta = json!({
+            "id": "gemini-3.8-flash",
+            "provider": "google",
+            "reasoningOptions": [{"type": "effort", "values": ["minimal", "low", "medium", "high"]}]
+        });
+        let hop_effort = resolve_request_effort_with(&hop_header, None, |_, _| meta.clone(), |_| None, |_, _| None);
+        // Next turn header on the same hopped route.
+        let next_turn_header: Header = json!({ "provider": "google", "model": "gemini-3.8-flash", "effort": null }).as_object().unwrap().clone();
+        let next_turn_effort = resolve_request_effort_with(&next_turn_header, None, |_, _| meta, |_| None, |_, _| None);
+        assert_eq!(hop_effort.as_deref(), Some("high"));
+        assert_eq!(hop_effort, next_turn_effort, "fallback hop and next turn must resolve the same Gemini thinkingLevel");
+    }
+
+    #[test]
+    fn stored_high_rejection_steps_down_turn_assembly_effort() {
+        let header: Header = json!({ "provider": "openai", "model": "gpt-5.4" }).as_object().unwrap().clone();
+        let meta = json!({ "id": "gpt-5.4", "provider": "openai", "reasoningLevels": ["low", "medium", "high", "xhigh"] });
+        let rejected = mixdog_ai::effort::RejectionEntry { rejected: vec!["high".into()], allowed: Vec::new() };
+        let got = resolve_request_effort_with(&header, None, |_, _| meta, |_| None, |_, _| Some(rejected.clone()));
+        assert_eq!(got.as_deref(), Some("medium"), "turn assembly must honor stored high rejection");
+    }
+
+    #[test]
+    fn manual_thinking_anthropic_route_gets_no_default_effort_in_turn_assembly_while_explicit_stays() {
+        let unchosen: Header = json!({ "provider": "anthropic-oauth", "model": "claude-sonnet-4-5" }).as_object().unwrap().clone();
+        let raw_meta = json!({
+            "id": "claude-sonnet-4-5",
+            "provider": "anthropic-oauth",
+            "family": "sonnet",
+            "supportsReasoning": true,
+            "reasoningOptions": []
+        });
+        assert_eq!(
+            resolve_request_effort_with(&unchosen, None, |_, _| raw_meta.clone(), |_| None, |_, _| None),
+            None,
+            "manual-thinking Claude Sonnet 4.5 must not default to high"
+        );
+        let mut ladder = mixdog_ai::effort::anthropic_ladder_row("claude-sonnet-4-5", Vec::new());
+        ladder["manualThinking"] = json!(true);
+        assert_eq!(
+            resolve_request_effort_with(&unchosen, None, |_, _| ladder.clone(), |_| None, |_, _| None),
+            None,
+            "authoritative empty Anthropic ladder must resolve to None when unchosen"
+        );
+        let explicit: Header = json!({ "provider": "anthropic-oauth", "model": "claude-sonnet-4-5", "effort": "high" }).as_object().unwrap().clone();
+        assert_eq!(
+            resolve_request_effort_with(&explicit, None, |_, _| ladder, |_| None, |_, _| None).as_deref(),
+            Some("high"),
+            "explicit user effort on manual-thinking Claude must stay"
+        );
+    }
+
+    #[test]
+    fn gemini_budget_only_route_gets_no_default_effort_in_turn_assembly_while_explicit_stays() {
+        let meta = json!({
+            "id": "gemini-2.5-pro",
+            "provider": "gemini",
+            "reasoningOptions": [{"type": "effort", "values": ["minimal", "low", "medium", "high"]}]
+        });
+        let unchosen: Header = json!({ "provider": "gemini", "model": "gemini-2.5-pro" }).as_object().unwrap().clone();
+        assert_eq!(
+            resolve_request_effort_with(&unchosen, None, |_, _| meta.clone(), |_| None, |_, _| None),
+            None,
+            "Gemini 2.5 Pro must not default to fixed high thinkingBudget"
+        );
+        let explicit: Header = json!({ "provider": "gemini", "model": "gemini-2.5-pro", "effort": "medium" }).as_object().unwrap().clone();
+        assert_eq!(
+            resolve_request_effort_with(&explicit, None, |_, _| meta, |_| None, |_, _| None).as_deref(),
+            Some("medium"),
+            "explicit user effort on Gemini 2.5 Pro must stay"
+        );
     }
 
     #[test]
@@ -716,6 +921,22 @@ mod unserved_provider_tests {
             "ACP agent route \"acp-test-agent\" is not configured or unavailable in Settings."
         );
     }
+
+    #[test]
+    fn preflight_failure_error_attaches_coded_outside_agent_refusal_notice() {
+        let failure = PreflightFailure {
+            reason: PreflightReason::Unavailable { refusal: "Antigravity is not installed: `ag` was not found. Install it in Settings.".to_owned() },
+            provider: "acp-antigravity".to_owned(),
+            model: "default".to_owned(),
+            skipped: Vec::new(),
+        };
+        let payload = mixdog_agent::env::NoticePayload::new("acp-agent-not-installed").param("agent", "Antigravity").param("command", "ag");
+        let err = preflight_failure_error(failure, Some(payload));
+        let notice = err.data.get(mixdog_core_session::session::failure_record::FAILURE_NOTICE_KEY).expect("failureNotice attached");
+        assert_eq!(notice["code"], "acp-agent-not-installed");
+        assert_eq!(notice["params"]["agent"], "Antigravity");
+        assert_eq!(notice["params"]["command"], "ag");
+    }
 }
 
 /// `RunConfig` fields that come from the route, the settings and the agent definition.
@@ -767,7 +988,7 @@ pub trait SessionSeams: Send + Sync + 'static {
     async fn first_response_timeout_ms(&self, _agent: &str) -> Option<i64> {
         None
     }
-    /// `providerCacheOpts` as `header`'s route and the saved `autoClear` decide it, when that differs from the header's.
+    /// `providerCacheOpts` as `header`'s route and agent class decide it, when that differs from the header's.
     fn synced_cache_opts(&self, _header: &Header) -> Option<Value> {
         None
     }
@@ -850,6 +1071,22 @@ impl HostRunParts {
     )]
     fn tool_env(&self, input: &AssembleInput<'_>, header: &Header, cwd: &Path) -> Result<ToolEnv, TurnError> {
         let s = &self.services;
+        let worktree_root = header.get("isolatedWorktreeRoot").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
+        let build_dir = header.get("isolatedBuildDir").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
+        let processes: Arc<dyn ProcessManager> = match worktree_root {
+            Some(worktree_root) => Arc::new(super::isolated_processes::IsolatedProcessManager::new(
+                s.processes.clone(),
+                PathBuf::from(worktree_root),
+                build_dir.map(PathBuf::from),
+            )),
+            None => s.processes.clone(),
+        };
+        let files: Arc<dyn mixdog_core_api::domain::fs::FileService> = match worktree_root {
+            Some(worktree_root) => {
+                Arc::new(super::isolated_processes::IsolatedFileService::new(s.files.clone(), PathBuf::from(worktree_root), build_dir.map(PathBuf::from)))
+            }
+            None => s.files.clone(),
+        };
         Ok(ToolEnv {
             thread_id: input.thread.clone(),
             turn_id: input.turn.clone(),
@@ -857,8 +1094,8 @@ impl HostRunParts {
             surface: if super::compaction_world::is_agent_owner(header) { SurfaceKind::Agent } else { SurfaceKind::Lead },
             io: s.io,
             approvals: s.approvals.gate_for(input.thread, Arc::new(input.port.clone())),
-            files: s.files.clone(),
-            processes: s.processes.clone(),
+            files,
+            processes,
             progress: input.progress.clone(),
             // `executeToolOwned` runs every call through `runReadOnlyIoWithDeadline` (`tool-exec.mjs:130`).
             deadline_of: Some(mixdog_agent::tools::read_only_io_deadline()),
@@ -950,9 +1187,7 @@ impl HostRunParts {
         let mut options = mixdog_core_api::domain::provider::RequestOptions::default();
         apply_identity(&mut options, thread, header, source.turn);
         apply_route_options(&mut options, header);
-        if let Some(effort) = effort {
-            options.effort = Some(effort.to_owned());
-        }
+        options.effort = resolve_request_effort(header, effort, &*s.facts);
         options.model_max_output_tokens = settings.model_max_output_tokens;
         options.provider_state = source.provider_state;
         let directory = s.directory.upgrade().ok_or_else(|| refuse("the session directory is gone"))?;
@@ -1003,7 +1238,7 @@ impl HostRunParts {
 
         let s = &self.services;
         let host = s.seams.hop_host(thread, header).filter(|host| host.session().is_some())?;
-        let (seams, thread, turn) = (s.seams.clone(), thread.clone(), turn.clone());
+        let (seams, facts, thread, turn) = (s.seams.clone(), s.facts.clone(), thread.clone(), turn.clone());
         let (ceilings, clock, directory) = (s.settings.ceilings.clone(), s.clock.clone(), s.directory.clone());
         let switch_bus = Arc::new(RouteSwitchBus::new());
         let sink_bus = switch_bus.clone();
@@ -1015,6 +1250,7 @@ impl HostRunParts {
                 let mut options = mixdog_core_api::domain::provider::RequestOptions::default();
                 apply_identity(&mut options, &thread, header, Some(turn.clone()));
                 apply_route_options(&mut options, header);
+                options.effort = resolve_request_effort(header, None, &*facts);
                 let ceiling = ceilings.ceilings(text(header, "provider"), text(header, "model"), header);
                 options.model_max_output_tokens = ceiling.model_max;
                 let run = seams.run_settings(&thread, header);
@@ -1172,6 +1408,12 @@ impl HostRunParts {
         let tools = boundary_tools(header, parts.tool_set.definitions(), &super::factory::native_searches(&messages));
         let (request, _) = mixdog_agent::assemble_request(text(header, "model"), options, mixdog_agent::project::project_for_wire(&messages), None, tools);
         Some((parts.provider, request))
+    }
+
+    /// The effort a rebuild of `header` produces (same core resolver as `request_parts` and `rebuild_request`,
+    /// with no per-turn Auto judge), used by cache warming to compare resolved effort against resolved effort.
+    pub(crate) fn rebuilt_effort(&self, header: &Header) -> Option<String> {
+        resolve_request_effort(header, None, &*self.services.facts)
     }
 
     /// The source of the tail reminder the session's sends carry (`withTailReminder`): what the
@@ -1462,6 +1704,7 @@ impl RunParts for HostRunParts {
         let provider_id = text(header, "provider");
         let outside_serves = outside.as_ref().is_some_and(|agents| agents.serves(header));
         let mut agent_refusal = outside.as_ref().filter(|_| outside_serves).and_then(|agents| agents.refusal(header));
+        let mut agent_refusal_notice = outside.as_ref().filter(|_| outside_serves).and_then(|agents| agents.refusal_notice(header));
         let mut outside_signed_out = outside.as_ref().filter(|_| outside_serves).is_some_and(|agents| agents.signed_out(header));
 
         // Cold ACP readiness: when an ACP agent serves the route and `OutsideAgents::refusal` returned `None` (which
@@ -1469,20 +1712,33 @@ impl RunParts for HostRunParts {
         // before dispatching so missing-CLI or signed-out cold primaries fall back to ready HTTP or ACP routes.
         if outside_serves && agent_refusal.is_none() && matches!(s.facts.sender(None, provider_id).await, Ok(Some(RouteSender::Agent(_)))) {
             let config = s.seams.hop_host(thread, header).map(|host| host.config()).unwrap_or_default();
+            // The agent's own check answers with the refusal and its payload together; an agent host without one is
+            // asked through the route facts.
+            let check = async {
+                match outside.as_ref() {
+                    Some(agents) => match agents.checked(header).await {
+                        Some(answer) => answer.map_err(|(refusal, notice)| (refusal, Some(notice))),
+                        None => s.facts.ensure_ready(&config, provider_id).await.map_err(|refusal| (refusal, None)),
+                    },
+                    None => s.facts.ensure_ready(&config, provider_id).await.map_err(|refusal| (refusal, None)),
+                }
+            };
             let ready = tokio::select! {
-                res = s.facts.ensure_ready(&config, provider_id) => Some(res),
+                res = check => Some(res),
                 () = cancel.cancelled() => None,
             };
             match ready {
                 None => return Ok(PreflightTurn::Cancelled { switch_events: Vec::new() }),
-                Some(Err(refusal)) => {
+                Some(Err((refusal, notice))) => {
                     outside_signed_out = outside.as_ref().is_some_and(|agents| agents.signed_out(header)) || refusal_is_auth(&refusal);
                     agent_refusal = Some(refusal);
+                    agent_refusal_notice = notice;
                 }
                 Some(Ok(())) => {
                     if let Some(refusal) = outside.as_ref().and_then(|agents| agents.refusal(header)) {
                         outside_signed_out = outside.as_ref().is_some_and(|agents| agents.signed_out(header)) || refusal_is_auth(&refusal);
                         agent_refusal = Some(refusal);
+                        agent_refusal_notice = outside.as_ref().and_then(|agents| agents.refusal_notice(header));
                     }
                 }
             }
@@ -1495,7 +1751,8 @@ impl RunParts for HostRunParts {
             return Ok(PreflightTurn::Continue);
         };
 
-        match route.preflight(agent_refusal.as_deref(), outside_serves, outside_signed_out).await.map_err(refuse)? {
+        let agent_cause = agent_refusal_notice.as_ref().and_then(|notice| notice.detail.as_deref());
+        match route.preflight_caused(agent_refusal.as_deref(), agent_cause, outside_serves, outside_signed_out).await.map_err(refuse)? {
             PreflightDecision::Cancelled => Ok(PreflightTurn::Cancelled { switch_events: switch_bus.drain_buffered() }),
             PreflightDecision::StayOutside => {
                 Ok(PreflightTurn::Outside { header: header.clone(), notice: None, switch_events: switch_bus.drain_buffered(), leave_old_agent: false })
@@ -1506,7 +1763,7 @@ impl RunParts for HostRunParts {
                 }
                 Ok(PreflightTurn::Outside {
                     header: moved.header,
-                    notice: (!moved.notice.is_empty()).then_some(moved.notice),
+                    notice: (!moved.notice.is_empty()).then_some((moved.notice, moved.notice_payload)),
                     switch_events: switch_bus.drain_buffered(),
                     leave_old_agent: outside_serves,
                 })
@@ -1528,7 +1785,10 @@ impl RunParts for HostRunParts {
                     leave_old_agent: outside_serves,
                 })))
             }
-            PreflightDecision::Failed(failure) => Err(preflight_failure_error(failure)),
+            PreflightDecision::Failed(failure) => {
+                let notice = agent_refusal_notice.or_else(|| outside.as_ref().filter(|_| outside_serves).and_then(|agents| agents.refusal_notice(header)));
+                Err(preflight_failure_error(failure, notice))
+            }
         }
     }
 
@@ -1632,6 +1892,7 @@ impl RunParts for HostRunParts {
         let directory = s.directory.upgrade().ok_or_else(|| refuse("the session directory is closed"))?;
         let ensured = ensure_codex_wire_id(&directory, thread, header).await?;
         let header = ensured.as_deref().unwrap_or(header);
+        let agent_refusal_notice = input.agent_refusal.and_then(|_| s.outside.as_ref()?.refusal_notice(header));
         if let Some((route, _bus)) = self.route_hop_with_bus(thread, header, input.turn, Some(input.cancel)) {
             let outside_signed_out = input.agent_refusal.is_some() && s.outside.as_ref().is_some_and(|agents| agents.signed_out(header));
             match route.preflight(input.agent_refusal, false, outside_signed_out).await.map_err(refuse)? {
@@ -1647,7 +1908,7 @@ impl RunParts for HostRunParts {
                 PreflightDecision::StayOutside | PreflightDecision::SwitchOutside(_) => {
                     return Err(refuse("the selected route requires an outside agent host"));
                 }
-                PreflightDecision::Failed(failure) => return Err(preflight_failure_error(failure)),
+                PreflightDecision::Failed(failure) => return Err(preflight_failure_error(failure, agent_refusal_notice)),
             }
         }
         let ready = match input.agent_refusal {
@@ -1660,6 +1921,9 @@ impl RunParts for HostRunParts {
             let switched_off = host_config.as_ref().is_some_and(|cfg| mixdog_ai::service::admin_route::provider_switched_off(cfg, provider_id));
             let cause = s.facts.init_error(provider_id);
             let mut refusal = not_available(provider_id, host_config.as_ref(), input.agent_refusal, cause.as_deref(), switched_off);
+            if let Some(notice) = agent_refusal_notice {
+                mixdog_core_session::session::failure_record::attach_failure_notice(&mut refusal.data, &notice);
+            }
             if input.agent_refusal.is_some() && s.outside.as_ref().is_some_and(|agents| agents.signed_out(header)) {
                 refusal = mixdog_core_session::session::failure_record::auth_turn_error(refusal.message, provider_id, refusal.data);
             }
@@ -1854,5 +2118,37 @@ impl HostRunParts {
                 None => RunCarry::from_saved(header),
             },
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mixdog_core_api::domain::provider::QuotaLimitScope;
+
+    #[test]
+    fn preflight_failure_error_preserves_known_reset_time_and_scope() {
+        let error = preflight_failure_error(
+            PreflightFailure {
+                reason: PreflightReason::QuotaExhausted {
+                    refusal: "No applicable account has quota for this model.".into(),
+                    reset_at: Some(1_900_000_000_000),
+                    scope: Some(QuotaLimitScope::Account),
+                },
+                provider: "anthropic-oauth".into(),
+                model: "claude-opus-4-6".into(),
+                skipped: Vec::new(),
+            },
+            None,
+        );
+        assert_eq!(
+            error.data["providerFacts"]["quotaExhausted"],
+            json!({
+                "provider": "anthropic-oauth",
+                "model": "claude-opus-4-6",
+                "resetAt": 1_900_000_000_000_u64,
+                "limitScope": { "kind": "account" },
+            })
+        );
     }
 }

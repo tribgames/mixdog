@@ -312,6 +312,14 @@ impl UsageReader {
         self.run_named("usage_token", ReadLane::Interactive, move |conn| read_usage_token(conn, &session_ids, &owner_ids)).await
     }
 
+    /// The change tokens of several session groups, read in one snapshot (see [`read_usage_token`]).
+    pub async fn usage_tokens(self: &Arc<Self>, groups: Vec<(Vec<String>, Vec<String>)>) -> Result<Vec<String>> {
+        self.run_named("usage_token", ReadLane::Interactive, move |conn| {
+            groups.iter().map(|(session_ids, owner_ids)| read_usage_token(conn, session_ids, owner_ids)).collect()
+        })
+        .await
+    }
+
     /// `getQuotaHistory` (before the account service adds its labels).
     pub async fn quota_history(self: &Arc<Self>, options: QuotaHistoryOptions, in_use: std::collections::BTreeMap<String, String>, now: i64) -> Result<Value> {
         self.run_named("quota_history", ReadLane::Maintenance, move |conn| get_quota_history(conn, &options, &in_use, now)).await

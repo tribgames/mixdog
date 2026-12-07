@@ -246,8 +246,7 @@ impl ConfigSeams for ConfigRunSeams {
     }
 
     fn synced_cache_opts(&self, header: &Header) -> Option<Value> {
-        let auto_clear = self.config.agent().get("autoClear").cloned().unwrap_or(Value::Null);
-        super::session_cache_opts::refreshed_cache_opts(header, &auto_clear)
+        super::session_cache_opts::refreshed_cache_opts(header)
     }
 
     fn settings_changes(&self, thread: &mixdog_core_api::ids::ThreadId) -> Option<mixdog_core_session::session::turn_ops::SettingsFeed> {

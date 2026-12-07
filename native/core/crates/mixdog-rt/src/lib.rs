@@ -84,6 +84,22 @@ pub fn abort_on_panic() {
     }));
 }
 
+/// Ends this process immediately with no cleanup. Uses `TerminateProcess` with `abort`'s
+/// fail-fast status (`STATUS_STACK_BUFFER_OVERRUN`) on Windows instead of `std::process::abort`,
+/// which starts Windows Error Reporting and holds crash-test children for seconds.
+#[cfg(any(test, feature = "test-support"))]
+pub fn kill_self() -> ! {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::Threading::GetCurrentProcess;
+        use windows_sys::Win32::System::Threading::TerminateProcess;
+        const STATUS_STACK_BUFFER_OVERRUN: u32 = 0xC000_0409;
+        // SAFETY: the pseudo-handle of this process is always valid.
+        unsafe { TerminateProcess(GetCurrentProcess(), STATUS_STACK_BUFFER_OVERRUN) };
+    }
+    std::process::abort()
+}
+
 pub use cancel::CancelSource;
 pub use cancel::CancelView;
 pub use gate::Gate;
@@ -166,6 +182,13 @@ pub trait Backend: Send + Sync + 'static {
     fn handle(&self, class: TaskClass) -> tokio::runtime::Handle;
     /// One poll of an instrumented task finished after `elapsed`.
     fn record_poll(&self, task: &'static str, class: TaskClass, elapsed: Duration);
+    /// Records that the calling worker entered `poll` for `task` on `class`. Returns `true` when
+    /// a slot was marked and should be cleared in [`Self::end_poll`]. Default: untracked.
+    fn begin_poll(&self, _task: &'static str, _class: TaskClass) -> bool {
+        false
+    }
+    /// Clears the active-poll mark set by [`Self::begin_poll`] for the calling thread.
+    fn end_poll(&self, _class: TaskClass) {}
     /// Enqueues `job` on its lane (`job.lane()`). Never blocks: the job waits in the lane's FIFO queue for a thread, and only a
     /// queue at its far bound (or a lane with no healthy worker) answers [`LaneFull`] (overloaded). The lane thread calls
     /// [`QueuedJob::run`], which drops a cancelled job at dequeue.
@@ -256,6 +279,50 @@ pub fn carry_task_locals<F: Future>(work: F) -> impl Future<Output = F::Output> 
     node_log::carry(lanes::carry(work))
 }
 
+/// Guard returned by [`poll_label`]: restores the worker's previous poll label on drop.
+#[must_use]
+pub struct PollLabelGuard {
+    prev: Option<&'static str>,
+}
+
+impl Drop for PollLabelGuard {
+    fn drop(&mut self) {
+        exec::tasks::restore_poll_label(self.prev);
+    }
+}
+
+/// Publishes `label` (lock- and allocation-free) as what the calling runtime worker's current poll
+/// is serving until the returned guard drops. No-op outside an instrumented runtime poll.
+#[inline]
+pub fn poll_label(label: &'static str) -> PollLabelGuard {
+    PollLabelGuard { prev: exec::tasks::set_poll_label(label) }
+}
+
+/// Future adapter that publishes `label` via [`poll_label`] for the duration of every `poll`.
+pub struct LabeledFuture<F> {
+    label: &'static str,
+    inner: F,
+}
+
+impl<F: Future> Future for LabeledFuture<F> {
+    type Output = F::Output;
+
+    #[inline]
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<F::Output> {
+        let _label = poll_label(self.label);
+        // SAFETY: `LabeledFuture` does not implement `Drop` or move `inner`, so pinning `self`
+        // structurally pins `inner`.
+        let inner = unsafe { self.map_unchecked_mut(|this| &mut this.inner) };
+        inner.poll(cx)
+    }
+}
+
+/// Wraps `fut` so every poll publishes `label` on whichever worker polls it.
+#[inline]
+pub fn label_future<F: Future>(label: &'static str, fut: F) -> LabeledFuture<F> {
+    LabeledFuture { label, inner: fut }
+}
+
 /// Spawns `fut` on the executor of `class`, instrumented under `name` (RL §13).
 pub fn spawn<F>(name: &'static str, class: TaskClass, fut: F) -> tokio::task::JoinHandle<F::Output>
 where
@@ -275,13 +342,28 @@ struct Instrumented<F> {
     inner: Pin<Box<F>>,
 }
 
+struct PollGuard {
+    class: TaskClass,
+    active: bool,
+}
+
+impl Drop for PollGuard {
+    fn drop(&mut self) {
+        if self.active {
+            backend().end_poll(self.class);
+        }
+    }
+}
+
 impl<F: Future> Future for Instrumented<F> {
     type Output = F::Output;
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<F::Output> {
         let this = self.get_mut();
+        let active = PollGuard { class: this.class, active: backend().begin_poll(this.name, this.class) };
         let started = Instant::now();
         let out = this.inner.as_mut().poll(cx);
+        drop(active);
         // Rows 2 and 3 of the replay's clock: what the poll woke is queued while its runtime is busy.
         #[cfg(feature = "virtual-clock")]
         virtual_clock::pause::point(|| format!("polled {}", this.name));

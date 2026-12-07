@@ -157,8 +157,8 @@ impl McpRuntime for Runtime {
         json!({"servers": []})
     }
 
-    async fn server_config(&self, name: &str) -> Result<Value, String> {
-        Err(format!("MCP server not configured: {name}"))
+    async fn server_config(&self, name: &str) -> Result<Value, crate::mcp_error_codes::McpFailure> {
+        Err(crate::mcp_error_codes::McpFailure::coded(crate::mcp_error_codes::McpErrorCode::NotConfigured, format!("MCP server not configured: {name}")))
     }
 
     async fn plugins_status(&self) -> Value {
@@ -172,20 +172,20 @@ impl McpRuntime for Runtime {
         Some(OAuthState { signed_in: true, account: String::new() })
     }
 
-    async fn begin_login(&self, _: &str, _: &Value) -> Result<Value, String> {
-        self.answer("beginMcpOAuthLogin").await
+    async fn begin_login(&self, _: &str, _: &Value) -> Result<Value, crate::mcp_error_codes::McpFailure> {
+        self.answer("beginMcpOAuthLogin").await.map_err(crate::mcp_error_codes::McpFailure::plain)
     }
 
-    async fn login_status(&self, _: &str, _: &Value) -> Result<Value, String> {
-        self.answer("getMcpOAuthLoginStatus").await
+    async fn login_status(&self, _: &str, _: &Value) -> Result<Value, crate::mcp_error_codes::McpFailure> {
+        self.answer("getMcpOAuthLoginStatus").await.map_err(crate::mcp_error_codes::McpFailure::plain)
     }
 
-    async fn cancel_login(&self, _: &str) -> Result<Value, String> {
-        self.answer("cancelMcpOAuthLogin").await
+    async fn cancel_login(&self, _: &str) -> Result<Value, crate::mcp_error_codes::McpFailure> {
+        self.answer("cancelMcpOAuthLogin").await.map_err(crate::mcp_error_codes::McpFailure::plain)
     }
 
-    async fn complete_login(&self, _: &str, _: &str) -> Result<Value, String> {
-        self.answer("completeMcpOAuthLogin").await
+    async fn complete_login(&self, _: &str, _: &str) -> Result<Value, crate::mcp_error_codes::McpFailure> {
+        self.answer("completeMcpOAuthLogin").await.map_err(crate::mcp_error_codes::McpFailure::plain)
     }
 
     async fn guard_sign_out(&self, _: &str) -> Box<dyn Send> {
@@ -200,8 +200,8 @@ impl McpRuntime for Runtime {
 
     fn forget_account_health(&self, _: &str) {}
 
-    async fn probe_auth(&self, _: &Value) -> Result<Value, String> {
-        self.answer("probeMcpServerAuth").await
+    async fn probe_auth(&self, _: &Value) -> Result<Value, crate::mcp_error_codes::McpFailure> {
+        self.answer("probeMcpServerAuth").await.map_err(crate::mcp_error_codes::McpFailure::plain)
     }
 
     fn tools(&self) -> Vec<Value> {
@@ -213,7 +213,7 @@ struct Ops;
 
 #[async_trait]
 impl SecretOps for Ops {
-    async fn save_gmail_app_password(&self, _: &str, _: &str) -> Result<(), String> {
+    async fn save_gmail_app_password(&self, _: &str, _: &str) -> Result<(), crate::mcp_error_codes::McpFailure> {
         Ok(())
     }
 

@@ -52,6 +52,7 @@ pub struct CardBase<'a> {
     pub failed_count: f64,
     pub call_failed_count: f64,
     pub exit_failed_count: f64,
+    pub unknown_count: f64,
 }
 
 /// `Number(value || fallback)` of a field.
@@ -110,6 +111,7 @@ pub fn read_card_input<'a>(input: &Value, name: &str, args: Value, options: &Car
         failed_count: clamp_failure_count(field(input, "errorCount"), group_count, is_error),
         call_failed_count: clamp_failure_count(field(input, "callErrorCount"), group_count, false),
         exit_failed_count: clamp_failure_count(field(input, "exitErrorCount"), group_count, false),
+        unknown_count: clamp_failure_count(field(input, "unknownCount"), group_count, false),
     }
 }
 

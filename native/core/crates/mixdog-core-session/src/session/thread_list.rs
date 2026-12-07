@@ -1666,6 +1666,9 @@ mod tests {
         fn history_rows(&self, lane: &InLane<InteractiveIo>, id: &ThreadId) -> Result<(u64, Vec<mixdog_store::schema::record::ItemRecord>), CoreError> {
             self.inner.history_rows(lane, id)
         }
+        fn undo_history(&self, lane: &InLane<InteractiveIo>, id: &ThreadId, shown: &str) -> Result<crate::session::seams::StoredUndoRead, CoreError> {
+            self.inner.undo_history(lane, id, shown)
+        }
         fn thread_op(&self, lane: &InLane<InteractiveIo>, id: &ThreadId, op: &str) -> Result<Option<crate::session::seams::StoredOp>, CoreError> {
             self.inner.thread_op(lane, id, op)
         }

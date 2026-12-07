@@ -15,9 +15,9 @@ use crate::refs::ref_set::tests::element;
 use crate::refs::ref_set::tests::payload;
 use crate::types::BrowserApprovalPrompt;
 use crate::types::FileFacts;
-use mixdog_app_protocol::v2::browser_engine::BrowserApprovalRememberKind;
-use mixdog_app_protocol::v2::browser_engine::BrowserPreconditionReason;
-use mixdog_app_protocol::v2::browser_engine::BrowserUserInputReason;
+use mixdog_app_protocol_host::v2::browser_engine::BrowserApprovalRememberKind;
+use mixdog_app_protocol_host::v2::browser_engine::BrowserPreconditionReason;
+use mixdog_app_protocol_host::v2::browser_engine::BrowserUserInputReason;
 
 struct Masks;
 
@@ -882,8 +882,15 @@ fn resolved_on_loopback(session: &str) -> Expect {
     Expect::ok("host/browser/pages/resolve", json!({"page": row, "leaseId": "lease-1"}))
 }
 
-fn no_payment_evidence() -> Expect {
-    Expect::ok("host/browser/page/eval", json!({"value": false, "facts": loopback_facts(2)}))
+/// A page with no card evidence, and a control that is no pay control read on its ref.
+fn no_payment_evidence() -> [Expect; 2] {
+    [
+        Expect::ok("host/browser/page/eval", json!({"value": {"pageCardEvidence": false, "resolved": []}, "facts": loopback_facts(2)})),
+        Expect::ok(
+            "host/browser/ref/call",
+            json!({"value": {"pageCardEvidence": false, "resolved": [{"index": 0, "commitLabel": false, "payLabel": false}]}, "facts": loopback_facts(2)}),
+        ),
+    ]
 }
 
 async fn run_in(engine: &BrowserEngine, session: &str, action: &str, input: Value) -> Result<ToolReply, ToolError> {
@@ -903,7 +910,10 @@ const ASKING_SESSIONS: [&str; 4] = ["sess_home_ann", "sess_rmem_room01_ann", "se
 #[tokio::test]
 async fn a_submit_is_handed_to_the_approval_port_before_anything_is_dispatched_on_a_loopback_page_too_from_every_session() {
     for session in ASKING_SESSIONS {
-        let host = Arc::new(FakeHost::scripted(vec![resolved_on_loopback(session), no_payment_evidence()]));
+        let inspected =
+            Expect::ok("host/browser/ref/call", json!({"value": {"resolved": true, "elementKey": "k1", "role": "textbox"}, "facts": loopback_facts(2)}));
+        let [frame_evidence, control_evidence] = no_payment_evidence();
+        let host = Arc::new(FakeHost::scripted(vec![resolved_on_loopback(session), inspected, frame_evidence, control_evidence]));
         let approvals = Asked::answering(false);
         let engine = engine_asking(&host, &approvals, ActionPolicy::from_env(None, None, None, is_action));
         let command = json!({"ref": "p1-s1-e1", "text": "live-submit hunter2", "submit": true});
@@ -916,12 +926,20 @@ async fn a_submit_is_handed_to_the_approval_port_before_anything_is_dispatched_o
         assert_eq!(prompt.kinds, [BrowserApprovalRememberKind::Submit], "{session}");
         assert_eq!((prompt.action.as_str(), prompt.url.as_str()), ("type", LOOPBACK_PAGE), "{session}");
         assert_eq!((prompt.session_id.as_str(), prompt.thread_id.as_ref().map(ThreadId::as_str)), (session, Some(session)), "{session}");
-        // The card names the target and that the form is submitted, never what was typed.
-        assert_eq!(prompt.target, "p1-s1-e1\nSubmit form", "{session}");
-        assert!(prompt.paths.is_empty() && prompt.files.is_empty() && prompt.receiver_origin.is_empty(), "{session}");
+        // The card carries structured step data with generic fallback and masks unproven values; raw refs live in details.
+        assert_eq!(prompt.target, "field", "{session}");
+        assert_eq!(prompt.steps.len(), 1, "{session}");
+        assert_eq!(prompt.steps[0].verb, crate::types::ApprovalStepVerb::Fill, "{session}");
+        assert_eq!(prompt.steps[0].fallback, Some(crate::types::ApprovalFallbackKind::Field), "{session}");
+        assert_eq!(prompt.steps[0].value.as_deref(), Some("••••"), "{session}");
+        assert!(prompt.steps[0].masked && prompt.steps[0].submit, "{session}");
+        assert!(!prompt.target.contains("p1-s1-e1"), "{session}");
+        assert!(prompt.details.contains("ref=p1-s1-e1") && !prompt.details.contains("hunter2"), "{session}");
+        assert!(prompt.paths.is_empty() && prompt.files.is_empty(), "{session}");
+        assert_eq!(prompt.receiver_origin, "http://127.0.0.1:5173", "{session}");
         assert!(!prompt.payment && !prompt.unattended && prompt.session_life.is_empty(), "{session}");
-        // The page was resolved and read for payment evidence; nothing was typed or submitted.
-        assert_eq!(asked_of(&host), ["host/browser/pages/resolve", "host/browser/page/eval"], "{session}");
+        // The page was resolved, the target inspected, and the page and the target read for payment evidence; nothing was typed or submitted.
+        assert_eq!(asked_of(&host), ["host/browser/pages/resolve", "host/browser/ref/call", "host/browser/page/eval", "host/browser/ref/call"], "{session}");
         host.finish().expect("no call beyond the script");
     }
 }
@@ -1191,9 +1209,11 @@ fn a_selector_match_the_snapshot_did_not_list_joins_the_snapshots_ref_set() {
 async fn an_upload_is_handed_to_the_approval_port_with_its_files_before_they_move_whatever_folder_they_are_in_from_every_session() {
     let file = std::env::temp_dir().join("mixdog-live-upload").join("live-upload.txt").to_string_lossy().into_owned();
     for session in ASKING_SESSIONS {
+        let inspected =
+            Expect::ok("host/browser/ref/call", json!({"value": {"resolved": true, "elementKey": "k1", "role": "button"}, "facts": loopback_facts(2)}));
         let receiver = Expect::ok("host/browser/upload/receiver", json!({"key": "frame-1", "url": LOOPBACK_PAGE, "facts": loopback_facts(2)}))
             .with_params(json!({"pageId": "p1", "snapshotId": "p1-s1", "ref": "p1-s1-e1"}));
-        let host = Arc::new(FakeHost::scripted(vec![resolved_on_loopback(session), receiver]));
+        let host = Arc::new(FakeHost::scripted(vec![resolved_on_loopback(session), inspected, receiver]));
         let approvals = Asked::answering(false);
         let engine = engine_asking(&host, &approvals, ActionPolicy::from_env(None, None, None, is_action));
         let denied = run_in(&engine, session, "upload", json!({"ref": "p1-s1-e1", "paths": [file]})).await.expect_err("the person said no");
@@ -1202,15 +1222,19 @@ async fn an_upload_is_handed_to_the_approval_port_with_its_files_before_they_mov
         assert_eq!(prompts.len(), 1, "{session}: asked once");
         let prompt = &prompts[0];
         assert_eq!(prompt.kinds, [BrowserApprovalRememberKind::Upload], "{session}");
-        assert_eq!((prompt.action.as_str(), prompt.url.as_str(), prompt.target.as_str()), ("upload", LOOPBACK_PAGE, "p1-s1-e1"), "{session}");
+        assert_eq!((prompt.action.as_str(), prompt.url.as_str(), prompt.target.as_str()), ("upload", LOOPBACK_PAGE, "field"), "{session}");
+        assert_eq!(prompt.steps.len(), 1, "{session}");
+        assert_eq!(prompt.steps[0].verb, crate::types::ApprovalStepVerb::Upload, "{session}");
+        assert_eq!(prompt.steps[0].fallback, Some(crate::types::ApprovalFallbackKind::Field), "{session}");
+        assert!(prompt.details.contains("ref=p1-s1-e1"), "{session}");
         assert_eq!((prompt.session_id.as_str(), prompt.thread_id.as_ref().map(ThreadId::as_str)), (session, Some(session)), "{session}");
         assert_eq!(prompt.paths, [file.clone()], "{session}");
         let named: Vec<(&str, &str, i64, bool)> = prompt.files.iter().map(|file| (file.name.as_str(), file.path.as_str(), file.size, file.outside)).collect();
         assert_eq!(named, [("live-upload.txt", file.as_str(), 16, false)], "{session}");
         assert_eq!(prompt.receiver_origin, "http://127.0.0.1:5173", "{session}");
         assert!(!prompt.payment, "{session}: an upload reads no payment evidence");
-        // The receiving frame was read for the card; the files never reached the page.
-        assert_eq!(asked_of(&host), ["host/browser/pages/resolve", "host/browser/upload/receiver"], "{session}");
+        // The element was inspected and the receiving frame was read for the card; the files never reached the page.
+        assert_eq!(asked_of(&host), ["host/browser/pages/resolve", "host/browser/ref/call", "host/browser/upload/receiver"], "{session}");
         host.finish().expect("no call beyond the script");
     }
 }
@@ -1224,25 +1248,42 @@ async fn a_step_that_neither_submits_posts_nor_uploads_goes_on_with_no_question_
     let default = || ActionPolicy::from_env(None, None, None, is_action);
     // `MIXDOG_BROWSER_CONFIRM_SUBMIT=0`: the operator turned the default asks off.
     let opted_out = || ActionPolicy::from_env(None, None, Some("0"), is_action);
-    let steps: [(&str, Value, ActionPolicy); 5] = [
-        // Typing with no submit, and a click or a hover on a ref (a control's name is read from a `target` only, as
-        // `action-approval.ts` reads it: a ref names no send or post control).
-        ("type", json!({"ref": "p1-s1-e1", "text": "live"}), default()),
-        ("click", json!({"ref": "p1-s1-e1"}), default()),
-        ("hover", json!({"ref": "p1-s1-e1"}), default()),
-        ("type", json!({"ref": "p1-s1-e1", "text": "live", "submit": true}), opted_out()),
-        ("upload", json!({"ref": "p1-s1-e1", "paths": [file]}), opted_out()),
+    let steps: [(&str, Value, ActionPolicy, Option<Value>); 5] = [
+        // Typing with no submit, a positively non-submit/non-button link click, or a hover does not ask.
+        ("type", json!({"ref": "p1-s1-e1", "text": "live"}), default(), None),
+        (
+            "click",
+            json!({"ref": "p1-s1-e1"}),
+            default(),
+            Some(json!({"resolved": true, "elementKey": "k1", "isNavigatingLink": true, "isButtonLike": false, "isSubmitControl": false})),
+        ),
+        ("hover", json!({"ref": "p1-s1-e1"}), default(), None),
+        (
+            "type",
+            json!({"ref": "p1-s1-e1", "text": "live", "submit": true}),
+            opted_out(),
+            Some(json!({"resolved": true, "elementKey": "k1", "role": "textbox"})),
+        ),
+        ("upload", json!({"ref": "p1-s1-e1", "paths": [file]}), opted_out(), Some(json!({"resolved": true, "elementKey": "k1", "role": "button"}))),
     ];
-    for (action, command, policy) in steps {
-        let host = Arc::new(FakeHost::scripted(vec![resolved_on_loopback("sess_home_ann")]));
+    for (action, command, policy, inspect_value) in steps {
+        let mut scripted = vec![resolved_on_loopback("sess_home_ann")];
+        if let Some(value) = inspect_value {
+            scripted.push(Expect::ok("host/browser/ref/call", json!({"value": value, "facts": loopback_facts(2)})));
+        }
+        if command.get("submit") == Some(&json!(true)) {
+            scripted.extend(no_payment_evidence());
+        }
+        let host = Arc::new(FakeHost::scripted(scripted));
         let approvals = Asked::answering(false);
         let engine = engine_asking(&host, &approvals, policy);
         let outcome = run_in(&engine, "sess_home_ann", action, command.clone()).await.map(|reply| reply.text).map_err(|error| error.message_for_model);
         assert!(approvals.prompts().is_empty(), "{action} {command} asked");
         match action {
-            // The upload went on to read the element it hands the files to (which this script does not answer); no receiving
-            // frame was read for a card.
-            "upload" => assert_eq!(asked_of(&host), ["host/browser/pages/resolve", "host/browser/ref/call"], "{action} {command}: {outcome:?}"),
+            // The upload inspected the ref, did not ask, and went on to read the element it hands the files to (which this script does not answer); no receiving frame was read.
+            "upload" => {
+                assert_eq!(asked_of(&host), ["host/browser/pages/resolve", "host/browser/ref/call", "host/browser/ref/call"], "{action} {command}: {outcome:?}")
+            }
             _ => assert_eq!(outcome, Err(WENT_ON.to_owned()), "{action} {command}"),
         }
     }
@@ -1323,8 +1364,28 @@ async fn failed_target_snapshot_is_adopted_before_evaluate_and_covered_refusal_r
                 "facts": page_facts("p1", n + 1),
             }))
         }
-        "host/browser/page/eval" => Ok(json!({"value": 42, "unchanged": true, "facts": page_facts("p1", 100)})),
+        "host/browser/page/eval" => {
+            if params.get("expression").and_then(Value::as_str).is_some_and(|s| s.contains("cc-(number|exp")) {
+                return Ok(json!({"value": {"pageCardEvidence": false, "resolved": []}, "facts": page_facts("p1", 100)}));
+            }
+            Ok(json!({"value": 42, "unchanged": true, "facts": page_facts("p1", 100)}))
+        }
         "host/browser/ref/call" => {
+            if let Some(decl) = params.get("functionDeclaration").and_then(Value::as_str) {
+                if decl.contains("cc-(number|exp") {
+                    return Ok(
+                        json!({"value": {"pageCardEvidence": false, "resolved": [{"index": 0, "commitLabel": false, "payLabel": false}]}, "facts": page_facts("p1", 101)}),
+                    );
+                }
+                if decl.contains("mixdog.approval.nodes") {
+                    if decl.contains("isSubmitControl") {
+                        return Ok(
+                            json!({"value": {"resolved": true, "elementKey": "k1", "isNavigatingLink": true, "isButtonLike": false, "isSubmitControl": false}, "facts": page_facts("p1", 101)}),
+                        );
+                    }
+                    return Ok(json!({"value": "k1", "facts": page_facts("p1", 101)}));
+                }
+            }
             let blocked = covered_ref_for_host.lock().unwrap_or_else(|p| p.into_inner()).clone();
             if params.get("ref").and_then(Value::as_str) == Some(blocked.as_str()) {
                 Ok(json!({"value": {"error": "covered", "covering": "div \"modal\""}, "facts": page_facts("p1", 101)}))
@@ -1401,7 +1462,30 @@ async fn click_with_snapshot_none_returns_effect_notes_and_diagnostics_without_t
                 "facts": page_facts("p1", n + 1),
             }))
         }
-        "host/browser/ref/call" => Ok(json!({"value": {"x": 40, "y": 20, "via": "control"}, "facts": page_facts("p1", 5)})),
+        "host/browser/page/eval" => {
+            if _params.get("expression").and_then(Value::as_str).is_some_and(|s| s.contains("cc-(number|exp")) {
+                return Ok(json!({"value": {"pageCardEvidence": false, "resolved": []}, "facts": page_facts("p1", 4)}));
+            }
+            Ok(json!({"value": [], "facts": page_facts("p1", 4)}))
+        }
+        "host/browser/ref/call" => {
+            if let Some(decl) = _params.get("functionDeclaration").and_then(Value::as_str) {
+                if decl.contains("cc-(number|exp") {
+                    return Ok(
+                        json!({"value": {"pageCardEvidence": false, "resolved": [{"index": 0, "commitLabel": false, "payLabel": false}]}, "facts": page_facts("p1", 5)}),
+                    );
+                }
+                if decl.contains("mixdog.approval.nodes") {
+                    if decl.contains("isSubmitControl") {
+                        return Ok(
+                            json!({"value": {"resolved": true, "elementKey": "k1", "isNavigatingLink": true, "isButtonLike": false, "isSubmitControl": false}, "facts": page_facts("p1", 5)}),
+                        );
+                    }
+                    return Ok(json!({"value": "k1", "facts": page_facts("p1", 5)}));
+                }
+            }
+            Ok(json!({"value": {"x": 40, "y": 20, "via": "control"}, "facts": page_facts("p1", 5)}))
+        }
         "host/browser/input/batch" => Ok(json!({
             "outcome": "completed",
             "completedSteps": 1,
@@ -1545,4 +1629,412 @@ async fn wait_accepts_brief_and_snapshot_none() {
     assert!(brief.text.contains("Brief reply:"), "{}", brief.text);
     assert!(brief.text.contains("button \"Ready\""), "{}", brief.text);
     assert!(!brief.text.contains("button \"Stay\""), "{}", brief.text);
+}
+
+#[tokio::test]
+async fn space_press_on_focused_pay_button_raises_payment_card_and_two_payments_in_sequence_ask_separately() {
+    let session = "sess_home_ann";
+    let payment_probe = |label_pay: bool| {
+        [
+            Expect::ok("host/browser/page/eval", json!({"value": {"pageCardEvidence": true, "resolved": []}, "facts": loopback_facts(2)})),
+            Expect::ok(
+                "host/browser/ref/call",
+                json!({"value": {"pageCardEvidence": true, "resolved": [{"index": 0, "commitLabel": label_pay, "payLabel": label_pay}]}, "facts": loopback_facts(2)}),
+            ),
+        ]
+    };
+
+    // 1. Space press on a focused pay button probes focus via eval and raises a payment card.
+    let space_inspect = Expect::ok(
+        "host/browser/page/eval",
+        json!({"value": [{"resolved": true, "elementKey": "k-pay-space", "label": "Pay $50", "text": "Pay $50", "role": "button", "isSubmitControl": true, "isButtonLike": true}], "facts": loopback_facts(2)}),
+    );
+    let space_payment = Expect::ok(
+        "host/browser/page/eval",
+        json!({"value": {"pageCardEvidence": true, "resolved": [{"index": 0, "commitLabel": true, "payLabel": true}]}, "facts": loopback_facts(2)}),
+    );
+    let host = Arc::new(FakeHost::scripted(vec![resolved_on_loopback(session), space_inspect, space_payment]));
+    let approvals = Asked::answering(false);
+    let engine = engine_asking(&host, &approvals, ActionPolicy::from_env(None, None, None, is_action));
+    let denied = run_in(&engine, session, "press", json!({"key": "Space"})).await.expect_err("denied");
+    assert_eq!(denied.code, ToolErrorCode::PermissionDenied);
+    let prompts = approvals.prompts();
+    assert_eq!(prompts.len(), 1);
+    assert!(prompts[0].payment, "Space on focused pay button raises a payment card");
+    host.finish().expect("space press script");
+
+    // 2. Two payment steps in one sequence: Card 1 shows ONLY step 1 (leaving step 2 uncovered for its own card).
+    let inspect_step1 = Expect::ok(
+        "host/browser/ref/call",
+        json!({"value": {"resolved": true, "elementKey": "k-pay-1", "label": "Pay $10", "text": "Pay $10", "role": "button", "isSubmitControl": true, "isButtonLike": true}, "facts": loopback_facts(2)}),
+    );
+    let inspect_step2 = Expect::ok(
+        "host/browser/ref/call",
+        json!({"value": {"resolved": true, "elementKey": "k-pay-2", "label": "Pay $20", "text": "Pay $20", "role": "button", "isSubmitControl": true, "isButtonLike": true}, "facts": loopback_facts(2)}),
+    );
+    let mut seq_script = vec![resolved_on_loopback(session), inspect_step1, inspect_step2];
+    seq_script.extend(payment_probe(true));
+    seq_script.extend(payment_probe(true));
+    let host = Arc::new(FakeHost::scripted(seq_script));
+    let approvals = Asked::answering(false);
+    let engine = engine_asking(&host, &approvals, ActionPolicy::from_env(None, None, None, is_action));
+    let seq_cmd = json!({
+        "steps": [
+            {"action": "click", "ref": "p1-s1-e1"},
+            {"action": "click", "ref": "p1-s1-e2"},
+        ]
+    });
+    let denied = run_in(&engine, session, "sequence", seq_cmd).await.expect_err("card 1 denied");
+    assert_eq!(denied.code, ToolErrorCode::PermissionDenied);
+    let prompts = approvals.prompts();
+    assert_eq!(prompts.len(), 1);
+    assert!(prompts[0].payment);
+    assert_eq!(prompts[0].steps.len(), 1, "Card 1 must cover only the first payment step");
+    assert_eq!(prompts[0].steps[0].label, "Pay $10");
+    host.finish().expect("two-payment sequence script");
+
+    // 3. Failed payment check: attended send step fails closed as payment; unattended send step refuses with PaymentCheckFailed.
+    let inspect_sub = || {
+        Expect::ok(
+            "host/browser/ref/call",
+            json!({"value": {"resolved": true, "elementKey": "k-sub", "label": "Continue", "text": "Continue", "role": "button", "isSubmitControl": true, "isButtonLike": true}, "facts": loopback_facts(2)}),
+        )
+    };
+    let failed_probe = || {
+        [
+            Expect::err("host/browser/page/eval", HostCallError::Failed { message: "eval failed".into() }),
+            Expect::err("host/browser/ref/call", HostCallError::Failed { message: "ref failed".into() }),
+        ]
+    };
+    // Attended: fails closed as payment: true.
+    let mut att_script = vec![resolved_on_loopback(session), inspect_sub()];
+    att_script.extend(failed_probe());
+    let host = Arc::new(FakeHost::scripted(att_script));
+    let approvals = Asked::answering(false);
+    let engine = engine_asking(&host, &approvals, ActionPolicy::from_env(None, None, None, is_action));
+    let denied = run_in(&engine, session, "click", json!({"ref": "p1-s1-e1"})).await.expect_err("denied");
+    assert_eq!(denied.code, ToolErrorCode::PermissionDenied);
+    assert_eq!(approvals.prompts().len(), 1);
+    assert!(approvals.prompts()[0].payment, "attended failed check fails closed as payment");
+    host.finish().expect("attended failed probe");
+
+    // Attended with confirm_submit off: failed payment probe on a sending step still asks as payment.
+    let mut att_off_script = vec![resolved_on_loopback(session), inspect_sub()];
+    att_off_script.extend(failed_probe());
+    let host = Arc::new(FakeHost::scripted(att_off_script));
+    let approvals = Asked::answering(false);
+    let engine = engine_asking(&host, &approvals, ActionPolicy::from_env(None, None, Some("0"), is_action));
+    let denied = run_in(&engine, session, "click", json!({"ref": "p1-s1-e1"})).await.expect_err("denied");
+    assert_eq!(denied.code, ToolErrorCode::PermissionDenied);
+    assert_eq!(approvals.prompts().len(), 1);
+    assert!(approvals.prompts()[0].payment, "confirm_submit off must still ask as payment when probe fails");
+    host.finish().expect("attended confirm_submit off failed probe");
+
+    // Unattended send step: refused with PaymentCheckFailed BEFORE asking (even with confirm_submit off).
+    let mut unatt_script = vec![resolved_on_loopback(session), inspect_sub()];
+    unatt_script.extend(failed_probe());
+    let host = Arc::new(FakeHost::scripted(unatt_script));
+    let approvals = Asked::answering(true);
+    let engine = engine_asking(&host, &approvals, ActionPolicy::from_env(None, None, Some("0"), is_action));
+    let refused = run_in(&engine, session, "click", json!({"ref": "p1-s1-e1", "unattended_run": true})).await.expect_err("must refuse unattended");
+    assert!(refused.message_for_model.contains("payment check failed in an unattended run"), "{}", refused.message_for_model);
+    assert!(approvals.prompts().is_empty(), "must refuse before asking");
+    host.finish().expect("unattended failed probe");
+}
+
+#[tokio::test]
+async fn saved_card_commit_controls_ask_as_payment_while_checkout_entry_and_search_do_not() {
+    let session = "sess_home_ann";
+    let inspect_btn = |label: &str, is_submit: bool| {
+        Expect::ok(
+            "host/browser/ref/call",
+            json!({
+                "value": {
+                    "resolved": true,
+                    "elementKey": format!("k-{label}-{is_submit}"),
+                    "label": label,
+                    "text": label,
+                    "role": "button",
+                    "isSubmitControl": is_submit,
+                    "isButtonLike": true
+                },
+                "facts": loopback_facts(2)
+            }),
+        )
+    };
+    let probe_commit_no_card = || {
+        [
+            Expect::ok("host/browser/page/eval", json!({"value": {"pageCardEvidence": false, "resolved": []}, "facts": loopback_facts(2)})),
+            Expect::ok(
+                "host/browser/ref/call",
+                json!({"value": {"pageCardEvidence": false, "resolved": [{"index": 0, "commitLabel": true, "payLabel": true}]}, "facts": loopback_facts(2)}),
+            ),
+        ]
+    };
+
+    // 1. Saved-card page (no card evidence): "Place your order" and "결제하기" ask as payment for both native submit and type="button" SPA button.
+    for (label, is_submit) in [("Place your order", true), ("Place your order", false), ("결제하기", true), ("결제하기", false)] {
+        let mut script = vec![resolved_on_loopback(session), inspect_btn(label, is_submit)];
+        script.extend(probe_commit_no_card());
+        let host = Arc::new(FakeHost::scripted(script));
+        let approvals = Asked::answering(false);
+        let engine = engine_asking(&host, &approvals, ActionPolicy::from_env(None, None, None, is_action));
+        let denied = run_in(&engine, session, "click", json!({"ref": "p1-s1-e1"})).await.expect_err("denied");
+        assert_eq!(denied.code, ToolErrorCode::PermissionDenied);
+        assert_eq!(approvals.prompts().len(), 1, "{label} submit={is_submit}");
+        assert!(approvals.prompts()[0].payment, "{label} submit={is_submit} must ask as payment");
+        host.finish().expect("saved-card commit");
+    }
+
+    // 2. Cart page with PayPal frame (pageCardEvidence: true): "Check out" type="button" does NOT ask.
+    let host = Arc::new(FakeHost::scripted(vec![
+        resolved_on_loopback(session),
+        inspect_btn("Check out", false),
+        Expect::ok("host/browser/page/eval", json!({"value": {"pageCardEvidence": true, "resolved": []}, "facts": loopback_facts(2)})),
+        Expect::ok(
+            "host/browser/ref/call",
+            json!({"value": {"pageCardEvidence": true, "resolved": [{"index": 0, "commitLabel": false, "payLabel": false}]}, "facts": loopback_facts(2)}),
+        ),
+    ]));
+    let approvals = Asked::answering(false);
+    let engine = engine_asking(&host, &approvals, ActionPolicy::from_env(None, None, None, is_action));
+    // The click itself needs a snapshot this script does not hold: what is checked is that nothing asked before it.
+    let _ = run_in(&engine, session, "click", json!({"ref": "p1-s1-e1"})).await;
+    assert!(approvals.prompts().is_empty(), "Check out beside PayPal frame must not ask");
+    host.finish().expect("checkout-entry click");
+
+    // 3. "Search" and "Next" native submits emit payment=false and SubmitRisk::Clear (auto-allowed by BrowserApprovals).
+    for label in ["Search", "Next"] {
+        let host = Arc::new(FakeHost::scripted(vec![
+            resolved_on_loopback(session),
+            inspect_btn(label, true),
+            Expect::ok("host/browser/page/eval", json!({"value": {"pageCardEvidence": false, "resolved": []}, "facts": loopback_facts(2)})),
+            Expect::ok(
+                "host/browser/ref/call",
+                json!({"value": {"pageCardEvidence": false, "resolved": [{"index": 0, "commitLabel": false, "payLabel": false}]}, "facts": loopback_facts(2)}),
+            ),
+        ]));
+        let approvals = Asked::answering(false);
+        let engine = engine_asking(&host, &approvals, ActionPolicy::from_env(None, None, None, is_action));
+        let _ = run_in(&engine, session, "click", json!({"ref": "p1-s1-e1"})).await;
+        assert_eq!(approvals.prompts().len(), 1);
+        assert!(!approvals.prompts()[0].payment, "{label} must not be payment");
+        assert_eq!(approvals.prompts()[0].submit_risk, crate::types::SubmitRisk::Clear, "{label} must be SubmitRisk::Clear");
+        host.finish().expect("ordinary submit");
+    }
+}
+
+#[tokio::test]
+async fn mixed_sequence_probes_css_selector_targets() {
+    let session = "sess_home_ann";
+    let inspect_ref_btn = || {
+        Expect::ok(
+            "host/browser/ref/call",
+            json!({
+                "value": {
+                    "resolved": true,
+                    "elementKey": "k-ref-1",
+                    "label": "Next",
+                    "text": "Next",
+                    "role": "button",
+                    "isSubmitControl": false,
+                    "isButtonLike": true
+                },
+                "facts": loopback_facts(2)
+            }),
+        )
+    };
+    let inspect_selector_commit = || {
+        Expect::ok(
+            "host/browser/page/eval",
+            json!({
+                "value": [{
+                    "resolved": true,
+                    "elementKey": "k-place-order",
+                    "label": "Place your order",
+                    "text": "Place your order",
+                    "role": "button",
+                    "isSubmitControl": false,
+                    "isButtonLike": true
+                }],
+                "facts": loopback_facts(2)
+            }),
+        )
+    };
+
+    // 1. Mixed sequence: ref click + CSS selector commit button -> selector is probed and asks as payment.
+    let host = Arc::new(FakeHost::scripted(vec![
+        resolved_on_loopback(session),
+        inspect_ref_btn(),
+        inspect_selector_commit(),
+        // Step 0 payment probe (ref): __page_card__ + call_ref -> non-payment.
+        Expect::ok("host/browser/page/eval", json!({"value": {"pageCardEvidence": false, "resolved": []}, "facts": loopback_facts(2)})),
+        Expect::ok(
+            "host/browser/ref/call",
+            json!({"value": {"pageCardEvidence": false, "resolved": [{"index": 0, "commitLabel": false, "payLabel": false}]}, "facts": loopback_facts(2)}),
+        ),
+        // Step 1 payment probe (selector): page_eval selector expression -> commitLabel: true.
+        Expect::ok(
+            "host/browser/page/eval",
+            json!({"value": {"pageCardEvidence": false, "resolved": [{"index": 0, "commitLabel": true, "payLabel": true}]}, "facts": loopback_facts(2)}),
+        ),
+    ]));
+    let approvals = Asked::answering(false);
+    let engine = engine_asking(&host, &approvals, ActionPolicy::from_env(None, None, None, is_action));
+    let denied = run_in(
+        &engine,
+        session,
+        "sequence",
+        json!({"steps": [{"action": "click", "ref": "p1-s1-e1"}, {"action": "click", "target": {"selector": "#place-order"}}]}),
+    )
+    .await
+    .expect_err("denied");
+    assert_eq!(denied.code, ToolErrorCode::PermissionDenied);
+    assert_eq!(approvals.prompts().len(), 1);
+    assert!(approvals.prompts()[0].payment, "CSS selector commit button in mixed sequence must ask as payment");
+    host.finish().expect("mixed sequence selector commit");
+
+    // 2. Mixed sequence: ref click + CSS selector type with submit: true on #cvc whose default submitter is "Pay" -> payment.
+    let inspect_selector_cvc = || {
+        Expect::ok(
+            "host/browser/page/eval",
+            json!({
+                "value": [{
+                    "resolved": true,
+                    "elementKey": "k-cvc",
+                    "label": "CVC",
+                    "text": "",
+                    "role": "textbox",
+                    "sensitive": true
+                }],
+                "facts": loopback_facts(2)
+            }),
+        )
+    };
+    let host = Arc::new(FakeHost::scripted(vec![
+        resolved_on_loopback(session),
+        inspect_ref_btn(),
+        inspect_selector_cvc(),
+        Expect::ok("host/browser/page/eval", json!({"value": {"pageCardEvidence": false, "resolved": []}, "facts": loopback_facts(2)})),
+        Expect::ok(
+            "host/browser/ref/call",
+            json!({"value": {"pageCardEvidence": false, "resolved": [{"index": 0, "commitLabel": false, "payLabel": false}]}, "facts": loopback_facts(2)}),
+        ),
+        Expect::ok(
+            "host/browser/page/eval",
+            json!({"value": {"pageCardEvidence": true, "resolved": [{"index": 0, "commitLabel": false, "payLabel": true}]}, "facts": loopback_facts(2)}),
+        ),
+    ]));
+    let approvals = Asked::answering(false);
+    let engine = engine_asking(&host, &approvals, ActionPolicy::from_env(None, None, None, is_action));
+    let denied = run_in(
+        &engine,
+        session,
+        "sequence",
+        json!({"steps": [{"action": "click", "ref": "p1-s1-e1"}, {"action": "type", "target": {"selector": "#cvc"}, "text": "123", "submit": true}]}),
+    )
+    .await
+    .expect_err("denied");
+    assert_eq!(denied.code, ToolErrorCode::PermissionDenied);
+    assert_eq!(approvals.prompts().len(), 1);
+    assert!(approvals.prompts()[0].payment, "CSS selector pay-form submit in mixed sequence must ask as payment");
+    host.finish().expect("mixed sequence selector cvc submit");
+
+    // 3. Mixed sequence: CSS selector type with submit: true on #cvc-review inside a card form with non-pay submitter -> NOT payment.
+    let host = Arc::new(FakeHost::scripted(vec![
+        resolved_on_loopback(session),
+        inspect_ref_btn(),
+        inspect_selector_cvc(),
+        Expect::ok("host/browser/page/eval", json!({"value": {"pageCardEvidence": false, "resolved": []}, "facts": loopback_facts(2)})),
+        Expect::ok(
+            "host/browser/ref/call",
+            json!({"value": {"pageCardEvidence": false, "resolved": [{"index": 0, "commitLabel": false, "payLabel": false}]}, "facts": loopback_facts(2)}),
+        ),
+        Expect::ok(
+            "host/browser/page/eval",
+            json!({"value": {"pageCardEvidence": true, "resolved": [{"index": 0, "commitLabel": false, "payLabel": false}]}, "facts": loopback_facts(2)}),
+        ),
+    ]));
+    let approvals = Asked::answering(false);
+    let engine = engine_asking(&host, &approvals, ActionPolicy::from_env(None, None, None, is_action));
+    let denied = run_in(
+        &engine,
+        session,
+        "sequence",
+        json!({"steps": [{"action": "click", "ref": "p1-s1-e1"}, {"action": "type", "target": {"selector": "#cvc-review"}, "text": "123", "submit": true}]}),
+    )
+    .await
+    .expect_err("denied");
+    assert_eq!(denied.code, ToolErrorCode::PermissionDenied);
+    assert_eq!(approvals.prompts().len(), 1);
+    assert!(!approvals.prompts()[0].payment, "non-pay submit inside card form must not ask as payment");
+    host.finish().expect("mixed sequence selector cvc non-pay submit");
+}
+
+#[tokio::test]
+async fn failed_payment_read_fails_closed_on_non_sending_button_click_attended_and_unattended() {
+    let session = "sess_home_ann";
+    let inspect_js_pay_btn = || {
+        Expect::ok(
+            "host/browser/ref/call",
+            json!({
+                "value": {
+                    "resolved": true,
+                    "elementKey": "k-js-pay",
+                    "label": "Pay now",
+                    "text": "Pay now",
+                    "role": "button",
+                    "isSubmitControl": false,
+                    "isButtonLike": true
+                },
+                "facts": loopback_facts(2)
+            }),
+        )
+    };
+    let failed_probe = || {
+        [
+            Expect::ok("host/browser/page/eval", json!({"value": {"pageCardEvidence": false, "resolved": []}, "facts": loopback_facts(2)})),
+            Expect::err("host/browser/ref/call", HostCallError::Failed { message: "ref eval failed".into() }),
+        ]
+    };
+
+    // Attended: non-sending JS button with failed payment check must ask as payment (never dispatch unasked).
+    let mut script = vec![resolved_on_loopback(session), inspect_js_pay_btn()];
+    script.extend(failed_probe());
+    let host = Arc::new(FakeHost::scripted(script));
+    let approvals = Asked::answering(false);
+    let engine = engine_asking(&host, &approvals, ActionPolicy::from_env(None, None, None, is_action));
+    let denied = run_in(&engine, session, "click", json!({"ref": "p1-s1-e7"})).await.expect_err("denied");
+    assert_eq!(denied.code, ToolErrorCode::PermissionDenied);
+    assert_eq!(approvals.prompts().len(), 1);
+    assert!(approvals.prompts()[0].payment);
+    host.finish().expect("non-sending failed probe attended");
+
+    // Unattended: non-sending JS button with failed payment check must refuse with PaymentCheckFailed.
+    let mut script = vec![resolved_on_loopback(session), inspect_js_pay_btn()];
+    script.extend(failed_probe());
+    let host = Arc::new(FakeHost::scripted(script));
+    let approvals = Asked::answering(true);
+    let engine = engine_asking(&host, &approvals, ActionPolicy::from_env(None, None, None, is_action));
+    let refused = run_in(&engine, session, "click", json!({"ref": "p1-s1-e7", "unattended_run": true})).await.expect_err("refused");
+    assert!(refused.message_for_model.contains("payment check failed in an unattended run"), "{}", refused.message_for_model);
+    assert!(approvals.prompts().is_empty());
+    host.finish().expect("non-sending failed probe unattended");
+}
+
+#[tokio::test]
+async fn right_click_on_commit_control_does_not_probe_payment_or_ask() {
+    let session = "sess_home_ann";
+    // Right click skips both approval inspection and payment probing, and dispatches directly.
+    let host = Arc::new(FakeHost::scripted(vec![
+        resolved_on_loopback(session),
+        Expect::ok("host/browser/ref/call", json!({"value": {"x": 50.0, "y": 40.0, "width": 100.0, "height": 30.0}, "facts": loopback_facts(2)})),
+        Expect::ok("host/browser/input/batch", json!({"facts": loopback_facts(2)})),
+        Expect::ok("host/browser/page/snapshot", json!({"text": "- button \"Place your order\" [ref=p1-s2-e1]", "facts": loopback_facts(2)})),
+    ]));
+    let approvals = Asked::answering(false);
+    let engine = engine_asking(&host, &approvals, ActionPolicy::from_env(None, None, None, is_action));
+    let _ = run_in(&engine, session, "click", json!({"ref": "p1-s1-e1", "button": "right", "target": {"name": "Place your order", "role": "button"}})).await;
+    assert!(approvals.prompts().is_empty(), "right click on commit control must never ask");
+    assert!(host.calls().iter().all(|c| c.method != "host/browser/page/eval"), "right click must not run payment or approval page evals");
 }

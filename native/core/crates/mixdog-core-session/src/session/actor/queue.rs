@@ -6,15 +6,34 @@ impl SessionActor {
     /// `prioritizeQueued` (`session-flow/queue.mjs`): the queued prompt goes to the front of the queue at
     /// priority `now`, then a drain is kicked (`kickDrain`: an idle thread starts it, a busy one takes it when
     /// its turn settles). An entry no longer queued is left alone.
-    pub(super) fn prioritize(&mut self, qid: &QueuedId) {
-        let Some(queued) = self.projected.queue.iter().find(|q| q.qid == qid.as_str() && super::super::control::is_prioritizable_entry(&q.entry)) else {
+    pub(super) fn prioritize(&mut self, qid: &QueuedId, expected: Option<&TurnId>) {
+        if self.pending_undo_blocking() {
+            return;
+        }
+        let Some(queued) = self
+            .projected
+            .queue
+            .iter()
+            .find(|q| q.qid == qid.as_str() && !self.sending_steers.contains_key(&q.qid) && super::super::control::is_prioritizable_entry(&q.entry))
+        else {
             return;
         };
         let mut entry = queued.entry.clone();
         entry["priority"] = json!("now");
+        if let Some(obj) = entry.as_object_mut() {
+            obj.remove(super::super::control::HELD_BY_STOP);
+        }
+        let display = Display::Queued(self.deps.transcript.queued(qid.as_str(), &entry));
         let record =
             Record::Queue(QueueRecord { qid: id(qid.as_str()), action: QueueAction::Prioritize, reason: None, op: None, entry: Some(Slot::Inline(entry)) });
-        self.accept_record(record, Class::Control, Display::None, Vec::new(), Vec::new());
+        self.accept_record(record, Class::Control, display, Vec::new(), Vec::new());
+        if let Some(run) = self.run.as_ref()
+            && expected.is_none_or(|exp| &run.turn == exp)
+            && let Some(active) = self.cell.run.load_full()
+            && active.turn == run.turn
+        {
+            active.signals.push_prioritized(qid.clone());
+        }
         self.start_next_queued();
     }
 
@@ -57,6 +76,9 @@ impl SessionActor {
         // Nothing is dequeued while starts are held: the drain goes on once they are not (an unsaved turn's records
         // are written again first).
         if self.drain_gated() {
+            if self.queue_holds_work() || self.pending_retry.is_some() {
+                self.promote_resumed_tools();
+            }
             #[cfg(any(test, feature = "test-support"))]
             if self.queue_holds_work() {
                 self.cell.gate_holds.fetch_add(1, SeqCst);
@@ -118,10 +140,10 @@ impl SessionActor {
                 return self.start_next_queued();
             }
         };
-        let dequeued = self.accept_record_entry(dequeue(&next.qid), Class::Control, Display::None, Vec::new(), Vec::new());
         // An automatic Goal turn runs only if `shouldRunGoalContinuation` still agrees; a dropped
         // entry stays dropped (`drain.mjs`).
         if goal {
+            self.accept_record(dequeue(&next.qid), Class::Control, Display::None, Vec::new(), Vec::new());
             self.check_goal_entry(next.entry);
             return;
         }
@@ -157,9 +179,14 @@ impl SessionActor {
         // A prompt that waited in the queue is read by the turn it starts: its row keeps the read mark a steered one shows, so
         // the line it showed while waiting stays.
         body["meta"]["transcript"]["fromQueue"] = json!(true);
-        // The queue a client sees loses the prompt in the revision that shows its row and its turn (`presentBatch` and `runTurn`
-        // in one chain, `drain.mjs`); the projected queue, which the session decides on, lost it now.
-        self.outbox.pair(dequeued);
+        // Carry preserved delivery ids only when resending a delivery-uncertain entry (one carrying a durable
+        // `dispatchIntent`) so ordinary queued prompts reach the agent unchanged.
+        if let Some(ids) = super::super::control::dispatch_delivery_ids(&next.entry) {
+            let delivery_ids: Vec<String> = ids.into_iter().map(|id| id.as_str().to_owned()).collect();
+            body["meta"]["deliveryIds"] = json!(delivery_ids);
+        }
+        // The prompt's dequeue lands in the same atomic outbox unit as its input row and start (`start_run_read`),
+        // so a crash or failed write leaves the prompt durably queued instead of dropping it before the turn starts.
         // The entry's identity is its queue id, allocated when it was queued; it keeps the submission it answers.
         let submissions =
             next.entry.pointer("/options/clientSubmissionId").and_then(Value::as_str).filter(|id| !id.is_empty()).map(str::to_owned).into_iter().collect();
@@ -169,16 +196,37 @@ impl SessionActor {
 
     /// The entry the drain takes next: the most urgent, the earliest of its priority (`dequeueQueueBatch`). A slash command is the
     /// command dispatcher's, never the model's (`dequeueModelBatch`); a queued copy of work a user Stop froze is never taken (its
-    /// Stop record removed it; one whose save failed is still ineligible here); a completion waits for a wake the session allows.
+    /// Stop record removed it; one whose save failed is still ineligible here); a completion waits for a wake the session allows;
+    /// a `later` prompt held by a user Stop stays queued until promoted or another turn completes.
     fn next_queued(&self) -> Option<super::super::state::Queued> {
         let wake = std::cell::OnceCell::new();
         self.projected
             .queue
             .iter()
-            .filter(|q| !self.queued_stopped(q) && !pending::is_slash_entry(&q.entry))
-            .filter(|q| !self.held_completion(q, &wake))
+            .filter(|q| {
+                !self.queued_stopped(q)
+                    && !self.sending_steers.contains_key(&q.qid)
+                    && !pending::is_slash_entry(&q.entry)
+                    && !self.queued_suppressed_by_provenance(q)
+            })
+            .filter(|q| !self.held_completion(q, &wake) && !self.held_later_prompt(q))
             .min_by_key(|q| priority_rank(&q.entry))
             .cloned()
+    }
+
+    fn queued_suppressed_by_provenance(&self, q: &super::super::state::Queued) -> bool {
+        if !completions::is_notification(&q.entry) || completions::is_channel(&q.entry) {
+            return false;
+        }
+        let task_id =
+            q.entry.pointer("/transcriptMeta/execution_id").or_else(|| q.entry.pointer("/options/taskId")).and_then(Value::as_str).filter(|s| !s.is_empty());
+        self.completion_suppressed_by_provenance(task_id, Some(&q.qid))
+    }
+
+    /// A queued user `later` prompt durably held by a user Stop (`heldByStop: true`): not started by the Stop or on
+    /// restart/eviction-reopen; runs when promoted from the row or after the next turn ends.
+    fn held_later_prompt(&self, q: &super::super::state::Queued) -> bool {
+        super::super::control::is_held_by_stop(&q.entry)
     }
 
     /// A queued completion that waits for a wake the session does not allow now; `wake` keeps the one reading of
@@ -187,10 +235,10 @@ impl SessionActor {
         completions::is_notification(&q.entry) && !completions::is_channel(&q.entry) && !*wake.get_or_init(|| self.completion_wake())
     }
 
-    /// The queue holds something besides held completions: what keeps a failed turn's retry back.
+    /// The queue holds something besides held completions and held `later` prompts: what keeps a failed turn's retry back.
     pub(super) fn queue_holds_work(&self) -> bool {
         let wake = std::cell::OnceCell::new();
-        self.projected.queue.iter().any(|q| !self.held_completion(q, &wake))
+        self.projected.queue.iter().any(|q| !self.sending_steers.contains_key(&q.qid) && !self.held_completion(q, &wake) && !self.held_later_prompt(q))
     }
 
     /// The queued completions the wake of `next` (a notification the drain selected) takes as one batch: each of its priority
@@ -205,6 +253,9 @@ impl SessionActor {
                     && priority_rank(&q.entry) == rank
                     && (wake || completions::is_channel(&q.entry))
                     && !self.queued_stopped(q)
+                    && !self.sending_steers.contains_key(&q.qid)
+                    && !self.held_later_prompt(q)
+                    && !self.queued_suppressed_by_provenance(q)
             })
             .cloned()
             .collect()

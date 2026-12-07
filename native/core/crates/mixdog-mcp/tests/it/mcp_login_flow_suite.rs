@@ -29,11 +29,11 @@ struct Scripted {
 
 #[async_trait]
 impl LoginBackend for Scripted {
-    async fn start(&self, _: &str, _: AccountMode, _: bool) -> Result<Started, String> {
+    async fn start(&self, _: &str, _: AccountMode, _: bool) -> Result<Started, mixdog_mcp::mcp_error_codes::McpFailure> {
         self.started.notify_one();
         if self.stored { Ok(Started::Connected) } else { Ok(Started::Browser(Box::new(self.session.clone()))) }
     }
-    async fn settle(&self, _: &str, _: AccountMode, _: bool, _: Option<String>) -> (bool, Option<String>) {
+    async fn settle(&self, _: &str, _: AccountMode, _: bool, _: Option<String>) -> (bool, Option<mixdog_mcp::mcp_error_codes::McpFailure>) {
         (true, None)
     }
     fn open_browser(&self, _: &str) {}
@@ -119,15 +119,22 @@ async fn a_cancelled_sign_in_is_cancelled_and_can_no_longer_be_completed() {
     let cancelled = run.logins.cancel(&flow_id).await.unwrap();
     assert_eq!(cancelled["state"], "cancelled");
     assert_eq!(until_state(&tap, "cancelled").await["flowId"], flow_id.as_str());
-    assert_eq!(run.logins.complete(&flow_id, "http://127.0.0.1:1/oauth/callback?code=c").await.unwrap_err(), "MCP OAuth sign-in is no longer pending");
+    let err = run.logins.complete(&flow_id, "http://127.0.0.1:1/oauth/callback?code=c").await.unwrap_err();
+    assert_eq!(err.message, "MCP OAuth sign-in is no longer pending");
+    assert_eq!(err.code, Some(mixdog_mcp::mcp_error_codes::McpErrorCode::LoginNotPending));
     assert!(!run.logins.is_pending("remote"));
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_bad_option_or_an_unknown_flow_is_refused_in_words() {
+    use mixdog_mcp::mcp_error_codes::McpErrorCode;
     let run = run(true);
-    assert_eq!(run.logins.begin("remote", &json!({"openBrowser": "yes"})).await.unwrap_err(), "openBrowser must be a boolean");
-    assert_eq!(run.logins.begin("remote", &json!({"mode": "other"})).await.unwrap_err(), "mode must be connect, reauth or switch");
-    assert_eq!(run.logins.status("no-such-flow", &json!({})).await.unwrap_err(), "MCP OAuth login not found");
-    assert_eq!(run.logins.cancel("no-such-flow").await.unwrap_err(), "MCP OAuth login not found");
+    assert_eq!(run.logins.begin("remote", &json!({"openBrowser": "yes"})).await.unwrap_err().message, "openBrowser must be a boolean");
+    assert_eq!(run.logins.begin("remote", &json!({"mode": "other"})).await.unwrap_err().message, "mode must be connect, reauth or switch");
+    let missing_status = run.logins.status("no-such-flow", &json!({})).await.unwrap_err();
+    assert_eq!(missing_status.message, "MCP OAuth login not found");
+    assert_eq!(missing_status.code, Some(McpErrorCode::LoginNotFound));
+    let missing_cancel = run.logins.cancel("no-such-flow").await.unwrap_err();
+    assert_eq!(missing_cancel.message, "MCP OAuth login not found");
+    assert_eq!(missing_cancel.code, Some(McpErrorCode::LoginNotFound));
 }

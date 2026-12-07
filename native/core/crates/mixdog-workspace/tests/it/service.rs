@@ -831,6 +831,193 @@ async fn watch_pushes_batched_changes_and_connection_close_drops_the_os_watch() 
     assert_eq!(env.service.open_os_watches(), 0);
 }
 
+fn watch_request_as(connection: u64, origin: Origin, method: &'static str, params: Value) -> CoreRequest {
+    CoreRequest { method: Method(method), params, op: None, ctx: CallContext::connection(ConnectionId(connection), origin, CancellationToken::new()) }
+}
+
+fn fs_changed_frames(texts: &[String]) -> Vec<Value> {
+    texts
+        .iter()
+        .filter_map(|raw| raw.split_once(':').map(|(_, body)| body))
+        .filter_map(|body| serde_json::from_str::<Value>(body).ok())
+        .filter(|frame| frame["method"] == "fs/changed")
+        .collect()
+}
+
+fn has_changed_path(frames: &[Value], needle: &str) -> bool {
+    frames.iter().any(|frame| {
+        frame["params"]["changedPaths"].as_array().is_some_and(|paths| paths.iter().any(|path| path.as_str().is_some_and(|path| path.contains(needle))))
+    })
+}
+
+async fn await_fs_changed(conn: &MockConnection, needle: &str) -> Vec<Value> {
+    let raw = tokio::time::timeout(Duration::from_secs(10), conn.drain_text_until(|texts| has_changed_path(&fs_changed_frames(texts), needle)))
+        .await
+        .unwrap_or_else(|_| panic!("timed out waiting for fs/changed mentioning {needle}"));
+    fs_changed_frames(&raw)
+}
+
+/// Regression: two connections (e.g. desktop renderer and paired phone) using the same watchId each get a working
+/// watch, receive only their own `fs/changed` frames with the watchId they gave, and unwatch/close only their own.
+#[tokio::test(flavor = "multi_thread")]
+async fn two_connections_with_the_same_watch_id_each_receive_only_their_own_changes() {
+    let env = env();
+    let dir_a = env.root.join("alpha");
+    let dir_b = env.root.join("beta");
+    std::fs::create_dir_all(&dir_a).unwrap();
+    std::fs::create_dir_all(&dir_b).unwrap();
+
+    let Reply::Subscribe(sub1) = env
+        .service
+        .call(watch_request_as(1, Origin::Local, "fs/watch", json!({ "watchId": "project-1", "path": dir_a.to_string_lossy(), "recursive": true })))
+        .await
+        .unwrap()
+    else {
+        panic!("fs/watch must subscribe")
+    };
+    let conn1 = MockConnection::new(ConnectionId(1), env.limits);
+    let attached1 = subscribe(&sub1.feed, SubscriptionId::from("s1"), sub1.window, None, &conn1).unwrap();
+    conn1.send_control_release(bytes::Bytes::from_static(b"ok"), attached1.release).unwrap();
+
+    let Reply::Subscribe(sub2) = env
+        .service
+        .call(watch_request_as(2, Origin::Relay, "fs/watch", json!({ "watchId": "project-1", "path": dir_b.to_string_lossy(), "recursive": true })))
+        .await
+        .unwrap()
+    else {
+        panic!("fs/watch must subscribe")
+    };
+    let conn2 = MockConnection::new(ConnectionId(2), env.limits);
+    let attached2 = subscribe(&sub2.feed, SubscriptionId::from("s2"), sub2.window, None, &conn2).unwrap();
+    conn2.send_control_release(bytes::Bytes::from_static(b"ok"), attached2.release).unwrap();
+    assert_eq!(env.service.open_os_watches(), 2);
+
+    std::fs::write(dir_a.join("only_a.txt"), "a").unwrap();
+    std::fs::write(dir_b.join("only_b.txt"), "b").unwrap();
+
+    let frames1 = await_fs_changed(&conn1, "only_a.txt").await;
+    let frames2 = await_fs_changed(&conn2, "only_b.txt").await;
+    assert!(frames1.iter().all(|f| f["params"]["watchId"] == "project-1" && f["feed"]["id"] == "fs:project-1"), "{frames1:?}");
+    assert!(frames2.iter().all(|f| f["params"]["watchId"] == "project-1" && f["feed"]["id"] == "fs:project-1"), "{frames2:?}");
+    assert!(!has_changed_path(&frames1, "only_b.txt"), "connection 1 must not see connection 2's directory");
+    assert!(!has_changed_path(&frames2, "only_a.txt"), "connection 2 must not see connection 1's directory");
+
+    // Unwatching on connection 1 releases only connection 1's watch.
+    env.service.call(watch_request_as(1, Origin::Local, "fs/unwatch", json!({ "watchId": "project-1" }))).await.unwrap();
+    assert_eq!(env.service.open_os_watches(), 1);
+    std::fs::write(dir_b.join("after_unwatch_b.txt"), "b2").unwrap();
+    let frames2 = await_fs_changed(&conn2, "after_unwatch_b.txt").await;
+    assert!(frames2.iter().all(|f| f["params"]["watchId"] == "project-1"));
+
+    // Both connections watching the same directory under the same watchId share one OS watch and both receive changes.
+    let Reply::Subscribe(sub1_shared) = env
+        .service
+        .call(watch_request_as(1, Origin::Local, "fs/watch", json!({ "watchId": "project-1", "path": dir_b.to_string_lossy(), "recursive": true })))
+        .await
+        .unwrap()
+    else {
+        panic!("fs/watch must subscribe")
+    };
+    let conn1_shared = MockConnection::new(ConnectionId(1), env.limits);
+    let attached1_shared = subscribe(&sub1_shared.feed, SubscriptionId::from("s1b"), sub1_shared.window, None, &conn1_shared).unwrap();
+    conn1_shared.send_control_release(bytes::Bytes::from_static(b"ok"), attached1_shared.release).unwrap();
+    assert_eq!(env.service.open_os_watches(), 1);
+
+    std::fs::write(dir_b.join("shared_b.txt"), "b3").unwrap();
+    let frames1_shared = await_fs_changed(&conn1_shared, "shared_b.txt").await;
+    let frames2_shared = await_fs_changed(&conn2, "shared_b.txt").await;
+    assert!(frames1_shared.iter().all(|f| f["params"]["watchId"] == "project-1" && f["feed"]["id"] == "fs:project-1"));
+    assert!(frames2_shared.iter().all(|f| f["params"]["watchId"] == "project-1" && f["feed"]["id"] == "fs:project-1"));
+
+    // Closing connection 1 leaves connection 2's watch open and delivering; closing connection 2 releases everything.
+    env.service.connection_closed(&ConnectionId(1));
+    assert_eq!(env.service.open_os_watches(), 1);
+    std::fs::write(dir_b.join("after_close_b.txt"), "b4").unwrap();
+    let frames2_after = await_fs_changed(&conn2, "after_close_b.txt").await;
+    assert!(frames2_after.iter().all(|f| f["params"]["watchId"] == "project-1"));
+
+    env.service.connection_closed(&ConnectionId(2));
+    assert_eq!(env.service.open_os_watches(), 0);
+}
+
+/// Regression: a refused or failed `fs/watch` (same connection duplicate id, or another connection failing on a
+/// missing/invalid path with the same id) must never remove or disturb an existing holder's routing or OS watch.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_watch_leaves_an_existing_same_id_watch_delivering() {
+    let env = env();
+    let Reply::Subscribe(sub1) = env
+        .service
+        .call(watch_request_as(1, Origin::Local, "fs/watch", json!({ "watchId": "project-1", "path": env.root.to_string_lossy(), "recursive": true })))
+        .await
+        .unwrap()
+    else {
+        panic!("fs/watch must subscribe")
+    };
+    let conn1 = MockConnection::new(ConnectionId(1), env.limits);
+    let attached1 = subscribe(&sub1.feed, SubscriptionId::from("s1"), sub1.window, None, &conn1).unwrap();
+    conn1.send_control_release(bytes::Bytes::from_static(b"ok"), attached1.release).unwrap();
+    assert_eq!(env.service.open_os_watches(), 1);
+
+    // Same connection reusing an active watchId is refused without disturbing its existing watch.
+    let dup = env
+        .service
+        .call(watch_request_as(1, Origin::Local, "fs/watch", json!({ "watchId": "project-1", "path": env.root.to_string_lossy(), "recursive": true })))
+        .await
+        .err()
+        .expect("duplicate watchId on the same connection must fail");
+    assert!(format!("{dup:?}").contains("Watch id is already in use."), "{dup:?}");
+
+    // Another connection failing in `watcher.watch` (ENOENT) with the same watchId must not touch connection 1's route.
+    let missing = env.root.join("no-such-folder");
+    let enoent = env
+        .service
+        .call(watch_request_as(2, Origin::Relay, "fs/watch", json!({ "watchId": "project-1", "path": missing.to_string_lossy(), "recursive": true })))
+        .await
+        .err()
+        .expect("missing folder must fail");
+    assert!(format!("{enoent:?}").contains("ENOENT"), "{enoent:?}");
+
+    // Another connection failing validation or calling unwatch with the same watchId must not touch connection 1 either.
+    let rel_err = env
+        .service
+        .call(watch_request_as(2, Origin::Relay, "fs/watch", json!({ "watchId": "project-1", "path": "relative/dir", "recursive": true })))
+        .await
+        .err()
+        .expect("relative path must fail");
+    assert!(format!("{rel_err:?}").contains("path must be absolute."), "{rel_err:?}");
+    env.service.call(watch_request_as(2, Origin::Relay, "fs/unwatch", json!({ "watchId": "project-1" }))).await.unwrap();
+    assert_eq!(env.service.open_os_watches(), 1);
+
+    // Connection 1's watch must still deliver changes.
+    std::fs::write(env.root.join("still_delivering.txt"), "ok").unwrap();
+    let frames1 = await_fs_changed(&conn1, "still_delivering.txt").await;
+    assert!(frames1.iter().all(|f| f["params"]["watchId"] == "project-1" && f["feed"]["id"] == "fs:project-1"), "{frames1:?}");
+
+    // Connection 2's failed attempt must not have leaked a reservation: it can now watch with the same id.
+    let Reply::Subscribe(sub2) = env
+        .service
+        .call(watch_request_as(2, Origin::Relay, "fs/watch", json!({ "watchId": "project-1", "path": env.root.to_string_lossy(), "recursive": true })))
+        .await
+        .unwrap()
+    else {
+        panic!("fs/watch must subscribe after prior failure")
+    };
+    let conn2 = MockConnection::new(ConnectionId(2), env.limits);
+    let attached2 = subscribe(&sub2.feed, SubscriptionId::from("s2"), sub2.window, None, &conn2).unwrap();
+    conn2.send_control_release(bytes::Bytes::from_static(b"ok"), attached2.release).unwrap();
+    assert_eq!(env.service.open_os_watches(), 1);
+
+    std::fs::write(env.root.join("after_retry.txt"), "ok2").unwrap();
+    let frames1 = await_fs_changed(&conn1, "after_retry.txt").await;
+    let frames2 = await_fs_changed(&conn2, "after_retry.txt").await;
+    assert!(frames1.iter().all(|f| f["params"]["watchId"] == "project-1"));
+    assert!(frames2.iter().all(|f| f["params"]["watchId"] == "project-1"));
+
+    env.service.connection_closed(&ConnectionId(1));
+    env.service.connection_closed(&ConnectionId(2));
+    assert_eq!(env.service.open_os_watches(), 0);
+}
+
 /// A folder for the watch tests: `actual`, a junction `alias` to it, a folder Everyone
 /// is denied listing, a file. The deny is undone and the folder removed when it goes, whatever the test did.
 #[cfg(windows)]

@@ -556,10 +556,12 @@ pub fn builtin() -> Vec<AgentPreset> {
         // The build whose settings and answers this preset was measured on.
         minimum_version: Version::new(1, 5, 2),
         quirks: Quirks {
-            // It replies only to a prompt, and tells a failure only as the prompt's error.
+            // It replies only to a prompt.
             replies_without_prompt: false,
             // Neon / official ACP server may emit either `_meta.mcp` or `mcp_mixdog_<tool>` in `name`.
             mcp_tool_name: Some("mcp_{server}_{tool}".into()),
+            // No `⚠` failure mark: RPC errors arrive as prompt errors, though a usage-limit stop can arrive as
+            // ordinary reply text with a normal stop.
             failure_mark: None,
             signed_out_failures: vec!["UNAUTHENTICATED".into(), "(code 401)".into(), "Authentication required".into()],
             // It answers a prompt of a session it does not hold with -32002, which is a lost session whatever it says.

@@ -8,6 +8,8 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::OnceLock;
 use std::sync::Weak;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering;
 use tokio_util::sync::CancellationToken;
 
 use async_trait::async_trait;
@@ -71,17 +73,23 @@ mod project_calls;
 mod transfer_calls;
 mod watch_calls;
 
+#[derive(Clone)]
+struct WatchRoute {
+    watch_id: String,
+    publisher: Arc<Publisher>,
+}
+
 /// Publishes file watches. Search checks freshness at the shared watcher root,
 /// before events are batched for individual subscribers.
 struct Router {
-    fs: Mutex<HashMap<String, Arc<Publisher>>>,
+    fs: Mutex<HashMap<String, WatchRoute>>,
 }
 
 impl ChangeSink for Router {
     fn changed(&self, watch_id: &str, paths: Vec<String>, kind: ChangeKind) {
-        let publisher = self.fs.lock().expect("fs watches").get(watch_id).cloned();
-        if let Some(publisher) = publisher {
-            publisher.publish("fs/changed", json!({ "watchId": watch_id, "changedPaths": paths, "kind": kind.as_str() }), None);
+        let route = self.fs.lock().expect("fs watches").get(watch_id).cloned();
+        if let Some(route) = route {
+            route.publisher.publish("fs/changed", json!({ "watchId": route.watch_id, "changedPaths": paths, "kind": kind.as_str() }), None);
         }
     }
 }
@@ -277,6 +285,64 @@ impl crate::release::FolderRelease for LspRelease {
     }
 }
 
+/// The `fs/watch` and search-index watches under a folder that goes away.
+struct WatchesRelease {
+    lanes: Lanes,
+    watcher: Arc<FolderWatcher>,
+    router: Arc<Router>,
+    watches: Arc<Mutex<HashMap<WatchKey, Owned>>>,
+    search: Arc<SearchSessions>,
+}
+
+#[async_trait::async_trait]
+impl crate::release::FolderRelease for WatchesRelease {
+    fn name(&self) -> &str {
+        "folder watches"
+    }
+    async fn release_under(&self, root: &Path) -> Result<(), String> {
+        let (watcher, router, watches, search, root) =
+            (self.watcher.clone(), self.router.clone(), self.watches.clone(), self.search.clone(), root.to_path_buf());
+        let job = move |_: &mixdog_rt::InLane<mixdog_rt::InteractiveIo>| {
+            crate::lanes::counted(move || {
+                let resolved = crate::pathguard::resolved(&root);
+                let roots = if crate::pathguard::comparable(&resolved) == crate::pathguard::comparable(&root) { vec![root] } else { vec![root, resolved] };
+                let sub_ids: std::collections::HashSet<String> = watcher.subs_under(&roots).into_iter().collect();
+                search.stop_under(&roots, &sub_ids);
+                let matching = |path: &Path, watcher_id: &str| {
+                    sub_ids.contains(watcher_id) || roots.iter().any(|r| crate::pathguard::is_within(r, path)) || {
+                        let real = crate::pathguard::resolved(path);
+                        roots.iter().any(|r| crate::pathguard::is_within(r, &real))
+                    }
+                };
+                let doomed: Vec<(WatchKey, Owned)> = {
+                    let mut map = watches.lock().expect("watches");
+                    let keys: Vec<WatchKey> = map.iter().filter(|(_, w)| matching(&w.path, &w.watcher_id)).map(|(k, _)| k.clone()).collect();
+                    keys.into_iter().filter_map(|k| map.remove(&k).map(|w| (k, w))).collect()
+                };
+                if !doomed.is_empty() {
+                    let mut routes = router.fs.lock().expect("fs watches");
+                    for (_, owned) in &doomed {
+                        routes.remove(&owned.watcher_id);
+                    }
+                }
+                for (key, owned) in doomed {
+                    watcher.unwatch(&owned.watcher_id);
+                    // Publish `lost` without closing the feed: `close()` drops queued frames from the transport lane
+                    // before the client reads them, and dropping `owned.publisher` prevents any further push.
+                    owned.publisher.publish("fs/changed", json!({ "watchId": key.id, "changedPaths": [], "kind": "lost" }), None);
+                }
+                watcher.settle()
+            })()
+        };
+        let handle = mixdog_rt::LaneToken::submit(self.lanes.interactive, &CancellationToken::new(), job).map_err(|error| error.to_string())?;
+        match handle.await {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(error)) => Err(error.message),
+            Err(error) => Err(error.to_string()),
+        }
+    }
+}
+
 /// `project/codeGraph` runs the agent tools' `code_graph` tool (one instance, one cache): `args`
 /// is the tool's own JSON with `cwd` the project, and the answer is the tool's text.
 #[async_trait::async_trait]
@@ -290,8 +356,15 @@ pub trait RemoteFileReaders: Send + Sync {
     fn reader(&self, server_id: &str) -> Option<Arc<dyn RemoteFileReader>>;
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct WatchKey {
+    owner: Owner,
+    id: String,
+}
+
 struct Owned {
-    connection: String,
+    watcher_id: String,
+    path: PathBuf,
     publisher: Arc<Publisher>,
 }
 
@@ -339,7 +412,8 @@ pub struct WorkspaceService {
     read_windows: crate::readwindow::ReadWindows,
     watcher: Arc<FolderWatcher>,
     router: Arc<Router>,
-    watches: Mutex<HashMap<String, Owned>>,
+    next_watch_id: AtomicU64,
+    watches: Arc<Mutex<HashMap<WatchKey, Owned>>>,
     search: Arc<SearchSessions>,
     lsp: Arc<LspManager>,
     lsp_feeds: Arc<LspFeeds>,
@@ -996,9 +1070,17 @@ impl WorkspaceService {
         let router = Arc::new(Router { fs: Mutex::default() });
         let watcher = Arc::new(FolderWatcher::new(router.clone())?);
         let search = SearchSessions::new(deps.lanes, deps.feeds.clone(), watcher.clone());
+        let watches = Arc::new(Mutex::default());
         let lsp_feeds = Arc::new(LspFeeds::new(deps.feeds.clone()));
         let lsp = LspManager::new(deps.processes.clone(), lsp_feeds.clone(), deps.lanes.maintenance);
         deps.releases.add(Arc::new(LspRelease { lsp: lsp.clone(), feeds: lsp_feeds.clone() }));
+        deps.releases.add(Arc::new(WatchesRelease {
+            lanes: deps.lanes,
+            watcher: watcher.clone(),
+            router: router.clone(),
+            watches: watches.clone(),
+            search: search.clone(),
+        }));
         let service = Arc::new(Self {
             me: OnceLock::new(),
             feeds: deps.feeds.clone(),
@@ -1010,7 +1092,8 @@ impl WorkspaceService {
             read_windows: crate::readwindow::ReadWindows::default(),
             watcher,
             router,
-            watches: Mutex::default(),
+            next_watch_id: AtomicU64::new(1),
+            watches,
             search,
             lsp,
             lsp_feeds,
@@ -1261,17 +1344,19 @@ impl WorkspaceService {
 
     /// A connection closed: its watches, searches and transfers end with it.
     pub fn connection_closed(&self, connection: &ConnectionId) {
-        let owner = Owner::connection(connection.0).to_string();
-        self.transfers.end_owner(&owner);
-        self.read_windows.release_owner(&owner);
+        let owner = Owner::connection(connection.0);
+        let owner_key = owner.to_string();
+        self.transfers.end_owner(&owner_key);
+        self.read_windows.release_owner(&owner_key);
         if let Some(grants) = self.phone_grants.get() {
             grants.store.release(connection.0);
         }
-        let watches: Vec<String> = self.watches.lock().expect("watches").iter().filter(|(_, w)| w.connection == owner).map(|(k, _)| k.clone()).collect();
-        for id in watches {
-            self.unwatch(&id);
+        let watches: Vec<(WatchKey, String)> =
+            self.watches.lock().expect("watches").iter().filter(|(k, _)| k.owner == owner).map(|(k, w)| (k.clone(), w.watcher_id.clone())).collect();
+        for (key, watcher_id) in watches {
+            self.unwatch(&key, &watcher_id);
         }
-        self.search.stop_owned_by(&owner);
+        self.search.stop_owned_by(&owner_key);
     }
 
     /// The host's catalog dropped a conversation, and this is told in the step that publishes the change (Node's `retainSessions`): the
@@ -1315,15 +1400,19 @@ impl WorkspaceService {
         }
     }
 
-    fn unwatch(&self, id: &str) {
-        self.forget_watch(id);
-        self.watcher.unwatch(id);
+    fn unwatch(&self, key: &WatchKey, watcher_id: &str) {
+        self.release_watch(key, watcher_id);
+        self.watcher.unwatch(watcher_id);
     }
 
     /// The watch's routing and feed, without the OS watch.
-    fn forget_watch(&self, id: &str) {
-        self.router.fs.lock().expect("fs watches").remove(id);
-        if let Some(owned) = self.watches.lock().expect("watches").remove(id) {
+    fn release_watch(&self, key: &WatchKey, watcher_id: &str) {
+        self.router.fs.lock().expect("fs watches").remove(watcher_id);
+        let removed = {
+            let mut watches = self.watches.lock().expect("watches");
+            if watches.get(key).is_some_and(|w| w.watcher_id == watcher_id) { watches.remove(key) } else { None }
+        };
+        if let Some(owned) = removed {
             owned.publisher.close();
         }
     }

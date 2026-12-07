@@ -161,7 +161,7 @@ impl CatalogFacts for Facts {
     }
 
     fn from_cache_rows(&self, rows: &[Value]) -> Vec<Value> {
-        self.list.from_cache_rows(&self.catalog.snapshot(), rows)
+        self.list.from_web_search_cache_rows(&self.catalog.snapshot(), rows)
     }
 
     async fn collect_provider_models(&self, force: bool) -> Result<Vec<Value>, String> {

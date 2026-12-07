@@ -403,6 +403,9 @@ impl ProviderAdapter for AccountedAdapter {
     async fn quota_eligibility(&self, model: &str) -> Option<bool> {
         self.inner.quota_eligibility(model).await
     }
+    async fn quota_exhaustion_info(&self, model: &str) -> Option<mixdog_core_api::domain::provider::QuotaExhaustionInfo> {
+        self.inner.quota_exhaustion_info(model).await
+    }
     fn codec(&self) -> &dyn WireCodec {
         self.inner.codec()
     }

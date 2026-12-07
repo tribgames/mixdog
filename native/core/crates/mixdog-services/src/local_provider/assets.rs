@@ -1,21 +1,130 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
 use mixdog_rt::{DurabilityIo, LaneToken};
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use tokio_util::sync::CancellationToken;
 
-use super::catalog::{Catalog, ensure_disk_space, exact_file, file_has_data, partial_asset_bytes};
-use super::installations::Progress;
+use super::catalog::{
+    Catalog, RuntimeInstallState, RuntimeSlot, ensure_disk_space, exact_file, file_has_data, is_newer_runtime_version, is_safe_runtime_version,
+    partial_asset_bytes, platform_executable_for,
+};
+pub use super::catalog::{PendingRuntimeDownload, RuntimeAssetSpec, RuntimeReleaseCandidate};
+use super::installations::{IN_PROGRESS_PERCENT_CAP, Progress, progress_percent, runtime_progress};
+use super::server_process::smoke_check_binary;
 use crate::tidy::process::{Processes, RunOptions};
 
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(6 * 60 * 60);
+const METADATA_FETCH_TIMEOUT: Duration = Duration::from_secs(30);
+const METADATA_MAX_BYTES: usize = 2 * 1024 * 1024;
+pub const LLAMA_CPP_RELEASES_API_BASE: &str = "https://api.github.com/repos/ggml-org/llama.cpp";
+static NEXT_STAGING_ID: AtomicU64 = AtomicU64::new(0);
+
+/// Legacy pre-receipt fallback for `cudart-llama-bin-win-cuda-12.4-x64.zip` (identical across
+/// llama.cpp CUDA 12.4 builds including b10621 and b12977), so existing installations never
+/// re-download the 391 MB CUDA runtime zip.
+const KNOWN_CUDART_WIN_CUDA_12_4_SHA256: &str = "8c79a9b226de4b3cacfd1f83d24f962d0773be79f1e7b75c6af4ded7e32ae1d6";
+const KNOWN_CUDART_WIN_CUDA_12_4_FILES: &[(&str, u64, &str)] = &[
+    ("cublas64_12.dll", 100_033_536, "e40202fe4223c1cd2d2dce7beec59e1ed61c7801bd827309183be9b50e358f4c"),
+    ("cublasLt64_12.dll", 473_551_360, "2a896460bef60ed57ef32b0875812f355a6984e671d638bb632f5e8c1d7a831f"),
+    ("cudart64_12.dll", 553_984, "d28e42265da7462162a54da6b7a99ea4fa2caf8139d862bb500db875d0b32dfc"),
+];
+
+/// Closed set of runtime update/revert error codes rendered as one short line per code in the UI.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RuntimeUpdateErrorCode {
+    NoAssetForPlatform,
+    HashMismatch,
+    ExtractFailed,
+    SmokeCheckFailed,
+    DownloadFailed,
+    Busy,
+    NothingToRevert,
+}
+
+impl RuntimeUpdateErrorCode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::NoAssetForPlatform => "no_asset_for_platform",
+            Self::HashMismatch => "hash_mismatch",
+            Self::ExtractFailed => "extract_failed",
+            Self::SmokeCheckFailed => "smoke_check_failed",
+            Self::DownloadFailed => "download_failed",
+            Self::Busy => "busy",
+            Self::NothingToRevert => "nothing_to_revert",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RuntimeUpdateError {
+    pub code: RuntimeUpdateErrorCode,
+    pub detail: String,
+}
+
+impl RuntimeUpdateError {
+    pub fn new(code: RuntimeUpdateErrorCode, detail: impl Into<String>) -> Self {
+        Self { code, detail: detail.into() }
+    }
+
+    pub fn no_asset(detail: impl Into<String>) -> Self {
+        Self::new(RuntimeUpdateErrorCode::NoAssetForPlatform, detail)
+    }
+
+    pub fn hash_mismatch(detail: impl Into<String>) -> Self {
+        Self::new(RuntimeUpdateErrorCode::HashMismatch, detail)
+    }
+
+    pub fn extract_failed(detail: impl Into<String>) -> Self {
+        Self::new(RuntimeUpdateErrorCode::ExtractFailed, detail)
+    }
+
+    pub fn smoke_failed(detail: impl Into<String>) -> Self {
+        Self::new(RuntimeUpdateErrorCode::SmokeCheckFailed, detail)
+    }
+
+    pub fn download_failed(detail: impl Into<String>) -> Self {
+        Self::new(RuntimeUpdateErrorCode::DownloadFailed, detail)
+    }
+
+    pub fn busy(detail: impl Into<String>) -> Self {
+        Self::new(RuntimeUpdateErrorCode::Busy, detail)
+    }
+
+    pub fn nothing_to_revert(detail: impl Into<String>) -> Self {
+        Self::new(RuntimeUpdateErrorCode::NothingToRevert, detail)
+    }
+}
+
+impl std::fmt::Display for RuntimeUpdateError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "[local-provider] {}: {}", self.code.as_str(), self.detail)
+    }
+}
+
+impl std::error::Error for RuntimeUpdateError {}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct ExtractedFileRecord {
+    path: String,
+    size: u64,
+    sha256: String,
+}
+
+pub struct StagedRuntime {
+    pub staging: PathBuf,
+    pub candidate: RuntimeReleaseCandidate,
+    pub smoke_output: String,
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum AssetError {
@@ -73,7 +182,7 @@ pub struct ReqwestFetcher(reqwest::Client);
 
 impl Default for ReqwestFetcher {
     fn default() -> Self {
-        Self(reqwest::Client::new())
+        Self(reqwest::Client::builder().user_agent("mixdog").build().expect("reqwest client builds"))
     }
 }
 
@@ -90,6 +199,9 @@ impl Body for ReqwestBody {
 impl Fetcher for ReqwestFetcher {
     async fn get(&self, url: &str, from: i64) -> Result<Fetched, String> {
         let mut request = self.0.get(url);
+        if url.starts_with("https://api.github.com/") {
+            request = request.header("Accept", "application/vnd.github+json");
+        }
         if from > 0 {
             request = request.header("Range", format!("bytes={from}-"));
         }
@@ -147,7 +259,7 @@ fn part_path(destination: &Path) -> PathBuf {
     PathBuf::from(name)
 }
 
-fn report(on_progress: &Option<Progress>, stage: Option<&str>, received: i64, total: i64, percent: i64) {
+fn report(on_progress: &Option<Progress>, stage: Option<&str>, received: i64, total: i64, percent: Option<i64>) {
     if let Some(cb) = on_progress {
         let mut m = Map::new();
         if let Some(stage) = stage {
@@ -340,7 +452,7 @@ async fn settle_existing(
     if !options.force {
         let (path, expected) = (destination.to_owned(), size);
         if probe(lane, move || exact_file(&path, expected)).await? && sha256_file(lane, destination, deadline).await? == sha256 {
-            report(&options.on_progress, None, size, size, 100);
+            report(&options.on_progress, None, size, size, Some(100));
             return Ok(Existing::Complete);
         }
     }
@@ -352,7 +464,7 @@ async fn settle_existing(
     if received == size {
         if sha256_file(lane, partial, deadline).await? == sha256 {
             rename(lane, partial, destination).await?;
-            report(&options.on_progress, None, size, size, 100);
+            report(&options.on_progress, None, size, size, Some(100));
             return Ok(Existing::Complete);
         }
         remove_file(lane, partial).await?;
@@ -425,7 +537,7 @@ pub async fn download_verified_asset(fetcher: &dyn Fetcher, asset: &Value, desti
                 return Err(AssetError::Oversize(name.clone()));
             }
             pending.extend_from_slice(&chunk);
-            report(&options.on_progress, Some("downloading"), total, size, ((total as f64 / size as f64) * 100.0).round().min(99.0) as i64);
+            report(&options.on_progress, Some("downloading"), total, size, progress_percent(total, size));
             if pending.len() >= options.write_batch {
                 let batch = std::mem::take(&mut pending);
                 let mut open = file.take().expect("file is open while streaming");
@@ -469,7 +581,7 @@ pub async fn download_verified_asset(fetcher: &dyn Fetcher, asset: &Value, desti
     if total != size {
         return Err(AssetError::Incomplete(name, total, size));
     }
-    report(&options.on_progress, Some("verifying"), total, size, 99);
+    report(&options.on_progress, Some("verifying"), total, size, Some(IN_PROGRESS_PERCENT_CAP));
     if sha256_file(lane, &partial, &deadline).await? != sha256 {
         remove_file(lane, &partial).await?;
         return Err(AssetError::DigestMismatch(name));
@@ -478,7 +590,7 @@ pub async fn download_verified_asset(fetcher: &dyn Fetcher, asset: &Value, desti
         return Err(AssetError::Aborted);
     }
     rename(lane, &partial, destination).await?;
-    report(&options.on_progress, Some("complete"), total, size, 100);
+    report(&options.on_progress, Some("complete"), total, size, Some(100));
     Ok(destination.to_owned())
 }
 
@@ -541,7 +653,7 @@ fn log_tail(log: &str) -> &str {
     &log[from..]
 }
 
-const RUNTIME_RECEIPT: &str = ".mixdog-runtime-verification.json";
+pub(super) const RUNTIME_RECEIPT: &str = ".mixdog-runtime-verification.json";
 
 fn runtime_receipt(entry: &Value, version: &str, digest: &str) -> Value {
     json!({
@@ -553,46 +665,89 @@ fn runtime_receipt(entry: &Value, version: &str, digest: &str) -> Value {
     })
 }
 
-/// Only the managed installer writes this receipt, after verifying all pinned
-/// archives and extracting them together. Reuse also checks the current binary.
+/// Outcome of verifying an installed runtime's executable against its stored verification receipt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum RuntimeVerification {
+    /// Receipt exists and matches the executable (and any expected archive list).
+    Verified,
+    /// No receipt file exists (e.g. a runtime installed by an earlier release); executable is present.
+    NoReceipt,
+    /// Executable is missing/empty, or a receipt exists and disagrees with the executable or metadata.
+    Mismatch,
+}
+
+/// Verifies an installed runtime's executable against its stored verification receipt.
+/// When `expected_assets` is `Some`, the receipt's recorded archive list must also match it.
 #[allow(clippy::disallowed_methods, reason = "receipt IO runs on the durability lane")]
-async fn verified_runtime(
+pub(super) async fn verify_runtime_receipt(
     lane: DurabilityIo,
     dir: &Path,
-    entry: &Value,
+    platform_key: &str,
     version: &str,
     executable: &str,
+    expected_assets: Option<&Value>,
     cancel: &CancellationToken,
-) -> Result<bool, AssetError> {
+) -> Result<RuntimeVerification, AssetError> {
     let path = dir.join(RUNTIME_RECEIPT);
     let server = dir.join(executable);
     let check_server = server.clone();
-    let receipt = on_durability_lane(lane, cancel, move || {
+    enum ReceiptRead {
+        MissingExecutable,
+        NoReceipt,
+        MalformedReceipt,
+        Receipt(Value),
+    }
+    let read = on_durability_lane(lane, cancel, move || {
         if !file_has_data(&check_server) {
-            return Ok(None);
+            return Ok(ReceiptRead::MissingExecutable);
         }
         match fs::read(path) {
-            Ok(bytes) => Ok(serde_json::from_slice::<Value>(&bytes).ok()),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Ok(bytes) => match serde_json::from_slice::<Value>(&bytes) {
+                Ok(val) => Ok(ReceiptRead::Receipt(val)),
+                Err(_) => Ok(ReceiptRead::MalformedReceipt),
+            },
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(ReceiptRead::NoReceipt),
             Err(error) => Err(error),
         }
     })
     .await?;
-    let Some(receipt) = receipt else { return Ok(false) };
-    let Some(digest) = receipt["executableSha256"].as_str() else { return Ok(false) };
-    if receipt != runtime_receipt(entry, version, digest) {
-        return Ok(false);
+    let receipt = match read {
+        ReceiptRead::MissingExecutable | ReceiptRead::MalformedReceipt => return Ok(RuntimeVerification::Mismatch),
+        ReceiptRead::NoReceipt => return Ok(RuntimeVerification::NoReceipt),
+        ReceiptRead::Receipt(val) => val,
+    };
+    let Some(digest) = receipt["executableSha256"].as_str().filter(|d| is_valid_sha256(d)) else {
+        return Ok(RuntimeVerification::Mismatch);
+    };
+    let platform_ok = platform_key.is_empty() || receipt["platform"].as_str() == Some(platform_key);
+    let assets_ok = expected_assets.is_none_or(|assets| receipt.get("assets") == Some(assets));
+    if receipt["version"].as_str() != Some(version) || receipt["executable"].as_str() != Some(executable) || !platform_ok || !assets_ok {
+        return Ok(RuntimeVerification::Mismatch);
     }
-    Ok(sha256_file(lane, &server, cancel).await? == digest)
+    if sha256_file(lane, &server, cancel).await?.eq_ignore_ascii_case(digest) { Ok(RuntimeVerification::Verified) } else { Ok(RuntimeVerification::Mismatch) }
+}
+
+#[cfg(test)]
+async fn verified_runtime(
+    lane: DurabilityIo,
+    dir: &Path,
+    platform_key: &str,
+    version: &str,
+    executable: &str,
+    expected_assets: Option<&Value>,
+    cancel: &CancellationToken,
+) -> Result<bool, AssetError> {
+    Ok(verify_runtime_receipt(lane, dir, platform_key, version, executable, expected_assets, cancel).await? == RuntimeVerification::Verified)
 }
 
 #[allow(clippy::disallowed_methods, reason = "receipt IO runs on the durability lane")]
-async fn record_runtime_verification(
+async fn record_runtime_verification_with_assets(
     lane: DurabilityIo,
     staging: &Path,
     entry: &Value,
     version: &str,
     executable: &str,
+    extracted_assets: &HashMap<String, Vec<ExtractedFileRecord>>,
     cancel: &CancellationToken,
 ) -> Result<(), AssetError> {
     let server = staging.join(executable);
@@ -601,96 +756,591 @@ async fn record_runtime_verification(
         return Err(AssetError::Other(format!("[local-provider] runtime archive did not produce a usable {executable}")));
     }
     let digest = sha256_file(lane, &server, cancel).await?;
-    let receipt = runtime_receipt(entry, version, &digest).to_string();
+    let mut receipt = runtime_receipt(entry, version, &digest);
+    if !extracted_assets.is_empty()
+        && let Some(obj) = receipt.as_object_mut()
+    {
+        obj.insert("extractedAssets".into(), serde_json::to_value(extracted_assets).unwrap_or(Value::Null));
+    }
+    let text = receipt.to_string();
     let path = staging.join(RUNTIME_RECEIPT);
-    on_durability_lane(lane, cancel, move || fs::write(path, receipt)).await
+    on_durability_lane(lane, cancel, move || fs::write(path, text)).await
 }
 
-/// Installs the runtime build for this host; reuse requires verified evidence.
-pub async fn install_runtime(
+#[cfg(test)]
+async fn record_runtime_verification(
+    lane: DurabilityIo,
+    staging: &Path,
+    entry: &Value,
+    version: &str,
+    executable: &str,
+    cancel: &CancellationToken,
+) -> Result<(), AssetError> {
+    record_runtime_verification_with_assets(lane, staging, entry, version, executable, &HashMap::new(), cancel).await
+}
+
+fn is_valid_sha256(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn is_https_url(url: &str) -> bool {
+    url.find("://").is_some_and(|i| url[..i].eq_ignore_ascii_case("https"))
+}
+
+fn is_safe_relative_path(rel: &str) -> bool {
+    let path = Path::new(rel);
+    !rel.is_empty() && !path.is_absolute() && path.components().all(|c| matches!(c, Component::Normal(_)))
+}
+
+fn platform_release_assets(platform_key: &str, version: &str) -> Option<(&'static str, String, Vec<String>)> {
+    let executable = platform_executable_for(platform_key, version)?;
+    match platform_key {
+        "win32-x64-nvidia" => {
+            Some(("CUDA 12.4", executable, vec![format!("llama-{version}-bin-win-cuda-12.4-x64.zip"), "cudart-llama-bin-win-cuda-12.4-x64.zip".to_owned()]))
+        }
+        "darwin-arm64-metal" => Some(("Metal", executable, vec![format!("llama-{version}-bin-macos-arm64.tar.gz")])),
+        _ => None,
+    }
+}
+
+async fn fetch_small_text(fetcher: &dyn Fetcher, url: &str, cancel: &CancellationToken) -> Result<String, RuntimeUpdateError> {
+    if !is_https_url(url) {
+        return Err(RuntimeUpdateError::download_failed(format!("release URL must use HTTPS: {url}")));
+    }
+    let fetched = async {
+        let mut response = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return Err(RuntimeUpdateError::download_failed("aborted")),
+            r = fetcher.get(url, 0) => r.map_err(|e| RuntimeUpdateError::download_failed(format!("request to {url} failed: {e}")))?,
+        };
+        if !(200..300).contains(&response.status) {
+            return Err(RuntimeUpdateError::download_failed(format!("HTTP {} from {url}", response.status)));
+        }
+        if !response.https {
+            return Err(RuntimeUpdateError::download_failed(format!("redirect off HTTPS from {url}")));
+        }
+        let mut bytes = Vec::new();
+        loop {
+            let chunk = tokio::select! {
+                biased;
+                _ = cancel.cancelled() => return Err(RuntimeUpdateError::download_failed("aborted")),
+                c = response.body.next() => c.map_err(|e| RuntimeUpdateError::download_failed(format!("reading response from {url} failed: {e}")))?,
+            };
+            let Some(chunk) = chunk else { break };
+            if bytes.len() + chunk.len() > METADATA_MAX_BYTES {
+                return Err(RuntimeUpdateError::download_failed(format!("metadata response from {url} exceeded limit")));
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        String::from_utf8(bytes).map_err(|e| RuntimeUpdateError::download_failed(format!("non-UTF-8 response from {url}: {e}")))
+    };
+    match mixdog_rt::time::timeout(METADATA_FETCH_TIMEOUT, fetched).await {
+        Ok(result) => result,
+        Err(_) => Err(RuntimeUpdateError::download_failed("request timed out")),
+    }
+}
+
+fn parse_release_asset(release_json: &Value, expected_name: &str) -> Result<RuntimeAssetSpec, RuntimeUpdateError> {
+    let asset = release_json["assets"]
+        .as_array()
+        .and_then(|arr| arr.iter().find(|a| a["name"].as_str() == Some(expected_name)))
+        .ok_or_else(|| RuntimeUpdateError::no_asset(format!("release does not contain platform asset {expected_name}")))?;
+    let url = asset["browser_download_url"]
+        .as_str()
+        .filter(|u| is_https_url(u))
+        .ok_or_else(|| RuntimeUpdateError::no_asset(format!("asset {expected_name} has no valid HTTPS download URL")))?;
+    let size =
+        asset["size"].as_i64().filter(|s| *s > 0).ok_or_else(|| RuntimeUpdateError::no_asset(format!("asset {expected_name} has no valid byte size")))?;
+    let digest = asset["digest"]
+        .as_str()
+        .and_then(|d| d.strip_prefix("sha256:"))
+        .filter(|h| is_valid_sha256(h))
+        .ok_or_else(|| RuntimeUpdateError::no_asset(format!("asset {expected_name} is missing a published sha256 digest")))?;
+    Ok(RuntimeAssetSpec { name: expected_name.to_owned(), url: url.to_owned(), size, sha256: digest.to_lowercase() })
+}
+
+#[allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "runs as a durability-lane job")]
+fn sha256_file_blocking(path: &Path) -> std::io::Result<String> {
+    use std::io::Read;
+    let mut file = fs::File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; 1024 * 1024];
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(hasher.finalize().iter().map(|b| format!("{b:02x}")).collect())
+}
+
+#[allow(clippy::disallowed_methods, reason = "runs as a durability-lane job")]
+fn installed_runtime_dirs_blocking(runtime_root: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = fs::read_dir(runtime_root) else { return Vec::new() };
+    let mut dirs: Vec<PathBuf> = entries
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .filter(|e| e.file_name().to_str().is_some_and(is_safe_runtime_version))
+        .map(|e| e.path())
+        .collect();
+    dirs.sort();
+    dirs
+}
+
+/// Finds a sibling installed runtime directory that already contains every extracted file of
+/// `asset_sha256`. When `verify_hashes` is false, checks only file existence and exact byte size
+/// (fast path for update checks); when true, cryptographically verifies every file's SHA-256.
+#[allow(clippy::disallowed_methods, reason = "runs as a durability-lane job")]
+fn find_reusable_asset_blocking(runtime_root: &Path, asset_sha256: &str, verify_hashes: bool) -> Option<(PathBuf, Vec<ExtractedFileRecord>)> {
+    let sha = asset_sha256.to_lowercase();
+    for dir in installed_runtime_dirs_blocking(runtime_root) {
+        if let Ok(bytes) = fs::read(dir.join(RUNTIME_RECEIPT))
+            && let Ok(receipt) = serde_json::from_slice::<Value>(&bytes)
+            && let Some(records_val) = receipt.pointer(&format!("/extractedAssets/{sha}"))
+            && let Ok(records) = serde_json::from_value::<Vec<ExtractedFileRecord>>(records_val.clone())
+            && !records.is_empty()
+        {
+            let all_ok = records.iter().all(|rec| {
+                if !is_safe_relative_path(&rec.path) || !is_valid_sha256(&rec.sha256) {
+                    return false;
+                }
+                let path = dir.join(&rec.path);
+                let Ok(meta) = fs::metadata(&path) else { return false };
+                if !meta.is_file() || meta.len() != rec.size {
+                    return false;
+                }
+                if !verify_hashes {
+                    return true;
+                }
+                sha256_file_blocking(&path).is_ok_and(|h| h == rec.sha256.to_lowercase())
+            });
+            if all_ok {
+                return Some((dir, records));
+            }
+        }
+        if sha == KNOWN_CUDART_WIN_CUDA_12_4_SHA256 {
+            let mut records = Vec::with_capacity(KNOWN_CUDART_WIN_CUDA_12_4_FILES.len());
+            let mut all_ok = true;
+            for (name, size, expected_sha) in KNOWN_CUDART_WIN_CUDA_12_4_FILES {
+                let path = dir.join(name);
+                let Ok(meta) = fs::metadata(&path) else {
+                    all_ok = false;
+                    break;
+                };
+                if !meta.is_file() || meta.len() != *size {
+                    all_ok = false;
+                    break;
+                }
+                if verify_hashes && !sha256_file_blocking(&path).is_ok_and(|h| h == *expected_sha) {
+                    all_ok = false;
+                    break;
+                }
+                records.push(ExtractedFileRecord { path: (*name).to_owned(), size: *size, sha256: (*expected_sha).to_owned() });
+            }
+            if all_ok {
+                return Some((dir, records));
+            }
+        }
+    }
+    None
+}
+
+#[allow(clippy::disallowed_methods, reason = "runs as a durability-lane job")]
+fn copy_or_hardlink_reused_files_blocking(source_dir: &Path, staging: &Path, records: &[ExtractedFileRecord]) -> std::io::Result<()> {
+    for rec in records {
+        let src = source_dir.join(&rec.path);
+        let dst = staging.join(&rec.path);
+        if let Some(parent) = dst.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        if dst.exists() {
+            let _ = fs::remove_file(&dst);
+        }
+        if fs::hard_link(&src, &dst).is_err() {
+            fs::copy(&src, &dst)?;
+        }
+    }
+    Ok(())
+}
+
+#[allow(clippy::disallowed_methods, reason = "runs as a durability-lane job")]
+fn snapshot_dir_files_blocking(root: &Path) -> HashMap<String, (u64, Option<std::time::SystemTime>)> {
+    let mut out = HashMap::new();
+    for entry in walkdir::WalkDir::new(root).into_iter().flatten() {
+        if !entry.file_type().is_file() {
+            continue;
+        }
+        let Ok(rel) = entry.path().strip_prefix(root) else { continue };
+        let rel_str = rel.to_string_lossy().replace('\\', "/");
+        if let Ok(meta) = entry.metadata() {
+            out.insert(rel_str, (meta.len(), meta.modified().ok()));
+        }
+    }
+    out
+}
+
+#[allow(clippy::disallowed_methods, reason = "runs as a durability-lane job")]
+fn record_extracted_diff_blocking(root: &Path, before: &HashMap<String, (u64, Option<std::time::SystemTime>)>) -> std::io::Result<Vec<ExtractedFileRecord>> {
+    let mut records = Vec::new();
+    for entry in walkdir::WalkDir::new(root).into_iter().flatten() {
+        if !entry.file_type().is_file() {
+            continue;
+        }
+        let Ok(rel) = entry.path().strip_prefix(root) else { continue };
+        let rel_str = rel.to_string_lossy().replace('\\', "/");
+        if rel_str == RUNTIME_RECEIPT {
+            continue;
+        }
+        let meta = entry.metadata()?;
+        let sig = (meta.len(), meta.modified().ok());
+        if before.get(&rel_str) != Some(&sig) {
+            let sha256 = sha256_file_blocking(entry.path())?;
+            records.push(ExtractedFileRecord { path: rel_str, size: meta.len(), sha256 });
+        }
+    }
+    records.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(records)
+}
+
+/// Resolves the current stable llama.cpp build from GitHub (`ggml-org/llama.cpp` `/releases/latest`
+/// -> `nightly-tag.txt` -> `/releases/tags/{tag}`) for `platform_key`.
+pub async fn check_stable_runtime_release(
+    catalog: &Arc<Catalog>,
+    fetcher: &dyn Fetcher,
+    platform_key: &str,
+    cancel: &CancellationToken,
+) -> Result<RuntimeReleaseCandidate, RuntimeUpdateError> {
+    check_stable_runtime_release_from(LLAMA_CPP_RELEASES_API_BASE, catalog, fetcher, platform_key, cancel).await
+}
+
+pub async fn check_stable_runtime_release_from(
+    api_base: &str,
+    catalog: &Arc<Catalog>,
+    fetcher: &dyn Fetcher,
+    platform_key: &str,
+    cancel: &CancellationToken,
+) -> Result<RuntimeReleaseCandidate, RuntimeUpdateError> {
+    if platform_release_assets(platform_key, "b0").is_none() {
+        return Err(RuntimeUpdateError::no_asset(format!(
+            "No llama.cpp runtime asset is published for platform '{}'.",
+            if platform_key.is_empty() { "unsupported" } else { platform_key }
+        )));
+    }
+    let latest_url = format!("{}/releases/latest", api_base.trim_end_matches('/'));
+    let latest_text = fetch_small_text(fetcher, &latest_url, cancel).await?;
+    let latest_json: Value =
+        serde_json::from_str(&latest_text).map_err(|e| RuntimeUpdateError::download_failed(format!("invalid release metadata from {latest_url}: {e}")))?;
+    let release_tag = latest_json["tag_name"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| RuntimeUpdateError::download_failed("latest release metadata is missing tag_name"))?
+        .to_owned();
+
+    let (build_tag, build_release_json, release_label) = if let Some(nightly_url) = latest_json["assets"]
+        .as_array()
+        .and_then(|arr| arr.iter().find(|a| a["name"].as_str() == Some("nightly-tag.txt")))
+        .and_then(|a| a["browser_download_url"].as_str())
+    {
+        let tag_text = fetch_small_text(fetcher, nightly_url, cancel).await?;
+        let tag = tag_text.trim().to_owned();
+        if !is_safe_runtime_version(&tag) {
+            return Err(RuntimeUpdateError::download_failed(format!("nightly-tag.txt returned an invalid build tag: '{tag}'")));
+        }
+        let tag_url = format!("{}/releases/tags/{tag}", api_base.trim_end_matches('/'));
+        let tag_json_text = fetch_small_text(fetcher, &tag_url, cancel).await?;
+        let tag_json: Value =
+            serde_json::from_str(&tag_json_text).map_err(|e| RuntimeUpdateError::download_failed(format!("invalid release metadata from {tag_url}: {e}")))?;
+        (tag, tag_json, Some(release_tag))
+    } else {
+        if !is_safe_runtime_version(&release_tag) {
+            return Err(RuntimeUpdateError::download_failed(format!("latest release has an invalid tag: '{release_tag}'")));
+        }
+        (release_tag.clone(), latest_json, Some(release_tag))
+    };
+
+    let (backend, executable, expected_names) =
+        platform_release_assets(platform_key, &build_tag).ok_or_else(|| RuntimeUpdateError::no_asset("unsupported host platform"))?;
+    let mut assets = Vec::with_capacity(expected_names.len());
+    for name in expected_names {
+        assets.push(parse_release_asset(&build_release_json, &name)?);
+    }
+    let total_bytes: i64 = assets.iter().map(|a| a.size).sum();
+    let runtime_root = catalog.runtime_root();
+    let check_assets = assets.clone();
+    let reused_assets = probe(catalog.lane(), move || {
+        check_assets.iter().filter(|a| find_reusable_asset_blocking(&runtime_root, &a.sha256, false).is_some()).map(|a| a.name.clone()).collect::<Vec<_>>()
+    })
+    .await
+    .unwrap_or_default();
+    let download_bytes: i64 = assets.iter().filter(|a| !reused_assets.contains(&a.name)).map(|a| a.size).sum();
+    Ok(RuntimeReleaseCandidate {
+        version: build_tag,
+        release: release_label,
+        platform_key: platform_key.to_owned(),
+        executable,
+        backend: backend.to_owned(),
+        assets,
+        total_bytes,
+        download_bytes,
+        reused_assets,
+    })
+}
+
+/// Builds a [`RuntimeReleaseCandidate`] from the bundled pinned manifest for `platform_key`.
+pub async fn pinned_runtime_candidate(catalog: &Arc<Catalog>, platform_key: &str) -> Result<RuntimeReleaseCandidate, RuntimeUpdateError> {
+    let entry = catalog
+        .runtime_platform_entry(platform_key)
+        .ok_or_else(|| RuntimeUpdateError::no_asset("Windows x64 with a compatible NVIDIA RTX GPU, or an Apple Silicon Mac with enough memory, is required"))?;
+    let executable =
+        entry["executable"].as_str().filter(|s| !s.is_empty()).ok_or_else(|| RuntimeUpdateError::no_asset("runtime manifest has no executable"))?.to_owned();
+    let backend = entry["backend"].as_str().unwrap_or("").to_owned();
+    let raw_assets =
+        entry["assets"].as_array().filter(|a| !a.is_empty()).ok_or_else(|| RuntimeUpdateError::no_asset("runtime manifest has no pinned assets"))?;
+    let mut assets = Vec::with_capacity(raw_assets.len());
+    for raw in raw_assets {
+        let (size, url, sha256) = check_asset(raw).map_err(|e| RuntimeUpdateError::no_asset(e.to_string()))?;
+        let name = raw["name"].as_str().unwrap_or("asset").to_owned();
+        assets.push(RuntimeAssetSpec { name, url, size, sha256 });
+    }
+    let total_bytes: i64 = assets.iter().map(|a| a.size).sum();
+    let runtime_root = catalog.runtime_root();
+    let check_assets = assets.clone();
+    let reused_assets = probe(catalog.lane(), move || {
+        check_assets.iter().filter(|a| find_reusable_asset_blocking(&runtime_root, &a.sha256, false).is_some()).map(|a| a.name.clone()).collect::<Vec<_>>()
+    })
+    .await
+    .unwrap_or_default();
+    let download_bytes: i64 = assets.iter().filter(|a| !reused_assets.contains(&a.name)).map(|a| a.size).sum();
+    Ok(RuntimeReleaseCandidate {
+        version: catalog.runtime_version().to_owned(),
+        release: catalog.runtime_release().map(str::to_owned),
+        platform_key: platform_key.to_owned(),
+        executable,
+        backend,
+        assets,
+        total_bytes,
+        download_bytes,
+        reused_assets,
+    })
+}
+
+fn map_download_error(error: AssetError) -> RuntimeUpdateError {
+    match error {
+        AssetError::DigestMismatch(name) => RuntimeUpdateError::hash_mismatch(format!("SHA-256 mismatch for {name}")),
+        other => RuntimeUpdateError::download_failed(other.to_string()),
+    }
+}
+
+/// Downloads missing assets, reuses verified local assets (such as an identical `cudart` zip),
+/// extracts into a fresh staging directory beside the current runtime, runs `llama-server --version`
+/// as a model-free smoke check, and writes the verification receipt. Never switches the active runtime.
+pub async fn stage_and_verify_runtime(
     catalog: &Arc<Catalog>,
     fetcher: &dyn Fetcher,
     processes: &Processes,
-    platform_key: &str,
+    candidate: &RuntimeReleaseCandidate,
+    job_kind: &str,
+    check_disk_space: bool,
     progress: Progress,
     cancel: CancellationToken,
-) -> Result<Value, AssetError> {
+) -> Result<StagedRuntime, RuntimeUpdateError> {
     let durability = processes.durability();
-    let unsupported =
-        || AssetError::Other("[local-provider] Windows x64 with a compatible NVIDIA RTX GPU, or an Apple Silicon Mac with enough memory, is required".into());
-    let entry = catalog.runtime_platform_entry(platform_key).ok_or_else(unsupported)?;
-    let target = catalog.runtime_directory();
-    let executable = entry["executable"].as_str().filter(|name| !name.is_empty()).ok_or_else(unsupported)?;
-    let version = catalog.runtime_version();
-    if verified_runtime(durability, &target, &entry, version, executable, &cancel).await? {
-        return catalog.status(Some(platform_key)).await;
-    }
-    catalog.hardware.detect(true).await;
     if cancel.is_cancelled() {
-        return Err(AssetError::Aborted);
+        return Err(RuntimeUpdateError::download_failed("aborted"));
     }
-    let status = catalog.status(Some(platform_key)).await?;
-    if status["available"] != true {
-        return Err(unsupported());
+    if !is_safe_runtime_version(&candidate.version) || candidate.assets.is_empty() || candidate.executable.is_empty() {
+        return Err(RuntimeUpdateError::no_asset("runtime candidate has no valid platform assets"));
     }
-    let assets = entry["assets"]
-        .as_array()
-        .filter(|assets| !assets.is_empty())
-        .ok_or_else(|| AssetError::Other("[local-provider] runtime manifest has no pinned assets".into()))?;
-    let total_bytes = entry["downloadBytes"].as_i64().unwrap_or(0);
-    check_disk(durability, true, &catalog.runtime_root(), total_bytes).await?;
-    let staging = catalog.runtime_root().join(format!(".staging-{}", std::process::id()));
+    let total_bytes = candidate.total_bytes.max(1);
+    let required_bytes = candidate.download_bytes.max(0);
+    if check_disk_space {
+        check_disk(durability, true, &catalog.runtime_root(), required_bytes).await.map_err(|e| RuntimeUpdateError::download_failed(e.to_string()))?;
+    }
+    let staging = catalog.runtime_root().join(format!(".staging-{}-{}", std::process::id(), NEXT_STAGING_ID.fetch_add(1, Ordering::Relaxed)));
     let downloads = catalog.runtime_root().join(".downloads");
-    remove_dir_all(durability, &staging).await?;
-    create_dir_all(durability, &staging).await?;
-    let result = async {
+    remove_dir_all(durability, &staging).await.map_err(|e| RuntimeUpdateError::download_failed(e.to_string()))?;
+    create_dir_all(durability, &staging).await.map_err(|e| RuntimeUpdateError::download_failed(e.to_string()))?;
+    {
+        let pending = PendingRuntimeDownload { kind: job_kind.to_owned(), candidate: candidate.clone() };
+        let catalog_write = catalog.clone();
+        let _ = probe(durability, move || catalog_write.write_pending_runtime_download_blocking(&pending)).await;
+    }
+    let entry = candidate.manifest_entry();
+    let result: Result<StagedRuntime, RuntimeUpdateError> = async {
         let mut completed = 0i64;
-        for asset in assets {
-            let archive = downloads.join(asset["name"].as_str().unwrap_or("asset"));
+        let mut extracted_assets: HashMap<String, Vec<ExtractedFileRecord>> = HashMap::new();
+        for asset in &candidate.assets {
+            if cancel.is_cancelled() {
+                return Err(RuntimeUpdateError::download_failed("aborted"));
+            }
+            let runtime_root = catalog.runtime_root();
+            let sha = asset.sha256.clone();
+            let staging_for_reuse = staging.clone();
+            let reused = on_durability_lane(durability, &cancel, move || {
+                let Some((source_dir, records)) = find_reusable_asset_blocking(&runtime_root, &sha, true) else {
+                    return Ok(None);
+                };
+                copy_or_hardlink_reused_files_blocking(&source_dir, &staging_for_reuse, &records)?;
+                Ok(Some(records))
+            })
+            .await
+            .map_err(|e| match e {
+                AssetError::Aborted => RuntimeUpdateError::download_failed("aborted"),
+                other => RuntimeUpdateError::extract_failed(other.to_string()),
+            })?;
+            if let Some(records) = reused {
+                let after = completed + asset.size;
+                progress(runtime_progress("reusing", Some(after), Some(total_bytes), progress_percent(after, total_bytes)));
+                extracted_assets.insert(asset.sha256.clone(), records);
+                completed = after;
+                continue;
+            }
+            let archive = downloads.join(&asset.name);
             let (done, progress_cb) = (completed, progress.clone());
             let on_progress: Progress = std::sync::Arc::new(move |p: Map<String, Value>| {
                 let got = done + p.get("receivedBytes").and_then(Value::as_i64).unwrap_or(0);
-                let mut m = Map::new();
-                m.insert("phase".into(), json!("runtime"));
-                m.insert("stage".into(), p.get("stage").cloned().unwrap_or(json!("downloading")));
-                m.insert("receivedBytes".into(), json!(got));
-                m.insert("totalBytes".into(), json!(total_bytes));
-                m.insert("percent".into(), json!((got as f64 / total_bytes as f64 * 100.0).round()));
-                progress_cb(m);
+                let stage = p.get("stage").and_then(Value::as_str).unwrap_or("downloading");
+                progress_cb(runtime_progress(stage, Some(got), Some(total_bytes), progress_percent(got, total_bytes)));
             });
             download_verified_asset(
                 fetcher,
-                asset,
+                &asset.to_json(),
                 &archive,
-                DownloadOptions { on_progress: Some(on_progress), cancel: cancel.clone(), ..DownloadOptions::new(durability) },
+                DownloadOptions { on_progress: Some(on_progress), cancel: cancel.clone(), check_disk: check_disk_space, ..DownloadOptions::new(durability) },
             )
-            .await?;
-            let after = completed + asset["size"].as_i64().unwrap_or(0);
-            progress(Map::from_iter([
-                ("phase".to_owned(), json!("runtime")),
-                ("stage".into(), json!("extracting")),
-                ("receivedBytes".into(), json!(after)),
-                ("totalBytes".into(), json!(total_bytes)),
-                ("percent".into(), json!((after as f64 / total_bytes as f64 * 100.0).round().min(99.0))),
-            ]));
-            extract_archive(processes, &archive, &staging, &cancel).await?;
+            .await
+            .map_err(map_download_error)?;
+            let after = completed + asset.size;
+            progress(runtime_progress("extracting", Some(after), Some(total_bytes), progress_percent(after, total_bytes)));
+            let before_staging = staging.clone();
+            let before = on_durability_lane(durability, &cancel, move || Ok(snapshot_dir_files_blocking(&before_staging))).await.map_err(|e| match e {
+                AssetError::Aborted => RuntimeUpdateError::download_failed("aborted"),
+                other => RuntimeUpdateError::extract_failed(other.to_string()),
+            })?;
+            extract_archive(processes, &archive, &staging, &cancel).await.map_err(|e| match e {
+                AssetError::Aborted => RuntimeUpdateError::download_failed("aborted"),
+                other => RuntimeUpdateError::extract_failed(other.to_string()),
+            })?;
+            let after_staging = staging.clone();
+            let diff = on_durability_lane(durability, &cancel, move || record_extracted_diff_blocking(&after_staging, &before)).await.map_err(|e| match e {
+                AssetError::Aborted => RuntimeUpdateError::download_failed("aborted"),
+                other => RuntimeUpdateError::extract_failed(other.to_string()),
+            })?;
+            if !diff.is_empty() {
+                extracted_assets.insert(asset.sha256.clone(), diff);
+            }
             completed = after;
         }
-        record_runtime_verification(durability, &staging, &entry, version, executable, &cancel).await?;
-        if cancel.is_cancelled() {
-            return Err(AssetError::Aborted);
+        let server_exe = staging.join(&candidate.executable);
+        let check_exe = server_exe.clone();
+        let usable = on_durability_lane(durability, &cancel, move || Ok(file_has_data(&check_exe))).await.map_err(|e| match e {
+            AssetError::Aborted => RuntimeUpdateError::download_failed("aborted"),
+            other => RuntimeUpdateError::extract_failed(other.to_string()),
+        })?;
+        if !usable {
+            return Err(RuntimeUpdateError::extract_failed(format!("runtime archive did not produce a usable {}", candidate.executable)));
         }
-        remove_dir_all(durability, &target).await?;
-        rename(durability, &staging, &target).await?;
-        remove_dir_all(durability, &downloads).await?;
-        catalog.status(Some(platform_key)).await
+        progress(runtime_progress("verifying", Some(total_bytes), Some(total_bytes), Some(IN_PROGRESS_PERCENT_CAP)));
+        let smoke_output = smoke_check_binary(processes, &server_exe, &staging, &cancel)
+            .await
+            .map_err(|e| if cancel.is_cancelled() { RuntimeUpdateError::download_failed("aborted") } else { RuntimeUpdateError::smoke_failed(e) })?;
+        record_runtime_verification_with_assets(durability, &staging, &entry, &candidate.version, &candidate.executable, &extracted_assets, &cancel)
+            .await
+            .map_err(map_download_error)?;
+        if cancel.is_cancelled() {
+            return Err(RuntimeUpdateError::download_failed("aborted"));
+        }
+        Ok(StagedRuntime { staging: staging.clone(), candidate: candidate.clone(), smoke_output })
     }
     .await;
-    if result.is_err() {
-        // `asset-installer.mjs:247-249`: the removal in the `catch` throws in place of the error.
-        remove_dir_all(durability, &staging).await?;
+    if let Err(ref err) = result {
+        let _ = remove_dir_all(durability, &staging).await;
+        if err.detail != "aborted" {
+            let catalog_clear = catalog.clone();
+            let _ = probe(durability, move || catalog_clear.clear_pending_runtime_download_blocking()).await;
+        }
     }
     result
+}
+
+pub async fn cleanup_staged_runtime(durability: DurabilityIo, staging: &Path) {
+    let _ = remove_dir_all(durability, staging).await;
+}
+
+/// Switches a verified staged runtime into `runtime/<version>`, updates `runtime/state.json`
+/// keeping the previous runtime, and prunes any older runtimes so at most two remain on disk.
+/// Caller MUST hold the exclusive idle switch guard and have stopped `ServerProcess`.
+#[allow(clippy::disallowed_methods, reason = "runs as a durability-lane job")]
+pub async fn commit_staged_runtime_on_disk(
+    catalog: &Arc<Catalog>,
+    staged: StagedRuntime,
+    mark_applied_pin: Option<String>,
+) -> Result<RuntimeInstallState, RuntimeUpdateError> {
+    let lane = catalog.lane();
+    let catalog = catalog.clone();
+    let staging = staged.staging;
+    let candidate = staged.candidate;
+    settled(lane, move || {
+        let raw_prev_state = catalog.read_raw_runtime_state_blocking();
+        let can_prune = catalog.raw_state_allows_pruning(raw_prev_state.as_ref());
+        let prev_state = catalog.read_runtime_state_blocking(&candidate.platform_key);
+        let target = catalog.runtime_dir_for(&candidate.version);
+        let backup =
+            catalog.runtime_root().join(format!(".replacing-{}-{}-{}", candidate.version, std::process::id(), NEXT_STAGING_ID.fetch_add(1, Ordering::Relaxed)));
+        let had_target = target.exists();
+        if had_target {
+            if let Err(error) = fs::rename(&target, &backup) {
+                let _ = remove_forced(&staging, true);
+                return Err(error);
+            }
+        }
+        if let Err(error) = fs::rename(&staging, &target) {
+            if had_target {
+                let _ = fs::rename(&backup, &target);
+            }
+            let _ = remove_forced(&staging, true);
+            return Err(error);
+        }
+        let same_version = prev_state.active.as_ref().is_some_and(|a| a.version == candidate.version);
+        let new_active = RuntimeSlot { version: candidate.version.clone(), release: candidate.release.clone(), executable: candidate.executable.clone() };
+        let new_previous = if same_version { prev_state.previous } else { prev_state.active };
+        let manifest_pin = catalog.runtime_version();
+        let applied_pin = if let Some(pin) = mark_applied_pin {
+            Some(pin)
+        } else if !manifest_pin.is_empty() && (candidate.version == manifest_pin || is_newer_runtime_version(&candidate.version, manifest_pin)) {
+            Some(manifest_pin.to_owned())
+        } else {
+            prev_state.applied_pin
+        };
+        let new_state = RuntimeInstallState { schema: 1, active: Some(new_active), previous: new_previous, applied_pin };
+        if let Err(error) = catalog.write_runtime_state_blocking(&new_state) {
+            // Roll back target replacement if state persistence failed.
+            let _ = remove_forced(&target, true);
+            if had_target {
+                let _ = fs::rename(&backup, &target);
+            }
+            return Err(error);
+        }
+        if had_target {
+            let _ = remove_forced(&backup, true);
+        }
+        if can_prune {
+            let keep: HashSet<&str> = new_state.active.as_ref().into_iter().chain(new_state.previous.as_ref()).map(|s| s.version.as_str()).collect();
+            for dir in installed_runtime_dirs_blocking(&catalog.runtime_root()) {
+                if let Some(name) = dir.file_name().and_then(|n| n.to_str())
+                    && !keep.contains(name)
+                {
+                    let _ = remove_forced(&dir, true);
+                }
+            }
+        }
+        let _ = remove_forced(&catalog.runtime_root().join(".downloads"), true);
+        Ok(new_state)
+    })
+    .await
+    .map_err(|e| RuntimeUpdateError::download_failed(format!("could not switch runtime directory: {e}")))
 }
 
 /// Downloads one model after checking the runtime and GPU memory.
@@ -729,9 +1379,20 @@ pub async fn install_model(
     catalog.status(None).await
 }
 
-fn paused_entry(phase: &str, model_id: Option<&str>, received: i64, total: i64) -> Value {
-    json!({"phase": phase, "modelId": model_id, "state": "paused", "stage": "paused", "receivedBytes": received, "totalBytes": total,
-           "percent": ((received as f64 / total as f64) * 100.0).round().min(99.0)})
+fn paused_entry(phase: &str, model_id: Option<&str>, kind: Option<&str>, received: i64, total: Option<i64>) -> Value {
+    let mut map = Map::from_iter([
+        ("phase".to_owned(), json!(phase)),
+        ("modelId".into(), json!(model_id)),
+        ("state".into(), json!("paused")),
+        ("stage".into(), json!("paused")),
+        ("receivedBytes".into(), json!(received)),
+        ("totalBytes".into(), json!(total)),
+        ("percent".into(), json!(total.and_then(|t| progress_percent(received, t)))),
+    ]);
+    if let Some(k) = kind {
+        map.insert("kind".into(), json!(k));
+    }
+    Value::Object(map)
 }
 
 /// Live installations plus the paused ones the partial files on disk prove after a restart.
@@ -748,20 +1409,43 @@ fn resumable_blocking(catalog: &Catalog, status: &Value, live: Vec<Value>) -> Ve
         if model["installed"] == true || received <= 0 || entries.iter().any(|e| e["phase"] == "model" && e["modelId"] == model["id"]) {
             continue;
         }
-        entries.push(paused_entry("model", model["id"].as_str(), received, size));
+        entries.push(paused_entry("model", model["id"].as_str(), None, received, (size > 0).then_some(size)));
     }
-    if status["runtime"]["installed"] != true && !entries.iter().any(|e| e["phase"] == "runtime") {
-        let assets = catalog.runtime_platform_entry(super::hardware::host_platform_key()).and_then(|e| e["assets"].as_array().cloned()).unwrap_or_default();
-        let received: i64 = assets
-            .iter()
-            .map(|a| {
-                let path = catalog.runtime_root().join(".downloads").join(a["name"].as_str().unwrap_or(""));
-                let size = a["size"].as_i64().unwrap_or(0);
-                if exact_file(&path, size) { size } else { partial_asset_bytes(&path, size) }
-            })
-            .sum();
-        if received > 0 {
-            entries.push(paused_entry("runtime", None, received, status["runtime"]["downloadBytes"].as_i64().unwrap_or(1)));
+    if !entries.iter().any(|e| e["phase"] == "runtime") {
+        let active_version = (status["runtime"]["installed"] == true).then(|| status["runtime"]["version"].as_str()).flatten();
+        if let Some(pending) = catalog.read_pending_runtime_download_blocking()
+            && active_version != Some(pending.candidate.version.as_str())
+        {
+            let received: i64 = pending
+                .candidate
+                .assets
+                .iter()
+                .filter(|a| !pending.candidate.reused_assets.iter().any(|r| r == &a.name))
+                .map(|a| {
+                    let path = catalog.runtime_root().join(".downloads").join(&a.name);
+                    if exact_file(&path, a.size) { a.size } else { partial_asset_bytes(&path, a.size) }
+                })
+                .sum();
+            if received > 0 {
+                let total = (pending.candidate.download_bytes > 0).then(|| pending.candidate.download_bytes.max(received));
+                entries.push(paused_entry("runtime", None, Some(&pending.kind), received, total));
+                return entries;
+            }
+        }
+        if status["runtime"]["installed"] != true {
+            let assets = catalog.runtime_platform_entry(super::hardware::host_platform_key()).and_then(|e| e["assets"].as_array().cloned()).unwrap_or_default();
+            let received: i64 = assets
+                .iter()
+                .map(|a| {
+                    let path = catalog.runtime_root().join(".downloads").join(a["name"].as_str().unwrap_or(""));
+                    let size = a["size"].as_i64().unwrap_or(0);
+                    if exact_file(&path, size) { size } else { partial_asset_bytes(&path, size) }
+                })
+                .sum();
+            if received > 0 {
+                let total = status["runtime"]["downloadBytes"].as_i64().filter(|&b| b > 0);
+                entries.push(paused_entry("runtime", None, Some("pinned_install"), received, total));
+            }
         }
     }
     entries
@@ -790,13 +1474,7 @@ pub async fn discard_downloads(catalog: &Arc<Catalog>, phase: &str, model_id: Op
 fn discard_blocking(catalog: &Catalog, phase: &str, model_id: Option<&str>) -> Result<(), DiscardError> {
     match phase {
         "runtime" => {
-            for asset in catalog.runtime_platform_entry(super::hardware::host_platform_key()).and_then(|e| e["assets"].as_array().cloned()).unwrap_or_default()
-            {
-                let path = catalog.runtime_root().join(".downloads").join(asset["name"].as_str().unwrap_or(""));
-                // `resumable-installations.mjs:67-68, :73`: bare `rmSync(.., { force: true })`.
-                remove_forced(&path, false).map_err(|e| DiscardError::Lane(e.to_string()))?;
-                remove_forced(&part_path(&path), false).map_err(|e| DiscardError::Lane(e.to_string()))?;
-            }
+            remove_forced(&catalog.runtime_root().join(".downloads"), true).map_err(|e| DiscardError::Lane(e.to_string()))?;
         }
         "model" | "repair" => {
             let entry = model_id.and_then(|id| catalog.model_entry(id)).ok_or(DiscardError::UnknownModel)?;
@@ -875,14 +1553,14 @@ mod tests {
         });
         let server = dir.join(executable);
         fs::write(&server, b"verified binary").unwrap();
-        assert!(!verified_runtime(lane, dir, &entry, "v1", executable, &cancel).await.unwrap());
+        assert!(!verified_runtime(lane, dir, "fixture", "v1", executable, Some(&entry["assets"]), &cancel).await.unwrap());
         record_runtime_verification(lane, dir, &entry, "v1", executable, &cancel).await.unwrap();
-        assert!(verified_runtime(lane, dir, &entry, "v1", executable, &cancel).await.unwrap());
+        assert!(verified_runtime(lane, dir, "fixture", "v1", executable, Some(&entry["assets"]), &cancel).await.unwrap());
         let mut updated = entry.clone();
         updated["assets"][0]["sha256"] = json!(digest(b"different archive"));
-        assert!(!verified_runtime(lane, dir, &updated, "v1", executable, &cancel).await.unwrap());
+        assert!(!verified_runtime(lane, dir, "fixture", "v1", executable, Some(&updated["assets"]), &cancel).await.unwrap());
         fs::write(&server, b"modified binary").unwrap();
-        assert!(!verified_runtime(lane, dir, &entry, "v1", executable, &cancel).await.unwrap());
+        assert!(!verified_runtime(lane, dir, "fixture", "v1", executable, Some(&entry["assets"]), &cancel).await.unwrap());
     }
 
     /// The test backend runs lane jobs inline, so which thread wrote cannot be observed here; what

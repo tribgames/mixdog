@@ -5,7 +5,6 @@
 //! runs; several or none fail with candidates instead of substituting another model.
 
 use async_trait::async_trait;
-use mixdog_ai::effort::coerce_effort_for;
 use serde_json::Value;
 
 use super::scope::clean;
@@ -187,17 +186,35 @@ fn provider_scope(provider: &str) -> Option<String> {
     (!provider.is_empty()).then(|| provider.to_owned())
 }
 
-/// The efforts the model picker prefers, first offered wins (`EFFORT_PREFERENCE`).
-const EFFORT_PREFERENCE: [&str; 7] = ["high", "medium", "low", "none", "xhigh", "max", "ultra"];
-
-/// `catalogDefaultEffort` (the picker's `route-selection/effort.mjs`): the saved effort, else the
-/// catalog's default, else the preference order, each only while the model offers it.
-fn catalog_default_effort(row: &Value, values: &[&str]) -> Option<String> {
-    let offered = |key: &str| row.get(key).and_then(Value::as_str).filter(|e| !e.is_empty() && values.contains(e));
-    if let Some(effort) = offered("savedEffort").or_else(|| offered("defaultEffort")) {
-        return Some(effort.to_owned());
+/// The effort the user saved for the model, else the row's core-resolved default (honoring provider config,
+/// rejections, and exceptions like Gemini 2.5 / manual-thinking Claude where `resolvedEffort: null` means no
+/// default), else the core resolver's default (`high`, clamped to what the model offers).
+fn catalog_default_effort(provider: &str, model: &str, row: &Value, values: &[&str]) -> Option<String> {
+    let saved = row.get("savedEffort").and_then(Value::as_str).filter(|e| !e.is_empty() && values.contains(e));
+    if let Some(saved) = saved {
+        return Some(saved.to_owned());
     }
-    EFFORT_PREFERENCE.iter().find(|e| values.contains(e)).or_else(|| values.first()).map(|e| (*e).to_owned())
+    if let Some(resolved) = row.get("resolvedEffort") {
+        return resolved.as_str().map(mixdog_js::js_trim).filter(|e| !e.is_empty() && (values.is_empty() || values.contains(e))).map(str::to_owned);
+    }
+    let meta = row_effort_meta(model, row, values);
+    mixdog_ai::effort::resolve_route_effort(&mixdog_ai::effort::EffortResolveInput {
+        provider,
+        model,
+        model_meta: Some(&meta),
+        ..mixdog_ai::effort::EffortResolveInput::default()
+    })
+}
+
+fn row_effort_meta(model: &str, row: &Value, values: &[&str]) -> Value {
+    let mut meta = row.as_object().cloned().unwrap_or_default();
+    if !meta.contains_key("id") {
+        meta.insert("id".into(), Value::String(model.to_owned()));
+    }
+    if !values.is_empty() && !meta.contains_key("reasoningLevels") && !meta.contains_key("reasoningOptions") {
+        meta.insert("reasoningLevels".into(), serde_json::json!(values));
+    }
+    Value::Object(meta)
 }
 
 /// The route a pinned model runs on takes what the model picker would select for it:
@@ -217,14 +234,28 @@ fn with_model_settings(args: &Value, hit: &ModelRow) -> Result<Value, String> {
     if args.get("fast") == Some(&Value::Bool(true)) && !fast_capable {
         return Err(format!("agent spawn: model \"{}\" does not support fast; leave fast out or pick a model that offers it", label(hit)));
     }
-    out["modelDefaults"] = serde_json::json!({
-        "effort": catalog_default_effort(&hit.row, &values),
+    let has_authoritative = hit.row.get("resolvedEffort").is_some() || hit.row.get("savedEffort").and_then(Value::as_str).is_some_and(|e| !e.is_empty());
+    let mut defaults = serde_json::json!({
+        "effort": catalog_default_effort(&hit.provider, &hit.id, &hit.row, &values),
         "fast": fast_capable && hit.row.get("fastPreferred") == Some(&Value::Bool(true)),
         "efforts": values,
     });
+    if !has_authoritative {
+        defaults["effortFromFallback"] = Value::Bool(true);
+    }
+    out["modelDefaults"] = defaults;
     let asked = clean(args.get("effort")).to_lowercase();
-    if !asked.is_empty() {
-        match coerce_effort_for(&hit.provider, &hit.row, &asked, None).filter(|e| values.contains(&e.as_str())) {
+    // `auto` is the Auto opt-in the preset reads, not a level of the model's ladder.
+    if !asked.is_empty() && asked != "auto" {
+        let meta = row_effort_meta(&hit.id, &hit.row, &values);
+        let resolved = mixdog_ai::effort::resolve_route_effort(&mixdog_ai::effort::EffortResolveInput {
+            provider: &hit.provider,
+            model: &hit.id,
+            route_effort: Some(&asked),
+            model_meta: Some(&meta),
+            ..mixdog_ai::effort::EffortResolveInput::default()
+        });
+        match resolved.filter(|e| values.is_empty() || values.contains(&e.as_str())) {
             Some(effort) => out["effort"] = Value::String(effort),
             None => {
                 out.as_object_mut().expect("args are an object").shift_remove("effort");
@@ -534,5 +565,114 @@ mod tests {
             resolve_requested_model(&json!({ "provider": "acp-antigravity-cli", "model": "Claude Sonnet 4.5" }), Some(&catalog)).await.unwrap();
         assert_eq!((routed["provider"].as_str(), routed["model"].as_str()), (Some("acp-antigravity-cli"), Some("claude-4-5-sonnet")));
         assert_eq!(note, "runs on acp-antigravity-cli/claude-4-5-sonnet");
+    }
+
+    #[tokio::test]
+    async fn spawn_model_defaults_ignore_catalog_default_effort_and_use_high_or_saved() {
+        let catalog = RowsCatalog {
+            rows: vec![
+                ModelRow {
+                    provider: "openai-oauth".into(),
+                    id: "gpt-6.2-sol".into(),
+                    display: "GPT-6.2 Sol".into(),
+                    catalog_complete: true,
+                    row: json!({
+                        "defaultEffort": "low",
+                        "effortOptions": [{"value": "low"}, {"value": "medium"}, {"value": "high"}, {"value": "xhigh"}]
+                    }),
+                },
+                ModelRow {
+                    provider: "openai-oauth".into(),
+                    id: "gpt-saved".into(),
+                    display: "GPT Saved".into(),
+                    catalog_complete: true,
+                    row: json!({
+                        "savedEffort": "low",
+                        "defaultEffort": "medium",
+                        "effortOptions": [{"value": "low"}, {"value": "medium"}, {"value": "high"}]
+                    }),
+                },
+                ModelRow {
+                    provider: "openai-oauth".into(),
+                    id: "gpt-clamped".into(),
+                    display: "GPT Clamped".into(),
+                    catalog_complete: true,
+                    row: json!({
+                        "defaultEffort": "low",
+                        "effortOptions": [{"value": "low"}, {"value": "medium"}]
+                    }),
+                },
+            ],
+            own: None,
+            down: vec![],
+        };
+        let (routed, _) = resolve_requested_model(&json!({ "provider": "openai-oauth", "model": "gpt-6.2-sol" }), Some(&catalog)).await.unwrap();
+        assert_eq!(routed["modelDefaults"]["effort"], "high");
+
+        let (saved, _) = resolve_requested_model(&json!({ "provider": "openai-oauth", "model": "gpt-saved" }), Some(&catalog)).await.unwrap();
+        assert_eq!(saved["modelDefaults"]["effort"], "low");
+
+        let (clamped, _) = resolve_requested_model(&json!({ "provider": "openai-oauth", "model": "gpt-clamped" }), Some(&catalog)).await.unwrap();
+        assert_eq!(clamped["modelDefaults"]["effort"], "medium");
+    }
+
+    #[tokio::test]
+    async fn spawn_model_defaults_honor_resolved_effort_and_keep_manual_claude_explicit_effort() {
+        let catalog = RowsCatalog {
+            rows: vec![
+                ModelRow {
+                    provider: "xai".into(),
+                    id: "grok-4.3".into(),
+                    display: "Grok 4.3".into(),
+                    catalog_complete: true,
+                    row: json!({
+                        "savedEffort": null,
+                        "resolvedEffort": "low",
+                        "effortOptions": [{"value": "low"}, {"value": "high"}]
+                    }),
+                },
+                ModelRow {
+                    provider: "gemini".into(),
+                    id: "gemini-2.5-flash".into(),
+                    display: "Gemini 2.5 Flash".into(),
+                    catalog_complete: true,
+                    row: json!({
+                        "savedEffort": null,
+                        "resolvedEffort": null,
+                        "effortOptions": [{"value": "minimal"}, {"value": "low"}, {"value": "medium"}, {"value": "high"}]
+                    }),
+                },
+                ModelRow {
+                    provider: "anthropic".into(),
+                    id: "claude-sonnet-4-5".into(),
+                    display: "Claude Sonnet 4.5".into(),
+                    catalog_complete: true,
+                    row: json!({
+                        "savedEffort": null,
+                        "resolvedEffort": null,
+                        "manualThinking": true,
+                        "effortOptions": []
+                    }),
+                },
+            ],
+            own: None,
+            down: vec![],
+        };
+
+        let (xai, _) = resolve_requested_model(&json!({ "provider": "xai", "model": "grok-4.3" }), Some(&catalog)).await.unwrap();
+        assert_eq!(xai["modelDefaults"]["effort"], "low", "provider-resolved low must not be overwritten with high");
+
+        let (gemini, _) = resolve_requested_model(&json!({ "provider": "gemini", "model": "gemini-2.5-flash" }), Some(&catalog)).await.unwrap();
+        assert_eq!(gemini["modelDefaults"]["effort"], Value::Null, "budget-only Gemini 2.5 must keep resolvedEffort null");
+
+        let (claude_default, _) = resolve_requested_model(&json!({ "provider": "anthropic", "model": "claude-sonnet-4-5" }), Some(&catalog)).await.unwrap();
+        assert_eq!(claude_default["modelDefaults"]["effort"], Value::Null, "manual-thinking Claude gets no default effort");
+
+        let (claude_explicit, _) =
+            resolve_requested_model(&json!({ "provider": "anthropic", "model": "claude-sonnet-4-5", "effort": "low" }), Some(&catalog)).await.unwrap();
+        assert_eq!(claude_explicit["effort"], "low", "explicit low on manual-thinking Sonnet 4.5 must survive effortOptions check");
+
+        let (auto, _) = resolve_requested_model(&json!({ "provider": "xai", "model": "grok-4.3", "effort": "auto" }), Some(&catalog)).await.unwrap();
+        assert_eq!(auto["effort"], "auto", "the Auto opt-in reaches the preset");
     }
 }

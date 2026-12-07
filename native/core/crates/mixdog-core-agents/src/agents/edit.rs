@@ -38,6 +38,7 @@ use super::files::DELETED_MARKER;
 use super::files::FIXED_SLOTS;
 use super::files::Folders;
 use super::files::Lane;
+use super::files::NO_FILE_EDITS_KEY;
 use super::files::entry_file;
 use super::files::entry_path;
 use super::files::manifest_of;
@@ -443,7 +444,7 @@ fn write_agent_files(
     Ok(())
 }
 
-/// `applyManifestEdits`: a save's avatar and connectors applied to `manifest`; the avatar update
+/// `applyManifestEdits`: a save's avatar, connectors and `noFileEdits` applied to `manifest`; the avatar update
 /// (its image writes) when the save gives one.
 fn apply_manifest_edits(
     manifest: &mut Map<String, Value>,
@@ -476,6 +477,17 @@ fn apply_manifest_edits(
                 manifest.shift_remove("connectors");
             }
         }
+    }
+    // Off is no key, so a copy that turns a shipped default off differs from the shipped one.
+    match payload.get(NO_FILE_EDITS_KEY) {
+        None => {}
+        Some(Value::Bool(true)) => {
+            manifest.insert(NO_FILE_EDITS_KEY.into(), Value::Bool(true));
+        }
+        Some(Value::Bool(false)) => {
+            manifest.shift_remove(NO_FILE_EDITS_KEY);
+        }
+        Some(_) => return Err(format!("{NO_FILE_EDITS_KEY} must be true or false")),
     }
     Ok(update)
 }

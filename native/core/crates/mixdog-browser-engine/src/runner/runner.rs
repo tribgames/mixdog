@@ -16,7 +16,7 @@ use std::time::SystemTime;
 use std::time::UNIX_EPOCH;
 
 use async_trait::async_trait;
-use mixdog_app_protocol::v2::browser_engine::*;
+use mixdog_app_protocol_host::v2::browser_engine::*;
 use mixdog_browser_policy::redaction::redact_browser_text;
 use mixdog_browser_policy::timing::CommandTiming;
 use mixdog_browser_policy::url_policy::UrlPolicy;
@@ -164,6 +164,7 @@ fn gone_facts(page_id: &str) -> PageFacts {
         load_id: None,
         url: String::new(),
         title: String::new(),
+        favicon: None,
         loading: false,
         main_frame_loading: false,
         alive: false,

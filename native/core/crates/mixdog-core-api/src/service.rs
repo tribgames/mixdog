@@ -9,10 +9,12 @@ use std::pin::Pin;
 
 use async_trait::async_trait;
 use serde_json::Value;
+use tokio_util::sync::CancellationToken;
 
 use crate::call::CoreRequest;
 use crate::call::Reply;
 use crate::error::CoreError;
+use crate::handle::RequestGuard;
 use crate::ids::ConnectionId;
 use crate::ids::Method;
 
@@ -27,6 +29,20 @@ pub trait DomainService: Send + Sync {
     /// Requests of this service's methods. Mutations carry `req.op` and their op record commits with
     /// the effect, in the scope owner's store (P §9.2).
     async fn call(&self, req: CoreRequest) -> Result<Reply, CoreError>;
+
+    /// Called when the server accepts a request for one of this service's methods, before
+    /// queueing or dispatch. Returning `Some((cancel, guard))` attaches a per-request child
+    /// cancellation token (passed as `CoreRequest.ctx.cancel`) and a guard held until the
+    /// request finishes or is dropped unrun.
+    fn accept_request(
+        &self,
+        _method: Method,
+        _params: Option<&Value>,
+        _from: ConnectionId,
+        _connection_cancel: &CancellationToken,
+    ) -> Option<(CancellationToken, RequestGuard)> {
+        None
+    }
 
     /// Client notifications of this namespace (`terminal/input`, `process/input`,
     /// `client/activity`, `host/*` notifications). They take no admission slot and are never

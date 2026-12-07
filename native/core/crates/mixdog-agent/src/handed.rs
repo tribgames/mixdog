@@ -440,6 +440,11 @@ impl HandedCalls {
         *lock(&self.tools) = tools;
     }
 
+    /// Whether the handed tool surface currently includes `name`.
+    pub fn has_tool(&self, name: &str) -> bool {
+        lock(&self.tools).get(name).is_some()
+    }
+
     /// The session's artifact store for offloading large tool results, if configured.
     pub fn artifacts(&self) -> Option<Arc<dyn ArtifactStore>> {
         self.artifacts.clone()

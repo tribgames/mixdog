@@ -430,7 +430,18 @@ pub fn row_to_session(row: &Row) -> Row {
 
 /// The facts of a session (`getLiveSession`'s answer).
 pub fn session_facts(session: &Row) -> SessionFacts {
-    SessionFacts { id: clean(session.get("id")), agent: clean(session.get("agent")), cwd: clean(session.get("cwd")), owner: owner_of(session) }
+    let opt = |key: &str| {
+        let v = clean(session.get(key));
+        (!v.is_empty()).then_some(v)
+    };
+    SessionFacts {
+        id: clean(session.get("id")),
+        agent: clean(session.get("agent")),
+        cwd: clean(session.get("cwd")),
+        owner: owner_of(session),
+        isolated_worktree_root: opt("isolatedWorktreeRoot"),
+        isolated_worker_id: opt("isolatedWorkerId"),
+    }
 }
 
 /// `isUnnotifiedRestartFailure`.

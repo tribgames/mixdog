@@ -42,11 +42,8 @@ impl TokenLedger for UsageLedger {
     }
 
     async fn tokens(&self, groups: &Groups) -> Result<Vec<String>, String> {
-        let mut out = Vec::with_capacity(groups.len());
-        for (owner, ids) in groups {
-            out.push(self.reader.usage_token(ids.clone(), vec![owner.clone()]).await.map_err(|error| error.to_string())?);
-        }
-        Ok(out)
+        let batch = groups.iter().map(|(owner, ids)| (ids.clone(), vec![owner.clone()])).collect();
+        self.reader.usage_tokens(batch).await.map_err(|error| error.to_string())
     }
 }
 

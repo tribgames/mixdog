@@ -375,6 +375,12 @@ fn pool_error(error: PoolError) -> ProviderError {
                     provider.reset_at =
                         proof.reset_at.and_then(|ms| u64::try_from(ms).ok()).map(|ms| std::time::UNIX_EPOCH + std::time::Duration::from_millis(ms));
                 }
+                if proof.limit_scope.is_some() {
+                    provider.quota_limit_scope = proof.limit_scope.clone();
+                }
+            }
+            if provider.quota_limit_scope.is_none() {
+                provider.quota_limit_scope = provider.quota_limit.as_deref().and_then(crate::accounts::policy::claim_limit_scope);
             }
             provider
         }
@@ -388,6 +394,7 @@ fn pool_error(error: PoolError) -> ProviderError {
                 .and_then(|proof| proof.reset_at)
                 .and_then(|ms| u64::try_from(ms).ok())
                 .map(|ms| std::time::UNIX_EPOCH + std::time::Duration::from_millis(ms));
+            exhausted.quota_limit_scope = error.quota_exhausted.as_ref().and_then(|proof| proof.limit_scope.clone());
             exhausted
         }
         Cause::CoolingDown { retry_after_ms } => {
@@ -670,6 +677,22 @@ impl ProviderAdapter for KeyPoolAdapter {
             plan_meters_apply: self.pool.engines.plan_meters_apply(),
         };
         rotation.quota_eligibility(provider, &context).await
+    }
+    async fn quota_exhaustion_info(&self, model: &str) -> Option<mixdog_core_api::domain::provider::QuotaExhaustionInfo> {
+        let provider = &self.pool.provider;
+        if !crate::accounts::rotation::uses_bound_plan_evidence(provider) {
+            return None;
+        }
+        let rotation = self.pool.engines.rotation()?;
+        let context = SendContext {
+            model: model.to_owned(),
+            session_id: None,
+            bound_hint: None,
+            cancel: CancellationToken::new(),
+            implicit_plan_usage: self.pool.engines.implicit_plan_usage().await,
+            plan_meters_apply: self.pool.engines.plan_meters_apply(),
+        };
+        rotation.quota_exhaustion_info(provider, &context).await
     }
     fn codec(&self) -> &dyn WireCodec {
         self.pool.primary.codec()

@@ -101,7 +101,7 @@
       },
       "brief": {
         "type": "string",
-        "description": "Required for create: nonblank self-contained instruction, the first message."
+        "description": "Required for create: nonblank self-contained instruction, the first message. A bot's task session has no user to reply: say so in the brief."
       },
       "project": {
         "type": "string",
@@ -109,7 +109,7 @@
       },
       "worktree": {
         "type": "object",
-        "description": "create: where the new session starts, never carrying uncommitted changes. {mode:\"branch\"}: the Project folder on its current branch. {mode:\"worktree\", name?}: its own new managed worktree (name: letters, digits, \".\", \"_\", \"-\"; default from the title); a non-git folder or unregistered Project is an error. Omitted: the user’s New task default. The brief is sent only once the session is placed.",
+        "description": "create: where the new session starts. {mode:\"branch\"}: the Project folder itself, sharing its uncommitted files. {mode:\"worktree\", name?}: its own new managed worktree, uncommitted changes left behind (name: letters, digits, \".\", \"_\", \"-\"; default from the title); a non-git folder or unregistered Project is an error. Omitted: the user’s New task default. The brief is sent only once the session is placed.",
         "properties": {
           "mode": {
             "type": "string",
@@ -142,7 +142,7 @@
       },
       "notify": {
         "type": "boolean",
-        "description": "create: report results back, default true."
+        "description": "create from a bot chat: report results back, default true; other callers get no report."
       },
       "attachments": {
         "type": "array",

@@ -137,23 +137,52 @@ impl DispatchThreads {
                 on_terminal_result: None,
                 on_submitted: None,
                 on_stage: None,
+                parent_task_id: None,
             },
             slot: Some(slot),
             // The dispatch ends its own turn below, with the session's text for where the abort met it.
             cancel: None,
         };
+        let thread_id = ThreadId::from(id);
+        let pre_handle = self.directory.handle(&thread_id);
+        let parent_guard = pre_handle.as_ref().map(|h| h.cell.attach_parent_tools(cancel.in_flight_tools().clone()));
         let turn = self.turns.run_watched_turn(request);
         tokio::pin!(turn);
         let answer = tokio::select! {
-            answer = &mut turn => answer.map(|result| result.content).map_err(|error| error.message),
+            answer = &mut turn => {
+                drop(parent_guard);
+                answer.map(|result| result.content).map_err(|error| error.message)
+            }
             () = cancel.cancelled() => {
-                let handle = self.directory.handle(&ThreadId::from(id));
+                let handle = self.directory.handle(&thread_id).or(pre_handle);
                 // Read before the turn is aborted: whether its model loop was running then.
                 let in_call = handle.as_ref().is_some_and(|handle| handle.cell.progress.borrow().in_call());
                 if let Some(handle) = &handle
                     && let Some(run) = handle.cell.run.load_full()
                 {
                     let _ = handle.cell.abort(&run.turn, &mixdog_agent::cancel::Abort::of_signal(cancel));
+                }
+                if let Some(handle) = handle {
+                    let drain_guard = cancel.track_tool_call(format!("agent-dispatch:{id}"), format!("agent:{id}"));
+                    drop(mixdog_rt::spawn("dispatch-child-drain", mixdog_rt::TaskClass::Work, async move {
+                        loop {
+                            let stepped = handle.cell.stepped.notified();
+                            tokio::pin!(stepped);
+                            stepped.as_mut().enable();
+                            let closed = handle.cell.closed.load(std::sync::atomic::Ordering::SeqCst);
+                            let run_gone = handle.cell.run.load().is_none();
+                            let idle = !handle.cell.turn_held.load(std::sync::atomic::Ordering::SeqCst);
+                            if (run_gone && idle) || (closed && run_gone) {
+                                break;
+                            }
+                            stepped.await;
+                        }
+                        for (_, tools) in handle.cell.all_in_flight_tools() {
+                            tools.settled().await;
+                        }
+                        drop(parent_guard);
+                        drop(drain_guard);
+                    }));
                 }
                 Err(closed(if in_call { "aborted during call" } else { "aborted before call" }))
             }

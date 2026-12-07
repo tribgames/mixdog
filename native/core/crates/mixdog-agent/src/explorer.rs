@@ -353,7 +353,8 @@ fn normalize_tool_path(raw: &str, cwd_prefix: &str) -> Option<String> {
     if !cwd_prefix.is_empty() {
         if let Some(rest) = norm.strip_prefix(cwd_prefix) {
             norm = rest.to_owned();
-        } else if cfg!(windows) && norm.len() > cwd_prefix.len() && norm[..cwd_prefix.len()].eq_ignore_ascii_case(cwd_prefix) {
+        } else if cfg!(windows) && norm.len() > cwd_prefix.len() && norm.as_bytes()[..cwd_prefix.len()].eq_ignore_ascii_case(cwd_prefix.as_bytes()) {
+            // Bytes equal up to ASCII case: the prefix ends on a character boundary of `norm` too.
             norm = norm[cwd_prefix.len()..].to_owned();
         }
     }
@@ -497,5 +498,22 @@ fn answer_of(outcome: Result<RunOutput, RunFailure>, late: bool, streamed: &str,
             }
         }
         Err(failure) => Err(ExploreFailure::Message(failure.error.to_string())),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::normalize_tool_path;
+
+    #[test]
+    fn a_path_whose_prefix_length_falls_inside_a_character_is_kept_whole() {
+        // Byte 7 of "가나다/x.rs" is the middle of '다'.
+        assert_eq!(normalize_tool_path("가나다/x.rs", "c:/a/b/"), Some("가나다/x.rs".to_owned()));
+    }
+
+    #[test]
+    fn a_non_ascii_working_folder_is_stripped_whatever_the_drive_letter_case() {
+        let want = if cfg!(windows) { "src/a.rs" } else { "C:/프로젝트/src/a.rs" };
+        assert_eq!(normalize_tool_path("C:\\프로젝트\\src\\a.rs", "c:/프로젝트/"), Some(want.to_owned()));
     }
 }

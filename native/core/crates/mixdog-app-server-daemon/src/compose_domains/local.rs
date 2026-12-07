@@ -67,6 +67,8 @@ pub struct LocalSeams {
     pub voice_progress: Arc<dyn ProgressHints>,
     /// Session context for per-request dictation vocabulary hints, when a directory is wired.
     pub voice_prompt: Option<Arc<dyn SessionPromptSource>>,
+    /// Connection notifier for `voice/transcription/progress` liveness during long transcriptions.
+    pub voice_notifier: Option<Arc<dyn mixdog_core_api::ConnectionNotifier>>,
     /// The voice runtime download: whisper, model, ffmpeg (WP-SVC-MISC).
     pub voice_installer: Arc<dyn VoiceInstaller>,
 }
@@ -138,6 +140,10 @@ fn voice_manifest(inputs: &DomainInputs) -> Result<RuntimeManifest, ComposeDomai
         .ok_or_else(|| ComposeDomainsError::Build("voice-runtime-manifest.json names no voice runtime".to_owned()))
 }
 
+fn local_provider_enabled(config: &Config) -> bool {
+    mixdog_core_config::tool_modules::value::builtin_feature_active(&config.agent(), "localProvider", &|_| None, false)
+}
+
 /// The process's one managed local provider. It needs only the data folder, the process manager, the
 /// config and the stop token, so the composition builds it before `ProcessServices` (which the provider
 /// registry, the effects and then `compose_domains` follow) and hands it to `compose_domains` as
@@ -158,8 +164,9 @@ pub fn build_local_provider(
         timing: Timing::default(),
         idle_ttl_seconds: idle_ttl(config)?,
         platform_key: None,
+        enabled: local_provider_enabled(config),
     });
-    // `setConfig` re-applies the idle TTL on every adopted config.
+    // `setConfig` re-applies the idle TTL and enabled flag on every adopted config.
     let (watched, synced, stop) = (config.clone(), provider.clone(), cancel.clone());
     let mut changes = watched.changes();
     mixdog_rt::spawn("local-provider-idle-ttl", TaskClass::Work, async move {
@@ -171,6 +178,7 @@ pub fn build_local_provider(
             if let Ok(Some(seconds)) = idle_ttl(&watched) {
                 synced.queue.configure(seconds);
             }
+            synced.set_enabled(local_provider_enabled(&watched));
         }
     });
     Ok(provider)
@@ -252,6 +260,9 @@ pub(super) async fn build(inputs: &DomainInputs, config: &Config) -> Result<Loca
     let mut voice_service = VoiceService::new(pipeline, setup.clone(), seams.voice_progress.clone());
     if let Some(prompt_source) = seams.voice_prompt.clone() {
         voice_service = voice_service.with_prompt_source(prompt_source);
+    }
+    if let Some(notifier) = seams.voice_notifier.clone() {
+        voice_service = voice_service.with_notifier(notifier);
     }
     services.push(Arc::new(voice_service));
 

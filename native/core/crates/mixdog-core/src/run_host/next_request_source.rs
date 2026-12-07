@@ -109,13 +109,12 @@ impl NextRequestSource {
         Some(ledger_owner(&header))
     }
 
-    /// The effort a rebuild of a loaded thread takes: its live header's `effort`, as the route options read it
-    /// ([`super::assemble`]'s `apply_route_options`; a rebuild makes no first send, so no auto effort is judged). `None` for a
-    /// thread that is not loaded.
+    /// The effort a rebuild of a loaded thread takes: resolved through the same core effort resolver as
+    /// `request_parts` / `rebuild_request` (with no per-turn Auto judge). `None` for a thread that is not loaded.
     pub fn live_effort(&self, thread: &ThreadId) -> Option<Option<String>> {
-        let (directory, _) = self.bound.get()?;
-        let header = directory.upgrade()?.loaded_fields(thread, &["effort"])?;
-        Some(header.get("effort").and_then(Value::as_str).map(mixdog_js::js_trim).filter(|effort| !effort.is_empty()).map(str::to_owned))
+        let (directory, parts) = self.bound.get()?;
+        let header = directory.upgrade()?.loaded_fields(thread, &["provider", "model", "effort", "fast", "preset", "modelParameters"])?;
+        Some(parts.rebuilt_effort(&header))
     }
 
     /// The cache book a rebuild of a thread that is not loaded opened: what it learned (a warm's evidence) is kept where the

@@ -63,7 +63,7 @@ pub fn parse_nvidia_gpus(output: &str) -> Vec<Gpu> {
             }
             let index = index as i64;
             let uuid = parts[1];
-            let uuid_ok = uuid.len() > 4 && uuid[..4].eq_ignore_ascii_case("GPU-") && uuid[4..].chars().all(|c| c.is_ascii_hexdigit() || c == '-');
+            let uuid_ok = uuid.len() > 4 && uuid.as_bytes()[..4].eq_ignore_ascii_case(b"GPU-") && uuid[4..].chars().all(|c| c.is_ascii_hexdigit() || c == '-');
             let memory = mixdog_js::string_to_number(parts[parts.len() - 2]) * MIB as f64;
             let free = mixdog_js::string_to_number(parts[parts.len() - 1]) * MIB as f64;
             // `Number.isSafeInteger`: a whole number within ±(2^53 - 1).

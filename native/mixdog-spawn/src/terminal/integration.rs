@@ -18,6 +18,8 @@ pub enum Integration {
 /// A shell and its arguments, as the picker hands them over.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct SpawnProfile {
+    /// Profile id when resolved from the detected shell list (e.g. `pwsh`, `git-bash`, `windows-powershell`).
+    pub id: Option<String>,
     pub path: String,
     pub args: Vec<String>,
     pub env: Vec<(String, String)>,

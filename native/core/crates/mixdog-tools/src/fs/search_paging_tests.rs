@@ -11,13 +11,13 @@ use mixdog_protocol::JsonValue;
 
 use super::common::grep_max_bytes;
 use super::grep_context::context_max_bytes;
-use super::tests::{context_seeded, text_of};
+use super::tests::{context_seeded_local, text_of};
 use super::{GlobTool, GrepTool, ListTool};
 
 async fn tree(files: Vec<(String, Vec<u8>)>) -> (tempfile::TempDir, ToolContext) {
     let dir = tempfile::tempdir().unwrap();
     let root = AbsPath::new(dir.path().join("ws")).unwrap();
-    let ctx = context_seeded(&root, Arc::new(mixdog_workspace::localfs::LocalFileService::new()), files).await;
+    let ctx = context_seeded_local(&root, Arc::new(mixdog_workspace::localfs::LocalFileService::new()), files);
     (dir, ctx)
 }
 
@@ -382,7 +382,7 @@ mod grep_audit_tests {
     use super::super::GrepTool;
     use super::super::common::grep_max_bytes;
     use super::super::grep_context::context_max_bytes;
-    use super::super::tests::{context_seeded, text_of};
+    use super::super::tests::{context_seeded_local, text_of};
     use super::{cursor, grep, rows, tree};
 
     /// Context paging drops a file-order suffix so following the cursor over ranked alternatives never skips or
@@ -772,9 +772,11 @@ mod grep_audit_tests {
         let root = AbsPath::new(dir.path().join("ws")).unwrap();
         let searches = Arc::new(AtomicUsize::new(0));
         let service = Arc::new(CountingSearchService { inner: Arc::new(mixdog_workspace::localfs::LocalFileService::new()), searches: searches.clone() });
-        let ctx =
-            context_seeded(&root, service, vec![("sub/a/x.txt".to_owned(), b"alpha\nbeta\ngamma\n".to_vec()), ("sub/b/y.txt".to_owned(), b"alpha\n".to_vec())])
-                .await;
+        let ctx = context_seeded_local(
+            &root,
+            service,
+            vec![("sub/a/x.txt".to_owned(), b"alpha\nbeta\ngamma\n".to_vec()), ("sub/b/y.txt".to_owned(), b"alpha\n".to_vec())],
+        );
 
         // 1) Clean regex parse error: no doubled prefix and no internal `(?:` wrapper.
         let (failed, err_text) = text_of(GrepTool::new().call(&ctx, json!({ "pattern": "needle(", "path": "sub" })).await);

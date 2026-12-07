@@ -131,7 +131,7 @@ impl Repo {
         ))
     }
 
-    async fn conflicted_paths(&self) -> Vec<String> {
+    pub(crate) async fn conflicted_paths(&self) -> Vec<String> {
         self.run(&["diff", "--name-only", "--diff-filter=U"])
             .await
             .map(|names| names.lines().map(str::trim).filter(|line| !line.is_empty()).map(str::to_owned).collect())
@@ -220,14 +220,38 @@ impl Repo {
         self.run(&["commit", "-m", trimmed]).await
     }
 
-    pub async fn amend(&self, message: &str) -> Result<String, ScmFailure> {
+    pub(crate) fn ensure_expected_head(current: Option<&str>, expected_head: Option<&str>) -> Result<(), ScmFailure> {
+        let Some(expected) = expected_head.map(str::trim).filter(|value| !value.is_empty()) else {
+            return Ok(());
+        };
+        if current.is_some_and(|head| head.eq_ignore_ascii_case(expected)) {
+            return Ok(());
+        }
+        Err(ScmFailure::refused("HEAD_MOVED", "HEAD changed while waiting for confirmation. Refresh Source Control and try again."))
+    }
+
+    async fn verify_expected_head(&self, expected_head: Option<&str>) -> Result<(), ScmFailure> {
+        let Some(expected) = expected_head.map(str::trim).filter(|value| !value.is_empty()) else {
+            return Ok(());
+        };
+        let found = self.scm.git.outcome(&self.cancel, self.root()?, &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], &RunOptions::read()).await?;
+        let current = found.success().then(|| found.stdout_text().trim().to_owned()).filter(|s| !s.is_empty());
+        Self::ensure_expected_head(current.as_deref(), Some(expected))
+    }
+
+    pub async fn amend(&self, message: &str, paths: Option<&[String]>, expected_head: Option<&str>) -> Result<String, ScmFailure> {
+        if let Some(paths) = paths {
+            return self.amend_paths(message, paths, expected_head).await;
+        }
         let _scope = self.write_scope().await?;
+        self.verify_expected_head(expected_head).await?;
         let trimmed = message.trim();
         if trimmed.is_empty() { self.run(&["commit", "--amend", "--no-edit"]).await } else { self.run(&["commit", "--amend", "-m", trimmed]).await }
     }
 
-    pub async fn undo_last_commit(&self) -> Result<String, ScmFailure> {
+    pub async fn undo_last_commit(&self, expected_head: Option<&str>) -> Result<String, ScmFailure> {
         let _scope = self.write_scope().await?;
+        self.verify_expected_head(expected_head).await?;
         self.run(&["reset", "--soft", "HEAD~1"]).await
     }
 
@@ -282,9 +306,59 @@ impl Repo {
         self.run(&["clean", "-f", "-d", "--", path]).await.map(drop)
     }
 
+    async fn config_value(&self, key: &str) -> Result<Option<String>, ScmFailure> {
+        let out = self.scm.git.outcome(&self.cancel, self.root()?, &["config", "--get", key], &RunOptions::read()).await?;
+        if !out.success() {
+            return Ok(None);
+        }
+        let value = out.stdout_text().trim().to_owned();
+        Ok((!value.is_empty()).then_some(value))
+    }
+
+    async fn resolve_push_remote(&self) -> Result<String, ScmFailure> {
+        let branch = self.scm.git.outcome(&self.cancel, self.root()?, &["symbolic-ref", "--short", "HEAD"], &RunOptions::read()).await?;
+        let branch_name = branch.success().then(|| branch.stdout_text().trim().to_owned()).filter(|name| !name.is_empty());
+        if let Some(name) = branch_name.as_deref()
+            && let Some(remote) = self.config_value(&format!("branch.{name}.pushRemote")).await?
+            && remote != "."
+        {
+            return Ok(remote);
+        }
+        if let Some(remote) = self.config_value("remote.pushDefault").await?
+            && remote != "."
+        {
+            return Ok(remote);
+        }
+        if let Some(name) = branch_name.as_deref()
+            && let Some(remote) = self.config_value(&format!("branch.{name}.remote")).await?
+            && remote != "."
+        {
+            return Ok(remote);
+        }
+        let raw = self.run(&["remote"]).await?;
+        let mut remotes: Vec<String> = raw.lines().map(str::trim).filter(|line| !line.is_empty()).map(str::to_owned).collect();
+        match remotes.len() {
+            0 => Err(ScmFailure::refused("NO_REMOTE", "No Git remote is configured for this repository. Add a remote before pushing.")),
+            1 => Ok(remotes.remove(0)),
+            _ if remotes.iter().any(|remote| remote == "origin") => Ok("origin".to_owned()),
+            _ => Err(ScmFailure::refused(
+                "AMBIGUOUS_REMOTE",
+                format!(
+                    "Cannot determine which remote to push to: multiple remotes are configured ({}). Set a remote for this branch or push to a specific remote.",
+                    remotes.join(", ")
+                ),
+            )),
+        }
+    }
+
     pub async fn push(&self) -> Result<String, ScmFailure> {
         let has_upstream = self.succeeds(&["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"]).await?;
-        if has_upstream { self.run(&["push"]).await } else { self.run(&["push", "-u", "origin", "HEAD"]).await }
+        if has_upstream {
+            self.run(&["push"]).await
+        } else {
+            let remote = self.resolve_push_remote().await?;
+            self.run(&["push", "-u", &remote, "HEAD"]).await
+        }
     }
 
     async fn remote(&self, args: &[&str]) -> Result<String, ScmFailure> {

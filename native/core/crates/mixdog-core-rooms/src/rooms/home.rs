@@ -37,7 +37,7 @@ pub trait HomePorts: Send + Sync {
     /// The route and create params for `agent_id`; `Invalid` when the agent is not available.
     async fn plan(&self, agent_id: &str) -> Result<HomePlan, RoomError>;
     /// Whether the representative bot exists: its thread is never created before it does.
-    async fn mixy_created(&self) -> bool;
+    async fn mixy_created(&self) -> Result<bool, RoomError>;
     /// The stored route of the session, `None` when it does not exist.
     async fn session_route(&self, session_id: &str) -> Result<Option<Value>, RoomError>;
     async fn create_session(&self, session_id: &str, params: &Value) -> Result<(), RoomError>;
@@ -107,7 +107,7 @@ impl<P: HomePorts> AgentHomes<P> {
             return Ok(session_id);
         }
         // A Mixy the user never created gets no chat, whichever surface asks.
-        if agent_id == MIXY_AGENT_ID && !self.ports.mixy_created().await {
+        if agent_id == MIXY_AGENT_ID && !self.ports.mixy_created().await? {
             return Err(RoomError::Invalid("Create the representative bot first.".into()));
         }
         self.ports.create_session(&session_id, &plan.params).await?;
@@ -219,6 +219,7 @@ mod tests {
         calls: Vec<String>,
         presence: HashMap<String, Presence>,
         mixy_created: bool,
+        mixy_created_error: Option<String>,
         next_archive: u32,
         clear_fails: bool,
         route_set: Vec<Value>,
@@ -236,8 +237,12 @@ mod tests {
             let route = json!({"provider": "p", "model": "m2"});
             Ok(HomePlan { route: route.clone(), params: json!({"provider": "p", "model": "m2", "agent": agent_id}) })
         }
-        async fn mixy_created(&self) -> bool {
-            self.0.lock().unwrap().mixy_created
+        async fn mixy_created(&self) -> Result<bool, RoomError> {
+            let w = self.0.lock().unwrap();
+            if let Some(error) = &w.mixy_created_error {
+                return Err(RoomError::Port(error.clone()));
+            }
+            Ok(w.mixy_created)
         }
         async fn session_route(&self, id: &str) -> Result<Option<Value>, RoomError> {
             Ok(self.0.lock().unwrap().sessions.get(id).cloned())
@@ -347,7 +352,10 @@ mod tests {
     #[tokio::test]
     async fn mixy_is_not_created_before_the_bot_exists_and_unknown_agents_are_refused() {
         let homes = homes();
-        assert!(homes.open("lead").await.is_err());
+        assert!(matches!(homes.open("lead").await, Err(RoomError::Invalid(ref msg)) if msg == "Create the representative bot first."));
+        world(&homes).mixy_created_error = Some("home history unreadable".into());
+        assert!(matches!(homes.open("lead").await, Err(RoomError::Port(ref msg)) if msg == "home history unreadable"));
+        world(&homes).mixy_created_error = None;
         world(&homes).mixy_created = true;
         assert_eq!(homes.open("lead").await.unwrap(), "sess_home_lead");
         assert!(homes.open("ghost").await.is_err());

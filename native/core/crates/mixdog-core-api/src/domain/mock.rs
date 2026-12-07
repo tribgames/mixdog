@@ -927,11 +927,34 @@ impl FileService for MockFileService {
     }
 
     fn walk(&self, _lane: MaintenanceIo, request: WalkRequest) -> Box<dyn EventSource<Result<DirEntry, FsError>>> {
+        let root = request.root.as_path();
         let entries = self
             .under(&request.root, request.recursive)
             .into_iter()
             .filter(|e| request.include_dirs || e.kind != EntryKind::Dir)
             .filter(|e| !request.prune.iter().any(|p| e.path.as_path().starts_with(p.as_path())))
+            .filter(|e| {
+                let Ok(rel) = e.path.as_path().strip_prefix(root) else { return true };
+                let parts: Vec<String> = rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
+                if let Some(max_depth) = request.descent.max_depth
+                    && parts.len() > max_depth
+                {
+                    return false;
+                }
+                if !request.include_hidden && parts.iter().any(|p| p.starts_with('.')) {
+                    return false;
+                }
+                let ancestors = if parts.len() > 1 { &parts[..parts.len() - 1] } else { &[] };
+                if request.descent.bare_dotted && ancestors.iter().any(|p| p.starts_with('.')) {
+                    return false;
+                }
+                if !request.descent.bare.is_empty()
+                    && ancestors.iter().any(|p| request.descent.bare.iter().any(|b| if cfg!(windows) { b.eq_ignore_ascii_case(p) } else { b == p }))
+                {
+                    return false;
+                }
+                true
+            })
             .map(Ok);
         Box::new(VecSource::new(entries))
     }

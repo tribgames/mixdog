@@ -22,13 +22,13 @@ use mixdog_ai::transport::TransportKind;
 use mixdog_ai::transport::deadlines::VOICE_INFERENCE;
 use mixdog_core_api::domain::provider::WireRequest;
 use tokio::net::TcpStream;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 
 use mixdog_js::JsRegex;
 use mixdog_rt::DurabilityIo;
 use tokio_util::sync::CancellationToken;
 
-use super::pipeline::{AudioTools, ServerContract, VoiceError, WhisperEngine};
+use super::pipeline::{AudioTools, Liveness, ServerContract, VoiceError, WhisperEngine};
 use super::whisper_owner::{
     PidMeta, clear_pid_file, listener_owned, pid_file, port_from_env, raise_priority, read_pid_file, reclaim_stale, select_port, write_pid_file,
 };
@@ -42,6 +42,14 @@ const READY_POLL: Duration = Duration::from_millis(250);
 const PROBE_CONNECT: Duration = Duration::from_secs(1);
 const STOP_GRACE: Duration = Duration::from_secs(5);
 const LOG_TAIL_BYTES: usize = 4000;
+/// How often an open `/inference` on a live child counts as liveness. The server prints nothing while it decodes one
+/// 30 s window, however long that takes on the host, so its silence says nothing: the take ends when the child exits,
+/// the caller cancels or the answer arrives.
+const INFERENCE_ALIVE_PULSE: Duration = Duration::from_secs(1);
+/// Maximum silence from `ffmpeg` (no `-progress pipe:2` / stderr output) during conversion.
+const FFMPEG_SILENCE_TIMEOUT: Duration = Duration::from_secs(30);
+/// Hard cap for a container header probe (`ffprobe`).
+const FFPROBE_TIMEOUT: Duration = Duration::from_secs(30);
 pub const IDLE_TIMEOUT: Duration = Duration::from_secs(600);
 const WHISPER_BEAM_SIZE: &str = "5";
 const WHISPER_BEST_OF: &str = "5";
@@ -49,10 +57,42 @@ const NO_SPEECH_PROB_THRESHOLD: f64 = 0.6;
 const AVG_LOGPROB_THRESHOLD: f64 = -1.0;
 const PHANTOM_NO_SPEECH_PROB_THRESHOLD: f64 = 0.4;
 
+/// Vulkan builds of `whisper.cpp@306c88f4` default to `--flash-attn`, which stalls on
+/// `NV_coopmat2` (~8.5 s/pass vs ~0.2 s with `-nfa`). Metal and CPU builds stay untouched.
+pub(crate) fn is_vulkan_backend(backend: Option<&str>) -> bool {
+    backend.is_some_and(|b| b.eq_ignore_ascii_case("vulkan"))
+}
+
+pub(crate) fn server_args(contract: &ServerContract, port: u16) -> Vec<String> {
+    let mut args = vec![
+        "--model".to_owned(),
+        contract.model_path.to_string_lossy().into_owned(),
+        "--host".to_owned(),
+        contract.host.clone(),
+        "--port".to_owned(),
+        port.to_string(),
+        "-t".to_owned(),
+        contract.thread_count.to_string(),
+        "-bs".to_owned(),
+        WHISPER_BEAM_SIZE.to_owned(),
+        "-bo".to_owned(),
+        WHISPER_BEST_OF.to_owned(),
+        "-sns".to_owned(),
+        // `verbose_json` runs a second encoder pass for `detected_language_probs`, which `parse_inference` discards.
+        "-nlp".to_owned(),
+        // Decoding progress on stderr, at each 30 s window: one more sign of work while a long take runs.
+        "-pp".to_owned(),
+    ];
+    if is_vulkan_backend(contract.backend.as_deref()) {
+        args.push("-nfa".to_owned());
+    }
+    args
+}
+
 /// What the lifecycle actor is told, in arrival order. Each command that has an answer carries
 /// its own reply channel.
 enum Command {
-    Start(ServerContract, oneshot::Sender<Result<(), VoiceError>>),
+    Start(ServerContract, Liveness, oneshot::Sender<Result<(), VoiceError>>),
     /// The host and port of the ready child, for a request.
     /// The actor registers the request as in flight before it answers, so a release queued right
     /// behind cannot take the child from the caller that is about to use it.
@@ -86,6 +126,8 @@ impl TeardownIfDropped {
 struct Handle {
     host: String,
     port: u16,
+    process: Arc<dyn RunningProcess>,
+    activity: watch::Receiver<u64>,
     _in_flight: InFlight,
 }
 
@@ -123,16 +165,24 @@ pub struct WhisperServer {
 #[async_trait]
 impl WhisperEngine for WhisperServer {
     async fn ensure_ready(&self, contract: &ServerContract) -> Result<(), VoiceError> {
+        self.ensure_ready_with_liveness(contract, &Liveness::noop()).await
+    }
+
+    async fn ensure_ready_with_liveness(&self, contract: &ServerContract, liveness: &Liveness) -> Result<(), VoiceError> {
         self.shared.usage.generation.fetch_add(1, Ordering::SeqCst);
-        self.shared.ask(|reply| Command::Start(contract.clone(), reply)).await
+        self.shared.ask(|reply| Command::Start(contract.clone(), liveness.clone(), reply)).await
     }
 
     async fn transcribe(&self, wav: &Path, language: Option<&str>, prompt: Option<&str>) -> Result<String, VoiceError> {
+        self.transcribe_with_liveness(wav, language, prompt, &Liveness::noop()).await
+    }
+
+    async fn transcribe_with_liveness(&self, wav: &Path, language: Option<&str>, prompt: Option<&str>, liveness: &Liveness) -> Result<String, VoiceError> {
         // Queued behind a start in flight, as a lock on the record was; the actor has counted the
         // request as in flight when this answers.
-        let handle = self.shared.ask(Command::Handle).await?;
+        let mut handle = self.shared.ask(Command::Handle).await?;
         let mut abandoned = TeardownIfDropped(Some(self.shared.sender().clone()));
-        let result = self.post_inference(&handle.host, handle.port, wav, language, prompt).await;
+        let result = self.post_inference(&handle.host, handle.port, &handle.process, &mut handle.activity, wav, language, prompt, liveness).await;
         abandoned.disarm();
         drop(handle);
         if result.is_err() {
@@ -145,18 +195,56 @@ impl WhisperEngine for WhisperServer {
 }
 
 impl WhisperServer {
-    async fn post_inference(&self, host: &str, port: u16, wav: &Path, language: Option<&str>, prompt: Option<&str>) -> Result<String, VoiceError> {
+    #[allow(clippy::too_many_arguments)]
+    async fn post_inference(
+        &self,
+        host: &str,
+        port: u16,
+        process: &Arc<dyn RunningProcess>,
+        activity: &mut watch::Receiver<u64>,
+        wav: &Path,
+        language: Option<&str>,
+        prompt: Option<&str>,
+        liveness: &Liveness,
+    ) -> Result<String, VoiceError> {
         let path = wav.to_owned();
-        let data = io_on_lane(self.processes.durability(), move || read_wav(&path)).await.map_err(|e| VoiceError(e.to_string()))?;
+        let data = io_on_lane(self.processes.durability(), move || read_wav(&path)).await.map_err(|e| VoiceError::transcription_failed(e.to_string()))?;
         let name = wav.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        post_wav(host, port, &name, &data, language, prompt).await
+        // Mark any pre-request startup logs as already seen so only activity during this inference resets silence.
+        activity.borrow_and_update();
+        let mut alive = mixdog_rt::time::interval(INFERENCE_ALIVE_PULSE);
+        let mut post = std::pin::pin!(post_wav(host, port, &name, &data, language, prompt, liveness));
+        let mut wait = std::pin::pin!(process.wait());
+        let mut activity_open = true;
+        loop {
+            tokio::select! {
+                result = &mut post => return result,
+                exit = &mut wait => {
+                    let status = exit.exit_code.map_or_else(|| "signal".to_owned(), |c| format!("exit {c}"));
+                    return Err(VoiceError::transcription_failed(format!("whisper-server exited during /inference ({status})")));
+                }
+                changed = activity.changed(), if activity_open => match changed {
+                    Ok(()) => liveness.pulse(),
+                    Err(_) => activity_open = false,
+                },
+                _ = alive.tick() => liveness.pulse(),
+            }
+        }
     }
 }
 
-async fn post_wav(host: &str, port: u16, name: &str, data: &[u8], language: Option<&str>, prompt: Option<&str>) -> Result<String, VoiceError> {
+async fn post_wav(
+    host: &str,
+    port: u16,
+    name: &str,
+    data: &[u8],
+    language: Option<&str>,
+    prompt: Option<&str>,
+    liveness: &Liveness,
+) -> Result<String, VoiceError> {
     let boundary = format!("----mixdog{}", uuid::Uuid::new_v4().simple());
     let body = multipart_body(&boundary, name, data, language, prompt);
-    let link = ReqwestLink::new(&KeepaliveSchedule::SPEC, false).map_err(|e| VoiceError(e.to_string()))?;
+    let link = ReqwestLink::new(&KeepaliveSchedule::SPEC, false).map_err(|e| VoiceError::transcription_failed(e.to_string()))?;
     let request = WireRequest {
         transport: TransportKind::Http1,
         method: "POST".to_owned(),
@@ -164,11 +252,15 @@ async fn post_wav(host: &str, port: u16, name: &str, data: &[u8], language: Opti
         headers: vec![("content-type".to_owned(), format!("multipart/form-data; boundary={boundary}"))],
         body,
     };
-    let mut response = link.send(request, VOICE_INFERENCE).await.map_err(|e| VoiceError(e.into_message()))?;
-    // Not `read_all`: its dispatcher ceiling is a timer, and this exchange has none.
+    let mut response = link.send(request, VOICE_INFERENCE).await.map_err(|e| VoiceError::transcription_failed(e.into_message()))?;
+    // Not `read_all`: its dispatcher ceiling is a timer, and this exchange is bounded by real liveness.
     let mut text = Vec::new();
     while let Some(chunk) = response.body.next().await {
-        text.extend_from_slice(&chunk.map_err(|fault| VoiceError(format!("{fault:?}")))?);
+        let chunk = chunk.map_err(|fault| VoiceError::transcription_failed(format!("{fault:?}")))?;
+        if !chunk.is_empty() {
+            liveness.pulse();
+        }
+        text.extend_from_slice(&chunk);
     }
     parse_inference(response.status, &String::from_utf8_lossy(&text), prompt)
 }
@@ -208,12 +300,13 @@ async fn warm_up(
     let Some(r) = running.as_ref() else { return Ok(()) };
     let (host, port) = (r.contract.host.clone(), r.port);
     let wav = silent_wav();
-    let mut post = Box::pin(post_wav(&host, port, "warmup.wav", &wav, None, None));
+    let noop = Liveness::noop();
+    let mut post = Box::pin(post_wav(&host, port, "warmup.wav", &wav, None, None, &noop));
     loop {
         tokio::select! {
             result = &mut post => {
                 if let Err(error) = result {
-                    tracing::warn!("mixdog voice: whisper-server warm-up failed: {}", error.0);
+                    tracing::warn!("mixdog voice: whisper-server warm-up failed: {}", error.detail);
                 }
                 return Ok(());
             }
@@ -226,13 +319,13 @@ async fn warm_up(
                     drop(post);
                     teardown(running).await;
                     let _ = reply.send(());
-                    return Err(VoiceError("whisper-server stopped during warm-up".into()));
+                    return Err(VoiceError::transcription_failed("whisper-server stopped during warm-up"));
                 }
                 Some(other) => pending.push_back(other),
                 None => {
                     drop(post);
                     teardown(running).await;
-                    return Err(VoiceError("whisper-server stopped during warm-up".into()));
+                    return Err(VoiceError::transcription_failed("whisper-server stopped during warm-up"));
                 }
             },
         }
@@ -294,9 +387,10 @@ fn is_hallucinated_segment(segment: &serde_json::Value, prompt: Option<&str>) ->
 pub(crate) fn parse_inference(status: u16, body: &str, prompt: Option<&str>) -> Result<String, VoiceError> {
     if !(200..300).contains(&status) {
         let head = mixdog_js::slice_utf16(body, 500);
-        return Err(VoiceError(format!("whisper-server /inference HTTP {status}: {head}")));
+        return Err(VoiceError::transcription_failed(format!("whisper-server /inference HTTP {status}: {head}")));
     }
-    let json: serde_json::Value = serde_json::from_str(body).map_err(|e| VoiceError(format!("whisper-server /inference returned invalid JSON: {e}")))?;
+    let json: serde_json::Value =
+        serde_json::from_str(body).map_err(|e| VoiceError::transcription_failed(format!("whisper-server /inference returned invalid JSON: {e}")))?;
     if let Some(segments) = json.get("segments").and_then(serde_json::Value::as_array) {
         let kept: Vec<&str> = segments
             .iter()
@@ -311,7 +405,7 @@ pub(crate) fn parse_inference(status: u16, body: &str, prompt: Option<&str>) -> 
         Some(text) => Ok(text.to_owned()),
         None => {
             let head = mixdog_js::slice_utf16(&json.to_string(), 300);
-            Err(VoiceError(format!("whisper-server /inference returned no text field: {head}")))
+            Err(VoiceError::transcription_failed(format!("whisper-server /inference returned no text field: {head}")))
         }
     }
 }
@@ -343,9 +437,20 @@ fn append_tail(log: &mut String, text: &str) {
 /// ffmpeg and ffprobe as children of the shared process manager.
 pub struct ProcessAudioTools(pub Processes);
 
-#[async_trait]
-impl AudioTools for ProcessAudioTools {
-    async fn convert_to_wav(&self, ffmpeg: &Path, audio: &Path, wav: &Path, sample_rate: u32, channels: u32, threads: usize) -> Result<(), VoiceError> {
+impl ProcessAudioTools {
+    #[allow(clippy::too_many_arguments)]
+    async fn convert_to_wav_inner(
+        &self,
+        ffmpeg: &Path,
+        audio: &Path,
+        wav: &Path,
+        sample_rate: u32,
+        channels: u32,
+        threads: usize,
+        cancel: &CancellationToken,
+        silence_timeout: Duration,
+        liveness: &Liveness,
+    ) -> Result<(), VoiceError> {
         let args: Vec<String> = [
             "-i",
             &audio.to_string_lossy(),
@@ -355,6 +460,8 @@ impl AudioTools for ProcessAudioTools {
             &channels.to_string(),
             "-threads",
             &threads.to_string(),
+            "-progress",
+            "pipe:2",
             "-y",
             &wav.to_string_lossy(),
         ]
@@ -362,22 +469,61 @@ impl AudioTools for ProcessAudioTools {
         .to_vec();
         let mut options = RunOptions::new(wav.parent().unwrap_or(Path::new(".")));
         options.timeout = Duration::ZERO;
+        options.idle_timeout = silence_timeout;
+        let pulse = liveness.clone();
+        options.on_output = Some(Arc::new(move || pulse.pulse()));
+        options.cancel = Some(cancel);
         let result = self.0.run(&ffmpeg.to_string_lossy(), &args, options).await;
         if result.code == 0 {
             Ok(())
+        } else if cancel.is_cancelled() {
+            Err(VoiceError::cancelled("ffmpeg conversion cancelled"))
+        } else if result.timed_out {
+            Err(VoiceError::timed_out(format!("{} stalled with no progress output ({})", ffmpeg.display(), result.error)))
         } else if !result.error.is_empty() {
-            Err(VoiceError(format!("{} {}", ffmpeg.display(), result.error)))
+            Err(VoiceError::conversion_failed(format!("{} {}", ffmpeg.display(), result.error)))
         } else {
-            Err(VoiceError(format!("{} exit {}", ffmpeg.display(), if result.code < 0 { "signal".into() } else { result.code.to_string() })))
+            Err(VoiceError::conversion_failed(format!("{} exit {}", ffmpeg.display(), if result.code < 0 { "signal".into() } else { result.code.to_string() })))
         }
     }
+}
 
-    async fn probe_duration_sec(&self, audio: &Path) -> Option<f64> {
+#[async_trait]
+impl AudioTools for ProcessAudioTools {
+    async fn convert_to_wav(
+        &self,
+        ffmpeg: &Path,
+        audio: &Path,
+        wav: &Path,
+        sample_rate: u32,
+        channels: u32,
+        threads: usize,
+        cancel: &CancellationToken,
+    ) -> Result<(), VoiceError> {
+        self.convert_to_wav_inner(ffmpeg, audio, wav, sample_rate, channels, threads, cancel, FFMPEG_SILENCE_TIMEOUT, &Liveness::noop()).await
+    }
+
+    async fn convert_to_wav_with_liveness(
+        &self,
+        ffmpeg: &Path,
+        audio: &Path,
+        wav: &Path,
+        sample_rate: u32,
+        channels: u32,
+        threads: usize,
+        cancel: &CancellationToken,
+        liveness: &Liveness,
+    ) -> Result<(), VoiceError> {
+        self.convert_to_wav_inner(ffmpeg, audio, wav, sample_rate, channels, threads, cancel, FFMPEG_SILENCE_TIMEOUT, liveness).await
+    }
+
+    async fn probe_duration_sec(&self, audio: &Path, cancel: &CancellationToken) -> Option<f64> {
         let args: Vec<String> = ["-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", &audio.to_string_lossy()]
             .map(str::to_owned)
             .to_vec();
         let mut options = RunOptions::new(audio.parent().unwrap_or(Path::new(".")));
-        options.timeout = Duration::ZERO;
+        options.timeout = FFPROBE_TIMEOUT;
+        options.cancel = Some(cancel);
         let output = self.0.run("ffprobe", &args, options).await;
         if output.code != 0 {
             return None;
@@ -390,6 +536,7 @@ impl AudioTools for ProcessAudioTools {
 mod tests {
     use super::*;
 
+    use super::super::pipeline::VoiceErrorCode;
     use crate::voice::whisper_test_support::Scripted;
 
     /// Defect caught: prompt hint or verbose_json omitted from /inference multipart request, or carry_initial_prompt leaked back in.
@@ -412,8 +559,12 @@ mod tests {
     #[test]
     fn inference_response_gates_hallucinated_segments_and_falls_back_to_text() {
         assert_eq!(parse_inference(200, r#"{"text":" hi"}"#, None).unwrap(), " hi");
-        assert!(parse_inference(500, "boom", None).unwrap_err().0.contains("HTTP 500: boom"));
-        assert!(parse_inference(200, "{}", None).unwrap_err().0.contains("no text field"));
+        let http_err = parse_inference(500, "boom", None).unwrap_err();
+        assert_eq!(http_err.code, VoiceErrorCode::TranscriptionFailed);
+        assert!(http_err.detail.contains("HTTP 500: boom"));
+        let missing_text = parse_inference(200, "{}", None).unwrap_err();
+        assert_eq!(missing_text.code, VoiceErrorCode::TranscriptionFailed);
+        assert!(missing_text.detail.contains("no text field"));
 
         let verbose = serde_json::json!({
             "text": "Thank you. 빌드 돌려줘. quiet speech.",
@@ -486,6 +637,7 @@ mod tests {
             model_path: dir.path().join("m.bin"),
             thread_count: 1,
             host: "127.0.0.1".into(),
+            backend: None,
         };
         let server = WhisperServer::new(0, Some(Duration::from_millis(1)), &Processes::for_tests());
         let outcome = mixdog_rt::time::timeout(Duration::from_secs(60), async {
@@ -497,9 +649,9 @@ mod tests {
                     async { futures::future::join_all((0..3).map(|_| server.shared.ask(Command::Teardown))).await },
                 );
                 // The binary does not exist, so every start fails, never hangs.
-                assert!(starts.iter().all(|r| r.as_ref().unwrap_err().0.contains("failed to start")));
+                assert!(starts.iter().all(|r| r.as_ref().unwrap_err().detail.contains("failed to start")));
                 assert_eq!((stops.len(), teardowns.len()), (3, 3));
-                assert!(handles.iter().all(|r| r.as_ref().err().is_some_and(|e| e.0.contains("not READY"))));
+                assert!(handles.iter().all(|r| r.as_ref().err().is_some_and(|e| e.detail.contains("not READY"))));
                 server.shared.sender().send(Command::IdleRelease(0)).await.unwrap();
             }
             server.stop().await;
@@ -521,6 +673,7 @@ mod tests {
             model_path: dir.path().join("m.bin"),
             thread_count: 1,
             host: "127.0.0.1".into(),
+            backend: None,
         };
         (dir, manager, server, contract)
     }
@@ -759,6 +912,156 @@ mod tests {
         manager.killed.notified().await;
         assert!(manager.servers.lock().unwrap().is_empty(), "the child outlived its abandoned request");
     }
+
+    /// Defect caught: a whisper-server child dying mid-`/inference` leaves the request hanging instead of failing
+    /// immediately on process exit and tearing down the dead server so the next request starts a fresh one.
+    #[tokio::test]
+    async fn server_exit_mid_inference_fails_immediately_and_restarts_cleanly() {
+        use mixdog_core_api::domain::process::ProcessManager;
+        use mixdog_protocol::ProcessHandle;
+
+        let (dir, manager, server, contract) = scripted_server(None);
+        let server = Arc::new(server);
+        server.ensure_ready(&contract).await.unwrap();
+        assert_eq!(manager.servers.lock().unwrap().len(), 1);
+        let wav = dir.path().join("clip.wav");
+        std::fs::write(&wav, silent_wav()).unwrap();
+
+        manager.hang_inference.store(true, Ordering::SeqCst);
+        let req = tokio::spawn({
+            let server = server.clone();
+            let wav = wav.clone();
+            async move { server.transcribe(&wav, None, None).await }
+        });
+        manager.inference_seen.notified().await;
+        let handle = ProcessHandle(manager.servers.lock().unwrap().keys().next().unwrap().clone());
+        manager.kill(&handle).unwrap();
+
+        let err = req.await.unwrap().unwrap_err();
+        assert_eq!(err.code, VoiceErrorCode::TranscriptionFailed);
+        assert!(manager.servers.lock().unwrap().is_empty(), "exited server must be torn down");
+
+        // A fresh server starts cleanly on the next transcription.
+        manager.hang_inference.store(false, Ordering::SeqCst);
+        server.ensure_ready(&contract).await.unwrap();
+        assert_eq!(server.transcribe(&wav, None, None).await.unwrap(), " hello world ");
+        server.stop().await;
+    }
+
+    /// Defect caught: a server that prints nothing while it decodes a window was ended as hung on a slow host.
+    #[tokio::test(start_paused = true)]
+    async fn a_silent_live_server_keeps_its_take_and_pulses_liveness() {
+        use crate::paused_loopback::on_the_wire;
+
+        let (dir, manager, server, contract) = scripted_server(None);
+        let server = Arc::new(server);
+        on_the_wire("starting whisper-server", server.ensure_ready(&contract)).await.unwrap();
+        let wav = dir.path().join("clip.wav");
+        std::fs::write(&wav, silent_wav()).unwrap();
+
+        manager.hang_inference.store(true, Ordering::SeqCst);
+        let (live, mut pulses) = Liveness::new();
+        let req = tokio::spawn({
+            let server = server.clone();
+            let wav = wav.clone();
+            async move { server.transcribe_with_liveness(&wav, None, None, &live).await }
+        });
+        on_the_wire("inference reaching server", manager.inference_seen.notified()).await;
+        tokio::time::advance(Duration::from_secs(90)).await;
+        pulses.changed().await.unwrap();
+        assert!(!req.is_finished(), "a live server's silence does not end the take");
+
+        manager.release_inference.notify_one();
+        assert_eq!(on_the_wire("completing inference", req).await.unwrap().unwrap(), " hello world ");
+        server.stop().await;
+    }
+
+    /// Defect caught: a silent alive `ffmpeg` hung conversion forever, whereas active `-progress pipe:2` output
+    /// must reset the silence watchdog and pulse liveness without an artificial duration cap.
+    #[tokio::test(start_paused = true)]
+    async fn silent_ffmpeg_times_out_and_stderr_progress_extends_liveness() {
+        use mixdog_core_api::domain::process::{ExitStatus, OutputStream, ProcessEvent, ProcessExit};
+
+        // 1. Silent hung ffmpeg times out with TimedOut and is killed.
+        let dir = tempfile::tempdir().unwrap();
+        let manager = Scripted::new();
+        manager.hang_ffmpeg.store(true, Ordering::SeqCst);
+        let tools = ProcessAudioTools(Processes::new(manager.clone(), mixdog_rt::testing::tokens().durability_io));
+        let audio = dir.path().join("in.webm");
+        let wav = dir.path().join("in.wav");
+        std::fs::write(&audio, b"webm").unwrap();
+        let (silent_live, silent_rx) = Liveness::new();
+        let cancel = CancellationToken::new();
+        let err = tools.convert_to_wav_with_liveness(Path::new("ffmpeg"), &audio, &wav, 16_000, 1, 1, &cancel, &silent_live).await.unwrap_err();
+        assert_eq!(err.code, VoiceErrorCode::TimedOut);
+        assert_eq!(*silent_rx.borrow(), 0, "silent ffmpeg must emit no liveness pulses");
+        assert!(manager.servers.lock().unwrap().is_empty(), "timed-out ffmpeg child must be killed");
+
+        // 2. Active ffmpeg emitting progress output survives past FFMPEG_SILENCE_TIMEOUT and pulses liveness.
+        let (active_live, mut active_rx) = Liveness::new();
+        let task = tokio::spawn({
+            let manager = manager.clone();
+            let audio = audio.clone();
+            let wav = wav.clone();
+            let cancel = cancel.clone();
+            async move {
+                let tools = ProcessAudioTools(Processes::new(manager, mixdog_rt::testing::tokens().durability_io));
+                tools.convert_to_wav_with_liveness(Path::new("ffmpeg"), &audio, &wav, 16_000, 1, 1, &cancel, &active_live).await
+            }
+        });
+        while manager.servers.lock().unwrap().is_empty() {
+            tokio::task::yield_now().await;
+        }
+        tokio::time::advance(FFMPEG_SILENCE_TIMEOUT / 2).await;
+        tokio::task::yield_now().await;
+        {
+            let servers = manager.servers.lock().unwrap();
+            let (tx, _) = servers.values().next().unwrap();
+            let _ = tx.send(ProcessEvent::Output { seq: 1, stream: OutputStream::Stderr, bytes: b"out_time_us=500000\nprogress=continue\n".to_vec() });
+        }
+        active_rx.changed().await.unwrap();
+        assert!(*active_rx.borrow() >= 1, "ffmpeg output must pulse liveness");
+
+        tokio::time::advance((FFMPEG_SILENCE_TIMEOUT * 2) / 3).await;
+        tokio::task::yield_now().await;
+        assert!(!task.is_finished(), "ffmpeg progress output must reset its silence watchdog");
+
+        {
+            let mut servers = manager.servers.lock().unwrap();
+            let key = servers.keys().next().unwrap().clone();
+            let (tx, handle) = servers.remove(&key).unwrap();
+            handle.abort();
+            let _ = tx.send(ProcessEvent::Exited { seq: 2, exit: ProcessExit { status: ExitStatus::Code(0), killed: None } });
+        }
+        task.await.unwrap().unwrap();
+    }
+
+    /// Defect caught: ffmpeg runs with an arbitrary duration-multiple timeout instead of unbounded liveness + cancellation.
+    #[tokio::test]
+    async fn ffmpeg_conversion_has_no_duration_timeout_and_stops_on_cancel() {
+        let dir = tempfile::tempdir().unwrap();
+        let manager = Scripted::new();
+        manager.hang_ffmpeg.store(true, Ordering::SeqCst);
+        let tools = ProcessAudioTools(Processes::new(manager.clone(), mixdog_rt::testing::tokens().durability_io));
+        let audio = dir.path().join("in.webm");
+        let wav = dir.path().join("in.wav");
+        std::fs::write(&audio, b"webm").unwrap();
+        let cancel = CancellationToken::new();
+        let task = tokio::spawn({
+            let cancel = cancel.clone();
+            let audio = audio.clone();
+            let wav = wav.clone();
+            async move { tools.convert_to_wav(Path::new("ffmpeg"), &audio, &wav, 16_000, 1, 1, &cancel).await }
+        });
+        while manager.time_limits.lock().unwrap().is_empty() {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(manager.time_limits.lock().unwrap().as_slice(), &[("ffmpeg".to_owned(), None)]);
+        cancel.cancel();
+        let err = task.await.unwrap().unwrap_err();
+        assert_eq!(err.code, VoiceErrorCode::Cancelled);
+        assert!(manager.servers.lock().unwrap().is_empty(), "cancelled ffmpeg child must be killed");
+    }
 }
 
 struct Running {
@@ -766,6 +1069,7 @@ struct Running {
     contract: ServerContract,
     port: u16,
     log: Arc<StdMutex<String>>,
+    activity: watch::Sender<u64>,
     lane: DurabilityIo,
     /// Where the pid file of this child lives.
     pid_file: PathBuf,
@@ -851,14 +1155,14 @@ async fn run_actor(core: Core, usage: Arc<Usage>, weak: mpsc::WeakSender<Command
             },
         };
         match command {
-            Command::Start(contract, reply) => {
+            Command::Start(contract, liveness, reply) => {
                 let alive = running.as_mut().is_some_and(|r| r.contract == contract && !r.exited());
                 let result = if alive {
                     Ok(())
                 } else {
                     teardown(&mut running).await;
                     let deadline = tokio::time::Instant::now() + READY_TIMEOUT;
-                    match core.start(&contract, deadline).await {
+                    match core.start(&contract, &liveness, deadline).await {
                         Ok(started) => {
                             running = Some(started);
                             warm_up(&mut running, &mut commands, &mut pending, deadline).await
@@ -878,9 +1182,15 @@ async fn run_actor(core: Core, usage: Arc<Usage>, weak: mpsc::WeakSender<Command
                     (Some(r), Some(commands)) => {
                         usage.generation.fetch_add(1, Ordering::SeqCst);
                         usage.inflight.fetch_add(1, Ordering::SeqCst);
-                        Ok(Handle { host: r.contract.host.clone(), port: r.port, _in_flight: InFlight(commands) })
+                        Ok(Handle {
+                            host: r.contract.host.clone(),
+                            port: r.port,
+                            process: r.process.clone(),
+                            activity: r.activity.subscribe(),
+                            _in_flight: InFlight(commands),
+                        })
                     }
-                    _ => Err(VoiceError("transcribe: whisper-server not READY (state=STOPPED)".into())),
+                    _ => Err(VoiceError::transcription_failed("transcribe: whisper-server not READY (state=STOPPED)")),
                 };
                 let _ = reply.send(handle);
             }
@@ -926,40 +1236,40 @@ impl WhisperServer {
 }
 impl Core {
     /// `deadline` is the one ready budget: the port answering and the warm-up inference share it.
-    async fn start(&self, contract: &ServerContract, deadline: tokio::time::Instant) -> Result<Running, VoiceError> {
+    async fn start(&self, contract: &ServerContract, liveness: &Liveness, deadline: tokio::time::Instant) -> Result<Running, VoiceError> {
         let lane = self.processes.durability();
         let pid_path = pid_file(&contract.server_cmd);
         let cwd = contract.server_cmd.parent().unwrap_or(Path::new(".")).to_owned();
         self.reclaim_recorded_child(contract, &pid_path, &cwd).await?;
-        let port = select_port(&contract.host, self.preferred_port).map_err(VoiceError)?;
-        let args = [
-            "--model".to_owned(),
-            contract.model_path.to_string_lossy().into_owned(),
-            "--host".to_owned(),
-            contract.host.clone(),
-            "--port".to_owned(),
-            port.to_string(),
-            "-t".to_owned(),
-            contract.thread_count.to_string(),
-            "-bs".to_owned(),
-            WHISPER_BEAM_SIZE.to_owned(),
-            "-bo".to_owned(),
-            WHISPER_BEST_OF.to_owned(),
-            "-sns".to_owned(),
-        ];
+        let port = select_port(&contract.host, self.preferred_port).map_err(VoiceError::transcription_failed)?;
+        let args = server_args(contract, port);
         let log = Arc::new(StdMutex::new(String::new()));
+        let (activity, _) = watch::channel(0u64);
+        let startup_live = Arc::new(AtomicBool::new(true));
         let sink: LogSink = {
             let log = log.clone();
-            Arc::new(move |text: &str| append_tail(&mut log.lock().unwrap(), text))
+            let activity = activity.clone();
+            let startup_live = startup_live.clone();
+            let liveness = liveness.clone();
+            Arc::new(move |text: &str| {
+                append_tail(&mut log.lock().unwrap(), text);
+                if !text.is_empty() {
+                    activity.send_modify(|n| *n = n.wrapping_add(1));
+                    if startup_live.load(Ordering::Relaxed) {
+                        liveness.pulse();
+                    }
+                }
+            })
         };
         let process = self
             .launcher
             .launch(&contract.server_cmd.to_string_lossy(), &args, &cwd.to_string_lossy(), &[], sink)
             .await
-            .map_err(|e| VoiceError(format!("whisper-server failed to start: {e}")))?;
+            .map_err(|e| VoiceError::transcription_failed(format!("whisper-server failed to start: {e}")))?;
         let pid = process.pid();
         let detached = Arc::new(AtomicBool::new(false));
-        let running = Running { process: process.clone(), contract: contract.clone(), port, log, lane, pid_file: pid_path.clone(), detached: detached.clone() };
+        let running =
+            Running { process: process.clone(), contract: contract.clone(), port, log, activity, lane, pid_file: pid_path.clone(), detached: detached.clone() };
         // A child that dies on its own takes its pid file with it (Node's `exit` handler).
         tokio::spawn({
             let pid_path = pid_path.clone();
@@ -983,7 +1293,9 @@ impl Core {
             };
             write_pid_file(lane, pid_path, &meta).await;
         }
-        self.await_ready(running, contract, port, pid, &cwd, deadline).await
+        let ready = self.await_ready(running, contract, port, pid, &cwd, deadline).await;
+        startup_live.store(false, Ordering::Relaxed);
+        ready
     }
 
     async fn reclaim_recorded_child(&self, contract: &ServerContract, pid_path: &Path, cwd: &Path) -> Result<(), VoiceError> {
@@ -991,7 +1303,9 @@ impl Core {
         // Reclaim only a child the pid file proves is ours; a foreign listener is never touched.
         // A pid file that cannot be read stops the start: a stale child would be orphaned when
         // the new pid file replaces its record.
-        let recorded = read_pid_file(lane, pid_path.to_owned()).await.map_err(|e| VoiceError(format!("the whisper-server pid file could not be read: {e}")))?;
+        let recorded = read_pid_file(lane, pid_path.to_owned())
+            .await
+            .map_err(|e| VoiceError::transcription_failed(format!("the whisper-server pid file could not be read: {e}")))?;
         if let Some(meta) = recorded
             && reclaim_stale(&self.processes, &meta, &contract.model_path.to_string_lossy(), self.preferred_port, cwd).await
         {
@@ -1026,13 +1340,13 @@ impl Core {
             if running.exited() {
                 let tail = utf16_tail(&running.log.lock().unwrap(), 1000);
                 teardown_running(running).await;
-                return Err(VoiceError(format!("whisper-server died during startup:\n{tail}")));
+                return Err(VoiceError::transcription_failed(format!("whisper-server died during startup:\n{tail}")));
             }
             // The printed bound port must be the one selected.
             let printed = printed_port(&running.log.lock().unwrap());
             if let Some(printed) = printed.filter(|p| *p != u64::from(port)) {
                 teardown_running(running).await;
-                return Err(VoiceError(format!("whisper-server bound port {printed} but contract requires {port}")));
+                return Err(VoiceError::transcription_failed(format!("whisper-server bound port {printed} but contract requires {port}")));
             }
             let bound = matches!(mixdog_rt::time::timeout(PROBE_CONNECT, TcpStream::connect(&addr)).await, Ok(Ok(_)));
             if bound
@@ -1045,7 +1359,7 @@ impl Core {
             mixdog_rt::time::sleep(READY_POLL).await;
         }
         teardown_running(running).await;
-        Err(VoiceError(format!("whisper-server did not become ready within {}ms", READY_TIMEOUT.as_millis())))
+        Err(VoiceError::timed_out(format!("whisper-server did not become ready within {}ms", READY_TIMEOUT.as_millis())))
     }
 }
 /// Stops the recorded child, if any.

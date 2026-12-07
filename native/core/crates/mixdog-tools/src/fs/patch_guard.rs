@@ -287,6 +287,8 @@ pub(super) struct Snapshot {
     content: Option<Vec<u8>>,
     omitted: Option<Omitted>,
     perms: Option<fs::Permissions>,
+    /// Ancestor directories of `path` that did not exist before the patch ran.
+    missing_parents: Vec<String>,
     /// The file's identity when captured.
     version: Option<super::read_state::FileVersion>,
 }
@@ -295,6 +297,11 @@ impl Snapshot {
     /// The bytes captured, when there are any.
     pub(super) fn bytes(&self) -> Option<&[u8]> {
         self.content.as_deref()
+    }
+
+    /// Ancestor directories that did not exist when this pre-patch snapshot was captured.
+    pub(super) fn missing_parents(&self) -> &[String] {
+        &self.missing_parents
     }
 
     /// The file's identity when captured.
@@ -318,6 +325,11 @@ impl Snapshot {
     pub(super) fn omitted(&self) -> Option<&Omitted> {
         self.omitted.as_ref()
     }
+
+    pub(super) fn mode(&self) -> Option<u32> {
+        let perms = self.perms.as_ref()?;
+        mixdog_core_api::turn_review::file_mode_from_permissions(perms)
+    }
 }
 
 /// The pre-patch state of every path, or the `apply_patch: rollback snapshot target …` reason.
@@ -334,12 +346,31 @@ pub(super) async fn capture(ctx: &ToolContext, paths: &[AbsPath], delete_only: &
             match bounded_read(abs.as_path(), max, Some(&mut budget), false, true) {
                 Err(ReadFail::NotRegular) => return Err(format!("apply_patch: rollback snapshot target is not a regular file: {shown}")),
                 Err(ReadFail::Io(code)) => return Err(format!("apply_patch: rollback snapshot target unreadable: {shown} ({code})")),
-                Ok(Bounded::Absent) => out.push(Snapshot { path: abs, existed: false, content: None, omitted: None, perms: None, version: None }),
+                Ok(Bounded::Absent) => {
+                    let mut missing_parents = Vec::new();
+                    let mut cur = abs.as_path().parent();
+                    while let Some(dir) = cur {
+                        if dir.exists() {
+                            break;
+                        }
+                        missing_parents.push(dir.to_string_lossy().into_owned());
+                        cur = dir.parent();
+                    }
+                    out.push(Snapshot { path: abs, existed: false, content: None, omitted: None, perms: None, missing_parents, version: None });
+                }
                 Ok(Bounded::Omitted(o)) => {
-                    out.push(Snapshot { path: abs, existed: true, content: None, omitted: Some(o), perms: None, version: None });
+                    out.push(Snapshot { path: abs, existed: true, content: None, omitted: Some(o), perms: None, missing_parents: Vec::new(), version: None });
                 }
                 Ok(Bounded::Present { content, perms }) => {
-                    out.push(Snapshot { path: abs, existed: true, content: Some(content), omitted: None, perms: Some(perms), version: None });
+                    out.push(Snapshot {
+                        path: abs,
+                        existed: true,
+                        content: Some(content),
+                        omitted: None,
+                        perms: Some(perms),
+                        missing_parents: Vec::new(),
+                        version: None,
+                    });
                 }
                 Ok(Bounded::Classified) => {}
             }

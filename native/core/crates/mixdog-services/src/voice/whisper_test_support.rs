@@ -81,7 +81,9 @@ pub(super) struct Scripted {
     pub(super) requests_shared: Arc<Mutex<Vec<Value>>>,
     next_pid: AtomicU32,
     pending: Mutex<HashMap<String, mpsc::UnboundedReceiver<ProcessEvent>>>,
-    pub(super) servers: Mutex<HashMap<String, (mpsc::UnboundedSender<ProcessEvent>, tokio::task::JoinHandle<()>)>>,
+    pub(super) servers: Arc<Mutex<HashMap<String, (mpsc::UnboundedSender<ProcessEvent>, tokio::task::JoinHandle<()>)>>>,
+    /// `SpawnRequest::time_limit` passed for each spawned child name, in order.
+    pub(super) time_limits: Mutex<Vec<(String, Option<std::time::Duration>)>>,
     /// What the listener query answers: `None` fails it, `Some(pid)` names the listening pid.
     pub(super) listener_pid: Mutex<Option<u32>>,
     pub(super) listener_os: Mutex<Option<Os>>,
@@ -96,6 +98,8 @@ pub(super) struct Scripted {
     pub(super) release_inference: Arc<Notify>,
     /// While set, `/inference` answers HTTP 500.
     pub(super) fail_inference: Arc<AtomicBool>,
+    /// While set, `ffmpeg` stays running until killed (used to test conversion timeout teardown).
+    pub(super) hang_ffmpeg: Arc<AtomicBool>,
     /// Notified when a child is killed.
     pub(super) killed: Notify,
 }
@@ -194,6 +198,7 @@ impl ProcessManager for Scripted {
     async fn spawn(&self, request: SpawnRequest) -> Result<SpawnedProcess, ProcessError> {
         let CommandSpec::Argv { program, args } = &request.command else { return Err(ProcessError::Io { os_code: None }) };
         let name = stem(program);
+        self.time_limits.lock().unwrap().push((name.clone(), request.time_limit));
         let port_at = args.iter().position(|a| a == "--port");
         let (tx, rx) = mpsc::unbounded_channel();
         let mut pid = self.next_pid.fetch_add(1, Ordering::SeqCst);
@@ -226,9 +231,30 @@ impl ProcessManager for Scripted {
             ));
             self.servers.lock().unwrap().insert(request.handle.0.clone(), (tx, task));
         } else if name == "ffmpeg" {
-            #[allow(clippy::disallowed_methods)]
-            std::fs::write(&data, wav_bytes()).map_err(|_| ProcessError::Io { os_code: None })?;
-            tx.send(exited(0, 0)).unwrap();
+            if self.hang_ffmpeg.load(Ordering::SeqCst) {
+                let servers = self.servers.clone();
+                let handle_id = request.handle.0.clone();
+                let time_limit = request.time_limit;
+                let tx_for_limit = tx.clone();
+                let task = tokio::spawn(async move {
+                    if let Some(limit) = time_limit {
+                        mixdog_rt::time::sleep(limit).await;
+                        if servers.lock().unwrap().remove(&handle_id).is_some() {
+                            let _ = tx_for_limit.send(ProcessEvent::Exited {
+                                seq: 0,
+                                exit: ProcessExit { status: ExitStatus::Signal(15), killed: Some(KillReason::TimeLimit) },
+                            });
+                        }
+                    } else {
+                        std::future::pending::<()>().await;
+                    }
+                });
+                self.servers.lock().unwrap().insert(request.handle.0.clone(), (tx, task));
+            } else {
+                #[allow(clippy::disallowed_methods)]
+                std::fs::write(&data, wav_bytes()).map_err(|_| ProcessError::Io { os_code: None })?;
+                tx.send(exited(0, 0)).unwrap();
+            }
         } else if name.starts_with("ffprobe") {
             tx.send(ProcessEvent::Output { seq: 0, stream: OutputStream::Stdout, bytes: b"12.5\n".to_vec() }).unwrap();
             tx.send(exited(1, 0)).unwrap();

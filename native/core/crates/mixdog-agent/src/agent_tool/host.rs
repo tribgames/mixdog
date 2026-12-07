@@ -51,9 +51,11 @@ pub struct DispatchOptions {
     pub resumed: bool,
 }
 
-#[derive(Clone, Copy, Default, PartialEq, Debug)]
+#[derive(Default, Debug)]
 pub struct SpawnOptions {
     pub respawned: bool,
+    pub isolated: Option<super::isolation::IsolatedWorkerInfo>,
+    pub copy_guard: Option<super::isolation::CopyUseGuard>,
 }
 
 /// A background task or a worker as `getJobOrWorker`/`startDeferredSpawnJob` return it.
@@ -227,6 +229,11 @@ pub trait SendFlow: Send + Sync {
 #[async_trait]
 pub trait SpawnFlow: Send + Sync {
     async fn start_deferred_spawn_job(&self, args: &Value, caller_cwd: &str, caller: &Caller, notify: &Caller, options: SpawnOptions) -> Result<Job, String>;
+
+    /// The Lead's active execution root (respecting any active workspace cwd lock).
+    fn active_lead_cwd(&self, caller_cwd: &str, _caller: &Caller) -> String {
+        caller_cwd.to_owned()
+    }
 }
 
 #[async_trait]
@@ -327,6 +334,10 @@ pub trait Sessions: Send + Sync {
     /// `mgr.isSessionTurnInFlight(id)`.
     fn turn_in_flight(&self, _session_id: &str) -> bool {
         false
+    }
+    /// Whether the session has a running turn or queued work waiting to run.
+    fn has_live_work(&self, session_id: &str) -> bool {
+        self.turn_in_flight(session_id)
     }
     /// `mgr.listSessions()`: the agent sessions that are not closed, as cleanup reads them.
     async fn open_sessions(&self) -> Vec<OpenSession> {
@@ -555,6 +566,9 @@ pub struct OpenSession {
 pub trait Tasks: Send + Sync {
     fn list(&self, scope: &Scope) -> Vec<TaskFacts>;
     fn get(&self, task_id: &str, scope: &Scope) -> Option<TaskFacts>;
+    fn is_active(&self, _task_id: &str) -> bool {
+        false
+    }
     fn cancel(&self, task_id: &str, reason: &str);
     /// Owner's own close: reports cancellation only if the run produced partial output.
     fn cancel_owner_close(&self, task_id: &str, reason: &str) {

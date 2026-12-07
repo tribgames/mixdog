@@ -10,10 +10,11 @@
 use std::path::PathBuf;
 use std::time::Duration;
 use std::time::Instant;
+use std::time::SystemTime;
+use std::time::UNIX_EPOCH;
 
 use mixdog_core_api::domain::common::AbsPath;
 use mixdog_core_api::domain::fs::Descent;
-use mixdog_core_api::domain::fs::DirEntry;
 use mixdog_core_api::domain::fs::EntryKind;
 use mixdog_core_api::domain::fs::FsError;
 use mixdog_core_api::domain::fs::FsErrorKind;
@@ -22,6 +23,7 @@ use mixdog_core_api::domain::fs::NameGuard;
 use mixdog_core_api::domain::fs::SearchClass;
 use mixdog_core_api::domain::fs::SearchMatch;
 use mixdog_core_api::domain::fs::SearchRequest;
+use mixdog_core_api::domain::fs::WalkEntry;
 use mixdog_core_api::domain::fs::WalkRequest;
 use serde::Deserialize;
 use serde::Serialize;
@@ -303,26 +305,74 @@ impl From<Kind> for EntryKind {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WireTime {
+    secs: i64,
+    nanos: u32,
+}
+
+fn time_to_wire(t: SystemTime) -> Option<WireTime> {
+    match t.duration_since(UNIX_EPOCH) {
+        Ok(d) => Some(WireTime { secs: i64::try_from(d.as_secs()).ok()?, nanos: d.subsec_nanos() }),
+        Err(e) => {
+            let d = e.duration();
+            if d.subsec_nanos() == 0 {
+                Some(WireTime { secs: i64::try_from(d.as_secs()).ok()?.checked_neg()?, nanos: 0 })
+            } else {
+                let secs = i64::try_from(d.as_secs()).ok()?.checked_add(1)?.checked_neg()?;
+                Some(WireTime { secs, nanos: 1_000_000_000 - d.subsec_nanos() })
+            }
+        }
+    }
+}
+
+fn wire_to_time(t: WireTime) -> Option<SystemTime> {
+    if t.nanos >= 1_000_000_000 {
+        return None;
+    }
+    if t.secs >= 0 {
+        UNIX_EPOCH.checked_add(Duration::new(t.secs as u64, t.nanos))
+    } else if t.nanos == 0 {
+        UNIX_EPOCH.checked_sub(Duration::new(t.secs.unsigned_abs(), 0))
+    } else {
+        let secs = t.secs.unsigned_abs().checked_sub(1)?;
+        UNIX_EPOCH.checked_sub(Duration::new(secs, 1_000_000_000 - t.nanos))
+    }
+}
+
 /// One item of a stream: a walk's entry, a search's match, or either's error.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum Item {
-    Entry { path: WirePath, kind: Kind },
-    Match { path: WirePath, line: u64, column: u64, text: String, count: u64 },
-    Failure { failure: Failure },
+    Entry {
+        path: WirePath,
+        kind: Kind,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        modified: Option<WireTime>,
+    },
+    Match {
+        path: WirePath,
+        line: u64,
+        column: u64,
+        text: String,
+        count: u64,
+    },
+    Failure {
+        failure: Failure,
+    },
 }
 
 /// What an item stands for on the core's side.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Found {
-    Entry(DirEntry),
+    Entry(WalkEntry),
     Match(SearchMatch),
 }
 
 impl Item {
-    pub fn entry(item: Result<DirEntry, FsError>) -> Self {
+    pub fn entry(item: Result<WalkEntry, FsError>) -> Self {
         match item {
-            Ok(DirEntry { path, kind }) => Item::Entry { path: WirePath::of(&path), kind: kind.into() },
+            Ok(WalkEntry { path, kind, modified }) => Item::Entry { path: WirePath::of(&path), kind: kind.into(), modified: modified.and_then(time_to_wire) },
             Err(error) => Item::Failure { failure: Failure::of(&error) },
         }
     }
@@ -337,7 +387,9 @@ impl Item {
     /// The item as the core's consumer is given it; the outer error is a malformed item.
     pub fn read(self) -> Result<Result<Found, FsError>, String> {
         Ok(match self {
-            Item::Entry { path, kind } => Ok(Found::Entry(DirEntry { path: path.abs()?, kind: kind.into() })),
+            Item::Entry { path, kind, modified } => {
+                Ok(Found::Entry(WalkEntry { path: path.abs()?, kind: kind.into(), modified: modified.and_then(wire_to_time) }))
+            }
             Item::Match { path, line, column, text, count } => Ok(Found::Match(SearchMatch { path: path.abs()?, line, column, text, count })),
             Item::Failure { failure } => Err(failure.error()?),
         })
@@ -516,7 +568,7 @@ mod tests {
     #[test]
     fn items_and_every_error_kind_cross_unchanged() {
         let found = SearchMatch { path: abs("root/a.txt"), line: 4, column: 2, text: "a needle\u{1f600}".into(), count: 3 };
-        let entry = DirEntry { path: abs("root/b"), kind: EntryKind::Dir };
+        let entry = WalkEntry { path: abs("root/b"), kind: EntryKind::Dir, modified: None };
         let errors = [
             FsErrorKind::NotFound,
             FsErrorKind::PermissionDenied,
@@ -557,7 +609,7 @@ mod tests {
         let mut wide: Vec<u16> = std::env::temp_dir().as_os_str().to_string_lossy().encode_utf16().collect();
         wide.extend([u16::from(b'\\'), 0xd800, u16::from(b'x')]);
         let path = AbsPath::new(OsString::from_wide(&wide)).unwrap();
-        let entry = DirEntry { path, kind: EntryKind::File };
+        let entry = WalkEntry { path, kind: EntryKind::File, modified: Some(UNIX_EPOCH + Duration::from_secs(1_700_000_000)) };
         let FromWorker::Item { item, .. } = crossed(&FromWorker::Item { id: 1, item: Item::entry(Ok(entry.clone())) }) else { panic!() };
         assert_eq!(item.read().unwrap(), Ok(Found::Entry(entry)));
     }
@@ -568,7 +620,7 @@ mod tests {
         use std::ffi::OsString;
         use std::os::unix::ffi::OsStringExt;
         let path = AbsPath::new(OsString::from_vec(vec![b'/', 0xff, b'x'])).unwrap();
-        let entry = DirEntry { path, kind: EntryKind::File };
+        let entry = WalkEntry { path, kind: EntryKind::File, modified: None };
         let FromWorker::Item { item, .. } = crossed(&FromWorker::Item { id: 1, item: Item::entry(Ok(entry.clone())) }) else { panic!() };
         assert_eq!(item.read().unwrap(), Ok(Found::Entry(entry)));
     }

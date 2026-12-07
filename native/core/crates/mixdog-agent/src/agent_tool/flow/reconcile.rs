@@ -139,6 +139,10 @@ impl JobHandle {
         &self.task_id
     }
 
+    pub fn board(&self) -> &JobBoard {
+        &self.board
+    }
+
     pub fn operation(&self) -> &str {
         &self.operation
     }

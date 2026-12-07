@@ -266,6 +266,47 @@ pub(crate) fn next_rename_delay(proof: &impl ReadProof, error: &io::Error, attem
     Some(Duration::from_millis(base + rand::random::<u64>() % base.clamp(1, 50)))
 }
 
+#[cfg(test)]
+pub(crate) mod rename_sleep {
+    use std::collections::HashMap;
+    use std::path::Path;
+    use std::path::PathBuf;
+    use std::sync::Mutex;
+    use std::sync::PoisonError;
+    use std::time::Duration;
+
+    type Hook = Box<dyn FnMut(Duration) + Send>;
+
+    static HOOKS: Mutex<Option<HashMap<PathBuf, Hook>>> = Mutex::new(None);
+
+    pub(crate) struct Guard(PathBuf);
+
+    pub(crate) fn set(target: PathBuf, hook: impl FnMut(Duration) + Send + 'static) -> Guard {
+        let mut map = HOOKS.lock().unwrap_or_else(PoisonError::into_inner);
+        map.get_or_insert_with(HashMap::new).insert(target.clone(), Box::new(hook));
+        Guard(target)
+    }
+
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            let mut map = HOOKS.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(map) = map.as_mut() {
+                map.remove(&self.0);
+            }
+        }
+    }
+
+    pub(crate) fn sleep(target: &Path, delay: Duration) -> bool {
+        let mut map = HOOKS.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(hook) = map.as_mut().and_then(|map| map.get_mut(target)) {
+            hook(delay);
+            true
+        } else {
+            false
+        }
+    }
+}
+
 /// `renameWithRetrySync`.
 pub(crate) fn rename_with_retry(proof: &impl WriteProof, src: &Path, dst: &Path) -> io::Result<()> {
     let mut attempt = 0;
@@ -274,7 +315,15 @@ pub(crate) fn rename_with_retry(proof: &impl WriteProof, src: &Path, dst: &Path)
         match mixdog_fsio::rename(proof, src, dst) {
             Ok(()) => return Ok(()),
             Err(error) => match next_rename_delay(proof, &error, attempt, dst) {
-                Some(delay) => mixdog_fsio::sleep(proof, delay),
+                Some(delay) => {
+                    #[cfg(test)]
+                    let slept = rename_sleep::sleep(dst, delay);
+                    #[cfg(not(test))]
+                    let slept = false;
+                    if !slept {
+                        mixdog_fsio::sleep(proof, delay);
+                    }
+                }
                 None => return Err(error),
             },
         }

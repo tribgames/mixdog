@@ -341,6 +341,8 @@ pub struct AuthoredFields {
     pub html_source_edits: u64,
     pub print_sheet: bool,
     pub autofit_ranges: Vec<Value>,
+    /// Temporary compare/preview picture folders owned by this session; removed on re-author, close, or shutdown.
+    pub picture_dirs: Vec<PathBuf>,
 }
 
 /// One open document.

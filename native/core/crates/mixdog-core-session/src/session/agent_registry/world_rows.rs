@@ -303,6 +303,7 @@ mod tests {
                 on_terminal_result: None,
                 on_submitted: None,
                 on_stage: None,
+                parent_task_id: None,
             },
             slot: None,
             cancel: None,

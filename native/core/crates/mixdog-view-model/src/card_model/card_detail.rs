@@ -100,12 +100,13 @@ fn agent_detail_line(base: &CardBase, collapsed_detail: &str, pending_detail_pla
     let line = if agent_surface_brief.is_empty() { (base.truncate)(fallback, width) } else { agent_surface_brief.to_owned() };
     let failure_source = if agent_surface_brief.is_empty() { collapsed_detail } else { agent_surface_brief };
     let agent_failure_text = FAILURE_WORD.is_match(failure_source);
-    let keep = (base.is_error || agent_failure_text) && !(!status.agent_header_failure.is_empty() && agent_surface_brief.is_empty());
+    let is_outcome_unknown = status.terminal_status == "outcome-unknown";
+    let keep = (base.is_error || agent_failure_text || is_outcome_unknown) && !(!status.agent_header_failure.is_empty() && agent_surface_brief.is_empty());
     if !keep {
         return String::new();
     }
-    // A failed call's brief is its cause: say what failed before why.
-    if base.is_error && !agent_surface_brief.is_empty() { merge_terminal_detail(status.terminal_status, &line) } else { line }
+    // A failed or outcome-unknown call's brief is its cause or prompt: state the status first.
+    if (base.is_error || is_outcome_unknown) && !agent_surface_brief.is_empty() { merge_terminal_detail(status.terminal_status, &line) } else { line }
 }
 
 /// `deriveCardDetail`.
@@ -153,7 +154,7 @@ pub fn derive_card_detail(base: &CardBase, surface: &CardSurface, display: &Disp
 
     // The collapsed visible detail line (skill and agent gating identical across surfaces).
     let detail_line = if *is_skill_surface {
-        if base.is_error && !collapsed_detail.is_empty() { collapsed_detail } else { String::new() }
+        if (base.is_error || status.terminal_status == "outcome-unknown") && !collapsed_detail.is_empty() { collapsed_detail } else { String::new() }
     } else if display.is_background_metadata_result && !status.background_metadata_header_failure.is_empty() {
         String::new()
     } else if is_agent_surface_card {
@@ -249,5 +250,14 @@ second" }),
         assert_eq!(ok.detail_line, "");
         let failed = detail_of("skill", "Skill", json!({}), json!({ "result": "no such skill", "isError": true }));
         assert!(failed.detail_line.starts_with("Failed"), "{}", failed.detail_line);
+    }
+
+    #[test]
+    fn outcome_unknown_shows_its_own_detail_for_every_surface() {
+        let body = "[status: outcome-unknown]\nNo result was saved before the restart. Changes may already have taken effect.";
+        assert_eq!(detail_of("shell", "Run", json!({ "command": "echo once >> a.txt" }), json!({ "result": body })).detail_line, "Interrupted");
+        assert_eq!(detail_of("read", "Read", json!({ "path": "a.txt" }), json!({ "result": body })).detail_line, "Interrupted");
+        assert_eq!(detail_of("skill", "Skill", json!({ "name": "x" }), json!({ "result": body })).detail_line, "Interrupted");
+        assert_eq!(detail_of("agent", "Agent", json!({ "agent": "worker", "prompt": "do it" }), json!({ "result": body })).detail_line, "Interrupted · do it");
     }
 }

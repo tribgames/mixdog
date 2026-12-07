@@ -9,7 +9,7 @@
     "openWorldHint": false,
     "compressible": true
   },
-  "description": "Ripgrep search (single-line default; multiline:true for cross-line); patch-ready path:line blocks. Broad: mode:files; locate: context:0; batch all patterns/scopes in one call to feed one read. Symbols: code_graph.",
+  "description": "Ripgrep search (single-line default; multiline:true for cross-line); patch-ready path:line blocks. Broad: mode:files; locate: context:0.",
   "inputSchema": {
     "type": "object",
     "properties": {
@@ -60,7 +60,7 @@
       "limit": {
         "type": "integer",
         "minimum": 0,
-        "description": "Default 250; 0 unlimited. With context, explicit >0 caps at 40; page with offset."
+        "description": "Default 250; 0 = no row limit (output caps still apply). With context, explicit >0 caps at 40; page with offset."
       },
       "offset": {
         "type": "integer",

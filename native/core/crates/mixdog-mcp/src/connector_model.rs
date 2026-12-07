@@ -228,14 +228,15 @@ pub fn gmail_app_password_account(cfg: &Value) -> String {
 }
 
 /// The MCP server input that connects Gmail under `name` as `email` with an app password.
-pub fn gmail_app_password_server_input(name: &str, email: &Value, password: &Value) -> Result<Value, String> {
+pub fn gmail_app_password_server_input(name: &str, email: &Value, password: &Value) -> Result<Value, crate::mcp_error_codes::McpFailure> {
+    use crate::mcp_error_codes::{McpErrorCode, McpFailure};
     let address = gmail_address(email);
     if address.is_empty() {
-        return Err("GMAIL_APP_PASSWORD_ADDRESS: Enter a Gmail address.".to_owned());
+        return Err(McpFailure::coded(McpErrorCode::GmailAddressInvalid, "GMAIL_APP_PASSWORD_ADDRESS: Enter a Gmail address."));
     }
     let app_password = gmail_app_password_value(password);
     if app_password.is_empty() {
-        return Err("GMAIL_APP_PASSWORD_FORMAT: An app password has 16 characters.".to_owned());
+        return Err(McpFailure::coded(McpErrorCode::GmailPasswordInvalid, "GMAIL_APP_PASSWORD_FORMAT: An app password has 16 characters."));
     }
     Ok(json!({
         "name": name,
@@ -249,13 +250,14 @@ pub fn gmail_app_password_server_input(name: &str, email: &Value, password: &Val
 
 /// The MCP server input that connects catalog entry `entry` under `name`; `key` fills an apiKey
 /// backend.
-pub fn connector_server_input(entry: &Connector, name: &str, key: &Value) -> Result<Value, String> {
+pub fn connector_server_input(entry: &Connector, name: &str, key: &Value) -> Result<Value, crate::mcp_error_codes::McpFailure> {
+    use crate::mcp_error_codes::{McpErrorCode, McpFailure};
     match &entry.backend {
         Backend::OAuth { url } => Ok(json!({"name": name, "type": "http", "url": url, "connector": entry.id})),
         Backend::ApiKey { url, header, prefix, command, args, env } => {
             let value = if key.is_null() || !crate::plugin_admin::truthy(key) { String::new() } else { js_trim(&mixdog_js::value_to_string(key)).to_owned() };
             if value.is_empty() {
-                return Err(format!("{} needs a key", entry.name));
+                return Err(McpFailure::coded(McpErrorCode::ApiKeyRequired, format!("{} needs a key", entry.name)));
             }
             Ok(match url {
                 Some(url) => json!({

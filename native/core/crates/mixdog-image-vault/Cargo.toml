@@ -34,3 +34,4 @@ mixdog-core-api = { workspace = true, features = ["mock"] }
 mixdog-fsio = { workspace = true, features = ["elide-syncs"] }
 mixdog-js = { workspace = true, features = ["prefilter-probe"] }
 mixdog-secrets = { workspace = true, features = ["count-work", "test-support"] }
+fancy-regex = { workspace = true, features = ["probe"] }

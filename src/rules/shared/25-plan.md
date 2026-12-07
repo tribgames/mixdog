@@ -7,6 +7,6 @@
 <!-- tools: lead -->
   The user follows your progress on it.
 - Update it in the same response as the call that starts the next step: never
-  a response for `todo` alone, never steps closed in bulk at the end. A
+  a response for `todo` alone, never finished steps left open until the end. A
   changed plan is set again with nothing finished shown open. A step waiting
   on the user, an agent or a shell stays open and is named in the report.

@@ -59,6 +59,7 @@ use mixdog_agent::compact::pressure::usage_change;
 use mixdog_agent::compact::pressure::usage_totals;
 use mixdog_agent::compact::summary::COMPACTION_SYSTEM_PROMPT;
 use mixdog_agent::compact::summary::build_compaction_prompt;
+use mixdog_agent::compact::summary::build_compaction_prompt_with_budget;
 use mixdog_agent::compact::summary_run;
 use mixdog_agent::compact::summary_run::HandoffInput;
 use mixdog_agent::compact::summary_run::SummaryCall;
@@ -143,7 +144,7 @@ fn texts(messages: &[AgentMessage]) -> Vec<String> {
 
 fn valid_summary(tag: &str) -> String {
     format!(
-        "## Goal\n- {tag}\n\n## Constraints & Preferences\n- (none)\n\n## Progress\n### Done\n- parsed {tag}\n\n### In Progress\n- (none)\n\n### Blocked\n- (none)\n\n## Key Decisions\n- (none)\n\n## Next Steps\n- (none)\n\n## Critical Context\n- (none)\n\n## Relevant Files\n- (none)"
+        "## Goal\n- {tag}\n\n## Constraints & Preferences\n- (none)\n\n## User Messages\n- (none)\n\n## Progress\n### Done\n- parsed {tag}\n\n### In Progress\n- (none)\n\n### Blocked\n- (none)\n\n## Key Decisions\n- (none)\n\n## Next Steps\n- (none)\n\n## Critical Context\n- (none)\n\n## Relevant Files\n- (none)"
     )
 }
 
@@ -428,7 +429,7 @@ async fn a_short_conversation_is_summarised_in_one_call_and_a_complete_answer_is
     assert_eq!((usage.input_tokens, usage.output_tokens, usage.cache_read_tokens, usage.cache_write_tokens), (10, 5, 1, 2));
     let sent = sender.sent.lock().unwrap();
     assert_eq!(sent[0].0, COMPACTION_SYSTEM_PROMPT);
-    assert_eq!(sent[0].1, build_compaction_prompt(&dialogue(), None), "the whole history, in order, as the prompt");
+    assert_eq!(sent[0].1, build_compaction_prompt_with_budget(&dialogue(), None, None, Some(4_096)), "the whole history, in order, as the prompt");
     assert_eq!((sent[0].2.as_str(), sent[0].3), ("opus", Some(4_096)));
 }
 
@@ -444,7 +445,7 @@ async fn an_answer_missing_sections_is_repaired_into_the_required_structure() {
 }
 
 #[tokio::test]
-async fn a_history_larger_than_one_call_is_summarised_in_batches_each_updating_the_running_summary() {
+async fn a_history_larger_than_the_call_budget_fails_before_anything_is_sent() {
     fresh!(meter, ctx, &NoAttachments);
     let messages: Vec<AgentMessage> = (0..6)
         .map(|n| {
@@ -460,27 +461,31 @@ async fn a_history_larger_than_one_call_is_summarised_in_batches_each_updating_t
     system_message.message.role = Role::System;
     let two = meter.messages(&[system_message, AgentMessage::user(build_compaction_prompt(&messages[..2], None))]);
     let budget = (two as f64 / 0.85).ceil() as u64 + 1;
-    let sender = Scripted::answering((0..6).map(|n| valid_summary(&format!("step{n}"))).collect());
-    let got = generate_fresh_handoff_summary(&ctx, &messages, &input(&sender, budget)).await.expect("summary");
-    let prompts = sender.prompts();
-    assert!(prompts.len() >= 3 && prompts.len() <= 6, "{}", prompts.len());
-    assert_eq!(u64::from(got.calls), prompts.len() as u64);
-    // Every message is summarised once, in order.
-    let mut last = None;
-    for n in 0..6 {
-        let at: Vec<usize> = prompts.iter().enumerate().filter(|(_, p)| p.contains(&format!("MARKER-{n} "))).map(|(i, _)| i).collect();
-        assert_eq!(at.len(), 1, "MARKER-{n} in calls {at:?}");
-        assert!(last.is_none_or(|l| l <= at[0]));
-        last = Some(at[0]);
+    let sender = Scripted::answering(vec![valid_summary("never")]);
+    let error = generate_fresh_handoff_summary(&ctx, &messages, &input(&sender, budget)).await.expect_err("does not fit");
+    assert!(matches!(error, SummaryFailure::Overflow(_)), "{error:?}");
+    assert!(sender.prompts().is_empty(), "a history that does not fit is not sent in pieces");
+}
+
+#[tokio::test]
+async fn an_isolated_summary_request_disables_the_prompt_cache() {
+    use mixdog_agent::one_shot::PromptCache;
+    struct CacheRecorder {
+        caches: Mutex<Vec<PromptCache>>,
     }
-    // Each later call carries the summary the previous call wrote.
-    assert!(!prompts[0].contains("<previous-summary>"));
-    for (index, prompt) in prompts.iter().enumerate().skip(1) {
-        assert!(prompt.contains(&format!("<previous-summary>\n{}\n</previous-summary>", valid_summary(&format!("step{}", index - 1)))), "call {index}");
+    #[async_trait]
+    impl SummarySender for CacheRecorder {
+        async fn send(&self, _: &str, _: &str, call: &SummaryCall) -> Result<SummaryResponse, SummaryFailure> {
+            self.caches.lock().unwrap().push(call.shape.prompt_cache);
+            Ok(SummaryResponse { text: valid_summary("ok"), tool_call: false, stop: Some(StopReason::EndTurn), usage: None, input_excludes_cache: false })
+        }
     }
-    assert_eq!(got.summary, valid_summary(&format!("step{}", prompts.len() - 1)), "the last call's answer is the summary");
-    let usage = got.usage.unwrap();
-    assert_eq!(usage.output_tokens, 5 * prompts.len() as u64, "every call's usage is summed");
+
+    fresh!(_meter, ctx, &NoAttachments);
+    let single = CacheRecorder { caches: Mutex::new(Vec::new()) };
+    let got = generate_fresh_handoff_summary(&ctx, &dialogue(), &input(&single, 0)).await.expect("summary");
+    assert_eq!(got.calls, 1);
+    assert_eq!(*single.caches.lock().unwrap(), [PromptCache::Off]);
 }
 
 #[tokio::test]
@@ -739,11 +744,13 @@ async fn a_warm_fork_that_ends_otherwise_than_naturally_or_by_the_output_limit_s
 }
 
 #[tokio::test]
-async fn a_warm_fork_that_ended_naturally_with_no_text_still_falls_back_to_the_isolated_summary() {
-    let isolated = Arc::new(Scripted::answering(vec![valid_summary("isolated")]));
-    let (_, got) = plan_with_fork(WarmFork { text: String::new(), stop: StopReason::EndTurn }, isolated.clone()).await.expect("falls back");
-    assert_eq!((got.mode, got.shared_prefix_fallback), ("isolated", Some("empty")));
-    assert_eq!(isolated.prompts().len(), 1);
+async fn a_warm_fork_that_answered_with_no_text_was_that_routes_request_and_no_isolated_one_follows_on_it() {
+    for stop in [StopReason::EndTurn, StopReason::MaxTokens] {
+        let isolated = Arc::new(Scripted::answering(vec![valid_summary("isolated")]));
+        let outcome = plan_with_fork(WarmFork { text: String::new(), stop }, isolated.clone()).await;
+        assert!(outcome.is_err());
+        assert!(isolated.prompts().is_empty());
+    }
 }
 
 #[tokio::test]
@@ -757,7 +764,7 @@ async fn an_isolated_summary_cut_by_the_output_limit_fails_that_route_for_next_r
     };
     let error = generate_fresh_handoff_summary(&ctx, &dialogue(), &input(&sender, 0)).await.expect_err("length cut fails this route");
     assert!(matches!(error, SummaryFailure::NextRoute(ref m) if m.contains("truncated by the output limit")), "{error:?}");
-    assert_eq!(sender.prompts().len(), 1, "a cut answer is not retried on the same route");
+    assert_eq!(sender.prompts().len(), 1, "a cut answer is not asked for again on the same route");
 }
 
 #[tokio::test]
@@ -782,46 +789,6 @@ async fn a_warm_fork_cut_by_the_output_limit_keeps_its_text_repaired_and_its_sto
     assert!(isolated.prompts().is_empty(), "no isolated request follows");
     let usage = got.usage.expect("usage");
     assert_eq!((usage.input_tokens, usage.output_tokens), (100, 7));
-}
-
-#[tokio::test]
-async fn a_warm_fork_cut_by_the_output_limit_with_no_text_follows_the_empty_fallback() {
-    // Session mode: warm fork cut with no text falls back to an isolated request on the same route.
-    let isolated = Arc::new(Scripted::answering(vec![valid_summary("isolated")]));
-    let (_, got) = plan_with_fork(WarmFork { text: String::new(), stop: StopReason::MaxTokens }, isolated.clone()).await.expect("falls back");
-    assert_eq!((got.mode, got.shared_prefix_fallback), ("isolated", Some("empty")));
-    assert_eq!(got.summary, valid_summary("isolated"));
-    assert_eq!(isolated.prompts().len(), 1);
-    let usage = got.usage.expect("usage");
-    assert_eq!((usage.input_tokens, usage.output_tokens), (110, 12));
-
-    // Smart mode with no distinct Maintainer/Lighter route: Session is not marked tried and still succeeds isolated.
-    use mixdog_agent::compact::summary_run::RouteStep;
-    use mixdog_agent::compact::summary_run::SummaryMode;
-    fresh!(_meter, ctx, &NoAttachments);
-    let messages = dialogue();
-    let own = Arc::new(Scripted::answering(vec![valid_summary("smart-own-isolated")]));
-    let resolver =
-        MapResolver(vec![RouteSpec { step: RouteStep::Session, provider: "p", model: "m", context_window: 200_000, calibration: 1.0, sender: own.clone() }]);
-    let fork = WarmFork { text: String::new(), stop: StopReason::MaxTokens };
-    let cx = summary_run::SummarizeContext {
-        fresh: &ctx,
-        fork: &fork,
-        resolver: &resolver,
-        reserve_tokens: 0,
-        compact_budget_tokens: 100_000,
-        hard_budget_tokens: 100_000,
-        context_window: 200_000,
-        conversation_input: &messages,
-        active_request: None,
-        timeout_ms: None,
-    };
-    let (step, got) = summary_run::summarize_on_plan(&cx, &summary_run::plan(SummaryMode::Smart, true)).await.expect("smart falls back to session isolated");
-    assert_eq!((step, got.mode, got.shared_prefix_fallback), (RouteStep::Session, "isolated", Some("empty")));
-    assert_eq!(got.summary, valid_summary("smart-own-isolated"));
-    assert_eq!(own.prompts().len(), 1);
-    let usage = got.usage.expect("usage");
-    assert_eq!((usage.input_tokens, usage.output_tokens), (110, 12));
 }
 
 #[tokio::test]
@@ -1504,9 +1471,6 @@ impl OutcomeSender {
     fn with_outcomes(outcomes: Vec<Result<SummaryResponse, SummaryFailure>>) -> Self {
         Self { outcomes: Mutex::new(outcomes), sent: Mutex::new(Vec::new()) }
     }
-    fn prompts(&self) -> Vec<String> {
-        self.sent.lock().unwrap().clone()
-    }
 }
 
 #[async_trait]
@@ -1634,90 +1598,105 @@ async fn empty_assistant_text_delivers_decisive_outcome_past_300_and_tail_failur
 }
 
 #[tokio::test]
-async fn tool_projection_exact_6000_boundary_truthful_omission_marker_multiline_and_unicode() {
+async fn tool_projection_exact_boundary_truthful_omission_marker_multiline_and_unicode() {
+    use mixdog_agent::compact::conversation::SUMMARY_TOOL_HEAD_CHARS;
     use mixdog_agent::compact::conversation::SUMMARY_TOOL_MAX_CHARS;
+    use mixdog_agent::compact::conversation::SUMMARY_TOOL_TAIL_CHARS;
     use mixdog_agent::compact::summary_run::RouteStep;
     use mixdog_agent::compact::summary_run::SummaryMode;
     use mixdog_js::utf16_len;
 
-    let sender = Arc::new(Scripted::answering(vec![valid_summary("boundaries")]));
-    let resolver = Arc::new(MapResolver(vec![RouteSpec {
-        step: RouteStep::Session,
-        provider: "anthropic",
-        model: "opus",
-        context_window: 200_000,
-        calibration: 1.0,
-        sender: sender.clone(),
-    }]));
-    let handoff = planned_handoff(SummaryMode::Session, 200_000, 1, resolver);
+    let summarize_prompt = |messages: Vec<AgentMessage>| async move {
+        let sender = Arc::new(Scripted::answering(vec![valid_summary("boundaries")]));
+        let resolver = Arc::new(MapResolver(vec![RouteSpec {
+            step: RouteStep::Session,
+            provider: "anthropic",
+            model: "opus",
+            context_window: 200_000,
+            calibration: 1.0,
+            sender: sender.clone(),
+        }]));
+        let handoff = planned_handoff(SummaryMode::Session, 200_000, 1, resolver);
+        handoff.summarize(&messages, 50_000).await.expect("summarizes");
+        let prompts = sender.prompts();
+        assert_eq!(prompts.len(), 1, "expected a single summary request, got {}", prompts.len());
+        prompts.into_iter().next().unwrap()
+    };
 
-    // 1. Exact 6,000 UTF-16 units (both result and serialized string arguments): kept whole, no marker.
-    let exact_res = "a".repeat(SUMMARY_TOOL_MAX_CHARS);
-    let exact_arg = "b".repeat(SUMMARY_TOOL_MAX_CHARS);
-    // 2. 6,001 UTF-16 units: 4,000 head + truthful 501-char omission marker + 1,500 tail.
-    let over_res = format!("HEAD_START{}MID_DROP{}TAIL_END", "x".repeat(3_990), "m".repeat(493) + &"y".repeat(1_492));
-    assert_eq!(utf16_len(&over_res), SUMMARY_TOOL_MAX_CHARS + 1);
-    let over_arg = format!("ARG_HEAD{}ARG_TAIL", "z".repeat(SUMMARY_TOOL_MAX_CHARS - 15));
-    assert_eq!(utf16_len(&over_arg), SUMMARY_TOOL_MAX_CHARS + 1);
-    // 3. Multiline text with leading indentation preserved verbatim.
-    let multiline = "    fn preserved_indent() {\n        let nested = \"kept\";\n    }";
-    // 4. Unicode with Hangul and surrogate pairs straddling BOTH the 4,000 head cut and the len-1500 tail cut.
-    //    3,999 '한' + '😀' (units 3999..4001) + 1,000 '가' + '🚀' (units 5001..5003) + 1,499 '나' = 6,502 UTF-16 units.
-    //    head_end snaps from 4000 -> 3999; tail_start snaps from 5002 -> 5003; omitted = 5003 - 3999 = 1004.
-    let unicode_body = format!("{}😀{}🚀{}", "한".repeat(3_999), "가".repeat(1_000), "나".repeat(1_499));
-    assert_eq!(utf16_len(&unicode_body), 6_502);
-
-    let messages = vec![
-        AgentMessage::user("check boundaries"),
-        AgentMessage::assistant(
-            String::new(),
-            vec![
-                call("c_exact", "read", Value::String(exact_arg.clone())),
-                call("c_over", "read", Value::String(over_arg)),
-                call("c_ml", "read", json!({ "path": "indent.rs" })),
-                call("c_uni", "read", json!({ "path": "uni.txt" })),
-            ],
-        ),
-        AgentMessage::tool_text("c_exact", &exact_res, ToolKind::Normal),
-        AgentMessage::tool_text("c_over", &over_res, ToolKind::Normal),
-        AgentMessage::tool_text("c_ml", multiline, ToolKind::Normal),
-        AgentMessage::tool_text("c_uni", &unicode_body, ToolKind::Normal),
-    ];
-
-    handoff.summarize(&messages, 50_000).await.expect("summarizes");
-    let prompt = &sender.prompts()[0];
-
-    let section = |marker: &str, next: Option<&str>| -> &str {
+    fn section<'a>(prompt: &'a str, marker: &str, next: Option<&str>) -> &'a str {
         let start = prompt.find(marker).unwrap_or_else(|| panic!("{marker} missing"));
         let rest = &prompt[start..];
         match next {
             Some(n) => &rest[..rest.find(n).unwrap_or_else(|| panic!("{n} missing"))],
             None => rest,
         }
-    };
+    }
 
-    let exact_sec = section("[tool call: read id=c_exact]", Some("[tool call: read id=c_over]"));
-    assert!(exact_sec.contains(&exact_arg), "exact 6,000-unit args kept whole");
-    assert!(exact_sec.contains(&exact_res), "exact 6,000-unit result kept whole");
-    assert!(!exact_sec.contains("chars omitted"), "no omission marker at exact 6,000: {exact_sec}");
+    // 1. Exact SUMMARY_TOOL_MAX_CHARS UTF-16 units (both result and serialized string arguments): kept whole, no marker.
+    let exact_res = "a".repeat(SUMMARY_TOOL_MAX_CHARS);
+    let exact_arg = "b".repeat(SUMMARY_TOOL_MAX_CHARS);
+    let exact_prompt = summarize_prompt(vec![
+        AgentMessage::user("check exact boundary"),
+        AgentMessage::assistant(String::new(), vec![call("c_exact", "read", Value::String(exact_arg.clone()))]),
+        AgentMessage::tool_text("c_exact", &exact_res, ToolKind::Normal),
+    ])
+    .await;
+    let exact_sec = section(&exact_prompt, "[tool call: read id=c_exact]", Some("</conversation-history>"));
+    assert!(exact_sec.contains(&exact_arg), "exact max-unit args kept whole");
+    assert!(exact_sec.contains(&exact_res), "exact max-unit result kept whole");
+    assert!(!exact_sec.contains("chars omitted"), "no omission marker at exact limit: {exact_sec}");
 
-    let over_sec = section("[tool call: read id=c_over]", Some("[tool call: read id=c_ml]"));
+    // 2. SUMMARY_TOOL_MAX_CHARS + 1 UTF-16 units: head + truthful omission marker + tail.
+    let over_omitted = SUMMARY_TOOL_MAX_CHARS + 1 - SUMMARY_TOOL_HEAD_CHARS - SUMMARY_TOOL_TAIL_CHARS;
+    let over_res = format!(
+        "HEAD_START{}MID_DROP{}TAIL_END",
+        "x".repeat(SUMMARY_TOOL_HEAD_CHARS - 10),
+        "m".repeat(over_omitted - 8) + &"y".repeat(SUMMARY_TOOL_TAIL_CHARS - 8)
+    );
+    assert_eq!(utf16_len(&over_res), SUMMARY_TOOL_MAX_CHARS + 1);
+    let over_arg = format!("ARG_HEAD{}ARG_TAIL", "z".repeat(SUMMARY_TOOL_MAX_CHARS - 15));
+    assert_eq!(utf16_len(&over_arg), SUMMARY_TOOL_MAX_CHARS + 1);
+    let over_prompt = summarize_prompt(vec![
+        AgentMessage::user("check over boundary"),
+        AgentMessage::assistant(String::new(), vec![call("c_over", "read", Value::String(over_arg))]),
+        AgentMessage::tool_text("c_over", &over_res, ToolKind::Normal),
+    ])
+    .await;
+    let over_sec = section(&over_prompt, "[tool call: read id=c_over]", Some("</conversation-history>"));
     assert!(over_sec.contains("ARG_HEAD") && over_sec.contains("ARG_TAIL"), "args head and tail kept");
     assert!(over_sec.contains("HEAD_START") && over_sec.contains("TAIL_END"), "result head and tail kept");
     assert!(!over_sec.contains("MID_DROP"), "middle dropped");
-    assert_eq!(over_sec.matches("… [501 chars omitted]").count(), 2, "truthful 501-unit marker for both args and result independently");
+    let expected_marker = format!("… [{over_omitted} chars omitted]");
+    assert_eq!(over_sec.matches(&expected_marker).count(), 2, "truthful omission marker for both args and result independently");
 
-    let ml_sec = section("[tool call: read id=c_ml]", Some("[tool call: read id=c_uni]"));
+    // 3. Multiline text with leading indentation preserved verbatim, and
+    // 4. Unicode with Hangul and surrogate pairs straddling BOTH the head cut and the tail cut.
+    //    (HEAD-1) '한' + '😀' + 3,000 '가' + '🚀' + (TAIL-1) '나' = HEAD + TAIL + 3,002 UTF-16 units (> MAX).
+    //    head_end snaps from HEAD -> HEAD-1; tail_start snaps forward past '🚀'; omitted = 3,004.
+    let multiline = "    fn preserved_indent() {\n        let nested = \"kept\";\n    }";
+    let unicode_body = format!("{}😀{}🚀{}", "한".repeat(SUMMARY_TOOL_HEAD_CHARS - 1), "가".repeat(3_000), "나".repeat(SUMMARY_TOOL_TAIL_CHARS - 1));
+    assert_eq!(utf16_len(&unicode_body), SUMMARY_TOOL_HEAD_CHARS + SUMMARY_TOOL_TAIL_CHARS + 3_002);
+    let ml_uni_prompt = summarize_prompt(vec![
+        AgentMessage::user("check multiline and unicode"),
+        AgentMessage::assistant(String::new(), vec![call("c_ml", "read", json!({ "path": "indent.rs" })), call("c_uni", "read", json!({ "path": "uni.txt" }))]),
+        AgentMessage::tool_text("c_ml", multiline, ToolKind::Normal),
+        AgentMessage::tool_text("c_uni", &unicode_body, ToolKind::Normal),
+    ])
+    .await;
+
+    let ml_sec = section(&ml_uni_prompt, "[tool call: read id=c_ml]", Some("[tool call: read id=c_uni]"));
     assert!(ml_sec.contains(multiline), "line breaks and indentation preserved verbatim: {ml_sec}");
 
-    let uni_sec = section("[tool call: read id=c_uni]", Some("</conversation-history>"));
+    let uni_sec = section(&ml_uni_prompt, "[tool call: read id=c_uni]", Some("</conversation-history>"));
     assert!(!uni_sec.contains('\u{FFFD}'), "no split surrogate pair");
-    assert!(uni_sec.contains("… [1004 chars omitted]"), "truthful UTF-16 omission count across surrogate-pair boundaries: {uni_sec}");
-    assert!(uni_sec.contains(&"한".repeat(3_999)) && uni_sec.contains(&"나".repeat(1_499)));
+    assert!(uni_sec.contains("… [3004 chars omitted]"), "truthful UTF-16 omission count across surrogate-pair boundaries: {uni_sec}");
+    assert!(uni_sec.contains(&"한".repeat(SUMMARY_TOOL_HEAD_CHARS - 1)) && uni_sec.contains(&"나".repeat(SUMMARY_TOOL_TAIL_CHARS - 1)));
 }
 
 #[tokio::test]
 async fn tool_projection_redacts_secrets_across_cuts_pairs_parallel_calls_distinguishes_states_and_keeps_user_answers_whole() {
+    use mixdog_agent::compact::conversation::SUMMARY_TOOL_HEAD_CHARS;
+    use mixdog_agent::compact::conversation::SUMMARY_TOOL_TAIL_CHARS;
     use mixdog_agent::compact::summary_run::RouteStep;
     use mixdog_agent::compact::summary_run::SummaryMode;
 
@@ -1732,18 +1711,15 @@ async fn tool_projection_redacts_secrets_across_cuts_pairs_parallel_calls_distin
     }]));
     let handoff = planned_handoff(SummaryMode::Session, 200_000, 1, resolver);
 
-    // Secrets placed right across both the 4,000 head cut and the len-1500 tail cut:
-    // - Unredacted head secret spans 3986..4016; redacted `Authorization: [redacted]` lands at 3971..3996.
-    // - Unredacted tail secret has `api_key=` at -1512..-1504 and value across -1504..-1481; redacted
-    //   `api_key=[redacted]` lands at -1499..-1481 (slicing before redaction would split key from value and leak).
+    // Secrets placed right across both the head cut and the len-tail cut so slicing before redaction would split key from value and leak.
     let secret_result = format!(
         "{} Authorization: Bearer TOPSECRET_HEAD_SPAN_999\n{} api_key=TOPSECRET_TAIL_SPAN_888\n{}",
-        "p".repeat(3_970),
+        "p".repeat(SUMMARY_TOOL_HEAD_CHARS - 30),
         "m".repeat(3_500),
-        "q".repeat(1_480),
+        "q".repeat(SUMMARY_TOOL_TAIL_CHARS - 20),
     );
-    // Serialized `{"note":"` is 9 units; unredacted `ARG_SECRET_SPAN_777` spans 3989..4008, redacted lands at 3989..3999.
-    let secret_arg = format!("{} token=ARG_SECRET_SPAN_777\n{}", "a".repeat(3_973), "b".repeat(3_000));
+    // Serialized `{"note":"` is 9 units; unredacted `ARG_SECRET_SPAN_777` straddles SUMMARY_TOOL_HEAD_CHARS.
+    let secret_arg = format!("{} token=ARG_SECRET_SPAN_777\n{}", "a".repeat(SUMMARY_TOOL_HEAD_CHARS - 27), "b".repeat(SUMMARY_TOOL_TAIL_CHARS + 3_000));
     let long_user_answer = format!("    Line 1 of user spec\n{}\n    Final user constraint", "detail line\n".repeat(700));
 
     let messages = vec![
@@ -1797,15 +1773,16 @@ async fn tool_projection_redacts_secrets_across_cuts_pairs_parallel_calls_distin
 
 #[tokio::test]
 async fn isolated_summary_respects_each_input_bound_alone_and_uses_summary_routes_smaller_window() {
-    use mixdog_agent::compact::summary::SUMMARY_INPUT_MAX_UTF16_UNITS;
+    use mixdog_agent::compact::summary_run::ISOLATED_SUMMARY_MAX_OUTPUT_TOKENS;
     use mixdog_agent::compact::summary_run::RouteStep;
     use mixdog_agent::compact::summary_run::SUMMARY_OUTPUT_TOKENS;
     use mixdog_agent::compact::summary_run::SummaryMode;
     use mixdog_js::utf16_len;
 
-    // A. 160,000 UTF-16 unit bound alone (route has huge 2,000,000-token window).
+    // A. No fixed 160,000 UTF-16 character ceiling: a backlog several times 160k UTF-16 units that fits
+    // a large-window route's own token budget goes in one request.
     {
-        let sender = Arc::new(Scripted::answering((0..10).map(|i| valid_summary(&format!("b{i}"))).collect()));
+        let sender = Arc::new(Scripted::answering(vec![valid_summary("single-large")]));
         let resolver = Arc::new(MapResolver(vec![RouteSpec {
             step: RouteStep::Session,
             provider: "anthropic",
@@ -1818,37 +1795,37 @@ async fn isolated_summary_respects_each_input_bound_alone_and_uses_summary_route
         let mut messages = vec![AgentMessage::user("summarize all 32 files")];
         for i in 0..32 {
             let id = format!("f{i:02}");
-            let body = format!("REC-{i:02} {}", "word ".repeat(1_150));
+            let body = format!("REC-{i:02} {}", "word ".repeat(3_500));
             messages.push(AgentMessage::assistant(String::new(), vec![call(&id, "read", json!({ "path": format!("{id}.rs") }))]));
             messages.push(AgentMessage::tool_text(&id, &body, ToolKind::Normal));
         }
-        let (_, got) = handoff.summarize(&messages, 500_000).await.expect("batches under 160k bound");
+        let (_, got) = handoff.summarize(&messages, 500_000).await.expect("fits large-window route in one call");
         let prompts = sender.prompts();
-        assert!(prompts.len() >= 2, "must batch past 160,000 UTF-16 units: {}", prompts.len());
-        assert_eq!(got.calls as usize, prompts.len());
-        for (idx, prompt) in prompts.iter().enumerate() {
-            let composed = utf16_len(COMPACTION_SYSTEM_PROMPT) + utf16_len(prompt);
-            assert!(composed <= SUMMARY_INPUT_MAX_UTF16_UNITS, "batch {idx} exceeded 160k: {composed}");
-            assert_eq!(prompt.contains("<active-request>"), idx == 0, "active request only in batch 0 (batch {idx})");
-        }
+        assert_eq!(prompts.len(), 1, "backlog fitting route token budget must not split: {}", prompts.len());
+        assert_eq!(got.calls, 1);
+        let composed = utf16_len(COMPACTION_SYSTEM_PROMPT) + utf16_len(&prompts[0]);
+        assert!(composed > 3 * 160_000, "backlog must be several times 160k UTF-16 units: {composed}");
+        assert!(prompts[0].contains("<active-request>"), "the request carries the active request");
         // Every record arrives in chronological order, none omitted.
-        let mut last_batch = 0usize;
+        let mut last_pos = 0usize;
         for i in 0..32 {
             let needle = format!("REC-{i:02} ");
-            let hits: Vec<usize> = prompts.iter().enumerate().filter(|(_, p)| p.contains(&needle)).map(|(b, _)| b).collect();
-            assert_eq!(hits.len(), 1, "{needle} in batches {hits:?}");
-            assert!(hits[0] >= last_batch, "{needle} out of order");
-            last_batch = hits[0];
+            let pos = prompts[0].find(&needle).unwrap_or_else(|| panic!("missing {needle}"));
+            assert!(pos >= last_pos, "{needle} out of order");
+            last_pos = pos;
         }
     }
 
-    // B. Calibrated route token bound alone: summary route (12,000 window, cal 1.25) is MUCH smaller than source (200,000).
+    // B. Calibrated route token bound alone: the only route (12,000 window, cal 1.25) is MUCH smaller than the
+    // source (200,000), so its one request carries the newest records that fit and leaves the oldest out.
     {
         fresh!(meter, _ctx, &NoAttachments);
-        let sender = Arc::new(Scripted::answering((0..16).map(|i| valid_summary(&format!("s{i}"))).collect()));
+        let sender = Arc::new(Scripted::answering(vec![valid_summary("newest")]));
         let route_window = 12_000u64;
+        let compact_budget = 100_000u64;
         let calibration = 1.25f64;
-        let output_reserve = SUMMARY_OUTPUT_TOKENS.min(256.max((route_window as f64 * 0.15).floor() as u64));
+        let output_reserve =
+            ISOLATED_SUMMARY_MAX_OUTPUT_TOKENS.min(256.max((route_window as f64 * 0.15).floor() as u64)).min(compact_budget.max(SUMMARY_OUTPUT_TOKENS));
         let input_budget = ((route_window - output_reserve) as f64 / calibration).floor() as u64;
         let expected_call_budget = ((input_budget as f64) * 0.85).floor() as u64;
 
@@ -1868,34 +1845,25 @@ async fn isolated_summary_respects_each_input_bound_alone_and_uses_summary_route
             messages.push(AgentMessage::assistant(String::new(), vec![call(&id, "read", json!({ "path": format!("{id}.rs") }))]));
             messages.push(AgentMessage::tool_text(&id, &body, ToolKind::Normal));
         }
-        let (step, _) = handoff.summarize(&messages, 100_000).await.expect("batches for smaller route window");
-        assert_eq!(step, RouteStep::Maintainer);
+        let (step, got) = handoff.summarize(&messages, compact_budget).await.expect("summarizes what fits the smaller route window");
+        assert_eq!((step, got.calls), (RouteStep::Maintainer, 1));
         let prompts = sender.prompts();
-        assert!(prompts.len() >= 2, "must batch under smaller summary route window: {}", prompts.len());
+        assert_eq!(prompts.len(), 1, "one request, not one per piece");
         let mut sys = AgentMessage::user(COMPACTION_SYSTEM_PROMPT);
         sys.message.role = Role::System;
-        for (idx, prompt) in prompts.iter().enumerate() {
-            let tokens = meter.messages(&[sys.clone(), AgentMessage::user(prompt.clone())]);
-            assert!(tokens <= expected_call_budget, "batch {idx} tokens {tokens} > route call budget {expected_call_budget}");
-            assert!(utf16_len(COMPACTION_SYSTEM_PROMPT) + utf16_len(prompt) < SUMMARY_INPUT_MAX_UTF16_UNITS, "token bound alone triggered");
-        }
-        let mut last_batch = 0usize;
-        for i in 0..10 {
-            let needle = format!("SMALL-{i:02} ");
-            let hits: Vec<usize> = prompts.iter().enumerate().filter(|(_, p)| p.contains(&needle)).map(|(b, _)| b).collect();
-            assert_eq!(hits.len(), 1, "{needle} in batches {hits:?}");
-            assert!(hits[0] >= last_batch, "{needle} out of order");
-            last_batch = hits[0];
-        }
+        let tokens = meter.messages(&[sys, AgentMessage::user(prompts[0].clone())]);
+        assert!(tokens <= expected_call_budget, "tokens {tokens} > route call budget {expected_call_budget}");
+        assert!(prompts[0].contains("SMALL-09 "), "the newest record is summarized");
+        assert!(!prompts[0].contains("SMALL-00 "), "the oldest record is what is left out");
     }
 }
 
 #[tokio::test]
-async fn a_single_oversized_record_spans_batches_with_continuation_labels_and_drops_nothing() {
+async fn a_record_larger_than_every_routes_window_fails_the_compaction_with_nothing_sent() {
     use mixdog_agent::compact::summary_run::RouteStep;
     use mixdog_agent::compact::summary_run::SummaryMode;
 
-    let sender = Arc::new(Scripted::answering((0..10).map(|i| valid_summary(&format!("part{i}"))).collect()));
+    let sender = Arc::new(Scripted::answering(vec![valid_summary("never")]));
     // 5,000-token window (~3,600 call budget tokens) cannot fit a 16,000-unit uncropped ask_user answer in one call.
     let resolver = Arc::new(MapResolver(vec![RouteSpec {
         step: RouteStep::Session,
@@ -1917,18 +1885,8 @@ async fn a_single_oversized_record_spans_batches_with_continuation_labels_and_dr
         AgentMessage::tool_text("u1", &long_answer, ToolKind::Normal),
     ];
 
-    handoff.summarize(&messages, 100_000).await.expect("splits oversized record across batches");
-    let prompts = sender.prompts();
-    assert!(prompts.len() >= 2, "must span batches: {}", prompts.len());
-    assert!(prompts[0].contains("[tool call: ask_user id=u1]") && prompts[0].contains("[continued in next batch]"));
-    assert!(prompts[0].contains("<active-request>"));
-    for prompt in prompts.iter().skip(1) {
-        assert!(prompt.contains("[continuation of tool call: ask_user id=u1]"), "continuation label missing: {prompt}");
-        assert!(!prompt.contains("<active-request>"), "orientation only in batch 0");
-    }
-    let find_batch = |needle: &str| prompts.iter().position(|p| p.contains(needle)).unwrap_or_else(|| panic!("{needle} missing"));
-    assert!(find_batch("BEGIN_SPEC") <= find_batch("MIDDLE_SPEC"));
-    assert!(find_batch("MIDDLE_SPEC") <= find_batch("END_SPEC"));
+    assert!(handoff.summarize(&messages, 100_000).await.is_err(), "a record is never summarized in pieces");
+    assert!(sender.prompts().is_empty());
 }
 
 #[tokio::test]
@@ -1957,25 +1915,28 @@ async fn unfittable_route_and_provider_overflow_fail_that_route_and_fit_afresh_o
         assert_eq!(session_sender.prompts().len(), 1);
     }
 
-    // B. Provider-reported overflow on batch 2 of Maintainer -> no retry on Maintainer, no partial batch committed, Session starts afresh.
+    // B. A provider-reported overflow of the Maintainer's one request is that route's answer: nothing smaller is
+    //    sent to it, and Session summarizes the whole history.
     {
-        let maintainer_sender = Arc::new(OutcomeSender::with_outcomes(vec![
-            Ok(SummaryResponse {
-                text: valid_summary("partial-batch-0"),
-                tool_call: false,
-                stop: Some(StopReason::EndTurn),
-                usage: None,
-                input_excludes_cache: false,
-            }),
-            Err(SummaryFailure::Overflow("context_length_exceeded".into())),
-        ]));
-        let session_sender = Arc::new(Scripted::answering(vec![valid_summary("fresh-on-session")]));
+        struct Overflowing {
+            sent: Mutex<Vec<String>>,
+        }
+        #[async_trait]
+        impl SummarySender for Overflowing {
+            async fn send(&self, _: &str, prompt: &str, _: &SummaryCall) -> Result<SummaryResponse, SummaryFailure> {
+                self.sent.lock().unwrap().push(prompt.to_owned());
+                Err(SummaryFailure::Overflow("context_length_exceeded".into()))
+            }
+        }
+
+        let maintainer_sender = Arc::new(Overflowing { sent: Mutex::new(Vec::new()) });
+        let session_sender = Arc::new(Scripted::answering(vec![valid_summary("whole-on-session")]));
         let resolver = Arc::new(MapResolver(vec![
             RouteSpec {
                 step: RouteStep::Maintainer,
                 provider: "p",
                 model: "small",
-                context_window: 8_000,
+                context_window: 200_000,
                 calibration: 1.0,
                 sender: maintainer_sender.clone(),
             },
@@ -1989,12 +1950,12 @@ async fn unfittable_route_and_provider_overflow_fail_that_route_and_fit_afresh_o
             messages.push(AgentMessage::tool_text(&id, &format!("OVF-{i} {}", "word ".repeat(600)), ToolKind::Normal));
         }
         let (step, got) = handoff.summarize(&messages, 100_000).await.expect("session recovers from maintainer overflow");
-        assert_eq!((step, got.summary), (RouteStep::Session, valid_summary("fresh-on-session")));
-        assert_eq!(maintainer_sender.prompts().len(), 2, "batch 0 succeeded, batch 1 overflowed, no retry on maintainer");
+        assert_eq!((step, got.summary), (RouteStep::Session, valid_summary("whole-on-session")));
+        assert_eq!(maintainer_sender.sent.lock().unwrap().len(), 1, "an overflowing route is not sent a smaller request");
         let session_prompts = session_sender.prompts();
-        assert_eq!(session_prompts.len(), 1, "session fits everything afresh in one call");
-        assert!(!session_prompts[0].contains("partial-batch-0"), "partial batch from failed route is never committed or carried");
-        assert!(session_prompts[0].contains("<active-request>") && session_prompts[0].contains("OVF-0 ") && session_prompts[0].contains("OVF-7 "));
+        assert_eq!(session_prompts.len(), 1);
+        assert!(!session_prompts[0].contains("<previous-summary>"), "nothing of the failed route is carried over");
+        assert!(session_prompts[0].contains("OVF-0 ") && session_prompts[0].contains("OVF-7 "), "the whole history reaches session");
     }
 }
 
@@ -2065,8 +2026,8 @@ async fn incremental_summary_update_preserves_still_true_finding_and_replaces_co
     use mixdog_agent::compact::summary_run::RouteStep;
     use mixdog_agent::compact::summary_run::SummaryMode;
 
-    let first_summary = "## Goal\n- Verify timeout and retry defaults\n\n## Constraints & Preferences\n- (none)\n\n## Progress\n### Done\n- Inspected config and retry\n\n### In Progress\n- (none)\n\n### Blocked\n- (none)\n\n## Key Decisions\n- (none)\n\n## Next Steps\n- Confirm retry override\n\n## Critical Context\n- `src/config.rs` / DEFAULT_TIMEOUT — confirmed 30s default timeout\n- `src/retry.rs` / MAX_RETRIES — initial read showed 3 retries\n\n## Relevant Files\n- src/config.rs: timeout default\n- src/retry.rs: retry limit";
-    let second_summary = "## Goal\n- Verify timeout and retry defaults\n\n## Constraints & Preferences\n- (none)\n\n## Progress\n### Done\n- Inspected config and retry override\n\n### In Progress\n- (none)\n\n### Blocked\n- (none)\n\n## Key Decisions\n- (none)\n\n## Next Steps\n- (none)\n\n## Critical Context\n- `src/config.rs` / DEFAULT_TIMEOUT — confirmed 30s default timeout\n- `src/retry.rs` / effective_retries — corrected: production override raises limit to 5 retries\n\n## Relevant Files\n- src/config.rs: timeout default\n- src/retry.rs: retry override";
+    let first_summary = "## Goal\n- Verify timeout and retry defaults\n\n## Constraints & Preferences\n- (none)\n\n## User Messages\n- Verify timeout and retry defaults\n\n## Progress\n### Done\n- Inspected config and retry\n\n### In Progress\n- (none)\n\n### Blocked\n- (none)\n\n## Key Decisions\n- (none)\n\n## Next Steps\n- Confirm retry override\n\n## Critical Context\n- `src/config.rs` / DEFAULT_TIMEOUT — confirmed 30s default timeout\n- `src/retry.rs` / MAX_RETRIES — initial read showed 3 retries\n\n## Relevant Files\n- src/config.rs: timeout default\n- src/retry.rs: retry limit";
+    let second_summary = "## Goal\n- Verify timeout and retry defaults\n\n## Constraints & Preferences\n- (none)\n\n## User Messages\n- Verify timeout and retry defaults\n\n## Progress\n### Done\n- Inspected config and retry override\n\n### In Progress\n- (none)\n\n### Blocked\n- (none)\n\n## Key Decisions\n- (none)\n\n## Next Steps\n- (none)\n\n## Critical Context\n- `src/config.rs` / DEFAULT_TIMEOUT — confirmed 30s default timeout\n- `src/retry.rs` / effective_retries — corrected: production override raises limit to 5 retries\n\n## Relevant Files\n- src/config.rs: timeout default\n- src/retry.rs: retry override";
 
     let sender = Arc::new(Scripted::answering(vec![first_summary.to_owned(), second_summary.to_owned()]));
     let resolver = Arc::new(MapResolver(vec![RouteSpec {
@@ -2217,71 +2178,44 @@ impl SummarySender for DelayedSender {
 }
 
 #[tokio::test(start_paused = true)]
-async fn per_call_timeout_allows_multi_batch_runs_and_falls_to_next_route_on_call_expiry() {
+async fn a_request_past_its_deadline_fails_that_route_and_the_next_route_summarizes_the_whole_history() {
     use mixdog_agent::compact::summary_run::RouteStep;
     use mixdog_agent::compact::summary_run::SummaryMode;
 
-    let mut messages = vec![AgentMessage::user("multi-batch timeout check")];
+    let mut messages = vec![AgentMessage::user("timeout check")];
     for i in 0..16 {
         let id = format!("t{i}");
         messages.push(AgentMessage::assistant(String::new(), vec![call(&id, "read", json!({ "path": format!("{id}.rs") }))]));
-        messages.push(AgentMessage::tool_text(&id, &format!("BATCH_FACT_{i} {}", "word ".repeat(600)), ToolKind::Normal));
+        messages.push(AgentMessage::tool_text(&id, &format!("FACT_{i} {}", "word ".repeat(600)), ToolKind::Normal));
     }
 
-    // A. Each batch takes 60ms under a 100ms per-call timeout (total >= 180ms > 100ms): succeeds.
-    {
-        let sender = Arc::new(DelayedSender::new(vec![60; 10], Vec::new()));
-        let resolver = Arc::new(MapResolver(vec![RouteSpec {
-            step: RouteStep::Session,
-            provider: "p",
-            model: "small",
-            context_window: 8_000,
-            calibration: 1.0,
-            sender: sender.clone(),
-        }]));
-        let mut handoff = planned_handoff(SummaryMode::Session, 200_000, 1, resolver);
-        handoff.config.timeout_ms = Some(100);
-        let (_, got) = handoff.summarize(&messages, 100_000).await.expect("per-call timeout allows multi-batch run");
-        assert!(got.calls >= 3, "expected at least 3 batches so total time exceeds 100ms: calls={}", got.calls);
-    }
-
-    // B. Maintainer batch 0 completes in 20ms (with usage) and batch 1 stalls 200ms > 100ms:
-    //    expires as NextRoute, commits no partial batch, falls to Session, and preserves batch 0 usage.
-    {
-        let maint = Arc::new(DelayedSender::new(
-            vec![20, 200],
-            vec![SummaryResponse {
-                text: valid_summary("partial-before-timeout"),
-                tool_call: false,
-                stop: Some(StopReason::EndTurn),
-                usage: Some(Usage { input_tokens: 77, output_tokens: 11, ..Usage::default() }),
-                input_excludes_cache: false,
-            }],
-        ));
-        let session = Arc::new(DelayedSender::new(
-            vec![20],
-            vec![SummaryResponse {
-                text: valid_summary("session-after-timeout"),
-                tool_call: false,
-                stop: Some(StopReason::EndTurn),
-                usage: Some(Usage { input_tokens: 40, output_tokens: 9, ..Usage::default() }),
-                input_excludes_cache: false,
-            }],
-        ));
-        let resolver = Arc::new(MapResolver(vec![
-            RouteSpec { step: RouteStep::Maintainer, provider: "p", model: "slow", context_window: 8_000, calibration: 1.0, sender: maint.clone() },
-            RouteSpec { step: RouteStep::Session, provider: "p", model: "big", context_window: 200_000, calibration: 1.0, sender: session.clone() },
-        ]));
-        let mut handoff = planned_handoff(SummaryMode::Maintainer, 200_000, 1, resolver);
-        handoff.config.timeout_ms = Some(100);
-        let (step, got) = handoff.summarize(&messages, 100_000).await.expect("falls to session after timeout");
-        assert_eq!((step, got.summary), (RouteStep::Session, valid_summary("session-after-timeout")));
-        assert_eq!(maint.prompts().len(), 2, "batch 0 finished, batch 1 timed out");
-        assert_eq!(session.prompts().len(), 1);
-        assert!(!session.prompts()[0].contains("partial-before-timeout"), "no partial batch committed");
-        let usage = got.usage.expect("usage");
-        assert_eq!((usage.input_tokens, usage.output_tokens), (77 + 40, 11 + 9), "batch 0 usage before timeout counted");
-    }
+    // The Maintainer's request stalls 200ms > 100ms: it expires as NextRoute and Session writes the summary.
+    let maint = Arc::new(DelayedSender::new(vec![200], Vec::new()));
+    let session = Arc::new(DelayedSender::new(
+        vec![20],
+        vec![SummaryResponse {
+            text: valid_summary("session-after-timeout"),
+            tool_call: false,
+            stop: Some(StopReason::EndTurn),
+            usage: Some(Usage { input_tokens: 40, output_tokens: 9, ..Usage::default() }),
+            input_excludes_cache: false,
+        }],
+    ));
+    let resolver = Arc::new(MapResolver(vec![
+        RouteSpec { step: RouteStep::Maintainer, provider: "p", model: "slow", context_window: 200_000, calibration: 1.0, sender: maint.clone() },
+        RouteSpec { step: RouteStep::Session, provider: "p", model: "big", context_window: 200_000, calibration: 1.0, sender: session.clone() },
+    ]));
+    let mut handoff = planned_handoff(SummaryMode::Maintainer, 200_000, 1, resolver);
+    handoff.config.timeout_ms = Some(100);
+    let (step, got) = handoff.summarize(&messages, 100_000).await.expect("falls to session after timeout");
+    assert_eq!((step, got.summary), (RouteStep::Session, valid_summary("session-after-timeout")));
+    assert_eq!(maint.prompts().len(), 1, "the timed-out route is not asked again");
+    let prompts = session.prompts();
+    assert_eq!(prompts.len(), 1);
+    assert!(prompts[0].contains("FACT_0 ") && prompts[0].contains("FACT_15 "), "session summarizes the whole history");
+    assert_eq!(got.calls, 1);
+    let usage = got.usage.expect("usage");
+    assert_eq!((usage.input_tokens, usage.output_tokens), (40, 9));
 }
 
 #[tokio::test]
@@ -2290,9 +2224,8 @@ async fn usage_from_rejected_routes_and_fallen_back_forks_is_accumulated_into_ge
     use mixdog_agent::compact::summary_run::SummaryMode;
 
     // Smart mode: warm fork (empty, cache-excluding: in=100, out=7, cache_read=900)
-    // -> Maintainer batch 0 ok (in=50, out=10, cache_read=5) + batch 1 MaxTokens rejected (in=60, out=20)
-    // -> Lighter empty rejected (in=30, out=4)
-    // -> Session succeeds (in=80, out=15, cache_read=2, input_excludes_cache=false).
+    // -> Maintainer refused (in=60, out=20)
+    // -> Lighter succeeds (in=80, out=15, cache_read=2, input_excludes_cache=false).
     {
         fresh!(_meter, ctx, &NoAttachments);
         let mut messages = vec![AgentMessage::user("count all spent tokens")];
@@ -2301,40 +2234,26 @@ async fn usage_from_rejected_routes_and_fallen_back_forks_is_accumulated_into_ge
             messages.push(AgentMessage::assistant(String::new(), vec![call(&id, "read", json!({ "path": format!("{id}.rs") }))]));
             messages.push(AgentMessage::tool_text(&id, &format!("USAGE-{i} {}", "word ".repeat(600)), ToolKind::Normal));
         }
-        let maint = Arc::new(OutcomeSender::with_outcomes(vec![
-            Ok(SummaryResponse {
-                text: valid_summary("maint-batch-0"),
-                tool_call: false,
-                stop: Some(StopReason::EndTurn),
-                usage: Some(Usage { input_tokens: 50, output_tokens: 10, cache_read_tokens: 5, ..Usage::default() }),
-                input_excludes_cache: false,
-            }),
-            Ok(SummaryResponse {
-                text: "truncated batch 1".into(),
-                tool_call: false,
-                stop: Some(StopReason::MaxTokens),
-                usage: Some(Usage { input_tokens: 60, output_tokens: 20, ..Usage::default() }),
-                input_excludes_cache: false,
-            }),
-        ]));
-        let lighter = Arc::new(OutcomeSender::with_outcomes(vec![Ok(SummaryResponse {
-            text: String::new(),
+        let maint = Arc::new(OutcomeSender::with_outcomes(vec![Ok(SummaryResponse {
+            text: "refused".into(),
             tool_call: false,
-            stop: Some(StopReason::EndTurn),
-            usage: Some(Usage { input_tokens: 30, output_tokens: 4, ..Usage::default() }),
+            stop: Some(StopReason::Refusal),
+            usage: Some(Usage { input_tokens: 60, output_tokens: 20, ..Usage::default() }),
             input_excludes_cache: false,
         })]));
-        let session = Arc::new(OutcomeSender::with_outcomes(vec![Ok(SummaryResponse {
-            text: valid_summary("session-final"),
+        // The fork was the session route's request: nothing isolated follows on it.
+        let own = Arc::new(Scripted::answering(vec![valid_summary("never")]));
+        let lighter = Arc::new(OutcomeSender::with_outcomes(vec![Ok(SummaryResponse {
+            text: valid_summary("lighter-final"),
             tool_call: false,
             stop: Some(StopReason::EndTurn),
             usage: Some(Usage { input_tokens: 80, output_tokens: 15, cache_read_tokens: 2, ..Usage::default() }),
             input_excludes_cache: false,
         })]));
         let resolver = MapResolver(vec![
-            RouteSpec { step: RouteStep::Maintainer, provider: "p", model: "m-maint", context_window: 8_000, calibration: 1.0, sender: maint },
+            RouteSpec { step: RouteStep::Maintainer, provider: "p", model: "m-maint", context_window: 200_000, calibration: 1.0, sender: maint },
             RouteSpec { step: RouteStep::Lighter, provider: "p", model: "m-light", context_window: 200_000, calibration: 1.0, sender: lighter },
-            RouteSpec { step: RouteStep::Session, provider: "p", model: "m", context_window: 200_000, calibration: 1.0, sender: session },
+            RouteSpec { step: RouteStep::Session, provider: "p", model: "m", context_window: 200_000, calibration: 1.0, sender: own.clone() },
         ]);
         let cx = summary_run::SummarizeContext {
             fresh: &ctx,
@@ -2348,14 +2267,15 @@ async fn usage_from_rejected_routes_and_fallen_back_forks_is_accumulated_into_ge
             active_request: None,
             timeout_ms: None,
         };
-        let (step, got) = summary_run::summarize_on_plan(&cx, &summary_run::plan(SummaryMode::Smart, true)).await.expect("session succeeds");
-        assert_eq!(step, RouteStep::Session);
+        let (step, got) = summary_run::summarize_on_plan(&cx, &summary_run::plan(SummaryMode::Smart, true)).await.expect("lighter succeeds");
+        assert_eq!(step, RouteStep::Lighter);
+        assert!(own.prompts().is_empty());
         assert!(!got.input_excludes_cache);
         let usage = got.usage.expect("accumulated usage");
         // CacheExcludingFork restated into input_excludes_cache=false: input = 100 + 900 = 1000.
-        assert_eq!(usage.input_tokens, 1000 + 50 + 60 + 30 + 80);
-        assert_eq!(usage.output_tokens, 7 + 10 + 20 + 4 + 15);
-        assert_eq!(usage.cache_read_tokens, 900 + 5 + 2);
+        assert_eq!(usage.input_tokens, 1000 + 60 + 80);
+        assert_eq!(usage.output_tokens, 7 + 20 + 15);
+        assert_eq!(usage.cache_read_tokens, 900 + 2);
     }
 
     // Maintainer mode with warm cache: Maintainer rejected with usage -> Session warm fork succeeds -> usage summed.
@@ -2363,9 +2283,9 @@ async fn usage_from_rejected_routes_and_fallen_back_forks_is_accumulated_into_ge
         fresh!(_meter, ctx, &NoAttachments);
         let messages = dialogue();
         let maint = Arc::new(OutcomeSender::with_outcomes(vec![Ok(SummaryResponse {
-            text: "cut".into(),
+            text: "refused".into(),
             tool_call: false,
-            stop: Some(StopReason::MaxTokens),
+            stop: Some(StopReason::Refusal),
             usage: Some(Usage { input_tokens: 45, output_tokens: 8, ..Usage::default() }),
             input_excludes_cache: false,
         })]));
@@ -2399,7 +2319,7 @@ async fn unknown_route_window_succeeds_for_session_and_custom_routes_without_bor
     use mixdog_agent::compact::summary_run::RouteStep;
     use mixdog_agent::compact::summary_run::SummaryMode;
 
-    // Build ~35K-token history: fits in a 200K session window in 1 call, but requires >= 2 batches on a 32K fallback window.
+    // A ~35K-token history.
     let mut messages = vec![AgentMessage::user("summarize unknown-window routes")];
     for i in 0..35 {
         let id = format!("w{i}");
@@ -2425,10 +2345,10 @@ async fn unknown_route_window_succeeds_for_session_and_custom_routes_without_bor
         assert_eq!(sender.prompts().len(), 1, "session route uses its own 200K window");
     }
 
-    // B. Custom/unlisted Maintainer route with context_window == 0 on a 200K session:
-    //    succeeds without Overflow, and uses a conservative fallback window rather than borrowing 200K.
+    // B. Custom/unlisted Maintainer route with context_window == 0 on a 200K session: no window is assumed
+    //    for it, so it is sent the whole history in one request.
     {
-        let maint = Arc::new(Scripted::answering(vec![valid_summary("maint-batch-0"), valid_summary("maint-batch-1"), valid_summary("maint-batch-2")]));
+        let maint = Arc::new(Scripted::answering(vec![valid_summary("maint-whole")]));
         let session = Arc::new(Scripted::answering(vec![valid_summary("unused-session")]));
         let resolver = Arc::new(MapResolver(vec![
             RouteSpec { step: RouteStep::Maintainer, provider: "custom", model: "unlisted-maint", context_window: 0, calibration: 1.0, sender: maint.clone() },
@@ -2436,25 +2356,27 @@ async fn unknown_route_window_succeeds_for_session_and_custom_routes_without_bor
         ]));
         let handoff = planned_handoff(SummaryMode::Maintainer, 200_000, 1, resolver);
         let (step, got) = handoff.summarize(&messages, 100_000).await.expect("custom maintainer with unknown window succeeds");
-        assert_eq!(step, RouteStep::Maintainer);
-        assert!(got.calls >= 2, "custom maintainer batches conservatively instead of borrowing 200K: calls={}", got.calls);
+        assert_eq!((step, got.calls), (RouteStep::Maintainer, 1));
+        let prompts = maint.prompts();
+        assert_eq!(prompts.len(), 1);
+        assert!(prompts[0].contains("WIN-0 ") && prompts[0].contains("WIN-34 "), "the whole history in the one request");
         assert!(session.prompts().is_empty());
     }
 }
 
 #[tokio::test]
-async fn multi_batch_schema_repair_uses_active_request_for_goal_on_later_batches() {
+async fn schema_repair_takes_the_goal_from_the_active_request() {
     use mixdog_agent::compact::summary_run::RouteStep;
     use mixdog_agent::compact::summary_run::SummaryMode;
 
     let active_task = "Deploy the blue-green cutover script";
-    // Batch 0 returns a valid summary; batch 1 (last batch) omits `## Goal` and triggers schema repair.
-    let sender = Arc::new(Scripted::answering(vec![valid_summary("batch-0"), "Found stale lockfile in deploy/cutover.sh blocking step 2.".to_owned()]));
+    // The answer omits `## Goal` and triggers schema repair.
+    let sender = Arc::new(Scripted::answering(vec!["Found stale lockfile in deploy/cutover.sh blocking step 2.".to_owned()]));
     let resolver = Arc::new(MapResolver(vec![RouteSpec {
         step: RouteStep::Session,
         provider: "p",
-        model: "small",
-        context_window: 8_000,
+        model: "m",
+        context_window: 200_000,
         calibration: 1.0,
         sender: sender.clone(),
     }]));
@@ -2469,14 +2391,304 @@ async fn multi_batch_schema_repair_uses_active_request_for_goal_on_later_batches
     }
     messages.push(AgentMessage::user(active_task));
 
-    let (_, got) = handoff.summarize(&messages, 100_000).await.expect("repaired on last batch");
+    let (_, got) = handoff.summarize(&messages, 100_000).await.expect("repaired");
     let prompts = sender.prompts();
-    assert!(prompts.len() >= 2, "must be multi-batch: {}", prompts.len());
-    assert!(prompts[0].contains("<active-request>") && prompts[0].contains(active_task), "batch 0 carries orientation");
-    for prompt in prompts.iter().skip(1) {
-        assert!(!prompt.contains("<active-request>"), "later batch prompts omit orientation");
-    }
-    assert!(got.repaired, "last batch answer required schema repair");
+    assert_eq!(prompts.len(), 1);
+    assert!(prompts[0].contains("<active-request>") && prompts[0].contains(active_task), "the request carries orientation");
+    assert!(got.repaired);
     assert!(summary_is_schema_valid(&got.summary), "{}", got.summary);
-    assert!(got.summary.contains(&format!("## Goal\n- {active_task}")), "repaired Goal on last batch must come from active_request, got:\n{}", got.summary);
+    assert!(got.summary.contains(&format!("## Goal\n- {active_task}")), "repaired Goal must come from active_request, got:\n{}", got.summary);
+}
+
+#[tokio::test]
+async fn isolated_summary_keeps_typical_file_reads_whole_for_handoff() {
+    use mixdog_agent::compact::summary_run::RouteStep;
+    use mixdog_agent::compact::summary_run::SummaryMode;
+
+    let sender = Arc::new(Scripted::answering(vec![valid_summary("full-read")]));
+    let resolver = Arc::new(MapResolver(vec![RouteSpec {
+        step: RouteStep::Session,
+        provider: "google",
+        model: "gemini-2.5-pro",
+        context_window: 256_000,
+        calibration: 1.0,
+        sender: sender.clone(),
+    }]));
+    let handoff = planned_handoff(SummaryMode::Session, 256_000, 1, resolver);
+
+    // ~18 KB file read (median ACP read is ~13.5 KB, p90 ~27 KB) with the decisive finding in the middle,
+    // which the old 4,000-head / 1,500-tail cut dropped before the isolated summarizer ever saw it.
+    let file_body = format!(
+        "{}\nfn check_rollover_guard() {{ /* DECISIVE_MIDDLE_FINDING_LINE_420 */ }}\n{}",
+        "let padding_head = 1;\n".repeat(400),
+        "let padding_tail = 2;\n".repeat(400),
+    );
+    assert!(file_body.len() > 16_000 && file_body.len() < 24_000);
+
+    let messages = vec![
+        AgentMessage::user("Fix the rollover loop"),
+        AgentMessage::assistant(String::new(), vec![call("r1", "read", json!({ "file_path": "src/runs.rs" }))]),
+        AgentMessage::tool_text("r1", &file_body, ToolKind::Normal),
+    ];
+
+    handoff.summarize(&messages, 38_400).await.expect("summarizes");
+    let prompt = &sender.prompts()[0];
+    assert!(prompt.contains("DECISIVE_MIDDLE_FINDING_LINE_420"), "middle of a ~18 KB read must reach the isolated summarizer: {prompt}");
+    assert!(!prompt.contains("chars omitted"), "typical ~18 KB file read must not be cropped: {prompt}");
+}
+
+#[tokio::test]
+async fn isolated_summary_narrows_provider_limit_to_remaining_window_room() {
+    use mixdog_agent::compact::summary_run::ISOLATED_SUMMARY_MAX_OUTPUT_TOKENS;
+    use mixdog_agent::compact::summary_run::RouteStep;
+    use mixdog_agent::compact::summary_run::SummaryMode;
+    use mixdog_agent::compact::summary_run::isolated_summary_output_tokens;
+    use mixdog_ai::providers::anthropic::{AnthropicCodec, AnthropicConfig, Flavor, ModelCaps};
+    use mixdog_ai::providers::compat::chat::CustomReplay;
+    use mixdog_ai::providers::compat::{CompatChatCodec, CompatConfig, CompatProfile};
+    use mixdog_ai::providers::custom;
+    use mixdog_core_api::domain::provider::{Content, Message, ModelRequest, RequestOptions, WireCodec};
+
+    assert_eq!(isolated_summary_output_tokens(256_000, 38_400), ISOLATED_SUMMARY_MAX_OUTPUT_TOKENS);
+    assert_eq!(isolated_summary_output_tokens(256_000, 8_000), 8_000);
+    assert_eq!(isolated_summary_output_tokens(12_000, 100_000), 1_800);
+
+    struct WireCapture {
+        codec: Arc<dyn WireCodec>,
+        model_max_output_tokens: Option<u32>,
+        reply: String,
+        reply_tokens: u64,
+        calls: Mutex<Vec<(Option<u64>, Option<u64>, Value, String, String)>>,
+    }
+
+    #[async_trait]
+    impl SummarySender for WireCapture {
+        async fn send(&self, system: &str, prompt: &str, call: &SummaryCall) -> Result<SummaryResponse, SummaryFailure> {
+            let request = ModelRequest {
+                model: call.model.clone(),
+                messages: vec![Message::new(Role::System, Content::Text(system.into())), Message::new(Role::User, Content::Text(prompt.into()))],
+                tools: Vec::new(),
+                options: RequestOptions {
+                    model_max_output_tokens: self.model_max_output_tokens,
+                    max_output_tokens_override: call.max_output_tokens.map(|n| u32::try_from(n).unwrap_or(u32::MAX)),
+                    max_output_tokens_at_most: call.max_output_tokens_at_most.map(|n| u32::try_from(n).unwrap_or(u32::MAX)),
+                    ..RequestOptions::default()
+                },
+            };
+            let body: Value = serde_json::from_slice(&self.codec.encode(&request).expect("encodes").body).expect("json body");
+            let wire_limit = body.get("max_tokens").and_then(Value::as_u64);
+            let stop = if wire_limit.is_some_and(|limit| self.reply_tokens > limit) { StopReason::MaxTokens } else { StopReason::EndTurn };
+            self.calls.lock().unwrap().push((call.max_output_tokens, call.max_output_tokens_at_most, body, system.to_owned(), prompt.to_owned()));
+            Ok(SummaryResponse { text: self.reply.clone(), tool_call: false, stop: Some(stop), usage: None, input_excludes_cache: false })
+        }
+    }
+
+    let custom_chat = || custom::chat_codec("custom-vllm", "https://llm.example.test/v1", CustomReplay(Arc::new(|_: &ModelRequest| false)));
+    let anthropic_with = |cap: u32| -> Arc<dyn WireCodec> {
+        let config = AnthropicConfig::new(Arc::new(move |_: &str| Some(ModelCaps { max_output_tokens: Some(cap), ..ModelCaps::default() })));
+        Arc::new(AnthropicCodec::new(Flavor::ApiKey, config))
+    };
+
+    fresh!(meter, _ctx, &NoAttachments);
+    // The prompt is counted with the 0.85 headroom its own budget is sized by, so an estimate that runs low still fits.
+    let room = |window: u64, prompt_tokens: u64, calibration: f64| window - ((prompt_tokens as f64) * calibration / 0.85).ceil() as u64;
+    let measure = |system: &str, prompt: &str| {
+        let mut sys = AgentMessage::user(system);
+        sys.message.role = Role::System;
+        meter.messages(&[sys, AgentMessage::user(prompt)])
+    };
+
+    // 1. Failing uncommitted request: custom chat-compatible (`OutputLimit::MaxTokens`, default model_max_output_tokens = 16,384)
+    //    on a 20,000-token window with a ~9k-token prompt. Without narrowing, prompt (~9k) + 16,384 > 20,000 (400 -> CompactFailed).
+    //    Unlike HEAD (which capped to the 3,000 reserve), the wire carries the full remaining room (window - calibrated prompt).
+    let medium_body = "finding ".repeat(4_000);
+    let medium_messages = vec![
+        AgentMessage::user("Investigate all callers"),
+        AgentMessage::assistant(String::new(), vec![call("r1", "read", json!({ "file_path": "src/lib.rs" }))]),
+        AgentMessage::tool_text("r1", &medium_body, ToolKind::Normal),
+    ];
+    let small_sender = Arc::new(WireCapture {
+        codec: custom_chat(),
+        model_max_output_tokens: Some(16_384),
+        reply: valid_summary("window-fit"),
+        reply_tokens: 100,
+        calls: Mutex::new(Vec::new()),
+    });
+    let small_resolver = Arc::new(MapResolver(vec![RouteSpec {
+        step: RouteStep::Session,
+        provider: "custom-vllm",
+        model: "qwen-20k",
+        context_window: 20_000,
+        calibration: 1.0,
+        sender: small_sender.clone(),
+    }]));
+    planned_handoff(SummaryMode::Session, 20_000, 1, small_resolver).summarize(&medium_messages, 100_000).await.expect("summarizes on 20k custom chat route");
+    {
+        let calls = small_sender.calls.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        let (override_cap, at_most, body, system, prompt) = &calls[0];
+        let prompt_tokens = measure(system, prompt);
+        let expected_room = room(20_000, prompt_tokens, 1.0);
+        assert!(prompt_tokens + 16_384 > 20_000, "test setup must overflow 20k window when uncapped (prompt={prompt_tokens})");
+        assert_eq!(*override_cap, None);
+        assert_eq!(*at_most, Some(expected_room));
+        let sent_limit = body["max_tokens"].as_u64().expect("max_tokens sent");
+        assert_eq!(sent_limit, expected_room);
+        assert!(prompt_tokens + sent_limit < 20_000, "prompt + max_tokens fits 20k window with room for the estimate to run low");
+        assert!(sent_limit > isolated_summary_output_tokens(20_000, 100_000), "must not cut to HEAD's reserve ({sent_limit})");
+        assert!(sent_limit < 16_384, "must narrow below custom default ({sent_limit})");
+    }
+
+    // Calibration > 1.0 scales the estimated prompt tokens before subtracting from the window.
+    let cal_sender = Arc::new(WireCapture {
+        codec: custom_chat(),
+        model_max_output_tokens: Some(16_384),
+        reply: valid_summary("calibrated"),
+        reply_tokens: 100,
+        calls: Mutex::new(Vec::new()),
+    });
+    let cal_resolver = Arc::new(MapResolver(vec![RouteSpec {
+        step: RouteStep::Session,
+        provider: "custom-vllm",
+        model: "qwen-20k",
+        context_window: 20_000,
+        calibration: 1.25,
+        sender: cal_sender.clone(),
+    }]));
+    planned_handoff(SummaryMode::Session, 20_000, 1, cal_resolver).summarize(&medium_messages, 100_000).await.expect("summarizes with calibration");
+    {
+        let calls = cal_sender.calls.lock().unwrap();
+        let (_, at_most, body, system, prompt) = &calls[0];
+        let expected_room = room(20_000, measure(system, prompt), 1.25);
+        assert_eq!(*at_most, Some(expected_room));
+        assert_eq!(body["max_tokens"], expected_room);
+    }
+
+    // 2. Failing-at-HEAD Anthropic route: at HEAD `output_cap` was `None` on Anthropic, so a 64,000-limit
+    //    model on a 70,000-token window with a ~9k-token prompt sent `max_tokens = 64,000` (prompt + 64,000 > 70,000).
+    //    With `max_output_tokens_at_most`, the wire narrows `max_tokens` to `70,000 - prompt_tokens`.
+    let tight_anthropic = Arc::new(WireCapture {
+        codec: anthropic_with(64_000),
+        model_max_output_tokens: None,
+        reply: valid_summary("tight-anthropic"),
+        reply_tokens: 100,
+        calls: Mutex::new(Vec::new()),
+    });
+    let tight_anthropic_resolver = Arc::new(MapResolver(vec![RouteSpec {
+        step: RouteStep::Session,
+        provider: "anthropic",
+        model: "claude-sonnet-4-6",
+        context_window: 70_000,
+        calibration: 1.0,
+        sender: tight_anthropic.clone(),
+    }]));
+    planned_handoff(SummaryMode::Session, 70_000, 1, tight_anthropic_resolver)
+        .summarize(&medium_messages, 100_000)
+        .await
+        .expect("summarizes on 70k Anthropic route without overflowing window");
+    {
+        let calls = tight_anthropic.calls.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        let (override_cap, at_most, body, system, prompt) = &calls[0];
+        let prompt_tokens = measure(system, prompt);
+        let expected_room = room(70_000, prompt_tokens, 1.0);
+        assert!(prompt_tokens + 64_000 > 70_000, "HEAD's uncapped 64k would overflow 70k window (prompt={prompt_tokens})");
+        assert_eq!(*override_cap, None);
+        assert_eq!(*at_most, Some(expected_room));
+        assert_eq!(body["max_tokens"], expected_room);
+    }
+
+    // 3. Large-window Anthropic route: keeps the model's 64,000 limit when remaining room allows,
+    //    so a summary longer than 16,384 tokens is accepted whole instead of being cut.
+    let small_messages = vec![
+        AgentMessage::user("Investigate all callers"),
+        AgentMessage::assistant(String::new(), vec![call("r1", "read", json!({ "file_path": "src/lib.rs" }))]),
+        AgentMessage::tool_text("r1", "pub fn main_logic() {}", ToolKind::Normal),
+    ];
+    let long_summary = format!("{}\n{}", valid_summary("long-anthropic"), "- fact alpha beta gamma delta\n".repeat(3_500));
+    let long_summary_tokens = meter.messages(&[AgentMessage::user(&long_summary)]);
+    assert!(long_summary_tokens > ISOLATED_SUMMARY_MAX_OUTPUT_TOKENS, "summary must exceed 16,384 tokens (got {long_summary_tokens})");
+    assert!(long_summary_tokens < 64_000, "summary must fit 64,000 model limit (got {long_summary_tokens})");
+    let large_anthropic = Arc::new(WireCapture {
+        codec: anthropic_with(64_000),
+        model_max_output_tokens: None,
+        reply: long_summary.clone(),
+        reply_tokens: long_summary_tokens,
+        calls: Mutex::new(Vec::new()),
+    });
+    let large_anthropic_resolver = Arc::new(MapResolver(vec![RouteSpec {
+        step: RouteStep::Session,
+        provider: "anthropic",
+        model: "claude-sonnet-4-6",
+        context_window: 200_000,
+        calibration: 1.0,
+        sender: large_anthropic.clone(),
+    }]));
+    let (_, generated) = planned_handoff(SummaryMode::Session, 200_000, 1, large_anthropic_resolver)
+        .summarize(&small_messages, 64_000)
+        .await
+        .expect("large-window Anthropic summary >16,384 tokens must be accepted whole");
+    assert_eq!(large_anthropic.calls.lock().unwrap()[0].2["max_tokens"], 64_000);
+    assert_eq!(generated.summary.trim(), long_summary.trim());
+
+    // 3. Low model limit is never raised, and a route that sent no limit at HEAD still sends none.
+    let low_chat = Arc::new(WireCapture {
+        codec: custom_chat(),
+        model_max_output_tokens: Some(4_096),
+        reply: valid_summary("low-chat"),
+        reply_tokens: 100,
+        calls: Mutex::new(Vec::new()),
+    });
+    let low_chat_resolver = Arc::new(MapResolver(vec![RouteSpec {
+        step: RouteStep::Session,
+        provider: "custom-vllm",
+        model: "low-out",
+        context_window: 256_000,
+        calibration: 1.0,
+        sender: low_chat.clone(),
+    }]));
+    planned_handoff(SummaryMode::Session, 256_000, 1, low_chat_resolver).summarize(&small_messages, 38_400).await.expect("summarizes on low-limit chat route");
+    assert_eq!(low_chat.calls.lock().unwrap()[0].2["max_tokens"], 4_096);
+
+    let low_anthropic = Arc::new(WireCapture {
+        codec: anthropic_with(8_192),
+        model_max_output_tokens: None,
+        reply: valid_summary("low-anthropic"),
+        reply_tokens: 100,
+        calls: Mutex::new(Vec::new()),
+    });
+    let low_anthropic_resolver = Arc::new(MapResolver(vec![RouteSpec {
+        step: RouteStep::Session,
+        provider: "anthropic",
+        model: "claude-3-5-haiku",
+        context_window: 200_000,
+        calibration: 1.0,
+        sender: low_anthropic.clone(),
+    }]));
+    planned_handoff(SummaryMode::Session, 200_000, 1, low_anthropic_resolver)
+        .summarize(&small_messages, 38_400)
+        .await
+        .expect("summarizes on low-limit anthropic route");
+    assert_eq!(low_anthropic.calls.lock().unwrap()[0].2["max_tokens"], 8_192);
+
+    let openrouter_sender = Arc::new(WireCapture {
+        codec: Arc::new(CompatChatCodec::new(CompatProfile::openrouter(), CompatConfig::default())),
+        model_max_output_tokens: None,
+        reply: valid_summary("openrouter"),
+        reply_tokens: 100,
+        calls: Mutex::new(Vec::new()),
+    });
+    let openrouter_resolver = Arc::new(MapResolver(vec![RouteSpec {
+        step: RouteStep::Session,
+        provider: "openrouter",
+        model: "openai/gpt-4.1",
+        context_window: 20_000,
+        calibration: 1.0,
+        sender: openrouter_sender.clone(),
+    }]));
+    planned_handoff(SummaryMode::Session, 20_000, 1, openrouter_resolver)
+        .summarize(&small_messages, 100_000)
+        .await
+        .expect("summarizes on openrouter without injecting max_tokens");
+    assert!(openrouter_sender.calls.lock().unwrap()[0].2.get("max_tokens").is_none());
 }

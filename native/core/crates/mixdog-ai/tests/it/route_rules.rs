@@ -69,7 +69,7 @@ fn a_request_naming_nothing_follows_the_default_preset_with_its_values() {
     // The user's saved choices for the model come before the preset's own values.
     assert_eq!((route["effort"].clone(), route["fast"].clone()), (json!("low"), json!(false)));
     assert_eq!((route["modelParameters"].clone(), route["contextPercent"].clone()), (json!({"context": "1m"}), json!(60)));
-    assert_eq!(route["effortAuto"], json!(true), "default switch-on config resolves unflagged route to effortAuto: true");
+    assert_eq!(route["effortAuto"], json!(false), "a config that never turned Auto on resolves an unflagged route to a manual level");
 }
 
 #[test]
@@ -179,12 +179,12 @@ fn fast_is_saved_only_for_a_model_that_can_run_it_and_default_choices_are_not_sa
 #[test]
 fn effort_auto_and_legacy_conversion_survive_route_resolution_and_workflow_normalization() {
     let known = |_: &str, _: &Obj| true;
-    let default_on = obj(json!({}));
+    let default_on = obj(json!({ "modules": { "autoEffort": { "enabled": true } } }));
     let switch_off = obj(json!({ "modules": { "autoEffort": { "enabled": false } } }));
 
-    // New route without explicit effortAuto takes the creation default from the legacy switch.
+    // New route without explicit effortAuto always starts at Manual even when the switch is on.
     let unflagged_on = resolve_route(&default_on, &obj(json!({ "provider": "openai", "model": "gpt-5", "effort": "high" })), &known).unwrap();
-    assert_eq!((&unflagged_on["effort"], &unflagged_on["effortAuto"]), (&json!("high"), &json!(true)));
+    assert_eq!((&unflagged_on["effort"], &unflagged_on["effortAuto"]), (&json!("high"), &json!(false)));
     let unflagged_off = resolve_route(&switch_off, &obj(json!({ "provider": "openai", "model": "gpt-5", "effort": "high" })), &known).unwrap();
     assert_eq!((&unflagged_off["effort"], &unflagged_off["effortAuto"]), (&json!("high"), &json!(false)));
 
@@ -206,7 +206,7 @@ fn effort_auto_and_legacy_conversion_survive_route_resolution_and_workflow_norma
     let unpicked_off = resolve_route(&switch_off, &obj(json!({ "provider": "openai", "model": "gpt-5" })), &known).unwrap();
     assert_eq!(unpicked_off["effortAuto"], json!(false));
     let unpicked_on = resolve_route(&default_on, &obj(json!({ "provider": "openai", "model": "gpt-5" })), &known).unwrap();
-    assert_eq!(unpicked_on["effortAuto"], json!(true));
+    assert_eq!(unpicked_on["effortAuto"], json!(false));
 
     for (label, flag) in [("auto", true), ("manual", false)] {
         let stored = obj(json!({ "provider": "openai", "model": "gpt-5", "effort": "high", "effortAuto": flag }));
@@ -249,6 +249,8 @@ fn effort_auto_and_legacy_conversion_survive_route_resolution_and_workflow_norma
     let wf_auto = normalize_workflow_route(&json!({ "provider": "openai", "model": "gpt-5", "effortAuto": true }), &json!({}), false).unwrap().unwrap();
     assert_eq!(wf_auto["effortAuto"], json!(true));
 
+    assert!(mixdog_ai::service::admin_route::config_default_auto_effort_with(&default_on, None, true), "turned on, Auto is the default");
+    assert!(!mixdog_ai::service::admin_route::config_default_auto_effort_with(&obj(json!({})), None, true), "a fresh config has Auto off");
     assert!(!mixdog_ai::service::admin_route::config_default_auto_effort_with(&default_on, None, false), "unsupported ONNX disables default Auto");
     assert!(
         !mixdog_ai::service::admin_route::config_default_auto_effort_with(&default_on, Some("0"), true),
@@ -508,7 +510,7 @@ fn a_chain_entry_inherits_the_stored_choices_of_the_same_model_only() {
     let other = start_chain_entry(&Obj::new(), &obj(json!({"provider": "openai-oauth", "model": "gpt-4.1"})), &stored, &is_known).unwrap();
     assert_eq!(
         (other["effort"].clone(), other["fast"].clone(), other["effortAuto"].clone(), other["modelParameters"].clone()),
-        (Value::Null, json!(false), json!(true), json!({}))
+        (Value::Null, json!(false), json!(false), json!({}))
     );
     assert!(other.get("contextPercent").is_none());
     // A stated choice beats the stored one.
@@ -523,21 +525,43 @@ fn a_chain_entry_inherits_the_stored_choices_of_the_same_model_only() {
 fn a_chain_entry_may_run_fast_only_where_the_model_row_says_so_and_unknown_rows_are_not_a_no() {
     let selected = || obj(json!({"provider": "openai-oauth", "model": "gpt-5", "fast": true}));
     let resolved = json!({"id": "gpt-5", "provider": "openai-oauth", "display": "GPT-5"});
-    let no_fast = finish_chain_entry(selected(), Some(&resolved), Some(&resolved), |_| false);
+    let no_fast = finish_chain_entry(selected(), Some(&resolved), Some(&resolved), |_| false, |_| Some(false));
     assert_eq!(no_fast["fast"], false);
-    let fast = finish_chain_entry(selected(), Some(&resolved), Some(&resolved), |_| true);
+    let fast = finish_chain_entry(selected(), Some(&resolved), Some(&resolved), |_| true, |_| Some(false));
     assert_eq!(fast["fast"], true);
     // A row that says nothing beyond its id and provider is a placeholder: Fast is not asked of the catalog.
     let placeholder = json!({"id": "gpt-5", "provider": "openai-oauth"});
-    let unknown = finish_chain_entry(selected(), Some(&placeholder), Some(&placeholder), |_| panic!("not asked"));
+    let unknown = finish_chain_entry(selected(), Some(&placeholder), Some(&placeholder), |_| panic!("not asked"), |_| None);
     assert_eq!(unknown["fast"], true);
+}
+
+#[test]
+fn a_chain_entry_clamps_effort_auto_on_non_auto_capable_rows_and_keeps_placeholder_requests() {
+    let selected = |auto: bool| obj(json!({"provider": "grok-oauth", "model": "grok-4.7", "effortAuto": auto}));
+    let resolved = json!({"id": "grok-4.7", "provider": "grok-oauth", "display": "Grok 4.7"});
+    let clamped = finish_chain_entry(selected(true), Some(&resolved), Some(&resolved), |_| false, |_| Some(false));
+    assert_eq!(clamped["effortAuto"], false);
+    let capable = finish_chain_entry(selected(true), Some(&resolved), Some(&resolved), |_| false, |_| Some(true));
+    assert_eq!(capable["effortAuto"], true);
+    let capable_off = finish_chain_entry(selected(false), Some(&resolved), Some(&resolved), |_| false, |_| Some(true));
+    assert_eq!(capable_off["effortAuto"], false);
+    // Even a named row keeps requested Auto while its effort facts are pending (`None`).
+    let pending_named_on = finish_chain_entry(selected(true), Some(&resolved), Some(&resolved), |_| false, |_| None);
+    assert_eq!(pending_named_on["effortAuto"], true);
+    let pending_named_off = finish_chain_entry(selected(false), Some(&resolved), Some(&resolved), |_| false, |_| None);
+    assert_eq!(pending_named_off["effortAuto"], false);
+    let placeholder = json!({"id": "grok-4.7", "provider": "grok-oauth"});
+    let unknown_on = finish_chain_entry(selected(true), Some(&placeholder), Some(&placeholder), |_| panic!("not asked"), |_| None);
+    assert_eq!(unknown_on["effortAuto"], true);
+    let unknown_off = finish_chain_entry(selected(false), Some(&placeholder), Some(&placeholder), |_| panic!("not asked"), |_| None);
+    assert_eq!(unknown_off["effortAuto"], false);
 }
 
 #[test]
 fn a_chain_entrys_token_count_is_clamped_to_the_models_window() {
     let meta = json!({"id": "m", "provider": "openai", "contextWindow": 200_000, "maxContextWindow": 400_000});
     let selected = obj(json!({"provider": "openai", "model": "m", "contextTokens": 900_000}));
-    let out = finish_chain_entry(selected, Some(&meta), Some(&meta), |_| false);
+    let out = finish_chain_entry(selected, Some(&meta), Some(&meta), |_| false, |_| Some(false));
     assert_eq!(out["contextTokens"], 400_000);
 }
 
@@ -560,7 +584,7 @@ fn refreshing_a_route_against_its_model_row_clamps_fast_and_sizes_the_context() 
     let meta = json!({"id": "gpt-5", "provider": "openai-oauth", "display": "GPT-5", "contextWindow": 400_000});
     let target = obj(json!({"provider": "openai-oauth", "model": "gpt-5", "fast": true, "contextPercent": 50}));
     let fast_no = |_: &str, _: &Value, _: Option<&str>, _: &Value| false;
-    let route = refresh_route_fields(&Obj::new(), &target, Some(&meta), "openai-oauth", &fast_no, &|_, _| None);
+    let route = refresh_route_fields(&Obj::new(), &target, Some(&meta), "openai-oauth", None, &fast_no, &|_, _| None);
     assert_eq!((route["fast"].clone(), route["fastCapable"].clone()), (json!(false), json!(false)));
     assert_eq!(route["modelDisplay"], "GPT-5");
     assert_eq!(
@@ -570,6 +594,311 @@ fn refreshing_a_route_against_its_model_row_clamps_fast_and_sizes_the_context() 
 
     // A row that is not resolved yet keeps the request as stated.
     let unresolved =
-        refresh_route_fields(&Obj::new(), &obj(json!({"provider": "p", "model": "m", "fast": true, "effort": "high"})), None, "p", &fast_no, &|_, _| None);
+        refresh_route_fields(&Obj::new(), &obj(json!({"provider": "p", "model": "m", "fast": true, "effort": "high"})), None, "p", None, &fast_no, &|_, _| {
+            None
+        });
     assert_eq!((unresolved["fast"].clone(), unresolved["effectiveEffort"].clone()), (json!(true), json!("high")));
+}
+
+#[test]
+fn fresh_routes_across_provider_families_resolve_to_high_while_explicit_levels_stay() {
+    let fast_no = |_: &str, _: &Value, _: Option<&str>, _: &Value| false;
+    let refresh =
+        |target: Value, meta: Value, provider: &str| refresh_route_fields(&Obj::new(), &obj(target), Some(&meta), provider, None, &fast_no, &|_, _| None);
+
+    // GPT subscription with catalog defaultEffort "low": fresh route resolves effectiveEffort to "high" without rewriting effort.
+    let gpt_sub = refresh(
+        json!({"provider": "openai-oauth", "model": "gpt-6.2-sol", "effort": null}),
+        json!({"id": "gpt-6.2-sol", "provider": "openai-oauth", "display": "GPT-6.2 Sol", "defaultEffort": "low", "reasoningLevels": ["low", "medium", "high", "xhigh"]}),
+        "openai-oauth",
+    );
+    assert_eq!(gpt_sub["effectiveEffort"], "high");
+    assert_eq!(gpt_sub["effort"], Value::Null, "stored route effort is not rewritten");
+
+    // GPT API key
+    let gpt_api = refresh(
+        json!({"provider": "openai", "model": "gpt-5.4"}),
+        json!({"id": "gpt-5.4", "provider": "openai", "display": "GPT-5.4", "reasoningLevels": ["none", "low", "medium", "high", "xhigh"]}),
+        "openai",
+    );
+    assert_eq!(gpt_api["effectiveEffort"], "high");
+
+    // Claude (Sonnet supports high; Haiku has no effort ladder)
+    let claude = refresh(
+        json!({"provider": "anthropic-oauth", "model": "claude-sonnet-4-6"}),
+        json!({"id": "claude-sonnet-4-6", "provider": "anthropic-oauth", "display": "Claude Sonnet 4.6", "family": "sonnet"}),
+        "anthropic-oauth",
+    );
+    assert_eq!(claude["effectiveEffort"], "high");
+    let haiku = refresh(
+        json!({"provider": "anthropic-oauth", "model": "claude-haiku-4-5"}),
+        json!({"id": "claude-haiku-4-5", "provider": "anthropic-oauth", "display": "Claude Haiku 4.5", "family": "haiku"}),
+        "anthropic-oauth",
+    );
+    assert_eq!(haiku["effectiveEffort"], Value::Null);
+
+    // Gemini
+    let gemini = refresh(
+        json!({"provider": "google", "model": "gemini-3.8-flash"}),
+        json!({"id": "gemini-3.8-flash", "provider": "google", "display": "Gemini 3.8 Flash", "reasoningOptions": [{"type": "effort", "values": ["minimal", "low", "medium", "high"]}]}),
+        "google",
+    );
+    assert_eq!(gemini["effectiveEffort"], "high");
+
+    // Model without high clamps to nearest supported level
+    let clamped = refresh(
+        json!({"provider": "openai-oauth", "model": "mini"}),
+        json!({"id": "mini", "provider": "openai-oauth", "display": "Mini", "defaultEffort": "low", "reasoningLevels": ["low", "medium"]}),
+        "openai-oauth",
+    );
+    assert_eq!(clamped["effectiveEffort"], "medium");
+
+    // Explicit user level and shipped preset level are preserved
+    let explicit = refresh(
+        json!({"provider": "openai-oauth", "model": "gpt-6.2-sol", "effort": "low"}),
+        json!({"id": "gpt-6.2-sol", "provider": "openai-oauth", "display": "GPT-6.2 Sol", "reasoningLevels": ["low", "medium", "high", "xhigh"]}),
+        "openai-oauth",
+    );
+    assert_eq!(explicit["effectiveEffort"], "low");
+
+    let preset = refresh(
+        json!({"provider": "anthropic-oauth", "model": "claude-sonnet-4-6", "preset": {"id": "sonnet-mid", "effort": "medium"}}),
+        json!({"id": "claude-sonnet-4-6", "provider": "anthropic-oauth", "display": "Claude Sonnet 4.6", "family": "sonnet"}),
+        "anthropic-oauth",
+    );
+    assert_eq!(preset["effectiveEffort"], "medium");
+}
+
+#[test]
+fn configured_provider_effort_wins_over_high_default_in_route_state() {
+    let fast_no = |_: &str, _: &Value, _: Option<&str>, _: &Value| false;
+    let config = obj(json!({ "providers": { "xai": { "reasoningEffort": "low" } } }));
+    let meta = json!({ "id": "grok-4.3", "provider": "xai", "display": "Grok 4.3", "reasoningLevels": ["low", "medium", "high", "xhigh"] });
+
+    // No route effort: configured provider effort wins over the high default.
+    let from_provider =
+        refresh_route_fields(&config, &obj(json!({ "provider": "xai", "model": "grok-4.3" })), Some(&meta), "xai", None, &fast_no, &|_, _| None);
+    assert_eq!(from_provider["effectiveEffort"], "low");
+
+    // Explicit route effort still wins over provider effort.
+    let explicit = refresh_route_fields(
+        &config,
+        &obj(json!({ "provider": "xai", "model": "grok-4.3", "effort": "xhigh" })),
+        Some(&meta),
+        "xai",
+        None,
+        &fast_no,
+        &|_, _| None,
+    );
+    assert_eq!(explicit["effectiveEffort"], "xhigh");
+}
+
+#[test]
+fn non_reasoning_xai_model_shows_no_effort_instead_of_provider_ladder() {
+    let fast_no = |_: &str, _: &Value, _: Option<&str>, _: &Value| false;
+    let config = obj(json!({ "providers": { "xai": { "reasoningEffort": "low" } } }));
+    let meta = json!({
+        "id": "grok-4-fast-non-reasoning",
+        "provider": "xai",
+        "display": "Grok 4 Fast Non-Reasoning",
+        "supportsReasoning": false
+    });
+    let route =
+        refresh_route_fields(&config, &obj(json!({ "provider": "xai", "model": "grok-4-fast-non-reasoning" })), Some(&meta), "xai", None, &fast_no, &|_, _| {
+            None
+        });
+    assert_eq!(route["effectiveEffort"], Value::Null);
+    assert_eq!(route["effortOptions"], json!([]));
+
+    // Even when a cached row lacks `supportsReasoning: false`, the xAI no-effort id list blocks fallback to the provider ladder.
+    let bare_xai = json!({ "id": "grok-4-fast-non-reasoning", "provider": "xai", "display": "Grok 4 Fast Non-Reasoning" });
+    let bare_route = refresh_route_fields(
+        &Obj::new(),
+        &obj(json!({ "provider": "xai", "model": "grok-4-fast-non-reasoning" })),
+        Some(&bare_xai),
+        "xai",
+        None,
+        &fast_no,
+        &|_, _| None,
+    );
+    assert_eq!(bare_route["effectiveEffort"], Value::Null);
+    assert_eq!(bare_route["effortOptions"], json!([]));
+}
+
+#[test]
+fn stored_high_rejection_steps_down_route_state_and_picker_together() {
+    let fast_no = |_: &str, _: &Value, _: Option<&str>, _: &Value| false;
+    let meta = json!({ "id": "gpt-5.4", "provider": "openai", "display": "GPT-5.4", "reasoningLevels": ["low", "medium", "high", "xhigh"] });
+    let rejected = mixdog_ai::effort::RejectionEntry { rejected: vec!["high".into()], allowed: Vec::new() };
+    let route = refresh_route_fields(
+        &Obj::new(),
+        &obj(json!({ "provider": "openai", "model": "gpt-5.4" })),
+        Some(&meta),
+        "openai",
+        Some(&rejected),
+        &fast_no,
+        &|_, _| None,
+    );
+    assert_eq!(route["effectiveEffort"], "medium");
+    let options: Vec<&str> = route["effortOptions"].as_array().unwrap().iter().filter_map(|o| o["value"].as_str()).collect();
+    assert!(!options.contains(&"high"), "rejected high must be omitted from effortOptions: {options:?}");
+    assert!(options.contains(&"medium"));
+}
+
+#[test]
+fn cursor_fast_route_without_effort_preserves_fast_when_high_has_no_fast_variant() {
+    let cursor_fast = |_: &str, meta: &Value, effort: Option<&str>, params: &Value| -> bool {
+        if let Some(variants) = meta.get("parameterVariants").and_then(Value::as_array) {
+            let selected = effort.unwrap_or("");
+            let empty = serde_json::Map::new();
+            let parameters = params.as_object().unwrap_or(&empty);
+            return variants.iter().any(|v| {
+                v.get("fast").and_then(Value::as_str) == Some("true")
+                    && (selected.is_empty() || v.get("effort").and_then(Value::as_str).is_none_or(|e| e.is_empty() || e == selected))
+                    && parameters.iter().all(|(k, val)| v.get(k).is_none_or(|vv| vv == val))
+            });
+        }
+        let fast_efforts: Vec<&str> = meta.get("fastEfforts").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).collect();
+        effort.is_none_or(|e| fast_efforts.is_empty() || fast_efforts.contains(&e))
+    };
+
+    // Case 1: fastEfforts offers Fast at medium only (not at high).
+    let meta = json!({
+        "id": "cursor-model",
+        "provider": "cursor-oauth",
+        "display": "Cursor Model",
+        "fastCapable": true,
+        "reasoningLevels": ["low", "medium", "high"],
+        "fastEfforts": ["medium"]
+    });
+    let route = refresh_route_fields(
+        &Obj::new(),
+        &obj(json!({ "provider": "cursor-oauth", "model": "cursor-model", "fast": true })),
+        Some(&meta),
+        "cursor-oauth",
+        None,
+        &cursor_fast,
+        &|_, _| None,
+    );
+    assert_eq!(route["fast"], true, "Fast must not be dropped when high has no fast variant");
+    assert_eq!(route["fastCapable"], true);
+    assert_eq!(route["effectiveEffort"], "medium");
+
+    // Case 2: parameterVariants offers Fast only without an effort field while Standard offers high.
+    let effortless_fast = json!({
+        "id": "cursor-effortless-fast",
+        "provider": "cursor-oauth",
+        "display": "Cursor Effortless Fast",
+        "fastCapable": true,
+        "reasoningLevels": ["low", "high"],
+        "parameterVariants": [
+            { "fast": "true" },
+            { "fast": "false", "effort": "low" },
+            { "fast": "false", "effort": "high" }
+        ]
+    });
+    let route2 = refresh_route_fields(
+        &Obj::new(),
+        &obj(json!({ "provider": "cursor-oauth", "model": "cursor-effortless-fast", "fast": true })),
+        Some(&effortless_fast),
+        "cursor-oauth",
+        None,
+        &cursor_fast,
+        &|_, _| None,
+    );
+    assert_eq!(route2["fast"], true, "effortless Fast variant must stay enabled");
+    assert_eq!(route2["fastCapable"], true);
+    assert_eq!(route2["effectiveEffort"], Value::Null, "no incompatible high effort injected into effortless Fast variant");
+}
+
+#[test]
+fn manual_thinking_claude_models_get_no_default_effort_while_explicit_effort_stays() {
+    let fast_no = |_: &str, _: &Value, _: Option<&str>, _: &Value| false;
+
+    for (model, family) in [
+        ("claude-sonnet-4", "sonnet"),
+        ("claude-sonnet-4-5", "sonnet"),
+        ("claude-opus-4-1", "opus"),
+        ("claude-opus-4-5", "opus"),
+        ("claude-3-7-sonnet", "sonnet"),
+    ] {
+        // Authoritative Anthropic ladder row (empty adaptive levels, manual thinking enabled).
+        let mut ladder = mixdog_ai::effort::anthropic_ladder_row(model, Vec::new());
+        ladder["manualThinking"] = json!(true);
+        let unchosen = refresh_route_fields(
+            &Obj::new(),
+            &obj(json!({ "provider": "anthropic-oauth", "model": model })),
+            Some(&ladder),
+            "anthropic-oauth",
+            None,
+            &fast_no,
+            &|_, _| None,
+        );
+        assert_eq!(unchosen["effectiveEffort"], Value::Null, "{model} must get no default effort from authoritative ladder");
+        assert_eq!(unchosen["effortOptions"], json!([]), "{model} must show no effort options");
+
+        // Even a raw catalog row with empty reasoningOptions and supportsReasoning: true must not fall back to the family ladder.
+        let raw_row = json!({
+            "id": model,
+            "provider": "anthropic-oauth",
+            "family": family,
+            "supportsReasoning": true,
+            "reasoningOptions": []
+        });
+        let raw_unchosen = refresh_route_fields(
+            &Obj::new(),
+            &obj(json!({ "provider": "anthropic-oauth", "model": model })),
+            Some(&raw_row),
+            "anthropic-oauth",
+            None,
+            &fast_no,
+            &|_, _| None,
+        );
+        assert_eq!(raw_unchosen["effectiveEffort"], Value::Null, "{model} raw row must not fall back to family ladder");
+        assert_eq!(raw_unchosen["effortOptions"], json!([]));
+
+        // Explicit user effort on a manual-thinking Claude still works as before.
+        let explicit = refresh_route_fields(
+            &Obj::new(),
+            &obj(json!({ "provider": "anthropic-oauth", "model": model, "effort": "high" })),
+            Some(&ladder),
+            "anthropic-oauth",
+            None,
+            &fast_no,
+            &|_, _| None,
+        );
+        assert_eq!(explicit["effectiveEffort"], "high", "explicit user effort on {model} must be preserved");
+    }
+}
+
+#[test]
+fn gemini_budget_only_models_get_no_default_effort_while_explicit_user_level_stays() {
+    let fast_no = |_: &str, _: &Value, _: Option<&str>, _: &Value| false;
+
+    for (provider, model) in [("gemini", "gemini-2.5-pro"), ("vertex-ai", "gemini-2.5-flash"), ("antigravity-oauth", "gemini-2.5-flash-lite")] {
+        let meta = json!({
+            "id": model,
+            "provider": provider,
+            "display": model,
+            "reasoningOptions": [{ "type": "effort", "values": ["minimal", "low", "medium", "high"] }]
+        });
+        // Unchosen: effectiveEffort is null (nothing sent; keeps dynamic thinking), picker still offers levels.
+        let unchosen =
+            refresh_route_fields(&Obj::new(), &obj(json!({ "provider": provider, "model": model })), Some(&meta), provider, None, &fast_no, &|_, _| None);
+        assert_eq!(unchosen["effectiveEffort"], Value::Null, "{provider}/{model} must not default to fixed high budget");
+        let options: Vec<&str> = unchosen["effortOptions"].as_array().unwrap().iter().filter_map(|o| o["value"].as_str()).collect();
+        assert_eq!(options, vec!["minimal", "low", "medium", "high"]);
+
+        // Explicit user choice still resolves and maps to its thinkingBudget.
+        let explicit = refresh_route_fields(
+            &Obj::new(),
+            &obj(json!({ "provider": provider, "model": model, "effort": "medium" })),
+            Some(&meta),
+            provider,
+            None,
+            &fast_no,
+            &|_, _| None,
+        );
+        assert_eq!(explicit["effectiveEffort"], "medium");
+    }
 }

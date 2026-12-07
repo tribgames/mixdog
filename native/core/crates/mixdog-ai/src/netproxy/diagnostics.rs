@@ -51,8 +51,12 @@ const FIRST_PARTY_ORIGINS: [(&str, &str); 6] = [
 ];
 
 /// The preset table of the OpenAI-compatible providers (`OPENAI_COMPAT_PRESETS`).
-const PRESET_BASE_URLS: [(&str, &str); 3] =
-    [("deepseek", "https://api.deepseek.com"), ("xai", "https://api.x.ai/v1"), ("openrouter", "https://openrouter.ai/api/v1")];
+const PRESET_BASE_URLS: [(&str, &str); 4] = [
+    ("deepseek", "https://api.deepseek.com"),
+    ("xai", "https://api.x.ai/v1"),
+    ("openrouter", "https://openrouter.ai/api/v1"),
+    ("stepfun", "https://api.stepfun.ai/step_plan/v1"),
+];
 
 fn is_truthy(value: &Value) -> bool {
     match value {

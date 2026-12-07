@@ -63,6 +63,7 @@ pub mod heartbeat_host;
 pub mod home_threads;
 pub mod idle_auto_clear;
 pub mod import_sessions;
+pub mod isolated_workers;
 mod job_wait;
 pub mod lifecycle_hooks;
 #[cfg(test)]
@@ -131,6 +132,14 @@ pub mod thread_switches;
 #[cfg(test)]
 mod toast_tests;
 pub mod tool_events;
+pub(crate) mod undo;
+#[cfg(test)]
+mod undo_read_tests;
+#[cfg(test)]
+mod undo_tests;
+pub mod undo_work;
+#[cfg(test)]
+mod undo_work_tests;
 pub mod workspace_sight;
 pub use self::live_end::BuiltinSkills;
 pub use self::live_end::done_verb;
@@ -346,18 +355,7 @@ impl PromptIntake for AdmitAll {
     }
 }
 
-/// The core's hold on new turn starts as the sessions read it (`hold{on}`; Node's `daemonWorkGate`).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum StartHold {
-    #[default]
-    Open,
-    /// A client's prompt or retry is refused (Node's `callRefusal`) and an in-core start waits before it is admitted (Node's
-    /// `deferring`), until the hold is released or its TTL lapses.
-    Held,
-    /// The drain commit dropped the hold (Node's `daemonWorkGate.shutdown()`), or a confirmed abort closed the starts: what it held is
-    /// refused as admission refuses a start once the core drains, until the drain is cancelled, which opens it again.
-    Closed(mixdog_protocol::DrainReason),
-}
+pub use mixdog_core_api::StartHold;
 
 /// A turn of any origin started on a thread (`session-activity-signal.mjs`
 /// `onSessionTurnStart`): the worker index clears the owner's release mark, and a Lead's pool row

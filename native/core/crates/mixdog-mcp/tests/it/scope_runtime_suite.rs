@@ -119,6 +119,7 @@ fn a_recorded_scope_failure_marks_only_the_server_it_names() {
             live: &Default::default(),
             failures: &failures,
             login_pending: &Default::default(),
+            connecting: &Default::default(),
             oauth: &Default::default(),
             health: &Default::default(),
             in_use: &Default::default(),
@@ -163,6 +164,7 @@ fn a_rows_warnings_are_its_entrys_then_its_connections() {
         live: &live,
         failures: &Default::default(),
         login_pending: &Default::default(),
+        connecting: &Default::default(),
         oauth: &Default::default(),
         health: &Default::default(),
         in_use: &Default::default(),
@@ -200,6 +202,7 @@ fn a_dead_connections_row_is_failed_and_keeps_what_it_listed() {
         live: &live,
         failures: &failures,
         login_pending: &Default::default(),
+        connecting: &Default::default(),
         oauth: &Default::default(),
         health: &Default::default(),
         in_use: &Default::default(),
@@ -218,6 +221,52 @@ fn a_dead_connections_row_is_failed_and_keeps_what_it_listed() {
         (json!(false), json!("MCP server \"loose\" closed"), json!(1))
     );
     assert_eq!((status["connectedCount"].clone(), status["failedCount"].clone()), (json!(0), json!(1)));
+}
+
+/// Defect caught: an enabled MCP server whose first connect is still running being reported as
+/// `"disconnected"` instead of `"pending"`, while disabled, failed, connected, and settled-offline
+/// servers must keep their distinct statuses.
+#[test]
+fn connecting_enabled_server_reports_pending_not_disconnected() {
+    let catalog = Catalog {
+        servers: [
+            ("starting", json!({ "type": "http", "url": "http://127.0.0.1:1/mcp" })),
+            ("disabled", json!({ "type": "http", "url": "http://127.0.0.1:2/mcp", "enabled": false })),
+            ("failed", json!({ "type": "http", "url": "http://127.0.0.1:3/mcp" })),
+            ("ready", json!({ "type": "http", "url": "http://127.0.0.1:4/mcp" })),
+            ("offline", json!({ "type": "http", "url": "http://127.0.0.1:5/mcp" })),
+        ]
+        .into_iter()
+        .map(|(name, cfg)| (name.to_owned(), cfg))
+        .collect(),
+        sources: Default::default(),
+        entries: Default::default(),
+        plugins: Default::default(),
+        warnings: Vec::new(),
+        adoption: None,
+    };
+    let live: std::collections::HashMap<String, LiveServer> =
+        [("ready".to_owned(), LiveServer { tools: Vec::new(), capabilities: json!({}), warnings: Vec::new(), connected: true })].into_iter().collect();
+    let failures: std::collections::HashMap<String, Failure> =
+        [("failed".to_owned(), Failure { msg: "connection refused".to_owned(), auth_required: false })].into_iter().collect();
+    let connecting: std::collections::HashSet<String> = ["starting", "disabled", "failed", "ready"].into_iter().map(str::to_owned).collect();
+    let status = status_value(&StatusInput {
+        catalog: &catalog,
+        live: &live,
+        failures: &failures,
+        login_pending: &Default::default(),
+        connecting: &connecting,
+        oauth: &Default::default(),
+        health: &Default::default(),
+        in_use: &Default::default(),
+        google_client: false,
+    });
+    let row = |name: &str| status["servers"].as_array().unwrap().iter().find(|row| row["name"] == name).unwrap()["status"].clone();
+    assert_eq!(row("starting"), json!("pending"));
+    assert_eq!(row("disabled"), json!("disabled"));
+    assert_eq!(row("failed"), json!("failed"));
+    assert_eq!(row("ready"), json!("connected"));
+    assert_eq!(row("offline"), json!("disconnected"));
 }
 
 fn io() -> McpIo {
@@ -616,11 +665,11 @@ async fn a_sign_in_and_its_completion_follow_up_keep_the_request_scope() {
     }
     #[async_trait]
     impl LoginBackend for Probe {
-        async fn start(&self, _: &str, _: AccountMode, _: bool) -> Result<Started, String> {
+        async fn start(&self, _: &str, _: AccountMode, _: bool) -> Result<Started, mixdog_mcp::mcp_error_codes::McpFailure> {
             lock(&self.started).push(request_scope());
             Ok(Started::Connected)
         }
-        async fn settle(&self, _: &str, _: AccountMode, _: bool, _: Option<String>) -> (bool, Option<String>) {
+        async fn settle(&self, _: &str, _: AccountMode, _: bool, _: Option<String>) -> (bool, Option<mixdog_mcp::mcp_error_codes::McpFailure>) {
             (true, None)
         }
         fn open_browser(&self, _: &str) {}
@@ -873,4 +922,833 @@ async fn an_unloaded_owner_opens_a_new_scope_and_a_closed_one_cannot() {
     runtime.open("s2", "t1", "/w").await.unwrap();
     runtime.release("t1");
     assert_eq!(runtime.open("s3", "t1", "/w").await, Err(ScopeReleased), "a closed owner opens no other scope");
+}
+
+/// Cause C regression: `mcp/reconnectMcp` for a thread whose scope was retired/unopened gives it a live
+/// open scope and reconnects its servers (updating `scopeOpen` from `false` to `true`), fails with an
+/// explicit reason for missing/closed/unadoptable threads instead of silently no-oping, and releases any
+/// freshly minted scope that could not be adopted.
+#[tokio::test(flavor = "multi_thread")]
+async fn reconnect_mcp_opens_retired_thread_scope_and_refuses_missing_or_closed() {
+    use mixdog_core_api::CoreError;
+    use mixdog_core_api::CoreRequest;
+    use mixdog_core_api::DomainService;
+    use mixdog_core_api::Reply;
+    use mixdog_core_api::call::CallContext;
+    use mixdog_core_api::feed_publisher::LoginFeeds;
+    use mixdog_core_api::ids::Method;
+    use mixdog_core_api::mock::MockLimits;
+    use mixdog_core_api::mock::MockScopedFeeds;
+    use mixdog_mcp::config::Env;
+    use mixdog_mcp::connector_accounts::AccountHealth;
+    use mixdog_mcp::declaration_cache::DeclarationCache;
+    use mixdog_mcp::extension_service::ExtensionConfig;
+    use mixdog_mcp::mcp_glue::GlueHost;
+    use mixdog_mcp::mcp_glue::GlueInputs;
+    use mixdog_mcp::mcp_glue::McpGlue;
+    use mixdog_mcp::mcp_glue::McpScopes;
+    use mixdog_mcp::mcp_glue::McpSurface;
+    use mixdog_mcp::mcp_glue::ThreadScopeState;
+    use mixdog_mcp::mcp_secrets::McpServerSecrets;
+    use mixdog_mcp::mcp_secrets::SecretOps;
+    use mixdog_mcp::mcp_service::Incarnation;
+    use mixdog_mcp::mcp_service::McpService;
+    use mixdog_mcp::mcp_service::SessionToasts;
+    use mixdog_mcp::oauth::MemoryStore;
+    use mixdog_mcp::oauth::OAuthEnv;
+    use mixdog_mcp::plugin_admin::GitRunner;
+    use mixdog_mcp::plugin_admin::PluginAdmin;
+    use mixdog_mcp::skill_catalog::SkillCatalog;
+    use mixdog_mcp::skill_catalog::SkillSettings;
+    use mixdog_mcp::skill_catalog::SkillSettingsSource;
+    use mixdog_mcp::skills_watch::SkillsWatch;
+    use serde_json::Map;
+    use serde_json::Value;
+    use std::collections::HashMap;
+    use std::path::Path;
+
+    struct MemConfig(Mutex<Map<String, Value>>);
+    #[async_trait]
+    impl ExtensionConfig for MemConfig {
+        fn agent(&self) -> Map<String, Value> {
+            lock(&self.0).clone()
+        }
+        async fn save_agent(&self, _: &Map<String, Value>, after: &Map<String, Value>) -> Result<(), String> {
+            *lock(&self.0) = after.clone();
+            Ok(())
+        }
+        fn set_disabled_skills(&self, _: &[String]) {}
+    }
+
+    struct NoGit;
+    impl GitRunner for NoGit {
+        fn run(&self, _: &[String], _: std::time::Duration) -> Result<String, String> {
+            Err("git unused".to_owned())
+        }
+    }
+
+    struct NoSkillSettings;
+    impl SkillSettingsSource for NoSkillSettings {
+        fn current(&self) -> SkillSettings {
+            SkillSettings::default()
+        }
+    }
+
+    struct NoSecrets;
+    #[async_trait]
+    impl SecretOps for NoSecrets {
+        async fn save_gmail_app_password(&self, _: &str, _: &str) -> Result<(), mixdog_mcp::mcp_error_codes::McpFailure> {
+            Ok(())
+        }
+        async fn forget_gmail_app_password(&self, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+        async fn save_oauth_client_secret(&self, _: &str, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+        async fn clear_oauth(&self, _: &Value) -> Result<bool, String> {
+            Ok(false)
+        }
+        async fn read_secret(&self, _: &str) -> Result<Option<String>, String> {
+            Ok(None)
+        }
+        async fn write_secret(&self, _: &str, _: Option<&str>) -> Result<(), String> {
+            Ok(())
+        }
+        fn forget_account_health(&self, _: &str) {}
+        fn configured_servers(&self) -> Map<String, Value> {
+            Map::new()
+        }
+    }
+
+    struct NoToasts;
+    impl SessionToasts for NoToasts {
+        fn closed(&self) -> bool {
+            false
+        }
+        fn incarnation(&self, _: &str) -> Option<Arc<dyn Incarnation>> {
+            None
+        }
+    }
+
+    struct Surface {
+        cwd: PathBuf,
+        states: Mutex<HashMap<String, ThreadScopeState>>,
+        reject_adopt: Mutex<HashMap<String, String>>,
+        attempted_adopts: Mutex<Vec<(String, String)>>,
+    }
+
+    #[async_trait]
+    impl McpSurface for Surface {
+        async fn current_cwd(&self, _: Option<&str>) -> Result<PathBuf, String> {
+            Ok(self.cwd.clone())
+        }
+        async fn thread_scope(&self, thread: &str) -> Result<Option<String>, String> {
+            Ok(match lock(&self.states).get(thread) {
+                Some(ThreadScopeState::Active(scope)) => scope.clone(),
+                _ => None,
+            })
+        }
+        async fn thread_scope_state(&self, thread: &str) -> Result<ThreadScopeState, String> {
+            Ok(lock(&self.states).get(thread).cloned().unwrap_or(ThreadScopeState::Missing))
+        }
+        async fn adopt_thread_scope(&self, thread: &str, expected: Option<&str>, scope: &str) -> Result<Option<String>, String> {
+            lock(&self.attempted_adopts).push((thread.to_owned(), scope.to_owned()));
+            if let Some(reason) = lock(&self.reject_adopt).get(thread).cloned() {
+                return Err(reason);
+            }
+            let mut states = lock(&self.states);
+            match states.get_mut(thread) {
+                Some(ThreadScopeState::Active(current)) => {
+                    if current.as_deref() == expected {
+                        *current = Some(scope.to_owned());
+                    }
+                    Ok(current.clone())
+                }
+                Some(ThreadScopeState::Closed) => Err(format!("thread \"{thread}\" is closed")),
+                Some(ThreadScopeState::Missing) | None => Err(format!("thread \"{thread}\" was not found")),
+            }
+        }
+        async fn refresh_surface(&self) {}
+        async fn tool_names(&self) -> Result<Vec<String>, String> {
+            Ok(Vec::new())
+        }
+        fn open_browser(&self, _: &str) {}
+        fn announce_plugins(&self) {}
+        async fn flush_skills_save(&self) {}
+    }
+
+    let tokens = mixdog_rt::testing::tokens();
+    let io = McpIo { spawn: tokens.spawn_io, durability: tokens.durability_io, cpu: tokens.cpu_bulk };
+    let dir = tempfile::tempdir().unwrap();
+    let hub = McpHub::new(io, dir.path().join("artifacts"), OutputPolicy::default());
+    let agent = Arc::new(MemConfig(Mutex::new(json!({ "mcpServers": { "alpha": { "command": mock_bin() } } }).as_object().unwrap().clone())));
+    let surface = Arc::new(Surface {
+        cwd: dir.path().to_path_buf(),
+        states: Mutex::new(HashMap::from([
+            ("t-retired".to_owned(), ThreadScopeState::Active(Some("s-retired".to_owned()))),
+            ("t-closed".to_owned(), ThreadScopeState::Closed),
+            ("t-reject".to_owned(), ThreadScopeState::Active(Some("s-reject-old".to_owned()))),
+        ])),
+        reject_adopt: Mutex::new(HashMap::from([("t-reject".to_owned(), "cas rejected".to_owned())])),
+        attempted_adopts: Mutex::new(Vec::new()),
+    });
+    let env = OAuthEnv { store: Arc::new(MemoryStore::default()), plugin_data: dir.path().to_path_buf(), io: io.durability, installation: None };
+    let glue = McpGlue::new(GlueInputs {
+        hub: hub.clone(),
+        config: agent.clone(),
+        admin: Arc::new(PluginAdmin::new(dir.path().to_path_buf(), Arc::new(NoGit), Arc::new(|| {}))),
+        declarations: Arc::new(DeclarationCache::new()),
+        maintenance: tokens.maintenance_io,
+        oauth_env: env,
+        env: Env::default(),
+        surface: surface.clone(),
+        health: Arc::new(AccountHealth::default()),
+        login_feeds: Arc::new(LoginFeeds::new(Arc::new(MockScopedFeeds::new(MockLimits::default())))),
+    });
+    let skills_watch = SkillsWatch::new();
+    let skill_catalog = SkillCatalog::new(dir.path().to_path_buf(), tokens.maintenance_io, Arc::new(|_| Vec::new()), Arc::new(NoSkillSettings), &skills_watch);
+    let host = Arc::new(GlueHost::new(glue.clone(), skill_catalog));
+    let service = McpService::new(
+        agent,
+        host,
+        glue.clone(),
+        Arc::new(McpServerSecrets::new(Arc::new(NoSecrets), Env::default())),
+        Path::new("/home/user").to_path_buf(),
+        Arc::new(NoToasts),
+    );
+    let call = |method: &'static str, params: Value| {
+        let service = &service;
+        async move {
+            match service.call(CoreRequest { method: Method(method), params, op: None, ctx: CallContext::internal("test") }).await {
+                Ok(Reply::Value(value)) => Ok(value),
+                Ok(_) => panic!("expected Reply::Value"),
+                Err(CoreError::DomainError { message: Some(msg), .. }) => Err(msg.to_string()),
+                Err(other) => panic!("unexpected error: {other:?}"),
+            }
+        }
+    };
+
+    // Simulate idle unload: `t-retired` previously opened `s-retired`, then unloaded it so `s-retired` is retired.
+    glue.open("s-retired", "t-retired", dir.path()).await.unwrap();
+    glue.release_unloaded("t-retired");
+
+    // Status before reconnect reports `scopeOpen: false` and `alpha` disconnected.
+    let before = call("mcp/mcpStatus", json!({ "threadId": "t-retired" })).await.unwrap();
+    assert_eq!(before["scopeOpen"], json!(false));
+    assert_eq!(before["connectedCount"], json!(0));
+
+    // Reconnect rotates the retired scope, opens it, and connects `alpha` instead of silently no-oping.
+    let reconnected = call("mcp/reconnectMcp", json!({ "threadId": "t-retired" })).await.unwrap();
+    assert_eq!(reconnected["scopeOpen"], json!(true));
+    assert_eq!(reconnected["connectedCount"], json!(1));
+    assert_eq!(reconnected["servers"][0]["status"], json!("connected"));
+    let rotated = surface.thread_scope("t-retired").await.unwrap().expect("rotated scope stored");
+    assert_ne!(rotated, "s-retired");
+
+    // Missing and closed threads fail with explicit reasons instead of silently succeeding with zero work.
+    let missing_err = call("mcp/reconnectMcp", json!({ "threadId": "t-missing" })).await.unwrap_err();
+    assert!(missing_err.contains("not found"), "missing error: {missing_err}");
+    let closed_err = call("mcp/reconnectMcp", json!({ "threadId": "t-closed" })).await.unwrap_err();
+    assert!(closed_err.contains("closed"), "closed error: {closed_err}");
+
+    // When adopting a freshly minted scope fails, the error is surfaced and the minted scope is released (no leak).
+    glue.open("s-reject-old", "t-reject", dir.path()).await.unwrap();
+    glue.release_unloaded("t-reject");
+    let reject_err = call("mcp/reconnectMcp", json!({ "threadId": "t-reject" })).await.unwrap_err();
+    assert!(reject_err.contains("cas rejected"), "reject error: {reject_err}");
+    let minted_rejected =
+        lock(&surface.attempted_adopts).iter().find(|(thread, _)| thread == "t-reject").map(|(_, scope)| scope.clone()).expect("fresh scope was minted");
+    assert!(hub.is_released(&minted_rejected), "unadopted minted scope must be released without leaking");
+
+    glue.release("t-retired");
+    hub.close_all().await;
+}
+
+/// Findings 3 & 4 regression:
+/// - Finding 3: a scope retired during prewarm/reload is rotated and reconnected; a scope retired during
+///   the reconnect itself fails with an explicit error and `mcpStatus` reports `scopeOpen: false` (never
+///   reporting `scopeOpen: true` with 0 servers for a retired scope).
+/// - Finding 4: a closed child whose header still carries its live parent's open `mcpScopeId` is refused
+///   as closed instead of reconnecting against the parent's scope.
+#[tokio::test(flavor = "multi_thread")]
+async fn reconnect_mcp_handles_mid_request_retirement_and_refuses_closed_child_with_live_parent_scope() {
+    use mixdog_core_api::CoreError;
+    use mixdog_core_api::CoreRequest;
+    use mixdog_core_api::DomainService;
+    use mixdog_core_api::Reply;
+    use mixdog_core_api::call::CallContext;
+    use mixdog_core_api::feed_publisher::LoginFeeds;
+    use mixdog_core_api::ids::Method;
+    use mixdog_core_api::mock::MockLimits;
+    use mixdog_core_api::mock::MockScopedFeeds;
+    use mixdog_mcp::config::Env;
+    use mixdog_mcp::connector_accounts::AccountHealth;
+    use mixdog_mcp::declaration_cache::DeclarationCache;
+    use mixdog_mcp::extension_service::ExtensionConfig;
+    use mixdog_mcp::extension_service::ExtensionHost;
+    use mixdog_mcp::mcp_glue::GlueHost;
+    use mixdog_mcp::mcp_glue::GlueInputs;
+    use mixdog_mcp::mcp_glue::McpGlue;
+    use mixdog_mcp::mcp_glue::McpScopes;
+    use mixdog_mcp::mcp_glue::McpSurface;
+    use mixdog_mcp::mcp_glue::ThreadScopeState;
+    use mixdog_mcp::mcp_secrets::McpServerSecrets;
+    use mixdog_mcp::mcp_secrets::SecretOps;
+    use mixdog_mcp::mcp_service::Incarnation;
+    use mixdog_mcp::mcp_service::McpRuntime;
+    use mixdog_mcp::mcp_service::McpService;
+    use mixdog_mcp::mcp_service::OAuthState;
+    use mixdog_mcp::mcp_service::SessionToasts;
+    use mixdog_mcp::oauth::MemoryStore;
+    use mixdog_mcp::oauth::OAuthEnv;
+    use mixdog_mcp::plugin_admin::GitRunner;
+    use mixdog_mcp::plugin_admin::PluginAdmin;
+    use mixdog_mcp::skill_catalog::SkillCatalog;
+    use mixdog_mcp::skill_catalog::SkillSettings;
+    use mixdog_mcp::skill_catalog::SkillSettingsSource;
+    use mixdog_mcp::skills_watch::SkillsWatch;
+    use serde_json::Map;
+    use serde_json::Value;
+    use std::collections::HashMap;
+    use std::path::Path;
+    use std::sync::atomic::AtomicBool;
+    use std::sync::atomic::Ordering;
+
+    struct MemConfig(Mutex<Map<String, Value>>);
+    #[async_trait]
+    impl ExtensionConfig for MemConfig {
+        fn agent(&self) -> Map<String, Value> {
+            lock(&self.0).clone()
+        }
+        async fn save_agent(&self, _: &Map<String, Value>, after: &Map<String, Value>) -> Result<(), String> {
+            *lock(&self.0) = after.clone();
+            Ok(())
+        }
+        fn set_disabled_skills(&self, _: &[String]) {}
+    }
+    struct NoGit;
+    impl GitRunner for NoGit {
+        fn run(&self, _: &[String], _: std::time::Duration) -> Result<String, String> {
+            Err("git unused".to_owned())
+        }
+    }
+    struct NoSkillSettings;
+    impl SkillSettingsSource for NoSkillSettings {
+        fn current(&self) -> SkillSettings {
+            SkillSettings::default()
+        }
+    }
+    struct NoSecrets;
+    #[async_trait]
+    impl SecretOps for NoSecrets {
+        async fn save_gmail_app_password(&self, _: &str, _: &str) -> Result<(), mixdog_mcp::mcp_error_codes::McpFailure> {
+            Ok(())
+        }
+        async fn forget_gmail_app_password(&self, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+        async fn save_oauth_client_secret(&self, _: &str, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+        async fn clear_oauth(&self, _: &Value) -> Result<bool, String> {
+            Ok(false)
+        }
+        async fn read_secret(&self, _: &str) -> Result<Option<String>, String> {
+            Ok(None)
+        }
+        async fn write_secret(&self, _: &str, _: Option<&str>) -> Result<(), String> {
+            Ok(())
+        }
+        fn forget_account_health(&self, _: &str) {}
+        fn configured_servers(&self) -> Map<String, Value> {
+            Map::new()
+        }
+    }
+    struct NoToasts;
+    impl SessionToasts for NoToasts {
+        fn closed(&self) -> bool {
+            false
+        }
+        fn incarnation(&self, _: &str) -> Option<Arc<dyn Incarnation>> {
+            None
+        }
+    }
+
+    struct Surface {
+        cwd: PathBuf,
+        // Raw stored header fields (so a closed child keeps its parent's `mcpScopeId`, matching real `close.rs`).
+        headers: Mutex<HashMap<String, (bool, Option<String>)>>,
+    }
+    #[async_trait]
+    impl McpSurface for Surface {
+        async fn current_cwd(&self, _: Option<&str>) -> Result<PathBuf, String> {
+            Ok(self.cwd.clone())
+        }
+        async fn thread_scope(&self, thread: &str) -> Result<Option<String>, String> {
+            Ok(lock(&self.headers).get(thread).and_then(|(_, scope)| scope.clone()))
+        }
+        async fn thread_scope_state(&self, thread: &str) -> Result<ThreadScopeState, String> {
+            Ok(match lock(&self.headers).get(thread) {
+                None => ThreadScopeState::Missing,
+                Some((true, _)) => ThreadScopeState::Closed,
+                Some((false, scope)) => ThreadScopeState::Active(scope.clone()),
+            })
+        }
+        async fn adopt_thread_scope(&self, thread: &str, expected: Option<&str>, scope: &str) -> Result<Option<String>, String> {
+            let mut headers = lock(&self.headers);
+            match headers.get_mut(thread) {
+                None => Err(format!("thread \"{thread}\" was not found")),
+                Some((true, _)) => Err(format!("thread \"{thread}\" is closed")),
+                Some((false, current)) => {
+                    if current.as_deref() == expected {
+                        *current = Some(scope.to_owned());
+                    }
+                    Ok(current.clone())
+                }
+            }
+        }
+        async fn refresh_surface(&self) {}
+        async fn tool_names(&self) -> Result<Vec<String>, String> {
+            Ok(Vec::new())
+        }
+        fn open_browser(&self, _: &str) {}
+        fn announce_plugins(&self) {}
+        async fn flush_skills_save(&self) {}
+    }
+
+    /// Runtime adapter that can simulate an idle unload retiring `retire_on_prewarm` during `await_keychain_prewarm`.
+    struct HookedRuntime {
+        glue: Arc<McpGlue>,
+        retire_on_prewarm: Mutex<Option<String>>,
+    }
+    #[async_trait]
+    impl McpRuntime for HookedRuntime {
+        async fn scope_of_request(&self, thread: Option<&str>) -> Result<Option<String>, String> {
+            self.glue.scope_of_request(thread).await
+        }
+        async fn ensure_thread_scope(&self, thread: &str) -> Result<Option<String>, String> {
+            self.glue.ensure_thread_scope(thread).await
+        }
+        fn is_scope_open(&self, scope: &str) -> bool {
+            self.glue.is_scope_open(scope)
+        }
+        async fn catalog(&self) -> Catalog {
+            self.glue.catalog().await
+        }
+        async fn status(&self) -> Value {
+            self.glue.status().await
+        }
+        async fn server_config(&self, name: &str) -> Result<Value, mixdog_mcp::mcp_error_codes::McpFailure> {
+            self.glue.server_config(name).await
+        }
+        async fn plugins_status(&self) -> Value {
+            self.glue.plugins_status().await
+        }
+        async fn await_keychain_prewarm(&self) {
+            if let Some(owner) = lock(&self.retire_on_prewarm).take() {
+                self.glue.release_unloaded(&owner);
+            }
+            self.glue.await_keychain_prewarm().await;
+        }
+        async fn reload_full_config(&self) {
+            self.glue.reload_full_config().await
+        }
+        async fn oauth_state(&self, cfg: &Value) -> Option<OAuthState> {
+            self.glue.oauth_state(cfg).await
+        }
+        async fn begin_login(&self, name: &str, opts: &Value) -> Result<Value, mixdog_mcp::mcp_error_codes::McpFailure> {
+            self.glue.begin_login(name, opts).await
+        }
+        async fn login_status(&self, name: &str, opts: &Value) -> Result<Value, mixdog_mcp::mcp_error_codes::McpFailure> {
+            self.glue.login_status(name, opts).await
+        }
+        async fn cancel_login(&self, name: &str) -> Result<Value, mixdog_mcp::mcp_error_codes::McpFailure> {
+            self.glue.cancel_login(name).await
+        }
+        async fn complete_login(&self, name: &str, input: &str) -> Result<Value, mixdog_mcp::mcp_error_codes::McpFailure> {
+            self.glue.complete_login(name, input).await
+        }
+        async fn guard_sign_out(&self, name: &str) -> Box<dyn Send> {
+            self.glue.guard_sign_out(name).await
+        }
+        async fn clear_oauth(&self, cfg: &Value) -> Result<bool, String> {
+            self.glue.clear_oauth(cfg).await
+        }
+        fn forget_account_health(&self, name: &str) {
+            self.glue.forget_account_health(name)
+        }
+        async fn probe_auth(&self, probe: &Value) -> Result<Value, mixdog_mcp::mcp_error_codes::McpFailure> {
+            self.glue.probe_auth(probe).await
+        }
+        fn tools(&self) -> Vec<Value> {
+            self.glue.tools()
+        }
+    }
+
+    /// Host adapter that can simulate an idle unload retiring `retire_on_reconnect` mid-reconnect.
+    struct HookedHost {
+        inner: Arc<GlueHost>,
+        glue: Arc<McpGlue>,
+        retire_on_reconnect: Mutex<Option<String>>,
+        observed_status_after_retire: Mutex<Option<Value>>,
+        armed: AtomicBool,
+    }
+    #[async_trait]
+    impl ExtensionHost for HookedHost {
+        async fn reconcile_plugins_and_announce(&self) {
+            self.inner.reconcile_plugins_and_announce().await
+        }
+        async fn announce(&self, kind: &str) {
+            self.inner.announce(kind).await
+        }
+        async fn announce_without_invalidating(&self, kind: &str) {
+            self.inner.announce_without_invalidating(kind).await
+        }
+        async fn tool_names(&self) -> Result<Vec<String>, String> {
+            self.inner.tool_names().await
+        }
+        async fn reconnect_mcp_and_announce(&self, only: Option<&str>, enabled: bool, drop: &[String]) -> Value {
+            self.inner.reconnect_mcp_and_announce(only, enabled, drop).await
+        }
+        async fn reconnect_all_mcp_and_announce(&self) -> Value {
+            let owner = if self.armed.swap(false, Ordering::SeqCst) { lock(&self.retire_on_reconnect).take() } else { None };
+            if let Some(owner) = owner {
+                self.glue.release_unloaded(&owner);
+                let status = self.inner.reconnect_all_mcp_and_announce().await;
+                *lock(&self.observed_status_after_retire) = Some(status.clone());
+                return status;
+            }
+            self.inner.reconnect_all_mcp_and_announce().await
+        }
+        async fn schedule_mcp_toggle(&self, name: &str, enabled: bool) -> Value {
+            self.inner.schedule_mcp_toggle(name, enabled).await
+        }
+        async fn publish_mcp_changes(&self, changes: &[(String, bool)]) {
+            self.inner.publish_mcp_changes(changes).await
+        }
+        async fn announce_mcp_changes(&self, changes: &[(String, bool)]) {
+            self.inner.announce_mcp_changes(changes).await
+        }
+        async fn connect_configured_mcp(&self, name: &str, enabled: bool) -> Value {
+            self.inner.connect_configured_mcp(name, enabled).await
+        }
+        fn invalidate_skills(&self) {
+            self.inner.invalidate_skills()
+        }
+        async fn flush_skills_save(&self) {
+            self.inner.flush_skills_save().await
+        }
+        async fn current_cwd(&self, thread: Option<&str>) -> Result<PathBuf, String> {
+            self.inner.current_cwd(thread).await
+        }
+        async fn plugin_mcp_summary(&self, thread: Option<&str>) -> Result<Value, String> {
+            self.inner.plugin_mcp_summary(thread).await
+        }
+        async fn skills_status(&self, thread: Option<&str>) -> Value {
+            self.inner.skills_status(thread).await
+        }
+    }
+
+    let tokens = mixdog_rt::testing::tokens();
+    let io = McpIo { spawn: tokens.spawn_io, durability: tokens.durability_io, cpu: tokens.cpu_bulk };
+    let dir = tempfile::tempdir().unwrap();
+    let hub = McpHub::new(io, dir.path().join("artifacts"), OutputPolicy::default());
+    let agent = Arc::new(MemConfig(Mutex::new(json!({ "mcpServers": { "alpha": { "command": mock_bin() } } }).as_object().unwrap().clone())));
+    let surface = Arc::new(Surface {
+        cwd: dir.path().to_path_buf(),
+        headers: Mutex::new(HashMap::from([
+            ("t-prewarm".to_owned(), (false, Some("s-prewarm".to_owned()))),
+            ("t-mid".to_owned(), (false, Some("s-mid".to_owned()))),
+            ("t-parent".to_owned(), (false, Some("s-parent".to_owned()))),
+            // Closed child still carries its live parent's `mcpScopeId` (matches `close.rs`).
+            ("t-closed-child".to_owned(), (true, Some("s-parent".to_owned()))),
+        ])),
+    });
+    let env = OAuthEnv { store: Arc::new(MemoryStore::default()), plugin_data: dir.path().to_path_buf(), io: io.durability, installation: None };
+    let glue = McpGlue::new(GlueInputs {
+        hub: hub.clone(),
+        config: agent.clone(),
+        admin: Arc::new(PluginAdmin::new(dir.path().to_path_buf(), Arc::new(NoGit), Arc::new(|| {}))),
+        declarations: Arc::new(DeclarationCache::new()),
+        maintenance: tokens.maintenance_io,
+        oauth_env: env,
+        env: Env::default(),
+        surface: surface.clone(),
+        health: Arc::new(AccountHealth::default()),
+        login_feeds: Arc::new(LoginFeeds::new(Arc::new(MockScopedFeeds::new(MockLimits::default())))),
+    });
+    let skills_watch = SkillsWatch::new();
+    let skill_catalog = SkillCatalog::new(dir.path().to_path_buf(), tokens.maintenance_io, Arc::new(|_| Vec::new()), Arc::new(NoSkillSettings), &skills_watch);
+    let runtime = Arc::new(HookedRuntime { glue: glue.clone(), retire_on_prewarm: Mutex::new(None) });
+    let host = Arc::new(HookedHost {
+        inner: Arc::new(GlueHost::new(glue.clone(), skill_catalog)),
+        glue: glue.clone(),
+        retire_on_reconnect: Mutex::new(None),
+        observed_status_after_retire: Mutex::new(None),
+        armed: AtomicBool::new(false),
+    });
+    let service = McpService::new(
+        agent,
+        host.clone(),
+        runtime.clone(),
+        Arc::new(McpServerSecrets::new(Arc::new(NoSecrets), Env::default())),
+        Path::new("/home/user").to_path_buf(),
+        Arc::new(NoToasts),
+    );
+    let call = |method: &'static str, params: Value| {
+        let service = &service;
+        async move {
+            match service.call(CoreRequest { method: Method(method), params, op: None, ctx: CallContext::internal("test") }).await {
+                Ok(Reply::Value(value)) => Ok(value),
+                Ok(_) => panic!("expected Reply::Value"),
+                Err(CoreError::DomainError { message: Some(msg), .. }) => Err(msg.to_string()),
+                Err(other) => panic!("unexpected error: {other:?}"),
+            }
+        }
+    };
+
+    // Finding 3 (part 1): scope retired during `await_keychain_prewarm` is rotated AFTER prewarm and connects cleanly.
+    glue.open("s-prewarm", "t-prewarm", dir.path()).await.unwrap();
+    *lock(&runtime.retire_on_prewarm) = Some("t-prewarm".to_owned());
+    let prewarm_ok = call("mcp/reconnectMcp", json!({ "threadId": "t-prewarm" })).await.unwrap();
+    assert_eq!(prewarm_ok["scopeOpen"], json!(true));
+    assert_eq!(prewarm_ok["connectedCount"], json!(1));
+    assert_ne!(surface.thread_scope("t-prewarm").await.unwrap().as_deref(), Some("s-prewarm"));
+
+    // Finding 3 (part 2): scope retired during the reconnect fan-out reports `scopeOpen: false` in status
+    // and fails the reconnect with an explicit error rather than silently returning `scopeOpen: true`, 0 servers.
+    glue.open("s-mid", "t-mid", dir.path()).await.unwrap();
+    *lock(&host.retire_on_reconnect) = Some("t-mid".to_owned());
+    host.armed.store(true, Ordering::SeqCst);
+    let mid_err = call("mcp/reconnectMcp", json!({ "threadId": "t-mid" })).await.unwrap_err();
+    assert!(mid_err.contains("closed during reconnect"), "unexpected mid-retire error: {mid_err}");
+    let observed = lock(&host.observed_status_after_retire).clone().expect("status captured after retirement");
+    assert_eq!(observed["scopeOpen"], json!(false), "status must check live openness, not stale request_scope: {observed}");
+
+    // Finding 4: closed child carrying its live parent's open `mcpScopeId` must be refused as closed.
+    glue.open("s-parent", "t-parent", dir.path()).await.unwrap();
+    let child_err = call("mcp/reconnectMcp", json!({ "threadId": "t-closed-child" })).await.unwrap_err();
+    assert!(child_err.contains("closed"), "closed child must be refused even when parent scope is open: {child_err}");
+
+    glue.release("t-prewarm");
+    glue.release("t-mid");
+    glue.release("t-parent");
+    hub.close_all().await;
+}
+
+/// Defect caught: `mcp/mcpStatus` reporting `"disconnected"` instead of `"pending"` while an
+/// enabled server's first connect is still running on an open scope, or reporting `"pending"` after
+/// the scope is closed.
+#[tokio::test(flavor = "multi_thread")]
+async fn mcp_status_reports_pending_while_first_connect_runs_and_disconnected_when_closed() {
+    use mixdog_core_api::CoreRequest;
+    use mixdog_core_api::DomainService;
+    use mixdog_core_api::Reply;
+    use mixdog_core_api::call::CallContext;
+    use mixdog_core_api::feed_publisher::LoginFeeds;
+    use mixdog_core_api::ids::Method;
+    use mixdog_core_api::mock::MockLimits;
+    use mixdog_core_api::mock::MockScopedFeeds;
+    use mixdog_mcp::config::Env;
+    use mixdog_mcp::connector_accounts::AccountHealth;
+    use mixdog_mcp::declaration_cache::DeclarationCache;
+    use mixdog_mcp::extension_service::ExtensionConfig;
+    use mixdog_mcp::mcp_glue::GlueHost;
+    use mixdog_mcp::mcp_glue::GlueInputs;
+    use mixdog_mcp::mcp_glue::McpGlue;
+    use mixdog_mcp::mcp_glue::McpScopes;
+    use mixdog_mcp::mcp_glue::McpSurface;
+    use mixdog_mcp::mcp_glue::ThreadScopeState;
+    use mixdog_mcp::mcp_secrets::McpServerSecrets;
+    use mixdog_mcp::mcp_secrets::SecretOps;
+    use mixdog_mcp::mcp_service::Incarnation;
+    use mixdog_mcp::mcp_service::McpService;
+    use mixdog_mcp::mcp_service::SessionToasts;
+    use mixdog_mcp::oauth::MemoryStore;
+    use mixdog_mcp::oauth::OAuthEnv;
+    use mixdog_mcp::plugin_admin::GitRunner;
+    use mixdog_mcp::plugin_admin::PluginAdmin;
+    use mixdog_mcp::skill_catalog::SkillCatalog;
+    use mixdog_mcp::skill_catalog::SkillSettings;
+    use mixdog_mcp::skill_catalog::SkillSettingsSource;
+    use mixdog_mcp::skills_watch::SkillsWatch;
+    use serde_json::Map;
+    use serde_json::Value;
+    use std::path::Path;
+    use tokio::net::TcpListener;
+    use tokio::sync::Notify;
+
+    struct MemConfig(Mutex<Map<String, Value>>);
+    #[async_trait]
+    impl ExtensionConfig for MemConfig {
+        fn agent(&self) -> Map<String, Value> {
+            lock(&self.0).clone()
+        }
+        async fn save_agent(&self, _: &Map<String, Value>, after: &Map<String, Value>) -> Result<(), String> {
+            *lock(&self.0) = after.clone();
+            Ok(())
+        }
+        fn set_disabled_skills(&self, _: &[String]) {}
+    }
+
+    struct NoGit;
+    impl GitRunner for NoGit {
+        fn run(&self, _: &[String], _: std::time::Duration) -> Result<String, String> {
+            Err("git unused".to_owned())
+        }
+    }
+
+    struct NoSkillSettings;
+    impl SkillSettingsSource for NoSkillSettings {
+        fn current(&self) -> SkillSettings {
+            SkillSettings::default()
+        }
+    }
+
+    struct NoSecrets;
+    #[async_trait]
+    impl SecretOps for NoSecrets {
+        async fn save_gmail_app_password(&self, _: &str, _: &str) -> Result<(), mixdog_mcp::mcp_error_codes::McpFailure> {
+            Ok(())
+        }
+        async fn forget_gmail_app_password(&self, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+        async fn save_oauth_client_secret(&self, _: &str, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+        async fn clear_oauth(&self, _: &Value) -> Result<bool, String> {
+            Ok(false)
+        }
+        async fn read_secret(&self, _: &str) -> Result<Option<String>, String> {
+            Ok(None)
+        }
+        async fn write_secret(&self, _: &str, _: Option<&str>) -> Result<(), String> {
+            Ok(())
+        }
+        fn forget_account_health(&self, _: &str) {}
+        fn configured_servers(&self) -> Map<String, Value> {
+            Map::new()
+        }
+    }
+
+    struct NoToasts;
+    impl SessionToasts for NoToasts {
+        fn closed(&self) -> bool {
+            false
+        }
+        fn incarnation(&self, _: &str) -> Option<Arc<dyn Incarnation>> {
+            None
+        }
+    }
+
+    struct OneThreadSurface {
+        cwd: PathBuf,
+        scope: String,
+    }
+    #[async_trait]
+    impl McpSurface for OneThreadSurface {
+        async fn current_cwd(&self, _: Option<&str>) -> Result<PathBuf, String> {
+            Ok(self.cwd.clone())
+        }
+        async fn thread_scope(&self, thread: &str) -> Result<Option<String>, String> {
+            Ok((thread == "t-connecting").then(|| self.scope.clone()))
+        }
+        async fn thread_scope_state(&self, thread: &str) -> Result<ThreadScopeState, String> {
+            Ok(if thread == "t-connecting" { ThreadScopeState::Active(Some(self.scope.clone())) } else { ThreadScopeState::Missing })
+        }
+        async fn adopt_thread_scope(&self, _: &str, _: Option<&str>, scope: &str) -> Result<Option<String>, String> {
+            Ok(Some(scope.to_owned()))
+        }
+        async fn refresh_surface(&self) {}
+        async fn tool_names(&self) -> Result<Vec<String>, String> {
+            Ok(Vec::new())
+        }
+        fn open_browser(&self, _: &str) {}
+        fn announce_plugins(&self) {}
+        async fn flush_skills_save(&self) {}
+    }
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let stuck_url = format!("http://{}/mcp", listener.local_addr().unwrap());
+    let accepted = Arc::new(Notify::new());
+    let accepted_task = accepted.clone();
+    let server_task = tokio::spawn(async move {
+        let mut held = Vec::new();
+        while let Ok((stream, _)) = listener.accept().await {
+            held.push(stream);
+            accepted_task.notify_waiters();
+        }
+    });
+
+    let tokens = mixdog_rt::testing::tokens();
+    let io = McpIo { spawn: tokens.spawn_io, durability: tokens.durability_io, cpu: tokens.cpu_bulk };
+    let dir = tempfile::tempdir().unwrap();
+    let hub = McpHub::new(io, dir.path().join("artifacts"), OutputPolicy::default());
+    let agent = Arc::new(MemConfig(Mutex::new(
+        json!({
+            "mcpServers": {
+                "stuck": { "type": "http", "url": stuck_url },
+                "off": { "type": "http", "url": "http://127.0.0.1:1/mcp", "enabled": false }
+            }
+        })
+        .as_object()
+        .unwrap()
+        .clone(),
+    )));
+    let surface = Arc::new(OneThreadSurface { cwd: dir.path().to_path_buf(), scope: "s-connecting".to_owned() });
+    let env = OAuthEnv { store: Arc::new(MemoryStore::default()), plugin_data: dir.path().to_path_buf(), io: io.durability, installation: None };
+    let glue = McpGlue::new(GlueInputs {
+        hub: hub.clone(),
+        config: agent.clone(),
+        admin: Arc::new(PluginAdmin::new(dir.path().to_path_buf(), Arc::new(NoGit), Arc::new(|| {}))),
+        declarations: Arc::new(DeclarationCache::new()),
+        maintenance: tokens.maintenance_io,
+        oauth_env: env,
+        env: Env::default(),
+        surface: surface.clone(),
+        health: Arc::new(AccountHealth::default()),
+        login_feeds: Arc::new(LoginFeeds::new(Arc::new(MockScopedFeeds::new(MockLimits::default())))),
+    });
+    let skills_watch = SkillsWatch::new();
+    let skill_catalog = SkillCatalog::new(dir.path().to_path_buf(), tokens.maintenance_io, Arc::new(|_| Vec::new()), Arc::new(NoSkillSettings), &skills_watch);
+    let service = McpService::new(
+        agent,
+        Arc::new(GlueHost::new(glue.clone(), skill_catalog)),
+        glue.clone(),
+        Arc::new(McpServerSecrets::new(Arc::new(NoSecrets), Env::default())),
+        Path::new("/home/user").to_path_buf(),
+        Arc::new(NoToasts),
+    );
+
+    let accepted_wait = accepted.notified();
+    glue.start("s-connecting", "t-connecting", dir.path()).unwrap();
+    tokio::time::timeout(BARRIER, accepted_wait).await.expect("stuck server accepted connect");
+
+    let Reply::Value(connecting_status) = service
+        .call(CoreRequest { method: Method("mcp/mcpStatus"), params: json!({ "threadId": "t-connecting" }), op: None, ctx: CallContext::internal("test") })
+        .await
+        .unwrap()
+    else {
+        panic!("expected Reply::Value");
+    };
+    let status_of = |status: &Value, name: &str| status["servers"].as_array().unwrap().iter().find(|row| row["name"] == name).unwrap()["status"].clone();
+    assert_eq!(connecting_status["scopeOpen"], json!(true));
+    assert_eq!(status_of(&connecting_status, "stuck"), json!("pending"));
+    assert_eq!(status_of(&connecting_status, "off"), json!("disabled"));
+
+    glue.release("t-connecting");
+    let Reply::Value(closed_status) = service
+        .call(CoreRequest { method: Method("mcp/mcpStatus"), params: json!({ "threadId": "t-connecting" }), op: None, ctx: CallContext::internal("test") })
+        .await
+        .unwrap()
+    else {
+        panic!("expected Reply::Value");
+    };
+    assert_eq!(closed_status["scopeOpen"], json!(false));
+    assert_eq!(status_of(&closed_status, "stuck"), json!("disconnected"));
+
+    hub.close_all().await;
+    server_task.abort();
 }

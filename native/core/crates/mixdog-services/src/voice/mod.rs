@@ -24,7 +24,7 @@ mod whisper_test_support;
 
 pub use cleanup::clean_transcript;
 pub use installer::{InstallerParts, ManagedVoiceInstaller, VariantEnv, detect_variant_env, release_held_locks};
-pub use pipeline::{AudioTools, ServerContract, VoiceError, VoicePipeline, VoiceSettings, VoiceSettingsSource, WhisperEngine};
+pub use pipeline::{AudioTools, ServerContract, VoiceError, VoiceErrorCode, VoicePipeline, VoiceSettings, VoiceSettingsSource, WhisperEngine};
 pub use prompt::{PromptContext, build_prompt_hint};
 pub use runtime::{RuntimeManifest, VoiceRuntime, resolve_voice_runtime, voice_runtime_info};
 pub use service::{ProgressHints, SessionPromptSource, VoiceService};

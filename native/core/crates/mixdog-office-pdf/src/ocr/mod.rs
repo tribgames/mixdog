@@ -56,7 +56,7 @@ pub struct OcrContext {
     pub lanes: LaneTokens,
     /// The fonts the repainted page numbers of a render are set with.
     pub registry: Arc<Registry>,
-    /// Hears of each image the render writes beside the PDF.
+    /// What the page render reports its writes to; OCR renders in memory, so it hears of none.
     pub note: Arc<dyn WriteNote>,
     pub engines: Arc<OcrEngines>,
     /// The data folder (`MIXDOG_DATA_DIR`): the program, its languages and a page's files live under `office/ocr`.
@@ -266,14 +266,15 @@ struct Call<'a> {
 }
 
 impl Call<'_> {
-    /// Renders and recognises one page; the rendered image path is recorded on `temporary` for cleanup.
-    async fn recognize_page(&self, page_number: usize, temporary: &mut Vec<PathBuf>) -> Result<RecognizedPage, AnalysisError> {
+    /// Renders one page in memory (nothing lands beside the PDF) and recognises it.
+    async fn recognize_page(&self, page_number: usize) -> Result<RecognizedPage, AnalysisError> {
         let width = to_number_of(self.operation.get("maxWidth"));
         let width = if width.is_nan() || width == 0.0 { DEFAULT_MAX_WIDTH } else { width };
         let options = RenderPagesOptions {
             pages: Some(vec![page_number as f64]),
             max_width: js_max(1200.0, js_min(3200.0, width)),
             cancel: self.cancel.clone(),
+            write_images: false,
             ..RenderPagesOptions::default()
         };
         let context = self.context;
@@ -281,13 +282,13 @@ impl Call<'_> {
         let Some(RenderedImage::Page(image)) = rendered.images.into_iter().next() else {
             return Err(AnalysisError::plain("PDF render returned no page image"));
         };
-        temporary.push(PathBuf::from(&image.path));
-        let recognized = self.engine.recognize(Image::Path(PathBuf::from(&image.path)), true, self.cancel.as_ref()).await.map_err(ocr_error)?;
+        let (image_width, image_height) = (image.width, image.height);
+        let recognized = self.engine.recognize(Image::Bytes(image.png), true, self.cancel.as_ref()).await.map_err(ocr_error)?;
         let lines = ocr_text_lines(&recognized.tsv, &recognized.text);
-        Ok(RecognizedPage { page_number, image_width: f64::from(image.width), image_height: f64::from(image.height), lines, text: recognized.text })
+        Ok(RecognizedPage { page_number, image_width: f64::from(image_width), image_height: f64::from(image_height), lines, text: recognized.text })
     }
 
-    async fn recognize_and_place(&self, document: &mut PdfDocument, pages: &[usize], temporary: &mut Vec<PathBuf>) -> Result<Value, AnalysisError> {
+    async fn recognize_and_place(&self, document: &mut PdfDocument, pages: &[usize]) -> Result<Value, AnalysisError> {
         let mut text = String::new();
         let mut recognized_pages = Vec::new();
         // Recognise every page first so one font can be chosen for all the text it produced.
@@ -295,7 +296,7 @@ impl Call<'_> {
             if is_cancelled(self.cancel) {
                 return Err(AnalysisError::plain(CANCELLED));
             }
-            let recognized = self.recognize_page(*page_number, temporary).await?;
+            let recognized = self.recognize_page(*page_number).await?;
             if !text.is_empty() {
                 text.push_str("\n\n");
             }
@@ -347,16 +348,8 @@ pub async fn ocr_pdf(context: &OcrContext, path: &Path, operation: &Value, cance
     let pages = selected_pages(document.page_count() as i64, named.as_deref())?;
     let languages = language_set(operation.get("languages"));
     let engine = open_engine(context, &languages, &cancel).await?;
-    let mut temporary = Vec::new();
     let call = Call { context, engine: &engine, path, operation, languages: &languages, cancel: &cancel };
-    let result = call.recognize_and_place(&mut document, &pages, &mut temporary).await;
+    let result = call.recognize_and_place(&mut document, &pages).await;
     engine.release();
-    let cleanup = CancellationToken::new();
-    let _ = lane_job(context.lanes.durability_io, &cleanup, move |lane| {
-        for image in &temporary {
-            let _ = mixdog_fsio::remove_file(lane, image);
-        }
-    })
-    .await;
     result
 }

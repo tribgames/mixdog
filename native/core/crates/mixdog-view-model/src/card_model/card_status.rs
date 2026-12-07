@@ -67,19 +67,26 @@ pub fn derive_card_status(base: &CardBase, surface: &CardSurface, display: &Disp
         _ => String::new(),
     };
     let background_metadata_header_failure = if display.has_display_result { String::new() } else { metadata_failure };
-    let agent_header_failure =
-        if !base.pending && is_agent_tool(normalized_name) && base.is_error && truthy(field(parsed_args, "error")) && !display.has_display_result {
-            background_task_failure_status_label(field(parsed_args, "status"), field(parsed_args, "error"), "agent", None)
-        } else {
-            String::new()
-        };
-    let agent_completion_detail = if !base.pending && is_agent_tool(normalized_name) && agent_header_failure.is_empty() {
+    let raw_envelope_status = result_envelope_status(&display.displayed_result_text);
+    let is_outcome_unknown = raw_envelope_status == "outcome-unknown";
+    let agent_header_failure = if !base.pending
+        && !is_outcome_unknown
+        && is_agent_tool(normalized_name)
+        && base.is_error
+        && truthy(field(parsed_args, "error"))
+        && !display.has_display_result
+    {
+        background_task_failure_status_label(field(parsed_args, "status"), field(parsed_args, "error"), "agent", None)
+    } else {
+        String::new()
+    };
+    let agent_completion_detail = if !base.pending && !is_outcome_unknown && is_agent_tool(normalized_name) && agent_header_failure.is_empty() {
         agent_terminal_detail(field(parsed_args, "status"), base.is_error, &base.elapsed, field(parsed_args, "error"))
     } else {
         String::new()
     };
     let git_status = if normalized_name == "git" { git_terminal_status(&display.displayed_result_text) } else { "" };
-    let call_failed = !base.pending && (base.is_error || base.failed_count > 0.0);
+    let call_failed = !base.pending && !is_outcome_unknown && (base.is_error || base.failed_count > 0.0);
     // A reported "completed" never outranks a failed call; every other reported outcome (cancelled, denied, failed) still
     // describes the call.
     let reported = |value: &str| {
@@ -87,9 +94,11 @@ pub fn derive_card_status(base: &CardBase, surface: &CardSurface, display: &Disp
         if call_failed && status == "completed" { "" } else { status }
     };
     let failed_or_completed = if call_failed { "failed" } else { "completed" };
-    let envelope_status = if ENVELOPE_STATUS_TOOLS.contains(&normalized_name.as_str()) { result_envelope_status(&display.displayed_result_text) } else { "" };
+    let envelope_status = if ENVELOPE_STATUS_TOOLS.contains(&normalized_name.as_str()) { raw_envelope_status } else { "" };
     let terminal_status = if base.pending {
         "running"
+    } else if is_outcome_unknown {
+        "outcome-unknown"
     } else {
         let candidates = [
             shell_status,
@@ -186,5 +195,15 @@ mod tests {
         assert!(!failed.agent_header_failure.is_empty());
         assert_eq!(failed.header_failure_text, failed.agent_header_failure);
         assert!(failed.agent_completion_detail.is_empty());
+    }
+
+    #[test]
+    fn outcome_unknown_envelope_sets_terminal_status_for_every_tool() {
+        let body = "[status: outcome-unknown]\nNo result was saved before the restart. Changes may already have taken effect.";
+        for tool in ["shell", "bash", "read", "write", "edit", "apply_patch", "grep", "git", "media", "agent", "task", "skill", "custom"] {
+            let status = status_of(tool, json!({}), json!({ "result": body, "isError": true, "errorCount": 1 }));
+            assert_eq!(status.terminal_status, "outcome-unknown", "{tool}");
+            assert!(!status.call_failed, "{tool}");
+        }
     }
 }

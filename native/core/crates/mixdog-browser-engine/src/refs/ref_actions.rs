@@ -9,19 +9,19 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use mixdog_app_protocol::v2::browser_engine::BrowserHitGuard;
-use mixdog_app_protocol::v2::browser_engine::BrowserInputOutcome;
-use mixdog_app_protocol::v2::browser_engine::BrowserInsertTextStep;
-use mixdog_app_protocol::v2::browser_engine::BrowserPointerButton;
-use mixdog_app_protocol::v2::browser_engine::BrowserPointerKind;
-use mixdog_app_protocol::v2::browser_engine::BrowserPointerStep;
-use mixdog_app_protocol::v2::browser_engine::BrowserPressStep;
-use mixdog_app_protocol::v2::browser_engine::BrowserTypeStep;
-use mixdog_app_protocol::v2::browser_engine::HostBrowserInputBatchParams;
-use mixdog_app_protocol::v2::browser_engine::HostBrowserSnapshotParams;
-use mixdog_app_protocol::v2::browser_engine::HostBrowserSnapshotResult;
-use mixdog_app_protocol::v2::browser_engine::InputStep;
-use mixdog_app_protocol::v2::browser_engine::Precondition;
+use mixdog_app_protocol_host::v2::browser_engine::BrowserHitGuard;
+use mixdog_app_protocol_host::v2::browser_engine::BrowserInputOutcome;
+use mixdog_app_protocol_host::v2::browser_engine::BrowserInsertTextStep;
+use mixdog_app_protocol_host::v2::browser_engine::BrowserPointerButton;
+use mixdog_app_protocol_host::v2::browser_engine::BrowserPointerKind;
+use mixdog_app_protocol_host::v2::browser_engine::BrowserPointerStep;
+use mixdog_app_protocol_host::v2::browser_engine::BrowserPressStep;
+use mixdog_app_protocol_host::v2::browser_engine::BrowserTypeStep;
+use mixdog_app_protocol_host::v2::browser_engine::HostBrowserInputBatchParams;
+use mixdog_app_protocol_host::v2::browser_engine::HostBrowserSnapshotParams;
+use mixdog_app_protocol_host::v2::browser_engine::HostBrowserSnapshotResult;
+use mixdog_app_protocol_host::v2::browser_engine::InputStep;
+use mixdog_app_protocol_host::v2::browser_engine::Precondition;
 use mixdog_rt::CancelView;
 use serde_json::Value;
 
@@ -192,7 +192,7 @@ pub(crate) mod tests {
             format_snapshot: Arc::new(|_: &HostBrowserSnapshotResult| "fresh snapshot".to_string()),
             snapshot_params: HostBrowserSnapshotParams {
                 page_id: "p1".into(),
-                mode: mixdog_app_protocol::v2::browser_engine::BrowserSnapshotMode::Full,
+                mode: mixdog_app_protocol_host::v2::browser_engine::BrowserSnapshotMode::Full,
                 query: None,
                 max_elements: Some(crate::limits::SNAPSHOT_MAX_ELEMENTS as u32),
                 text_chars: Some(crate::limits::SNAPSHOT_TEXT_CHARS as u32),

@@ -418,6 +418,7 @@ pub fn provider_display_rank(provider: &str) -> f64 {
         "gemini" | "gemini-api" => 60.0,
         "xai" | "xai-api" => 70.0,
         "deepseek" | "deepseek-api" => 90.0,
+        "stepfun" => 95.0,
         "mixdog-local" => 100.0,
         "openrouter" => 950.0,
         _ => 900.0,

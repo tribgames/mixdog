@@ -14,8 +14,8 @@ use std::sync::MutexGuard;
 use std::task::Poll;
 use std::task::Waker;
 
-use mixdog_app_protocol::v2::browser_engine::HostBrowserEventsParams;
-use mixdog_app_protocol::v2::browser_engine::PageFacts;
+use mixdog_app_protocol_host::v2::browser_engine::HostBrowserEventsParams;
+use mixdog_app_protocol_host::v2::browser_engine::PageFacts;
 use mixdog_rt::CancelSource;
 use mixdog_rt::CancellationToken;
 

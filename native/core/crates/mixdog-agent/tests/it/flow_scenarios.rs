@@ -779,6 +779,7 @@ pub(crate) fn rig(scenario: &Value, host: Option<&Value>) -> Rig {
         errors: Arc::new(PlainErrorText),
         default_cwd: "/default".into(),
         mcp_scope_id: None,
+        isolation: None,
     });
     let (spawn, send, runtime) = (assembled.spawn, assembled.send, assembled.runtime);
     Rig { shared, spawn, send, runtime }
@@ -804,8 +805,9 @@ impl CallerScopes for NoScopes {
 struct DeliveredTo(Log);
 #[async_trait]
 impl TaskNotifier for DeliveredTo {
-    async fn finished(&self, owner: &ThreadId, _surface: &str, _task_id: &str, _status: &str, notification: String) {
+    async fn finished(&self, owner: &ThreadId, _surface: &str, _task_id: &str, _status: &str, notification: String) -> bool {
         log(&self.0, json!({ "session": owner.as_str(), "text": notification }));
+        true
     }
 }
 
@@ -937,11 +939,13 @@ impl Sessions for RecordedCloses {
 struct HopsSeen(Mutex<Vec<(String, u32)>>);
 #[async_trait]
 impl TaskNotifier for HopsSeen {
-    async fn finished(&self, _: &ThreadId, _: &str, task_id: &str, _: &str, _: String) {
+    async fn finished(&self, _: &ThreadId, _: &str, task_id: &str, _: &str, _: String) -> bool {
         lock(&self.0).push((task_id.to_owned(), 0));
+        true
     }
-    async fn finished_at_hop(&self, _: &ThreadId, _: &str, task_id: &str, _: &str, _: String, hop: u32) {
+    async fn finished_at_hop(&self, _: &ThreadId, _: &str, task_id: &str, _: &str, _: String, hop: u32) -> bool {
         lock(&self.0).push((task_id.to_owned(), hop));
+        true
     }
 }
 
@@ -976,7 +980,8 @@ pub(crate) async fn execute_with_parts(rig: &Rig, args: Value) {
     use mixdog_tools::orch::agent::{AgentPort, AgentRequest};
     use tokio_util::sync::CancellationToken;
     let (thread, call, cwd, cancel) = (ThreadId::from("lead"), ToolCallId::from("call"), AbsPath::new(std::env::temp_dir()).unwrap(), CancellationToken::new());
-    let request = AgentRequest { thread: &thread, call: &call, args, attachment_parts: resolved_parts(), cwd: &cwd, cancel: &cancel };
+    let request =
+        AgentRequest { thread: &thread, turn: None, call: &call, parent_task_id: None, args, attachment_parts: resolved_parts(), cwd: &cwd, cancel: &cancel };
     rig.runtime.execute(request).await.expect("the agent port answers");
     settle().await;
     settle().await;
@@ -1278,12 +1283,12 @@ async fn a_spawn_runs_the_worker_on_its_agents_route_and_tells_the_caller_when_i
     let (scenario, host) = spawn_world("done");
     let rig = rig(&scenario, Some(&host));
     let context = caller_context();
-    let job = rig.spawn.start_deferred_spawn_job(&scenario["args"], "/work", &context, &context, SpawnOptions { respawned: false }).await.expect("started");
+    let job = rig.spawn.start_deferred_spawn_job(&scenario["args"], "/work", &context, &context, SpawnOptions::default()).await.expect("started");
     let task = rig.shared.board.get(job.task_id(), &Scope::default()).unwrap();
     let meta = public_meta(&task.meta, None);
     assert_eq!(
         meta,
-        json!({ "tag": "scout", "agent": "worker", "preset": "agent-worker", "provider": "openai", "model": "gpt-5", "effort": "medium", "effortAuto": true })
+        json!({ "tag": "scout", "agent": "worker", "preset": "agent-worker", "provider": "openai", "model": "gpt-5", "effort": "medium", "effortAuto": false })
     );
     settle().await;
     settle().await;
@@ -1517,4 +1522,1014 @@ async fn waking_a_worker_after_a_failed_task_links_prior_failed_task_in_notice()
             .any(|n| n["text"].as_str().is_some_and(|t| t.contains("auto-resumed after failed task task_prior_fail") && t.contains("recovered output"))),
         "{notices:?}"
     );
+}
+
+/// Multi-turn isolated work, same-tag reuse, close-without-integrate, same-tag respawn into the
+/// kept copy, and exact-task integration driven through the real assembled `AgentRuntime`,
+/// `SpawnFlowImpl`, `SendFlowImpl`, `JobBoard`, and `WorkerTurns`.
+#[tokio::test(start_paused = true)]
+async fn isolated_worker_multiturn_tag_reuse_and_kept_copy_continuation_through_real_dispatch() {
+    use mixdog_agent::agent_tool::isolation::IsolatedWorkerInfo;
+    use mixdog_agent::agent_tool::isolation::IsolationFailure;
+    use mixdog_agent::agent_tool::isolation::IsolationPort;
+    use mixdog_agent::agent_tool::scope::Caller;
+    use mixdog_agent::agent_tool::scope::Owner;
+    use mixdog_tools::orch::agent::IntegrateView;
+    use tokio_util::sync::CancellationToken;
+
+    backend();
+
+    struct DispatchState {
+        next_session: std::sync::atomic::AtomicUsize,
+        live: Mutex<HashMap<String, Value>>,
+        tags: Mutex<HashMap<String, String>>,
+        released: Mutex<std::collections::HashSet<String>>,
+        turns_asked: Mutex<Vec<(String, String, String)>>,
+        created_copies: Mutex<Vec<String>>,
+        copies: Mutex<Vec<IsolatedWorkerInfo>>,
+        integrated: Mutex<Vec<String>>,
+        cleaned_builds: Mutex<Vec<String>>,
+        config: Obj,
+    }
+
+    struct StatefulReg(Arc<DispatchState>);
+    #[async_trait]
+    impl Registry for StatefulReg {
+        async fn resolve_tombstone_owners(&self) {}
+        async fn refresh_tags_from_sessions(&self, _: bool, _: &Scope) -> Result<(), String> {
+            Ok(())
+        }
+        async fn resolve_tag(&self, tag: &str, _: &Scope, _: ResolveOptions) -> Result<Option<String>, String> {
+            let sid = lock(&self.0.tags).get(tag).cloned();
+            if sid.as_deref().is_some_and(|id| lock(&self.0.released).contains(id)) {
+                return Ok(None);
+            }
+            Ok(sid)
+        }
+        fn tag_session(&self, tag: &str) -> Option<String> {
+            lock(&self.0.tags).get(tag).cloned()
+        }
+        async fn live_session(&self, id: &str) -> Option<SessionFacts> {
+            if lock(&self.0.released).contains(id) {
+                return None;
+            }
+            let s_val = lock(&self.0.live).get(id)?.clone();
+            Some(SessionFacts {
+                id: id.to_owned(),
+                agent: s(&s_val, "agent"),
+                cwd: s(&s_val, "cwd"),
+                owner: Owner { parent_session_id: "lead".into(), owner_session_id: "lead".into(), client_host_pid: Some(4242) },
+                ..SessionFacts::default()
+            })
+        }
+        fn has_tag_agent(&self, tag: &str) -> bool {
+            lock(&self.0.tags).contains_key(tag)
+        }
+        async fn tag_for_session(&self, id: &str) -> Option<String> {
+            lock(&self.0.tags).iter().find(|(_, sid)| sid.as_str() == id).map(|(t, _)| t.clone())
+        }
+        fn unbind_tag(&self, tag: &str) {
+            lock(&self.0.tags).remove(tag);
+        }
+        async fn bind_tag(&self, tag: &str, session: &SessionFacts, _: &str) {
+            lock(&self.0.tags).insert(tag.to_owned(), session.id.clone());
+        }
+        fn forget_terminal_session(&self, _: Option<&str>, _: &str) {}
+        fn remove_worker_row(&self, _: &str) {}
+        fn release_closed_at(
+            &self,
+            _: &Scope,
+            tag: Option<&str>,
+            root: &str,
+            descendants: &[String],
+            _: Option<&HashMap<String, Option<TurnMark>>>,
+        ) -> Released {
+            lock(&self.0.released).insert(root.to_owned());
+            if let Some(t) = tag
+                && lock(&self.0.tags).get(t).map(String::as_str) == Some(root)
+            {
+                lock(&self.0.tags).remove(t);
+            }
+            let releases = std::iter::once(root.to_owned())
+                .chain(descendants.iter().cloned())
+                .map(|id| Release::answered(id.clone(), tag.filter(|_| id == root).map(str::to_owned), None, ReleaseOutcome::Stored))
+                .collect();
+            Released { releases, spared: Vec::new() }
+        }
+        fn mark_released(&self, ids: &[String]) {
+            lock(&self.0.released).extend(ids.iter().cloned());
+        }
+        fn read_worker_rows(&self, _: &Scope) -> Result<Vec<TagRecord>, String> {
+            Ok(Vec::new())
+        }
+        fn read_all_tag_tombstones(&self) -> Vec<TagRecord> {
+            Vec::new()
+        }
+        fn tag_tombstone_for_tag(&self, _: &str, _: &Scope) -> Option<TagRecord> {
+            None
+        }
+        fn consume_tag_tombstone(&self, _: &TagRecord) {}
+        async fn last_tag_session(&self, _: &str, _: &Scope) -> Option<TagRecord> {
+            None
+        }
+        async fn resumable_tag_session(&self, _: &str, _: &str, _: &Scope) -> Result<Option<Resumable>, String> {
+            Ok(None)
+        }
+    }
+
+    struct StatefulSessions(Arc<DispatchState>);
+    #[async_trait]
+    impl Sessions for StatefulSessions {
+        async fn rehydrate_agent_sessions(&self) -> bool {
+            false
+        }
+        async fn read_session_handoff(&self, _: &str) -> Option<String> {
+            None
+        }
+        async fn close_session(&self, id: &str, _: &str, _: CloseOptions) -> bool {
+            lock(&self.0.released).insert(id.to_owned());
+            true
+        }
+        async fn close_turn(&self, _: &str, _: &str, _: &str) -> bool {
+            false
+        }
+        async fn descendant_session_ids(&self, _: &str) -> Result<Vec<String>, String> {
+            Ok(Vec::new())
+        }
+        fn clear_statusline_route(&self, _: &str) {}
+        async fn hide_sessions(&self, _: &[Hide]) -> Vec<mixdog_tools::orch::agent::HideFailed> {
+            Vec::new()
+        }
+        async fn reveal_session(&self, _: &str) {}
+        async fn is_hidden(&self, _: &str) -> bool {
+            false
+        }
+    }
+
+    struct StatefulTurnSessions(Arc<DispatchState>);
+    #[async_trait]
+    impl TurnSessions for StatefulTurnSessions {
+        async fn message_count(&self, _: &str) -> usize {
+            0
+        }
+        async fn assistant_texts(&self, _: &str, _: usize) -> Vec<AssistantText> {
+            Vec::new()
+        }
+        fn not_done_report(&self, _: &str) -> String {
+            String::new()
+        }
+        async fn run_turn(&self, request: TurnRequest) -> Result<TurnResult, TurnError> {
+            let text = request.prompt.clone();
+            lock(&self.0.turns_asked).push((request.session_id.clone(), request.cwd.clone(), text.clone()));
+            Ok(TurnResult { content: format!("done:{}:{text}", request.session_id), ..TurnResult::default() })
+        }
+        fn unload_runtime(&self, _: &str, _: &str) {}
+    }
+
+    struct StatefulWorld(Arc<DispatchState>);
+    impl SpawnAdmission for StatefulWorld {
+        fn workspace_cwd_lock(&self, _: &[String]) -> Option<String> {
+            None
+        }
+        fn enter_worker_spawn(&self, _: &[String]) -> Result<Box<dyn Send>, String> {
+            Ok(Box::new(()))
+        }
+    }
+    #[async_trait]
+    impl SpawnWorld for StatefulWorld {
+        async fn load_config(&self) -> Result<Obj, String> {
+            Ok(self.0.config.clone())
+        }
+        fn loaded_config(&self) -> Option<Obj> {
+            Some(self.0.config.clone())
+        }
+        async fn route_candidates(&self, _: &Obj, _: &str) -> Result<Vec<Value>, String> {
+            Ok(vec![json!({ "provider": "openai", "model": "gpt-5", "effort": "medium" })])
+        }
+        async fn agent_defined(&self, _: &str) -> Result<bool, String> {
+            Ok(true)
+        }
+        fn agent_disabled(&self, _: &Obj, _: &str) -> bool {
+            false
+        }
+        async fn agent_kind(&self, _: &str) -> Result<Option<String>, String> {
+            Ok(None)
+        }
+        fn is_contact_agent(&self, _: &str, _: Option<&str>) -> bool {
+            false
+        }
+        async fn delegation(&self, _: &str) -> Delegation {
+            Delegation { chain: Vec::new(), acting: String::new() }
+        }
+        async fn agent_permission(&self, _: &str) -> Result<Option<Value>, String> {
+            Ok(None)
+        }
+        fn next_tag(&self, _: &str, _: &SpawnContext) -> String {
+            "worker-1".into()
+        }
+        fn resolve_runtime_spec(&self, preset: &Value, tag: &str) -> Value {
+            json!({ "runtime": preset["provider"], "options": { "lane": "agent", "agentId": tag } })
+        }
+        fn route_window_meta(&self, _: &str, _: &str) -> Option<Value> {
+            None
+        }
+        fn canonical_surface(&self) -> bool {
+            false
+        }
+        fn can_create_child(&self) -> bool {
+            true
+        }
+        fn prewarm_git_probes(&self, _: &str) -> BoxFuture<'static, ()> {
+            Box::pin(async {})
+        }
+        async fn create_child(&self, spec: &Obj, _: &str, tag: &str) -> Result<Created, String> {
+            let n = self.0.next_session.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+            let sid = format!("sess_iso_{n}");
+            let cwd = spec.get("cwd").and_then(Value::as_str).unwrap_or("/work").to_owned();
+            let mut session = json!({
+                "id": sid,
+                "agent": "worker",
+                "cwd": cwd,
+                "agentTag": tag,
+                "parentSessionId": "lead",
+                "ownerSessionId": "lead",
+            });
+            if let Some(wid) = spec.get("isolatedWorkerId") {
+                session["isolatedWorkerId"] = wid.clone();
+            }
+            lock(&self.0.live).insert(sid, session.clone());
+            Ok(Created { session, effective_cwd: Some(cwd) })
+        }
+        async fn ensure_provider(&self, _: &Obj, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+        async fn prepare_session(&self, spec: &Obj) -> Result<Created, String> {
+            self.create_child(spec, "", "feat").await
+        }
+        fn write_statusline_route(&self, _: &str, _: &Value) {}
+        fn bind_tag(&self, tag: &str, session: &Value, _: &Obj) {
+            lock(&self.0.tags).insert(tag.to_owned(), s(session, "id"));
+        }
+        fn prewarm_transport(&self, _: &str, _: &Value) {}
+        fn upsert_worker_row(&self, _: &Value, _: &str, _: &Obj) {}
+    }
+
+    #[async_trait]
+    impl SendWorld for StatefulWorld {
+        async fn session(&self, id: &str) -> Option<Value> {
+            if lock(&self.0.released).contains(id) {
+                return None;
+            }
+            lock(&self.0.live).get(id).cloned()
+        }
+        async fn surface_runs(&self, _: &Value) -> bool {
+            false
+        }
+        fn canonical_surface(&self) -> bool {
+            false
+        }
+        async fn is_busy(&self, _: &str) -> bool {
+            false
+        }
+        async fn load_config(&self) -> Result<Option<Obj>, String> {
+            Ok(Some(self.0.config.clone()))
+        }
+        async fn route_candidates(&self, _: &Obj, _: &str) -> Result<Vec<Value>, String> {
+            Ok(vec![json!({ "provider": "openai", "model": "gpt-5", "effort": "medium" })])
+        }
+        fn can_set_route(&self) -> bool {
+            false
+        }
+        async fn set_route(&self, _: &Value, _: &Value) -> Result<(), String> {
+            Ok(())
+        }
+        fn update_session_route(&self, _: &str, _: &Value, _: &Value, _: bool) {}
+        fn hold_session_route(&self, _: &str, _: Option<&Value>) {}
+        async fn enqueue_turn(&self, _: &Value, _: &str, _: &[Value], _: Option<&Value>) -> Result<Option<Value>, String> {
+            Ok(None)
+        }
+        fn enqueue_pending(&self, _: &str, _: &str, _: &[Value]) -> Option<u64> {
+            None
+        }
+        async fn rebind_delegation(&self, _: &str, _: Option<&str>) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    struct StatefulIsolation(Arc<DispatchState>);
+    #[async_trait]
+    impl IsolationPort for StatefulIsolation {
+        async fn create_worker(&self, _: &str, _: &str, tag: &str, _: &CancellationToken) -> Result<IsolatedWorkerInfo, IsolationFailure> {
+            let mut created = lock(&self.0.created_copies);
+            let idx = created.len() + 1;
+            let wid = format!("iso_{tag}_{idx}");
+            created.push(wid.clone());
+            let info = IsolatedWorkerInfo {
+                worker_id: wid,
+                worktree_root: format!("/iso/{tag}-{idx}"),
+                effective_cwd: format!("/iso/{tag}-{idx}"),
+                build_dir: format!("/iso/build-{tag}-{idx}"),
+                worker_session_id: None,
+                cleanup_on_failure: true,
+            };
+            lock(&self.0.copies).push(info.clone());
+            Ok(info)
+        }
+        async fn integrate(&self, worker_id: &str, _: &str, _: Option<&str>, _: &CancellationToken) -> Result<IntegrateView, IsolationFailure> {
+            lock(&self.0.integrated).push(worker_id.to_owned());
+            let mut copies = lock(&self.0.copies);
+            let removed = copies.iter().position(|c| c.worker_id == worker_id).map(|i| copies.remove(i));
+            let sid = removed.and_then(|c| c.worker_session_id);
+            Ok(IntegrateView {
+                worker_id: worker_id.to_owned(),
+                tag: Some("feat".into()),
+                session_id: sid,
+                copy_removed: true,
+                touched_paths: vec!["src/feature.rs".into()],
+                note: None,
+            })
+        }
+        async fn worker_for_cwd(&self, cwd: &str, _: &str, _: &CancellationToken) -> Option<IsolatedWorkerInfo> {
+            lock(&self.0.copies).iter().find(|c| c.worktree_root == cwd || c.effective_cwd == cwd).cloned().map(|mut c| {
+                c.cleanup_on_failure = false;
+                c
+            })
+        }
+        async fn worker_for_session(&self, session_id: &str, _: &CancellationToken) -> Option<IsolatedWorkerInfo> {
+            lock(&self.0.copies).iter().find(|c| c.worker_session_id.as_deref() == Some(session_id)).cloned().map(|mut c| {
+                c.cleanup_on_failure = false;
+                c
+            })
+        }
+        async fn worker_for_tag(&self, _: &str, tag: &str, _: &str, _: &CancellationToken) -> Option<IsolatedWorkerInfo> {
+            lock(&self.0.copies).iter().rev().find(|c| c.worker_id.starts_with(&format!("iso_{tag}_"))).cloned().map(|mut c| {
+                c.cleanup_on_failure = false;
+                c
+            })
+        }
+        async fn bind_worker_session(&self, worker_id: &str, session_id: &str, _: &CancellationToken) -> Result<(), IsolationFailure> {
+            if let Some(copy) = lock(&self.0.copies).iter_mut().find(|c| c.worker_id == worker_id) {
+                copy.worker_session_id = Some(session_id.to_owned());
+            }
+            Ok(())
+        }
+        async fn remove_build_for_session(&self, session_id: &str, _: &CancellationToken) -> Result<(), IsolationFailure> {
+            lock(&self.0.cleaned_builds).push(session_id.to_owned());
+            Ok(())
+        }
+    }
+
+    struct NoopOwner;
+    impl TurnOwner for NoopOwner {
+        fn claim(&self, _: &str, _: Option<Arc<mixdog_agent::agent_tool::flow::reconcile::JobHandle>>) -> Claim {
+            Claim::custom("c".into(), Box::new(|_| {}))
+        }
+        fn observe(&self, _: &str) -> bool {
+            true
+        }
+    }
+    struct NoopReview;
+    impl ReviewHandle for NoopReview {
+        fn complete(&self, _: Vec<String>) {}
+    }
+    struct NoopReviews;
+    impl TurnReviews for NoopReviews {
+        fn begin(&self, _: &str, _: &str, _: &str, _: &str) -> Box<dyn ReviewHandle> {
+            Box::new(NoopReview)
+        }
+    }
+    struct NoopEvents;
+    impl SubagentEvents for NoopEvents {
+        fn start(&self, _: &str, _: &str, _: &str) {}
+        fn stop(&self, _: &str, _: &str, _: &str, _: &str) {}
+    }
+    struct NoopNotify;
+    impl OwnerNotify for NoopNotify {
+        fn notify(&self, _: &str, _: &str, _: &Value) -> bool {
+            true
+        }
+    }
+
+    let state = Arc::new(DispatchState {
+        next_session: std::sync::atomic::AtomicUsize::new(0),
+        live: Mutex::new(HashMap::new()),
+        tags: Mutex::new(HashMap::new()),
+        released: Mutex::new(std::collections::HashSet::new()),
+        turns_asked: Mutex::new(Vec::new()),
+        created_copies: Mutex::new(Vec::new()),
+        copies: Mutex::new(Vec::new()),
+        integrated: Mutex::new(Vec::new()),
+        cleaned_builds: Mutex::new(Vec::new()),
+        config: world_config().as_object().unwrap().clone(),
+    });
+    let clock: Arc<dyn Clock> = Arc::new(FixedClock);
+    let board = JobBoard::new(clock.clone(), None, None);
+    let world = Arc::new(StatefulWorld(state.clone()));
+    let assembled = assemble(AgentParts {
+        board: board.clone(),
+        clock,
+        registry: Arc::new(StatefulReg(state.clone())),
+        sessions: Arc::new(StatefulSessions(state.clone())),
+        turn_sessions: Arc::new(StatefulTurnSessions(state.clone())),
+        turns: Arc::new(NoopOwner),
+        reviews: Arc::new(NoopReviews),
+        events: Arc::new(NoopEvents),
+        inbox: Arc::new(NoInbox),
+        owner_notify: Arc::new(NoopNotify),
+        admission: Arc::new(Open),
+        starts: Arc::new(NoStarts),
+        workers: Arc::new(NoWorkers),
+        status_changed: Arc::new(|| {}),
+        spawn_world: world.clone(),
+        spawn_admission: world.clone(),
+        send_world: world,
+        terminal_trace: Arc::new(NoTrace),
+        env: Arc::new(Env),
+        catalog: None,
+        scopes: Arc::new(NoScopes),
+        errors: Arc::new(PlainErrorText),
+        default_cwd: "/work".into(),
+        mcp_scope_id: None,
+        isolation: Some(Arc::new(StatefulIsolation(state.clone()))),
+    });
+
+    let lead = Caller { scope: Scope { caller_session_id: Some("lead".into()), host_pid: Some(4242) }, cwd: "/work".into(), ..Caller::default() };
+
+    // Turn 1: isolated spawn creates one copy and runs in it; nothing integrates at turn end.
+    let r1 =
+        assembled.runtime.handle(&json!({ "type": "spawn", "agent": "worker", "tag": "feat", "prompt": "turn 1 work", "isolation": "worktree" }), &lead).await;
+    let AgentReply::Task { view: v1, .. } = r1 else { panic!("expected spawn task, got {r1:?}") };
+    settle().await;
+    assert_eq!(lock(&state.created_copies).as_slice(), &["iso_feat_1"]);
+    assert!(lock(&state.integrated).is_empty(), "nothing integrates at turn end");
+
+    // Turn 2: send to the same tag runs a second turn in the same session and copy.
+    let r2 = assembled.runtime.handle(&json!({ "type": "send", "tag": "feat", "message": "turn 2 follow-up" }), &lead).await;
+    assert!(matches!(r2, AgentReply::Task { .. }), "expected send task, got {r2:?}");
+    settle().await;
+    assert_eq!(lock(&state.created_copies).as_slice(), &["iso_feat_1"]);
+    assert!(lock(&state.integrated).is_empty());
+
+    // Turn 3: same-tag spawn on the open isolated worker reuses it without creating a second copy.
+    let r3 = assembled.runtime.handle(&json!({ "type": "spawn", "agent": "worker", "tag": "feat", "prompt": "turn 3 reuse" }), &lead).await;
+    assert!(matches!(r3, AgentReply::Task { .. }), "expected reused task, got {r3:?}");
+    settle().await;
+    assert_eq!(lock(&state.created_copies).as_slice(), &["iso_feat_1"]);
+
+    // Close without integrating keeps the copy (drops build dir only).
+    let rc = assembled.runtime.handle(&json!({ "type": "close", "tag": "feat" }), &lead).await;
+    assert!(matches!(rc, AgentReply::Closed(ref c) if c.closed), "expected closed, got {rc:?}");
+    assert_eq!(lock(&state.cleaned_builds).as_slice(), &["sess_iso_1"]);
+    assert_eq!(lock(&state.copies).len(), 1, "kept copy must survive un-integrated close");
+
+    // Turn 4: same-tag isolated spawn after un-integrated close continues in the kept copy.
+    let r4 = assembled
+        .runtime
+        .handle(&json!({ "type": "spawn", "agent": "worker", "tag": "feat", "prompt": "turn 4 continue", "isolation": "worktree" }), &lead)
+        .await;
+    let AgentReply::Task { view: v4, .. } = r4 else { panic!("expected respawn task, got {r4:?}") };
+    settle().await;
+    assert_eq!(lock(&state.created_copies).as_slice(), &["iso_feat_1"], "must continue in kept copy, not create a second copy");
+
+    let asked = lock(&state.turns_asked).clone();
+    assert_eq!(
+        asked,
+        vec![
+            ("sess_iso_1".into(), "/iso/feat-1".into(), "turn 1 work".into()),
+            ("sess_iso_1".into(), "/iso/feat-1".into(), "turn 2 follow-up".into()),
+            ("sess_iso_1".into(), "/iso/feat-1".into(), "turn 3 reuse".into()),
+            ("sess_iso_2".into(), "/iso/feat-1".into(), "turn 4 continue".into()),
+        ]
+    );
+
+    // Integrating by the stale task_id from Turn 1 (whose session is no longer bound to the copy) refuses.
+    let r_stale = assembled.runtime.handle(&json!({ "type": "integrate", "task_id": v1.task_id }), &lead).await;
+    assert!(matches!(r_stale, AgentReply::Text(_)), "stale task_id must refuse: {r_stale:?}");
+    assert!(lock(&state.integrated).is_empty());
+
+    // Integrating by Turn 4's task_id succeeds, integrates iso_feat_1, and removes the copy.
+    let r_ok = assembled.runtime.handle(&json!({ "type": "integrate", "task_id": v4.task_id }), &lead).await;
+    assert!(matches!(r_ok, AgentReply::Integrated(ref v) if v.copy_removed && v.worker_id == "iso_feat_1"), "got {r_ok:?}");
+    assert_eq!(lock(&state.integrated).as_slice(), &["iso_feat_1"]);
+    assert!(lock(&state.copies).is_empty());
+}
+
+/// Admission and reservation of an isolated copy happen atomically: a same-tag respawn paused in
+/// route resolution (before its job is registered on the board) blocks a concurrent `integrate`,
+/// and an in-flight `integrate` blocks a concurrent same-tag respawn into the kept copy.
+#[tokio::test(start_paused = true)]
+async fn same_tag_respawn_and_integrate_serialize_admission_and_reservation() {
+    use mixdog_agent::agent_tool::isolation::IsolatedWorkerInfo;
+    use mixdog_agent::agent_tool::isolation::IsolationFailure;
+    use mixdog_agent::agent_tool::isolation::IsolationPort;
+    use mixdog_agent::agent_tool::scope::Caller;
+    use mixdog_agent::agent_tool::scope::Owner;
+    use mixdog_tools::orch::agent::IntegrateView;
+    use tokio::sync::Notify;
+    use tokio_util::sync::CancellationToken;
+
+    backend();
+
+    struct Gate {
+        armed: std::sync::atomic::AtomicBool,
+        entered: Notify,
+        release: Notify,
+    }
+    impl Gate {
+        fn new() -> Self {
+            Self { armed: std::sync::atomic::AtomicBool::new(false), entered: Notify::new(), release: Notify::new() }
+        }
+        fn arm(&self) {
+            self.armed.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+        async fn pause_if_armed(&self) {
+            if self.armed.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                self.entered.notify_one();
+                self.release.notified().await;
+            }
+        }
+    }
+
+    struct RaceState {
+        next_session: std::sync::atomic::AtomicUsize,
+        live: Mutex<HashMap<String, Value>>,
+        tags: Mutex<HashMap<String, String>>,
+        released: Mutex<std::collections::HashSet<String>>,
+        copies: Mutex<Vec<IsolatedWorkerInfo>>,
+        integrated: Mutex<Vec<String>>,
+        config: Obj,
+        route_gate: Gate,
+        integrate_gate: Gate,
+    }
+
+    struct RaceReg(Arc<RaceState>);
+    #[async_trait]
+    impl Registry for RaceReg {
+        async fn resolve_tombstone_owners(&self) {}
+        async fn refresh_tags_from_sessions(&self, _: bool, _: &Scope) -> Result<(), String> {
+            Ok(())
+        }
+        async fn resolve_tag(&self, tag: &str, _: &Scope, _: ResolveOptions) -> Result<Option<String>, String> {
+            let sid = lock(&self.0.tags).get(tag).cloned();
+            if sid.as_deref().is_some_and(|id| lock(&self.0.released).contains(id)) {
+                return Ok(None);
+            }
+            Ok(sid)
+        }
+        fn tag_session(&self, tag: &str) -> Option<String> {
+            lock(&self.0.tags).get(tag).cloned()
+        }
+        async fn live_session(&self, id: &str) -> Option<SessionFacts> {
+            if lock(&self.0.released).contains(id) {
+                return None;
+            }
+            let s_val = lock(&self.0.live).get(id)?.clone();
+            Some(SessionFacts {
+                id: id.to_owned(),
+                agent: s(&s_val, "agent"),
+                cwd: s(&s_val, "cwd"),
+                owner: Owner { parent_session_id: "lead".into(), owner_session_id: "lead".into(), client_host_pid: Some(4242) },
+                ..SessionFacts::default()
+            })
+        }
+        fn has_tag_agent(&self, tag: &str) -> bool {
+            lock(&self.0.tags).contains_key(tag)
+        }
+        async fn tag_for_session(&self, id: &str) -> Option<String> {
+            lock(&self.0.tags).iter().find(|(_, sid)| sid.as_str() == id).map(|(t, _)| t.clone())
+        }
+        fn unbind_tag(&self, tag: &str) {
+            lock(&self.0.tags).remove(tag);
+        }
+        async fn bind_tag(&self, tag: &str, session: &SessionFacts, _: &str) {
+            lock(&self.0.tags).insert(tag.to_owned(), session.id.clone());
+        }
+        fn forget_terminal_session(&self, _: Option<&str>, _: &str) {}
+        fn remove_worker_row(&self, _: &str) {}
+        fn release_closed_at(
+            &self,
+            _: &Scope,
+            tag: Option<&str>,
+            root: &str,
+            descendants: &[String],
+            _: Option<&HashMap<String, Option<TurnMark>>>,
+        ) -> Released {
+            lock(&self.0.released).insert(root.to_owned());
+            if let Some(t) = tag
+                && lock(&self.0.tags).get(t).map(String::as_str) == Some(root)
+            {
+                lock(&self.0.tags).remove(t);
+            }
+            let releases = std::iter::once(root.to_owned())
+                .chain(descendants.iter().cloned())
+                .map(|id| Release::answered(id.clone(), tag.filter(|_| id == root).map(str::to_owned), None, ReleaseOutcome::Stored))
+                .collect();
+            Released { releases, spared: Vec::new() }
+        }
+        fn mark_released(&self, ids: &[String]) {
+            lock(&self.0.released).extend(ids.iter().cloned());
+        }
+        fn read_worker_rows(&self, _: &Scope) -> Result<Vec<TagRecord>, String> {
+            Ok(Vec::new())
+        }
+        fn read_all_tag_tombstones(&self) -> Vec<TagRecord> {
+            Vec::new()
+        }
+        fn tag_tombstone_for_tag(&self, _: &str, _: &Scope) -> Option<TagRecord> {
+            None
+        }
+        fn consume_tag_tombstone(&self, _: &TagRecord) {}
+        async fn last_tag_session(&self, _: &str, _: &Scope) -> Option<TagRecord> {
+            None
+        }
+        async fn resumable_tag_session(&self, _: &str, _: &str, _: &Scope) -> Result<Option<Resumable>, String> {
+            Ok(None)
+        }
+    }
+
+    struct RaceSessions(Arc<RaceState>);
+    #[async_trait]
+    impl Sessions for RaceSessions {
+        async fn rehydrate_agent_sessions(&self) -> bool {
+            false
+        }
+        async fn read_session_handoff(&self, _: &str) -> Option<String> {
+            None
+        }
+        async fn close_session(&self, id: &str, _: &str, _: CloseOptions) -> bool {
+            lock(&self.0.released).insert(id.to_owned());
+            true
+        }
+        async fn close_turn(&self, _: &str, _: &str, _: &str) -> bool {
+            false
+        }
+        async fn descendant_session_ids(&self, _: &str) -> Result<Vec<String>, String> {
+            Ok(Vec::new())
+        }
+        fn clear_statusline_route(&self, _: &str) {}
+        async fn hide_sessions(&self, _: &[Hide]) -> Vec<mixdog_tools::orch::agent::HideFailed> {
+            Vec::new()
+        }
+        async fn reveal_session(&self, _: &str) {}
+        async fn is_hidden(&self, _: &str) -> bool {
+            false
+        }
+        async fn session_gone(&self, id: &str) -> bool {
+            lock(&self.0.released).contains(id)
+        }
+    }
+
+    struct RaceTurnSessions(Arc<RaceState>);
+    #[async_trait]
+    impl TurnSessions for RaceTurnSessions {
+        async fn message_count(&self, _: &str) -> usize {
+            0
+        }
+        async fn assistant_texts(&self, _: &str, _: usize) -> Vec<AssistantText> {
+            Vec::new()
+        }
+        fn not_done_report(&self, _: &str) -> String {
+            String::new()
+        }
+        async fn run_turn(&self, request: TurnRequest) -> Result<TurnResult, TurnError> {
+            Ok(TurnResult { content: format!("done:{}:{}", request.session_id, request.prompt), ..TurnResult::default() })
+        }
+        fn unload_runtime(&self, _: &str, _: &str) {}
+    }
+
+    struct RaceWorld(Arc<RaceState>);
+    impl SpawnAdmission for RaceWorld {
+        fn workspace_cwd_lock(&self, _: &[String]) -> Option<String> {
+            None
+        }
+        fn enter_worker_spawn(&self, _: &[String]) -> Result<Box<dyn Send>, String> {
+            Ok(Box::new(()))
+        }
+    }
+    #[async_trait]
+    impl SpawnWorld for RaceWorld {
+        async fn load_config(&self) -> Result<Obj, String> {
+            Ok(self.0.config.clone())
+        }
+        fn loaded_config(&self) -> Option<Obj> {
+            Some(self.0.config.clone())
+        }
+        async fn route_candidates(&self, _: &Obj, _: &str) -> Result<Vec<Value>, String> {
+            self.0.route_gate.pause_if_armed().await;
+            Ok(vec![json!({ "provider": "openai", "model": "gpt-5", "effort": "medium" })])
+        }
+        async fn agent_defined(&self, _: &str) -> Result<bool, String> {
+            Ok(true)
+        }
+        fn agent_disabled(&self, _: &Obj, _: &str) -> bool {
+            false
+        }
+        async fn agent_kind(&self, _: &str) -> Result<Option<String>, String> {
+            Ok(None)
+        }
+        fn is_contact_agent(&self, _: &str, _: Option<&str>) -> bool {
+            false
+        }
+        async fn delegation(&self, _: &str) -> Delegation {
+            Delegation { chain: Vec::new(), acting: String::new() }
+        }
+        async fn agent_permission(&self, _: &str) -> Result<Option<Value>, String> {
+            Ok(None)
+        }
+        fn next_tag(&self, _: &str, _: &SpawnContext) -> String {
+            "worker-1".into()
+        }
+        fn resolve_runtime_spec(&self, preset: &Value, tag: &str) -> Value {
+            json!({ "runtime": preset["provider"], "options": { "lane": "agent", "agentId": tag } })
+        }
+        fn route_window_meta(&self, _: &str, _: &str) -> Option<Value> {
+            None
+        }
+        fn canonical_surface(&self) -> bool {
+            false
+        }
+        fn can_create_child(&self) -> bool {
+            true
+        }
+        fn prewarm_git_probes(&self, _: &str) -> BoxFuture<'static, ()> {
+            Box::pin(async {})
+        }
+        async fn create_child(&self, spec: &Obj, _: &str, tag: &str) -> Result<Created, String> {
+            let n = self.0.next_session.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+            let sid = format!("sess_race_{n}");
+            let cwd = spec.get("cwd").and_then(Value::as_str).unwrap_or("/work").to_owned();
+            let mut session = json!({
+                "id": sid,
+                "agent": "worker",
+                "cwd": cwd,
+                "agentTag": tag,
+                "parentSessionId": "lead",
+                "ownerSessionId": "lead",
+            });
+            if let Some(wid) = spec.get("isolatedWorkerId") {
+                session["isolatedWorkerId"] = wid.clone();
+            }
+            lock(&self.0.live).insert(sid, session.clone());
+            Ok(Created { session, effective_cwd: Some(cwd) })
+        }
+        async fn ensure_provider(&self, _: &Obj, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+        async fn prepare_session(&self, spec: &Obj) -> Result<Created, String> {
+            self.create_child(spec, "", "race").await
+        }
+        fn write_statusline_route(&self, _: &str, _: &Value) {}
+        fn bind_tag(&self, tag: &str, session: &Value, _: &Obj) {
+            lock(&self.0.tags).insert(tag.to_owned(), s(session, "id"));
+        }
+        fn prewarm_transport(&self, _: &str, _: &Value) {}
+        fn upsert_worker_row(&self, _: &Value, _: &str, _: &Obj) {}
+    }
+
+    #[async_trait]
+    impl SendWorld for RaceWorld {
+        async fn session(&self, id: &str) -> Option<Value> {
+            if lock(&self.0.released).contains(id) {
+                return None;
+            }
+            lock(&self.0.live).get(id).cloned()
+        }
+        async fn surface_runs(&self, _: &Value) -> bool {
+            false
+        }
+        fn canonical_surface(&self) -> bool {
+            false
+        }
+        async fn is_busy(&self, _: &str) -> bool {
+            false
+        }
+        async fn load_config(&self) -> Result<Option<Obj>, String> {
+            Ok(Some(self.0.config.clone()))
+        }
+        async fn route_candidates(&self, _: &Obj, _: &str) -> Result<Vec<Value>, String> {
+            Ok(vec![json!({ "provider": "openai", "model": "gpt-5", "effort": "medium" })])
+        }
+        fn can_set_route(&self) -> bool {
+            false
+        }
+        async fn set_route(&self, _: &Value, _: &Value) -> Result<(), String> {
+            Ok(())
+        }
+        fn update_session_route(&self, _: &str, _: &Value, _: &Value, _: bool) {}
+        fn hold_session_route(&self, _: &str, _: Option<&Value>) {}
+        async fn enqueue_turn(&self, _: &Value, _: &str, _: &[Value], _: Option<&Value>) -> Result<Option<Value>, String> {
+            Ok(None)
+        }
+        fn enqueue_pending(&self, _: &str, _: &str, _: &[Value]) -> Option<u64> {
+            None
+        }
+        async fn rebind_delegation(&self, _: &str, _: Option<&str>) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    struct RaceIsolation(Arc<RaceState>);
+    #[async_trait]
+    impl IsolationPort for RaceIsolation {
+        async fn create_worker(&self, _: &str, _: &str, tag: &str, _: &CancellationToken) -> Result<IsolatedWorkerInfo, IsolationFailure> {
+            let mut copies = lock(&self.0.copies);
+            let idx = copies.len() + 1;
+            let info = IsolatedWorkerInfo {
+                worker_id: format!("iso_{tag}_{idx}"),
+                worktree_root: format!("/iso/{tag}-{idx}"),
+                effective_cwd: format!("/iso/{tag}-{idx}"),
+                build_dir: format!("/iso/build-{tag}-{idx}"),
+                worker_session_id: None,
+                cleanup_on_failure: true,
+            };
+            copies.push(info.clone());
+            Ok(info)
+        }
+        async fn integrate(&self, worker_id: &str, _: &str, _: Option<&str>, _: &CancellationToken) -> Result<IntegrateView, IsolationFailure> {
+            self.0.integrate_gate.pause_if_armed().await;
+            lock(&self.0.integrated).push(worker_id.to_owned());
+            let mut copies = lock(&self.0.copies);
+            let removed = copies.iter().position(|c| c.worker_id == worker_id).map(|i| copies.remove(i));
+            let sid = removed.and_then(|c| c.worker_session_id);
+            Ok(IntegrateView {
+                worker_id: worker_id.to_owned(),
+                tag: Some("race".into()),
+                session_id: sid,
+                copy_removed: true,
+                touched_paths: vec!["src/race.rs".into()],
+                note: None,
+            })
+        }
+        async fn worker_for_cwd(&self, cwd: &str, _: &str, _: &CancellationToken) -> Option<IsolatedWorkerInfo> {
+            lock(&self.0.copies).iter().find(|c| c.worktree_root == cwd || c.effective_cwd == cwd).cloned().map(|mut c| {
+                c.cleanup_on_failure = false;
+                c
+            })
+        }
+        async fn worker_for_session(&self, session_id: &str, _: &CancellationToken) -> Option<IsolatedWorkerInfo> {
+            lock(&self.0.copies).iter().find(|c| c.worker_session_id.as_deref() == Some(session_id)).cloned().map(|mut c| {
+                c.cleanup_on_failure = false;
+                c
+            })
+        }
+        async fn worker_for_tag(&self, _: &str, tag: &str, _: &str, _: &CancellationToken) -> Option<IsolatedWorkerInfo> {
+            lock(&self.0.copies).iter().rev().find(|c| c.worker_id.starts_with(&format!("iso_{tag}_"))).cloned().map(|mut c| {
+                c.cleanup_on_failure = false;
+                c
+            })
+        }
+        async fn bind_worker_session(&self, worker_id: &str, session_id: &str, _: &CancellationToken) -> Result<(), IsolationFailure> {
+            if let Some(copy) = lock(&self.0.copies).iter_mut().find(|c| c.worker_id == worker_id) {
+                copy.worker_session_id = Some(session_id.to_owned());
+            }
+            Ok(())
+        }
+        async fn remove_build_for_session(&self, _: &str, _: &CancellationToken) -> Result<(), IsolationFailure> {
+            Ok(())
+        }
+    }
+
+    struct NoopOwner;
+    impl TurnOwner for NoopOwner {
+        fn claim(&self, _: &str, _: Option<Arc<mixdog_agent::agent_tool::flow::reconcile::JobHandle>>) -> Claim {
+            Claim::custom("c".into(), Box::new(|_| {}))
+        }
+        fn observe(&self, _: &str) -> bool {
+            true
+        }
+    }
+    struct NoopReview;
+    impl ReviewHandle for NoopReview {
+        fn complete(&self, _: Vec<String>) {}
+    }
+    struct NoopReviews;
+    impl TurnReviews for NoopReviews {
+        fn begin(&self, _: &str, _: &str, _: &str, _: &str) -> Box<dyn ReviewHandle> {
+            Box::new(NoopReview)
+        }
+    }
+    struct NoopEvents;
+    impl SubagentEvents for NoopEvents {
+        fn start(&self, _: &str, _: &str, _: &str) {}
+        fn stop(&self, _: &str, _: &str, _: &str, _: &str) {}
+    }
+    struct NoopNotify;
+    impl OwnerNotify for NoopNotify {
+        fn notify(&self, _: &str, _: &str, _: &Value) -> bool {
+            true
+        }
+    }
+
+    let state = Arc::new(RaceState {
+        next_session: std::sync::atomic::AtomicUsize::new(0),
+        live: Mutex::new(HashMap::new()),
+        tags: Mutex::new(HashMap::new()),
+        released: Mutex::new(std::collections::HashSet::new()),
+        copies: Mutex::new(Vec::new()),
+        integrated: Mutex::new(Vec::new()),
+        config: world_config().as_object().unwrap().clone(),
+        route_gate: Gate::new(),
+        integrate_gate: Gate::new(),
+    });
+    let clock: Arc<dyn Clock> = Arc::new(FixedClock);
+    let board = JobBoard::new(clock.clone(), None, None);
+    let world = Arc::new(RaceWorld(state.clone()));
+    let assembled = assemble(AgentParts {
+        board,
+        clock,
+        registry: Arc::new(RaceReg(state.clone())),
+        sessions: Arc::new(RaceSessions(state.clone())),
+        turn_sessions: Arc::new(RaceTurnSessions(state.clone())),
+        turns: Arc::new(NoopOwner),
+        reviews: Arc::new(NoopReviews),
+        events: Arc::new(NoopEvents),
+        inbox: Arc::new(NoInbox),
+        owner_notify: Arc::new(NoopNotify),
+        admission: Arc::new(Open),
+        starts: Arc::new(NoStarts),
+        workers: Arc::new(NoWorkers),
+        status_changed: Arc::new(|| {}),
+        spawn_world: world.clone(),
+        spawn_admission: world.clone(),
+        send_world: world,
+        terminal_trace: Arc::new(NoTrace),
+        env: Arc::new(Env),
+        catalog: None,
+        scopes: Arc::new(NoScopes),
+        errors: Arc::new(PlainErrorText),
+        default_cwd: "/work".into(),
+        mcp_scope_id: None,
+        isolation: Some(Arc::new(RaceIsolation(state.clone()))),
+    });
+
+    let runtime = assembled.runtime;
+    let lead = Caller { scope: Scope { caller_session_id: Some("lead".into()), host_pid: Some(4242) }, cwd: "/work".into(), ..Caller::default() };
+
+    // Initial isolated worker, then close without integrating so the copy is kept.
+    let r1 = runtime.handle(&json!({ "type": "spawn", "agent": "worker", "tag": "race", "prompt": "t1", "isolation": "worktree" }), &lead).await;
+    assert!(matches!(r1, AgentReply::Task { .. }), "got {r1:?}");
+    settle().await;
+    let rc = runtime.handle(&json!({ "type": "close", "tag": "race" }), &lead).await;
+    assert!(matches!(rc, AgentReply::Closed(ref c) if c.closed));
+    assert_eq!(lock(&state.copies).len(), 1);
+
+    // 1) Same-tag respawn pauses inside route resolution (before job registration). An integrate
+    //    starting in that window must be refused immediately.
+    state.route_gate.arm();
+    let respawn_rt = runtime.clone();
+    let respawn_lead = lead.clone();
+    let respawn_task = tokio::spawn(async move {
+        respawn_rt.handle(&json!({ "type": "spawn", "agent": "worker", "tag": "race", "prompt": "t2", "isolation": "worktree" }), &respawn_lead).await
+    });
+    state.route_gate.entered.notified().await;
+
+    let racing_integrate = runtime.handle(&json!({ "type": "integrate", "tag": "race" }), &lead).await;
+    assert!(matches!(racing_integrate, AgentReply::Text(_)), "integrate during respawn route resolution must refuse: {racing_integrate:?}");
+    assert!(lock(&state.integrated).is_empty(), "refused integrate must not touch IsolationPort::integrate");
+    assert_eq!(lock(&state.copies).len(), 1, "kept copy must stay intact");
+
+    state.route_gate.release.notify_one();
+    let r2 = respawn_task.await.unwrap();
+    assert!(matches!(r2, AgentReply::Task { .. }), "respawn should finish cleanly: {r2:?}");
+    settle().await;
+    assert_eq!(lock(&state.copies).len(), 1, "respawn continued in the kept copy");
+
+    // 2) Close again, then hold integrate in flight: a concurrent same-tag respawn must refuse.
+    let rc2 = runtime.handle(&json!({ "type": "close", "tag": "race" }), &lead).await;
+    assert!(matches!(rc2, AgentReply::Closed(ref c) if c.closed));
+
+    state.integrate_gate.arm();
+    let int_rt = runtime.clone();
+    let int_lead = lead.clone();
+    let int_task = tokio::spawn(async move { int_rt.handle(&json!({ "type": "integrate", "tag": "race" }), &int_lead).await });
+    state.integrate_gate.entered.notified().await;
+
+    let racing_respawn = runtime.handle(&json!({ "type": "spawn", "agent": "worker", "tag": "race", "prompt": "t3", "isolation": "worktree" }), &lead).await;
+    assert!(matches!(racing_respawn, AgentReply::Text(_)), "same-tag respawn during integrate must refuse: {racing_respawn:?}");
+
+    state.integrate_gate.release.notify_one();
+    let r_int = int_task.await.unwrap();
+    assert!(matches!(r_int, AgentReply::Integrated(ref v) if v.copy_removed && v.worker_id == "iso_race_1"), "got {r_int:?}");
+    assert!(lock(&state.copies).is_empty());
+}
+
+/// Finding 4: if `world.session(&prepared.session_id)` returns `None` after `prepare_send`,
+/// `SendFlow::session_of`'s fallback must preserve the isolation metadata captured at prepare time
+/// so `TurnPlan::isolated` stays true and the worker never binds its owner's turn review.
+#[tokio::test(start_paused = true)]
+async fn send_flow_session_of_fallback_preserves_isolated_worker_flag() {
+    backend();
+    let mut scenario = send_world("dispatch", "sent");
+    scenario["session"]["isolatedWorktreeRoot"] = json!("/tmp/iso-wt-fallback");
+    scenario["session"]["isolatedWorkerId"] = json!("iw-fallback-1");
+    let rig = rig(&scenario, None);
+
+    let prepared = rig.send.prepare_send(&scenario["args"], &Scope::default()).await.expect("prepared");
+    assert_eq!(prepared.session.isolated_worktree_root.as_deref(), Some("/tmp/iso-wt-fallback"));
+    assert_eq!(prepared.session.isolated_worker_id.as_deref(), Some("iw-fallback-1"));
+
+    // Drop the live session row so `session_of` takes the fallback path.
+    *lock(&rig.shared.session) = Value::Null;
+    let plan = rig.send.turn_plan(&prepared).await;
+    assert!(plan.isolated, "fallback session_of must retain isolation keys so worker never binds owner review");
 }

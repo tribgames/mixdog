@@ -8,6 +8,10 @@ use std::io::BufRead;
 use std::io::Read;
 use std::io::Write;
 use std::net::TcpStream;
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
 
 /// The environment variables the bridge reads.
 pub const PORT_ENV: &str = "MIXDOG_ACP_MCP_PORT";
@@ -37,19 +41,29 @@ pub fn post(port: u16, token: &str, message: &str) -> std::io::Result<Option<Str
     }
 }
 
-/// Serves the process's stdin and stdout until stdin closes. Each message is passed on a thread of its own: a
-/// call that runs long holds back no other.
-pub fn run() -> std::io::Result<()> {
-    let missing = |name: &str| std::io::Error::other(format!("{name} is not set"));
-    let port: u16 = std::env::var(PORT_ENV).ok().and_then(|port| port.parse().ok()).ok_or_else(|| missing(PORT_ENV))?;
-    let token = std::env::var(TOKEN_ENV).map_err(|_| missing(TOKEN_ENV))?;
-    std::thread::scope(|scope| {
-        for line in std::io::stdin().lock().lines() {
+/// Writes one JSON-RPC response line to `out` and flushes it, returning any I/O error instead of silently dropping it.
+pub(crate) fn write_answer(out: &mut impl Write, answer: &str) -> std::io::Result<()> {
+    writeln!(out, "{}", answer.trim_end())?;
+    out.flush()
+}
+
+/// Serves `reader` to `port` and writes responses to `writer` until `reader` closes or a write fails.
+/// Any stdout write failure is logged to stderr and returned as `Err` so a broken pipe never silently drops a tool answer.
+pub(crate) fn run_with<R: BufRead, W: Write + Send>(reader: R, writer: Arc<Mutex<W>>, port: u16, token: &str) -> std::io::Result<()> {
+    let broken = AtomicBool::new(false);
+    let write_error: Mutex<Option<std::io::Error>> = Mutex::new(None);
+    let read_result: std::io::Result<()> = std::thread::scope(|scope| {
+        for line in reader.lines() {
+            if broken.load(Ordering::SeqCst) {
+                break;
+            }
             let line = line?;
             if line.trim().is_empty() {
                 continue;
             }
-            let token = &token;
+            let writer = writer.clone();
+            let broken = &broken;
+            let write_error = &write_error;
             scope.spawn(move || {
                 let answer = match post(port, token, &line) {
                     Ok(answer) => answer,
@@ -60,12 +74,64 @@ pub fn run() -> std::io::Result<()> {
                     }),
                 };
                 if let Some(answer) = answer {
-                    let mut out = std::io::stdout().lock();
-                    let _ = writeln!(out, "{}", answer.trim_end());
-                    let _ = out.flush();
+                    let mut out = writer.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                    if let Err(error) = write_answer(&mut *out, &answer) {
+                        broken.store(true, Ordering::SeqCst);
+                        let _ = writeln!(std::io::stderr(), "[acp-mcp-bridge] failed to write MCP response to stdout: {error}");
+                        let mut slot = write_error.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                        if slot.is_none() {
+                            *slot = Some(error);
+                        }
+                    }
                 }
             });
         }
         Ok(())
-    })
+    });
+    if let Some(error) = write_error.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner) {
+        return Err(error);
+    }
+    read_result
+}
+
+/// Serves the process's stdin and stdout until stdin closes. Each message is passed on a thread of its own: a
+/// call that runs long holds back no other.
+pub fn run() -> std::io::Result<()> {
+    let missing = |name: &str| std::io::Error::other(format!("{name} is not set"));
+    let port: u16 = std::env::var(PORT_ENV).ok().and_then(|port| port.parse().ok()).ok_or_else(|| missing(PORT_ENV))?;
+    let token = std::env::var(TOKEN_ENV).map_err(|_| missing(TOKEN_ENV))?;
+    let writer = Arc::new(Mutex::new(std::io::stdout()));
+    run_with(std::io::stdin().lock(), writer, port, &token)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct FailingWriter;
+
+    impl Write for FailingWriter {
+        fn write(&mut self, _buf: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::new(std::io::ErrorKind::BrokenPipe, "stdout pipe closed"))
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn write_answer_and_bridge_report_stdout_write_failure() {
+        let err = write_answer(&mut FailingWriter, r#"{"jsonrpc":"2.0","id":1,"result":{}}"#).expect_err("write failure must surface");
+        assert_eq!(err.kind(), std::io::ErrorKind::BrokenPipe);
+
+        // Even when posting to an unreachable port produces a synthesized JSON-RPC error response,
+        // `run_with` must surface a broken stdout pipe instead of silently succeeding.
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("ephemeral port");
+        let port = listener.local_addr().expect("addr").port();
+        drop(listener);
+        let input = std::io::Cursor::new(b"{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\",\"params\":{}}\n".to_vec());
+        let err = run_with(input, Arc::new(Mutex::new(FailingWriter)), port, "tok").expect_err("bridge must return stdout write error");
+        assert_eq!(err.kind(), std::io::ErrorKind::BrokenPipe);
+    }
 }

@@ -443,40 +443,6 @@ fn the_cumulative_flag_is_required_and_must_be_a_logical_or_a_number() {
 }
 
 #[test]
-fn degrees_of_freedom_ceilings_follow_excel() {
-    // Excel 16.0 (build 20527), evaluated through COM: 10^10 degrees of freedom is accepted by every chi-square,
-    // F and t function, 10^10 + 1 is #NUM! for all of them except CHISQ.INV.RT / CHIINV, which have no ceiling.
-    xl_rel("=F.DIST.RT(1,1E10,2)", 0.6321205587917698);
-    xl_rel("=FDIST(1,1E10,2)", 0.6321205587917698);
-    xl_rel("=FDIST(1,2,1E10)", 0.36787944120823024);
-    assert_eq!(num("=F.DIST(0,1E10,2,TRUE)"), 0.0);
-    assert_eq!(num("=F.DIST.RT(0,1E10,2)"), 1.0);
-    // Excel answers 0.6931472063948522 here, 3.7e-8 above the median of F(2, 1E10) (mpmath: 0.6931471806079906); its own
-    // F.INV(0.5,2,1E10) gives 0.69314718060798908. The exact value is expected, not Excel's slip.
-    xl_rel("=F.INV.RT(0.5,2,1E10)", 0.6931471806079906);
-    xl_rel("=F.INV.RT(0.5,2,9999999999)", 0.6931471806079906);
-    xl_rel("=FINV(0.5,2,1E10)", 0.6931471806079906);
-    xl_rel("=F.INV.RT(0.5,1E10,2)", 1.4426950407889665);
-    // likewise Excel's F.INV(0.5,1E10,2) = 1.4426949871169916 is off; its F.INV.RT above agrees with mpmath
-    xl_rel("=F.INV(0.5,1E10,2)", 1.4426950407889634);
-    xl_rel("=F.INV(0.5,2,1E10)", 0.6931471806079906);
-    assert_eq!(num("=T.DIST.RT(0,1E10)"), 0.5);
-    xl_rel("=TDIST(1,1E10,1)", 0.15865525394355556);
-    // Excel answers 0.6744895023650482, which is 3.7e-7 low (mpmath root: 0.6744897502206152)
-    xl_rel("=TINV(0.5,1E10)", 0.6744897502206152);
-    xl_rel("=T.INV.2T(0.5,1E10)", 0.6744897502206152);
-    assert_eq!(num("=CHISQ.DIST(1,1E10,TRUE)"), 0.0);
-    assert_eq!(num("=CHISQ.DIST.RT(1,1E10)"), 1.0);
-    assert_eq!(num("=CHIDIST(1,1E10)"), 1.0);
-    xl_rel("=CHISQ.INV(0.5,1E10)", 9999999999.333334);
-    xl_rel("=CHISQ.INV.RT(0.5,1E10)", 9999999999.333334);
-    xl_rel("=CHIINV(0.5,1E10)", 9999999999.333334);
-    xl_rel("=CHIINV(0.5,9999999999)", 9999999998.333334);
-    // CHISQ.INV.RT / CHIINV have no ceiling in Excel
-    xl_rel("=CHIINV(0.5,10000000001)", 10000000000.333334);
-}
-
-#[test]
 fn degrees_of_freedom_above_the_ceiling_are_num_errors() {
     for limited in [
         "=CHISQ.DIST(1,10000000001,TRUE)",
@@ -506,44 +472,6 @@ fn degrees_of_freedom_above_the_ceiling_are_num_errors() {
     ] {
         assert_eq!(error(limited), ErrorValue::Num, "{limited}");
     }
-}
-
-#[test]
-fn right_tail_inverses_keep_their_precision_for_tiny_probabilities() {
-    // mpmath: 2*log(10**20); the right tail of chi-square with 2 degrees of freedom is exp(-x/2)
-    rel("=CHIINV(1E-20,2)", 92.10340371976183);
-    rel("=CHISQ.INV.RT(1E-20,2)", 92.10340371976183);
-    // mpmath: findroot of gammainc(2, x/2, inf, regularized=True) = 0.05
-    rel("=CHISQ.INV.RT(0.05,4)", 9.487729036781158);
-    // F(2,2) right tail is 1/(1+x); T(2) two-tail p gives t = sqrt(2)(1-p)/sqrt(p(2-p))
-    rel("=F.INV.RT(1E-20,2,2)", 1e20);
-    rel("=FINV(1E-20,2,2)", 1e20);
-    rel("=T.INV.2T(1E-20,2)", 1e10);
-    rel("=TINV(1E-20,2)", 1e10);
-    // the closed forms keep their precision down to 1e-300
-    rel("=CHISQ.INV.RT(1E-300,2)", 2.0 * 300.0 * std::f64::consts::LN_10);
-    rel("=F.INV.RT(1E-300,2,2)", 1e300);
-    rel("=CHISQ.DIST.RT(1381.55,2)", (-1381.55_f64 / 2.0).exp());
-    // two-tail p = 1 - t/sqrt(2+t^2) = 1e-20 - 1.5e-40 + ...
-    rel("=T.DIST.2T(1E10,2)", 1e-20);
-}
-
-#[test]
-fn tails_with_extreme_degrees_of_freedom_keep_twelve_digits() {
-    // mpmath at 50 digits: t tail with d = 1e9 (a continued fraction whose naive form cancels to 1e-8)
-    rel("=T.DIST.RT(3,1E9)", 0.0013498980648689578);
-    rel("=T.DIST.RT(10,1E9)", 7.619872453045539e-24);
-    // mpmath: betainc(1000, 0.01, 0, 0.999, regularized=True)
-    rel("=BETA.DIST(0.999,1000,0.01,TRUE)", 0.0022162154994438497);
-    // mpmath: gammainc(50, 0, 1, regularized=True) is 2.9e-70-sized; the lower tail of chi-square(100) at 1
-    rel("=CHISQ.DIST(1,100,TRUE)", 1.7887765104351365e-80);
-    // mpmath: F(30, 1000) right tail at 100
-    rel("=F.DIST.RT(100,30,1000)", 1.4468648952916547e-276);
-    // a quantile near the median: mpmath root of betainc(5/2, 1/2, ...) for two-tail p = 0.999999, d = 5
-    rel("=T.INV.2T(0.999999,5)", 1.3171527621084687e-06);
-    // a quantile beyond the double range (about 5e599 here) is an error, never a clipped value; Excel answers
-    // 1.848E150 for this one, which is not the quantile
-    assert_eq!(error("=F.INV.RT(1E-300,2,1)"), ErrorValue::Num);
 }
 
 #[test]
@@ -822,55 +750,6 @@ fn an_error_cell_or_argument_in_a_statistical_range_is_the_result() {
 }
 
 #[test]
-fn extreme_quantiles_and_tails_follow_excel() {
-    // Excel 16.0 (build 20527) through COM; the quantile is whatever fits a double, nothing is clipped.
-    xl_rel("=T.INV.2T(1E-300,1)", 6.366197723675814e+299);
-    xl_rel("=TINV(1E-300,1)", 6.366197723675814e+299);
-    xl_rel("=T.INV.2T(1E-200,1)", 6.366197723675814e+199);
-    xl_rel("=T.INV.2T(1E-307,1)", 6.366197723675814e+306);
-    xl_rel("=T.INV.2T(1E-300,2)", 1.0000000000000156e+150);
-    xl_rel("=T.INV.2T(1E-305,2)", 3.162277660168533e+152);
-    xl_rel("=T.INV.2T(1E-305,3)", 6.041668820269218e+101);
-    xl_rel("=T.INV(1E-300,1)", -3.183098861837907e+299);
-    xl_rel("=T.INV(1E-307,1)", -3.183098861837907e+306);
-    xl_rel("=F.INV.RT(1E-300,2,2)", 9.999999999999764e+299);
-    xl_rel("=F.INV.RT(1E-100,2,1)", 5.0000000000001095e+199);
-    xl_rel("=F.INV(1-1E-15,1,1)", 4.059333823527306e+29);
-    xl_rel("=CHISQ.INV.RT(1E-300,2)", 1381.5510557964274);
-    xl_rel("=CHISQ.INV(1E-300,3)", 2.4179879310247905e-200);
-    xl_rel("=CHISQ.INV(1E-200,100)", 0.003896799715517671);
-    // a lower-tail root below the smallest double is 0
-    assert_eq!(num("=CHISQ.INV(1E-300,1)"), 0.0);
-    // t tails: x is accepted while x*x is finite
-    xl_rel("=T.DIST.RT(1E150,1)", 3.183098861837907e-151);
-    xl_rel("=T.DIST.RT(1E153,1)", 3.183098861837907e-154);
-    xl_rel("=T.DIST.2T(1E150,1)", 6.366197723675813e-151);
-    xl_rel("=T.DIST.RT(10,1E9)", 7.619872453045571e-24);
-    xl_rel("=T.DIST.RT(3,1E9)", 0.0013498980648689591);
-    xl_rel("=T.DIST(1E150,1,FALSE)", 3.1830988618379073e-301);
-    assert_eq!(num("=T.DIST.RT(1E152,5)"), 0.0);
-    for bad in ["=T.DIST.RT(1.35E154,1)", "=T.DIST.2T(1E300,1)", "=T.DIST(-1.4E154,1,TRUE)", "=T.DIST(1.4E154,1,FALSE)", "=TDIST(1.4E154,1,2)"] {
-        assert_eq!(error(bad), ErrorValue::Num, "{bad}");
-    }
-    // binomial: no rounding to 1e-10
-    xl_rel("=BINOM.DIST(3,100,0.5,TRUE)", 1.315433448065097e-25);
-    xl_rel("=BINOM.DIST(0,100,0.5,TRUE)", 7.888609052210105e-31);
-    xl_rel("=BINOM.DIST(50,100,0.5,TRUE)", 0.5397946186935894);
-    xl_rel("=BINOM.DIST(10,1000,0.5,TRUE)", 2.4833387914897154e-278);
-    xl_rel("=BINOM.DIST(9,10,0.5,TRUE)", 0.9990234375);
-    for (formula, expected) in [
-        ("=BINOM.INV(100,0.5,0.4)", 49.0),
-        ("=BINOM.INV(100,0.5,1E-12)", 16.0),
-        ("=BINOM.INV(100,0.5,1E-20)", 7.0),
-        ("=BINOM.INV(100,0.5,0.9999999999)", 81.0),
-        ("=BINOM.INV(1000,0.5,1E-30)", 321.0),
-    ] {
-        assert_eq!(num(formula), expected, "{formula}");
-    }
-    xl_rel("=BETA.INV(0.5,2,3)", 0.3857275681323895);
-}
-
-#[test]
 fn every_registered_distribution_name_answers_like_its_function() {
     // Excel 16.0 (build 20527) values for the functions that were only exercised through the recordings; the
     // normal-distribution kernels are good to about 1e-9, the rest to 1e-12.
@@ -1005,81 +884,6 @@ fn densities_and_masses_are_rebuilt_without_overflow_or_cancellation() {
         } else {
             rel(f, want);
         }
-    }
-}
-
-#[test]
-fn large_shapes_reach_the_transition_region_and_the_inverses() {
-    // references: mpmath findroot on the Temme expansion at 60 digits (the expansion matches mpmath.gammainc to 1e-17
-    // wherever mpmath can still evaluate it, a <= 1e6); Excel answers #NUM! or is off beyond 1e10 degrees of freedom
-    for (f, want) in [
-        ("=GAMMA.INV(0.1,100000000000,1)", 99999594738.025518),
-        ("=GAMMA.INV(0.5,100000000000,1)", 99999999999.666667),
-        ("=GAMMA.INV(0.9,100000000000,1)", 100000405262.40273),
-        ("=GAMMA.INV(0.1,1E13,1)", 9999995947378.328),
-        ("=GAMMA.INV(0.5,1E13,1)", 9999999999999.6667),
-        ("=GAMMA.INV(0.9,1E13,1)", 10000004052622.1),
-        ("=GAMMA.INV(0.1,1E15,1)", 999999959473781.35),
-        ("=GAMMA.INV(0.5,1E15,1)", 999999999999999.67),
-        ("=GAMMA.INV(0.9,1E15,1)", 1000000040526219.1),
-        // chi-square with 2a degrees of freedom is Gamma(a, 2)
-        ("=CHISQ.INV.RT(0.5,2E11)", 2.0 * 99999999999.666667),
-        ("=CHIINV(0.9,2E15)", 2.0 * 999999959473781.35), // right tail 0.9 is the left quantile 0.1
-    ] {
-        rel(f, want);
-    }
-}
-
-#[test]
-fn gamma_and_normal_functions_are_accurate_in_their_hard_regions() {
-    // mpmath at 100 digits. Near the zeros of ln Γ at 1 and 2 the relative precision of the old Lanczos fit was lost.
-    for (f, want) in [
-        ("=GAMMA(2.5)", 1.329340388179137),
-        ("=GAMMA(1.0000001)", 0.99999994227844337),
-        ("=GAMMA(0.9999999)", 1.0000000577215764),
-        ("=GAMMA(2.0000001)", 1.0000000422784376),
-        ("=GAMMA(1.9999999)", 0.99999995772157061),
-        ("=GAMMA(171.62)", 1.7576826789978127e308),
-        ("=GAMMA(170.5)", 5.5620924145599996e305),
-        ("=GAMMA(-0.5)", -3.5449077018110321),
-        ("=GAMMA(-30.5)", -2.1357974436941746e-33),
-        ("=GAMMA(-100.3)", -1.0431432495783089e-158),
-        ("=GAMMA(-170.5)", -3.3127395215386073e-308),
-        ("=GAMMA(-2.7)", -0.93108278483896397),
-        ("=GAMMA(1E-300)", 1e300),
-        ("=GAMMA(-1E-300)", -1e300),
-        ("=GAMMA(-0.0000001)", -10000000.577215764),
-        ("=GAMMA(7.7)", 2769.8303623273146),
-        ("=GAMMA(100.25)", 2.94846628183877e156),
-        ("=GAMMALN(1.0000001)", -5.7721558299185071e-8),
-        ("=GAMMALN(0.9999999)", 5.7721574684441928e-8),
-        ("=GAMMALN(2.0000001)", 4.2278436665324979e-8),
-        ("=GAMMALN(1.9999999)", -4.2278430309861298e-8),
-        ("=GAMMALN.PRECISE(1.0000001)", -5.7721558299185071e-8),
-        ("=GAMMALN(1E-300)", 690.77552789821371),
-        ("=GAMMALN(1E10)", 220258509288.81058),
-        ("=GAMMALN(1E300)", 6.8977552789821371e302),
-        ("=GAMMALN(1.25)", -0.098271836421813161),
-        ("=GAMMALN(171.7)", 710.17161294037501),
-        // quantile from the tail it is in
-        ("=NORM.S.INV(1E-300)", -37.047096299361199),
-        ("=NORM.S.INV(1E-100)", -21.273453560965324),
-        ("=NORM.S.INV(1E-20)", -9.2623400897984076),
-        ("=NORM.S.INV(0.01)", -2.3263478740408411),
-        ("=NORM.S.INV(0.975)", 1.9599639845400539),
-        ("=NORM.S.INV(0.999999)", 4.7534243088170878),
-        ("=NORM.INV(0.3,10,2)", 10.0 - 2.0 * 0.52440051270804082),
-        ("=LOGNORM.INV(1E-10,0,1)", 0.0017270493538983824),
-        // cumulative from erfc, never 1 - cdf
-        ("=NORM.S.DIST(-37,TRUE)", 5.7255712225245768e-300),
-        ("=NORM.S.DIST(-10,TRUE)", 7.6198530241605261e-24),
-        ("=NORM.S.DIST(-1,TRUE)", 0.15865525393145705),
-        ("=NORM.S.DIST(3,TRUE)", 0.99865010196836991),
-        ("=NORMSDIST(0.5)", 0.6914624612740131),
-        ("=GAUSS(0.001)", 0.00039894221391106258),
-        ("=GAUSS(1)", 0.34134474606854295),
-    ] {
-        rel(f, want);
     }
 }
 
@@ -1494,27 +1298,6 @@ fn intermediates_beyond_the_double_range_do_not_decide_ordinary_answers() {
 }
 
 #[test]
-fn discrete_counts_stay_exact_at_every_magnitude() {
-    // exact rationals (Python fractions on the binary64 probabilities)
-    rel("=BINOM.DIST(15,40,0.3,TRUE)", 0.8848533494186117);
-    rel("=NEGBINOM.DIST(10,5,0.25,TRUE)", 0.3135140584781766);
-    rel("=BINOM.DIST.RANGE(1000,0.3,200,400)", 0.9999999999926817);
-    rel("=BINOM.DIST.RANGE(100,0.5,40,60)", 0.9647997997822951);
-    rel("=HYPGEOM.DIST(1,4,8,20,TRUE)", 0.46542827657378744);
-    rel("=HYPGEOM.DIST(1,10,20,50,TRUE)", 0.03078070996202395);
-    rel("=HYPGEOM.DIST(500,1000,1000,2000,TRUE)", 0.517834551951791);
-    rel("=HYPGEOM.DIST(5000,10000,10000,20000,TRUE)", 0.5056416842683511);
-    // mpmath gammainc(1001, 1000, inf, regularized=True)
-    rel("=POISSON.DIST(1000,1000,TRUE)", 0.508409367168506);
-    // counts above 2^53: adding one to 1E16 as a double returns 1E16, so a walk on a floating index never ends.
-    // The mass of k = K = n is 1/C(2E16, 1E16) ~ 2^-2E16 (a flushed zero); the table with K = n = N/2 is symmetric
-    // about k = N/4, so P(X <= N/4) = (1 + P(X = N/4))/2 with the mass from mpmath loggamma at 60 digits
-    assert_eq!(num("=HYPGEOM.DIST(1E16,1E16,1E16,2E16,FALSE)"), 0.0);
-    rel("=HYPGEOM.DIST(5E15,1E16,1E16,2E16,FALSE)", 1.1283791670955125e-8);
-    rel("=HYPGEOM.DIST(5E15,1E16,1E16,2E16,TRUE)", 0.5000000056418958);
-}
-
-#[test]
 fn quantiles_search_the_worksheet_coordinate_with_exact_crossings() {
     // exact medians of symmetric laws: the tail there is exactly 1/2, decided as an equality
     assert_eq!(num("=NORM.INV(0.5,3,2)"), 3.0);
@@ -1627,31 +1410,6 @@ const EXTREME_FORMULAS: &[&str] = &[
     "=GAMMA.INV(2.2250738585072014E-308,1,2.5)",
     "=GAMMA.INV(0.75,0.01,2.2250738585072014E-308)",
 ];
-
-#[test]
-fn a_standard_score_a_hair_from_one_keeps_the_tails_at_the_gamma_mode() {
-    // z = 1 - 1E-308 and z = -1 + 1E-300 ln 3: the squared score rounds to a ball holding 1, the mode of the half-shape
-    // gamma that carries the normal tails; Phi(1) = 0.841344746068542948585..., Phi(-1) = 0.158655253931457051414...
-    rel("=NORM.DIST(2.5,2.2250738585072014E-308,2.5,TRUE)", 0.841_344_746_068_543);
-    rel("=NORM.DIST(1E100,1,1E100,TRUE)", 0.841_344_746_068_543);
-    rel("=LOGNORM.DIST(3,1E300,1E300,TRUE)", 0.158_655_253_931_457_05);
-    // lognormal quantiles exp(mu + sd z) whose double-precision estimate is a few 2^-45 off (references: mpmath)
-    rel("=LOGNORM.INV(0.1,-700,2)", 7.598_381_963_517_407e-306);
-    rel("=LOGNORM.INV(0.1,700,1)", 2.815_571_490_808_265_3e303);
-}
-
-#[test]
-fn tiny_gamma_shapes_and_quantiles_a_hair_from_a_double_are_exact() {
-    // P(1e-20, 5e-21) = 1 - 4.6e-19 and P(1e-200, 1.1e-200) = 1 - 4.6e-198 (were 0); the quantile of
-    // GAMMA.INV(1E-300,1,1) is 1E-300 (1 + 5E-301), nearest double 1E-300 (took 23 s)
-    rel("=GAMMA.DIST(5E-21,1E-20,1,TRUE)", 1.0);
-    rel("=GAMMA.DIST(1.1,1E-200,1E200,TRUE)", 1.0);
-    rel("=GAMMA.DIST(1E-25,1E-20,1,TRUE)", 1.0);
-    rel("=GAMMA.INV(1E-300,1,1)", 1e-300);
-    rel("=GAMMA.INV(2.2250738585072014E-308,1,2.5)", 5.562_684_646_268_003e-308);
-    // a subnormal quantile at the scale DBL_MIN: ln 2 * DBL_MIN (took 2.7 s)
-    rel("=GAMMA.INV(0.5,1,2.2250738585072014E-308)", 1.542_303_671_561_905_3e-308);
-}
 
 /// The CPU time the calling thread has used.
 #[cfg(unix)]

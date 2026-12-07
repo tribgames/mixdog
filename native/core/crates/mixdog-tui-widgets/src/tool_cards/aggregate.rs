@@ -60,6 +60,8 @@ pub(crate) fn render_aggregate_card(card: &Card) -> Vec<Line> {
             "" => {
                 if card.is_error || card.failed_count > 0.0 {
                     "failed"
+                } else if card.unknown_count > 0.0 {
+                    "outcome-unknown"
                 } else {
                     "completed"
                 }

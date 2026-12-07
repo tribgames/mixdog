@@ -10,16 +10,16 @@ use std::time::Instant;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use bytes::Bytes;
-use mixdog_app_protocol::v2::browser_engine::BrowserClipRef;
-use mixdog_app_protocol::v2::browser_engine::BrowserImageFormat;
-use mixdog_app_protocol::v2::browser_engine::BrowserPageReadKind;
-use mixdog_app_protocol::v2::browser_engine::BrowserPageReadOptions;
-use mixdog_app_protocol::v2::browser_engine::BrowserScreenshotClip;
-use mixdog_app_protocol::v2::browser_engine::HostBrowserCdpSendParams;
-use mixdog_app_protocol::v2::browser_engine::HostBrowserPageEvalParams;
-use mixdog_app_protocol::v2::browser_engine::HostBrowserPageReadParams;
-use mixdog_app_protocol::v2::browser_engine::HostBrowserScreenshotParams;
-use mixdog_app_protocol::v2::browser_engine::Precondition;
+use mixdog_app_protocol_host::v2::browser_engine::BrowserClipRef;
+use mixdog_app_protocol_host::v2::browser_engine::BrowserImageFormat;
+use mixdog_app_protocol_host::v2::browser_engine::BrowserPageReadKind;
+use mixdog_app_protocol_host::v2::browser_engine::BrowserPageReadOptions;
+use mixdog_app_protocol_host::v2::browser_engine::BrowserScreenshotClip;
+use mixdog_app_protocol_host::v2::browser_engine::HostBrowserCdpSendParams;
+use mixdog_app_protocol_host::v2::browser_engine::HostBrowserPageEvalParams;
+use mixdog_app_protocol_host::v2::browser_engine::HostBrowserPageReadParams;
+use mixdog_app_protocol_host::v2::browser_engine::HostBrowserScreenshotParams;
+use mixdog_app_protocol_host::v2::browser_engine::Precondition;
 use mixdog_browser_policy::redaction::redact_browser_text;
 use mixdog_browser_policy::redaction::redact_url;
 use mixdog_js::JsRegex;
@@ -263,6 +263,7 @@ pub fn screenshot_params(page_id: &str, command: &Value, background: bool) -> Re
         full_page: (command.get("fullPage") == Some(&Value::Bool(true))).then_some(true),
         clip: None,
         background: Some(background),
+        inline_only: None,
     })
 }
 

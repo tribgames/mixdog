@@ -250,7 +250,7 @@ fn completion_receipt_of(record: &Record) -> Option<String> {
         Record::Queue(queue)
             if queue.action == QueueAction::Dequeue
                 && queue.reason == Some(mixdog_store::schema::record::DequeueReason::Delivered)
-                && queue.qid.as_str().starts_with("completion_") =>
+                && mixdog_store::completion_receipts::is_queue_id(queue.qid.as_str()) =>
         {
             Some(queue.qid.as_str().to_owned())
         }
@@ -625,6 +625,7 @@ impl SessionState {
                     self.lineage_start = ordinal + 1;
                 }
                 self.sections.title = title_of(&self.header);
+                self.sections.pending_undo = super::undo::public_pending_undo(&self.header);
             }
             Record::Meta(meta) => self.apply_meta(meta),
             Record::Item(item) => self.apply_item(item, display, ordinal),
@@ -757,6 +758,9 @@ impl SessionState {
         }
         mixdog_store::header_patch::apply_patches(header, &change.patch);
         self.sections.title = title_of(&self.header);
+        if change.set.contains_key(super::undo::PENDING_UNDO_KEY) || change.unset.iter().any(|k| k == super::undo::PENDING_UNDO_KEY) {
+            self.sections.pending_undo = super::undo::public_pending_undo(&self.header);
+        }
     }
 
     fn apply_item(&mut self, item: &ItemRecord, display: &Display, ordinal: Option<u64>) {
@@ -869,12 +873,18 @@ impl SessionState {
             QueueAction::Update => {
                 if let (Some(queued), Some(Slot::Inline(entry))) = (self.queue.iter_mut().find(|q| q.qid == queue.qid.as_str()), &queue.entry) {
                     queued.entry = entry.clone();
+                    if let Display::Queued(row) = display {
+                        queued.display = row.clone();
+                    }
                 }
             }
             QueueAction::Prioritize => {
                 if let (Some(at), Some(Slot::Inline(entry))) = (self.queue.iter().position(|q| q.qid == queue.qid.as_str()), &queue.entry) {
                     let mut queued = self.queue.remove(at);
                     queued.entry = entry.clone();
+                    if let Display::Queued(row) = display {
+                        queued.display = row.clone();
+                    }
                     self.queue.insert(0, queued);
                 }
             }
@@ -967,6 +977,8 @@ impl SessionState {
                 s.approvals = Some(value);
             }
             Section::PromptRestore(value) => s.prompt_restore = value,
+            Section::PendingUndo(value) => s.pending_undo = value,
+            Section::UndoScope(value) => s.undo_scope = Some(value),
             Section::ProviderAccount(value) => s.provider_account_change = Some(value),
             Section::Remote(value) => s.remote_enabled = Some(value),
             Section::SetupUiRequest(value) => s.setup_ui_request = value,

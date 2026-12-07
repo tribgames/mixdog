@@ -63,6 +63,10 @@ pub trait SummaryHost: Send + Sync {
     /// The provider's saved account catalog (disk cache, no auth or network on the compaction
     /// path); `None` without one.
     async fn saved_catalog(&self, provider: &str) -> Option<Vec<Value>>;
+    /// Session id for daemon-log attribution; `None` for sessionless callers.
+    fn session_id(&self) -> Option<&str> {
+        None
+    }
 }
 
 pub struct SummaryRoutes {
@@ -112,6 +116,10 @@ impl SummaryRoutes {
 
 #[async_trait]
 impl RouteResolver for SummaryRoutes {
+    fn session_id(&self) -> Option<&str> {
+        self.host.session_id()
+    }
+
     async fn resolve(&self, step: RouteStep) -> Result<Option<SummaryRoute>, SummaryFailure> {
         match step {
             RouteStep::Session => self.session_route().await.map(Some),

@@ -2308,9 +2308,12 @@ impl AnthropicAdapter {
                     let mut replay = (*request).clone();
                     if let Some(next) = next {
                         mixdog_rt::node_stderr!("[anthropic-oauth] {} left the catalog — continuing on {next}", request.model);
-                        request.options.send_identity.raise_stage_with(
-                            "notice",
-                            serde_json::json!({ "tone": "info", "message": format!("{} is no longer offered — continuing on {next}", request.model) }),
+                        request.options.send_identity.raise_coded_notice_once(
+                            format!("{} is no longer offered — continuing on {next}", request.model),
+                            false,
+                            mixdog_core_api::domain::provider::NoticePayload::new("provider-model-substituted")
+                                .param("from", &request.model)
+                                .param("to", &next),
                         );
                         replay.model = next;
                     }

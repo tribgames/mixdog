@@ -22,6 +22,13 @@ use crate::service::admin_route::truthy;
 /// and the rejection store's `EFFORT_ORDER`).
 pub const ALL_EFFORT_LEVELS: [&str; 8] = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"];
 
+/// The default reasoning effort for any route where nobody chose a level.
+pub const DEFAULT_EFFORT: &str = "high";
+
+/// Preference order when clamping [`DEFAULT_EFFORT`] (`high`) onto a model's supported
+/// levels: `high` first, then the nearest supported level (ties break lower).
+pub const DEFAULT_EFFORT_ORDER: [&str; 8] = ["high", "medium", "xhigh", "low", "max", "minimal", "ultra", "none"];
+
 /// Per-provider request fields that can carry the effort next to `effort`.
 const EFFORT_OPT_KEYS: [&str; 3] = ["xaiReasoningEffort", "openRouterReasoningEffort", "deepseekReasoningEffort"];
 
@@ -110,7 +117,8 @@ pub fn anthropic_ladder_row(model: &str, levels: Vec<String>) -> Value {
 /// - `Manual` (`"effortAuto": false`): the stored/chosen level runs.
 ///
 /// Legacy `"autoEffort"` keeps its pre-update meaning ("not turned off") and is read ONLY
-/// by [`Self::from_legacy`] when `"effortAuto"` is absent.
+/// by [`Self::from_legacy`] when `"effortAuto"` is absent
+/// (`legacy_switch_on && old_auto_effort != false`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EffortAuto {
     Auto,
@@ -133,9 +141,9 @@ impl EffortAuto {
         if auto { Self::Auto } else { Self::Manual }
     }
 
-    /// Default a newly created route takes when the user states no choice.
-    pub const fn default_for_new(legacy_switch_on: bool) -> Self {
-        Self::from_bool(legacy_switch_on)
+    /// Default a newly created route takes when the user states no choice: always Manual.
+    pub const fn default_for_new() -> Self {
+        Self::Manual
     }
 
     /// The ONE legacy conversion: when `effortAuto` is absent on pre-update data,
@@ -164,12 +172,21 @@ impl EffortAuto {
         Self::read_explicit_value(value).unwrap_or_else(|| Self::from_legacy(value.get(Self::LEGACY_KEY), legacy_switch_on))
     }
 
-    /// Convert a stored route map in-place on load: resolves once if `effortAuto` is absent,
-    /// writes `"effortAuto"`, and removes legacy `"autoEffort"`.
+    /// Convert a stored route map in-place on load: when explicit `"effortAuto"` or legacy
+    /// `"autoEffort"` is present, normalize to `"effortAuto"` and remove `"autoEffort"`.
+    /// When neither flag is present, leave the map unflagged so loading never stamps a
+    /// permanent `false` and the route keeps following the master switch.
     pub fn convert_on_load(map: &mut serde_json::Map<String, Value>, legacy_switch_on: bool) -> Self {
-        let mode = Self::resolve(map, legacy_switch_on);
-        mode.write_to(map);
-        mode
+        if let Some(explicit) = Self::read_explicit(map) {
+            map.shift_remove(Self::LEGACY_KEY);
+            return explicit;
+        }
+        if let Some(legacy) = map.get(Self::LEGACY_KEY).cloned() {
+            let mode = Self::from_legacy(Some(&legacy), legacy_switch_on);
+            mode.write_to(map);
+            return mode;
+        }
+        Self::from_legacy(None, legacy_switch_on)
     }
 
     /// Read `effortAuto` on an already-converted route without consulting legacy `autoEffort`
@@ -423,6 +440,9 @@ fn catalog_effort_options(provider: &str, model: &Value) -> Vec<String> {
     if truthy(model.get("customReasoning")) {
         return custom_levels(model).unwrap_or_default();
     }
+    if matches!(provider, "xai" | "xai-api") && crate::providers::compat::profile::xai_rejects_effort(&clean(model.get("id"))) {
+        return Vec::new();
+    }
     let family = clean(model.get("family")).to_lowercase();
     let option_values: Vec<String> = model
         .get("reasoningOptions")
@@ -444,6 +464,14 @@ fn catalog_effort_options(provider: &str, model: &Value) -> Vec<String> {
     if !declared.is_empty() {
         return catalog_values(declared);
     }
+    if model.get("supportsReasoning") == Some(&Value::Bool(false)) {
+        return Vec::new();
+    }
+    if matches!(provider, "anthropic" | "anthropic-oauth")
+        && crate::claude_floors::claude_generation(&clean(model.get("id"))).is_some_and(|g| g < crate::claude_floors::ADAPTIVE_FLOOR)
+    {
+        return Vec::new();
+    }
     if let Some(list) = family_options(&family) {
         return list.iter().map(|s| (*s).to_owned()).collect();
     }
@@ -459,6 +487,218 @@ pub fn effort_options_for(provider: &str, model: &Value, rejected: Option<&Rejec
         Some(set) => options.into_iter().filter(|level| !set.contains(level)).collect(),
         None => options,
     }
+}
+
+/// Clamps [`DEFAULT_EFFORT`] (`high`) to the nearest level present in `allowed`.
+/// Returns `None` when `allowed` is empty (the model does not support effort).
+pub fn default_effort_from_options<S: AsRef<str>>(allowed: &[S]) -> Option<String> {
+    if allowed.is_empty() {
+        return None;
+    }
+    DEFAULT_EFFORT_ORDER
+        .iter()
+        .find_map(|wanted| allowed.iter().find(|opt| opt.as_ref().eq_ignore_ascii_case(wanted)).map(|opt| opt.as_ref().to_lowercase()))
+        .or_else(|| allowed.first().map(|opt| opt.as_ref().to_lowercase()))
+}
+
+/// The provider-level `reasoningEffort` configured under `config["providers"][provider]["reasoningEffort"]`, if any.
+pub fn configured_provider_effort(config: &serde_json::Map<String, Value>, provider: &str) -> Option<String> {
+    config
+        .get("providers")
+        .and_then(|providers| providers.get(provider))
+        .and_then(|entry| entry.get("reasoningEffort"))
+        .and_then(Value::as_str)
+        .map(mixdog_js::js_trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+}
+
+/// Inputs to the single core effort resolver [`resolve_route_effort`].
+#[derive(Clone, Copy, Debug, Default)]
+pub struct EffortResolveInput<'a> {
+    pub provider: &'a str,
+    pub model: &'a str,
+    pub judged_effort: Option<&'a str>,
+    pub route_effort: Option<&'a str>,
+    pub provider_effort: Option<&'a str>,
+    pub saved_tier: Option<&'a str>,
+    pub model_meta: Option<&'a Value>,
+    pub rejected: Option<&'a RejectionEntry>,
+    pub fast: bool,
+    pub model_parameters: Option<&'a Value>,
+}
+
+enum CursorFastEffort {
+    /// No effort restriction applies to Fast (fall back to the model's normal allowed ladder).
+    Unrestricted,
+    /// Fast variants exist only for these effort levels.
+    Allowed(Vec<String>),
+    /// Fast variant(s) exist only with no effort parameter (sending an effort would drop/break Fast).
+    NoEffort,
+}
+
+/// Fast-compatible effort levels for a Cursor model row, intersected with `allowed`.
+fn cursor_fast_efforts(model: &Value, params: Option<&Value>, allowed: &[String]) -> CursorFastEffort {
+    if let Some(variants) = model.get("parameterVariants").and_then(Value::as_array).filter(|v| !v.is_empty()) {
+        let empty = serde_json::Map::new();
+        let parameters = params.and_then(Value::as_object).unwrap_or(&empty);
+        let matching: Vec<&Value> = variants
+            .iter()
+            .filter(|variant| {
+                variant.get("fast").and_then(Value::as_str) == Some("true")
+                    && parameters
+                        .iter()
+                        .all(|(key, value)| key == "effort" || key == "fast" || !truthy(variant.get(key)) || clean(variant.get(key)) == clean(Some(value)))
+            })
+            .collect();
+        if matching.is_empty() {
+            return CursorFastEffort::Unrestricted;
+        }
+        let mut out = Vec::new();
+        for variant in &matching {
+            let level = clean(variant.get("effort")).to_lowercase();
+            if !level.is_empty() && allowed.iter().any(|a| a == &level) && !out.contains(&level) {
+                out.push(level);
+            }
+        }
+        if !out.is_empty() {
+            return CursorFastEffort::Allowed(out);
+        }
+        if matching.iter().any(|variant| !truthy(variant.get("effort"))) {
+            return CursorFastEffort::NoEffort;
+        }
+        return CursorFastEffort::Unrestricted;
+    }
+    let Some(fast_efforts) = model.get("fastEfforts").and_then(Value::as_array).filter(|a| !a.is_empty()) else {
+        return CursorFastEffort::Unrestricted;
+    };
+    let mut out = Vec::new();
+    for entry in fast_efforts {
+        let level = clean(Some(entry)).to_lowercase();
+        if !level.is_empty() && allowed.iter().any(|a| a == &level) && !out.contains(&level) {
+            out.push(level);
+        }
+    }
+    if out.is_empty() { CursorFastEffort::Unrestricted } else { CursorFastEffort::Allowed(out) }
+}
+
+fn manual_anthropic_effort(provider: &str, model: &str, meta: Option<&Value>, level: &str) -> Option<String> {
+    if !matches!(provider, "anthropic" | "anthropic-oauth") {
+        return None;
+    }
+    let manual = match meta.and_then(|m| m.get("manualThinking")).and_then(Value::as_bool) {
+        Some(flag) => flag,
+        None => {
+            meta.and_then(|m| m.get("supportsReasoning")) != Some(&Value::Bool(false))
+                && crate::claude_floors::claude_generation(model).is_some_and(|g| g < crate::claude_floors::MANUAL_REJECTED_FLOOR)
+        }
+    };
+    if !manual {
+        return None;
+    }
+    let normalized = match level {
+        "extra-high" | "very-high" => "xhigh",
+        other => other,
+    };
+    ["low", "medium", "high", "xhigh", "max"].contains(&normalized).then(|| normalized.to_owned())
+}
+
+/// Whether `meta` explicitly states any effort/reasoning capability or inapplicability fields.
+pub(crate) fn meta_declares_effort_fields(meta: &Value) -> bool {
+    let Some(obj) = meta.as_object() else {
+        return false;
+    };
+    obj.contains_key("reasoningOptions")
+        || obj.contains_key("reasoningLevels")
+        || obj.contains_key("supportsReasoning")
+        || obj.contains_key("customReasoning")
+        || obj.contains_key("manualThinking")
+        || obj.contains_key("savedTier")
+        || truthy(obj.get("family"))
+        || obj.get("notApplicable").and_then(Value::as_array).is_some_and(|items| items.iter().any(|v| v.as_str() == Some("effort")))
+}
+
+fn meta_resolved_for_effort(provider: &str, meta: Option<&Value>) -> bool {
+    if !crate::service::admin_route::model_meta_looks_resolved(meta) {
+        return false;
+    }
+    meta.is_some_and(meta_declares_effort_fields) || provider_options(provider).is_some()
+}
+
+/// Single core effort resolver used by every request assembly, route state, display, and
+/// fallback path.
+///
+/// Precedence:
+/// 1. `judged_effort` (per-turn Auto effort)
+/// 2. `route_effort` (explicit route/header/preset effort)
+/// 3. `saved_tier` (legacy tier embedded in an ACP route model id, or `model_meta["savedTier"]`)
+/// 4. `provider_effort` (`providers.<id>.reasoningEffort`)
+/// 5. Core default (`high`), clamped to the nearest supported level (omitted for Gemini 2.5
+///    budget-only models so dynamic thinking is not replaced by a fixed maximum budget, and
+///    clamped to Fast-compatible efforts for Cursor routes with Fast on so the default never
+///    drops a user's Fast choice).
+pub fn resolve_route_effort(input: &EffortResolveInput<'_>) -> Option<String> {
+    fn clean_opt(value: Option<&str>) -> Option<&str> {
+        value.map(mixdog_js::js_trim).filter(|s| !s.is_empty())
+    }
+    if matches!(input.provider, "xai" | "xai-api") && crate::providers::compat::profile::xai_rejects_effort(input.model) {
+        return None;
+    }
+    let resolved_meta = input.model_meta.filter(|meta| meta_resolved_for_effort(input.provider, Some(*meta)));
+    let coerce_or_keep = |raw: &str| -> Option<String> {
+        let level = raw.to_lowercase();
+        if let Some(meta) = resolved_meta {
+            coerce_effort_for(input.provider, meta, &level, input.rejected).or_else(|| manual_anthropic_effort(input.provider, input.model, Some(meta), &level))
+        } else {
+            Some(level)
+        }
+    };
+    if let Some(judged) = clean_opt(input.judged_effort) {
+        return Some(judged.to_lowercase());
+    }
+    if let Some(route_effort) = clean_opt(input.route_effort) {
+        return coerce_or_keep(route_effort);
+    }
+    let param_thinking_level =
+        input.model_parameters.and_then(|params| params.get("thinkingLevel")).and_then(Value::as_str).map(mixdog_js::js_trim).filter(|s| !s.is_empty());
+    if let Some(level) = param_thinking_level {
+        return coerce_or_keep(level);
+    }
+    let saved_tier = clean_opt(input.saved_tier)
+        .or_else(|| input.model_meta.and_then(|meta| meta.get("savedTier")).and_then(Value::as_str).map(mixdog_js::js_trim).filter(|s| !s.is_empty()));
+    if let Some(tier) = saved_tier {
+        return coerce_or_keep(tier);
+    }
+    if let Some(provider_effort) = clean_opt(input.provider_effort) {
+        return coerce_or_keep(provider_effort);
+    }
+    let meta = resolved_meta?;
+    if crate::providers::google::traits::is_budget_only_model(input.model) {
+        return None;
+    }
+    let allowed = effort_options_for(input.provider, meta, input.rejected);
+    if allowed.is_empty() {
+        return None;
+    }
+    if input.fast && matches!(input.provider, "cursor-oauth" | "cursor-api") {
+        match cursor_fast_efforts(meta, input.model_parameters, &allowed) {
+            CursorFastEffort::Allowed(fast_allowed) => return default_effort_from_options(&fast_allowed),
+            CursorFastEffort::NoEffort => return None,
+            CursorFastEffort::Unrestricted => {}
+        }
+    }
+    default_effort_from_options(&allowed)
+}
+
+/// The default reasoning effort for a route's model row when no level was chosen:
+/// `high`, clamped to the nearest level the model supports (`None` if the model
+/// has no effort levels or is a Gemini 2.5 budget-only model).
+pub fn default_effort_for(provider: &str, model: &Value, rejected: Option<&RejectionEntry>) -> Option<String> {
+    if crate::providers::google::traits::is_budget_only_model(&clean(model.get("id"))) {
+        return None;
+    }
+    let allowed = effort_options_for(provider, model, rejected);
+    default_effort_from_options(&allowed)
 }
 
 /// `coerceEffortFor`: `effort` if the route offers it, else the nearest
@@ -563,5 +803,32 @@ mod tests {
         assert_eq!(projection.initial_effort, "low");
         assert_eq!(projection.updates.into_iter().collect::<Vec<_>>(), [(2, "max".to_owned()), (6, "low".to_owned())]);
         assert!(EffortProjection::from_session("low", [(1, "high".to_owned())], &|e| (e != "high").then(|| e.to_owned())).is_none());
+    }
+
+    #[test]
+    fn convert_on_load_leaves_unflagged_routes_unflagged_and_from_legacy_matches_switch() {
+        assert_eq!(EffortAuto::from_legacy(None, true), EffortAuto::Auto);
+        assert_eq!(EffortAuto::from_legacy(None, false), EffortAuto::Manual);
+        assert_eq!(EffortAuto::from_legacy(Some(&Value::Bool(true)), true), EffortAuto::Auto);
+        assert_eq!(EffortAuto::from_legacy(Some(&Value::Bool(true)), false), EffortAuto::Manual);
+        assert_eq!(EffortAuto::from_legacy(Some(&Value::Bool(false)), true), EffortAuto::Manual);
+        assert_eq!(EffortAuto::from_legacy(Some(&Value::Bool(false)), false), EffortAuto::Manual);
+
+        let mut unflagged = serde_json::json!({ "provider": "openai", "model": "gpt-5" }).as_object().cloned().unwrap();
+        assert_eq!(EffortAuto::convert_on_load(&mut unflagged, false), EffortAuto::Manual);
+        assert!(unflagged.get("effortAuto").is_none(), "unflagged route must not be stamped false");
+        assert_eq!(EffortAuto::convert_on_load(&mut unflagged, true), EffortAuto::Auto);
+        assert!(unflagged.get("effortAuto").is_none(), "unflagged route stays unflagged");
+
+        let mut legacy_on = serde_json::json!({ "provider": "openai", "model": "gpt-5", "autoEffort": true }).as_object().cloned().unwrap();
+        assert_eq!(EffortAuto::convert_on_load(&mut legacy_on, true), EffortAuto::Auto);
+        assert_eq!(legacy_on.get("effortAuto"), Some(&Value::Bool(true)));
+        assert!(legacy_on.get("autoEffort").is_none());
+
+        let mut explicit_off =
+            serde_json::json!({ "provider": "openai", "model": "gpt-5", "effortAuto": false, "autoEffort": true }).as_object().cloned().unwrap();
+        assert_eq!(EffortAuto::convert_on_load(&mut explicit_off, true), EffortAuto::Manual);
+        assert_eq!(explicit_off.get("effortAuto"), Some(&Value::Bool(false)));
+        assert!(explicit_off.get("autoEffort").is_none());
     }
 }

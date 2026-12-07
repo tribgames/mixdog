@@ -49,6 +49,7 @@ mixdog-core-base = { workspace = true }
 mixdog-core-config = { workspace = true }
 mixdog-core-domains = { workspace = true }
 mixdog-core-goal = { workspace = true }
+mixdog-core-host-media = { workspace = true }
 mixdog-core-ports = { workspace = true }
 mixdog-core-prompt = { workspace = true }
 mixdog-core-rooms = { workspace = true }

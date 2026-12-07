@@ -70,7 +70,7 @@ impl DesktopNotices {
 }
 
 /// `PROVIDER_DISPLAY_NAMES` (`runtime/shared/provider-display-name.mjs`).
-const PROVIDER_DISPLAY_NAMES: [(&str, &str); 23] = [
+const PROVIDER_DISPLAY_NAMES: [(&str, &str); 24] = [
     ("openai-oauth", "OpenAI OAuth"),
     ("anthropic-oauth", "Anthropic OAuth"),
     ("grok-oauth", "Grok OAuth"),
@@ -90,6 +90,7 @@ const PROVIDER_DISPLAY_NAMES: [(&str, &str); 23] = [
     ("xai-api", "xAI API"),
     ("deepseek", "DeepSeek API"),
     ("deepseek-api", "DeepSeek API"),
+    ("stepfun", "StepFun"),
     ("opencode-go-oauth", "OpenCode Go OAuth"),
     ("openrouter", "OpenRouter"),
     ("mixdog-local", "Local Provider"),

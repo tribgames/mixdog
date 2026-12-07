@@ -123,7 +123,7 @@ impl HomeDeps for SessionHomeDeps {
     }
 
     async fn mixy_created(&self) -> Result<bool, DepError> {
-        Ok(self.catalog.mixy_created().await)
+        self.catalog.mixy_created().await.map_err(room)
     }
 
     async fn read_session(&self, session_id: &str) -> Result<Value, DepError> {

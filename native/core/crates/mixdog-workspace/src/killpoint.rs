@@ -5,7 +5,7 @@
 #[cfg(feature = "kill-points")]
 pub fn hit(name: &str) {
     if std::env::var("MIXDOG_KILL_AT").as_deref() == Ok(name) {
-        std::process::abort();
+        mixdog_rt::kill_self();
     }
 }
 

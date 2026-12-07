@@ -1,14 +1,15 @@
 //! The real prompt sources: each world is written into a temp folder, read inside an io-interactive lane job, and every
 //! query is asked of [`RealSources`] over what was read.
 #![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "test setup: real directories and real files")]
-#![cfg(windows)]
 
+#[cfg(windows)]
 use std::collections::HashSet;
 use std::sync::Arc;
 
 use mixdog_agent::env::Clock;
 use std::fs;
 use std::path::Path;
+use std::path::PathBuf;
 
 use base64::Engine;
 use serde_json::Value;
@@ -37,7 +38,10 @@ fn read_then<R>(
     let reads = FileReads::new(lane);
     let facts = SourceFacts::read(lane, &reads, host, observed, &wants);
     let snapshot = reads.snapshot();
-    ask(&RealSources::new(&snapshot, &facts, host, observed))
+    let result = ask(&RealSources::new(&snapshot, &facts, host, observed));
+    assert_eq!(snapshot.gap(), None);
+    assert_eq!(facts.gap(), None);
+    result
 }
 
 struct Frozen;
@@ -59,6 +63,7 @@ fn write_world(root: &Path, files: &Value) {
         fs::write(target, bytes).unwrap();
     }
 }
+#[cfg(windows)]
 #[tokio::test]
 async fn the_startup_observations_land_in_the_git_and_listing_lines() {
     let dir = tempfile::tempdir().unwrap();
@@ -100,6 +105,7 @@ async fn the_startup_observations_land_in_the_git_and_listing_lines() {
 
 /// Node probes once per process: a second session gets the first one's shell-tools line and git
 /// presence even after the files they were measured from are gone.
+#[cfg(windows)]
 #[tokio::test]
 async fn a_second_session_reuses_the_first_ones_observations() {
     let dir = tempfile::tempdir().unwrap();
@@ -194,4 +200,143 @@ async fn an_agents_profile_stamp_follows_its_files() {
     assert_eq!(stamps.4, "coding-lead");
     assert_eq!(stamps.5, "");
     assert_eq!(stamps.6.len(), 24);
+}
+
+#[tokio::test]
+async fn nested_folder_instruction_files_walk_from_git_root_to_cwd_in_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    write_world(
+        &root,
+        &json!([
+            {"path": "home/.codex/AGENTS.md", "text": "global agents rule"},
+            {"path": "AGENTS.md", "text": "above repo rule"},
+            {"path": "repo/.git/HEAD", "text": "ref: refs/heads/main\n"},
+            {"path": "repo/AGENTS.md", "text": "root rule"},
+            {"path": "repo/other/AGENTS.md", "text": "sibling rule"},
+            {"path": "repo/packages/AGENTS.md", "text": "packages rule"},
+            {"path": "repo/packages/empty/app/AGENTS.md", "text": "app rule"},
+        ]),
+    );
+    let tokens = mixdog_rt::testing::tokens();
+    let (agents_out, off_out) = on_lane(tokens.interactive_io, &CancellationToken::new(), move |lane| {
+        let home = root.join("home");
+        let cwd = root.join("repo/packages/empty/app").to_string_lossy().into_owned();
+        let observed = StartupObservations::new(Arc::new(Frozen));
+        let host = HostFacts {
+            plugin_root: &root,
+            data_dir: &root,
+            home_dir: &home,
+            path_env: "",
+            locale: "en-US",
+            instruction_files_forced_off: false,
+            stored_instruction_files: None,
+        };
+        let mode = Some(json!("agents"));
+        let wants = SourceWants { instruction_files: Some((mode.clone(), Some(cwd.clone()))), ..SourceWants::default() };
+        let agents_out = read_then(lane, host, &observed, wants, |sources| sources.instruction_files(mode.as_ref(), Some(&cwd)));
+
+        let off_wants = SourceWants { instruction_files: Some((None, Some(cwd.clone()))), ..SourceWants::default() };
+        let off_out = read_then(lane, host, &observed, off_wants, |sources| sources.instruction_files(None, Some(&cwd)));
+        (agents_out, off_out)
+    })
+    .await
+    .unwrap();
+
+    assert!(agents_out.contains("Each file applies to its folder's subtree, and the nearer one wins."), "{agents_out}");
+    let global_at = agents_out.find("global agents rule").expect("global file");
+    let root_at = agents_out.find("root rule").expect("repo root file");
+    let packages_at = agents_out.find("packages rule").expect("intermediate file");
+    let app_at = agents_out.find("app rule").expect("cwd file");
+    assert!(global_at < root_at && root_at < packages_at && packages_at < app_at, "{agents_out}");
+    assert!(!agents_out.contains("above repo rule"), "{agents_out}");
+    assert!(!agents_out.contains("sibling rule"), "{agents_out}");
+    assert_eq!(off_out, "", "default setting remains off");
+}
+
+#[tokio::test]
+async fn folder_outside_repository_collects_only_home_and_cwd() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    write_world(
+        &root,
+        &json!([
+            {"path": "home/.codex/AGENTS.md", "text": "global rule"},
+            {"path": "outer/AGENTS.md", "text": "outer parent rule"},
+            {"path": "outer/sub/AGENTS.md", "text": "sub rule"},
+        ]),
+    );
+    let tokens = mixdog_rt::testing::tokens();
+    let out = on_lane(tokens.interactive_io, &CancellationToken::new(), move |lane| {
+        let home = root.join("home");
+        let cwd = root.join("outer/sub").to_string_lossy().into_owned();
+        let observed = StartupObservations::new(Arc::new(Frozen));
+        let host = HostFacts {
+            plugin_root: &root,
+            data_dir: &root,
+            home_dir: &home,
+            path_env: "",
+            locale: "en-US",
+            instruction_files_forced_off: false,
+            stored_instruction_files: None,
+        };
+        let mode = Some(json!("agents"));
+        let wants = SourceWants { instruction_files: Some((mode.clone(), Some(cwd.clone()))), ..SourceWants::default() };
+        read_then(lane, host, &observed, wants, |sources| sources.instruction_files(mode.as_ref(), Some(&cwd)))
+    })
+    .await
+    .unwrap();
+
+    let global_at = out.find("global rule").expect("global file");
+    let sub_at = out.find("sub rule").expect("cwd file");
+    assert!(global_at < sub_at, "{out}");
+    assert!(!out.contains("outer parent rule"), "{out}");
+}
+
+#[tokio::test]
+async fn instruction_files_are_not_included_twice() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    write_world(
+        &root,
+        &json!([
+            {"path": "repo/.git/HEAD", "text": "ref: refs/heads/main\n"},
+            {"path": "repo/AGENTS.md", "text": "shared root rule"},
+            {"path": "repo/CLAUDE.md", "text": "shared root rule"},
+            {"path": "repo/sub/AGENTS.md", "text": "nested rule"},
+            {"path": "home/.git/HEAD", "text": "ref: refs/heads/main\n"},
+            {"path": "home/AGENTS.md", "text": "home repo root"},
+            {"path": "home/.codex/AGENTS.md", "text": "codex global rule"},
+        ]),
+    );
+    let tokens = mixdog_rt::testing::tokens();
+    let (at_root, nested_all, overlap_global) = on_lane(tokens.interactive_io, &CancellationToken::new(), move |lane| {
+        let home = root.join("home");
+        let observed = StartupObservations::new(Arc::new(Frozen));
+        let host = HostFacts {
+            plugin_root: &root,
+            data_dir: &root,
+            home_dir: &home,
+            path_env: "",
+            locale: "en-US",
+            instruction_files_forced_off: false,
+            stored_instruction_files: None,
+        };
+        let ask = |mode_str: &str, cwd: PathBuf| {
+            let cwd_str = cwd.to_string_lossy().into_owned();
+            let mode = Some(json!(mode_str));
+            let wants = SourceWants { instruction_files: Some((mode.clone(), Some(cwd_str.clone()))), ..SourceWants::default() };
+            read_then(lane, host, &observed, wants, |sources| sources.instruction_files(mode.as_ref(), Some(&cwd_str)))
+        };
+        (ask("agents", root.join("repo")), ask("all", root.join("repo/sub")), ask("agents", home.join(".codex")))
+    })
+    .await
+    .unwrap();
+
+    assert_eq!(at_root.matches("shared root rule").count(), 1, "{at_root}");
+    assert_eq!(nested_all.matches("shared root rule").count(), 1, "{nested_all}");
+    assert_eq!(nested_all.matches("nested rule").count(), 1, "{nested_all}");
+    assert!(nested_all.find("shared root rule").unwrap() < nested_all.find("nested rule").unwrap(), "{nested_all}");
+    assert_eq!(overlap_global.matches("codex global rule").count(), 1, "{overlap_global}");
+    assert_eq!(overlap_global.matches("home repo root").count(), 1, "{overlap_global}");
 }

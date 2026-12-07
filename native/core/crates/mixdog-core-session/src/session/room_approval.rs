@@ -48,6 +48,78 @@ const SECRET_FORMS: [&str; 4] = ["login", "password", "new-password", "otp"];
 const DETAIL_FIELDS: [&str; 11] = ["to", "cc", "subject", "merchant", "amount", "currency", "recurrence", "count", "size", "messages", "more"];
 const TEXT_LIMIT: usize = 200;
 const PAYLOAD_LIMIT: usize = 40_000;
+const FAVICON_DATA_URL_LIMIT: usize = 16 * 1024;
+const SNAPSHOT_DATA_URL_LIMIT: usize = 200 * 1024;
+const MAX_SNAPSHOT_DIM: u64 = 4096;
+
+fn safe_data_image_url(value: Option<&Value>, max_chars: usize) -> Option<String> {
+    let raw = value?.as_str()?.trim();
+    if raw.is_empty() || raw.len() > max_chars {
+        return None;
+    }
+    let rest = raw.strip_prefix("data:image/")?;
+    let (mime, payload) = rest.split_once(";base64,")?;
+    let mime_lower = mime.to_ascii_lowercase();
+    if !matches!(mime_lower.as_str(), "png" | "jpeg" | "jpg" | "webp" | "gif" | "svg+xml" | "x-icon" | "vnd.microsoft.icon") {
+        return None;
+    }
+    if payload.is_empty() || !payload.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'=' | b'\n' | b'\r' | b' ')) {
+        return None;
+    }
+    Some(raw.to_owned())
+}
+
+fn sanitize_snapshot(value: Option<&Value>) -> Option<Value> {
+    let obj = value?.as_object()?;
+    let data_url = safe_data_image_url(obj.get("dataUrl"), SNAPSHOT_DATA_URL_LIMIT)?;
+    let width = obj.get("width").and_then(Value::as_u64).filter(|n| *n > 0 && *n <= MAX_SNAPSHOT_DIM)?;
+    let height = obj.get("height").and_then(Value::as_u64).filter(|n| *n > 0 && *n <= MAX_SNAPSHOT_DIM)?;
+    let mut out = Obj::new();
+    out.insert("dataUrl".into(), json!(data_url));
+    out.insert("width".into(), json!(width));
+    out.insert("height".into(), json!(height));
+    if let Some(box_obj) = obj.get("targetBox").and_then(Value::as_object) {
+        let bx = box_obj.get("x").and_then(Value::as_u64);
+        let by = box_obj.get("y").and_then(Value::as_u64);
+        let bw = box_obj.get("width").and_then(Value::as_u64);
+        let bh = box_obj.get("height").and_then(Value::as_u64);
+        if let (Some(x), Some(y), Some(w), Some(h)) = (bx, by, bw, bh) {
+            if w > 0 && h > 0 && x < width && y < height {
+                let cw = w.min(width - x);
+                let ch = h.min(height - y);
+                if cw > 0 && ch > 0 {
+                    out.insert("targetBox".into(), json!({ "x": x, "y": y, "width": cw, "height": ch }));
+                }
+            }
+        }
+    }
+    Some(Value::Object(out))
+}
+
+fn safe_browser_page_url(value: Option<&Value>) -> Option<String> {
+    let raw = value?.as_str()?.trim();
+    if raw.is_empty() || raw.len() > 2048 {
+        return None;
+    }
+    let parsed = url::Url::parse(raw).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https") || !parsed.username().is_empty() || parsed.password().is_some() {
+        return None;
+    }
+    Some(parsed.as_str().to_owned())
+}
+
+fn add_page_card_fields(src: &Value, dst: &mut Obj) {
+    let title = text(src.get("pageTitle"), TEXT_LIMIT);
+    if !title.is_empty() {
+        dst.insert("pageTitle".into(), json!(title));
+    }
+    if let Some(favicon) = safe_data_image_url(src.get("favicon"), FAVICON_DATA_URL_LIMIT) {
+        dst.insert("favicon".into(), json!(favicon));
+    }
+    if let Some(snapshot) = sanitize_snapshot(src.get("snapshot")) {
+        dst.insert("snapshot".into(), snapshot);
+    }
+}
 
 /// JavaScript truthiness of a stored value.
 fn truthy(value: Option<&Value>) -> bool {
@@ -241,6 +313,9 @@ fn add_secret_fields(input: &Obj, fields: &mut Obj) {
     if let (Some(length), true) = (length, form == "otp") {
         shown.insert("length".into(), json!(length));
     }
+    if surface == "browser" {
+        add_page_card_fields(&secret, &mut shown);
+    }
     fields.insert("secret".into(), Value::Object(shown));
     fields.insert("args".into(), json!({ "surface": surface, "target": target, "field": field }));
 }
@@ -292,6 +367,13 @@ fn add_takeover_fields(input: &Obj, fields: &mut Obj) {
         shown.insert("purpose".into(), json!("login"));
         shown.insert("url".into(), json!(page.url));
         shown.insert("origin".into(), json!(page.origin));
+    } else if surface == "browser" {
+        if let Some(url) = safe_browser_page_url(takeover.get("url")) {
+            shown.insert("url".into(), json!(url));
+        }
+    }
+    if surface == "browser" {
+        add_page_card_fields(&takeover, &mut shown);
     }
     if !accounts.is_empty() && fill_ok {
         shown.insert("accounts".into(), Value::Array(accounts));
@@ -586,7 +668,7 @@ impl SessionDirectory {
     pub fn member_approval(&self, thread: &ThreadId) -> Option<Value> {
         let handle = self.handle(thread)?;
         let shown = handle.cell.shown_approval.load_full()?;
-        // Shared room views carry ordinary tool approvals; browser cards use the PC-only request.
+        // Shared room views carry ordinary tool approvals; browser cards use `item/browser/requestApproval`.
         (shown.ask.kind != ApprovalKind::Browser).then(|| tool_approval(&shown))
     }
 

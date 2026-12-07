@@ -181,6 +181,7 @@ mod status;
 #[cfg(test)]
 mod step_publication_tests;
 mod turn_ops;
+mod undo_ops;
 mod units;
 mod work_stop;
 
@@ -217,6 +218,37 @@ const WINDOW_KEYS: [&str; 7] =
     ["provider", "model", "contextWindow", "rawContextWindow", "effectiveContextWindowPercent", "compactBoundaryTokens", "autoCompactTokenLimit"];
 /// The header keys the workflow section is read from ([`SessionState::workflow`]).
 const WORKFLOW_KEYS: [&str; 4] = ["workflow", "orchestrationMode", "pendingWorkflowId", "pendingOrchestrationMode"];
+
+/// Strips ask-time visual media (`snapshot`, `favicon`, and upload `files[*].thumbnail`) from the persisted
+/// `Record::Approval` body so snapshots, favicons, and thumbnails never reach disk in the session store.
+/// Live server requests (`PendingServerRequest`) keep them in memory for the active card.
+pub(crate) fn strip_ephemeral_approval_media(params: &mut Value) {
+    fn strip_media_fields(value: Option<&mut Value>) {
+        let Some(Value::Object(map)) = value else { return };
+        map.remove("snapshot");
+        map.remove("favicon");
+        if let Some(Value::Array(files)) = map.get_mut("files") {
+            for file in files {
+                if let Value::Object(entry) = file {
+                    entry.remove("thumbnail");
+                }
+            }
+        }
+    }
+
+    strip_media_fields(Some(params));
+    let Some(root) = params.as_object_mut() else { return };
+    strip_media_fields(root.get_mut("request"));
+    strip_media_fields(root.get_mut("secret"));
+    strip_media_fields(root.get_mut("takeover"));
+    if let Some(card) = root.get_mut("card") {
+        strip_media_fields(Some(card));
+        if let Value::Object(card_map) = card {
+            strip_media_fields(card_map.get_mut("secret"));
+            strip_media_fields(card_map.get_mut("takeover"));
+        }
+    }
+}
 
 /// A room log's row and its room view leave as one notification: the view rides on the row's `item/completed` as
 /// `roomView`; a cleared view is `roomView: null`, distinct from an absent one (unchanged). A view with no row in its
@@ -344,9 +376,9 @@ pub(super) enum Waiting {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct HistoryRevision {
-    log_id: String,
-    end: u64,
-    revision: u64,
+    pub(super) log_id: String,
+    pub(super) end: u64,
+    pub(super) revision: u64,
 }
 
 pub(crate) struct ForkSource {
@@ -360,9 +392,30 @@ pub(crate) struct ForkSource {
 /// A clear the gate released is under way: dropped when it ended, however it ended, an answer nobody read included.
 pub(crate) struct ClearHold(mpsc::UnboundedSender<JobDone>);
 
+impl ClearHold {
+    pub(super) fn new(tx: mpsc::UnboundedSender<JobDone>) -> Self {
+        Self(tx)
+    }
+}
+
 impl Drop for ClearHold {
     fn drop(&mut self) {
         let _ = self.0.send(JobDone::ClearSettled);
+    }
+}
+
+/// Single-flight guard for an active `thread/undo` execution or crash recovery.
+pub(crate) struct UndoFlightGuard(mpsc::UnboundedSender<JobDone>);
+
+impl UndoFlightGuard {
+    pub(super) fn new(tx: mpsc::UnboundedSender<JobDone>) -> Self {
+        Self(tx)
+    }
+}
+
+impl Drop for UndoFlightGuard {
+    fn drop(&mut self) {
+        let _ = self.0.send(JobDone::UndoFlightEnded);
     }
 }
 
@@ -606,6 +659,7 @@ struct FailedClose<'a> {
     /// The input row's `meta.transcript` (`transcriptMeta`).
     transcript: &'a Value,
     live: &'a mut super::live_end::LiveCounts,
+    changes: Option<&'a mixdog_protocol::TurnEndChanges>,
 }
 
 /// How a Stop with the `interrupt` reason ended a run ([`RunSlot::interrupt_end`]).
@@ -641,6 +695,7 @@ struct DoneClose<'a> {
     /// The input row's `meta.transcript` (`transcriptMeta`).
     transcript: &'a Value,
     live: &'a mut super::live_end::LiveCounts,
+    changes: Option<&'a mixdog_protocol::TurnEndChanges>,
 }
 
 fn invalid(path: &str, expected: &str) -> CoreError {
@@ -944,6 +999,13 @@ pub(crate) fn stale_compacting_change(header: &mixdog_store::schema::record::Hea
 
 /// A request routed to the actor.
 pub(crate) enum Inbox {
+    /// Releases the session's HEAD watch when its `cwd` lies at or under any path in `roots`.
+    ReleaseHeadUnder {
+        roots: Vec<std::path::PathBuf>,
+        tx: oneshot::Sender<()>,
+    },
+    /// The folder is a project again: the HEAD follow its removal ended starts again.
+    RestoreHeadUnder(std::path::PathBuf),
     /// `onGoalStatusChange`: the thread's visible Goal changed.
     GoalChanged(Option<Goal>),
     /// A completion as the session's listeners receive it (`{content, meta}`): shown as a live
@@ -1025,6 +1087,12 @@ pub(crate) enum Inbox {
     TailReady {
         tx: oneshot::Sender<Result<(), CoreError>>,
     },
+    /// Amends stored `turndone` rows with updated `changes` and notifies subscribers when review state
+    /// changes (per-turn Undo/Reapply, composer Undo, clear change history, or late seal completion).
+    UpdateTurnEndChanges {
+        patch: TurnChangesPatch,
+        tx: oneshot::Sender<Result<(), CoreError>>,
+    },
     /// An acknowledged source for fork, or the idle history a clear must protect.
     ForkPlan {
         idle: bool,
@@ -1033,6 +1101,46 @@ pub(crate) enum Inbox {
     /// The revision an idle history stands at, for a rewind whose target the stored history resolved.
     RewindRevision {
         tx: oneshot::Sender<Result<HistoryRevision, CoreError>>,
+    },
+    /// Read-only actor snapshot for `thread/undo/preview` and `thread/undo`.
+    UndoSnapshot {
+        tx: oneshot::Sender<super::undo::UndoActorSnapshot>,
+    },
+    /// Atomically claim single-flight undo execution (fresh `Stopping` or retry of `NeedsAttention`).
+    UndoBegin {
+        op_id: OpId,
+        expected_stamp: super::undo::UndoActivityStamp,
+        fresh: Option<Box<super::undo::DurablePendingUndo>>,
+        tx: oneshot::Sender<Result<super::undo::UndoBeginOutcome, CoreError>>,
+    },
+    /// Atomically claim single-flight explicit abandon of a pending undo (cancelling an in-flight undo if needed).
+    UndoAbandonBegin {
+        op_id: OpId,
+        tx: oneshot::Sender<Result<super::undo::UndoAbandonBeginOutcome, CoreError>>,
+    },
+    /// Abort any running or starting turn owned by this thread and wait until it and its review settle.
+    UndoStopRunningTurn {
+        tx: oneshot::Sender<Result<super::undo::UndoRunStop, CoreError>>,
+    },
+    /// Persist `header["pendingUndo"]` (or unset when `None`) and publish `thread/pendingUndo/updated`.
+    /// When `expected_op_id` is `Some`, the write is skipped if the header no longer names that operation.
+    UndoPersistState {
+        durable: Option<Box<super::undo::DurablePendingUndo>>,
+        op_result: Option<(OpId, Value)>,
+        expected_op_id: Option<OpId>,
+        tx: oneshot::Sender<Result<(), CoreError>>,
+    },
+    /// Append a `Record::WorkStop(Stopped)` stripping discarded completion wakes across restarts.
+    UndoAppendWorkStop {
+        sid: String,
+        body: Value,
+        tx: oneshot::Sender<Result<(), CoreError>>,
+    },
+    /// Atomically cut conversation history (unless `skip_rewind`) and persist the settled `Committed` receipt.
+    UndoCommitCut {
+        durable: Box<super::undo::DurablePendingUndo>,
+        skip_rewind: bool,
+        tx: oneshot::Sender<Result<(), CoreError>>,
     },
     /// The handle finished the outside reads/writes; decide against that same history.
     CheckedHistory {
@@ -1076,6 +1184,7 @@ pub(crate) enum Inbox {
     PushToast {
         text: String,
         tone: String,
+        notice: Option<mixdog_agent::env::NoticePayload>,
         tx: oneshot::Sender<Result<(), CoreError>>,
     },
     /// `HeaderUpdates::update_header`: `update` computes a header change on the actor, from the
@@ -1153,13 +1262,34 @@ impl Drop for DecisionEnd {
 pub(crate) type RecoveredRun = (String, super::seams::CrashedRows, Option<serde_json::Map<String, Value>>);
 
 /// Results of lane jobs the actor submitted.
+/// State-change update to apply durably to stored `turndone` rows.
+pub(crate) enum TurnChangesPatch {
+    Checkpoint { checkpoint_id: String, changes: Option<mixdog_protocol::TurnEndChanges> },
+    ClearAll,
+}
+
 #[allow(
     clippy::large_enum_variant,
     reason = "Keep the established actor completion message and encoded record by value; boxing changes the mailbox representation and allocates on every encoded result"
 )]
-pub(crate) enum JobDone {
+pub(in crate::session) enum JobDone {
     /// A clear whose plan the gate held has ended ([`ClearHold`]): turns may start again.
     ClearSettled,
+    /// An in-flight undo execution or crash recovery task ended ([`UndoFlightGuard`]).
+    UndoFlightEnded,
+    /// Stored history rows read for amending `turndone` `changes` ([`SessionActor::update_turn_end_changes`]).
+    TurnEndRowsForAmend {
+        rows: Result<Vec<ItemRecord>, CoreError>,
+        /// `None`: the review holds nothing to store for the checkpoint now.
+        patch: Option<TurnChangesPatch>,
+        tx: oneshot::Sender<Result<(), CoreError>>,
+    },
+    /// `clear_change_history` finished; clear stored `TurnEnd.changes` before replying on success.
+    ChangeHistoryCleared {
+        op: Option<OpId>,
+        tx: Waiter,
+        result: Result<Value, CoreError>,
+    },
     /// The carry of a Project move the actor began ended ([`project_move`]).
     ProjectMoved(Result<(), CoreError>),
     /// What the runs the process died in leave, by run id ([`SessionActor::recover`]).
@@ -1328,6 +1458,8 @@ pub(crate) enum JobDone {
     HeadFollowing(u64, Option<mixdog_scm::head_watch::HeadFollow>),
     /// HEAD of the checkout follow `seq` holds was written outside the session (`git switch`, `git branch -m`, a detach).
     HeadMoved(u64),
+    /// The watch of follow `seq` is gone, let go of with the removed folder named.
+    HeadEnded(u64, Option<std::path::PathBuf>),
     /// The idle deadline found the thread quiet; `working`: its background work still runs.
     IdleChecked {
         working: bool,
@@ -1375,6 +1507,8 @@ pub(crate) enum JobDone {
         retained: Option<super::quota_lane::Retained>,
         provenance: Option<Value>,
     },
+    /// `finish_quota_settlement`'s `finish_goal` finished on the quota lane.
+    QuotaSettlementFinished,
     /// `retainedRetryInput()` for a scheduler fire that passed its first gates.
     QuotaFireChecked {
         generation: u64,
@@ -1656,6 +1790,11 @@ pub(crate) struct SessionActor {
     committed_tool_calls: std::collections::HashMap<String, u64>,
     /// Assistant record `iid` for each committed tool call, so amending a tool-result row can re-read its call card.
     committed_call_records: std::collections::HashMap<String, String>,
+    /// Late-sealed `TurnEndChanges` arriving while the turn is still closing (before `store_end`).
+    late_turn_changes: std::collections::HashMap<String, Option<mixdog_protocol::TurnEndChanges>>,
+    /// Amends of stored turn ends waiting their turn: one runs at a time ([`Self::next_turn_end_amend`]).
+    turn_end_amends: std::collections::VecDeque<(TurnChangesPatch, oneshot::Sender<Result<(), CoreError>>)>,
+    turn_end_amending: bool,
     /// The read of the newest stored records that failed, until one succeeds: a positioned snapshot is not attached on
     /// it ([`Inbox::TailReady`]).
     tail_unread: Option<CoreError>,
@@ -1669,12 +1808,35 @@ pub(crate) struct SessionActor {
     /// A turn asked while records are unsaved (`awaitPreviousTurnDurable`): it starts once they land, and is refused
     /// if their retry fails.
     deferred_start: Option<DeferredStart>,
+    /// The turn that just ended never landed its start unit on disk: keep any queued entry in the queue without
+    /// immediately re-draining it in a tight loop on settle.
+    skip_drain_after_settle: bool,
     /// The idle auto-clear works on the start in `deferred_start`: its meter check or its compaction is under way, and no
     /// turn starts meanwhile ([`Self::starts_gated`]).
     idle_clearing: bool,
     /// Clears the gate released whose copy-and-clear is under way ([`Waiting::Plan`]): no turn starts meanwhile, so a prompt
     /// queued behind the clear runs after it ([`Inbox::ClearSettled`]).
     pub(super) clear_holds: usize,
+    /// An undo-to-point execution or crash recovery is currently active on this thread.
+    pub(super) undo_in_flight: bool,
+    /// Cancellation token for the active undo driver (cancelled by `thread/undo/abandon`).
+    pub(super) undo_cancel: Option<CancellationToken>,
+    /// Callers waiting for the current undo flight to end before claiming explicit abandon.
+    pub(super) undo_flight_waiters: Vec<oneshot::Sender<()>>,
+    /// Undo requested abort of a turn currently in `starting` before `start_run_read` completes.
+    pub(super) undo_abort_starting: bool,
+    /// Monotonic counter incremented each time a turn enters `starting` (detects preview→claim races).
+    pub(super) undo_start_seq: u64,
+    /// The undo scope last published (`publish_undo_scope`).
+    pub(super) undo_scope: String,
+    /// Monotonic counter incremented each time an undo commits a cut (drops stale in-flight Goal decisions).
+    pub(super) undo_cut_epoch: u64,
+    /// `undo_cut_epoch` captured when `schedule_goal_continuation` started its decision task.
+    pub(super) goal_decision_cut_epoch: u64,
+    /// Undo callers waiting for the active running or starting turn to finish settling.
+    pub(super) undo_idle_waiters: Vec<oneshot::Sender<()>>,
+    /// Turn currently in `settling` after `run_ended` cleared `self.run`.
+    pub(super) settling_turn: Option<TurnId>,
     /// The Project move being carried out ([`project_move`]): it holds the session as a running turn does.
     carry: Option<project_move::Carry>,
     /// The registered Projects' identities as the last Project move request named them: what the session's own Project is
@@ -1710,16 +1872,27 @@ pub(crate) struct SessionActor {
     turn_prewarm_armed: bool,
     /// The live-workspace reads started; only the latest one's answer is published.
     live_workspace_reads: u64,
-    /// The checkout whose HEAD the session follows (its header's `cwd`), the follows started, and the task that waits on the
-    /// shared HEAD watch (ended with the session, or when its `cwd` moves).
+    /// The checkout whose HEAD the session follows (its header's `cwd`), the follows started, the cancellation token for
+    /// an in-flight follow job, and the task that waits on the shared HEAD watch (ended with the session, or when its `cwd`
+    /// moves, or when its project is removed).
     head_cwd: String,
     head_follows: u64,
+    head_cancel: CancellationToken,
     head_task: Option<HeadTask>,
+    /// The removed folder whose release ended the HEAD follow; `None` while it runs or never ran.
+    head_released: Option<std::path::PathBuf>,
     /// `stats.turns`: the turns this thread closed with an end (`publishTurnClose`), which `pickDoneVerb` reads.
     turns_closed: usize,
     /// state.stats (usage totals), folded from each model call's usage event.
     stats: super::stats::SessionStats,
     steer_marked: Vec<QueuedId>,
+    /// Queue ids currently reserved by an active steer-delivery attempt, keyed by queue id to the
+    /// owning [`super::run::AttemptId`]: kept durably in `projected.queue` so a crash/restart recovers
+    /// them, and excluded from user delete/restore, prioritize, stop-cancel, queue drain, and duplicate
+    /// steer peeks/reservations until the attempt finishes (`Flushed`, `NotSent`, or `PossiblySent`).
+    sending_steers: std::collections::HashMap<String, super::run::AttemptId>,
+    next_steer_attempt: u64,
+    steer_attempts: std::collections::HashMap<super::run::AttemptId, producer::SteerAttempt>,
     /// The calls of the running turn whose wait for the person its abort ended, by call id, with what their card reads: the
     /// abort's `Error: <reason>`, which Node's question and approval waits settle with (`runAbortable`, ask-user-tool.mjs:249,
     /// before-hook.mjs:162) and its eager entry notices to the card (`notifyEarlyResult`, eager-dispatch/entry.mjs:39-44).
@@ -1858,7 +2031,7 @@ pub(crate) struct SessionActor {
     /// The run's end, taken while rows it sent before it were still being prepared, or while the prompt row its Stop hands back
     /// was still being saved: it is applied ([`Self::run_ended`]) once they are accepted, or that save landed or failed, as if
     /// it came after them.
-    ended_run: Option<(TurnId, RunOutcome)>,
+    ended_run: Option<(TurnId, RunOutcome, Option<mixdog_protocol::TurnEndChanges>)>,
     /// Runs whose draft could neither be redacted nor removed: nothing more of them is written (`failClosed`,
     /// `turn-checkpoint.mjs:310`).
     draft_stopped: std::collections::HashSet<String>,
@@ -1967,6 +2140,9 @@ pub(crate) struct SessionActor {
     /// A retry the compaction held, released while another turn it held ran: it is the next turn
     /// (Node's retry ask waits on the ask lock behind that turn).
     pending_retry: Option<super::quota_lane::RetryTurn>,
+    /// `turn/retryFailed` calls that arrived while the failed turn was still settling; run as soon
+    /// as Goal and quota settlement complete.
+    settling_retries: Vec<(Option<OpId>, Waiter, String)>,
     /// The next run's input row shows no bubble: it is already on screen (a retained retry's `suppressDisplay`), or it is
     /// for the model alone (a kickoff).
     retry_hidden: bool,
@@ -2068,6 +2244,7 @@ struct TurnTask {
     review: super::turn_snapshot::TurnSnapshot,
     cancel: mixdog_agent::cancel::Cancel,
     ctl: mpsc::Sender<Ctl>,
+    inbox: mpsc::WeakSender<Inbox>,
     turn: TurnId,
 }
 
@@ -2077,7 +2254,7 @@ impl TurnTask {
         admission: impl std::future::Future<Output = Result<Box<dyn Send>, mixdog_scm::error::ScmFailure>>,
         future: impl std::future::Future<Output = RunOutcome>,
     ) {
-        let Self { warm, hooks, thread, header, review, cancel, ctl, turn } = self;
+        let Self { warm, hooks, thread, header, review, cancel, ctl, inbox, turn } = self;
         let warm = warm.begin().await;
         let (outcome, admitted) = match admission.await {
             Ok(guard) => (future.await, Some(guard)),
@@ -2095,9 +2272,23 @@ impl TurnTask {
         if let Some(error_type) = failure {
             tokio::spawn(async move { hooks.stop_failure(&thread, &header, error_type).await });
         }
-        review.finish(&cancel).await;
+        let changes = review
+            .finish_with_late(
+                &cancel,
+                Some(Box::new(move |checkpoint_id, changes| {
+                    if let Some(inbox) = inbox.upgrade() {
+                        drop(mixdog_rt::spawn("turn-end-changes-late", TaskClass::Work, async move {
+                            let (tx, _rx) = oneshot::channel();
+                            let _ = inbox
+                                .send(Inbox::UpdateTurnEndChanges { patch: TurnChangesPatch::Checkpoint { checkpoint_id, changes: Some(changes) }, tx })
+                                .await;
+                        }));
+                    }
+                })),
+            )
+            .await;
         drop(warm);
-        let _ = ctl.send(Ctl::RunEnded { turn, outcome }).await;
+        let _ = ctl.send(Ctl::RunEnded { turn, outcome, changes }).await;
         drop(admitted);
     }
 }
@@ -2237,13 +2428,27 @@ impl SessionActor {
             provisional_tool_identities: Default::default(),
             committed_tool_calls: Default::default(),
             committed_call_records: Default::default(),
+            late_turn_changes: Default::default(),
+            turn_end_amends: Default::default(),
+            turn_end_amending: false,
             tail_unread: None,
             starting_end: None,
             rebase_cut: None,
             save_failure: Arc::from(""),
             deferred_start: None,
+            skip_drain_after_settle: false,
             idle_clearing: false,
             clear_holds: 0,
+            undo_in_flight: false,
+            undo_cancel: None,
+            undo_flight_waiters: Vec::new(),
+            undo_abort_starting: false,
+            undo_start_seq: 0,
+            undo_scope: String::new(),
+            undo_cut_epoch: 0,
+            goal_decision_cut_epoch: 0,
+            undo_idle_waiters: Vec::new(),
+            settling_turn: None,
             carry: None,
             projects: None,
             move_base: None,
@@ -2263,10 +2468,15 @@ impl SessionActor {
             live_workspace_reads: 0,
             head_cwd: String::new(),
             head_follows: 0,
+            head_cancel: CancellationToken::new(),
             head_task: None,
+            head_released: None,
             turns_closed: 0,
             stats,
             steer_marked: Vec::new(),
+            sending_steers: Default::default(),
+            next_steer_attempt: 1,
+            steer_attempts: Default::default(),
             abort_ended: Default::default(),
             detached: Default::default(),
             detached_failures: Default::default(),
@@ -2373,6 +2583,7 @@ impl SessionActor {
             drain_handbacks: None,
             after_compaction: None,
             pending_retry: None,
+            settling_retries: Vec::new(),
             retry_hidden: false,
             transcript_rewritten: false,
             prefix_guard: Arc::default(),
@@ -2437,9 +2648,9 @@ impl SessionActor {
             }
             self.apply_ready_producers();
             if self.producers.places.is_empty()
-                && let Some((turn, outcome)) = self.ended_run.take()
+                && let Some((turn, outcome, changes)) = self.ended_run.take()
             {
-                self.run_ended(turn, outcome);
+                self.run_ended(turn, outcome, changes);
             }
             // Under the inbox's own hold: a lookup, the recovery or a prune's granted deletes hold every write behind them.
             while self.route_move.is_none()
@@ -2452,6 +2663,9 @@ impl SessionActor {
             }
             self.pump();
             if self.take_landed_end() {
+                self.pump();
+            }
+            if self.publish_undo_scope() {
                 self.pump();
             }
             let flushed = if self.outbox.is_empty() { self.frames.chain_end() } else { None };
@@ -2524,6 +2738,7 @@ impl SessionActor {
         self.runtime = RUNTIMES.fetch_add(1, SeqCst) + 1;
         self.deps.runtime_hooks.started(&self.id, self.runtime);
         self.load_persisted_prompts();
+        self.publish_undo_scope();
         self.pump();
         self.cell.queue_holds_work.store(self.queue_holds_work(), SeqCst);
         // Nobody watches it until a client attaches (a worker, a headless run never does): it starts on the idle clock.
@@ -2547,6 +2762,7 @@ impl SessionActor {
         self.cell.turn_held.store(self.ask_lock_held(), SeqCst);
         self.cell.turn_pending.store(self.turn_pending(), SeqCst);
         self.cell.queue_holds_work.store(self.queue_holds_work(), SeqCst);
+        self.cell.undo_blocking.store(self.pending_undo_blocking(), SeqCst);
         self.cell.ui_busy.store(self.ui_busy(), SeqCst);
         self.cell.compacting.store(self.compactions > 0, SeqCst);
         self.cell.gated.store(self.compaction_held(), SeqCst);
@@ -2565,8 +2781,8 @@ impl SessionActor {
             self.cell.jobs_settled.store(self.jobs_tx.strong_count() == 1 && self.jobs_rx.is_empty(), SeqCst);
             self.cell.unacked.store(self.outbox.unacked(), SeqCst);
             self.cell.handed.store(self.outbox.handed().len(), SeqCst);
-            self.cell.stepped.notify_waiters();
         }
+        self.cell.stepped.notify_waiters();
     }
 
     fn wind_down(mut self) {
@@ -2582,6 +2798,7 @@ impl SessionActor {
         let usage = self.deps.gateway_usage.clone();
         tokio::spawn(async move { usage.settle().await });
         let stopped = self.unload_stopped.take();
+        self.cell.stepped.notify_waiters();
         drop(self);
         if let Some(stopped) = stopped {
             let _ = stopped.send(());
@@ -3239,10 +3456,92 @@ impl SessionActor {
                     self.start_next_queued();
                 }
             }
+            JobDone::UndoFlightEnded => {
+                self.undo_in_flight = false;
+                self.undo_cancel = None;
+                self.undo_abort_starting = false;
+                self.publish_flags();
+                for tx in self.undo_flight_waiters.drain(..) {
+                    let _ = tx.send(());
+                }
+                // If an undo-to-point ended without rewinding history (e.g. NeedsAttention after
+                // partial file revert), sync stored TurnEnd.changes for its remaining checkpoints.
+                if let Some(durable) = super::undo::pending_undo_from_header(&self.acked.header)
+                    && !durable.conversation_cut
+                    && !durable.checkpoints.is_empty()
+                    && let Some(inbox) = self.ch.inbox.upgrade()
+                {
+                    let (review, thread) = (self.deps.turn_review.clone(), self.id.clone());
+                    let checkpoints: Vec<String> = durable.checkpoints.into_iter().map(|cp| cp.checkpoint_id).collect();
+                    drop(mixdog_rt::spawn("undo-turn-changes-sync", TaskClass::Work, async move {
+                        for checkpoint_id in checkpoints {
+                            let patch = match super::turn_snapshot::read_turn_changes_outcome(&review, thread.as_str(), &checkpoint_id).await {
+                                super::turn_snapshot::TurnChangesOutcome::Ready(changes) => Some(TurnChangesPatch::Checkpoint { checkpoint_id, changes }),
+                                super::turn_snapshot::TurnChangesOutcome::Missing => Some(TurnChangesPatch::Checkpoint { checkpoint_id, changes: None }),
+                                super::turn_snapshot::TurnChangesOutcome::Unchanged => None,
+                            };
+                            if let Some(patch) = patch {
+                                let (tx, rx) = oneshot::channel();
+                                if inbox.send(Inbox::UpdateTurnEndChanges { patch, tx }).await.is_ok() {
+                                    let _ = rx.await;
+                                }
+                            }
+                        }
+                    }));
+                }
+                if !self.deleting && !self.pending_undo_blocking() {
+                    let committed = self
+                        .projected
+                        .sections
+                        .pending_undo
+                        .as_ref()
+                        .and_then(|p| p.receipt.as_ref())
+                        .is_some_and(|r| r.outcome == mixdog_app_protocol::v2::thread::UndoOutcome::Committed);
+                    if !committed {
+                        self.start_next_queued();
+                    }
+                    self.try_unload();
+                }
+            }
+            JobDone::TurnEndRowsForAmend { rows, patch, tx } => {
+                self.turn_end_amending = false;
+                match (patch, rows) {
+                    (Some(patch), Ok(rows)) => self.apply_turn_end_amends(rows, patch, tx),
+                    (Some(_), Err(err)) => {
+                        let _ = tx.send(Err(err));
+                    }
+                    (None, _) => {
+                        let _ = tx.send(Ok(()));
+                    }
+                }
+                self.next_turn_end_amend();
+            }
+            JobDone::ChangeHistoryCleared { op, tx, result } => {
+                if result.is_ok() {
+                    let (done_tx, done_rx) = oneshot::channel();
+                    self.update_turn_end_changes(TurnChangesPatch::ClearAll, done_tx);
+                    let jobs = self.jobs_tx.clone();
+                    tokio::spawn(async move {
+                        let final_result = match done_rx.await {
+                            Ok(Ok(())) => result,
+                            Ok(Err(err)) => Err(err),
+                            Err(_) => Err(CoreError::Internal { incident_id: "turn-end-amend channel closed".into() }),
+                        };
+                        let _ = jobs.send(JobDone::Replied { op, tx, result: final_result });
+                    });
+                } else {
+                    self.replied(op, tx, result);
+                }
+            }
             JobDone::IdleClearChecked(due) => self.idle_clear_checked(due),
             JobDone::IdleClearEnded(skipped) => self.idle_clear_ended(skipped),
             JobDone::SetupUiExpired(id) => self.setup_ui_settled(&id),
             JobDone::RetryChecked { op, tx, key, retained, provenance } => self.retry_checked(op, tx, key, retained, provenance),
+            JobDone::QuotaSettlementFinished => {
+                self.quota.settling = self.quota.settling.saturating_sub(1);
+                self.flush_settling_retries();
+                self.try_unload();
+            }
             JobDone::QuotaFireChecked { generation, tx, retained, provenance } => self.quota_fire_checked(generation, tx, retained, provenance),
             JobDone::Resumed(done) => self.resumed(*done),
             JobDone::CompactionRows(done) => self.compaction_rows(*done),
@@ -3252,7 +3551,12 @@ impl SessionActor {
             JobDone::PruneGrant(grant) => self.prune_grant(grant),
             JobDone::Pruned => self.pruned(),
             JobDone::QuotaUnresumable(turn) => {
-                self.notice(Some(&turn), super::quota_lane::UNRESUMABLE, "warn");
+                self.notice_coded(
+                    Some(&turn),
+                    super::quota_lane::UNRESUMABLE,
+                    "warn",
+                    mixdog_agent::env::NoticePayload::new(super::quota_lane::UNRESUMABLE_CODE),
+                );
             }
             JobDone::AgentStatus { agents, listener } => self.agent_status(agents, listener),
             JobDone::ContextStatus(pass, status) => self.context_display(pass, &status),
@@ -3269,6 +3573,7 @@ impl SessionActor {
                     self.read_live_workspace();
                 }
             }
+            JobDone::HeadEnded(seq, released) => self.head_ended(seq, released),
             JobDone::IdleChecked { working } => self.idle_checked(working),
             JobDone::GoalDecision(decision) => self.goal_decision(decision),
             JobDone::GoalEntryChecked { entry, seen } => self.goal_entry_checked(entry, seen),
@@ -3368,27 +3673,37 @@ impl SessionActor {
 
     fn goal_turn_settled(&mut self, goal: Option<Option<Goal>>) {
         self.settling = false;
+        self.settling_turn = None;
+        self.wake_undo_idle_waiters();
         for (done, outcome) in std::mem::take(&mut self.agent_done) {
             let _ = done.send(outcome);
         }
         self.finish_quota_settlement(goal.clone().flatten().as_ref());
         let active = goal.and_then(|goal| self.publish_goal(goal)).is_some_and(|goal| goal_lane_status(&goal) == "active");
         if self.deleting {
+            self.flush_settling_retries();
             return;
         }
-        if std::mem::take(&mut self.compact_scheduled) | self.cell.pending_compact.swap(false, SeqCst) {
-            return self.run_scheduled_compaction(active);
+        let skip_drain = std::mem::take(&mut self.skip_drain_after_settle);
+        if !self.pending_undo_blocking() && (std::mem::take(&mut self.compact_scheduled) | self.cell.pending_compact.swap(false, SeqCst)) {
+            self.run_scheduled_compaction(active);
+            self.flush_settling_retries();
+            return;
         }
-        self.start_next_queued();
+        if !skip_drain {
+            self.start_next_queued();
+        }
         if active {
             self.schedule_goal_continuation();
         }
+        self.flush_settling_retries();
         self.try_unload();
     }
 
     fn input_unread(&mut self, reply: Option<Effect>, error: CoreError) {
         tracing::warn!(thread = %self.id, "a turn did not start: its input row's facts could not be read ({error:?})");
         self.starting = false;
+        self.wake_undo_idle_waiters();
         if let Some(work) = self.pending_work.take()
             && let Some(sid) = self.stop_or_latched(&work)
         {
@@ -3405,9 +3720,21 @@ impl SessionActor {
         self.starting = false;
         self.pending_work = None;
         if self.deleting {
+            self.wake_undo_idle_waiters();
             self.refuse_start(reply, &CoreError::ThreadClosing { thread_id: self.id.clone() });
             return;
         }
+        if self.pending_undo_blocking() || self.undo_abort_starting {
+            self.undo_abort_starting = false;
+            self.submitter = None;
+            self.retry_provenance = None;
+            self.retry_prior = None;
+            self.retry_hidden = false;
+            self.wake_undo_idle_waiters();
+            self.refuse_start(reply, &coded("session", TURN_STOPPED, "Cancelled by undo."));
+            return;
+        }
+        self.wake_undo_idle_waiters();
         self.retry_provenance = Some(provenance);
         self.retry_prior = prior;
         self.start_run_with(DeferredStart { input, body, op_ref, reply, prompt, wake, retried: false, work });
@@ -3464,10 +3791,6 @@ impl SessionActor {
     fn release_ready(&mut self) -> (Vec<Note>, bool) {
         let mut notes = Vec::new();
         let mut header_moved = false;
-        // Keep a drained prompt's dequeue paired while the idle auto-clear meter check is running or about to hand off into deferred_start.
-        if !self.starting && !((self.idle_clearing || (self.deferred_start.is_some() && !self.starts_gated())) && !self.compacting()) {
-            self.outbox.unpair_pending();
-        }
         self.releasing = true;
         loop {
             // A turn's terminal record is released once the line has delivered everything stored before it: no state,
@@ -3494,11 +3817,11 @@ impl SessionActor {
                     break;
                 }
             }
-            // A drained prompt's dequeue goes out when nothing waits in the line: the unit of the row its start stored then
-            // follows the frame that takes the prompt off the queue before any other frame, so no client holds the prompt in
+            // An atomic dequeue+row unit goes out when nothing waits in the line: the unit of the row it stored then
+            // follows the frame that takes the entry off the queue before any other frame, so no client holds the entry in
             // neither the queue nor the rows. What is released so far goes out first, then the line; a read in flight holds
             // the dequeue for the pump that follows it.
-            if self.outbox.paired_next() && self.line_busy() {
+            if self.outbox.dequeue_unit_next() && self.line_busy() {
                 if !notes.is_empty() {
                     fold_room_view(&mut notes);
                     self.publish(std::mem::take(&mut notes));
@@ -3758,20 +4081,32 @@ impl SessionActor {
             }
             Record::Amend(_) => {
                 for shown in shown {
-                    let Shown::Update(update @ ThreadItem::ToolCall { run, .. }) = shown else { continue };
-                    if let Some(call) = &run.call_id {
-                        self.early_results.remove(call);
-                    }
-                    self.track_active_tool(update);
-                    if let Some(merged) = self.acked.shown_for(update) {
-                        let turn_id = match &*merged {
-                            ThreadItem::ToolCall { meta, .. } => meta.turn_id.clone().unwrap_or_else(|| TurnId::from("")),
-                            _ => TurnId::from(""),
-                        };
-                        notes.push(Note::new(
-                            "item/completed",
-                            &ItemNotificationParams { thread_id: self.id.clone(), turn_id, item: (*merged).clone(), room_view: None },
-                        ));
+                    match shown {
+                        Shown::Update(update @ ThreadItem::ToolCall { run, .. }) => {
+                            if let Some(call) = &run.call_id {
+                                self.early_results.remove(call);
+                            }
+                            self.track_active_tool(update);
+                            if let Some(merged) = self.acked.shown_for(update) {
+                                let turn_id = match &*merged {
+                                    ThreadItem::ToolCall { meta, .. } => meta.turn_id.clone().unwrap_or_else(|| TurnId::from("")),
+                                    _ => TurnId::from(""),
+                                };
+                                notes.push(Note::new(
+                                    "item/completed",
+                                    &ItemNotificationParams { thread_id: self.id.clone(), turn_id, item: (*merged).clone(), room_view: None },
+                                ));
+                            }
+                        }
+                        Shown::Update(update @ ThreadItem::TurnEnd { .. }) => {
+                            let item = self.acked.shown_for(update).map_or_else(|| update.clone(), |merged| (*merged).clone());
+                            let turn_id = match &item {
+                                ThreadItem::TurnEnd { meta, .. } => meta.turn_id.clone().unwrap_or_else(|| TurnId::from("")),
+                                _ => TurnId::from(""),
+                            };
+                            notes.push(Note::new("item/completed", &ItemNotificationParams { thread_id: self.id.clone(), turn_id, item, room_view: None }));
+                        }
+                        _ => continue,
                     }
                 }
             }
@@ -3817,10 +4152,18 @@ impl SessionActor {
                         }
                     }
                 }
-                // An entry edited where it stands changes no row of the queue, and a queued completion or notification is no row of it:
-                // Node publishes `queued` only when it changes (`isQueuedEntryVisible`, `drain-enqueue.mjs`).
-                Record::Queue(queue) if queue.action != QueueAction::Update && self.acked.queued_rows() != queue_before => {
-                    notes.push(Note::new("thread/queue/changed", &ThreadQueueChangedParams { thread_id: thread.clone(), queued: self.acked.queued_rows() }));
+                // Publish `thread/queue/changed` whenever the visible queue projection changes (including
+                // `QueueAction::Update` transitioning an unknown-outcome entry to held); unchanged edits emit nothing.
+                Record::Queue(queue) => {
+                    if self.acked.queued_rows() != queue_before {
+                        notes
+                            .push(Note::new("thread/queue/changed", &ThreadQueueChangedParams { thread_id: thread.clone(), queued: self.acked.queued_rows() }));
+                    }
+                    if matches!(queue.action, QueueAction::Enqueue | QueueAction::Prioritize)
+                        && let Some(active) = self.cell.run.load_full()
+                    {
+                        active.signals.notify_queue_durable();
+                    }
                 }
                 Record::Approval(approval) if approval.phase != ApprovalPhase::Requested && !browser_approval_resolved => {
                     notes.push(self.section_note(&Section::Approvals(self.acked.sections.approvals.clone().unwrap_or_default())));
@@ -3875,6 +4218,8 @@ impl SessionActor {
             Section::Workspace(v) => note("thread/workspace/updated", t, v),
             Section::Approvals(v) => note("thread/approvals/updated", t, v),
             Section::PromptRestore(v) => note("thread/promptRestore", t, v),
+            Section::PendingUndo(v) => note("thread/pendingUndo/updated", t, v),
+            Section::UndoScope(v) => note("thread/undoScope/updated", t, v),
             Section::ProviderAccount(v) => note("thread/providerAccount/changed", t, v),
             Section::Remote(v) => note("thread/remote/updated", t, v),
             Section::SetupUiRequest(v) => note("thread/setupUiRequest/updated", t, v),
@@ -4168,6 +4513,136 @@ impl SessionActor {
         view
     }
 
+    fn update_turn_end_changes(&mut self, patch: TurnChangesPatch, tx: oneshot::Sender<Result<(), CoreError>>) {
+        if let TurnChangesPatch::Checkpoint { checkpoint_id, changes } = &patch {
+            let cp = checkpoint_id.trim();
+            if cp.is_empty() {
+                let _ = tx.send(Ok(()));
+                return;
+            }
+            let active_matches = self.run.as_ref().is_some_and(|run| {
+                run.transcript.get("checkpointId").and_then(Value::as_str).map(str::trim) == Some(cp)
+                    || run.review.checkpoint().as_deref().map(str::trim) == Some(cp)
+            });
+            if active_matches {
+                self.late_turn_changes.insert(cp.to_owned(), changes.clone());
+                let _ = tx.send(Ok(()));
+                return;
+            }
+        }
+        self.turn_end_amends.push_back((patch, tx));
+        self.next_turn_end_amend();
+    }
+
+    /// Starts the next waiting amend. One runs at a time and a checkpoint's value is read from the review when its
+    /// turn comes, so a value captured before a later state change is never stored over it. A checkpoint whose
+    /// record is gone keeps its stored end: that is the turn's history, the record only what can still be undone.
+    fn next_turn_end_amend(&mut self) {
+        if self.turn_end_amending {
+            return;
+        }
+        let Some((patch, tx)) = self.turn_end_amends.pop_front() else {
+            return;
+        };
+        self.turn_end_amending = true;
+        let (ltx, landed) = oneshot::channel();
+        self.when_writes_landed(ltx);
+        let (store, lanes, id, jobs) = (self.deps.store.clone(), self.deps.lanes, self.id.clone(), self.jobs_tx.clone());
+        let review = self.deps.turn_review.clone();
+        drop(mixdog_rt::spawn("turn-end-changes-lookup", TaskClass::Work, async move {
+            let _ = landed.await;
+            let patch = match patch {
+                TurnChangesPatch::Checkpoint { checkpoint_id, .. } => {
+                    match super::turn_snapshot::read_turn_changes_outcome(&review, id.as_str(), &checkpoint_id).await {
+                        super::turn_snapshot::TurnChangesOutcome::Ready(changes) => Some(TurnChangesPatch::Checkpoint { checkpoint_id, changes }),
+                        super::turn_snapshot::TurnChangesOutcome::Missing | super::turn_snapshot::TurnChangesOutcome::Unchanged => None,
+                    }
+                }
+                TurnChangesPatch::ClearAll => Some(TurnChangesPatch::ClearAll),
+            };
+            let rows = if patch.is_some() {
+                store.unheld(&id).await;
+                let token = CancellationToken::new();
+                let thread = id.clone();
+                match mixdog_core_base::support::on_lane_wait(lanes.io, &token, move |lane| store.history_rows(lane, &thread)).await {
+                    Ok(Ok((_, read))) => Ok(read),
+                    Ok(Err(err)) => Err(err),
+                    Err(err) => Err(err),
+                }
+            } else {
+                Ok(Vec::new())
+            };
+            let _ = jobs.send(JobDone::TurnEndRowsForAmend { rows, patch, tx });
+        }));
+    }
+
+    fn apply_turn_end_amends(&mut self, rows: Vec<ItemRecord>, patch: TurnChangesPatch, tx: oneshot::Sender<Result<(), CoreError>>) {
+        let mut amends: Vec<(Record, Vec<Shown>)> = Vec::new();
+        for record in rows {
+            if record.form != Form::Display {
+                continue;
+            }
+            let Slot::Inline(Value::Object(mut body)) = record.body.clone() else {
+                continue;
+            };
+            if body.get("kind").and_then(Value::as_str) != Some("turndone") {
+                continue;
+            }
+            let desired: Option<Value> = match &patch {
+                TurnChangesPatch::Checkpoint { checkpoint_id, changes } => {
+                    let row_cp = body.get("checkpointId").and_then(Value::as_str).map(str::trim);
+                    if row_cp != Some(checkpoint_id.trim()) {
+                        continue;
+                    }
+                    changes.as_ref().filter(|c| !c.files.is_empty()).and_then(|c| serde_json::to_value(c).ok())
+                }
+                TurnChangesPatch::ClearAll => {
+                    if !body.contains_key("changes") {
+                        continue;
+                    }
+                    None
+                }
+            };
+            if body.get("changes") == desired.as_ref() {
+                continue;
+            }
+            match desired {
+                Some(val) => {
+                    body.insert("changes".into(), val);
+                }
+                None => {
+                    body.remove("changes");
+                }
+            }
+            let next = Value::Object(body);
+            let updated_record = ItemRecord { body: Slot::Inline(next.clone()), ..record.clone() };
+            let shown: Vec<Shown> = super::transcript::display_item(&updated_record, &next).map(Shown::Update).into_iter().collect();
+            let amend = Record::Amend(AmendRecord { iid: record.iid, op: None, refs: record.refs, body: Slot::Inline(next) });
+            amends.push((amend, shown));
+        }
+        if amends.is_empty() {
+            let _ = tx.send(Ok(()));
+            return;
+        }
+        let last = amends.len() - 1;
+        let (ack_tx, ack_rx) = oneshot::channel();
+        let mut ack_tx = Some(ack_tx);
+        self.outbox.begin_unit(false);
+        for (idx, (amend, shown)) in amends.into_iter().enumerate() {
+            let effects = if idx == last { ack_tx.take().map(Effect::MarkAck).into_iter().collect() } else { Vec::new() };
+            self.accept_record(amend, Class::Normal, Display::Items(shown), Vec::new(), effects);
+        }
+        self.outbox.end_unit();
+        tokio::spawn(async move {
+            let res = match ack_rx.await {
+                Ok(Ok(())) => Ok(()),
+                Ok(Err(err)) => Err(CoreError::Internal { incident_id: format!("turn-end-amend: {err:?}").into() }),
+                Err(_) => Err(CoreError::Internal { incident_id: "turn-end-amend ack dropped".into() }),
+            };
+            let _ = tx.send(res);
+        });
+    }
+
     /// The control cell follows the projected state.
     fn publish_cell(&self) {
         // A test reads the queue with the unacknowledged count: the count it finds is never older than the queue beside it.
@@ -4399,8 +4874,7 @@ impl SessionActor {
                 self.refresh_goal();
                 self.schedule_goal_continuation();
             }
-            Ctl::Prioritize { queued } => {
-                self.prioritize(&queued);
+            Ctl::Prioritize { queued, expected } => {
                 if let Some(active) = self.cell.run.load_full() {
                     let mut steers = active.steers.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
                     for queued in steers.drain(..) {
@@ -4409,9 +4883,10 @@ impl SessionActor {
                         }
                     }
                 }
+                self.prioritize(&queued, expected.as_ref());
             }
             Ctl::Decide(decision, arbitrated) => self.decided(decision, arbitrated),
-            Ctl::RunEnded { turn, outcome } => self.run_ended(turn, outcome),
+            Ctl::RunEnded { turn, outcome, changes } => self.run_ended(turn, outcome, changes),
             Ctl::RetryStorage => {
                 let _ = self.ch.dur_tx.try_send(ToDurability::Retry);
             }
@@ -4443,6 +4918,7 @@ impl SessionActor {
                 self.resumed_tools = None;
                 self.drain_held = false;
                 self.tombstoned = true;
+                self.flush_settling_retries();
                 self.closed_acks.push(taken);
                 self.try_unload();
             }
@@ -4459,6 +4935,7 @@ impl SessionActor {
                     // Teardown's `quiesce('cli-exit')`.
                     run.cancel.abort_with(&mixdog_agent::cancel::Abort::runtime_close(self.id.as_str(), "cli-exit"));
                 }
+                self.signal_all_attempts_stop_or_end();
                 let _ = done.send(self.close_work("exit"));
             }
         }
@@ -4466,6 +4943,7 @@ impl SessionActor {
 
     fn abort_requests(&mut self, turn: TurnId) {
         self.show_stopping(&turn);
+        self.signal_attempts_stop_or_end(&turn);
         if let Some(text) = self.run.as_ref().filter(|run| run.turn == turn).map(|run| format!("Error: {}", run.cancel.reason())) {
             for call in self.book.open_asks().filter_map(|ask| ask.call_id.as_ref()) {
                 Arc::make_mut(&mut self.abort_ended).insert(call.as_str().to_owned(), text.clone());
@@ -4484,7 +4962,7 @@ impl SessionActor {
         let at = self.deps.clock.now_ms();
         let shown = self.cell.shown_approval.load_full();
         let refused = super::approval_notification::refuses_remote_allow(decision.origin, shown.as_deref(), &decision.request, &decision.result);
-        let outcome = match (!refused).then(|| self.book.validate(&decision.request, &decision.result, device, at, decision.origin)) {
+        let outcome = match (!refused).then(|| self.book.validate(&decision.request, &decision.result, device, at)) {
             Some(Ok(Some(mut accepted))) => {
                 mixdog_core_base::approvals::word_as_the_persons(&mut accepted.resolution);
                 self.resolve(accepted.aid, &accepted.rid, accepted.resolution);
@@ -4690,10 +5168,125 @@ impl SessionActor {
         self.turn_held() || self.turn_pending()
     }
 
+    /// True when an undo-to-point operation is active or in `NeedsAttention` and must block
+    /// new turns, queue drains, completion wakes, goal continuations, and idle deletes.
+    pub(super) fn pending_undo_blocking(&self) -> bool {
+        self.undo_in_flight
+            || self.projected.sections.pending_undo.as_ref().is_some_and(super::undo::is_blocking)
+            || self.acked.sections.pending_undo.as_ref().is_some_and(super::undo::is_blocking)
+    }
+
+    pub(super) fn wake_undo_idle_waiters(&mut self) {
+        if self.run.is_none() && !self.starting && !self.settling {
+            for tx in self.undo_idle_waiters.drain(..) {
+                let _ = tx.send(());
+            }
+        }
+    }
+
+    /// True when launch provenance durably suppresses completion wakes for `(task_id, qid)`.
+    pub(super) fn completion_suppressed_by_provenance(&self, task_id: Option<&str>, qid: Option<&str>) -> bool {
+        self.ch
+            .directory
+            .upgrade()
+            .and_then(|dir| super::directory::SessionDirectory::over(dir).provenance())
+            .is_some_and(|prov| prov.is_completion_suppressed(self.id.as_str(), task_id, qid))
+    }
+
+    /// Clears a settled (non-blocking) undo receipt once new conversation work supersedes it.
+    /// Another device starting a turn clears `cutPosition` immediately so the transcript cut marker
+    /// disappears on every device, while preserving the owning device's `restoredPrompt` until it acts.
+    /// Any settled receipt carrying `forcedFiles` keeps those forced recovery pointers across
+    /// subsequent turns, rewinds, and clears so any device can still reapply those edits.
+    pub(super) fn clear_settled_pending_undo(&mut self, caller: &Caller) {
+        if self.pending_undo_blocking() || !self.projected.header.contains_key(super::undo::PENDING_UNDO_KEY) {
+            return;
+        }
+        if let Some(mut durable) = super::undo::pending_undo_from_header(&self.projected.header) {
+            let has_device_prompt = !durable.device.is_empty() && durable.public.receipt.as_ref().and_then(|r| r.restored_prompt.as_ref()).is_some();
+            let caller_device = match caller {
+                Caller::Connection(connection) => Some(self.deps.devices.describe(*connection).device),
+                Caller::Internal(_) => None,
+            };
+            let keep_prompt = has_device_prompt && caller_device.as_deref() != Some(durable.device.as_str());
+            if keep_prompt {
+                if let Some(receipt) = durable.public.receipt.as_mut()
+                    && receipt.cut_position.take().is_some()
+                {
+                    let mut set = serde_json::Map::new();
+                    set.insert(super::undo::PENDING_UNDO_KEY.to_owned(), serde_json::to_value(&durable).expect("DurablePendingUndo serializes"));
+                    let meta = Record::Meta(MetaRecord { op: None, change: Slot::Inline(HeaderChange { set, ..Default::default() }) });
+                    let note = Note::new(
+                        "thread/pendingUndo/updated",
+                        &mixdog_app_protocol::v2::thread::ThreadSectionParams::<Option<mixdog_app_protocol::v2::thread::PendingUndoState>> {
+                            thread_id: self.id.clone(),
+                            value: Some(durable.public),
+                        },
+                    );
+                    self.accept_record(meta, Class::Control, Display::None, vec![note], Vec::new());
+                }
+                return;
+            }
+        }
+        self.clear_settled_pending_undo_force();
+    }
+
+    pub(super) fn clear_settled_pending_undo_force(&mut self) {
+        if self.pending_undo_blocking() || !self.projected.header.contains_key(super::undo::PENDING_UNDO_KEY) {
+            return;
+        }
+        if let Some(mut durable) = super::undo::pending_undo_from_header(&self.projected.header)
+            && let Some(receipt) = durable.public.receipt.as_mut()
+            && !receipt.forced_files.is_empty()
+        {
+            // The receipt stays what the operation was: recovery and a same-id retry both read its outcome.
+            let superseded = receipt.cut_position.take().is_some() | receipt.restored_prompt.take().is_some();
+            if superseded {
+                let mut set = serde_json::Map::new();
+                set.insert(super::undo::PENDING_UNDO_KEY.to_owned(), serde_json::to_value(&durable).expect("DurablePendingUndo serializes"));
+                let meta = Record::Meta(MetaRecord { op: None, change: Slot::Inline(HeaderChange { set, ..Default::default() }) });
+                let note = Note::new(
+                    "thread/pendingUndo/updated",
+                    &mixdog_app_protocol::v2::thread::ThreadSectionParams::<Option<mixdog_app_protocol::v2::thread::PendingUndoState>> {
+                        thread_id: self.id.clone(),
+                        value: Some(durable.public),
+                    },
+                );
+                self.accept_record(meta, Class::Control, Display::None, vec![note], Vec::new());
+            }
+            return;
+        }
+        let change = HeaderChange { unset: vec![super::undo::PENDING_UNDO_KEY.to_owned()], ..Default::default() };
+        let meta = Record::Meta(MetaRecord { op: None, change: Slot::Inline(change) });
+        let note = Note::new(
+            "thread/pendingUndo/updated",
+            &mixdog_app_protocol::v2::thread::ThreadSectionParams::<Option<mixdog_app_protocol::v2::thread::PendingUndoState>> {
+                thread_id: self.id.clone(),
+                value: None,
+            },
+        );
+        self.accept_record(meta, Class::Control, Display::None, vec![note], Vec::new());
+    }
+
     /// A Project move being carried out holds an admitted start; one only recorded does not: the move waits for the start
     /// ([`Self::begin_due_move`]), and a prompt sent while it is recorded queues ([`Self::drain_gated`]).
     fn starts_gated(&self) -> bool {
-        self.turn_unsettled() || self.compaction_held() || self.idle_clearing || self.clear_holds > 0 || self.carrying() || self.prune_holds()
+        self.turn_unsettled()
+            || self.compaction_held()
+            || self.idle_clearing
+            || self.clear_holds > 0
+            || self.carrying()
+            || self.prune_holds()
+            || self.pending_undo_blocking()
+            || self.resumed_tools.as_ref().is_some_and(|gate| gate.is_holding() || gate.is_cancelled())
+    }
+
+    pub(super) fn promote_resumed_tools(&self) {
+        if self.resumed_tools.as_ref().is_some_and(|gate| gate.is_pending_open())
+            && let Some(directory) = self.ch.directory.upgrade()
+        {
+            directory.ensure_resumed_for_use_loaded(&self.id, &self.cell);
+        }
     }
 
     fn sync_resumed_tools(&mut self) -> bool {
@@ -4714,11 +5307,7 @@ impl SessionActor {
     fn drain_gated(&self) -> bool {
         // A manual compaction holds the queue too (`commandBusy`, `drain.mjs` `mayStartDrain`); a turn already admitted goes on.
         // So does a Project move, recorded or under way: what queued behind it runs where the session is wanted.
-        self.starts_gated()
-            || self.move_held()
-            || self.compacting()
-            || self.core_hold() != StartHold::Open
-            || self.resumed_tools.as_ref().is_some_and(|gate| gate.is_in_flight() || gate.is_cancelled())
+        self.starts_gated() || self.move_held() || self.compacting() || self.core_hold() != StartHold::Open
     }
 
     /// The core's hold on new turn starts as it reads now.
@@ -4808,8 +5397,7 @@ impl SessionActor {
         if let Some(synced) = self.deps.compaction.synced_compaction(&self.projected.header, true) {
             set.insert("compaction".into(), synced);
         }
-        // A resumed session re-derives its cache policy from the saved auto-clear (`_resumeClaimedSession`'s
-        // `refreshSessionProviderCacheOpts`); a completed turn's install finds it already current.
+        // A resumed session refreshes its cache policy for its route and agent class; a completed turn's install finds it already current.
         if let Some(opts) = self.deps.compaction.synced_cache_opts(&self.projected.header) {
             set.insert("providerCacheOpts".into(), opts);
         }
@@ -5013,7 +5601,7 @@ impl SessionActor {
 
     /// `pushToast` (`notice-surface.mjs`): a transient notice of the session, shown in the runtime section's `toasts` for `TOAST_TTL` and then removed. Empty text is no toast.
     /// `effects` run when the toast's change is released; for an empty text, at once.
-    fn push_toast(&mut self, text: &str, tone: &str, owner: Option<&str>, effects: Vec<Effect>) {
+    fn push_toast_with(&mut self, text: &str, tone: &str, owner: Option<&str>, notice: Option<&mixdog_agent::env::NoticePayload>, effects: Vec<Effect>) {
         let text = mixdog_js::js_trim(text);
         if text.is_empty() {
             for effect in effects {
@@ -5025,6 +5613,17 @@ impl SessionActor {
         let mut toast = json!({ "id": id, "text": text, "tone": tone });
         if let Some(owner) = owner {
             toast["owner"] = json!(owner);
+        }
+        if let Some(notice) = notice {
+            if !notice.code.is_empty() {
+                toast["code"] = json!(notice.code);
+            }
+            if !notice.params.is_empty() {
+                toast["params"] = json!(notice.params);
+            }
+            if let Some(detail) = notice.detail.as_deref().filter(|s| !s.trim().is_empty()) {
+                toast["detail"] = json!(detail);
+            }
         }
         let mut toasts = self.projected.sections.runtime.as_ref().map(|runtime| runtime.toasts.clone()).unwrap_or_default();
         toasts.push(toast);
@@ -5111,12 +5710,12 @@ impl SessionActor {
     /// A run's notice, live-only line or notification (`RunPort::notice`, `usage`, `compact_event`).
     fn run_shown(&mut self, turn: TurnId, shown: RunShown) {
         match shown {
-            RunShown::Notice { text, tone } => {
+            RunShown::Notice { text, tone, notice } => {
                 let text = super::live_rows::polish_notice_text(&text);
                 if text.is_empty() {
                     return;
                 }
-                self.notice(Some(&turn), &text, tone.as_str());
+                self.notice_with(Some(&turn), &text, tone.as_str(), notice.as_ref());
             }
             // A finished thinking row is a record of the turn that is no message of it: it reads the same live, in a
             // snapshot, in any window and after a reload, and the model's context holds none of it.
@@ -5508,7 +6107,7 @@ impl SessionActor {
         };
         let request = ApprovalBook::request(aid, &self.id, &lineage, ask, self.deps.clock.now_ms());
         let mut params = request_params(&request, &turn);
-        // Browser approvals use their own PC-only card (`params.request`, `BrowserApprovalHost`) and carry no tool card.
+        // Browser approvals use their own card (`params.request`, `BrowserApprovalHost`) and carry no tool card.
         if request.ask.kind != ApprovalKind::Browser {
             // Node's card of the request (`state.toolApproval`, `normalizeToolApprovalRequest` of the hook request:
             // `room_approval.rs` `tool_approval`), which the phone shows as Node's did.
@@ -5527,6 +6126,8 @@ impl SessionActor {
             order: aid.0,
             frame: request_frame(&request, params.clone()),
         };
+        let mut persisted_params = params;
+        strip_ephemeral_approval_media(&mut persisted_params);
         let record = Record::Approval(ApprovalRecord {
             aid: id(&aid.0.to_string()),
             rid: id(turn.as_str()),
@@ -5534,7 +6135,7 @@ impl SessionActor {
             by_client: None,
             at: self.deps.clock.now_ms(),
             op: None,
-            body: Some(Slot::Inline(json!({ "method": method.as_str(), "params": params }))),
+            body: Some(Slot::Inline(json!({ "method": method.as_str(), "params": persisted_params }))),
         });
         self.book.insert(request, turn, Some(reply));
         self.accept_record(record, Class::Control, Display::None, Vec::new(), vec![Effect::PublishApproval(pending)]);
@@ -5576,6 +6177,27 @@ impl SessionActor {
             Inbox::RewindRevision { tx } => {
                 let _ = tx.send(self.history_revision(true));
             }
+            Inbox::UndoSnapshot { tx } => {
+                let _ = tx.send(self.undo_snapshot());
+            }
+            Inbox::UndoBegin { op_id, expected_stamp, fresh, tx } => {
+                self.undo_begin(op_id, expected_stamp, fresh.map(|b| *b), tx);
+            }
+            Inbox::UndoAbandonBegin { op_id, tx } => {
+                self.undo_abandon_begin(op_id, tx);
+            }
+            Inbox::UndoStopRunningTurn { tx } => {
+                self.undo_stop_running_turn(tx);
+            }
+            Inbox::UndoPersistState { durable, op_result, expected_op_id, tx } => {
+                self.undo_persist_state(durable.map(|b| *b), op_result, expected_op_id, tx);
+            }
+            Inbox::UndoAppendWorkStop { sid, body, tx } => {
+                self.undo_append_work_stop(sid, body, tx);
+            }
+            Inbox::UndoCommitCut { durable, skip_rewind, tx } => {
+                self.undo_commit_cut(*durable, skip_rewind, tx);
+            }
             Inbox::CheckedHistory { req, revision, tx } => {
                 let checked = self.history_revision(true).and_then(|actual| if actual == revision { Ok(()) } else { Err(history_conflict()) });
                 match checked {
@@ -5605,15 +6227,16 @@ impl SessionActor {
                 let _ = tx.send(rows);
             }
             Inbox::CommitCompaction { snapshot, compaction, header, tx } => self.commit_compaction(snapshot, compaction, header, tx),
-            Inbox::PushToast { text, tone, tx } => {
+            Inbox::PushToast { text, tone, notice, tx } => {
                 // The caller is told when the toast is published, not when it is queued: an earlier unacknowledged record holds it back.
-                self.push_toast(&super::live_rows::polish_notice_text(&text), &tone, None, vec![Effect::AfterPublish(tx)]);
+                self.push_toast_with(&super::live_rows::polish_notice_text(&text), &tone, None, notice.as_ref(), vec![Effect::AfterPublish(tx)]);
             }
             Inbox::QuotaFacts { tx } => {
                 let _ = tx.send(self.resume_check());
             }
             Inbox::WindowDemand { params, cancel, tx } => self.unit_job(units::UnitJob::Demand(Box::new(units::WindowAsk { params, cancel, tx }))),
             Inbox::TailReady { tx } => self.tail_ready(tx),
+            Inbox::UpdateTurnEndChanges { patch, tx } => self.update_turn_end_changes(patch, tx),
             Inbox::QuotaCancelled { tx } => {
                 self.quota_cancel_now();
                 let (settlement, id) = (self.quota.settlement.clone(), self.id.as_str().to_owned());
@@ -5624,6 +6247,11 @@ impl SessionActor {
                     let _ = tx.send(());
                 });
             }
+            Inbox::ReleaseHeadUnder { roots, tx } => {
+                self.release_head_under(&roots);
+                let _ = tx.send(());
+            }
+            Inbox::RestoreHeadUnder(root) => self.restore_head_under(&root),
             Inbox::QuotaResumeChanged => self.publish_quota_resume(),
             Inbox::QuotaResumeFire { generation, tx } => self.quota_fire(generation, tx),
             Inbox::Op { call, tx } => self.op_call(call, tx),
@@ -5762,8 +6390,29 @@ impl SessionActor {
     /// A notice the user reads in the transcript (`pushNotice(text, tone, {transcript: true})`): `{kind: 'notice', id,
     /// text, tone}`, stored, of `turn` when a turn says it; `text` is already polished. Its row's id.
     fn notice(&mut self, turn: Option<&TurnId>, text: &str, tone: &str) -> Option<String> {
+        self.notice_with(turn, text, tone, None)
+    }
+
+    /// A coded transcript notice storing `code`, `params`, and optional raw `detail` beside the English fallback `text`.
+    pub(super) fn notice_coded(&mut self, turn: Option<&TurnId>, text: &str, tone: &str, notice: mixdog_agent::env::NoticePayload) -> Option<String> {
+        self.notice_with(turn, text, tone, Some(&notice))
+    }
+
+    fn notice_with(&mut self, turn: Option<&TurnId>, text: &str, tone: &str, notice: Option<&mixdog_agent::env::NoticePayload>) -> Option<String> {
         let id = new_id();
-        self.show_stored(turn, &id, json!({ "kind": "notice", "id": id, "text": text, "tone": tone }))?;
+        let mut row = json!({ "kind": "notice", "id": id, "text": text, "tone": tone });
+        if let Some(notice) = notice {
+            if !notice.code.is_empty() {
+                row["code"] = json!(notice.code);
+            }
+            if !notice.params.is_empty() {
+                row["params"] = json!(notice.params);
+            }
+            if let Some(detail) = notice.detail.as_deref().filter(|s| !s.trim().is_empty()) {
+                row["detail"] = json!(detail);
+            }
+        }
+        self.show_stored(turn, &id, row)?;
         Some(id)
     }
 
@@ -5829,7 +6478,9 @@ impl SessionActor {
         }
         // A completion a user Stop froze is consumed whatever its record's save did: delivered again, it is never queued. Its
         // owner hears no consumption this process could not save.
-        if self.stops.latched_identity(&mixdog_store::work_stops::queued(&qid)).is_some() {
+        if self.stops.latched_identity(&mixdog_store::work_stops::queued(&qid)).is_some()
+            || (origin.is_none() && self.completion_suppressed_by_provenance((!task_id.is_empty()).then_some(task_id.as_str()), Some(&qid)))
+        {
             if let Some(durable) = durable {
                 let _ = durable.send(Err(RunError::NotApplied));
             }
@@ -5911,6 +6562,16 @@ impl SessionActor {
         if let Some(sid) = self.stop_or_latched(&work) {
             return self.finish_stopped_start(work, reply, &sid);
         }
+        // Queued work whose entries left the queue while deferred (e.g. deleted or handed back to the composer) never starts.
+        if !work.qids.is_empty() && work.qids.iter().all(|qid| !self.projected.queue.iter().any(|q| q.qid == *qid)) {
+            self.submitter = None;
+            self.retry_provenance = None;
+            self.retry_prior = None;
+            self.retry_hidden = false;
+            self.refuse_start(reply, &coded("session", TURN_STOPPED, "The queued entry left the queue before the turn started."));
+            self.start_next_queued();
+            return;
+        }
         // A guess of the next message is of the conversation this turn moves on from.
         if self.side_asks.turn_starts() {
             self.deps.side.cancel(&self.id);
@@ -5926,6 +6587,7 @@ impl SessionActor {
         // Every turn waits here for the previous turn to land: records a failed barrier left unsaved are written again
         // first (the fresh save), and the turn starts once they land and is refused if they do not.
         if self.starts_gated() {
+            self.promote_resumed_tools();
             let unsaved = self.outbox.has_unsaved();
             self.retry_due = unsaved;
             self.deferred_start = Some(DeferredStart { input, body, op_ref, reply, prompt, wake, retried: unsaved, work });
@@ -5977,6 +6639,7 @@ impl SessionActor {
         self.pre_switch_compacted = None;
         let admitted_pick = self.admitted_pick.take().and_then(|(_, pick)| pick);
         self.starting = true;
+        self.undo_start_seq += 1;
         self.starting_wake = wake;
         #[cfg(any(test, feature = "test-support"))]
         self.cell.start_fence("read");
@@ -6001,6 +6664,7 @@ impl SessionActor {
         };
         let jobs = self.jobs_tx.clone();
         self.starting = true;
+        self.undo_start_seq += 1;
         self.starting_wake = wake;
         self.pending_work = Some(work.clone());
         tokio::spawn(async move {
@@ -6184,12 +6848,61 @@ impl SessionActor {
         let submitter = self.submitter.take();
         // A delete closed the thread meanwhile: the turn never starts, and its waiter hears so.
         if self.deleting {
+            self.pending_work = None;
+            self.wake_undo_idle_waiters();
             self.refuse_start(start.reply, &CoreError::ThreadClosing { thread_id: self.id.clone() });
+            return;
+        }
+        // An undo claimed the thread while this turn was `starting`: abort it cleanly and wake the undo.
+        if self.pending_undo_blocking() || self.undo_abort_starting {
+            self.undo_abort_starting = false;
+            self.pending_work = None;
+            self.retry_provenance = None;
+            self.retry_prior = None;
+            self.retry_hidden = false;
+            self.wake_undo_idle_waiters();
+            self.refuse_start(start.reply, &coded("session", TURN_STOPPED, "Cancelled by undo."));
             return;
         }
         // A Stop froze this start while its row was read: the late read finishes the cancellation and never runs the model.
         if let Some(sid) = self.stop_or_latched(&start.work) {
+            self.pending_work = None;
+            self.wake_undo_idle_waiters();
             return self.finish_stopped_start(start.work, start.reply, &sid);
+        }
+        // Queued work whose entries left the queue while its row was read (e.g. deleted or handed back) never starts.
+        if !start.work.qids.is_empty() && start.work.qids.iter().all(|qid| !self.projected.queue.iter().any(|q| q.qid == *qid)) {
+            self.pending_work = None;
+            self.retry_provenance = None;
+            self.retry_prior = None;
+            self.retry_hidden = false;
+            self.wake_undo_idle_waiters();
+            self.refuse_start(start.reply, &coded("session", TURN_STOPPED, "The queued entry left the queue before the turn started."));
+            self.start_next_queued();
+            return;
+        }
+        // Honour `starts_gated()` if a non-undo gate (clear, compaction, move, prune, unsaved barrier) opened while reading facts.
+        if self.starts_gated() {
+            let InputStart { work, admitted_pick, input, body, op_ref, reply, prompt, wake, agent, routine, .. } = start;
+            if let Some(agent) = agent {
+                let sub = agent.turn.hooks.submission_id.clone();
+                self.cell.agent_starts.lock().unwrap_or_else(|p| p.into_inner()).insert(sub, agent);
+            }
+            if let Some(routine) = routine
+                && let Some(sub) = input.options.as_ref().and_then(|o| o.client_submission_id.clone())
+            {
+                self.cell.routine_starts.lock().unwrap_or_else(|p| p.into_inner()).insert(sub, routine);
+            }
+            if admitted_pick.is_some() {
+                self.admitted_pick = Some((work.id.clone(), admitted_pick));
+            }
+            self.submitter = submitter;
+            self.pending_work = None;
+            let unsaved = self.outbox.has_unsaved();
+            self.retry_due = unsaved;
+            self.deferred_start = Some(DeferredStart { input, body, op_ref, reply, prompt, wake, retried: unsaved, work });
+            self.wake_undo_idle_waiters();
+            return;
         }
         #[cfg(any(test, feature = "test-support"))]
         self.cell.start_fence("check");
@@ -6198,7 +6911,7 @@ impl SessionActor {
         // the run's own cancel, created here and handed to the run below. Nothing between this point and the spawn yields.
         let turn = TurnId::from(new_id());
         let token = CancellationToken::new();
-        let cancel = mixdog_agent::cancel::Cancel::from_token(&token);
+        let cancel = mixdog_agent::cancel::Cancel::from_token_with_parent_tools(&token, self.cell.parent_tools_snapshot());
         if !self.cell.stop_latches.begin(&self.id, &turn, &start.work.identities(), &cancel) {
             let sid = self.stop_or_latched(&start.work).expect("a latched start is frozen");
             return self.finish_stopped_start(start.work, start.reply, &sid);
@@ -6226,7 +6939,7 @@ impl SessionActor {
         // submission id uses it; any other turn (including a wake) uses its input item id.
         // Wake turns do not pre-stamp `meta.transcript.checkpointId` before `review.start`, so a
         // wake blocked before its review begins leaves no orphan `checkpointId` on its end row.
-        let checkpoint = submission_id(&input).unwrap_or(input_iid.as_str());
+        let checkpoint = super::window::derive_turn_checkpoint_id(submission_id(&input), input_iid.as_str()).unwrap_or("");
         if !wake
             && !checkpoint.is_empty()
             && let Some(meta) = body.pointer_mut("/meta/transcript").and_then(Value::as_object_mut)
@@ -6261,11 +6974,11 @@ impl SessionActor {
         self.outbox.begin_unit(false);
         // The turn stores its end as a record of its own, and is marked so before a row of it is projected.
         self.starting_end = Some((turn.clone(), TurnEndForm::Display));
-        if wake {
-            for qid in &work.qids {
-                if self.projected.queue.iter().any(|q| q.qid == *qid) {
-                    self.accept_record(dequeue(qid), Class::Control, Display::None, Vec::new(), Vec::new());
-                }
+        // Dequeue queued work (drained user prompts and completion wakes) in the same atomic outbox unit as its
+        // input row and start record, so a crash or failed write leaves it queued instead of dropping it.
+        for qid in &work.qids {
+            if self.projected.queue.iter().any(|q| q.qid == *qid) {
+                self.accept_record(dequeue(qid), Class::Control, Display::None, Vec::new(), Vec::new());
             }
         }
         self.accept_record(Record::Item(input_row), Class::Normal, input_display, Vec::new(), row_effects);
@@ -6376,16 +7089,16 @@ impl SessionActor {
             steers: Default::default(),
             prompt: prompt_state,
             unsaved_messages: Default::default(),
+            signals: Arc::default(),
         })));
         // Told once the run reads as running: whoever finds the turn counted on its row finds it running, so no
         // listing takes the row for the settled outcome of a turn that has only begun.
         self.deps.turn_starts.turn_started(&self.id, &turn);
         // After both: a close's hide of this session is conditional on the run and the release that just changed.
         super::archive_trees::restore_at_turn_start(&self.deps, &self.id, &self.projected.header);
-        let started = self.accept_record_entry(started, Class::Control, Display::None, Vec::new(), effects);
+        let _started = self.accept_record_entry(started, Class::Control, Display::None, Vec::new(), effects);
         self.starting_end = None;
         self.outbox.end_unit();
-        self.outbox.pair_with(started);
         self.announce_turn_start(&turn, &input_body, prompt);
         self.spawn_turn_run(TurnLaunch {
             turn,
@@ -6460,6 +7173,7 @@ impl SessionActor {
             },
             shown,
             titles: self.deps.titles.clone(),
+            signals: self.cell.run.load_full().map(|active| active.signals.clone()).unwrap_or_default(),
             #[cfg(feature = "replay-settled")]
             replay_run: replay_run.clone(),
         };
@@ -6528,6 +7242,7 @@ impl SessionActor {
             review,
             cancel: cancel.clone(),
             ctl,
+            inbox: self.ch.inbox.clone(),
             turn,
         };
         let run = task.run(admission, future);
@@ -8398,6 +9113,63 @@ mod provisional_tool_call_tests {
         assert_eq!(data.len(), 8, "byteBudget=5000 must clamp substituted 4 KiB tool rows to MIN_ROWS (8), got {}", data.len());
         assert_eq!(list_reply["hasOlder"], true);
         drop(directory);
+    }
+
+    #[test]
+    fn strip_ephemeral_approval_media_removes_snapshot_favicon_and_thumbnails_from_persisted_records() {
+        let mut browser_params = json!({
+            "action": "upload",
+            "request": {
+                "id": "b1",
+                "url": "https://app.example/upload",
+                "pageTitle": "Upload Photos",
+                "favicon": "data:image/png;base64,iVBORw0KGgo=",
+                "snapshot": { "dataUrl": "data:image/jpeg;base64,/9j/4AAQ", "width": 640, "height": 360 },
+                "files": [
+                    { "name": "a.png", "path": "/proj/a.png", "size": 100, "outside": false, "thumbnail": "data:image/jpeg;base64,/9j/4AAQ" },
+                    { "name": "b.txt", "path": "/proj/b.txt", "size": 50, "outside": false }
+                ]
+            }
+        });
+        let live_browser = browser_params.clone();
+        super::strip_ephemeral_approval_media(&mut browser_params);
+        assert!(live_browser["request"].get("snapshot").is_some(), "live server request keeps snapshot");
+        assert_eq!(browser_params["request"]["pageTitle"], json!("Upload Photos"));
+        assert!(browser_params["request"].get("snapshot").is_none());
+        assert!(browser_params["request"].get("favicon").is_none());
+        assert!(browser_params["request"]["files"][0].get("thumbnail").is_none());
+        assert_eq!(browser_params["request"]["files"][0]["name"], json!("a.png"));
+
+        let mut handoff_params = json!({
+            "kind": "takeover",
+            "takeover": {
+                "surface": "browser",
+                "pageTitle": "Sign in",
+                "favicon": "data:image/png;base64,iVBORw0KGgo=",
+                "snapshot": { "dataUrl": "data:image/jpeg;base64,/9j/4AAQ", "width": 640, "height": 360 }
+            },
+            "card": {
+                "kind": "takeover",
+                "takeover": {
+                    "surface": "browser",
+                    "pageTitle": "Sign in",
+                    "favicon": "data:image/png;base64,iVBORw0KGgo=",
+                    "snapshot": { "dataUrl": "data:image/jpeg;base64,/9j/4AAQ", "width": 640, "height": 360 }
+                },
+                "secret": {
+                    "surface": "browser",
+                    "pageTitle": "Password",
+                    "favicon": "data:image/png;base64,iVBORw0KGgo=",
+                    "snapshot": { "dataUrl": "data:image/jpeg;base64,/9j/4AAQ", "width": 640, "height": 360 }
+                }
+            }
+        });
+        super::strip_ephemeral_approval_media(&mut handoff_params);
+        for slot in [&handoff_params["takeover"], &handoff_params["card"]["takeover"], &handoff_params["card"]["secret"]] {
+            assert!(slot.get("snapshot").is_none());
+            assert!(slot.get("favicon").is_none());
+            assert!(slot.get("pageTitle").is_some());
+        }
     }
 }
 

@@ -208,8 +208,8 @@ mod tests {
         async fn mixy_route(&self) -> Value {
             Value::Null
         }
-        async fn mixy_created(&self) -> bool {
-            false
+        async fn mixy_created(&self) -> Result<bool, RoomError> {
+            Ok(false)
         }
         async fn presence(&self, ids: &[String]) -> Result<HashMap<String, Presence>, RoomError> {
             self.checked.lock().unwrap().push(ids.to_vec());

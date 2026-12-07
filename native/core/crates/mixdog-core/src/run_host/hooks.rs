@@ -183,10 +183,16 @@ fn stop_verdict(event: &str, decision: StopDecision, unattended: bool) -> StopVe
     }
     let reason = decision.reason.as_deref().map(mixdog_js::js_trim).unwrap_or_default();
     if reason.is_empty() {
-        return StopVerdict::Ignored(format!("A {event} hook blocked the stop without a reason; it is ignored."));
+        return StopVerdict::Ignored {
+            message: format!("A {event} hook blocked the stop without a reason; it is ignored."),
+            notice: mixdog_agent::env::NoticePayload::new("stop-hook-no-reason").param("event", event),
+        };
     }
     if unattended {
-        return StopVerdict::Ignored(format!("A {event} hook blocked the stop of an unattended session; it is ignored: {reason}"));
+        return StopVerdict::Ignored {
+            message: format!("A {event} hook blocked the stop of an unattended session; it is ignored: {reason}"),
+            notice: mixdog_agent::env::NoticePayload::new("stop-hook-unattended").param("event", event).detail(reason),
+        };
     }
     StopVerdict::Continue(reason.to_owned())
 }
@@ -281,10 +287,10 @@ mod tests {
         assert_eq!(h.on_stop(true).await, StopVerdict::Continue("keep going".into()));
         assert_eq!(fake.stop.lock().unwrap().1, [false, true]);
         fake.stop.lock().unwrap().0 = StopDecision { blocked: true, reason: Some("  ".into()) };
-        assert!(matches!(h.on_stop(false).await, StopVerdict::Ignored(_)));
+        assert!(matches!(h.on_stop(false).await, StopVerdict::Ignored { .. }));
         fake.stop.lock().unwrap().0 = StopDecision { blocked: true, reason: Some("r".into()) };
         let unattended = SessionToolHooks::new("s1", Path::new("/work"), fake.clone(), true);
-        assert!(matches!(unattended.on_stop(false).await, StopVerdict::Ignored(_)));
+        assert!(matches!(unattended.on_stop(false).await, StopVerdict::Ignored { .. }));
     }
 
     /// A worker's turn end fires `Stop` as any turn's does (its block ignored in the unattended worker) and `SubagentStop`
@@ -304,7 +310,7 @@ mod tests {
         assert!(!accepted("worker-s1"));
         fake.subagent_stop.lock().unwrap().0 = StopDecision::default();
         fake.stop.lock().unwrap().0 = StopDecision { blocked: true, reason: Some("more".into()) };
-        assert!(matches!(worker.on_stop(true).await, StopVerdict::Ignored(_)), "the unattended worker's Stop block is ignored");
+        assert!(matches!(worker.on_stop(true).await, StopVerdict::Ignored { .. }), "the unattended worker's Stop block is ignored");
         worker.stop_settled(false);
         assert_eq!(fake.stop.lock().unwrap().1, [false, true], "Stop is asked for every worker turn end");
         assert_eq!(fake.subagent_stop.lock().unwrap().1, [("reviewer".to_owned(), false), ("reviewer".to_owned(), true)]);
@@ -392,7 +398,10 @@ mod tests {
             let parsed = parse_handler_output(&run, "SubagentStop");
             fake.subagent_stop.lock().unwrap().0 = StopDecision { blocked: parsed.block, reason: parsed.reason };
             match worker.on_stop(false).await {
-                StopVerdict::Ignored(warning) => assert!(warning.contains("without a reason"), "{warning}"),
+                StopVerdict::Ignored { message: warning, notice } => {
+                    assert!(warning.contains("without a reason"), "{warning}");
+                    assert_eq!(notice.code, "stop-hook-no-reason");
+                }
                 other => panic!("{run:?}: {other:?}"),
             }
         }
@@ -434,7 +443,11 @@ mod tests {
         assert_eq!(worker.on_stop(false).await, StopVerdict::Continue("run the tests".into()));
         worker.stop_settled(true);
         match worker.on_stop(true).await {
-            StopVerdict::Ignored(warning) => assert!(warning.contains("from stop"), "{warning}"),
+            StopVerdict::Ignored { message: warning, notice } => {
+                assert!(warning.contains("from stop"), "{warning}");
+                assert_eq!(notice.code, "stop-hook-unattended");
+                assert_eq!(notice.detail.as_deref(), Some("from stop"));
+            }
             other => panic!("{other:?}"),
         }
         worker.stop_settled(false);

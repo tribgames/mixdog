@@ -251,13 +251,100 @@ impl SessionActor {
             self.close_unfinalized();
             // The crashed runs are finalized: an owed Stop outcome is finished, never its work run.
             self.recover_stops();
+            // Resume or abandon any durable in-flight undo from disk evidence before normal work resumes.
+            self.recover_pending_undo();
             let _ = ready.send(());
             // The end of `createLocalSessionRuntime` (`local-session-runtime.mjs`): the opened thread's lane reads its Goal,
             // and an active one continues once the thread is idle, with no client needed (Goal recovery's materialize).
             self.refresh_goal();
             self.schedule_goal_continuation();
+            // Delivery-uncertain user prompts left behind by a crash stay held in the queue (never auto-replayed)
+            // so restart/reconnect cannot duplicate a prompt whose outcome is unknown; the user may send it
+            // again or remove it. Task notifications and other non-user entries are never held.
+            let hold_uncertain: Vec<(String, Value)> = self
+                .projected
+                .queue
+                .iter()
+                .filter_map(|q| {
+                    let mut entry = q.entry.clone();
+                    let mut changed = false;
+                    if super::super::control::is_user_prompt_entry(&entry) {
+                        if !super::super::control::is_delivery_uncertain(&entry) {
+                            return None;
+                        }
+                        if !super::super::control::is_held_by_stop(&entry) {
+                            entry[super::super::control::HELD_BY_STOP] = json!(true);
+                            changed = true;
+                        }
+                        if entry.get("priority").and_then(Value::as_str) != Some("later") {
+                            entry["priority"] = json!("later");
+                            changed = true;
+                        }
+                    } else if let Some(obj) = entry.as_object_mut() {
+                        if obj.remove(super::super::control::DISPATCH_INTENT).is_some() {
+                            changed = true;
+                        }
+                        if obj.remove(super::super::control::HELD_BY_STOP).is_some() {
+                            changed = true;
+                        }
+                    }
+                    changed.then(|| (q.qid.clone(), entry))
+                })
+                .collect();
+            if !hold_uncertain.is_empty() {
+                self.outbox.begin_unit(false);
+                for (qid, entry) in hold_uncertain {
+                    let display = Display::Queued(self.deps.transcript.queued(&qid, &entry));
+                    let record =
+                        Record::Queue(QueueRecord { qid: id(&qid), action: QueueAction::Update, reason: None, op: None, entry: Some(Slot::Inline(entry)) });
+                    self.accept_record(record, Class::Control, display, Vec::new(), Vec::new());
+                }
+                self.outbox.end_unit();
+            }
         }
         self.receipts_due();
+    }
+
+    fn recover_pending_undo(&mut self) {
+        let Some(durable) = super::super::undo::pending_undo_from_header(&self.acked.header) else {
+            return;
+        };
+        if !super::super::undo::is_blocking(&durable.public) {
+            if durable.files_prepared {
+                let is_committed = matches!(durable.public.receipt.as_ref().map(|r| &r.outcome), Some(mixdog_app_protocol::v2::thread::UndoOutcome::Committed));
+                let skip_abandoned_kept = matches!(
+                    durable.public.receipt.as_ref().map(|r| &r.outcome),
+                    Some(mixdog_app_protocol::v2::thread::UndoOutcome::Abandoned { paths, .. }) if !paths.is_empty()
+                );
+                let skip_preserved = durable.preserve_op_dir || durable.public.receipt.as_ref().is_some_and(|r| r.files_state_unknown);
+                if !skip_preserved
+                    && !skip_abandoned_kept
+                    && let Some(inbox) = self.ch.inbox.upgrade()
+                {
+                    let target = if is_committed {
+                        mixdog_core_api::turn_review::UndoReclaimTarget::Committed
+                    } else {
+                        mixdog_core_api::turn_review::UndoReclaimTarget::Restored
+                    };
+                    super::super::undo::spawn_settled_reclaim(self.id.clone(), self.deps.clone(), inbox, durable, target);
+                }
+            }
+            return;
+        }
+        if durable.public.phase == mixdog_app_protocol::v2::thread::PendingUndoPhase::NeedsAttention {
+            return;
+        }
+        let Some(inbox) = self.ch.inbox.upgrade() else {
+            return;
+        };
+        self.clear_holds += 1;
+        self.undo_in_flight = true;
+        let cancel = CancellationToken::new();
+        self.undo_cancel = Some(cancel.clone());
+        self.cell.undo_blocking.store(true, SeqCst);
+        let clear_hold = ClearHold::new(self.jobs_tx.clone());
+        let flight = UndoFlightGuard::new(self.jobs_tx.clone());
+        super::super::undo::spawn_recovery(self.id.clone(), self.deps.clone(), self.ch.directory.clone(), inbox, durable, clear_hold, flight, cancel);
     }
 
     /// The crashed runs this open did not finalize (their context unreadable, their finalization or the recovery's save failed)

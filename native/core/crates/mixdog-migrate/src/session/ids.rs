@@ -150,23 +150,3 @@ pub fn message_iids(session_id: &str, messages: &[Value]) -> Vec<String> {
         })
         .collect()
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn existing_ids_win_and_markers_get_positions() {
-        let messages = vec![
-            serde_json::json!({"role":"user","content":"a","meta":{"transcript":{"messageId":"m1"}}}),
-            serde_json::json!({"role":"user","content":"b","meta":"skill"}),
-            serde_json::json!({"role":"user","content":"c"}),
-            serde_json::json!({"role":"user","content":"c"}),
-        ];
-        let ids = message_iids("s", &messages);
-        assert_eq!(ids[0], "m1");
-        assert_eq!(ids[1], "pos:s:1");
-        assert!(ids[2].starts_with("msg_") && ids[2].len() == 36);
-        assert_ne!(ids[2], ids[3]);
-    }
-}

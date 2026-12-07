@@ -158,7 +158,8 @@ async fn host(agent: Value, cells: HashMap<ThreadId, Route>) -> (tempfile::TempD
     let catalog = Arc::new(CatalogService::cold_start(CatalogSnapshot::default(), Vec::new(), metadata).await);
     let registry = Arc::new(ProviderRegistry::new(Arc::new(Builds)));
     let readiness = ProviderReadiness::new(registry.clone(), catalog.clone());
-    let facts = Arc::new(AgentFacts(Arc::new(CatalogFacts { catalog: catalog.clone(), readiness, registry, config: config.clone() })));
+    let facts =
+        Arc::new(AgentFacts(Arc::new(CatalogFacts { catalog: catalog.clone(), readiness, registry, config: config.clone(), unsupported: Arc::default() })));
     (dir, Arc::new(RegistrySearchHost { cells: Arc::new(Cells(cells)), config, catalog, facts }))
 }
 
@@ -353,7 +354,8 @@ async fn host_with_snapshot(agent: Value, cells: HashMap<ThreadId, Route>, snaps
     let catalog = Arc::new(CatalogService::cold_start(snapshot, Vec::new(), metadata).await);
     let registry = Arc::new(ProviderRegistry::new(Arc::new(Builds)));
     let readiness = ProviderReadiness::new(registry.clone(), catalog.clone());
-    let facts = Arc::new(AgentFacts(Arc::new(CatalogFacts { catalog: catalog.clone(), readiness, registry, config: config.clone() })));
+    let facts =
+        Arc::new(AgentFacts(Arc::new(CatalogFacts { catalog: catalog.clone(), readiness, registry, config: config.clone(), unsupported: Arc::default() })));
     (dir, Arc::new(RegistrySearchHost { cells: Arc::new(Cells(cells)), config, catalog, facts }))
 }
 

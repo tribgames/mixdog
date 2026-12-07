@@ -103,6 +103,7 @@ mod tests {
                 kind: kind.map(str::to_owned),
                 body: String::new(),
                 persona: String::new(),
+                no_file_edits: false,
             }),
         }
     }

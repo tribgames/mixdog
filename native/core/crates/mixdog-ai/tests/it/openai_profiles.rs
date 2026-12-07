@@ -850,7 +850,7 @@ fn the_first_party_head_of_the_public_api_and_of_the_codex_route_is_nodes_whole_
     assert!(digits.len() == 18 && digits.chars().all(|c| c.is_ascii_hexdigit()), "{key}");
     let want = json!({
         "model": "gpt-5.5", "instructions": "You are a helpful assistant.", "input": plain_input(), "tool_choice": "auto",
-        "parallel_tool_calls": true, "reasoning": {"effort": "medium", "summary": "auto"}, "store": false, "stream": true,
+        "parallel_tool_calls": true, "reasoning": {"effort": "high", "summary": "auto"}, "store": false, "stream": true,
         "include": ["reasoning.encrypted_content"], "prompt_cache_key": key, "text": {"verbosity": "low"}
     });
     assert_eq!(text_of(&sent), want.to_string(), "public API");
@@ -860,7 +860,7 @@ fn the_first_party_head_of_the_public_api_and_of_the_codex_route_is_nodes_whole_
     req.options.session_id = Some("sess-1".into());
     let want = json!({
         "model": "gpt-5.5", "instructions": "You are a helpful assistant.", "input": codex_input(), "tool_choice": "auto",
-        "parallel_tool_calls": true, "reasoning": {"effort": "medium", "summary": "auto"}, "store": false, "stream": true,
+        "parallel_tool_calls": true, "reasoning": {"effort": "high", "summary": "auto"}, "store": false, "stream": true,
         "stream_options": {"reasoning_summary_delivery": "sequential_cutoff"}, "include": ["reasoning.encrypted_content"],
         "prompt_cache_key": "sess-1", "text": {"verbosity": "low"}
     });

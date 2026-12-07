@@ -162,6 +162,7 @@ impl SessionActor {
             return;
         }
         self.goal_scheduled = true;
+        self.goal_decision_cut_epoch = self.undo_cut_epoch;
         let (deps, thread) = (self.deps.clone(), self.id.clone());
         let end = DecisionEnd(Some(self.jobs_tx.clone()));
         self.goal_call(Box::pin(async move {
@@ -190,13 +191,16 @@ impl SessionActor {
     /// Idle with nothing queued: queued user work runs first, and a queued Goal entry already
     /// carries the next continuation.
     fn goal_idle(&self) -> bool {
-        !self.turn_busy() && !self.queue_holds_work() && !self.deleting && !self.tombstoned && !self.cell.closed.load(SeqCst)
+        !self.turn_busy() && !self.queue_holds_work() && !self.pending_undo_blocking() && !self.deleting && !self.tombstoned && !self.cell.closed.load(SeqCst)
     }
 
     /// The continuation decision: an active Goal's prompt is queued as the next turn. A decision that queues none is no busy
     /// change (Node decides inside `scheduleGoalContinuation`'s `setImmediate`): the idle clock is left as it is.
     pub(super) fn goal_decision(&mut self, decision: Option<mixdog_core_goal::goal::Continuation>) {
         self.goal_scheduled = false;
+        if self.goal_decision_cut_epoch != self.undo_cut_epoch {
+            return;
+        }
         let Some(decision) = decision else { return };
         self.publish_goal(decision.goal.clone());
         let prompt = decision.prompt.as_deref().map(mixdog_js::js_trim).unwrap_or_default();
@@ -369,6 +373,7 @@ impl SessionActor {
         }
         // `goalBefore`: the Goal as the turn left it, before its settlement.
         self.quota.before = Some(self.projected.sections.goal.as_ref().and_then(|goal| goal.as_object().cloned()));
+        self.quota.settling += 1;
         let check = self.resume_check();
         let (settlement, auto_resume) = (self.quota.settlement.clone(), (self.deps.quota.auto_resume)());
         let (jobs, turn) = (self.jobs_tx.clone(), turn.clone());
@@ -388,11 +393,12 @@ impl SessionActor {
             return;
         };
         let goal_id = if self.deleting { String::new() } else { mixdog_core_goal::goal::quota::suspended_goal_id(before.as_ref(), settled) };
-        let settlement = self.quota.settlement.clone();
+        let (settlement, jobs) = (self.quota.settlement.clone(), self.jobs_tx.clone());
         self.quota.call(async move {
             if let Err(error) = settlement.finish_goal(&goal_id).await {
                 tracing::warn!("the Goal's quota settlement was not finished: {error:?}");
             }
+            let _ = jobs.send(JobDone::QuotaSettlementFinished);
         });
     }
 }

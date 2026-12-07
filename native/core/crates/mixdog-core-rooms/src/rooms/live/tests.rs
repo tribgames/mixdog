@@ -201,8 +201,8 @@ impl AgentCatalog for Catalog {
     async fn mixy_route(&self) -> Value {
         json!({ "provider": "anthropic", "model": "opus" })
     }
-    async fn mixy_created(&self) -> bool {
-        true
+    async fn mixy_created(&self) -> Result<bool, RoomError> {
+        Ok(true)
     }
     async fn presence(&self, _: &[String]) -> Result<HashMap<String, crate::rooms::home::Presence>, RoomError> {
         Ok(HashMap::new())

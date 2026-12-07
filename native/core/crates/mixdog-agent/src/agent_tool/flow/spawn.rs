@@ -41,6 +41,8 @@ use crate::agent_tool::host::Sessions;
 use crate::agent_tool::host::SpawnFlow;
 use crate::agent_tool::host::SpawnOptions;
 use crate::agent_tool::host::TagClaim;
+use crate::agent_tool::isolation::IsolatedWorkerInfo;
+use crate::agent_tool::isolation::IsolationPort;
 use crate::agent_tool::resume::resolve_prompt;
 use crate::agent_tool::scope::Caller;
 use crate::agent_tool::scope::Scope;
@@ -50,6 +52,7 @@ use crate::agent_tool::scope::resolve_path;
 use crate::agent_tool::stamp::iso_from_ms;
 use crate::agent_tool::views::JobViews;
 use crate::env::Clock;
+use tokio_util::sync::CancellationToken;
 
 /// How long a spawn may prepare before it fails (`MIXDOG_AGENT_SPAWN_PREP_TIMEOUT_MS`, 120 s).
 const SPAWN_PREP_DEADLINE: Duration = Duration::from_secs(120);
@@ -124,6 +127,7 @@ pub struct SpawnPlan {
     pub claim: Arc<TagClaim>,
     pub worker_cwd: String,
     pub prompt: String,
+    pub isolated: Option<IsolatedWorkerInfo>,
 }
 
 /// A prepared spawn: the live worker session and the turn it will run.
@@ -137,6 +141,8 @@ pub struct PreparedSpawn {
     pub preset_name: Value,
     pub worker_cwd: String,
     pub prompt: String,
+    /// The session's isolated copy was made for this spawn, not taken over from the agent's earlier session.
+    pub owns_isolated_copy: bool,
 }
 
 impl PreparedSpawn {
@@ -182,6 +188,7 @@ pub struct SpawnFlowImpl {
     status_changed: Arc<dyn Fn() + Send + Sync>,
     default_cwd: String,
     mcp_scope_id: Option<String>,
+    isolation: Option<Arc<dyn IsolationPort>>,
 }
 
 pub struct SpawnFlowDeps {
@@ -216,7 +223,13 @@ impl SpawnFlowImpl {
             status_changed: deps.status_changed,
             default_cwd: deps.default_cwd,
             mcp_scope_id: deps.mcp_scope_id,
+            isolation: None,
         }
+    }
+
+    pub fn with_isolation(mut self, isolation: Option<Arc<dyn IsolationPort>>) -> Self {
+        self.isolation = isolation;
+        self
     }
 
     /// Resolves config, route candidates, and planned preset once for a spawn.
@@ -235,7 +248,7 @@ impl SpawnFlowImpl {
 
     /// The shared validations (agent, preset, tag, cwd, prompt).
     pub async fn resolve_spawn_plan(&self, args: &Value, caller_cwd: Option<&str>, context: &SpawnContext) -> Result<SpawnPlan, String> {
-        self.resolve_spawn_plan_with_config(args, caller_cwd, context, None).await
+        self.resolve_spawn_plan_with_config(args, caller_cwd, context, None, None).await
     }
 
     async fn resolve_spawn_plan_with_config(
@@ -244,6 +257,7 @@ impl SpawnFlowImpl {
         caller_cwd: Option<&str>,
         context: &SpawnContext,
         pre_resolved: Option<ResolvedSpawnConfig>,
+        isolated: Option<IsolatedWorkerInfo>,
     ) -> Result<SpawnPlan, String> {
         let world = &self.world;
         let resolved = match pre_resolved {
@@ -288,9 +302,12 @@ impl SpawnFlowImpl {
         let options = ResolveOptions { scan_sessions: wants_session_scan(args), exclude_terminal_traces: false, skip_released: true };
         let claim = self.registry.claim_tag(&explicit, &context.scope(), options, &|| world.next_tag(&agent, context)).await?;
         let tag = claim.tag.clone();
-        let worker_cwd = self.worker_cwd(args, caller_cwd, context);
+        let worker_cwd = match &isolated {
+            Some(info) => info.effective_cwd.clone(),
+            None => self.worker_cwd(args, caller_cwd, context),
+        };
         let prompt = resolve_prompt(args, &worker_cwd, &*self.env).await?;
-        Ok(SpawnPlan { config, agent, agent_perm, preset_name, preset, tag, claim: Arc::new(claim), worker_cwd, prompt })
+        Ok(SpawnPlan { config, agent, agent_perm, preset_name, preset, tag, claim: Arc::new(claim), worker_cwd, prompt, isolated })
     }
 
     /// Workers share their Lead's execution root. While the Lead runs in its worktree that
@@ -337,6 +354,11 @@ impl SpawnFlowImpl {
         }
         if truthy(args.get("cacheKey")) {
             spec.insert("cacheKeyOverride".into(), args["cacheKey"].clone());
+        }
+        if let Some(info) = &plan.isolated {
+            spec.insert("isolatedWorkerId".into(), info.worker_id.clone().into());
+            spec.insert("isolatedWorktreeRoot".into(), info.worktree_root.clone().into());
+            spec.insert("isolatedBuildDir".into(), info.build_dir.clone().into());
         }
         spec.insert("mcpScopeId".into(), self.mcp_scope_id.clone().map_or(Value::Null, Value::from));
         spec
@@ -385,7 +407,7 @@ impl SpawnFlowImpl {
 
     /// `prepareSpawnInProcess` after `refreshTagsFromSessions`.
     pub async fn prepare_spawn(&self, args: &Value, caller_cwd: Option<&str>, context: &SpawnContext) -> Result<PreparedSpawn, String> {
-        self.prepare_spawn_with_config(args, caller_cwd, context, None).await
+        self.prepare_spawn_with_config(args, caller_cwd, context, None, None).await
     }
 
     async fn prepare_spawn_with_config(
@@ -394,12 +416,13 @@ impl SpawnFlowImpl {
         caller_cwd: Option<&str>,
         context: &SpawnContext,
         pre_resolved: Option<ResolvedSpawnConfig>,
+        isolated: Option<IsolatedWorkerInfo>,
     ) -> Result<PreparedSpawn, String> {
         self.registry.refresh_tags_from_sessions(false, &context.scope()).await?;
         // Shared admission with Lead workspace transitions: no spawn is prepared while the
         // Lead's workspace changes, no transition starts mid-spawn.
         let _leave = self.admission.enter_worker_spawn(&[context.owner_id(), context.caller_id()])?;
-        let plan = self.resolve_spawn_plan_with_config(args, caller_cwd, context, pre_resolved).await?;
+        let plan = self.resolve_spawn_plan_with_config(args, caller_cwd, context, pre_resolved, isolated).await?;
         let spec = self.spawn_session_spec(&plan, args, context);
         let Created { session, effective_cwd } = self.create_spawned_session(&plan, &spec).await?;
         // Reflect the bound executable route (which may be an admitted fallback) in statusline, tag, and metadata.
@@ -407,6 +430,15 @@ impl SpawnFlowImpl {
         // Agent sessions are built here, not through a Lead's create: mirror its registrations,
         // or the statusline cannot resolve the agent route/model.
         let session_id = session.get("id").and_then(Value::as_str).unwrap_or_default().to_owned();
+        // The copy is kept for as long as the session bound to it: a worker whose copy names no session would lose
+        // it at the next core start, so it does not run.
+        if let (Some(info), Some(iso)) = (&plan.isolated, self.isolation.as_ref())
+            && let Err(err) = iso.bind_worker_session(&info.worker_id, &session_id, &CancellationToken::new()).await
+        {
+            self.sessions.close_session(&session_id, "agent-spawn-isolation-unbound", CloseOptions::default()).await;
+            return Err(err.display());
+        }
+        let owns_isolated_copy = plan.isolated.as_ref().is_some_and(|info| info.cleanup_on_failure);
         self.world.write_statusline_route(&session_id, &bound_preset);
         let mut descriptor = preset_descriptor(&plan.agent, &bound_preset, &plan.preset_name);
         descriptor.insert("status".into(), "idle".into());
@@ -427,6 +459,7 @@ impl SpawnFlowImpl {
             preset_name: plan.preset_name,
             worker_cwd: effective_cwd.filter(|c| !c.is_empty()).unwrap_or(plan.worker_cwd),
             prompt: plan.prompt,
+            owns_isolated_copy,
         })
     }
 
@@ -439,6 +472,14 @@ impl SpawnFlowImpl {
         self.sessions.close_session(&id, reason, CloseOptions::default()).await;
         self.sessions.clear_statusline_route(&id);
         self.registry.forget_terminal_session(Some(&prepared.tag), &id);
+        // A copy this spawn made goes with it; one a respawn took over from the agent's earlier session holds that
+        // session's edits and stays for the next respawn.
+        if prepared.owns_isolated_copy
+            && let Some(iso) = self.isolation.as_ref()
+            && let Some(worker_id) = prepared.session.get("isolatedWorkerId").and_then(Value::as_str).filter(|s| !s.is_empty())
+        {
+            let _ = iso.remove_worker(worker_id, &CancellationToken::new()).await;
+        }
     }
 
     /// What `runSpawn` runs: the prepared worker's first turn.
@@ -462,6 +503,7 @@ impl SpawnFlowImpl {
             cwd: prepared.worker_cwd.clone(),
             skill_selection: prepared.args.get("skillSelection").and_then(Value::as_str).map(str::to_owned),
             canonical: self.world.canonical_surface(),
+            isolated: prepared.owns_isolated_copy || text("isolatedWorktreeRoot").is_some() || text("isolatedWorkerId").is_some(),
         }
     }
 
@@ -486,45 +528,70 @@ impl SpawnFlowImpl {
             client_host_pid: notify.client_host_pid,
             hop: (notify.hop > 0).then(|| serde_json::json!(notify.hop)),
             tool_call_id: notify.tool_call_id.clone(),
+            turn_id: notify.turn_id.clone(),
+            parent_task_id: notify.parent_task_id.clone(),
+            owns_worker_session: true,
         };
         let (flow, args, caller_cwd, context) = (self.clone(), args.clone(), caller_cwd.to_owned(), context.clone());
         let respawned = options.respawned;
-        self.starter.start_job("spawn", meta, start, move |job, owner_context| async move {
-            if job.is_cancelled() {
-                return Ok(None);
-            }
-            let prepared = {
-                let (preparing, closing) = (flow.clone(), flow.clone());
-                let (args, caller_cwd, context) = (args.clone(), caller_cwd.clone(), context.clone());
-                within_deadline(
-                    SPAWN_PREP_DEADLINE,
-                    async move { preparing.prepare_spawn_with_config(&args, Some(&caller_cwd), &context, resolved_cfg).await },
-                    move |late: PreparedSpawn| async move { closing.close_prepared_spawn(&late, "agent-spawn-prep-timeout").await },
-                )
-                .await?
-            };
-            let merged_meta = prepared_spawn_meta(&prepared.tag, &prepared.session_id(), &prepared.agent, &prepared.preset, &prepared.preset_name, respawned);
-            flow.board.update_meta(job.task_id(), |current| *current = merge_prepared_meta(current, &merged_meta));
-            let started = job.snapshot().map(|s| s.started_ms).unwrap_or_default();
-            let mut row = Obj::new();
-            for (key, value) in meta_json(&merged_meta) {
-                row.insert(key, value);
-            }
-            row.insert("status".into(), "running".into());
-            row.insert("stage".into(), "running".into());
-            row.insert("task_id".into(), job.task_id().into());
-            row.insert("startedAt".into(), iso_from_ms(started).into());
-            row.insert("turnStartedAt".into(), iso_from_ms(flow.clock.now_ms()).into());
-            flow.world.upsert_worker_row(&prepared.session, &prepared.tag, &row);
-            (flow.status_changed)();
-            if job.is_cancelled() {
-                flow.close_prepared_spawn(&prepared, "agent-task-cancel").await;
-                return Ok(None);
-            }
-            let plan = flow.turn_plan(&prepared);
-            let value: WorkerResult = flow.runner.run(plan, Some(owner_context), Some(job)).await?;
-            Ok(Some(value))
-        })
+        let isolated = options.isolated;
+        let copy_guard = options.copy_guard;
+        let cleanup_worker = isolated.as_ref().filter(|i| i.cleanup_on_failure).map(|i| i.worker_id.clone());
+        self.starter
+            .start_job_admitted("spawn", meta, start, move |job, owner_context| async move {
+                let _copy_guard = copy_guard;
+                if job.is_cancelled() {
+                    if let (Some(worker_id), Some(iso)) = (&cleanup_worker, flow.isolation.as_ref()) {
+                        let _ = iso.remove_worker(worker_id, &CancellationToken::new()).await;
+                    }
+                    return Ok(None);
+                }
+                let prepared = {
+                    let (preparing, closing) = (flow.clone(), flow.clone());
+                    let (args, caller_cwd, context) = (args.clone(), caller_cwd.clone(), context.clone());
+                    match within_deadline(
+                        SPAWN_PREP_DEADLINE,
+                        async move { preparing.prepare_spawn_with_config(&args, Some(&caller_cwd), &context, resolved_cfg, isolated).await },
+                        move |late: PreparedSpawn| async move { closing.close_prepared_spawn(&late, "agent-spawn-prep-timeout").await },
+                    )
+                    .await
+                    {
+                        Ok(prepared) => prepared,
+                        Err(err) => {
+                            if let (Some(worker_id), Some(iso)) = (&cleanup_worker, flow.isolation.as_ref()) {
+                                let _ = iso.remove_worker(worker_id, &CancellationToken::new()).await;
+                            }
+                            return Err(err);
+                        }
+                    }
+                };
+                if let Some(prov) = flow.starter.provenance() {
+                    prov.bind_worker_session(job.task_id(), &prepared.session_id(), true).await;
+                }
+                let merged_meta =
+                    prepared_spawn_meta(&prepared.tag, &prepared.session_id(), &prepared.agent, &prepared.preset, &prepared.preset_name, respawned);
+                flow.board.update_meta(job.task_id(), |current| *current = merge_prepared_meta(current, &merged_meta));
+                let started = job.snapshot().map(|s| s.started_ms).unwrap_or_default();
+                let mut row = Obj::new();
+                for (key, value) in meta_json(&merged_meta) {
+                    row.insert(key, value);
+                }
+                row.insert("status".into(), "running".into());
+                row.insert("stage".into(), "running".into());
+                row.insert("task_id".into(), job.task_id().into());
+                row.insert("startedAt".into(), iso_from_ms(started).into());
+                row.insert("turnStartedAt".into(), iso_from_ms(flow.clock.now_ms()).into());
+                flow.world.upsert_worker_row(&prepared.session, &prepared.tag, &row);
+                (flow.status_changed)();
+                if job.is_cancelled() {
+                    flow.close_prepared_spawn(&prepared, "agent-task-cancel").await;
+                    return Ok(None);
+                }
+                let plan = flow.turn_plan(&prepared);
+                let value: WorkerResult = flow.runner.run(plan, Some(owner_context), Some(job)).await?;
+                Ok(Some(value))
+            })
+            .await
     }
 
     /// One workflow agent run to its end for a caller with no session to hand the result to (a
@@ -567,6 +634,9 @@ impl SpawnFlowImpl {
         if let Some(session) = &session {
             // The run's result stands; a close that fails is swept with the idle agents.
             self.sessions.close_session(session, "routine-executor-finished", CloseOptions { tombstone: false, owner_close: false }).await;
+            if let Some(iso) = self.isolation.as_ref() {
+                let _ = iso.remove_build_for_session(session, &CancellationToken::new()).await;
+            }
         }
         if cancel.is_cancelled() {
             return Err(ABORTED.into());
@@ -609,6 +679,18 @@ impl SpawnFlow for Arc<SpawnFlowImpl> {
         let job = SpawnFlowImpl::start_deferred_spawn_job(self, args, caller_cwd, &caller.into(), &notify.into(), options).await?;
         let card = self.views.card(job.task_id(), &Scope::default(), false).await;
         card.ok_or_else(|| "agent job did not start".to_owned())
+    }
+
+    fn active_lead_cwd(&self, caller_cwd: &str, caller: &Caller) -> String {
+        let ctx: SpawnContext = caller.into();
+        let owners = [ctx.owner_id(), ctx.caller_id()];
+        let locked = self.admission.workspace_cwd_lock(&owners).filter(|l| !l.is_empty());
+        let current = self.env.current_dir();
+        let base_source = locked
+            .or_else(|| (!caller_cwd.is_empty()).then(|| caller_cwd.to_owned()))
+            .or_else(|| (!self.default_cwd.is_empty()).then(|| self.default_cwd.clone()))
+            .unwrap_or_else(|| current.clone());
+        resolve_path(&current, &base_source)
     }
 }
 

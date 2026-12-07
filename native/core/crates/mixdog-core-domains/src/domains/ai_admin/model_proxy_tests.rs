@@ -396,7 +396,7 @@ fn stream_event_samples() -> Vec<p::StreamEvent> {
         p::StreamEvent::ReturnedCalls(Vec::new()),
         p::StreamEvent::ThinkingBlocks(json!([{ "type": "thinking", "signature": "s" }])),
         p::StreamEvent::ProviderState(state),
-        p::StreamEvent::Notice { message: "m".into(), warn: true },
+        p::StreamEvent::Notice { message: "m".into(), warn: true, notice: None },
         p::StreamEvent::ServedModel("gemini-3.8-flash".into()),
         p::StreamEvent::ProviderMetadata(json!({ "anthropicFallbacks": [{ "trigger": "refusal" }] })),
         p::StreamEvent::ResponseId("resp_1".into()),
@@ -554,7 +554,10 @@ fn events_and_failures_survive_the_wire() {
     error.transport = Some(p::TransportFault::KeepaliveExpired { transport: TransportKind::WebSocket });
     error.partial_usage = Some(Box::new(usage));
     error.message = "failed with Bearer abcdefghijkl".into();
-    error.notices = vec![("served as another model".into(), true), ("info only".into(), false)];
+    error.notices = vec![
+        p::ProviderNotice { message: "served as another model".into(), warn: true, notice: None },
+        p::ProviderNotice { message: "info only".into(), warn: false, notice: None },
+    ];
     let wire = failure_out(&error, w::ProxyOutcome::Fallback { model: "m2".into() });
     assert_eq!(wire.message, "failed with [redacted]");
     let (back, outcome) = failure_in(serde_json::from_str(&serde_json::to_string(&wire).unwrap()).unwrap()).unwrap();
@@ -993,6 +996,51 @@ async fn the_store_serves_attachments_by_their_digest() {
     // A blob that is not there will never be readable; a malformed reference is an error.
     assert_eq!(attachments.read(&"0".repeat(64)).await, Err(ReadError::Permanent));
     assert!(matches!(attachments.read("not-a-digest").await, Err(ReadError::Other(_))));
+}
+
+#[test]
+fn proxied_notices_preserve_structured_payload_across_wire_round_trip() {
+    let payload =
+        p::NoticePayload::new("provider-model-substituted").param("from", "claude-3-5-sonnet").param("to", "claude-sonnet-4-5").detail("deprecated endpoint");
+
+    let event = p::StreamEvent::Notice {
+        message: "claude-3-5-sonnet is no longer offered — continuing on claude-sonnet-4-5.".to_owned(),
+        warn: false,
+        notice: Some(payload.clone()),
+    };
+    let wire_event = event_out(&event);
+    let json_event = serde_json::to_value(&wire_event).expect("serialize wire notice event");
+    let decoded_wire: w::ProxyEvent = serde_json::from_value(json_event).expect("deserialize wire notice event");
+    assert_eq!(event_in(decoded_wire).expect("decode notice event"), Incoming::Event(event));
+
+    let mut error = p::ProviderError::new(p::ErrorKind::Transient, p::DeliveryState::NotSent);
+    error.message = "upstream unavailable".to_owned();
+    error.notices.push(p::ProviderNotice { message: "1 image was not sent".to_owned(), warn: true, notice: Some(payload.clone()) });
+    let wire_failure = failure_out(&error, w::ProxyOutcome::Provider);
+    let json_failure = serde_json::to_value(&wire_failure).expect("serialize wire failure");
+    let decoded_failure: w::ProxyFailure = serde_json::from_value(json_failure).expect("deserialize wire failure");
+    let (decoded_error, _) = failure_in(decoded_failure).expect("decode wire failure");
+    assert_eq!(decoded_error.notices.len(), 1);
+    assert_eq!(decoded_error.notices[0].notice, Some(payload));
+}
+
+#[test]
+fn a_notice_the_adapter_raised_as_a_stage_crosses_with_its_code() {
+    let collected = Mutex::new(Vec::new());
+    let (_tx, rx) = std::sync::mpsc::channel();
+    let mut sink = EventSink { events: &Collect(&collected), excluded: rx };
+    sink.stage("requesting", None);
+    sink.stage(
+        "notice",
+        Some(json!({ "tone": "info", "message": "a is no longer offered — continuing on b", "code": "provider-model-substituted", "params": { "from": "a", "to": "b" } })),
+    );
+    let sent = collected.into_inner().unwrap();
+    assert_eq!(sent.len(), 1, "only the notice crosses");
+    let Incoming::Event(p::StreamEvent::Notice { message, warn, notice }) = event_in(sent.into_iter().next().unwrap()).expect("decodes") else {
+        panic!("a notice event")
+    };
+    assert_eq!((message.as_str(), warn), ("a is no longer offered — continuing on b", false));
+    assert_eq!(notice, Some(p::NoticePayload::new("provider-model-substituted").param("from", "a").param("to", "b")));
 }
 
 // -- against Node's recording of a proxied run (record-model-proxy-pc.mjs) -------------------

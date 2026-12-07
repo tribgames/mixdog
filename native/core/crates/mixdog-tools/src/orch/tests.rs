@@ -352,6 +352,86 @@ mod agent_calls {
         }
         assert_eq!(seen.get("recover"), Some(&json!(true)));
     }
+
+    #[tokio::test]
+    async fn integrate_is_refused_on_non_lead_surfaces_without_reaching_port() {
+        let called = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        struct NeverCalled(Arc<std::sync::atomic::AtomicBool>);
+        #[async_trait]
+        impl AgentPort for NeverCalled {
+            async fn execute(&self, _: AgentRequest<'_>) -> Result<AgentReply, PortError> {
+                self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+                unreachable!("non-Lead integrate must be refused before reaching port")
+            }
+        }
+        let tool = AgentTool::new(Arc::new(NeverCalled(called.clone())), Arc::new(Stub), Arc::new(Facts));
+        for surface in [SurfaceKind::Agent, SurfaceKind::Bot, SurfaceKind::Readonly] {
+            let mut c = ctx();
+            c.surface = surface;
+            let err = tool.call(&c, json!({ "type": "integrate", "tag": "w1" })).await.expect_err("non-Lead integrate must fail");
+            assert!(matches!(err.code, ToolErrorCode::DeniedByPolicy { ref rule } if rule == "lead-only"), "surface={surface:?} err={err:?}");
+        }
+        assert!(!called.load(std::sync::atomic::Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn integrate_and_isolated_spawn_run_to_completion_after_cancel_fires_mid_call() {
+        struct GatedPort {
+            entered: Arc<tokio::sync::Notify>,
+            release: Arc<tokio::sync::Notify>,
+        }
+        #[async_trait]
+        impl AgentPort for GatedPort {
+            async fn execute(&self, request: AgentRequest<'_>) -> Result<AgentReply, PortError> {
+                self.entered.notify_one();
+                self.release.notified().await;
+                let kind = request.args.get("type").and_then(Value::as_str).unwrap_or_default();
+                if kind == "integrate" {
+                    Ok(AgentReply::Integrated(IntegrateView {
+                        worker_id: "iso_1".into(),
+                        tag: Some("w1".into()),
+                        session_id: Some("s1".into()),
+                        copy_removed: true,
+                        touched_paths: vec!["a.txt".into()],
+                        note: None,
+                    }))
+                } else {
+                    Ok(AgentReply::Task {
+                        view: TaskView { task_id: "job_iso".into(), status: Some("running".into()), kind: Some("spawn".into()), ..TaskView::default() },
+                        diagnostics: false,
+                    })
+                }
+            }
+        }
+
+        for args in [json!({ "type": "integrate", "tag": "w1" }), json!({ "type": "spawn", "agent": "worker", "prompt": "edit", "isolation": "worktree" })] {
+            // Pre-cancelled fails immediately before reaching port.
+            let pre = ctx();
+            pre.cancel.cancel();
+            let tool = AgentTool::new(
+                Arc::new(GatedPort { entered: Arc::new(tokio::sync::Notify::new()), release: Arc::new(tokio::sync::Notify::new()) }),
+                Arc::new(Stub),
+                Arc::new(Facts),
+            );
+            let err = tool.call(&pre, args.clone()).await.expect_err("pre-cancelled must fail");
+            assert!(matches!(err.code, ToolErrorCode::Cancelled), "err={err:?}");
+
+            // Mid-call cancellation does NOT drop the port future: it runs to completion and reports.
+            let entered = Arc::new(tokio::sync::Notify::new());
+            let release = Arc::new(tokio::sync::Notify::new());
+            let tool = Arc::new(AgentTool::new(Arc::new(GatedPort { entered: entered.clone(), release: release.clone() }), Arc::new(Stub), Arc::new(Facts)));
+            let c = ctx();
+            let cancel = c.cancel.clone();
+            let call_task = tokio::spawn(async move { tool.call(&c, args).await });
+            entered.notified().await;
+            cancel.cancel();
+            tokio::task::yield_now().await;
+            assert!(!call_task.is_finished(), "call must not abort mid-execution when cancel fires");
+            release.notify_one();
+            let outcome = call_task.await.unwrap().expect("completed outcome must be returned");
+            assert!(!outcome.parts.is_empty());
+        }
+    }
 }
 /// The model sees the tidy tool's name, its actions and what `fix` needs.
 #[test]

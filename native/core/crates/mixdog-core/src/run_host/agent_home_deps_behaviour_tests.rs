@@ -54,8 +54,8 @@ impl AgentCatalog for Catalog {
         Value::Null
     }
 
-    async fn mixy_created(&self) -> bool {
-        false
+    async fn mixy_created(&self) -> Result<bool, RoomError> {
+        Ok(false)
     }
 
     /// Ada's definition is gone from the files; nobody else is known.

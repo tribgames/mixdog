@@ -1,9 +1,8 @@
-//! The `terminal` tool's reveal: after a command is entered, ask the attached UIs to show the
-//! terminal (`ui/openRequested { kind: "terminal", requestId }`) and wait for a pane to claim it
-//! (`ui/terminalRun/claimed`). The result is `shown`: true on a claim, false when no UI is
-//! attached to take the request or nobody claims it in time (the terminal keeps running).
-//! A paired phone is told the same reveal without its ack id and without any path (a tab's working
-//! directory is a PC path; the phone adopts the tab and binds its own root).
+//! The `terminal` tool's run notice: after a command is entered, tell attached UIs which tabs the
+//! session has (`ui/openRequested { kind: "terminal" }`) so they adopt them quietly without
+//! opening the dock, switching tabs or waiting on any claim. A paired phone gets the projection
+//! without any path (a tab's working directory is a PC path; the phone adopts the tab and binds
+//! its own root), while keeping the shell id so the tab's title and respawn shell stay accurate.
 
 use std::sync::Arc;
 
@@ -12,9 +11,6 @@ use mixdog_spawn::terminal::SessionTab;
 use mixdog_spawn::terminal::TerminalBridgeHost;
 use serde_json::Value;
 use serde_json::json;
-use uuid::Uuid;
-
-use super::pending::PendingWaits;
 
 /// The core's `ui/openRequested` feed.
 pub trait OpenFeed: Send + Sync {
@@ -22,16 +18,15 @@ pub trait OpenFeed: Send + Sync {
     fn publish_open(&self, params: Value) -> bool;
 }
 
-/// Where a terminal reveal goes: the desktop gets the whole request (the ack id and each tab's
-/// directory), a paired phone the projection that carries neither.
-pub trait RevealFeed: Send + Sync {
-    /// Delivers `full` to the windows and the other clients, `relay` to the paired phones. False
-    /// when no desktop window took it.
-    fn publish_reveal(&self, full: Value, relay: Value) -> bool;
+/// Where a terminal run notice goes: the desktop gets the full tab list (including each tab's
+/// directory and shell), a paired phone the projection without paths.
+pub trait TerminalRunFeed: Send + Sync {
+    /// Delivers `full` to local windows and other clients, `relay` to paired phones.
+    fn publish_terminal_run(&self, full: Value, relay: Value);
 }
 
-/// What a paired phone is told of a terminal reveal (`remoteTerminalRun`): the session, the
-/// terminal and the tabs by id and number, with no `requestId` and no `cwd`.
+/// What a paired phone is told of a terminal run (`remoteTerminalRun`): the session, the
+/// terminal and the tabs by id, number and shell, with no `cwd`.
 pub fn relay_projection(request: &Value) -> Value {
     let mut out = serde_json::Map::new();
     for key in ["kind", "sessionId"] {
@@ -43,34 +38,47 @@ pub fn relay_projection(request: &Value) -> Value {
         out.insert("terminalId".to_owned(), id.clone());
     }
     if let Some(tabs) = request.get("tabs").and_then(Value::as_array) {
-        let tabs = tabs.iter().map(|t| json!({ "id": t.get("id"), "tab": t.get("tab") })).collect::<Vec<_>>();
+        let tabs = tabs
+            .iter()
+            .map(|t| {
+                let mut tab = serde_json::Map::new();
+                if let Some(id) = t.get("id") {
+                    tab.insert("id".to_owned(), id.clone());
+                }
+                if let Some(n) = t.get("tab") {
+                    tab.insert("tab".to_owned(), n.clone());
+                }
+                if let Some(shell) = t.get("shell").filter(|v| v.as_str().is_some_and(|s| !s.is_empty())) {
+                    tab.insert("shell".to_owned(), shell.clone());
+                }
+                Value::Object(tab)
+            })
+            .collect::<Vec<_>>();
         out.insert("tabs".to_owned(), Value::Array(tabs));
     }
     Value::Object(out)
 }
 
-/// What only the host knows besides the reveal: the thread's working directory.
+/// What only the host knows besides the run feed: the thread's working directory.
 #[async_trait]
 pub trait SessionCwds: Send + Sync {
     async fn session_cwd(&self, session_id: &str) -> Option<String>;
 }
 
-pub struct RevealingTerminalHost {
+pub struct NotifyingTerminalHost {
     cwds: Arc<dyn SessionCwds>,
-    feed: Arc<dyn RevealFeed>,
-    waits: PendingWaits,
+    feed: Arc<dyn TerminalRunFeed>,
 }
 
-impl RevealingTerminalHost {
-    pub fn new(cwds: Arc<dyn SessionCwds>, feed: Arc<dyn RevealFeed>, waits: PendingWaits) -> Self {
-        Self { cwds, feed, waits }
+impl NotifyingTerminalHost {
+    pub fn new(cwds: Arc<dyn SessionCwds>, feed: Arc<dyn TerminalRunFeed>) -> Self {
+        Self { cwds, feed }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use std::sync::Mutex;
-    use std::time::Duration;
 
     use super::*;
 
@@ -82,33 +90,20 @@ mod tests {
         }
     }
 
-    /// A feed that records what it was given and, when `claim` is set, claims it like a pane.
+    #[derive(Default)]
     struct Feed {
-        attached: bool,
-        claim: bool,
-        waits: PendingWaits,
         seen: Mutex<Vec<Value>>,
         relayed: Mutex<Vec<Value>>,
     }
-    impl RevealFeed for Feed {
-        fn publish_reveal(&self, params: Value, relay: Value) -> bool {
+    impl TerminalRunFeed for Feed {
+        fn publish_terminal_run(&self, params: Value, relay: Value) {
             self.relayed.lock().unwrap().push(relay);
-            if self.claim {
-                let id = params["requestId"].as_str().unwrap().to_owned();
-                let waits = self.waits.clone();
-                tokio::spawn(async move {
-                    waits.claim_terminal_run(&id);
-                    // A pane that reports twice settles nothing more.
-                    assert!(!waits.claim_terminal_run(&id));
-                });
-            }
             self.seen.lock().unwrap().push(params);
-            self.attached
         }
     }
 
-    fn tab(n: u32) -> SessionTab {
-        SessionTab { tab: n, id: format!("session-terminal:s{n}"), shell: "sh".into(), running: true, cwd: Some("/w".into()) }
+    fn tab(n: u32, shell: &str) -> SessionTab {
+        SessionTab { tab: n, id: format!("session-terminal:s{n}"), shell: shell.into(), running: true, cwd: Some("/w".into()) }
     }
 
     #[test]
@@ -117,56 +112,36 @@ mod tests {
         assert_eq!(p, json!({ "kind": "terminal", "sessionId": "s1" }));
     }
 
-    async fn reveal(attached: bool, claim: bool, terminal_ms: u64) -> (bool, Vec<Value>) {
-        let (shown, seen, _) = reveal_all(attached, claim, terminal_ms).await;
-        (shown, seen)
-    }
-    async fn reveal_all(attached: bool, claim: bool, terminal_ms: u64) -> (bool, Vec<Value>, Vec<Value>) {
-        let waits = crate::desktop::pending::tests::waits(3000, terminal_ms);
-        let feed = Arc::new(Feed { attached, claim, waits: waits.clone(), seen: Mutex::default(), relayed: Mutex::default() });
-        let host = RevealingTerminalHost::new(Arc::new(Cwds), feed.clone(), waits);
-        let shown = host.reveal("s1", &tab(1), &[tab(1), tab(2)]).await;
+    #[test]
+    fn a_terminal_run_announces_tabs_with_shell_and_strips_paths_for_paired_phones() {
+        let feed = Arc::new(Feed::default());
+        let host = NotifyingTerminalHost::new(Arc::new(Cwds), feed.clone());
+        host.notify_run("s1", &tab(1, "pwsh"), &[tab(1, "pwsh"), tab(2, "git-bash")]);
         let seen = feed.seen.lock().unwrap().clone();
         let relayed = feed.relayed.lock().unwrap().clone();
-        (shown, seen, relayed)
-    }
-    #[tokio::test]
-    async fn a_claim_shows_the_terminal_and_the_request_names_it() {
-        let (shown, seen) = reveal(true, true, 5000).await;
-        assert!(shown);
+        assert_eq!(seen.len(), 1);
         let request = &seen[0];
         assert_eq!(request["kind"], "terminal");
         assert_eq!(request["sessionId"], "s1");
         assert_eq!(request["terminalId"], "session-terminal:s1");
-        assert_eq!(request["tabs"].as_array().unwrap().len(), 2);
-        assert_eq!(request["tabs"][1], json!({"id": "session-terminal:s2", "tab": 2, "cwd": "/w"}));
-        assert!(Uuid::parse_str(request["requestId"].as_str().unwrap()).is_ok());
-    }
-    #[tokio::test]
-    async fn no_attached_ui_settles_not_shown_at_once() {
-        let started = std::time::Instant::now();
-        let (shown, _) = reveal(false, false, 5000).await;
-        assert!(!shown);
-        assert!(started.elapsed() < Duration::from_millis(1000));
-    }
-    #[tokio::test]
-    async fn an_unclaimed_request_settles_not_shown_at_the_deadline() {
-        let (shown, seen) = reveal(true, false, 40).await;
-        assert!(!shown);
-        assert_eq!(seen.len(), 1);
-    }
-    #[tokio::test]
-    async fn a_phone_is_told_the_reveal_without_any_path_or_ack_id_while_the_desktop_keeps_the_full_request() {
-        let (_, seen, relayed) = reveal_all(true, true, 5000).await;
-        assert!(seen[0]["requestId"].is_string());
-        assert_eq!(seen[0]["tabs"][1]["cwd"], "/w", "the desktop still adopts each tab's root");
+        assert!(request.get("requestId").is_none());
+        assert_eq!(
+            request["tabs"],
+            json!([
+                {"id": "session-terminal:s1", "tab": 1, "shell": "pwsh", "cwd": "/w"},
+                {"id": "session-terminal:s2", "tab": 2, "shell": "git-bash", "cwd": "/w"}
+            ])
+        );
         assert_eq!(
             relayed,
             vec![json!({
                 "kind": "terminal",
                 "sessionId": "s1",
                 "terminalId": "session-terminal:s1",
-                "tabs": [{"id": "session-terminal:s1", "tab": 1}, {"id": "session-terminal:s2", "tab": 2}],
+                "tabs": [
+                    {"id": "session-terminal:s1", "tab": 1, "shell": "pwsh"},
+                    {"id": "session-terminal:s2", "tab": 2, "shell": "git-bash"}
+                ],
             })]
         );
         let text = relayed[0].to_string();
@@ -175,25 +150,28 @@ mod tests {
 }
 
 #[async_trait]
-impl TerminalBridgeHost for RevealingTerminalHost {
+impl TerminalBridgeHost for NotifyingTerminalHost {
     async fn session_cwd(&self, session_id: &str) -> Option<String> {
         self.cwds.session_cwd(session_id).await
     }
 
-    async fn reveal(&self, session_id: &str, target: &SessionTab, tabs: &[SessionTab]) -> bool {
-        let request_id = Uuid::new_v4().to_string();
-        let mut wait = self.waits.watch_terminal_run(session_id, &request_id);
+    fn notify_run(&self, session_id: &str, target: &SessionTab, tabs: &[SessionTab]) {
         let request = json!({
             "kind": "terminal",
             "sessionId": session_id,
             "terminalId": target.id,
-            "tabs": tabs.iter().map(|t| json!({"id": t.id, "tab": t.tab, "cwd": t.cwd})).collect::<Vec<_>>(),
-            "requestId": request_id,
+            "tabs": tabs.iter().map(|t| {
+                let mut tab = serde_json::Map::new();
+                tab.insert("id".to_owned(), json!(t.id));
+                tab.insert("tab".to_owned(), json!(t.tab));
+                if !t.shell.is_empty() {
+                    tab.insert("shell".to_owned(), json!(t.shell));
+                }
+                tab.insert("cwd".to_owned(), json!(t.cwd));
+                Value::Object(tab)
+            }).collect::<Vec<_>>(),
         });
         let relay = relay_projection(&request);
-        if !self.feed.publish_reveal(request, relay) {
-            return false;
-        }
-        wait.wait().await.is_some()
+        self.feed.publish_terminal_run(request, relay);
     }
 }

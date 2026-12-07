@@ -7,6 +7,7 @@ use super::background_task::is_background_task_response_args;
 use super::background_task::is_background_task_tool;
 use super::background_task::resolve_background_task_meta;
 use super::card_input::CardBase;
+use super::terminal_status::result_envelope_status;
 use super::terminal_status::strip_leading_status_marker_from_text;
 use crate::errors::err_text::is_background_error_only_body;
 use crate::results::read_rows::read_rows_for_display;
@@ -59,8 +60,12 @@ pub fn resolve_displayed_result(base: &CardBase, surface: &CardSurface, translat
         rt.unwrap_or_default().to_owned()
     };
     let has_display_result = !js_trim(&displayed_result_text).is_empty();
-    let mut displayed_result_body_text =
-        if surface.normalized_name == "git" { displayed_result_text.clone() } else { strip_leading_status_marker_from_text(&displayed_result_text) };
+    let is_outcome_unknown = result_envelope_status(&displayed_result_text) == "outcome-unknown";
+    let mut displayed_result_body_text = if surface.normalized_name == "git" && !is_outcome_unknown {
+        displayed_result_text.clone()
+    } else {
+        strip_leading_status_marker_from_text(&displayed_result_text)
+    };
     if surface.normalized_name == "read" {
         displayed_result_body_text = read_rows_for_display(&displayed_result_body_text);
     }
@@ -69,11 +74,16 @@ pub fn resolve_displayed_result(base: &CardBase, surface: &CardSurface, translat
     let is_background_result = !base.pending && is_background_tool && background_meta.is_some();
     let is_background_response = is_background_result
         && (background_meta.as_ref().is_some_and(|meta| meta.has_response) || is_background_task_response_args(&surface.normalized_name, &surface.parsed_args));
-    let summarizable = !base.pending && (has_display_body || surface.normalized_name == "git");
-    let result_summary = if summarizable { summarize_tool_result(&base.name, &base.args, &displayed_result_body_text, base.is_error) } else { None };
-    let result_summary_display = translate.map(|translate| {
-        if summarizable { summarize_tool_result_translated(&base.name, &base.args, &displayed_result_body_text, base.is_error, translate) } else { None }
-    });
+    let summarizable = !base.pending && (has_display_body || surface.normalized_name == "git" || is_outcome_unknown);
+    let summary_input = if is_outcome_unknown { &displayed_result_text } else { &displayed_result_body_text };
+    let summary_is_error = base.is_error && !is_outcome_unknown;
+    let result_summary = if summarizable { summarize_tool_result(&base.name, &base.args, summary_input, summary_is_error) } else { None };
+    let result_summary_display =
+        translate.map(
+            |translate| {
+                if summarizable { summarize_tool_result_translated(&base.name, &base.args, summary_input, summary_is_error, translate) } else { None }
+            },
+        );
     DisplayedResult {
         is_background_metadata_result: is_background_result && !is_background_response && background_meta.is_some(),
         background_meta,

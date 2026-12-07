@@ -29,7 +29,7 @@ struct Keychain {
 
 #[async_trait]
 impl SecretOps for Keychain {
-    async fn save_gmail_app_password(&self, email: &str, password: &str) -> Result<(), String> {
+    async fn save_gmail_app_password(&self, email: &str, password: &str) -> Result<(), mixdog_mcp::mcp_error_codes::McpFailure> {
         self.log.lock().unwrap().push(format!("gmail:{email}:{password}"));
         Ok(())
     }
@@ -175,8 +175,12 @@ async fn a_gmail_app_password_refusal_an_edit_without_one_or_a_server_that_is_no
     let (keychain, secrets) = secrets();
     let cfg = gmail_server("Me@Example.com");
     let format = "GMAIL_APP_PASSWORD_FORMAT: An app password has 16 characters.";
-    assert_eq!(secrets.store_gmail_app_password(&json!({"appPassword": "short"}), &cfg, false).await.unwrap_err(), format);
-    assert_eq!(secrets.store_gmail_app_password(&json!({}), &cfg, true).await.unwrap_err(), format, "a new connection needs one");
+    let short_err = secrets.store_gmail_app_password(&json!({"appPassword": "short"}), &cfg, false).await.unwrap_err();
+    assert_eq!(short_err.message, format);
+    assert_eq!(short_err.code, Some(mixdog_mcp::mcp_error_codes::McpErrorCode::GmailPasswordInvalid));
+    let missing_err = secrets.store_gmail_app_password(&json!({}), &cfg, true).await.unwrap_err();
+    assert_eq!(missing_err.message, format, "a new connection needs one");
+    assert_eq!(missing_err.code, Some(mixdog_mcp::mcp_error_codes::McpErrorCode::GmailPasswordInvalid));
     secrets.store_gmail_app_password(&json!({}), &cfg, false).await.unwrap();
     secrets.store_gmail_app_password(&json!({"appPassword": "abcd efgh ijkl mnop"}), &json!({"url": "https://x.example/mcp"}), true).await.unwrap();
     assert!(keychain.log.lock().unwrap().is_empty(), "nothing is saved for a refusal, an edit without one, or a server that is not Gmail");

@@ -717,3 +717,44 @@ fn the_warm_up_fills_empty_caches_and_a_provider_clear_makes_a_stale_listing_dro
     assert!(!fake.caches.clear("webSearch"));
     assert!(fake.caches.entry(CatalogKind::WebSearch).models.is_none());
 }
+
+#[test]
+fn model_picker_ignores_catalog_default_effort_and_defaults_to_high_unless_saved() {
+    let gpt_sub = json!({
+        "provider": "openai-oauth",
+        "id": "gpt-6.2-sol",
+        "display": "GPT-6.2 Sol",
+        "defaultEffort": "low",
+        "effortOptions": [
+            {"value": "low", "label": "Low"},
+            {"value": "medium", "label": "Medium"},
+            {"value": "high", "label": "High"},
+            {"value": "xhigh", "label": "Extra High"}
+        ]
+    });
+    let saved_low = json!({
+        "provider": "openai-oauth",
+        "id": "gpt-saved",
+        "display": "GPT Saved",
+        "savedEffort": "low",
+        "defaultEffort": "medium",
+        "effortOptions": [
+            {"value": "low", "label": "Low"},
+            {"value": "medium", "label": "Medium"},
+            {"value": "high", "label": "High"}
+        ]
+    });
+    let clamped = json!({
+        "provider": "openai-oauth",
+        "id": "gpt-mini",
+        "display": "GPT Mini",
+        "defaultEffort": "low",
+        "effortOptions": [
+            {"value": "low", "label": "Low"},
+            {"value": "medium", "label": "Medium"}
+        ]
+    });
+    assert_eq!(mixdog_tui::pickers::model::selection::catalog_default_effort(&gpt_sub).as_deref(), Some("high"));
+    assert_eq!(mixdog_tui::pickers::model::selection::catalog_default_effort(&saved_low).as_deref(), Some("low"));
+    assert_eq!(mixdog_tui::pickers::model::selection::catalog_default_effort(&clamped).as_deref(), Some("medium"));
+}

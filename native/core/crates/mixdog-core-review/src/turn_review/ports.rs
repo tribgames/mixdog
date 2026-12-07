@@ -28,6 +28,45 @@ pub trait WorktreeBase: Send + Sync {
     /// Brings the baseline's current capture up to date; `force` always captures afresh
     /// (`refreshTurnWorktreeSnapshot`).
     async fn refresh(&self, force: bool);
+    /// The most recently captured tree OID (updated by `refresh`).
+    fn current_tree(&self) -> String {
+        self.baseline_tree()
+    }
+    /// Paths excluded during the most recent `capture_tree` (e.g. untracked > 2 MiB, unreadable,
+    /// special/non-regular, nested repo) so seal never mistakes them for deletions.
+    fn capture_excluded(&self) -> std::collections::HashMap<String, ExcludedPathEntry> {
+        std::collections::HashMap::new()
+    }
+    /// Non-UTF-8 paths observed during the most recent `capture_tree` (reported honestly as not
+    /// covered rather than silently skipped or lossily decoded).
+    fn non_utf8_excluded(&self) -> Vec<Vec<u8>> {
+        Vec::new()
+    }
+    /// Tracked paths that `diff-files` reported as stat-modified during turn-start `create`
+    /// (before the shadow index was updated), synchronously captured before `begin_turn` returns.
+    fn start_stat_dirty_tracked(&self) -> Vec<String> {
+        Vec::new()
+    }
+    /// Tracked paths that `diff-files` reported as stat-modified during any `refresh` of this
+    /// turn (before `add_paths` updated the shadow index), so LF-only ↔ CRLF-only edits
+    /// under `core.autocrlf` are detected even when normalized Git tree OIDs are equal.
+    fn stat_dirty_tracked(&self) -> Vec<String> {
+        Vec::new()
+    }
+    /// Non-empty when the most recent `refresh` failed its snapshot scan.
+    fn last_capture_error(&self) -> Option<String> {
+        None
+    }
+}
+
+/// One path excluded during a snapshot `capture_tree`, with optional `lstat` stamp so seal can
+/// skip untouched pre-existing large files instead of listing them on every turn.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ExcludedPathEntry {
+    pub reason: mixdog_core_api::turn_review::RecoveryExcludedReason,
+    pub detail: String,
+    /// `(size, mtime_ms, change_ms)` from `lstat`, when available.
+    pub stamp: Option<(u64, f64, f64)>,
 }
 
 /// What a refreshed snapshot holds of its diff.
@@ -36,6 +75,31 @@ pub struct SnapshotReview {
     pub files: Vec<crate::turn_review::review_diff::Obj>,
     pub patch: String,
     pub patch_truncated: bool,
+}
+
+/// One raw path entry from comparing two shadow trees (`diff-tree -r --no-renames -z`),
+/// preserving native untrimmed path identity and Git modes/OIDs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShadowDiffEntry {
+    /// Exact raw path bytes emitted by Git `-z` (never trimmed or lossy-converted).
+    pub raw_path: Vec<u8>,
+    /// UTF-8 path string when `raw_path` is valid UTF-8 (untrimmed).
+    pub rel_path: Option<String>,
+    /// `"A"`, `"M"`, `"D"`, or `"T"`.
+    pub status: String,
+    pub old_mode: Option<String>,
+    pub new_mode: Option<String>,
+    pub old_oid: Option<String>,
+    pub new_oid: Option<String>,
+}
+
+/// Dirty tracked and untracked paths observed at turn start (read-only, optional locks off).
+#[derive(Clone, Default, Debug)]
+pub struct StartDirtyScan {
+    /// Paths that were dirty tracked or untracked at turn start (raw bytes + optional UTF-8).
+    pub dirty_or_untracked: Vec<(Vec<u8>, Option<String>)>,
+    /// Paths tracked cleanly in Git's index at turn start (normalized key set).
+    pub tracked_keys: std::collections::HashSet<String>,
 }
 
 /// The scope a recorded baseline is re-opened with.
@@ -76,6 +140,41 @@ pub trait ReviewWorktrees: Send + Sync {
     /// signal's task). Only a worktree port that dispatches signals has anything to wait for.
     #[cfg(any(test, feature = "test-support"))]
     async fn review_signal_settled(&self) {}
+
+    /// Compare `baseline_tree` and `current_tree` in `worktree`'s shadow repository using
+    /// `diff-tree -r --no-renames -z`. Strictly read-only, optional locks off.
+    async fn diff_trees_raw(&self, worktree: &str, baseline_tree: &str, current_tree: &str) -> Option<Vec<ShadowDiffEntry>>;
+
+    /// Read a blob from `baseline_tree` in `worktree`'s shadow repository with the repository's
+    /// checkout filters applied (`cat-file --filters <tree>:<path>`). Strictly read-only.
+    async fn read_shadow_blob_filtered(&self, worktree: &str, tree: &str, rel_path: &str, max_bytes: u64) -> Option<Vec<u8>>;
+
+    /// Read raw blob bytes from `tree` in `worktree`'s shadow repository without smudge filters
+    /// (`cat-file blob <tree>:<path>`). Strictly read-only, optional locks off.
+    async fn read_shadow_blob_raw(&self, worktree: &str, tree: &str, rel_path: &str, max_bytes: u64) -> Option<Vec<u8>>;
+
+    /// List paths that are dirty tracked or untracked in `worktree` (strictly read-only,
+    /// `--no-optional-locks`, `GIT_OPTIONAL_LOCKS=0`), plus tracked path keys.
+    async fn dirty_and_untracked_paths(&self, worktree: &str) -> Option<StartDirtyScan>;
+
+    /// Evaluate whether `paths` were ignored by all `.gitignore` files (root and nested) in
+    /// `tree` plus the source repository's `info/exclude`, using a scratch directory under
+    /// `tmp_base` and never writing to the user's `.git`. Returns `None` on error (fail-closed).
+    async fn check_paths_ignored_in_tree(
+        &self,
+        worktree: &str,
+        tree: &str,
+        tmp_base: &Path,
+        paths: &[String],
+        max_file_bytes: u64,
+        max_out_bytes: u64,
+    ) -> Option<std::collections::HashSet<String>>;
+
+    /// When the source repository configures line-ending conversion (`core.autocrlf`/`core.eol`),
+    /// returns tracked paths whose working-tree `lstat` metadata differs from the shadow index's
+    /// cached stat so LF-only ↔ CRLF-only changes are detected even when Git's normalized trees
+    /// are equal. Empty when no line-ending conversion is active.
+    async fn raw_eol_changed_tracked_paths(&self, worktree: &str) -> Vec<String>;
 }
 
 pub struct GitRun {
@@ -104,11 +203,13 @@ pub struct GitOptions {
     pub max_bytes: Option<u64>,
     /// timeoutMs: the child is killed and the run fails once it has run this long.
     pub timeout: Duration,
+    /// Extra environment variables overlaid onto the git child process.
+    pub extra_env: Vec<(String, String)>,
 }
 
 impl Default for GitOptions {
     fn default() -> Self {
-        Self { index_file: None, max_bytes: None, timeout: COMMAND_TIMEOUT }
+        Self { index_file: None, max_bytes: None, timeout: COMMAND_TIMEOUT, extra_env: Vec::new() }
     }
 }
 
@@ -185,6 +286,14 @@ pub enum CurrentFile {
     Present { file: std::path::PathBuf, size: u64, sig: String },
 }
 
+/// What `current_symlink` finds (never follows the final component).
+#[derive(Clone, PartialEq, Debug)]
+pub enum CurrentSymlink {
+    Absent,
+    Unsafe,
+    Present { target: Vec<u8> },
+}
+
 /// lstat of a path (links are not followed).
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct LinkStat {
@@ -224,6 +333,9 @@ pub trait ReviewDisk: Send + Sync {
     /// `currentFile({ root, path })` of the session review: the recorded file read under the link
     /// rules of `currentText`.
     async fn current_file(&self, root: &str, path: &str) -> CurrentFile;
+    /// Inspects a recorded symlink target (or plain-text placeholder when `core.symlinks=false`)
+    /// without following the final link component while still forbidding link ancestors.
+    async fn current_symlink(&self, root: &str, path: &str) -> CurrentSymlink;
     /// `readBounded(file, maxBytes)`: the whole file, `None` when it is larger or cannot be read.
     async fn read_bounded(&self, file: &Path, max_bytes: u64) -> Option<Vec<u8>>;
     /// `fileDigest`: the SHA-256 of a regular file up to `max_bytes`, `None` otherwise.

@@ -107,7 +107,7 @@ fn reference_files_manifest(m: &AgentMessage) -> Option<AgentMessage> {
     let mut lines = vec![
         "<system-reminder>".to_owned(),
         "# Reference files".to_owned(),
-        "These files were attached when the session started. Re-read a path when its current contents are needed; the original bodies are not re-injected after Compact.".to_owned(),
+        "These session-start reference files are listed by name only after compaction and their bodies are not included; the session instructions and remaining conversation below are still in context. Read a listed path only when its exact current text is needed for the next step.".to_owned(),
     ];
     lines.extend(paths.iter().map(|path| format!("- {path}")));
     lines.push("</system-reminder>".to_owned());

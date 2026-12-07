@@ -2,7 +2,7 @@
 
 use mixdog_js::js_to_lowercase;
 
-const NAMES: [(&str, &str); 23] = [
+const NAMES: [(&str, &str); 24] = [
     ("openai-oauth", "OpenAI OAuth"),
     ("anthropic-oauth", "Anthropic OAuth"),
     ("grok-oauth", "Grok OAuth"),
@@ -24,6 +24,7 @@ const NAMES: [(&str, &str); 23] = [
     ("deepseek-api", "DeepSeek API"),
     ("opencode-go-oauth", "OpenCode Go OAuth"),
     ("openrouter", "OpenRouter"),
+    ("stepfun", "StepFun"),
     ("mixdog-local", "Local Provider"),
     ("default", "Default"),
 ];

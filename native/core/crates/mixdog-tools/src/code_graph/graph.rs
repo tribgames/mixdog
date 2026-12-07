@@ -802,23 +802,37 @@ impl CallIndex {
 
 type FileStamp = (u64, u64);
 type IgnoreFileStamp = (PathBuf, Option<FileStamp>);
-type PerDirScan = (Vec<PathBuf>, Vec<IgnoreFileStamp>, Vec<String>);
+type PerDirScan = (Vec<PathBuf>, Vec<IgnoreFileStamp>, Option<[u8; 32]>);
+
+fn ignored_names_digest(names: &mut [Vec<u8>]) -> Option<[u8; 32]> {
+    if names.is_empty() {
+        return None;
+    }
+    names.sort_unstable();
+    let mut hasher = Sha256::new();
+    hasher.update((names.len() as u64).to_le_bytes());
+    for name in names.iter() {
+        hasher.update((name.len() as u64).to_le_bytes());
+        hasher.update(name);
+    }
+    Some(hasher.finalize().into())
+}
 
 /// Snapshot of the non-ignored directory set and ignore files discovered by a full inventory walk,
 /// allowing subsequent warm reconciles to verify the entire tree via parallel `read_dir` without
 /// re-parsing `.gitignore` globs or allocating/sorting all file entries.
 pub(super) struct DirSnapshot {
-    /// `(abs_dir, rel_dir)` for every non-ignored directory visited under `root` (`""` for root).
-    dirs: Box<[(PathBuf, String)]>,
+    /// `(abs_dir, rel_dir, ignored_digest)` for every non-ignored directory visited under `root`
+    /// (`""` for root). `ignored_digest` hashes the sorted basenames of classified regular files
+    /// (`len <= MAX_FILE_BYTES`) directly inside the directory that were ignored during the walk,
+    /// keeping snapshot memory O(visited dirs) regardless of ignored-file count.
+    dirs: Box<[(PathBuf, String, Option<[u8; 32]>)]>,
     /// All child directory paths (both visited and ignored/excluded) observed directly under `dirs`.
     known_subdirs: HashSet<PathBuf>,
     /// Ignore-rule files (`.gitignore`, `.ignore`, `.rgignore`, `.git/info/exclude`) and their `(size, mtime_ns)`.
     ignore_files: Box<[IgnoreFileStamp]>,
     /// Fast lookup set for ignore-file paths observed inside `dirs`.
     known_ignore_paths: HashSet<PathBuf>,
-    /// Classified-extension regular files directly inside `dirs` with `len <= MAX_FILE_BYTES` that
-    /// were ignored during the full walk (bounded to `<= indexed_count` so memory stays O(N)).
-    ignored_files: HashSet<String>,
 }
 
 /// Result of synchronous `DirSnapshot::verify` on a warm reconcile.
@@ -854,7 +868,7 @@ impl DirSnapshot {
                 let rd = std::fs::read_dir(dir_path).ok()?;
                 let mut subdirs = Vec::new();
                 let mut ignores = Vec::new();
-                let mut ignored_src = Vec::new();
+                let mut ignored_names: Vec<Vec<u8>> = Vec::new();
                 for entry in rd {
                     let entry = entry.ok()?;
                     let ft = entry.file_type().ok()?;
@@ -885,27 +899,23 @@ impl DirSnapshot {
                     }
                     let rel = if dir_rel.is_empty() { name_str.into_owned() } else { format!("{dir_rel}/{name_str}") };
                     if !indexed_rels.contains(rel.as_str()) {
-                        ignored_src.push(rel);
+                        ignored_names.push(name.as_encoded_bytes().to_vec());
                     }
                 }
-                Some((subdirs, ignores, ignored_src))
+                Some((subdirs, ignores, ignored_names_digest(&mut ignored_names)))
             })
             .collect();
 
         let per_dir = per_dir?;
         let mut known_subdirs = HashSet::new();
         let mut ignore_map: HashMap<PathBuf, Option<(u64, u64)>> = HashMap::new();
-        let mut ignored_files = HashSet::new();
-        let max_ignored = indexed_rels.len().max(1024);
-        for (subdirs, ignores, ignored_src) in per_dir {
+        let mut dir_entries: Vec<(PathBuf, String, Option<[u8; 32]>)> = Vec::with_capacity(dirs.len());
+        for ((dir_path, dir_rel), (subdirs, ignores, ignored_digest)) in dirs.into_iter().zip(per_dir) {
             known_subdirs.extend(subdirs);
             for (p, st) in ignores {
                 ignore_map.insert(p, st);
             }
-            if ignored_files.len() + ignored_src.len() > max_ignored {
-                return None;
-            }
-            ignored_files.extend(ignored_src);
+            dir_entries.push((dir_path, dir_rel, ignored_digest));
         }
         // Also watch ancestor `.gitignore`/`.ignore`/`.git/info/exclude` files (and root probes).
         for ancestor in root.ancestors() {
@@ -919,7 +929,7 @@ impl DirSnapshot {
         let mut ignore_files: Vec<(PathBuf, Option<(u64, u64)>)> = ignore_map.into_iter().collect();
         ignore_files.sort_unstable_by(|a, b| a.0.cmp(&b.0));
         let known_ignore_paths: HashSet<PathBuf> = ignore_files.iter().map(|(p, _)| p.clone()).collect();
-        Some(Arc::new(Self { dirs: dirs.into_boxed_slice(), known_subdirs, ignore_files: ignore_files.into_boxed_slice(), known_ignore_paths, ignored_files }))
+        Some(Arc::new(Self { dirs: dir_entries.into_boxed_slice(), known_subdirs, ignore_files: ignore_files.into_boxed_slice(), known_ignore_paths }))
     }
 
     fn verify(&self, base: &Graph) -> FastVerify {
@@ -935,7 +945,7 @@ impl DirSnapshot {
         let seen_indexed = AtomicUsize::new(0);
         let modified: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
-        self.dirs.par_iter().for_each(|(dir_path, dir_rel)| {
+        self.dirs.par_iter().for_each(|(dir_path, dir_rel, expected_ignored)| {
             if fallback.load(Ordering::Relaxed) {
                 return;
             }
@@ -945,6 +955,7 @@ impl DirSnapshot {
             };
             let mut local_seen = 0usize;
             let mut local_mod: Vec<String> = Vec::new();
+            let mut local_ignored: Vec<Vec<u8>> = Vec::new();
             for entry in rd {
                 let Ok(entry) = entry else {
                     fallback.store(true, Ordering::Relaxed);
@@ -993,10 +1004,17 @@ impl DirSnapshot {
                     if stamp_of(&meta) != node.fingerprint || node.lang != lang_static(lang) {
                         local_mod.push(rel);
                     }
-                } else if meta.len() <= MAX_FILE_BYTES && !self.ignored_files.contains(rel.as_str()) {
-                    fallback.store(true, Ordering::Relaxed);
-                    return;
+                } else if meta.len() <= MAX_FILE_BYTES {
+                    if expected_ignored.is_none() {
+                        fallback.store(true, Ordering::Relaxed);
+                        return;
+                    }
+                    local_ignored.push(name.as_encoded_bytes().to_vec());
                 }
+            }
+            if ignored_names_digest(&mut local_ignored) != *expected_ignored {
+                fallback.store(true, Ordering::Relaxed);
+                return;
             }
             seen_indexed.fetch_add(local_seen, Ordering::Relaxed);
             if !local_mod.is_empty() {
@@ -1017,11 +1035,11 @@ impl DirSnapshot {
     }
 
     fn heap_bytes(&self) -> u64 {
-        let dirs: u64 = self.dirs.iter().map(|(p, r)| (std::mem::size_of::<(PathBuf, String)>() + p.as_os_str().len() + r.len()) as u64).sum();
+        let dirs: u64 =
+            self.dirs.iter().map(|(p, r, _)| (std::mem::size_of::<(PathBuf, String, Option<[u8; 32]>)>() + p.as_os_str().len() + r.len()) as u64).sum();
         let subdirs: u64 = self.known_subdirs.iter().map(|p| (24 + p.as_os_str().len()) as u64).sum();
         let ignores: u64 = self.ignore_files.iter().map(|(p, _)| (48 + p.as_os_str().len()) as u64).sum();
-        let ignored: u64 = self.ignored_files.iter().map(|s| (24 + s.len()) as u64).sum();
-        dirs + subdirs + ignores + ignored
+        dirs + subdirs + ignores
     }
 }
 
@@ -1153,8 +1171,9 @@ pub(super) struct Graph {
     pub signature: u64,
     /// What the import resolver looked at when it linked this graph, with the `(size, mtime)` of each as it was.
     inputs: Arc<Vec<ObservedInput>>,
-    /// Non-ignored directory snapshot for fast warm verification (carried across in-place edits).
-    dir_snapshot: Option<Arc<DirSnapshot>>,
+    /// Non-ignored directory snapshot for fast warm verification (carried across in-place edits
+    /// and refreshed in place when an unchanged full walk builds fresher directory evidence).
+    dir_snapshot: Mutex<Option<Arc<DirSnapshot>>>,
     /// Reusable file set and resolver index shared across barrel resolution (`exports.rs`) and
     /// incremental relinking; populated during linking or lazily on first demand after a cold disk hit.
     file_set: OnceLock<Arc<HashSet<String>>>,
@@ -1575,15 +1594,37 @@ impl Graph {
         self.call_index.postings(id)
     }
 
+    fn current_dir_snapshot(&self) -> Option<Arc<DirSnapshot>> {
+        self.dir_snapshot.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+    }
+
+    /// Adopts a freshly built directory snapshot when a full walk confirms this generation's
+    /// indexed file set is unchanged, so subsequent warm calls verify against current evidence.
+    pub(super) fn adopt_dir_snapshot(&self, dir_snapshot: Option<Arc<DirSnapshot>>) {
+        if self.unverified.is_empty() && dir_snapshot.is_some() {
+            *self.dir_snapshot.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = dir_snapshot;
+        }
+    }
+
     /// Runs synchronous `DirSnapshot::verify` against disk when this generation carries a snapshot.
     pub(super) fn verify_dir_snapshot(&self) -> Option<FastVerify> {
-        let snap = self.dir_snapshot.as_ref()?;
+        let snap = self.current_dir_snapshot()?;
         #[cfg(test)]
         INVENTORIES.with(|n| n.set(n.get() + 1));
         let started = std::time::Instant::now();
         let res = snap.verify(self);
         super::cache::note(|t| t.inventory_ms += super::cache::elapsed_ms(started));
         Some(res)
+    }
+
+    #[cfg(test)]
+    pub(super) fn has_dir_snapshot(&self) -> bool {
+        self.current_dir_snapshot().is_some()
+    }
+
+    #[cfg(test)]
+    pub(super) fn dir_snapshot_heap_bytes(&self) -> u64 {
+        self.current_dir_snapshot().map_or(0, |s| s.heap_bytes())
     }
 
     /// Maps a ledger file identity (`<base_key>/<folded_rel>`) to the exact indexed `rel`, if present.
@@ -2140,7 +2181,7 @@ impl Graph {
         graph.unverified = unverified;
         graph.unchanged = unchanged;
         graph.inputs = inputs;
-        graph.dir_snapshot = if graph.unverified.is_empty() { dir_snapshot } else { None };
+        graph.dir_snapshot = Mutex::new(if graph.unverified.is_empty() { dir_snapshot } else { None });
         if let Some(fs) = carried_file_set {
             let _ = graph.file_set.set(fs);
         }
@@ -2266,7 +2307,7 @@ impl Graph {
             + self.token_index.heap_bytes()
             + self.call_index.heap_bytes()
             + self.symbol_index.heap_bytes()
-            + self.dir_snapshot.as_ref().map_or(0, |s| s.heap_bytes())
+            + self.current_dir_snapshot().map_or(0, |s| s.heap_bytes())
     }
 
     /// graph-model.mjs:167 `_estimateGraphBaseBytes` of the graph Node holds for this file set: the object
@@ -2550,7 +2591,7 @@ impl Graph {
         graph.unverified = unverified;
         graph.unchanged = false;
         graph.inputs = inputs;
-        graph.dir_snapshot = if keep_snapshot { self.dir_snapshot.clone() } else { None };
+        graph.dir_snapshot = Mutex::new(if keep_snapshot { self.current_dir_snapshot() } else { None });
         if let Some(fs) = carried_file_set {
             let _ = graph.file_set.set(fs);
         }
@@ -2645,7 +2686,7 @@ impl Graph {
             lookups: Lookups::default(),
             signature: 0,
             inputs: Arc::default(),
-            dir_snapshot: None,
+            dir_snapshot: Mutex::new(None),
             file_set: OnceLock::new(),
             graph_index: OnceLock::new(),
             exposing: super::exports::ExposingCache::default(),

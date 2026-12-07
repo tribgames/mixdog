@@ -25,6 +25,14 @@ pub fn lock(handle: &SessionHandle) -> MutexGuard<'_, Session> {
     handle.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Removes all temporary picture folders owned by `handle` from disk.
+pub fn clear_session_picture_dirs(handle: &SessionHandle) {
+    let dirs = std::mem::take(&mut lock(handle).authored.picture_dirs);
+    for dir in dirs {
+        let _ = mixdog_fsio::remove_dir_all(&mixdog_fsio::Unlaned, &dir);
+    }
+}
+
 /// `documentSessionKey(path)`: the absolute path, lower-cased on Windows.
 pub fn document_session_key(env: &Environment, path: &str) -> String {
     let canonical = env.resolve(path).to_string_lossy().into_owned();
@@ -92,6 +100,7 @@ impl Registry {
             let session = lock(handle);
             (session.id.clone(), session.target.clone())
         };
+        clear_session_picture_dirs(handle);
         let key = document_session_key(env, &target);
         let mut tables = self.tables();
         tables.sessions.shift_remove(&id);
@@ -121,7 +130,19 @@ impl Registry {
     /// `sessions.delete(id)`: the session leaves the map and the document index is left as it is (discarding a recovered
     /// transaction does this).
     pub fn remove(&self, id: &str) -> Option<SessionHandle> {
-        self.tables().sessions.shift_remove(id)
+        let removed = self.tables().sessions.shift_remove(id);
+        if let Some(handle) = &removed {
+            clear_session_picture_dirs(handle);
+        }
+        removed
+    }
+
+    /// Removes temporary picture folders held by every currently registered session (on engine shutdown or drop).
+    pub fn clear_all_picture_dirs(&self) {
+        let handles: Vec<SessionHandle> = self.tables().sessions.values().cloned().collect();
+        for handle in handles {
+            clear_session_picture_dirs(&handle);
+        }
     }
 
     /// `sessions.get(id)`.

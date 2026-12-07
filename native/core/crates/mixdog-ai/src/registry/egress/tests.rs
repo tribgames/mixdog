@@ -377,7 +377,15 @@ async fn a_route_without_vision_never_touches_the_store_even_for_missing_or_refu
     assert_eq!(*supply.reads.lock().unwrap(), 0);
     assert_eq!(
         notices(&request),
-        vec![("notice", Some(json!({ "tone": "warn", "message": "2 image(s) of this message were not sent to m: m takes no images." })))]
+        vec![(
+            "notice",
+            Some(json!({
+                "tone": "warn",
+                "message": "2 image(s) of this message were not sent to m: m takes no images.",
+                "code": "provider-images-not-sent",
+                "params": { "count": "2", "model": "m" },
+            }))
+        )]
     );
 }
 
@@ -435,7 +443,15 @@ async fn a_new_messages_images_go_as_the_omission_text_with_one_notice_naming_ho
     assert_eq!(sent.messages[0].content, Content::Parts(vec![omitted(), ContentPart::Text("what is this".into(), None), omitted()]));
     assert_eq!(
         notices(&request),
-        vec![("notice", Some(json!({ "tone": "warn", "message": "2 image(s) of this message were not sent to m: m takes no images." })))]
+        vec![(
+            "notice",
+            Some(json!({
+                "tone": "warn",
+                "message": "2 image(s) of this message were not sent to m: m takes no images.",
+                "code": "provider-images-not-sent",
+                "params": { "count": "2", "model": "m" },
+            }))
+        )]
     );
     let _ = provider.attempt(request.clone()).await;
     let _ = provider.recover_spent(request.clone()).await;

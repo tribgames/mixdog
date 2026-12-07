@@ -1,4 +1,4 @@
-//! What the `terminal` tool's host (`RevealingTerminalHost`) asks of the session core: the
+//! What the `terminal` tool's host (`NotifyingTerminalHost`) asks of the session core: the
 //! thread's working directory, and the `ui/openRequested` event on the app feed.
 
 use std::sync::Arc;
@@ -10,8 +10,8 @@ use mixdog_core_api::ids::ConnectionId;
 use mixdog_core_api::ids::Method;
 use mixdog_core_base::state::SectionFeedState;
 use mixdog_tools::desktop::reveal::OpenFeed;
-use mixdog_tools::desktop::reveal::RevealFeed;
 use mixdog_tools::desktop::reveal::SessionCwds;
+use mixdog_tools::desktop::reveal::TerminalRunFeed;
 use serde_json::Value;
 
 use super::run_stamps::Records;
@@ -40,8 +40,7 @@ impl SessionCwds for DirectoryCwds {
 
 /// `ui/openRequested` on the app feed. Node's `sendToWindow` is false unless the desktop window
 /// exists; paired clients get a projection but never count. The request is published whether or
-/// not a desktop window is attached (Node relays to the phones first, `run-dispatch.ts`); with
-/// none attached the caller reports the terminal as not shown at once.
+/// not a desktop window is attached (Node relays to the phones first, `run-dispatch.ts`).
 pub struct AppFeedOpen {
     app: Arc<SectionFeedState>,
     ui: Arc<dyn DesktopPresence>,
@@ -61,14 +60,12 @@ impl OpenFeed for AppFeedOpen {
     }
 }
 
-/// One connection live on the app feed, as far as a terminal reveal needs to know it.
+/// One connection live on the app feed, as far as a terminal run notice needs to know it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Audience {
     pub id: ConnectionId,
-    /// A paired phone (origin relay): it is told the reveal without a path or an ack id.
+    /// A paired phone (origin relay): it receives the path-free projection.
     pub relay: bool,
-    /// A desktop window: it can take the request, and its claim is the reveal's answer.
-    pub window: bool,
 }
 
 /// The connections live on the app feed, asked of the connection table as they are.
@@ -76,30 +73,26 @@ pub trait AppFeedAudience: Send + Sync {
     fn audience(&self) -> Vec<Audience>;
 }
 
-/// The terminal reveal on the connections of the app feed: every one but a paired phone gets the
-/// whole `ui/openRequested` request, a phone the projection without `requestId` and `cwd`
-/// (`run-dispatch.ts`). The request goes out whether or not a desktop window is attached; with
-/// none attached the caller reports the terminal as not shown at once.
-pub struct AudienceReveal {
+/// The terminal run notice on the connections of the app feed: every non-relay client gets the
+/// full `ui/openRequested` payload (with each tab's shell and cwd), a paired phone the projection
+/// without `cwd` (`run-dispatch.ts`).
+pub struct AudienceTerminalRun {
     audience: Arc<dyn AppFeedAudience>,
     notifier: Arc<dyn ConnectionNotifier>,
 }
 
-impl AudienceReveal {
+impl AudienceTerminalRun {
     pub fn new(audience: Arc<dyn AppFeedAudience>, notifier: Arc<dyn ConnectionNotifier>) -> Self {
         Self { audience, notifier }
     }
 }
 
-impl RevealFeed for AudienceReveal {
-    fn publish_reveal(&self, full: Value, relay: Value) -> bool {
-        let mut taken = false;
+impl TerminalRunFeed for AudienceTerminalRun {
+    fn publish_terminal_run(&self, full: Value, relay: Value) {
         for member in self.audience.audience() {
             let params = if member.relay { &relay } else { &full };
-            let sent = self.notifier.notify(member.id, Method("ui/openRequested"), params.clone()).is_ok();
-            taken |= sent && member.window;
+            let _ = self.notifier.notify(member.id, Method("ui/openRequested"), params.clone());
         }
-        taken
     }
 }
 
@@ -107,20 +100,16 @@ impl RevealFeed for AudienceReveal {
 mod tests {
     use std::sync::atomic::AtomicBool;
     use std::sync::atomic::Ordering;
-    use std::time::Duration;
 
     use mixdog_core_api::ids::ConnectionId;
     use mixdog_core_api::ids::FeedEpoch;
     use mixdog_core_api::ids::FeedId;
     use mixdog_core_api::ids::Method;
-    use mixdog_core_api::service::DomainService;
     use mixdog_core_base::state::empty_view;
-    use mixdog_rt::Ticker;
     use mixdog_spawn::terminal::SessionTab;
     use mixdog_spawn::terminal::TerminalBridgeHost;
     use mixdog_store::schema::record::Header;
-    use mixdog_tools::desktop::pending::PendingWaits;
-    use mixdog_tools::desktop::reveal::RevealingTerminalHost;
+    use mixdog_tools::desktop::reveal::NotifyingTerminalHost;
     use serde_json::json;
 
     use super::super::FeedFactory;
@@ -170,7 +159,7 @@ mod tests {
     }
 
     fn tab() -> SessionTab {
-        SessionTab { id: "session-terminal:s1".into(), tab: 1, shell: "sh".into(), running: true, cwd: Some("/w".into()) }
+        SessionTab { id: "session-terminal:s1".into(), tab: 1, shell: "pwsh".into(), running: true, cwd: Some("/w".into()) }
     }
 
     #[tokio::test]
@@ -213,80 +202,45 @@ mod tests {
         }
     }
 
-    fn member(id: u64, relay: bool, window: bool) -> Audience {
-        Audience { id: ConnectionId(id), relay, window }
+    fn member(id: u64, relay: bool) -> Audience {
+        Audience { id: ConnectionId(id), relay }
     }
 
     #[test]
-    fn a_reveal_no_window_took_is_not_shown_though_the_phones_are_told() {
+    fn closed_windows_do_not_block_delivery_to_paired_phones() {
         let sent = Arc::new(Sent::default());
-        let table = Table(vec![member(2, true, false), member(9, false, true)]);
-        let reveal = AudienceReveal::new(Arc::new(table), sent.clone());
-        assert!(!reveal.publish_reveal(json!({ "kind": "terminal" }), json!({ "kind": "terminal" })), "a window that is gone took nothing");
+        let table = Table(vec![member(2, true), member(9, false)]);
+        let feed = AudienceTerminalRun::new(Arc::new(table), sent.clone());
+        feed.publish_terminal_run(json!({ "kind": "terminal" }), json!({ "kind": "terminal" }));
         assert_eq!(sent.0.lock().unwrap().len(), 1, "the phone is still told");
     }
 
-    #[test]
-    fn paired_phones_get_the_reveal_without_any_path_or_ack_id_while_the_window_keeps_the_full_request() {
+    #[tokio::test]
+    async fn paired_phones_get_the_run_notice_with_shell_and_no_path_while_the_window_keeps_the_full_notice() {
         let sent = Arc::new(Sent::default());
-        let table = Table(vec![member(1, false, true), member(2, true, false), member(3, false, false)]);
-        let reveal = AudienceReveal::new(Arc::new(table), sent.clone());
-        let full = json!({ "kind": "terminal", "sessionId": "s1", "requestId": "r1", "tabs": [{ "id": "t", "tab": 1, "cwd": "/home/secret" }] });
-        let relay = mixdog_tools::desktop::reveal::relay_projection(&full);
-        assert!(reveal.publish_reveal(full.clone(), relay.clone()));
-        let sent = sent.0.lock().unwrap();
-        assert_eq!(*sent, vec![(1, full.clone()), (2, relay.clone()), (3, full)]);
-        assert!(!sent[1].1.to_string().contains("secret") && sent[1].1.get("requestId").is_none());
-    }
-
-    /// The whole reveal: the host sends the request to the connections of the app feed, a window's
-    /// `ui/terminalRun/claimed` reaches the one `PendingWaits`, and the run is shown.
-    #[tokio::test(start_paused = true)]
-    async fn the_reveal_is_shown_when_the_pane_claims_the_request_and_not_otherwise() {
-        mixdog_rt::testing::tokens();
-        let sent = Arc::new(Sent::default());
-        let waits = PendingWaits::new(Ticker::start(), Duration::from_secs(5), Duration::from_millis(150));
-        let host_with = |audience: Vec<Audience>| {
-            RevealingTerminalHost::new(
-                Arc::new(DirectoryCwds::new(Arc::new(Stored(Some(header(json!({ "cwd": "/w" }))))))),
-                Arc::new(AudienceReveal::new(Arc::new(Table(audience)), sent.clone())),
-                waits.clone(),
-            )
-        };
+        let table = Table(vec![member(1, false), member(2, true), member(3, false)]);
+        let host = NotifyingTerminalHost::new(
+            Arc::new(DirectoryCwds::new(Arc::new(Stored(Some(header(json!({ "cwd": "/w" }))))))),
+            Arc::new(AudienceTerminalRun::new(Arc::new(table), sent.clone())),
+        );
         let target = tab();
-        let targets = std::slice::from_ref(&target);
-
-        // No window attached: false at once, the phone is still told.
-        let host = host_with(vec![member(2, true, false)]);
         assert_eq!(host.session_cwd("s1").await.as_deref(), Some("/w"));
-        assert!(!host.reveal("s1", &target, targets).await);
-        assert_eq!(sent.0.lock().unwrap().len(), 1);
+        host.notify_run("s1", &target, std::slice::from_ref(&target));
 
-        // A window that never claims: the wait ends and the terminal runs in the background.
-        let host = host_with(vec![member(1, false, true), member(2, true, false)]);
-        assert!(!host.reveal("s1", &target, targets).await);
-        assert_eq!(sent.0.lock().unwrap().len(), 3);
-
-        // A window that claims what it was asked to show.
-        let reveal = host.reveal("s1", &target, targets);
-        let claim = async {
-            let params = crate::session::testing::awaiting(|| "the request to reach the window".to_owned(), async {
-                loop {
-                    if let Some((_, params)) = sent.0.lock().unwrap().get(3).cloned() {
-                        return params;
-                    }
-                    // Not a timer: `awaiting` holds the paused clock while its deadline runs, so a sleep here never ends.
-                    tokio::task::yield_now().await;
-                }
-            })
-            .await;
-            let request = params["requestId"].as_str().unwrap().to_owned();
-            assert_eq!(params["kind"], "terminal");
-            assert_eq!(params["terminalId"], "session-terminal:s1");
-            waits.notify(Method("ui/terminalRun/claimed"), json!({ "requestId": request }), ConnectionId(1));
-        };
-        let ((), shown) =
-            crate::session::testing::awaiting(|| "the reveal to end once its request is claimed".to_owned(), async { tokio::join!(claim, reveal) }).await;
-        assert!(shown, "a claimed request is shown");
+        let sent = sent.0.lock().unwrap();
+        let full = json!({
+            "kind": "terminal",
+            "sessionId": "s1",
+            "terminalId": "session-terminal:s1",
+            "tabs": [{ "id": "session-terminal:s1", "tab": 1, "shell": "pwsh", "cwd": "/w" }]
+        });
+        let relay = json!({
+            "kind": "terminal",
+            "sessionId": "s1",
+            "terminalId": "session-terminal:s1",
+            "tabs": [{ "id": "session-terminal:s1", "tab": 1, "shell": "pwsh" }]
+        });
+        assert_eq!(*sent, vec![(1, full.clone()), (2, relay), (3, full)]);
+        assert!(!sent[1].1.to_string().contains("/w") && sent[1].1.get("requestId").is_none());
     }
 }

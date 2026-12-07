@@ -483,7 +483,7 @@ async fn a_stop_during_the_settlement_freezes_the_queued_completion_and_a_later_
     eventually_on!(&[&handle.cell.stepped], || (idle(&handle) && handle.cell.turn_held.load(SeqCst) && settled.load(SeqCst) == 0).then_some(())).await;
     directory.queue_completion_durably(&handle.id, "shell", "job-a", "completed", "job-a finished.".into()).await.expect("A is queued durably");
     let a = rig.store.records(&handle.id).into_iter().find_map(|(_, record)| match record {
-        Record::Queue(queue) if queue.qid.as_str().starts_with("completion_") => Some(queue.qid.as_str().to_owned()),
+        Record::Queue(queue) if mixdog_store::completion_receipts::is_queue_id(queue.qid.as_str()) => Some(queue.qid.as_str().to_owned()),
         _ => None,
     });
     let a = a.expect("A's queue id");
@@ -1109,7 +1109,7 @@ async fn a_targeted_stop_of_a_prompt_injected_into_a_completion_wake_freezes_onl
     directory.queue_completion_durably(&handle.id, "shell", "job-c", "completed", "job-c finished.".into()).await.expect("queued");
     awaiting(|| "the completion wake at its boundary".to_owned(), at_boundary.notified()).await;
     let completion = rig.store.records(&handle.id).into_iter().find_map(|(_, record)| match record {
-        Record::Queue(queue) if queue.qid.as_str().starts_with("completion_") => Some(queue.qid.as_str().to_owned()),
+        Record::Queue(queue) if mixdog_store::completion_receipts::is_queue_id(queue.qid.as_str()) => Some(queue.qid.as_str().to_owned()),
         _ => None,
     });
     let completion = completion.expect("the completion's queue id");
@@ -1400,4 +1400,578 @@ async fn peek_and_cancelled_take_steers_never_lose_queued_steers_or_task_notific
     let joined = super::testing::lock(&seen).join("\n---\n");
     assert!(joined.contains("mid-turn steer"), "queued steer must survive stop: {joined:?}");
     assert!(joined.contains("<task-id>bg_9</task-id>"), "queued task notification must survive stop: {joined:?}");
+}
+
+/// `reserve_steers` + `DeliveryOutcome::NotSent` leaves the queue, `StopLatches`, and durable transcript
+/// untouched when pre-exposure delivery fails (clearing any attempt-owned dispatch intent), so the
+/// queued steer stays editable and is delivered and committed exactly once on the next opportunity.
+#[tokio::test]
+async fn reserve_steers_not_sent_leaves_queue_and_transcript_untouched_until_flushed() {
+    use super::run::DeliveryOutcome;
+    use super::run::DrainRequest;
+    use super::run::DrainStage;
+    use super::run::ExpectedSteerGroup;
+    use super::run::Priority;
+    use std::sync::atomic::AtomicBool;
+    use std::sync::atomic::Ordering::SeqCst;
+
+    let rig = Rig::new();
+    let ready = Arc::new(Notify::new());
+    let turn_started = Arc::new(AtomicBool::new(false));
+    let checks_done = Arc::new(AtomicBool::new(false));
+    let store = rig.store.clone();
+    rig.set_script(Arc::new({
+        let (ready, turn_started, checks_done, store) = (ready.clone(), turn_started.clone(), checks_done.clone(), store.clone());
+        move |run| {
+            let (ready, turn_started, checks_done, store) = (ready.clone(), turn_started.clone(), checks_done.clone(), store.clone());
+            Box::pin(async move {
+                run.port.input_durable().await.expect("input durable");
+                turn_started.store(true, SeqCst);
+                awaiting(|| "queued mid-turn steer".to_owned(), ready.notified()).await;
+
+                let presend = DrainRequest { stage: DrainStage::PreSend, max_priority: Priority::Next };
+                let peeked = run.port.peek_steers(presend).await.expect("first peek");
+                assert_eq!(peeked.len(), 1, "expected 1 peeked steer: {peeked:?}");
+                let expected: Vec<_> = peeked
+                    .iter()
+                    .map(|s| ExpectedSteerGroup { queued_ids: s.queued_ids.clone(), mode: s.mode, content: s.content.clone() })
+                    .collect();
+
+                // 1. Reserve, arm, journal intent, then settle NotSent before exposure -> nothing dequeued,
+                // dispatchIntent cleared, no transcript row written.
+                let permit = run
+                    .port
+                    .reserve_steers(presend, Some(expected.clone()), 1_000, None, run.cancel.child_token())
+                    .await
+                    .expect("reserve 1")
+                    .expect("permit 1");
+                let armed = permit.try_arm(vec![run.cancel.clone()]).expect("arm 1");
+                armed.journal_intent().await.expect("journal intent 1");
+                let settled = armed.finish(DeliveryOutcome::NotSent).await.expect("finish rx 1").expect("finish 1");
+                assert!(settled.is_empty(), "NotSent must claim nothing: {settled:?}");
+                let steer_rows_after_fail = store
+                    .records(&run.thread)
+                    .into_iter()
+                    .filter(|(_, r)| matches!(r, Record::Item(item) if matches!(&item.body, mixdog_store::schema::blob::Slot::Inline(body) if body.get("content").and_then(Value::as_str) == Some("must deliver once"))))
+                    .count();
+                assert_eq!(steer_rows_after_fail, 0, "NotSent must not write a transcript row");
+
+                // 2. Entry is still queued and delivered exactly once when Flushed.
+                let still_peeked = run.port.peek_steers(presend).await.expect("second peek");
+                assert_eq!(still_peeked.len(), 1, "steer must stay queued after NotSent");
+                let permit2 = run
+                    .port
+                    .reserve_steers(presend, Some(expected), 2_000, None, run.cancel.child_token())
+                    .await
+                    .expect("reserve 2")
+                    .expect("permit 2");
+                let attempt2 = permit2.attempt_id();
+                let armed2 = permit2.try_arm(vec![run.cancel.clone()]).expect("arm 2");
+                armed2.journal_intent().await.expect("journal intent 2");
+                armed2.mark_exposed();
+                let delivered = armed2.finish(DeliveryOutcome::Flushed).await.expect("finish rx 2").expect("finish 2");
+                assert_eq!(delivered.len(), 1, "steer must be committed once Flushed");
+
+                // Duplicate finish on an already-settled AttemptId is a no-op.
+                let dup = run.port.finish_steer_attempt_for_test(attempt2, DeliveryOutcome::NotSent).await.expect("dup finish");
+                assert!(dup.is_empty(), "duplicate finish must be a no-op: {dup:?}");
+
+                // 3. Subsequent Terminal drain must not take the already-committed entry again.
+                let terminal = run
+                    .port
+                    .peek_steers(DrainRequest { stage: DrainStage::Terminal, max_priority: Priority::Later })
+                    .await
+                    .expect("terminal peek");
+                assert!(terminal.is_empty(), "Terminal drain must not re-deliver committed steer: {terminal:?}");
+                checks_done.store(true, SeqCst);
+                RunOutcome::Completed(Default::default())
+            })
+        }
+    }));
+    let directory = Arc::new(SessionDirectory::new(rig.deps()));
+    let handle = start_thread(&directory).await;
+    handle
+        .request(super::tests::request("turn/start", json!({ "threadId": handle.id, "opId": "op-1", "input": { "prompt": "turn-1" } }), "op-1"))
+        .await
+        .expect("started");
+    eventually_on!(&[&handle.cell.stepped], || turn_started.load(SeqCst).then_some(())).await;
+
+    handle
+        .request(super::tests::request("turn/start", json!({ "threadId": handle.id, "opId": "op-2", "input": { "prompt": "must deliver once" } }), "op-2"))
+        .await
+        .expect("queued steer");
+    eventually_on!(&[&rig.store.committed, &handle.cell.stepped], || {
+        rig.feeds
+            .frames(handle.id.as_str())
+            .iter()
+            .any(|(_, m, p)| m == "thread/queue/changed" && p["queued"].as_array().is_some_and(|q| !q.is_empty()))
+            .then_some(())
+    })
+    .await;
+    ready.notify_one();
+    eventually_on!(&[&handle.cell.stepped], || (idle(&handle) && checks_done.load(SeqCst)).then_some(())).await;
+
+    let steer_rows_final = rig
+        .store
+        .records(&handle.id)
+        .into_iter()
+        .filter(|(_, r)| matches!(r, Record::Item(item) if matches!(&item.body, mixdog_store::schema::blob::Slot::Inline(body) if body.get("content").and_then(Value::as_str) == Some("must deliver once"))))
+        .count();
+    assert_eq!(steer_rows_final, 1, "steer must appear in transcript exactly once");
+}
+
+#[tokio::test]
+async fn reserve_steers_does_not_hold_stop_latches_across_delivery_and_unclaims_on_not_sent() {
+    use super::run::DrainRequest;
+    use super::run::DrainStage;
+    use super::run::ExpectedSteerGroup;
+    use super::run::Priority;
+    use std::sync::atomic::AtomicBool;
+    use std::sync::atomic::Ordering::SeqCst;
+
+    let rig = Rig::new();
+    let ready = Arc::new(Notify::new());
+    let turn_started = Arc::new(AtomicBool::new(false));
+    let checks_done = Arc::new(AtomicBool::new(false));
+    let latches_slot: Arc<std::sync::Mutex<Option<Arc<super::control::StopLatches>>>> = Arc::default();
+    rig.set_script(Arc::new({
+        let (ready, turn_started, checks_done, latches_slot) = (ready.clone(), turn_started.clone(), checks_done.clone(), latches_slot.clone());
+        move |run| {
+            let (ready, turn_started, checks_done, latches_slot) = (ready.clone(), turn_started.clone(), checks_done.clone(), latches_slot.clone());
+            Box::pin(async move {
+                run.port.input_durable().await.expect("input durable");
+                turn_started.store(true, SeqCst);
+                awaiting(|| "queued steer for lock-free test".to_owned(), ready.notified()).await;
+
+                let latches = latches_slot.lock().unwrap().clone().expect("stop_latches");
+                let presend = DrainRequest { stage: DrainStage::PreSend, max_priority: Priority::Next };
+                let peeked = run.port.peek_steers(presend).await.expect("peek");
+                assert_eq!(peeked.len(), 1);
+                let qid = peeked[0].queued_ids[0].clone();
+                let expected = vec![ExpectedSteerGroup { queued_ids: peeked[0].queued_ids.clone(), mode: peeked[0].mode, content: peeked[0].content.clone() }];
+
+                let permit = run.port.reserve_steers(presend, Some(expected), 1_000, None, run.cancel.child_token()).await.expect("reserve").expect("permit");
+                // Acquiring `StopLatches` while reservation is held must never deadlock.
+                assert!(!latches.latched(&run.thread, "probe"));
+                // Dropping unarmed permit settles `NotSent` and unclaims `StopLatches`.
+                drop(permit);
+
+                // Flush actor queue so `FinishSteerAttempt(NotSent)` has applied before latching the still-queued entry.
+                let still_queued = run.port.peek_steers(presend).await.expect("peek after drop");
+                assert_eq!(still_queued.len(), 1);
+                let abort = mixdog_agent::cancel::Abort::runtime_abort(run.thread.as_str(), mixdog_agent::cancel::USER_CANCEL);
+                assert!(
+                    !latches.latch(&run.thread, [work_stops::queued(qid.as_str())], &abort),
+                    "unclaimed steer from NotSent must not leave its identity registered on the running turn"
+                );
+                assert!(!run.cancel.is_cancelled(), "latching an unclaimed queued steer must not cancel the turn");
+                checks_done.store(true, SeqCst);
+                RunOutcome::Completed(Default::default())
+            })
+        }
+    }));
+    let directory = Arc::new(SessionDirectory::new(rig.deps()));
+    let handle = start_thread(&directory).await;
+    *latches_slot.lock().unwrap() = Some(handle.cell.stop_latches.clone());
+    handle
+        .request(super::tests::request("turn/start", json!({ "threadId": handle.id, "opId": "op-lock-1", "input": { "prompt": "turn-1" } }), "op-lock-1"))
+        .await
+        .expect("started");
+    eventually_on!(&[&handle.cell.stepped], || turn_started.load(SeqCst).then_some(())).await;
+
+    handle
+        .request(super::tests::request(
+            "turn/start",
+            json!({ "threadId": handle.id, "opId": "op-lock-2", "input": { "prompt": "lock free steer" } }),
+            "op-lock-2",
+        ))
+        .await
+        .expect("queued steer");
+    eventually_on!(&[&rig.store.committed, &handle.cell.stepped], || {
+        rig.feeds
+            .frames(handle.id.as_str())
+            .iter()
+            .any(|(_, m, p)| m == "thread/queue/changed" && p["queued"].as_array().is_some_and(|q| !q.is_empty()))
+            .then_some(())
+    })
+    .await;
+    ready.notify_one();
+    eventually_on!(&[&handle.cell.stepped], || (idle(&handle) && checks_done.load(SeqCst)).then_some(())).await;
+}
+
+/// Stranded-reservation scenario 1 + transition: Stop after reservation is created revokes an unarmed
+/// permit atomically (`try_arm` returns `Err(SteerPermitRevoked)`) and settles `NotSent` synchronously;
+/// a stale finish for the old `AttemptId` cannot touch a newer attempt on the same queued entry.
+#[tokio::test]
+async fn stop_revokes_unarmed_permit_atomically_and_stale_finish_cannot_touch_newer_attempt() {
+    use super::run::DeliveryOutcome;
+    use super::run::DrainRequest;
+    use super::run::DrainStage;
+    use super::run::Priority;
+    use super::run::SteerPermit;
+    use super::run::SteerPermitRevoked;
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::atomic::Ordering::SeqCst;
+
+    let rig = Rig::new();
+    let turn_starts = Arc::new(AtomicUsize::new(0));
+    let turn1_reserved = Arc::new(Notify::new());
+    let release_turn1 = Arc::new(Notify::new());
+    let steer_queued = Arc::new(Notify::new());
+    let turn2_started = Arc::new(Notify::new());
+    let steer2_queued = Arc::new(Notify::new());
+    let permit_slot: Arc<std::sync::Mutex<Option<SteerPermit>>> = Arc::default();
+    let stale_attempt_slot: Arc<std::sync::Mutex<Option<super::run::AttemptId>>> = Arc::default();
+    let turn2_done = Arc::new(Notify::new());
+
+    rig.set_script(Arc::new({
+        let (turn_starts, turn1_reserved, release_turn1, steer_queued, turn2_started, steer2_queued, permit_slot, stale_attempt_slot, turn2_done) = (
+            turn_starts.clone(),
+            turn1_reserved.clone(),
+            release_turn1.clone(),
+            steer_queued.clone(),
+            turn2_started.clone(),
+            steer2_queued.clone(),
+            permit_slot.clone(),
+            stale_attempt_slot.clone(),
+            turn2_done.clone(),
+        );
+        move |run| {
+            let (turn_starts, turn1_reserved, release_turn1, steer_queued, turn2_started, steer2_queued, permit_slot, stale_attempt_slot, turn2_done) = (
+                turn_starts.clone(),
+                turn1_reserved.clone(),
+                release_turn1.clone(),
+                steer_queued.clone(),
+                turn2_started.clone(),
+                steer2_queued.clone(),
+                permit_slot.clone(),
+                stale_attempt_slot.clone(),
+                turn2_done.clone(),
+            );
+            Box::pin(async move {
+                let n = turn_starts.fetch_add(1, SeqCst) + 1;
+                run.port.input_durable().await.expect("input durable");
+                if n == 1 {
+                    awaiting(|| "steer queued".to_owned(), steer_queued.notified()).await;
+                    let presend = DrainRequest { stage: DrainStage::PreSend, max_priority: Priority::Next };
+                    let permit = run.port.reserve_steers(presend, None, 1_000, None, run.cancel.child_token()).await.expect("reserve").expect("permit");
+                    *stale_attempt_slot.lock().unwrap() = Some(permit.attempt_id());
+                    *permit_slot.lock().unwrap() = Some(permit);
+                    turn1_reserved.notify_one();
+                    awaiting(|| "release turn 1".to_owned(), release_turn1.notified()).await;
+                    return RunOutcome::Interrupted;
+                }
+                // Turn 2 started automatically from the un-stranded queued prompt! Queue a second steer,
+                // reserve it as AttemptId #2, inject a stale finish for AttemptId #1, and verify AttemptId #2 survives.
+                turn2_started.notify_one();
+                awaiting(|| "steer 2 queued".to_owned(), steer2_queued.notified()).await;
+                let presend = DrainRequest { stage: DrainStage::PreSend, max_priority: Priority::Next };
+                let permit2 = run.port.reserve_steers(presend, None, 2_000, None, run.cancel.child_token()).await.expect("reserve 2").expect("permit 2");
+                let stale_id = stale_attempt_slot.lock().unwrap().expect("stale id");
+                assert_ne!(permit2.attempt_id(), stale_id);
+                let stale_res = run.port.finish_steer_attempt_for_test(stale_id, DeliveryOutcome::NotSent).await.expect("stale finish");
+                assert!(stale_res.is_empty(), "stale finish must be ignored");
+
+                let armed2 = permit2.try_arm(vec![run.cancel.clone()]).expect("arm 2 must succeed after stale finish");
+                armed2.mark_exposed();
+                let committed = armed2.finish(DeliveryOutcome::Flushed).await.expect("finish rx 2").expect("finish 2");
+                assert_eq!(committed.len(), 1, "AttemptId #2 must commit cleanly despite stale finish");
+                turn2_done.notify_one();
+                RunOutcome::Completed(Default::default())
+            })
+        }
+    }));
+
+    let directory = Arc::new(SessionDirectory::new(rig.deps()));
+    let handle = start_thread(&directory).await;
+    handle
+        .request(super::tests::request("turn/start", json!({ "threadId": handle.id, "opId": "op-rev-1", "input": { "prompt": "turn-1" } }), "op-rev-1"))
+        .await
+        .expect("turn 1");
+    handle
+        .request(super::tests::request(
+            "turn/start",
+            json!({ "threadId": handle.id, "opId": "op-rev-steer", "input": { "prompt": "survive unarmed revoke" } }),
+            "op-rev-steer",
+        ))
+        .await
+        .expect("queued steer");
+    eventually_on!(&[&rig.store.committed, &handle.cell.stepped], || (handle.queue_durable_counts() == (1, 0)).then_some(())).await;
+    steer_queued.notify_one();
+    turn1_reserved.notified().await;
+
+    // Stop while the permit is still unarmed: actor atomically revokes it and settles NotSent.
+    handle
+        .stop(mixdog_core_api::thread::Stop {
+            turn: None,
+            restore_prompt: None,
+            submission_id: None,
+            ctx: mixdog_core_api::call::CallContext::internal("test"),
+        })
+        .await
+        .expect("stop");
+    let unarmed = permit_slot.lock().unwrap().take().expect("unarmed permit");
+    assert_eq!(unarmed.try_arm(Vec::new()).unwrap_err(), SteerPermitRevoked, "Stop must atomically revoke unarmed permit");
+
+    // Releasing Turn 1 lets the un-stranded queued prompt drain cleanly as Turn 2.
+    release_turn1.notify_one();
+    turn2_started.notified().await;
+
+    // Queue a fresh steer during Turn 2 to verify a stale finish for AttemptId #1 cannot touch AttemptId #2.
+    handle
+        .request(super::tests::request(
+            "turn/start",
+            json!({ "threadId": handle.id, "opId": "op-rev-steer-2", "input": { "prompt": "attempt-2 steer" } }),
+            "op-rev-steer-2",
+        ))
+        .await
+        .expect("queued steer 2");
+    eventually_on!(&[&rig.store.committed, &handle.cell.stepped], || (handle.queue_durable_counts() == (1, 0)).then_some(())).await;
+    steer2_queued.notify_one();
+    turn2_done.notified().await;
+    eventually_on!(&[&handle.cell.stepped, &rig.store.committed], || (idle(&handle) && handle.queue_durable_counts() == (0, 0)).then_some(())).await;
+}
+
+/// Transition: `PossiblySent` (post-exposure failure) keeps `dispatchIntent` durable and marks the
+/// entry held (`heldByStop: true`, `priority: "later"`) so crash/restart recovery NEVER auto-replays it.
+/// Untargeted bulk restore skips it, while explicit user resend (`turn/steer` / `prioritize`) releases
+/// the hold and sends it with the SAME `deliveryIds`, and explicit `queuedId` delete removes a held entry.
+#[tokio::test]
+async fn possibly_sent_holds_entry_across_restart_until_user_resends_or_removes() {
+    use super::run::DeliveryOutcome;
+    use super::run::DrainRequest;
+    use super::run::DrainStage;
+    use super::run::Priority;
+    use std::sync::atomic::AtomicBool;
+    use std::sync::atomic::Ordering::SeqCst;
+
+    let rig = Rig::new();
+    let steer_ready = Arc::new(Notify::new());
+    let possibly_done = Arc::new(Notify::new());
+    let started_flag = Arc::new(AtomicBool::new(false));
+
+    rig.set_script(Arc::new({
+        let (steer_ready, possibly_done, started_flag) = (steer_ready.clone(), possibly_done.clone(), started_flag.clone());
+        move |run| {
+            let (steer_ready, possibly_done, started_flag) = (steer_ready.clone(), possibly_done.clone(), started_flag.clone());
+            Box::pin(async move {
+                run.port.input_durable().await.expect("input durable");
+                started_flag.store(true, SeqCst);
+                awaiting(|| "steer queued".to_owned(), steer_ready.notified()).await;
+
+                let presend = DrainRequest { stage: DrainStage::PreSend, max_priority: Priority::Next };
+                let permit = run.port.reserve_steers(presend, None, 4_000, None, run.cancel.child_token()).await.expect("reserve").expect("permit");
+                let armed = permit.try_arm(vec![run.cancel.clone()]).expect("arm");
+                armed.journal_intent().await.expect("journal intent");
+                armed.mark_exposed();
+                let res = armed.finish(DeliveryOutcome::PossiblySent).await.expect("finish rx").expect("finish");
+                assert!(res.is_empty(), "PossiblySent must not commit or dequeue");
+                possibly_done.notify_one();
+                run.cancel.cancelled().await;
+                RunOutcome::Interrupted
+            })
+        }
+    }));
+
+    let directory = Arc::new(SessionDirectory::new(rig.deps()));
+    let handle = start_thread(&directory).await;
+    let thread_id = handle.id.clone();
+    handle
+        .request(super::tests::request("turn/start", json!({ "threadId": thread_id, "opId": "op-ps-1", "input": { "prompt": "turn-1" } }), "op-ps-1"))
+        .await
+        .expect("turn 1");
+    eventually_on!(&[&handle.cell.stepped], || started_flag.load(SeqCst).then_some(())).await;
+
+    handle
+        .request(super::tests::request(
+            "turn/start",
+            json!({
+                "threadId": thread_id,
+                "opId": "op-ps-steer",
+                "input": { "prompt": "uncertain steer", "options": { "clientSubmissionId": "sub-uncertain-1" } }
+            }),
+            "op-ps-steer",
+        ))
+        .await
+        .expect("queued steer");
+    eventually_on!(&[&rig.store.committed, &handle.cell.stepped], || (handle.queue_durable_counts() == (1, 0)).then_some(())).await;
+    let qid = rig
+        .store
+        .records(&thread_id)
+        .into_iter()
+        .find_map(|(_, r)| match r {
+            Record::Queue(q) if q.action == mixdog_store::schema::record::QueueAction::Enqueue => Some(q.qid.as_str().to_owned()),
+            _ => None,
+        })
+        .expect("qid");
+
+    steer_ready.notify_one();
+    possibly_done.notified().await;
+    eventually_on!(&[&rig.store.committed, &handle.cell.stepped], || {
+        rig.store
+            .records(&thread_id)
+            .into_iter()
+            .any(|(_, r)| {
+                matches!(
+                    r,
+                    Record::Queue(q)
+                        if q.action == mixdog_store::schema::record::QueueAction::Update
+                            && matches!(
+                                &q.entry,
+                                Some(mixdog_store::schema::blob::Slot::Inline(v))
+                                    if v.get("dispatchIntent").is_some()
+                                        && v.get("heldByStop") == Some(&json!(true))
+                                        && v.get("priority") == Some(&json!("later"))
+                            )
+                )
+            })
+            .then_some(())
+    })
+    .await;
+
+    // Untargeted bulk restore skips delivery-uncertain held entries.
+    let restore = handle
+        .request(super::tests::request(
+            "thread/queue/delete",
+            json!({ "threadId": thread_id, "opId": "op-ps-restore", "restore": true, "currentText": "" }),
+            "op-ps-restore",
+        ))
+        .await
+        .expect("restore");
+    assert!(
+        matches!(restore, mixdog_core_api::Reply::Value(ref v) if v["count"] == 0 && v["ids"].as_array().is_some_and(Vec::is_empty)),
+        "bulk restore must skip held uncertain entry: {restore:?}"
+    );
+
+    // Simulate process crash/restart while the held unknown-outcome entry is durably queued.
+    directory.shutdown().await;
+
+    // Reopen against the same durable store: recovery finalizes the crashed turn and MUST NOT
+    // auto-replay the held unknown-outcome entry.
+    let replayed_turn: Arc<std::sync::Mutex<Option<mixdog_core_api::ids::TurnId>>> = Arc::default();
+    let replayed_done = Arc::new(Notify::new());
+    rig.set_script(Arc::new({
+        let (replayed_turn, replayed_done) = (replayed_turn.clone(), replayed_done.clone());
+        move |run| {
+            let (replayed_turn, replayed_done) = (replayed_turn.clone(), replayed_done.clone());
+            Box::pin(async move {
+                run.port.input_durable().await.expect("replayed input durable");
+                *replayed_turn.lock().unwrap() = Some(run.turn.clone());
+                replayed_done.notify_one();
+                RunOutcome::Completed(Default::default())
+            })
+        }
+    }));
+    let restarted = Arc::new(SessionDirectory::new(rig.deps()));
+    let reopened = restarted.open_handle(&thread_id, &mixdog_core_api::call::CallContext::internal("test")).await.expect("reopen after restart");
+    eventually_on!(&[&reopened.cell.stepped, &rig.store.committed], || super::tests::settled_idle(&reopened).then_some(())).await;
+    assert!(replayed_turn.lock().unwrap().is_none(), "recovery must NOT auto-replay a held unknown-outcome entry");
+    assert_eq!(reopened.queue_durable_counts(), (1, 0), "held entry must remain queued across restart");
+
+    // Explicit user resend (`turn/steer` -> prioritize) releases the hold and sends it with the SAME deliveryIds.
+    mixdog_core_api::RunControl::steer(reopened.as_ref(), None, json!({ "queuedId": qid }), mixdog_core_api::ids::OpId::from("op-ps-resend"))
+        .expect("user resend via steer");
+    replayed_done.notified().await;
+    eventually_on!(&[&reopened.cell.stepped, &rig.store.committed], || {
+        (super::tests::settled_idle(&reopened) && reopened.queue_durable_counts() == (0, 0)).then_some(())
+    })
+    .await;
+
+    let turn_id = replayed_turn.lock().unwrap().clone().expect("replayed turn id");
+    let replayed_row = rig
+        .store
+        .records(&thread_id)
+        .into_iter()
+        .find_map(|(_, r)| match r {
+            Record::Item(item) if item.turn.as_ref().map(|t| t.as_str()) == Some(turn_id.as_str()) => match item.body {
+                mixdog_store::schema::blob::Slot::Inline(body) => Some(body),
+                _ => None,
+            },
+            _ => None,
+        })
+        .expect("replayed turn input row");
+    assert_eq!(replayed_row["content"], json!("uncertain steer"), "{replayed_row}");
+    assert_eq!(
+        replayed_row.pointer("/meta/deliveryIds"),
+        Some(&json!(["sub-uncertain-1"])),
+        "user resend after hold must preserve exact deliveryIds from dispatchIntent: {replayed_row}"
+    );
+    restarted.shutdown().await;
+}
+
+/// Explicit `queuedId` delete removes a held unknown-outcome entry while untargeted bulk restore skips it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn possibly_sent_held_entry_can_be_explicitly_removed_by_queued_id() {
+    use super::run::DeliveryOutcome;
+    use super::run::DrainRequest;
+    use super::run::DrainStage;
+    use super::run::Priority;
+    use std::sync::atomic::AtomicBool;
+    use std::sync::atomic::Ordering::SeqCst;
+
+    let rig = Rig::new();
+    let steer_ready = Arc::new(Notify::new());
+    let possibly_done = Arc::new(Notify::new());
+    let started_flag = Arc::new(AtomicBool::new(false));
+    rig.set_script(Arc::new({
+        let (steer_ready, possibly_done, started_flag) = (steer_ready.clone(), possibly_done.clone(), started_flag.clone());
+        move |run| {
+            let (steer_ready, possibly_done, started_flag) = (steer_ready.clone(), possibly_done.clone(), started_flag.clone());
+            Box::pin(async move {
+                run.port.input_durable().await.expect("input durable");
+                started_flag.store(true, SeqCst);
+                awaiting(|| "steer queued".to_owned(), steer_ready.notified()).await;
+                let presend = DrainRequest { stage: DrainStage::PreSend, max_priority: Priority::Next };
+                let permit = run.port.reserve_steers(presend, None, 4_000, None, run.cancel.child_token()).await.expect("reserve").expect("permit");
+                let armed = permit.try_arm(vec![run.cancel.clone()]).expect("arm");
+                armed.journal_intent().await.expect("journal intent");
+                armed.mark_exposed();
+                let res = armed.finish(DeliveryOutcome::PossiblySent).await.expect("finish rx").expect("finish");
+                assert!(res.is_empty());
+                possibly_done.notify_one();
+                RunOutcome::Completed(Default::default())
+            })
+        }
+    }));
+
+    let directory = Arc::new(SessionDirectory::new(rig.deps()));
+    let handle = start_thread(&directory).await;
+    let thread_id = handle.id.clone();
+    handle
+        .request(super::tests::request("turn/start", json!({ "threadId": thread_id, "opId": "op-rm-1", "input": { "prompt": "turn-1" } }), "op-rm-1"))
+        .await
+        .expect("turn 1");
+    eventually_on!(&[&handle.cell.stepped], || started_flag.load(SeqCst).then_some(())).await;
+
+    handle
+        .request(super::tests::request("turn/start", json!({ "threadId": thread_id, "opId": "op-rm-q", "input": { "prompt": "drop uncertain" } }), "op-rm-q"))
+        .await
+        .expect("queued");
+    eventually_on!(&[&rig.store.committed, &handle.cell.stepped], || (handle.queue_durable_counts() == (1, 0)).then_some(())).await;
+    let qid = rig
+        .store
+        .records(&thread_id)
+        .into_iter()
+        .find_map(|(_, r)| match r {
+            Record::Queue(q) if q.action == mixdog_store::schema::record::QueueAction::Enqueue => Some(q.qid.as_str().to_owned()),
+            _ => None,
+        })
+        .expect("qid");
+
+    steer_ready.notify_one();
+    possibly_done.notified().await;
+    eventually_on!(&[&handle.cell.stepped, &rig.store.committed], || super::tests::settled_idle(&handle).then_some(())).await;
+    assert_eq!(handle.queue_durable_counts(), (1, 0), "held entry remains queued after turn ends");
+
+    let deleted = handle
+        .request(super::tests::request(
+            "thread/queue/delete",
+            json!({ "threadId": thread_id, "opId": "op-rm-del", "queuedId": qid, "restore": false }),
+            "op-rm-del",
+        ))
+        .await
+        .expect("explicit delete of held uncertain entry");
+    assert!(matches!(deleted, mixdog_core_api::Reply::Value(_)), "{deleted:?}");
+    eventually_on!(&[&handle.cell.stepped, &rig.store.committed], || (handle.queue_durable_counts() == (0, 0)).then_some(())).await;
+    directory.shutdown().await;
 }

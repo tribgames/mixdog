@@ -10,7 +10,7 @@
     "compressible": false,
     "compressibleLossless": true
   },
-  "description": "Exact replacement in one file. old_string matches once unless replace_all:true (or N same-response calls share old_string with N distinct new_strings, in order). Normalizes EOL/NFC/smart quotes/dashes/NBSP; trims trailing spaces except .md/.mdx/.diff/.patch; whole-line delete drops EOL. Batch independent edits against existing text; keep intervening lines verbatim.",
+  "description": "Exact replacement in one file. old_string must match exactly once unless replace_all:true (or N same-response calls share old_string with N distinct new_strings, in order). Matching tolerates EOL/NFC/smart-quote/dash/NBSP variants; trims trailing spaces except .md/.mdx/.diff/.patch; whole-line delete drops EOL. Match existing text; keep intervening lines verbatim.",
   "inputSchema": {
     "type": "object",
     "properties": {

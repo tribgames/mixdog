@@ -98,14 +98,14 @@ impl Bound for LateBoardNotifier {
 
 #[async_trait]
 impl TaskNotifier for LateBoardNotifier {
-    async fn finished(&self, owner: &ThreadId, surface: &str, task_id: &str, status: &str, notification: String) {
+    async fn finished(&self, owner: &ThreadId, surface: &str, task_id: &str, status: &str, notification: String) -> bool {
         let directory = self.0.directory().expect("the agent board notifier is verified bound before jobs run");
-        directory.finished(owner, surface, task_id, status, notification).await;
+        directory.finished(owner, surface, task_id, status, notification).await
     }
 
-    async fn finished_at_hop(&self, owner: &ThreadId, surface: &str, task_id: &str, status: &str, notification: String, hop: u32) {
+    async fn finished_at_hop(&self, owner: &ThreadId, surface: &str, task_id: &str, status: &str, notification: String, hop: u32) -> bool {
         let directory = self.0.directory().expect("the agent board notifier is verified bound before jobs run");
-        directory.finished_at_hop(owner, surface, task_id, status, notification, hop).await;
+        directory.finished_at_hop(owner, surface, task_id, status, notification, hop).await
     }
 }
 

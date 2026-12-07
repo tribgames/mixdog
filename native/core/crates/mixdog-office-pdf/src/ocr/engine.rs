@@ -69,10 +69,9 @@ pub struct EngineConfig {
     pub ocr_root: PathBuf,
 }
 
-/// A page to read: a file, or the bytes of an image.
+/// A page to read: the bytes of its image (the engine places them in its own page folder).
 #[derive(Debug, Clone)]
 pub enum Image {
-    Path(PathBuf),
     Bytes(Vec<u8>),
 }
 
@@ -398,10 +397,8 @@ impl TesseractProcess {
         // The page is read from a file of the page folder under a plain name, with the folder as the working directory:
         // the program opens its files by the narrow path, which a user name outside ASCII breaks.
         let (written, never) = (folder.join("input.png"), CancellationToken::new());
-        let placed = match image {
-            Image::Path(path) => lane_job(self.lanes.durability_io, &never, move |lane| mixdog_fsio::copy(lane, &path, &written).map(|_| ())).await?,
-            Image::Bytes(bytes) => lane_job(self.lanes.durability_io, &never, move |lane| mixdog_fsio::write(lane, &written, bytes)).await?,
-        };
+        let Image::Bytes(bytes) = image;
+        let placed = lane_job(self.lanes.durability_io, &never, move |lane| mixdog_fsio::write(lane, &written, bytes)).await?;
         placed.map_err(|error| error.to_string())?;
         let mut command = tokio::process::Command::new(&self.program);
         command

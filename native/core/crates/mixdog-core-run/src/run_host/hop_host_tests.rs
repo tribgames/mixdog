@@ -304,7 +304,7 @@ async fn facts(registry: Arc<ProviderRegistry>, catalog: Arc<CatalogService>) ->
     let lanes = ConfigLanes { read: tokens.interactive_io, write: tokens.durability_io };
     let (config, _) = Config::open(dir.path().join("mixdog-config.json"), Arc::new(MockStatePublisher::default()), lanes).await.unwrap();
     let readiness = ProviderReadiness::new(registry.clone(), catalog.clone());
-    Arc::new(Facts { inner: CatalogFacts { catalog, readiness, registry, config }, _config_dir: dir })
+    Arc::new(Facts { inner: CatalogFacts { catalog, readiness, registry, config, unsupported: Arc::default() }, _config_dir: dir })
 }
 
 struct EmptyEnv;
@@ -781,6 +781,41 @@ async fn google_and_vertex_credential_gating_aligns_with_adapters() {
             .unwrap(),
         "projectId alone without ADC file or metadata server must not admit vertex-ai"
     );
+}
+
+#[tokio::test]
+async fn stepfun_requires_a_key_for_hop_eligibility_and_fingerprints_key_changes() {
+    let empty_cfg = Obj::new();
+    assert!(crate::run_host::route_fallback::is_known_auth_provider(&empty_cfg, "stepfun"), "stepfun must be classified as an auth-gated provider");
+
+    let no_keys = ApiKeyStore::new(Arc::new(MemoryVault::default()), Arc::new(EmptyEnv), false);
+    assert!(!provider_has_credentials_with_env(&empty_cfg, "stepfun", &no_keys, &|_| None).await.unwrap(), "keyless stepfun must not report credentials");
+    assert_eq!(
+        provider_credential_fingerprint(&empty_cfg, "stepfun", &no_keys, &|_| None, None, None).await.as_deref(),
+        Some("absent"),
+        "keyless stepfun fingerprint must be absent"
+    );
+
+    let cfg = json!({ "providers": { "stepfun": { "enabled": true } } });
+    let (keyless_host, _, keyless_registry) = harness_with_config(Arc::new(Script::default()), json!({}), cfg.clone()).await;
+    keyless_registry.init_providers(&ensure_provider_enabled(&Obj::new(), "stepfun")).await.unwrap();
+    assert!(matches!(keyless_host.runner("stepfun").await, Ok(None)), "keyless stepfun hop must not be eligible");
+
+    let env_a = Arc::new(MapEnv(std::collections::HashMap::from([("STEPFUN_API_KEY", "step-key-a".to_owned())])));
+    let keys_a = ApiKeyStore::new(Arc::new(MemoryVault::default()), env_a.clone(), false);
+    assert!(provider_has_credentials_with_env(&empty_cfg, "stepfun", &keys_a, &|_| None).await.unwrap(), "STEPFUN_API_KEY must admit stepfun");
+    let fp_a = provider_credential_fingerprint(&empty_cfg, "stepfun", &keys_a, &|_| None, None, None).await;
+
+    let env_b = Arc::new(MapEnv(std::collections::HashMap::from([("STEPFUN_API_KEY", "step-key-b".to_owned())])));
+    let keys_b = ApiKeyStore::new(Arc::new(MemoryVault::default()), env_b, false);
+    let fp_b = provider_credential_fingerprint(&empty_cfg, "stepfun", &keys_b, &|_| None, None, None).await;
+    assert!(fp_a.is_some() && fp_a.as_deref() != Some("absent"));
+    assert_ne!(fp_a, fp_b, "changing STEPFUN_API_KEY must change the credential fingerprint");
+
+    let (mut keyed_host, _, keyed_registry) = harness_with_keys(Arc::new(Script::default()), json!({}), cfg, Some(keys_a)).await;
+    keyed_host.env = env_a;
+    keyed_registry.init_providers(&ensure_provider_enabled(&Obj::new(), "stepfun")).await.unwrap();
+    assert!(matches!(keyed_host.runner("stepfun").await, Ok(Some(Runner::Loop(_)))), "keyed stepfun hop must be eligible");
 }
 
 #[tokio::test]

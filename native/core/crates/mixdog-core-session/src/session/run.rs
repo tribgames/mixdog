@@ -43,7 +43,7 @@ const STEER_GATE_PENDING: u8 = 0;
 const STEER_GATE_COMMITTING: u8 = 1;
 const STEER_GATE_CANCELLED: u8 = 2;
 
-/// Atomic commit/cancel handshake between [`RunPort::consume_steers_until`] and the session actor:
+/// Atomic commit/cancel handshake between [`RunPort::consume_steers`] and the session actor:
 /// whichever side leaves `PENDING` first wins, so cancellation before mutation leaves steers untouched
 /// while mutation once begun can never be misreported as cancelled.
 #[derive(Debug)]
@@ -296,6 +296,8 @@ pub struct SteerInput {
     /// The entry's own `transcriptMeta` (a bot's sender and chain), which the message stores in `meta.transcript`
     /// (`steeringMessageFromEntry`).
     pub transcript_meta: Option<Value>,
+    /// True only when resending an entry previously marked delivery-uncertain (`dispatchIntent`).
+    pub redelivery: bool,
 }
 
 /// `queuePriorityValue(entry.priority) <= queuePriorityValue(max)`: `now` (0) and `next` (1)
@@ -329,6 +331,28 @@ fn a_next_drain_leaves_later_entries_queued() {
         assert_eq!(within_priority(&entry(priority), Priority::Next), next, "{priority:?}");
         assert_eq!(within_priority(&entry(priority), Priority::Later), later, "{priority:?}");
     }
+}
+
+/// The turn's final assistant row says it completed the turn (`meta.transcript.completion`), which the turn's end
+/// reads to name its reply: a run that builds its rows itself (an outside agent's) leaves the mark to this.
+fn mark_final_reply(body: &mut Value) {
+    if body.get("role").and_then(Value::as_str) != Some("assistant") {
+        return;
+    }
+    let says_something = match body.get("content") {
+        Some(Value::String(text)) => !text.trim().is_empty(),
+        Some(Value::Array(parts)) => parts.iter().any(|part| part.get("text").and_then(Value::as_str).is_some_and(|text| !text.trim().is_empty())),
+        _ => false,
+    };
+    if !says_something {
+        return;
+    }
+    let Some(object) = body.as_object_mut() else { return };
+    let meta = object.entry("meta").or_insert_with(|| serde_json::json!({}));
+    let Some(meta) = meta.as_object_mut() else { return };
+    let transcript = meta.entry("transcript").or_insert_with(|| serde_json::json!({}));
+    let Some(transcript) = transcript.as_object_mut() else { return };
+    transcript.entry("completion").or_insert_with(|| serde_json::json!({ "status": "done" }));
 }
 
 /// A fresh id for a history row the core creates.
@@ -494,6 +518,7 @@ mod cancel_tests {
             meters_provider: Arc::new(String::new),
             shown: Arc::new(watch::channel(false).0),
             titles: None,
+            signals: Arc::default(),
             #[cfg(feature = "replay-settled")]
             replay_run: Default::default(),
         };
@@ -589,7 +614,326 @@ mod cancel_tests {
     }
 }
 
+/// Monotonic identifier of one steer-delivery reservation owned by [`SessionActor`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct AttemptId(pub u64);
+
+/// Terminal wire/stdin delivery outcome of a reserved steer attempt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeliveryOutcome {
+    /// All steer bytes were written and flushed to the peer: commit exactly the frozen qids and rows
+    /// to the original turn regardless of current route or turn liveness.
+    Flushed,
+    /// Proven that zero steer bytes escaped and no write can resume: release the reservation and
+    /// clear any dispatch intent written by this attempt (preserving prior uncertainty if any).
+    NotSent,
+    /// Bytes may have escaped (partial write, mid-write error/abort, or uncertain stdin state):
+    /// leave the entry queued as non-editable, delivery-uncertain work for replay with the same delivery ids.
+    PossiblySent,
+}
+
+/// Exact previewed steer group validated atomically inside the session actor's reservation transition.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ExpectedSteerGroup {
+    pub queued_ids: Vec<QueuedId>,
+    pub mode: SteerMode,
+    pub content: Value,
+}
+
+/// Returned by [`SteerPermit::try_arm`] when the unarmed permit was already revoked by Stop, turn end,
+/// or session loss.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SteerPermitRevoked;
+
+/// Future that resolves as soon as any of a small set of [`CancellationToken`]s is cancelled.
+pub struct AnyCancelled {
+    futures: Vec<std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>>,
+}
+
+impl AnyCancelled {
+    pub fn new(tokens: Vec<CancellationToken>) -> Self {
+        let futures = tokens.into_iter().map(|t| Box::pin(async move { t.cancelled().await }) as _).collect();
+        Self { futures }
+    }
+}
+
+impl std::future::Future for AnyCancelled {
+    type Output = ();
+
+    fn poll(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<Self::Output> {
+        for fut in &mut self.futures {
+            if fut.as_mut().poll(cx).is_ready() {
+                return std::task::Poll::Ready(());
+            }
+        }
+        std::task::Poll::Pending
+    }
+}
+
+enum PermitPhase {
+    Unarmed,
+    Armed { abort: CancellationToken },
+    Settled,
+}
+
+struct PermitShared {
+    attempt_id: AttemptId,
+    tx: mpsc::Sender<ProducerMsg>,
+    phase: std::sync::Mutex<PermitPhase>,
+    exposed: std::sync::atomic::AtomicBool,
+}
+
+impl PermitShared {
+    fn send_finish(&self, outcome: DeliveryOutcome, reply: Option<SteerFinishReply>) {
+        let msg = ProducerMsg::FinishSteerAttempt { attempt_id: self.attempt_id, outcome, reply };
+        if let Err(tokio::sync::mpsc::error::TrySendError::Full(msg)) = self.tx.try_send(msg) {
+            let tx = self.tx.clone();
+            drop(mixdog_rt::spawn("session.finish-steer-attempt", mixdog_rt::TaskClass::Work, async move {
+                let _ = tx.send(msg).await;
+            }));
+        }
+    }
+}
+
+/// Actor- and lifecycle-side handle to a reserved steer attempt: atomically revokes an unarmed permit
+/// (settling `NotSent`) or signals an armed writer's abort token (never settling it directly).
+#[derive(Clone)]
+pub struct PermitControl(Arc<PermitShared>);
+
+impl PermitControl {
+    /// Atomically revokes an unarmed permit (`Unarmed -> Settled`, returning `true` so the session actor
+    /// can settle `NotSent` synchronously) or cancels an armed writer's abort token (returning `false`).
+    pub(crate) fn try_revoke_unarmed(&self) -> bool {
+        let mut phase = self.0.phase.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        match &*phase {
+            PermitPhase::Unarmed => {
+                *phase = PermitPhase::Settled;
+                true
+            }
+            PermitPhase::Armed { abort } => {
+                let abort = abort.clone();
+                drop(phase);
+                abort.cancel();
+                false
+            }
+            PermitPhase::Settled => false,
+        }
+    }
+
+    /// Revokes an unarmed permit (sending `FinishSteerAttempt(NotSent)`) or signals an armed writer to abort.
+    pub fn revoke_or_abort(&self) {
+        if self.try_revoke_unarmed() {
+            self.0.send_finish(DeliveryOutcome::NotSent, None);
+        }
+    }
+}
+
+/// One-use reservation permit constructed inside [`SessionActor`] before replying to [`RunPort::reserve_steers`].
+/// A failed reply send, an unpolled reply, or dropping before [`Self::try_arm`] settles the attempt `NotSent`.
+pub struct SteerPermit {
+    shared: Option<Arc<PermitShared>>,
+    inputs: Vec<SteerInput>,
+}
+
+impl std::fmt::Debug for SteerPermit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SteerPermit").field("attempt_id", &self.shared.as_ref().map(|s| s.attempt_id)).field("inputs", &self.inputs.len()).finish()
+    }
+}
+
+impl SteerPermit {
+    pub(crate) fn new_in_actor(attempt_id: AttemptId, tx: mpsc::Sender<ProducerMsg>, inputs: Vec<SteerInput>) -> (Self, PermitControl) {
+        let shared =
+            Arc::new(PermitShared { attempt_id, tx, phase: std::sync::Mutex::new(PermitPhase::Unarmed), exposed: std::sync::atomic::AtomicBool::new(false) });
+        let control = PermitControl(shared.clone());
+        (Self { shared: Some(shared), inputs }, control)
+    }
+
+    pub(crate) fn disarm_in_actor(mut self) {
+        if let Some(shared) = self.shared.take() {
+            let mut phase = shared.phase.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            *phase = PermitPhase::Settled;
+        }
+    }
+
+    pub fn attempt_id(&self) -> AttemptId {
+        self.shared.as_ref().expect("live permit").attempt_id
+    }
+
+    pub fn inputs(&self) -> &[SteerInput] {
+        &self.inputs
+    }
+
+    pub fn control(&self) -> PermitControl {
+        PermitControl(self.shared.as_ref().expect("live permit").clone())
+    }
+
+    /// Atomically transitions `Unarmed -> Armed` against concurrent Stop/turn-end/session-loss revocation.
+    pub fn try_arm(mut self, abort_tokens: Vec<CancellationToken>) -> Result<ArmedSteerPermit, SteerPermitRevoked> {
+        let shared = self.shared.take().expect("live permit");
+        let inputs = std::mem::take(&mut self.inputs);
+        let already_cancelled = abort_tokens.iter().any(CancellationToken::is_cancelled);
+        let mut phase = shared.phase.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        match *phase {
+            PermitPhase::Unarmed if !already_cancelled => {
+                let abort = CancellationToken::new();
+                *phase = PermitPhase::Armed { abort: abort.clone() };
+                drop(phase);
+                Ok(ArmedSteerPermit { shared: Some(shared), inputs, abort, abort_tokens })
+            }
+            PermitPhase::Unarmed => {
+                *phase = PermitPhase::Settled;
+                drop(phase);
+                shared.send_finish(DeliveryOutcome::NotSent, None);
+                Err(SteerPermitRevoked)
+            }
+            PermitPhase::Armed { .. } | PermitPhase::Settled => Err(SteerPermitRevoked),
+        }
+    }
+}
+
+impl Drop for SteerPermit {
+    fn drop(&mut self) {
+        if let Some(shared) = self.shared.take() {
+            let mut phase = shared.phase.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if matches!(*phase, PermitPhase::Unarmed) {
+                *phase = PermitPhase::Settled;
+                drop(phase);
+                shared.send_finish(DeliveryOutcome::NotSent, None);
+            }
+        }
+    }
+}
+
+/// Armed steer-delivery writer ownership handle: journals dispatch intent before exposing bytes, exposes
+/// an abort signal driven by Stop/turn-end/session-loss, and settles the attempt with its terminal outcome.
+pub struct ArmedSteerPermit {
+    shared: Option<Arc<PermitShared>>,
+    inputs: Vec<SteerInput>,
+    abort: CancellationToken,
+    abort_tokens: Vec<CancellationToken>,
+}
+
+impl std::fmt::Debug for ArmedSteerPermit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ArmedSteerPermit").field("attempt_id", &self.shared.as_ref().map(|s| s.attempt_id)).finish()
+    }
+}
+
+impl ArmedSteerPermit {
+    pub fn attempt_id(&self) -> AttemptId {
+        self.shared.as_ref().expect("armed permit").attempt_id
+    }
+
+    pub fn inputs(&self) -> &[SteerInput] {
+        &self.inputs
+    }
+
+    pub fn is_aborted(&self) -> bool {
+        self.abort.is_cancelled() || self.abort_tokens.iter().any(CancellationToken::is_cancelled)
+    }
+
+    /// Future resolving when Stop, turn end, or session loss aborts this armed writer.
+    pub fn aborted(&self) -> AnyCancelled {
+        let mut tokens = Vec::with_capacity(self.abort_tokens.len() + 1);
+        tokens.push(self.abort.clone());
+        tokens.extend(self.abort_tokens.iter().cloned());
+        AnyCancelled::new(tokens)
+    }
+
+    /// Records that at least one byte of this response/prompt has been exposed to the wire or stdin.
+    pub fn mark_exposed(&self) {
+        if let Some(shared) = &self.shared {
+            shared.exposed.store(true, Ordering::Release);
+        }
+    }
+
+    pub fn is_exposed(&self) -> bool {
+        self.shared.as_ref().is_some_and(|s| s.exposed.load(Ordering::Acquire))
+    }
+
+    /// Durably journals the dispatch intent on the session log before exposing bytes.
+    /// Returns `Err(RunError::Cancelled)` if aborted prior to completion, or `Err(RunError::NotApplied | Closed)`
+    /// if the intent could not be saved; in all error cases no byte has been exposed yet.
+    pub async fn journal_intent(&self) -> Result<(), RunError> {
+        if self.is_aborted() {
+            return Err(RunError::Cancelled);
+        }
+        let shared = self.shared.as_ref().expect("armed permit");
+        let (reply, rx) = oneshot::channel();
+        let msg = ProducerMsg::JournalSteerIntent { attempt_id: shared.attempt_id, reply };
+        let aborted = self.aborted();
+        tokio::pin!(aborted);
+        tokio::select! {
+            biased;
+            () = &mut aborted => return Err(RunError::Cancelled),
+            sent = shared.tx.send(msg) => sent.map_err(|_| RunError::Closed)?,
+        }
+        let durable = tokio::select! {
+            biased;
+            () = &mut aborted => return Err(RunError::Cancelled),
+            res = rx => res.map_err(|_| RunError::Closed)??,
+        };
+        if let Some(durable) = durable {
+            tokio::select! {
+                biased;
+                () = &mut aborted => return Err(RunError::Cancelled),
+                res = durable => res.map_err(|_| RunError::Closed)??,
+            }
+        }
+        Ok(())
+    }
+
+    /// Settles the attempt with `outcome` and returns a receiver resolving once the actor has processed
+    /// (and, for `Flushed`, durably committed) the transition.
+    pub fn finish(mut self, outcome: DeliveryOutcome) -> oneshot::Receiver<Result<Vec<SteerInput>, RunError>> {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        if let Some(shared) = self.shared.take() {
+            let mut phase = shared.phase.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if matches!(*phase, PermitPhase::Armed { .. }) {
+                *phase = PermitPhase::Settled;
+                drop(phase);
+                shared.send_finish(outcome, Some(reply_tx));
+            } else {
+                let _ = reply_tx.send(Ok(Vec::new()));
+            }
+        } else {
+            let _ = reply_tx.send(Ok(Vec::new()));
+        }
+        reply_rx
+    }
+
+    /// Settles the attempt with `outcome` without waiting for a reply.
+    pub fn finish_detached(mut self, outcome: DeliveryOutcome) {
+        if let Some(shared) = self.shared.take() {
+            let mut phase = shared.phase.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if matches!(*phase, PermitPhase::Armed { .. }) {
+                *phase = PermitPhase::Settled;
+                drop(phase);
+                shared.send_finish(outcome, None);
+            }
+        }
+    }
+}
+
+impl Drop for ArmedSteerPermit {
+    fn drop(&mut self) {
+        if let Some(shared) = self.shared.take() {
+            let mut phase = shared.phase.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if matches!(*phase, PermitPhase::Armed { .. }) {
+                *phase = PermitPhase::Settled;
+                drop(phase);
+                let outcome = if shared.exposed.load(Ordering::Acquire) { DeliveryOutcome::PossiblySent } else { DeliveryOutcome::NotSent };
+                shared.send_finish(outcome, None);
+            }
+        }
+    }
+}
+
 pub(super) type SteerConsumeReply = oneshot::Sender<Result<(Vec<SteerInput>, Option<oneshot::Receiver<Result<(), RunError>>>), RunError>>;
+pub(super) type SteerReserveReply = oneshot::Sender<Result<Option<SteerPermit>, RunError>>;
+pub(super) type SteerIntentReply = oneshot::Sender<Result<Option<oneshot::Receiver<Result<(), RunError>>>, RunError>>;
+pub(super) type SteerFinishReply = oneshot::Sender<Result<Vec<SteerInput>, RunError>>;
 pub(super) type PreparedSteerBefore = Box<(ItemCommit, mixdog_protocol::message_class::RowFacts)>;
 pub(super) type PreparedSteerRow = (Vec<QueuedId>, Value, mixdog_protocol::message_class::RowFacts);
 
@@ -638,6 +982,42 @@ pub(crate) enum ProducerMsg {
         turn: TurnId,
         request: DrainRequest,
         reply: oneshot::Sender<Vec<SteerInput>>,
+    },
+    CanSendNow {
+        turn: TurnId,
+        qid: QueuedId,
+        reply: oneshot::Sender<bool>,
+    },
+    ReserveSteers {
+        turn: TurnId,
+        request: DrainRequest,
+        /// Optional single queue entry to reserve alone (used by ACP send-now and `_session/steering`).
+        only_qid: Option<QueuedId>,
+        /// Exact previewed groups to validate against live state, or `None` to reserve all ready entries for `request`.
+        expected: Option<Vec<ExpectedSteerGroup>>,
+        now_ms: i64,
+        before: Option<Box<ItemCommit>>,
+        cancel: CancellationToken,
+        reply: SteerReserveReply,
+    },
+    CompleteReserveSteers {
+        turn: TurnId,
+        request: DrainRequest,
+        only_qid: Option<QueuedId>,
+        expected: Option<Vec<ExpectedSteerGroup>>,
+        now_ms: i64,
+        cancel: CancellationToken,
+        prepared: Result<(Option<PreparedSteerBefore>, Vec<PreparedSteerRow>), CoreError>,
+        reply: SteerReserveReply,
+    },
+    JournalSteerIntent {
+        attempt_id: AttemptId,
+        reply: SteerIntentReply,
+    },
+    FinishSteerAttempt {
+        attempt_id: AttemptId,
+        outcome: DeliveryOutcome,
+        reply: Option<SteerFinishReply>,
     },
     ConsumeSteers {
         turn: TurnId,
@@ -732,7 +1112,7 @@ pub(crate) enum ProducerMsg {
 /// What the run shows besides its rows and deltas.
 pub(crate) enum RunShown {
     /// A transcript notice (`pushNotice(text, tone, {transcript: true})`).
-    Notice { text: String, tone: mixdog_agent::env::Tone },
+    Notice { text: String, tone: mixdog_agent::env::Tone, notice: Option<mixdog_agent::env::NoticePayload> },
     /// One model call's usage (`onUsageDelta`).
     Usage(UsageReport),
     /// The finished `Reasoning` item (`item/completed`).
@@ -819,11 +1199,39 @@ pub struct RunPort {
     pub(crate) shown: Arc<watch::Sender<bool>>,
     /// The session titles the turn's prompt schedules.
     pub(crate) titles: Option<Arc<super::session_title::TitleHooks>>,
+    /// Event signals for active-turn prioritize (`turn/steer`) and durable queue enqueue.
+    pub(crate) signals: Arc<super::control::RunSignals>,
     /// The run a replay's settled signal counts this port's waits on (a tool's approval waits on the tool's task).
     #[cfg(feature = "replay-settled")]
     pub(crate) replay_run: mixdog_ai::transport::replay_bytes::Run,
 }
 impl RunPort {
+    /// Pops a queued entry id prioritized (`turn/steer`) for this active run, if any.
+    pub fn take_prioritized(&self) -> Option<QueuedId> {
+        self.signals.take_prioritized()
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn push_prioritized_for_test(&self, qid: QueuedId) {
+        self.signals.push_prioritized(qid);
+    }
+
+    /// Resolves with the next queued entry id prioritized (`turn/steer`) for this active run.
+    pub async fn wait_prioritized(&self) -> QueuedId {
+        self.signals.wait_prioritized().await
+    }
+
+    /// Re-validates against live actor state whether `qid` is still an eligible, unreserved queued prompt
+    /// prioritized for immediate send-now in this turn (never already carried, steered, held, or dequeued).
+    pub async fn can_send_now(&self, qid: &QueuedId) -> bool {
+        let (reply, rx) = oneshot::channel();
+        matches!(self.call(ProducerMsg::CanSendNow { turn: self.turn.clone(), qid: qid.clone(), reply }, rx).await, Ok(true))
+    }
+
+    /// Notified when a queued entry becomes durable on this thread.
+    pub fn queue_durable_notified(&self) -> tokio::sync::futures::Notified<'_> {
+        self.signals.queue_durable_notified()
+    }
     fn mark_shown(&self) {
         self.shown.send_if_modified(|shown| !std::mem::replace(shown, true));
     }
@@ -985,7 +1393,13 @@ impl RunPort {
     /// A runtime notice of the turn (`onStageChange('notice', { tone, message })`): a transcript
     /// line of the stage's tone (`warn`, else `info`), live only.
     pub async fn notice(&self, text: String, tone: mixdog_agent::env::Tone) -> Result<(), RunError> {
-        self.shown(RunShown::Notice { text, tone }).await
+        self.shown(RunShown::Notice { text, tone, notice: None }).await
+    }
+
+    /// A runtime notice of the turn carrying a localization code, string params, and optional raw detail
+    /// beside its English fallback `text`.
+    pub async fn coded_notice(&self, text: String, tone: mixdog_agent::env::Tone, notice: mixdog_agent::env::NoticePayload) -> Result<(), RunError> {
+        self.shown(RunShown::Notice { text, tone, notice: Some(notice) }).await
     }
 
     /// One model call's usage (`onUsageDelta`): `thread/tokenUsage/updated` with Node's delta
@@ -1155,7 +1569,10 @@ impl RunPort {
         self.queue_item_as(item, true).await
     }
 
-    async fn queue_item_as(&self, item: ItemCommit, turn_final: bool) -> Result<Queued, RunError> {
+    async fn queue_item_as(&self, mut item: ItemCommit, turn_final: bool) -> Result<Queued, RunError> {
+        if turn_final {
+            mark_final_reply(&mut item.body);
+        }
         let (ack, rx) = oneshot::channel();
         self.send(ProducerMsg::Commit { turn: self.turn.clone(), item, turn_final, ack }).await?;
         Ok(Queued { rx, scoped: false })
@@ -1218,32 +1635,83 @@ impl RunPort {
     /// Atomically claims, dequeues, and commits transcript rows for ready entries named in `qids`
     /// in a single durable journal unit, resolving once the unit is durable.
     pub async fn consume_steers(&self, request: DrainRequest, qids: Vec<QueuedId>, now_ms: i64) -> Result<Vec<SteerInput>, RunError> {
-        self.consume_steers_until(request, qids, now_ms, self.cancel.clone()).await
+        self.consume_steers_inner(request, qids, now_ms, self.cancel.clone(), None).await
     }
 
-    /// [`Self::consume_steers`], additionally committing `before` unmarked immediately ahead of the
-    /// steer rows in the same atomic unit only when at least one steer is claimed.
-    pub async fn consume_steers_after(
+    /// Creates an actor-owned steer reservation in one atomic transition: validates turn, route,
+    /// `StopLatches`, and exact previewed groups (when `expected` is `Some`), freezes qids/inputs/rows,
+    /// installs `qid -> AttemptId`, and constructs the one-use [`SteerPermit`] inside the actor before
+    /// replying. A failed send or unpolled reply settles `NotSent`.
+    pub async fn reserve_steers(
         &self,
         request: DrainRequest,
-        qids: Vec<QueuedId>,
+        expected: Option<Vec<ExpectedSteerGroup>>,
         now_ms: i64,
         before: Option<ItemCommit>,
-    ) -> Result<Vec<SteerInput>, RunError> {
-        self.consume_steers_inner(request, qids, now_ms, self.cancel.clone(), before.map(Box::new)).await
+        cancel: CancellationToken,
+    ) -> Result<Option<SteerPermit>, RunError> {
+        self.reserve_steers_inner(request, None, expected, now_ms, before, cancel).await
     }
 
-    /// [`Self::consume_steers`], additionally cancellable prior to state mutation by `cancel`.
-    /// Once the actor crosses the commit gate and queues the dequeue outbox unit, cancellation
-    /// never discards the committed steers: it completes the durability wait and returns them.
-    pub async fn consume_steers_until(
+    /// Atomically reserves a single named queued entry (`qid`) alone, without merging sibling queued entries.
+    pub async fn reserve_steer_by_id(
+        &self,
+        qid: QueuedId,
+        request: DrainRequest,
+        now_ms: i64,
+        before: Option<ItemCommit>,
+        cancel: CancellationToken,
+    ) -> Result<Option<SteerPermit>, RunError> {
+        self.reserve_steers_inner(request, Some(qid), None, now_ms, before, cancel).await
+    }
+
+    async fn reserve_steers_inner(
         &self,
         request: DrainRequest,
-        qids: Vec<QueuedId>,
+        only_qid: Option<QueuedId>,
+        expected: Option<Vec<ExpectedSteerGroup>>,
         now_ms: i64,
+        before: Option<ItemCommit>,
         cancel: CancellationToken,
-    ) -> Result<Vec<SteerInput>, RunError> {
-        self.consume_steers_inner(request, qids, now_ms, cancel, None).await
+    ) -> Result<Option<SteerPermit>, RunError> {
+        if expected.as_ref().is_some_and(Vec::is_empty) {
+            return Ok(None);
+        }
+        if self.cancel.is_cancelled() || cancel.is_cancelled() {
+            return Err(RunError::Cancelled);
+        }
+        let (reply, rx) = oneshot::channel();
+        let msg = ProducerMsg::ReserveSteers {
+            turn: self.turn.clone(),
+            request,
+            only_qid,
+            expected,
+            now_ms,
+            before: before.map(Box::new),
+            cancel: cancel.clone(),
+            reply,
+        };
+        tokio::select! {
+            biased;
+            () = self.cancel.cancelled() => return Err(RunError::Cancelled),
+            () = cancel.cancelled() => return Err(RunError::Cancelled),
+            sent = self.tx.send(msg) => sent.map_err(|_| RunError::Closed)?,
+        }
+        // If cancellation wins while the actor's reply is already buffered in `rx`, dropping `rx`
+        // drops the `SteerPermit` inside it, whose `Drop` settles `NotSent` automatically.
+        tokio::select! {
+            biased;
+            () = self.cancel.cancelled() => Err(RunError::Cancelled),
+            () = cancel.cancelled() => Err(RunError::Cancelled),
+            res = rx => res.map_err(|_| RunError::Closed)?,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn finish_steer_attempt_for_test(&self, attempt_id: AttemptId, outcome: DeliveryOutcome) -> Result<Vec<SteerInput>, RunError> {
+        let (reply, rx) = oneshot::channel();
+        self.tx.send(ProducerMsg::FinishSteerAttempt { attempt_id, outcome, reply: Some(reply) }).await.map_err(|_| RunError::Closed)?;
+        rx.await.map_err(|_| RunError::Closed)?
     }
 
     async fn consume_steers_inner(

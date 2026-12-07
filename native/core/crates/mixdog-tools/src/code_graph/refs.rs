@@ -253,28 +253,56 @@ fn sort_entries(entries: &mut [Entry], by_caller: bool) {
     });
 }
 
-fn references_in_node(node: &Node, symbol: &str, tok_id: Option<u32>) -> Vec<Entry> {
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct RefScanStats {
+    pub files_read: usize,
+    pub entries_built: usize,
+}
+
+#[cfg(test)]
+#[derive(Default)]
+struct RefScanCounters {
+    files_read: std::sync::atomic::AtomicUsize,
+    entries_built: std::sync::atomic::AtomicUsize,
+}
+
+/// Exact upper bound on reference + call entries `node` can produce for `(symbol, tok_id)` from
+/// index-time metadata alone, or `None` when the file has no token table.
+fn max_possible_hits(node: &Node, tok_id: Option<u32>) -> Option<usize> {
+    if node.tokens.is_empty() {
+        return None;
+    }
+    let Some(id) = tok_id else {
+        return Some(0);
+    };
+    let calls = node.compact_calls().map_or(0, |c| c.for_callee(id).count());
+    let idents = if node.scan_lang.is_some() { node.ident_count_by_id(id) as usize } else { 0 };
+    Some(calls.saturating_add(idents))
+}
+
+/// Counts filtered call and reference hits in `node`, stopping at `max_count`, without building
+/// `Entry` structs, computing enclosing owner paths, or allocating per-hit strings.
+fn count_references_in_node(node: &Node, symbol: &str, tok_id: Option<u32>, max_count: usize, #[cfg(test)] counters: Option<&RefScanCounters>) -> usize {
+    #[cfg(test)]
+    if let Some(c) = counters {
+        c.files_read.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+    if max_count == 0 {
+        return 0;
+    }
     let source = node.read();
     let lines = source.lines();
-    let parents: OnceCell<Vec<Option<usize>>> = OnceCell::new();
-    let mut node_entries: Vec<Entry> = Vec::new();
+    let mut count = 0usize;
     let mut call_positions: HashSet<(u32, u32)> = HashSet::new();
     let readable = !(source.text().is_empty() && node.fingerprint.is_some_and(|(sz, _)| sz > 0));
     if readable && let (Some(compact), Some(cid)) = (node.compact_calls(), tok_id) {
-        let mut overflow = None;
         for call in compact.for_callee(cid) {
-            let caller = compact_caller_path(node, &parents, call, &mut overflow, Some(&source));
-            let col = call.col + 1;
-            call_positions.insert((call.line, col));
-            node_entries.push(Entry {
-                file: node.rel.clone(),
-                line: call.line,
-                col,
-                kind: "call",
-                owner: caller.clone(),
-                caller,
-                line_text: lines.get(call.line as usize - 1).map_or("", |s| s.trim()).to_string(),
-            });
+            call_positions.insert((call.line, call.col + 1));
+            count += 1;
+            if count >= max_count {
+                return count;
+            }
         }
     }
     let has_idents = node.scan_lang.is_some() && (node.tokens.is_empty() || tok_id.is_some_and(|id| node.ident_count_by_id(id) > 0));
@@ -289,75 +317,565 @@ fn references_in_node(node: &Node, symbol: &str, tok_id: Option<u32>) -> Vec<Ent
             if text.is_empty() || reference_kind(text, symbol, node.lang) != "reference" {
                 continue;
             }
-            node_entries.push(Entry {
-                file: node.rel.clone(),
-                line,
-                col,
-                kind: "reference",
-                caller: String::new(),
-                owner: position_path(node, &parents, line, Some(to_byte_column(raw, col))),
-                line_text: text.to_string(),
-            });
+            count += 1;
+            if count >= max_count {
+                return count;
+            }
         }
     }
-    sort_entries(&mut node_entries, false);
-    node_entries
+    count
+}
+
+#[derive(Clone, Copy)]
+enum RawRefHit {
+    Call(CompactCall),
+    Ref { line: u32, col: u32 },
+}
+
+impl RawRefHit {
+    fn pos(self) -> (u32, u32) {
+        match self {
+            Self::Call(c) => (c.line, c.col + 1),
+            Self::Ref { line, col } => (line, col),
+        }
+    }
+}
+
+/// Scans `node` for call and reference hits, materializing full [`Entry`] structs (with owner
+/// paths and line text) ONLY for hits in `skip..skip + take` (clamped to `max_count`), and
+/// returning `(materialized_entries, total_hits_up_to_max_count)`.
+fn scan_node_page(
+    node: &Node,
+    symbol: &str,
+    tok_id: Option<u32>,
+    skip: usize,
+    take: usize,
+    max_count: usize,
+    #[cfg(test)] counters: Option<&RefScanCounters>,
+) -> (Vec<Entry>, usize) {
+    if take == 0 {
+        return (
+            Vec::new(),
+            count_references_in_node(
+                node,
+                symbol,
+                tok_id,
+                max_count,
+                #[cfg(test)]
+                counters,
+            ),
+        );
+    }
+    #[cfg(test)]
+    if let Some(c) = counters {
+        c.files_read.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+    let source = node.read();
+    let lines = source.lines();
+    let mut raw_hits: Vec<RawRefHit> = Vec::new();
+    let mut call_positions: HashSet<(u32, u32)> = HashSet::new();
+    let readable = !(source.text().is_empty() && node.fingerprint.is_some_and(|(sz, _)| sz > 0));
+    let mut has_calls = false;
+    if readable && let (Some(compact), Some(cid)) = (node.compact_calls(), tok_id) {
+        for call in compact.for_callee(cid) {
+            has_calls = true;
+            call_positions.insert((call.line, call.col + 1));
+            raw_hits.push(RawRefHit::Call(call));
+        }
+    }
+    let has_idents = node.scan_lang.is_some() && (node.tokens.is_empty() || tok_id.is_some_and(|id| node.ident_count_by_id(id) > 0));
+    if has_idents {
+        let spots = occurrences_in(&source, node.scan_lang, symbol);
+        for (line, col) in spots {
+            if call_positions.contains(&(line, col)) {
+                continue;
+            }
+            let raw = lines.get(line as usize - 1).map_or("", |s| s.as_str());
+            let text = raw.trim();
+            if text.is_empty() || reference_kind(text, symbol, node.lang) != "reference" {
+                continue;
+            }
+            raw_hits.push(RawRefHit::Ref { line, col });
+            // When there are no call entries, `occurrences_in` is already sorted ascending by
+            // `(line, col)`, so stopping at `max_count` preserves exact prefix order.
+            if !has_calls && raw_hits.len() >= max_count {
+                break;
+            }
+        }
+    }
+    if has_calls {
+        raw_hits.sort_by_key(|h| h.pos());
+    }
+    let total = raw_hits.len();
+    let usable = total.min(max_count);
+    let slice_start = skip.min(usable);
+    let slice_end = slice_start.saturating_add(take).min(usable);
+    if slice_start >= slice_end {
+        return (Vec::new(), total);
+    }
+
+    let parents: OnceCell<Vec<Option<usize>>> = OnceCell::new();
+    let mut overflow = None;
+    let mut node_entries: Vec<Entry> = Vec::with_capacity(slice_end - slice_start);
+    for &hit in &raw_hits[slice_start..slice_end] {
+        match hit {
+            RawRefHit::Call(call) => {
+                let caller = compact_caller_path(node, &parents, call, &mut overflow, Some(&source));
+                let col = call.col + 1;
+                node_entries.push(Entry {
+                    file: node.rel.clone(),
+                    line: call.line,
+                    col,
+                    kind: "call",
+                    owner: caller.clone(),
+                    caller,
+                    line_text: lines.get(call.line as usize - 1).map_or("", |s| s.trim()).to_string(),
+                });
+            }
+            RawRefHit::Ref { line, col } => {
+                let raw = lines.get(line as usize - 1).map_or("", |s| s.as_str());
+                node_entries.push(Entry {
+                    file: node.rel.clone(),
+                    line,
+                    col,
+                    kind: "reference",
+                    caller: String::new(),
+                    owner: position_path(node, &parents, line, Some(to_byte_column(raw, col))),
+                    line_text: raw.trim().to_string(),
+                });
+            }
+        }
+    }
+    #[cfg(test)]
+    if let Some(c) = counters {
+        c.entries_built.fetch_add(node_entries.len(), std::sync::atomic::Ordering::Relaxed);
+    }
+    (node_entries, total)
 }
 
 /// Call sites and plain identifier usages of a symbol, one row each.
 pub(super) fn format_references(graph: &Graph, symbol: &str, language: Option<&str>, scope: Scope<'_>, limit: usize, page: usize) -> String {
+    format_references_impl(
+        graph,
+        symbol,
+        language,
+        scope,
+        limit,
+        page,
+        #[cfg(test)]
+        None,
+    )
+}
+
+#[cfg(test)]
+pub(super) fn format_references_with_stats(
+    graph: &Graph,
+    symbol: &str,
+    language: Option<&str>,
+    scope: Scope<'_>,
+    limit: usize,
+    page: usize,
+) -> (String, RefScanStats) {
+    let counters = RefScanCounters::default();
+    let out = format_references_impl(graph, symbol, language, scope, limit, page, Some(&counters));
+    let stats = RefScanStats {
+        files_read: counters.files_read.load(std::sync::atomic::Ordering::Relaxed),
+        entries_built: counters.entries_built.load(std::sync::atomic::Ordering::Relaxed),
+    };
+    (out, stats)
+}
+
+fn format_references_impl(
+    graph: &Graph,
+    symbol: &str,
+    language: Option<&str>,
+    scope: Scope<'_>,
+    limit: usize,
+    page: usize,
+    #[cfg(test)] counters: Option<&RefScanCounters>,
+) -> String {
     let limit = limit.max(1);
     let page = page.max(1);
     let scan_cap = reference_hit_cap(std::env::var("REFERENCE_HIT_CAP").ok().as_deref()).unwrap_or_else(|| limit.max(2000));
-    let mut entries: Vec<Entry> = Vec::new();
-    let mut scan_capped = false;
+    let start = (page - 1).saturating_mul(limit);
+    let end = if start >= scan_cap { 0 } else { start.saturating_add(limit).min(scan_cap) };
     let tok_id = graph.token_id(symbol);
     let candidates: Vec<&Node> = graph.token_candidates(symbol, language).filter(|n| scope.contains(&n.rel)).collect();
+    let forced_mismatches = super::graph::has_forced_mismatches();
+    let parallel_ok = candidates.len() > 1 && !forced_mismatches;
+    let max_batch = rayon::current_num_threads().clamp(1, 16);
+    let candidates_sorted = candidates.windows(2).all(|w| name_cmp(&w[0].rel, &w[1].rel) != std::cmp::Ordering::Greater);
 
-    if candidates.len() > 1 && !super::graph::has_forced_mismatches() {
-        // Process in ordered chunks so candidate file reads/parses use all cores while stopping
-        // promptly once `scan_cap` is reached in exact candidate order.
-        'chunks: for chunk in candidates.chunks(64) {
-            let per_node: Vec<Vec<Entry>> = chunk.par_iter().map(|node| references_in_node(node, symbol, tok_id)).collect();
-            for node_entries in per_node {
-                for entry in node_entries {
-                    if entries.len() >= scan_cap {
-                        scan_capped = true;
-                        break 'chunks;
-                    }
-                    entries.push(entry);
-                }
+    let mut page_entries: Vec<Entry> = Vec::new();
+    let mut total: usize = 0;
+    let mut scan_capped = false;
+    let mut cursor: usize = 0;
+
+    if candidates_sorted {
+        while cursor < candidates.len() && !scan_capped {
+            if !forced_mismatches && max_possible_hits(candidates[cursor], tok_id) == Some(0) {
+                cursor += 1;
+                continue;
             }
+            let remaining_to_cap = scan_cap - total;
+            let need_for_cap = remaining_to_cap + 1;
+
+            if total >= end {
+                // Already collected the requested page (or page starts past scan_cap): count only
+                // in adaptive batches that cannot overshoot `scan_cap`.
+                let mut batch_end = cursor + 1;
+                if parallel_ok && let Some(mut cum_ub) = max_possible_hits(candidates[cursor], tok_id) {
+                    while batch_end < candidates.len() && (batch_end - cursor) < max_batch && cum_ub < remaining_to_cap {
+                        match max_possible_hits(candidates[batch_end], tok_id) {
+                            Some(0) => batch_end += 1,
+                            Some(ub) => {
+                                cum_ub = cum_ub.saturating_add(ub);
+                                batch_end += 1;
+                            }
+                            None => break,
+                        }
+                    }
+                }
+                let batch = &candidates[cursor..batch_end];
+                let counts: Vec<usize> = if batch.len() > 1 {
+                    batch
+                        .par_iter()
+                        .map(|node| {
+                            if max_possible_hits(node, tok_id) == Some(0) {
+                                0
+                            } else {
+                                count_references_in_node(
+                                    node,
+                                    symbol,
+                                    tok_id,
+                                    need_for_cap,
+                                    #[cfg(test)]
+                                    counters,
+                                )
+                            }
+                        })
+                        .collect()
+                } else {
+                    vec![count_references_in_node(
+                        batch[0],
+                        symbol,
+                        tok_id,
+                        need_for_cap,
+                        #[cfg(test)]
+                        counters,
+                    )]
+                };
+                for c in counts {
+                    if total + c > scan_cap {
+                        total = scan_cap;
+                        scan_capped = true;
+                        break;
+                    }
+                    total += c;
+                }
+                cursor = batch_end;
+                continue;
+            }
+
+            if total < start
+                && let Some(first_ub) = max_possible_hits(candidates[cursor], tok_id)
+                && total.saturating_add(first_ub) <= start
+            {
+                // Entire batch is guaranteed strictly before `start`: count only.
+                let mut batch_end = cursor + 1;
+                let mut cum_ub = first_ub;
+                if parallel_ok {
+                    while batch_end < candidates.len() && (batch_end - cursor) < max_batch && cum_ub < remaining_to_cap {
+                        match max_possible_hits(candidates[batch_end], tok_id) {
+                            Some(0) => batch_end += 1,
+                            Some(ub) if total.saturating_add(cum_ub).saturating_add(ub) <= start => {
+                                cum_ub = cum_ub.saturating_add(ub);
+                                batch_end += 1;
+                            }
+                            _ => break,
+                        }
+                    }
+                }
+                let batch = &candidates[cursor..batch_end];
+                let counts: Vec<usize> = if batch.len() > 1 {
+                    batch
+                        .par_iter()
+                        .map(|node| {
+                            if max_possible_hits(node, tok_id) == Some(0) {
+                                0
+                            } else {
+                                count_references_in_node(
+                                    node,
+                                    symbol,
+                                    tok_id,
+                                    need_for_cap,
+                                    #[cfg(test)]
+                                    counters,
+                                )
+                            }
+                        })
+                        .collect()
+                } else {
+                    vec![count_references_in_node(
+                        batch[0],
+                        symbol,
+                        tok_id,
+                        need_for_cap,
+                        #[cfg(test)]
+                        counters,
+                    )]
+                };
+                for (&node, c) in batch.iter().zip(counts) {
+                    if total + c > start {
+                        // Rare case where lexical `occurrences_in` exceeds AST `ident_count_by_id`:
+                        // re-scan this node with exact page windowing so no entries are dropped.
+                        let skip = start.saturating_sub(total);
+                        let take = end.saturating_sub(total.max(start));
+                        let remaining = scan_cap - total;
+                        let (got, exact_c) = scan_node_page(
+                            node,
+                            symbol,
+                            tok_id,
+                            skip,
+                            take,
+                            remaining + 1,
+                            #[cfg(test)]
+                            counters,
+                        );
+                        page_entries.extend(got);
+                        if total + exact_c > scan_cap {
+                            total = scan_cap;
+                            scan_capped = true;
+                            break;
+                        }
+                        total += exact_c;
+                    } else if total + c > scan_cap {
+                        total = scan_cap;
+                        scan_capped = true;
+                        break;
+                    } else {
+                        total += c;
+                    }
+                }
+                cursor = batch_end;
+                continue;
+            }
+
+            if total >= start
+                && let Some(first_ub) = max_possible_hits(candidates[cursor], tok_id)
+                && total.saturating_add(first_ub) <= end
+                && first_ub < remaining_to_cap
+            {
+                // Entire batch falls inside `[start..end]` and strictly under `scan_cap`.
+                let mut batch_end = cursor + 1;
+                let mut cum_ub = first_ub;
+                if parallel_ok {
+                    while batch_end < candidates.len() && (batch_end - cursor) < max_batch && cum_ub < remaining_to_cap {
+                        match max_possible_hits(candidates[batch_end], tok_id) {
+                            Some(0) => batch_end += 1,
+                            Some(ub) if total.saturating_add(cum_ub).saturating_add(ub) <= end => {
+                                cum_ub = cum_ub.saturating_add(ub);
+                                batch_end += 1;
+                            }
+                            _ => break,
+                        }
+                    }
+                }
+                let batch = &candidates[cursor..batch_end];
+                let results: Vec<(Vec<Entry>, usize)> = if batch.len() > 1 {
+                    batch
+                        .par_iter()
+                        .map(|node| {
+                            if max_possible_hits(node, tok_id) == Some(0) {
+                                (Vec::new(), 0)
+                            } else {
+                                scan_node_page(
+                                    node,
+                                    symbol,
+                                    tok_id,
+                                    0,
+                                    end - total,
+                                    need_for_cap,
+                                    #[cfg(test)]
+                                    counters,
+                                )
+                            }
+                        })
+                        .collect()
+                } else {
+                    vec![scan_node_page(
+                        batch[0],
+                        symbol,
+                        tok_id,
+                        0,
+                        end - total,
+                        need_for_cap,
+                        #[cfg(test)]
+                        counters,
+                    )]
+                };
+                for (got, c) in results {
+                    let room_page = end.saturating_sub(total);
+                    let room_cap = scan_cap - total;
+                    if room_page > 0 {
+                        page_entries.extend(got.into_iter().take(room_page));
+                    }
+                    if c > room_cap {
+                        total = scan_cap;
+                        scan_capped = true;
+                        break;
+                    }
+                    total += c;
+                }
+                cursor = batch_end;
+                continue;
+            }
+
+            // Single file overlapping `start`, `end`, or `scan_cap`: materialize only the exact
+            // slice falling in `[start..end]` and stop scanning past `scan_cap + 1`.
+            let skip = start.saturating_sub(total);
+            let take = end.saturating_sub(total.max(start));
+            let (got, c) = scan_node_page(
+                candidates[cursor],
+                symbol,
+                tok_id,
+                skip,
+                take,
+                need_for_cap,
+                #[cfg(test)]
+                counters,
+            );
+            page_entries.extend(got);
+            if total + c > scan_cap {
+                total = scan_cap;
+                scan_capped = true;
+            } else {
+                total += c;
+            }
+            cursor += 1;
         }
     } else {
-        'nodes: for node in candidates {
-            for entry in references_in_node(node, symbol, tok_id) {
-                if entries.len() >= scan_cap {
-                    scan_capped = true;
-                    break 'nodes;
-                }
-                entries.push(entry);
+        // Mixed-case filenames where `PathBuf` order differs from `name_cmp`: preserve exact
+        // `scan_cap` candidate order while reading 0 files past `scan_cap` and retaining at most
+        // `end` entries in memory.
+        while cursor < candidates.len() && !scan_capped {
+            if !forced_mismatches && max_possible_hits(candidates[cursor], tok_id) == Some(0) {
+                cursor += 1;
+                continue;
             }
+            let remaining_to_cap = scan_cap - total;
+            let need_for_cap = remaining_to_cap + 1;
+            let mut batch_end = cursor + 1;
+            if parallel_ok && let Some(mut cum_ub) = max_possible_hits(candidates[cursor], tok_id) {
+                while batch_end < candidates.len() && (batch_end - cursor) < max_batch && cum_ub < remaining_to_cap {
+                    match max_possible_hits(candidates[batch_end], tok_id) {
+                        Some(0) => batch_end += 1,
+                        Some(ub) => {
+                            cum_ub = cum_ub.saturating_add(ub);
+                            batch_end += 1;
+                        }
+                        None => break,
+                    }
+                }
+            }
+            let cutoff_file: Option<&str> = if page_entries.len() == end && end > 0 { page_entries.last().map(|e| e.file.as_str()) } else { None };
+            let batch = &candidates[cursor..batch_end];
+            let per_node: Vec<(Vec<Entry>, usize)> = if batch.len() > 1 {
+                batch
+                    .par_iter()
+                    .map(|node| {
+                        if max_possible_hits(node, tok_id) == Some(0) {
+                            return (Vec::new(), 0);
+                        }
+                        if end == 0 || cutoff_file.is_some_and(|cut| name_cmp(&node.rel, cut) == std::cmp::Ordering::Greater) {
+                            (
+                                Vec::new(),
+                                count_references_in_node(
+                                    node,
+                                    symbol,
+                                    tok_id,
+                                    need_for_cap,
+                                    #[cfg(test)]
+                                    counters,
+                                ),
+                            )
+                        } else {
+                            scan_node_page(
+                                node,
+                                symbol,
+                                tok_id,
+                                0,
+                                end.min(remaining_to_cap),
+                                need_for_cap,
+                                #[cfg(test)]
+                                counters,
+                            )
+                        }
+                    })
+                    .collect()
+            } else {
+                let node = batch[0];
+                if end == 0 || cutoff_file.is_some_and(|cut| name_cmp(&node.rel, cut) == std::cmp::Ordering::Greater) {
+                    vec![(
+                        Vec::new(),
+                        count_references_in_node(
+                            node,
+                            symbol,
+                            tok_id,
+                            need_for_cap,
+                            #[cfg(test)]
+                            counters,
+                        ),
+                    )]
+                } else {
+                    vec![scan_node_page(
+                        node,
+                        symbol,
+                        tok_id,
+                        0,
+                        end.min(remaining_to_cap),
+                        need_for_cap,
+                        #[cfg(test)]
+                        counters,
+                    )]
+                }
+            };
+            for (mut got, c) in per_node {
+                let room = scan_cap - total;
+                if c > room {
+                    got.truncate(room);
+                    page_entries.extend(got);
+                    total = scan_cap;
+                    scan_capped = true;
+                    break;
+                }
+                page_entries.extend(got);
+                total += c;
+            }
+            if page_entries.len() >= end && end > 0 {
+                sort_entries(&mut page_entries, false);
+                page_entries.truncate(end);
+            }
+            cursor = batch_end;
         }
+        sort_entries(&mut page_entries, false);
     }
 
-    sort_entries(&mut entries, false);
-    if entries.is_empty() {
+    if total == 0 {
         return "(no references)".to_string();
     }
-    let total = entries.len();
-    let start = (page - 1).saturating_mul(limit);
     if start >= total {
         let suffix = if scan_capped { "+" } else { "" };
         return format!("(references page {page} is past the end; total {total}{suffix} references, last page is {})", total.div_ceil(limit));
     }
     let end = start.saturating_add(limit).min(total);
+    let page_slice: &[Entry] = if candidates_sorted { &page_entries[..end - start] } else { &page_entries[start..end] };
     let mut rows: Vec<String> = Vec::new();
     if page > 1 {
         let suffix = if scan_capped { "+" } else { "" };
         rows.push(format!("# references page {page}, items {}-{end} of {total}{suffix}", start + 1));
     }
-    rows.extend(entries[start..end].iter().map(|e| {
+    rows.extend(page_slice.iter().map(|e| {
         let owner = if e.owner.is_empty() { String::new() } else { format!("\towner={}", e.owner) };
         format!("{}:{}:{}\t{}{owner}\t{}", e.file, e.line, e.col, e.kind, head_chars(&e.line_text, 80))
     }));

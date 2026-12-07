@@ -42,12 +42,20 @@ use super::freeze::with_own_counts_raw;
 use super::line_diff::LineDiffBudget;
 use super::line_diff::LineDiffer;
 use super::nodepath;
+use super::patch::OUTSIDE_FILE_TOOLS_REASON;
 use super::patch::RawFile;
+use super::patch::TURN_CHANGE_FILE_PATCH_MAX_BYTES;
+use super::patch::change_path_key;
 use super::patch::clean;
+use super::patch::count_of;
+use super::patch::obj_str;
+use super::patch::obj_true;
+use super::patch::split_patch_sections;
 use super::patch::stored_change_file;
 use super::ports::ReviewDisk;
 use super::ports::ReviewGit;
 use super::ports::ReviewWorktrees;
+use super::ports::SnapshotReview;
 use super::ports::WorktreeBase;
 use super::review_diff::Obj;
 use super::review_diff::bound_review_patch;
@@ -99,14 +107,23 @@ pub(super) struct Freezing {
 }
 
 /// One session's tracker.
+struct PendingFrozenRecord {
+    checkpoint_id: String,
+    record: Obj,
+    _seal_pins: Vec<super::recovery::RecoveryBlobPin>,
+}
+
 pub struct Tracker {
     pub(super) meta: TrackerMeta,
     sealed: AtomicBool,
+    record_published: AtomicBool,
     closing: AtomicBool,
     discarded: AtomicBool,
     contended: AtomicBool,
     baseline_ready: tokio::sync::watch::Receiver<bool>,
     snapshot: Mutex<Option<Arc<dyn WorktreeBase>>>,
+    start_recovery: Mutex<Option<Arc<super::recovery::StartRecoveryState>>>,
+    pending_record: Mutex<Option<PendingFrozenRecord>>,
     freezing: Mutex<Option<Freezing>>,
     pub(super) state: Mutex<TrackerState>,
 }
@@ -117,11 +134,14 @@ impl Tracker {
         Arc::new(Self {
             meta,
             sealed: AtomicBool::new(false),
+            record_published: AtomicBool::new(false),
             closing: AtomicBool::new(false),
             discarded: AtomicBool::new(false),
             contended: AtomicBool::new(false),
             baseline_ready,
             snapshot: Mutex::new(None),
+            start_recovery: Mutex::new(None),
+            pending_record: Mutex::new(None),
             freezing: Mutex::new(None),
             state: Mutex::new(TrackerState::new()),
         })
@@ -132,11 +152,14 @@ impl Tracker {
         let tracker = Arc::new(Self {
             meta,
             sealed: AtomicBool::new(false),
+            record_published: AtomicBool::new(false),
             closing: AtomicBool::new(false),
             discarded: AtomicBool::new(false),
             contended: AtomicBool::new(false),
             baseline_ready,
             snapshot: Mutex::new(None),
+            start_recovery: Mutex::new(None),
+            pending_record: Mutex::new(None),
             freezing: Mutex::new(None),
             state: Mutex::new(TrackerState::new()),
         });
@@ -148,6 +171,19 @@ impl Tracker {
     }
     pub(super) fn set_sealed(&self, value: bool) {
         self.sealed.store(value, Ordering::SeqCst);
+    }
+    pub(super) fn record_published(&self) -> bool {
+        self.record_published.load(Ordering::SeqCst)
+    }
+    pub(super) fn set_record_published(&self, value: bool) {
+        self.record_published.store(value, Ordering::SeqCst);
+    }
+    fn set_pending_record(&self, record: Option<PendingFrozenRecord>) {
+        *self.pending_record.lock().unwrap_or_else(|e| e.into_inner()) = record;
+    }
+    fn clear_pending_record(&self) {
+        let old = self.pending_record.lock().unwrap_or_else(|e| e.into_inner()).take();
+        drop(old);
     }
     pub(super) fn closing(&self) -> bool {
         self.closing.load(Ordering::SeqCst)
@@ -164,6 +200,12 @@ impl Tracker {
     }
     pub(super) fn snapshot(&self) -> Option<Arc<dyn WorktreeBase>> {
         self.snapshot.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+    pub(super) fn start_recovery(&self) -> Option<Arc<super::recovery::StartRecoveryState>> {
+        self.start_recovery.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+    pub(super) fn set_start_recovery(&self, sr: Option<Arc<super::recovery::StartRecoveryState>>) {
+        *self.start_recovery.lock().unwrap_or_else(|e| e.into_inner()) = sr;
     }
     pub(super) fn freezing(&self) -> Option<Freezing> {
         self.freezing.lock().unwrap_or_else(|e| e.into_inner()).clone()
@@ -242,6 +284,12 @@ pub struct Inner {
     pub(super) reg: Mutex<Reg>,
     // Per-session Undo/Reapply chain: a key exists while a task holds or waits on it.
     pub(super) mutations: Arc<mixdog_rt::KeyedChains>,
+    // Per-canonical-path lock serializing undo-to-point and card Undo/Reapply on overlapping paths.
+    pub(super) path_locks: Arc<mixdog_rt::KeyedChains>,
+    #[cfg(test)]
+    pub(super) undo_hooks: Mutex<Option<Arc<super::undo_to_point::UndoTestHooks>>>,
+    #[cfg(test)]
+    pub(super) recovery_hooks: Mutex<Option<Arc<super::recovery::RecoveryTestHooks>>>,
     cpu: mixdog_rt::CpuInteractive,
     pub(super) ignored: super::reads::IgnoredCache,
     /// The deleted sessions' marker and baseline removals still running (`forget_session` does not
@@ -250,6 +298,16 @@ pub struct Inner {
     write_seq: AtomicU64,
     agent_seq: AtomicU64,
     freeze_seq: AtomicU64,
+    pub(super) recovery_startup_reconciled: AtomicBool,
+    /// Refcounts of recovery blob SHA-256 hashes currently being written or read by in-flight
+    /// operations, protecting them from concurrent recovery-blob garbage collection.
+    pub(super) in_flight_recovery_blobs: Mutex<HashMap<String, usize>>,
+    /// Monotonic counter incremented every time a `RecoveryBlobPin` is acquired, used by GC to
+    /// bail out conservatively if a concurrent writer/reader pins a blob mid-sweep.
+    pub(super) recovery_blob_pin_epoch: Arc<AtomicU64>,
+    /// Serializes GC blob unlinks against `write_recovery_blob_durable`'s dedup existence check so
+    /// GC can never unlink an existing blob right after a newly pinned writer decides to reuse it.
+    pub(super) recovery_blob_unlink_lock: Arc<Mutex<()>>,
 }
 
 /// The turn review of one process.
@@ -281,18 +339,37 @@ impl TurnReview {
                 bases,
                 reg: Mutex::new(Reg::default()),
                 mutations: mixdog_rt::KeyedChains::new(),
+                path_locks: mixdog_rt::KeyedChains::new(),
+                #[cfg(test)]
+                undo_hooks: Mutex::new(None),
+                #[cfg(test)]
+                recovery_hooks: Mutex::new(None),
                 cpu,
                 ignored: Mutex::new(IndexMap::new()),
                 forgets: Mutex::new(Vec::new()),
                 write_seq: AtomicU64::new(0),
                 agent_seq: AtomicU64::new(0),
                 freeze_seq: AtomicU64::new(0),
+                recovery_startup_reconciled: AtomicBool::new(false),
+                in_flight_recovery_blobs: Mutex::new(HashMap::new()),
+                recovery_blob_pin_epoch: Arc::new(AtomicU64::new(0)),
+                recovery_blob_unlink_lock: Arc::new(Mutex::new(())),
             }),
         }
     }
 
     pub fn store(&self) -> &Store {
         &self.inner.store
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_undo_test_hooks(&self, hooks: Option<Arc<super::undo_to_point::UndoTestHooks>>) {
+        *self.inner.undo_hooks.lock().unwrap_or_else(|e| e.into_inner()) = hooks;
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_recovery_test_hooks(&self, hooks: Option<Arc<super::recovery::RecoveryTestHooks>>) {
+        *self.inner.recovery_hooks.lock().unwrap_or_else(|e| e.into_inner()) = hooks;
     }
 
     /// After a restart: the review start of the thread's last sealed turn, from its durable snapshot
@@ -315,7 +392,7 @@ impl TurnReview {
 }
 
 /// A call's changes as the review folds them: display names relative to the call's base path.
-fn tracked_from_call(base_path: &str, change: CallChange) -> TrackedChange {
+fn tracked_from_call(base_path: &str, change: CallChange, modes: mixdog_core_api::turn_review::CallChangeModes) -> TrackedChange {
     let display = patch_header_path_for_resolved(base_path, &change.path);
     let new_display = change.new_path.as_deref().map(|p| patch_header_path_for_resolved(base_path, p));
     TrackedChange {
@@ -325,6 +402,9 @@ fn tracked_from_call(base_path: &str, change: CallChange) -> TrackedChange {
         new_display_path: new_display,
         before: change.before,
         after: change.after,
+        before_mode: modes.before_mode,
+        after_mode: modes.after_mode,
+        created_dirs: modes.created_dirs,
         additions: None,
         deletions: None,
     }
@@ -353,7 +433,19 @@ impl Inner {
     /// Fold the call's measured changes into the turn review and publish its card diff. Both share
     /// one line-diff budget: the call is one operation.
     pub(super) fn record_call_changes(&self, call_id: &str, session_id: &str, base_path: &str, changes: Vec<CallChange>) {
-        let tracked: Vec<TrackedChange> = changes.into_iter().map(|c| tracked_from_call(base_path, c)).collect();
+        let with_modes = changes.into_iter().map(|c| (c, mixdog_core_api::turn_review::CallChangeModes::default())).collect();
+        self.record_call_changes_with_modes(call_id, session_id, base_path, with_modes);
+    }
+
+    pub(super) fn record_call_changes_with_modes(
+        &self,
+        call_id: &str,
+        session_id: &str,
+        base_path: &str,
+        changes: Vec<(CallChange, mixdog_core_api::turn_review::CallChangeModes)>,
+    ) {
+        self.mark_active_tracker_tool_dispatched(session_id);
+        let tracked: Vec<TrackedChange> = changes.into_iter().map(|(c, m)| tracked_from_call(base_path, c, m)).collect();
         let mut budget = LineDiffBudget::default();
         let (diff, measured) = measure_call_changes(&self.differ, tracked, &mut budget);
         self.record_turn_diff_changes(session_id, measured, &mut budget);
@@ -363,16 +455,116 @@ impl Inner {
     /// Writes of a tool without a per-call card (tidy, office): each change joins the turn review
     /// with its own line counts, like an edit-tool write.
     pub(super) fn record_tool_file_changes(&self, session_id: &str, base_path: &str, changes: Vec<CallChange>) {
+        let with_modes = changes.into_iter().map(|c| (c, mixdog_core_api::turn_review::CallChangeModes::default())).collect();
+        self.record_tool_file_changes_with_modes(session_id, base_path, with_modes);
+    }
+
+    pub(super) fn record_tool_file_changes_with_modes(
+        &self,
+        session_id: &str,
+        base_path: &str,
+        changes: Vec<(CallChange, mixdog_core_api::turn_review::CallChangeModes)>,
+    ) {
         if session_id.is_empty() || changes.is_empty() {
             return;
         }
-        let tracked: Vec<TrackedChange> = changes.into_iter().map(|c| tracked_from_call(base_path, c)).collect();
+        self.mark_active_tracker_tool_dispatched(session_id);
+        let tracked: Vec<TrackedChange> = changes.into_iter().map(|(c, m)| tracked_from_call(base_path, c, m)).collect();
         let mut budget = LineDiffBudget::default();
         let (_, measured) = measure_call_changes(&self.differ, tracked, &mut budget);
         self.record_turn_diff_changes(session_id, measured, &mut budget);
     }
 
-    fn tracker_with_owner(&self, id: &str) -> (Arc<Tracker>, Option<Arc<Tracker>>) {
+    pub(super) fn tracked_content_budget(&self, session_id: &str) -> usize {
+        if self.cfg.disabled {
+            return 0;
+        }
+        let id = clean(session_id);
+        if id.is_empty() {
+            return 0;
+        }
+        let reg = self.reg();
+        let Some(tracker) = reg.trackers.get(id) else {
+            return super::tracker::MAX_TRACKED_CONTENT_BYTES;
+        };
+        if tracker.sealed() {
+            return 0;
+        }
+        let state = tracker.lock();
+        if !state.valid {
+            return 0;
+        }
+        super::tracker::MAX_TRACKED_CONTENT_BYTES.saturating_sub(state.tracked_content_bytes())
+    }
+
+    pub(super) fn record_tool_file_changes_within_budget(
+        &self,
+        session_id: &str,
+        base_path: &str,
+        changes: Vec<(CallChange, mixdog_core_api::turn_review::CallChangeModes)>,
+    ) {
+        if self.cfg.disabled || session_id.is_empty() || changes.is_empty() {
+            return;
+        }
+        let id = clean(session_id);
+        if id.is_empty() {
+            return;
+        }
+        let mut pre_remaining = self.tracked_content_budget(id);
+        if pre_remaining == 0 {
+            return;
+        }
+        let mut pre_admitted = Vec::with_capacity(changes.len());
+        for (change, modes) in changes {
+            let before_len = super::content::content_len(&change.before);
+            let after_len = super::content::content_len(&change.after);
+            if before_len > super::tracker::PATCH_EDIT_MAX_BYTES || after_len > super::tracker::PATCH_EDIT_MAX_BYTES {
+                continue;
+            }
+            let need = before_len.saturating_add(after_len);
+            if need > pre_remaining {
+                continue;
+            }
+            pre_remaining -= need;
+            pre_admitted.push(tracked_from_call(base_path, change, modes));
+        }
+        if pre_admitted.is_empty() {
+            return;
+        }
+        let mut budget = LineDiffBudget::default();
+        let (_, measured) = measure_call_changes(&self.differ, pre_admitted, &mut budget);
+        let (tracker, owner_tracker) = self.tracker_with_owner(id);
+        let owner_root = owner_tracker.as_ref().map(|t| t.meta.worktree_root.clone());
+        let snapshot = owner_tracker.and_then(|t| t.snapshot());
+        let list = if snapshot.as_ref().is_some_and(|s| !s.root().is_empty()) { self.canonical_changes(measured) } else { measured };
+        let root = tracker.patch_root("");
+        let admitted = {
+            let mut state = tracker.lock();
+            if !state.valid || tracker.sealed() {
+                return;
+            }
+            let mut remaining = super::tracker::MAX_TRACKED_CONTENT_BYTES.saturating_sub(state.tracked_content_bytes());
+            let mut admitted = Vec::with_capacity(list.len());
+            for raw in list {
+                let need = super::content::content_len(&raw.before).saturating_add(super::content::content_len(&raw.after));
+                if need <= remaining {
+                    remaining -= need;
+                    admitted.push(raw);
+                }
+            }
+            if admitted.is_empty() {
+                return;
+            }
+            let mut next_seq = || self.write_seq.fetch_add(1, Ordering::SeqCst) + 1;
+            fold_tracked_changes(&mut state, &admitted, snapshot.as_ref(), &mut next_seq);
+            tracker_view(&self.differ, &mut state, &root, &mut budget);
+            admitted
+        };
+        self.mark_active_tracker_tool_dispatched(session_id);
+        self.capture_review_baselines(session_id, &tracker, owner_root.as_deref(), snapshot.as_ref(), &admitted);
+    }
+
+    pub(super) fn tracker_with_owner(&self, id: &str) -> (Arc<Tracker>, Option<Arc<Tracker>>) {
         let mut reg = self.reg();
         let tracker = match reg.trackers.get(id) {
             Some(tracker) => tracker.clone(),
@@ -403,6 +595,11 @@ impl Inner {
                     && nodepath::is_absolute_host(clean(new_path))
                 {
                     raw.new_path = Some(self.worktrees.canonical_path(new_path));
+                }
+                for dir in &mut raw.created_dirs {
+                    if nodepath::is_absolute_host(clean(dir)) {
+                        *dir = self.worktrees.canonical_path(dir);
+                    }
                 }
                 raw
             })
@@ -448,7 +645,8 @@ impl Inner {
         let root = if clean(&tracker.meta.worktree_root).is_empty() { clean(owner_root.unwrap_or("")) } else { clean(&tracker.meta.worktree_root) }.to_owned();
         let inside = |root: &str, path: &str| {
             let rel = nodepath::relative_host(root, path);
-            !rel.is_empty() && !nodepath::is_absolute_host(&rel) && nodepath::split_segments(&rel).first().copied() != Some("..")
+            let norm = super::patch::normalize_sep(&rel);
+            !rel.is_empty() && !nodepath::is_absolute_host(&rel) && norm.split('/').next() != Some("..")
         };
         let mut changes = Vec::new();
         for raw in list {
@@ -537,7 +735,7 @@ impl Inner {
     pub(super) fn mark_worktree_contention(reg: &Reg, owner: &str, tracker: &Arc<Tracker>) {
         let root = tracker.snapshot().map(|s| s.root()).filter(|r| !r.is_empty());
         for (other_session, other) in &reg.trackers {
-            if other_session == owner || other.sealed() {
+            if other_session == owner || (other.sealed() && other.freezing().is_none()) {
                 continue;
             }
             let same_request = !tracker.meta.worktree_request.is_empty() && other.meta.worktree_request == tracker.meta.worktree_request;
@@ -596,7 +794,7 @@ impl Inner {
         // keeps its edits as a record. Its capture is queued ahead of this turn's baseline.
         if let Some(prior) = reg.trackers.get(owner).cloned()
             && prior.meta.owner_generation > 0
-            && !prior.sealed()
+            && !prior.record_published()
         {
             // `void sealTurn(...)`: the seal runs on its own.
             let step = self.seal_begin(&mut reg, owner, &prior);
@@ -684,9 +882,11 @@ impl Inner {
             let still_sealing = tracker.freezing().is_some();
             (!discarded && (is_current || still_sealing), is_current)
         };
+        let mut snapshot_for_recovery = None;
         if live {
             let has_root = snapshot.as_ref().is_some_and(|s| !s.root().is_empty());
             let start = snapshot.as_ref().map(|s| (s.root(), s.baseline_tree())).filter(|(root, tree)| !root.is_empty() && !tree.is_empty());
+            snapshot_for_recovery = snapshot.clone();
             *tracker.snapshot.lock().unwrap_or_else(|e| e.into_inner()) = snapshot;
             if has_root && is_current {
                 let reg = self.reg();
@@ -697,6 +897,16 @@ impl Inner {
             if let Some((root, tree)) = start {
                 self.record_bases(&owner, &tracker, &token.checkpoint_id, root, tree).await;
             }
+        }
+        // The start-recovery state is installed before the baseline is published, so a seal
+        // waiting on the baseline always finds it and closes its admission. The copy itself runs
+        // in the background: no tool call or shell command waits for recovery I/O.
+        if live
+            && is_current
+            && !tracker.contended()
+            && let Some(snap) = snapshot_for_recovery
+        {
+            self.spawn_start_raw_capture(owner, tracker, snap);
         }
         let _ = baseline_tx.send(true);
         Some(token)
@@ -1017,31 +1227,43 @@ impl Inner {
         turn.insert("toolFiles".into(), Value::Array(owned.into_iter().map(Value::String).collect()));
         turn.insert("sealed".into(), Value::Bool(true));
         // The record adds to a review, it is never required by one.
-        let _ = self.store.save_turn_snapshot_record(owner, &turn).await;
+        if !self.store.save_turn_snapshot_record(owner, &turn).await {
+            eprintln!("[turn-review] failed to persist turn snapshot record for session {owner} checkpoint {}", tracker.meta.checkpoint_id);
+        }
     }
 
-    /// Freeze the turn's own changes into its durable change record: per file, the session's own
-    /// segments (its completed workers' included) as one replayable patch, never the worktree's net
-    /// diff, counted by the summed deltas of those writes.
-    async fn freeze_turn_changes(&self, owner: &str, tracker: &Tracker, agents: Vec<Value>) -> std::io::Result<()> {
+    /// Build the turn's immutable frozen change record from its captured snapshot and edits,
+    /// without persisting it yet. Keeping capture separate from persistence lets a failed store
+    /// write retry publication without re-capturing the worktree.
+    async fn build_frozen_turn_changes(self: &Arc<Self>, owner: &str, tracker: &Tracker, agents: Vec<Value>) -> Option<PendingFrozenRecord> {
         let checkpoint_id = clean(&tracker.meta.checkpoint_id).to_owned();
         if checkpoint_id.is_empty() {
-            return Ok(());
+            return None;
         }
         let root = tracker.patch_root("");
         if root.root.is_empty() {
-            return Ok(());
+            return None;
         }
+        self.reconcile_startup_recovery().await;
         let (files, outside) = self.own_record_files(tracker, &root).await;
         let git = root.git;
         let files = if git { files } else { files.into_iter().chain(outside.iter().cloned()).collect() };
-        let (stored_files, stored_outside) = {
+        let (mut stored_files, stored_outside) = {
             let state = tracker.lock();
             let find = |raw: Vec<RawFile>| with_own_counts_raw(raw, own_count_index(&state, &root.root, false));
             let f: Vec<Value> = find(files).into_iter().map(|file| Value::Object(stored_change_file(file))).collect();
             let o: Vec<Value> = if git { find(outside).into_iter().map(|file| Value::Object(stored_change_file(file))).collect() } else { Vec::new() };
             (f, o)
         };
+        let stored_worktree = if git
+            && !tracker.contended()
+            && let Some(snapshot) = tracker.snapshot()
+        {
+            snapshot_only_files(&stored_files, snapshot.review())
+        } else {
+            Vec::new()
+        };
+        let (turn_recovery, seal_pins) = self.capture_turn_recovery_at_seal(owner, tracker, &root, &mut stored_files).await;
         let mut next = Obj::new();
         next.insert("checkpointId".into(), Value::String(checkpoint_id.clone()));
         next.insert("kind".into(), Value::String(if git { "git" } else { "tracked" }.into()));
@@ -1049,8 +1271,60 @@ impl Inner {
         next.insert("agents".into(), Value::Array(agents));
         next.insert("counts".into(), Value::String("own".into()));
         next.insert("files".into(), Value::Array(stored_files));
+        if !stored_worktree.is_empty() {
+            next.insert("worktree".into(), Value::Array(stored_worktree));
+        }
         next.insert("outside".into(), Value::Array(stored_outside));
-        self.store.upsert_turn_change_record(owner, &next).await?;
+        if let Some(ref tr) = turn_recovery {
+            next.insert("recovery".into(), super::recovery::turn_recovery_to_value(tr));
+        }
+        Some(PendingFrozenRecord { checkpoint_id, record: next, _seal_pins: seal_pins })
+    }
+
+    /// Persist `tracker`'s already-captured change record and release its recovery blob pins.
+    /// On store write failure, keeps `pending_record` and start pins alive so a later
+    /// `complete_turn` can retry publishing the exact original capture.
+    async fn publish_frozen_turn_changes(self: &Arc<Self>, owner: &str, tracker: &Tracker) -> std::io::Result<()> {
+        #[cfg(test)]
+        {
+            let has_pending = tracker.pending_record.lock().unwrap_or_else(|e| e.into_inner()).is_some();
+            let fail = has_pending
+                && self
+                    .recovery_hooks
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .as_ref()
+                    .is_some_and(|h| h.fail_next_seal_upsert.swap(false, Ordering::SeqCst));
+            if fail {
+                return Err(std::io::Error::other("injected seal upsert failure"));
+            }
+        }
+        // The record leaves the tracker for the write, so a discard landing meanwhile cannot drop
+        // the pins of blobs the written record references.
+        let taken = tracker.pending_record.lock().unwrap_or_else(|e| e.into_inner()).take();
+        let Some(pending) = taken else {
+            tracker.set_record_published(true);
+            let released_start_pins = tracker.start_recovery().map(|sr| sr.close_and_release_pins()).unwrap_or_default();
+            if !released_start_pins.is_empty() {
+                self.gc_unreferenced_recovery_blobs().await;
+            }
+            return Ok(());
+        };
+        let (evicted, swept) = match self.store.upsert_turn_change_record_with_evictions(owner, &pending.record).await {
+            Ok((_, evicted, swept)) => (evicted, swept),
+            Err(err) => {
+                tracker.set_pending_record(Some(pending));
+                return Err(err);
+            }
+        };
+        tracker.set_record_published(true);
+        let checkpoint_id = pending.checkpoint_id.clone();
+        drop(pending);
+        let released_start_pins = tracker.start_recovery().map(|sr| sr.close_and_release_pins()).unwrap_or_default();
+        let evicted_recovery_blobs = self.evict_oldest_session_recovery_blobs(owner, &[checkpoint_id.as_str()]).await;
+        if !evicted_recovery_blobs && (!released_start_pins.is_empty() || !evicted.is_empty() || swept) {
+            self.gc_unreferenced_recovery_blobs().await;
+        }
         // A fresh freeze measured the disk itself; nothing about it is unknown.
         self.reg().unknown_states.remove(&pending_key(owner, &checkpoint_id));
         Ok(())
@@ -1098,6 +1372,16 @@ impl Inner {
         self.seal_finish(step)
     }
 
+    /// Mark a checkpoint's file state unknown (e.g. after a failed change-record write) so
+    /// reads and undo-to-point surface the unknown state until a retry persists the record.
+    pub(super) fn mark_checkpoint_unknown(&self, owner: &str, checkpoint_id: &str) {
+        let checkpoint_id = clean(checkpoint_id);
+        if owner.is_empty() || checkpoint_id.is_empty() {
+            return;
+        }
+        self.reg().unknown_states.entry(pending_key(owner, checkpoint_id)).or_default();
+    }
+
     /// The synchronous half of a seal: it reads the turn's workers and registers the seal in
     /// flight at the moment it is asked for, before any turn replaces them.
     pub(super) fn seal_begin(self: &Arc<Self>, reg: &mut Reg, owner: &str, tracker: &Arc<Tracker>) -> SealStep {
@@ -1106,6 +1390,9 @@ impl Inner {
         }
         if let Some(freezing) = tracker.freezing() {
             return SealStep::Wait(freezing.done);
+        }
+        if tracker.record_published() {
+            return SealStep::Done;
         }
         let agents = Self::attributed_agents_in(reg, owner, tracker);
         let key = pending_key(owner, &tracker.meta.checkpoint_id);
@@ -1119,15 +1406,31 @@ impl Inner {
         mixdog_rt::spawn("turn_review.seal", mixdog_rt::TaskClass::Work, async move {
             run_tracker.wait_baseline().await;
             if !run_inner.tracker_discarded(&owner, &run_tracker) {
-                if let Some(snapshot) = run_tracker.snapshot() {
-                    snapshot.refresh(true).await;
-                }
-                if !run_inner.tracker_discarded(&owner, &run_tracker) {
-                    run_tracker.set_sealed(true);
-                    run_inner.persist_turn_snapshot_record(&owner, &run_tracker).await;
-                    if !run_inner.tracker_discarded(&owner, &run_tracker) {
-                        let _ = run_inner.freeze_turn_changes(&owner, &run_tracker, agents).await;
+                if !run_tracker.sealed() {
+                    if let Some(snapshot) = run_tracker.snapshot() {
+                        snapshot.refresh(true).await;
                     }
+                    if !run_inner.tracker_discarded(&owner, &run_tracker) {
+                        run_tracker.set_sealed(true);
+                        run_inner.persist_turn_snapshot_record(&owner, &run_tracker).await;
+                        if !run_inner.tracker_discarded(&owner, &run_tracker) {
+                            let built = run_inner.build_frozen_turn_changes(&owner, &run_tracker, agents).await;
+                            run_tracker.set_pending_record(built);
+                        }
+                    }
+                }
+                if !run_inner.tracker_discarded(&owner, &run_tracker)
+                    && let Err(err) = run_inner.publish_frozen_turn_changes(&owner, &run_tracker).await
+                {
+                    let checkpoint_id = clean(&run_tracker.meta.checkpoint_id).to_owned();
+                    eprintln!("[turn-review] failed to persist change record for session {owner} checkpoint {checkpoint_id}: {err}");
+                    run_inner.mark_checkpoint_unknown(&owner, &checkpoint_id);
+                }
+            }
+            if run_inner.tracker_discarded(&owner, &run_tracker) {
+                run_tracker.clear_pending_record();
+                if let Some(sr) = run_tracker.start_recovery() {
+                    sr.close_and_release_pins();
                 }
             }
             run_inner.release_freeze(&run_tracker, id, &key);
@@ -1184,25 +1487,35 @@ impl Inner {
     /// history epoch moved on, its parked worker reviews are dropped, and its own and bound worker
     /// trackers are discarded (anything earlier that seals writes nothing).
     pub(super) fn discard_session_change_state(&self, owner: &str) {
-        let mut reg = self.reg();
-        *reg.epochs.entry(owner.to_owned()).or_insert(0) += 1;
-        Self::drop_parked(&mut reg, owner);
-        let doomed: Vec<String> = reg
-            .trackers
-            .iter()
-            .filter(|(session, tracker)| session.as_str() == owner || tracker.meta.owner_session_id.as_deref() == Some(owner))
-            .map(|(session, _)| session.clone())
-            .collect();
-        for session in doomed {
-            if let Some(tracker) = reg.trackers.shift_remove(&session) {
-                tracker.discarded.store(true, Ordering::SeqCst);
-                tracker.release_content();
+        let mut removed = Vec::new();
+        {
+            let mut reg = self.reg();
+            *reg.epochs.entry(owner.to_owned()).or_insert(0) += 1;
+            Self::drop_parked(&mut reg, owner);
+            let doomed: Vec<String> = reg
+                .trackers
+                .iter()
+                .filter(|(session, tracker)| session.as_str() == owner || tracker.meta.owner_session_id.as_deref() == Some(owner))
+                .map(|(session, _)| session.clone())
+                .collect();
+            for session in doomed {
+                if let Some(tracker) = reg.trackers.shift_remove(&session) {
+                    tracker.discarded.store(true, Ordering::SeqCst);
+                    tracker.release_content();
+                    removed.push(tracker);
+                }
+            }
+            reg.turns.shift_remove(owner);
+            reg.closed_before_open.shift_remove(owner);
+            let prefix = format!("{owner}\0");
+            reg.unknown_states.retain(|key, _| !key.starts_with(&prefix));
+        }
+        for tracker in removed {
+            tracker.clear_pending_record();
+            if let Some(sr) = tracker.start_recovery() {
+                sr.close_and_release_pins();
             }
         }
-        reg.turns.shift_remove(owner);
-        reg.closed_before_open.shift_remove(owner);
-        let prefix = format!("{owner}\0");
-        reg.unknown_states.retain(|key, _| !key.starts_with(&prefix));
     }
 
     /// The session was deleted: release its turn, parked worker reviews and bound worker trackers
@@ -1244,4 +1557,83 @@ impl mixdog_core_api::turn_review::AgentReview for OwnedAgentReview {
     fn complete(&self, patches: Vec<String>) -> bool {
         self.inner.complete_agent_review(&self.handle, &patches)
     }
+}
+
+/// Collects worktree changes captured by the turn's shadow snapshot (shell commands or external
+/// edits during the turn) that are not covered by tool-tracked edits, kept separate from `files` so
+/// whole-turn Undo/Reapply stays scoped strictly to replayable tool edits.
+fn snapshot_only_files(stored_files: &[Value], review: SnapshotReview) -> Vec<Value> {
+    if review.files.is_empty() {
+        return Vec::new();
+    }
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for entry in stored_files.iter().filter_map(Value::as_object) {
+        let path = obj_str(entry, "path");
+        if !path.is_empty() {
+            seen.insert(change_path_key(path));
+        }
+        let old = obj_str(entry, "oldPath");
+        if !old.is_empty() {
+            seen.insert(change_path_key(old));
+        }
+    }
+    let patch_bytes = review.patch.as_bytes();
+    let mut sections: HashMap<String, String> = HashMap::new();
+    for section in split_patch_sections(patch_bytes) {
+        let key = section.new_path.as_deref().or(section.old_path.as_deref()).map(change_path_key);
+        if let Some(key) = key.filter(|k| !k.is_empty()) {
+            sections.insert(key, String::from_utf8_lossy(&patch_bytes[section.start..section.end]).into_owned());
+        }
+    }
+    let mut out = Vec::new();
+    for entry in review.files {
+        let path = super::patch::normalize_sep(clean(obj_str(&entry, "path")));
+        if path.is_empty() {
+            continue;
+        }
+        let old_path = super::patch::normalize_sep(clean(obj_str(&entry, "oldPath")));
+        if seen.contains(&change_path_key(&path)) || (!old_path.is_empty() && seen.contains(&change_path_key(&old_path))) {
+            continue;
+        }
+        let status = match obj_str(&entry, "status") {
+            "A" => "A",
+            "D" => "D",
+            "R" => "R",
+            "T" => "T",
+            _ => "M",
+        };
+        let mut meta = Obj::new();
+        meta.insert("path".into(), Value::String(path.clone()));
+        if !old_path.is_empty() && status == "R" {
+            meta.insert("oldPath".into(), Value::String(old_path.clone()));
+        }
+        meta.insert("status".into(), Value::String(status.to_owned()));
+        meta.insert("additions".into(), count_of(&entry, "additions"));
+        meta.insert("deletions".into(), count_of(&entry, "deletions"));
+        if obj_true(&entry, "binary") {
+            meta.insert("binary".into(), Value::Bool(true));
+        }
+        let section = sections.get(&change_path_key(&path)).or_else(|| (!old_path.is_empty()).then(|| sections.get(&change_path_key(&old_path))).flatten());
+        if obj_true(&entry, "patchOmitted") || section.is_some_and(|s| s.len() > TURN_CHANGE_FILE_PATCH_MAX_BYTES) {
+            meta.insert("patchOmitted".into(), Value::Bool(true));
+        } else if let Some(text) = section.filter(|s| !s.is_empty()) {
+            meta.insert("viewPatch".into(), Value::String(text.clone()));
+        }
+        meta.insert("revertable".into(), Value::Bool(false));
+        meta.insert("outsideTools".into(), Value::Bool(true));
+        meta.insert("reasonCode".into(), Value::String(super::patch::ChangeReasonCode::OutsideFileTools.as_str().into()));
+        meta.insert("reason".into(), Value::String(OUTSIDE_FILE_TOOLS_REASON.into()));
+        meta.insert("patch".into(), Value::Null);
+        seen.insert(change_path_key(&path));
+        if !old_path.is_empty() {
+            seen.insert(change_path_key(&old_path));
+        }
+        out.push(Value::Object(meta));
+    }
+    out.sort_by(|left, right| {
+        let l = left.as_object().map_or("", |o| obj_str(o, "path"));
+        let r = right.as_object().map_or("", |o| obj_str(o, "path"));
+        super::patch::cmp_change_path(l, r)
+    });
+    out
 }

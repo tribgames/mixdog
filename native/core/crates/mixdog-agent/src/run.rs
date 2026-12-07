@@ -489,7 +489,6 @@ pub struct Run {
     pub(crate) outage_since_ms: Option<i64>,
     pub(crate) max_output_override: Option<u32>,
     pub(crate) tool_batch_just_completed: bool,
-    pub(crate) last_batch_later: bool,
     /// The prompts whose skills are prepared before the next request: the content, whether it is the turn's own
     /// prompt, the message it is and the ticket of its commit (the stamp lands on a durable row).
     pub(crate) pending_skill_prompts: Vec<(Content, bool, AgentMessage, Option<Ticket>)>,
@@ -690,7 +689,6 @@ impl Run {
             outage_since_ms: None,
             max_output_override: None,
             tool_batch_just_completed: false,
-            last_batch_later: false,
             pending_skill_prompts: Vec::new(),
             skill_updates_checked: false,
             unsaved: None,
@@ -913,10 +911,8 @@ impl Run {
             self.until_durable(ticket).await?;
         }
         if self.tool_batch_just_completed {
-            let priority = if self.last_batch_later { Priority::Later } else { Priority::Next };
-            self.drain_steering(DrainStage::PreSend, priority).await?;
+            self.drain_steering(DrainStage::PreSend, Priority::Next).await?;
             self.tool_batch_just_completed = false;
-            self.last_batch_later = false;
         }
         if std::mem::take(&mut self.config.select_input_skills)
             && let Some(input) = self.messages.last()

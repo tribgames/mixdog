@@ -139,7 +139,12 @@ pub fn builtin_feature_active(doc: &Doc, id: &str, env: Env<'_>, onnx_supported:
         "tidy" => installed_and_enabled(doc, id, var("MIXDOG_FEATURE_TIDY")),
         "git" => installed_and_enabled(doc, id, var("MIXDOG_FEATURE_GIT")),
         "localProvider" => builtin_installed(doc, id) && module_enabled(doc, id),
-        "autoEffort" => onnx_supported && var("MIXDOG_FEATURE_AUTO_EFFORT").unwrap_or_else(|| module_enabled(doc, id)),
+        // Off until turned on: a config that says nothing of it (a fresh install) has it off.
+        "autoEffort" => {
+            onnx_supported
+                && var("MIXDOG_FEATURE_AUTO_EFFORT")
+                    .unwrap_or_else(|| entry(doc, "modules", id).and_then(|module| module.get("enabled")) == Some(&Value::Bool(true)))
+        }
         "media" => var("MIXDOG_FEATURE_MEDIA").unwrap_or_else(|| module_enabled(doc, id)),
         // Off until turned on in Providers, which runs the user's own CLI.
         "acpAgents" => installed_and_enabled(doc, id, var(ACP_AGENTS_ENV)),
@@ -211,14 +216,14 @@ pub fn normalize_instruction_files(value: Option<&Value>) -> &'static str {
     INSTRUCTION_FILES_MODES.into_iter().find(|mode| value.and_then(Value::as_str) == Some(*mode)).unwrap_or("off")
 }
 
-/// `autoEffortBase`: `String(setting ?? '')` trimmed and lower-cased; anything else is `medium`.
+/// `autoEffortBase`: `String(setting ?? '')` trimmed and lower-cased; anything else is `high`.
 pub fn auto_effort_base(value: Option<&Value>) -> &'static str {
     let text = match value {
         None | Some(Value::Null) => String::new(),
         Some(other) => mixdog_js::value_to_string(other),
     };
     let effort = mixdog_js::js_trim(&text).to_lowercase();
-    AUTO_EFFORT_BASES.into_iter().find(|base| *base == effort).unwrap_or("medium")
+    AUTO_EFFORT_BASES.into_iter().find(|base| *base == effort).unwrap_or("high")
 }
 
 /// `getToolModuleSettings()`, key for key.

@@ -4045,6 +4045,12 @@
         "cwd": {
           "type": "string"
         },
+        "expectedHead": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "message": {
           "type": [
             "string",
@@ -4053,6 +4059,15 @@
         },
         "opId": {
           "type": "string"
+        },
+        "paths": {
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
         }
       },
       "required": [
@@ -4833,6 +4848,12 @@
       "properties": {
         "cwd": {
           "type": "string"
+        },
+        "expectedHead": {
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "opId": {
           "type": "string"
@@ -5885,6 +5906,18 @@
       ],
       "type": "object"
     },
+    "LocalProviderCheckLocalProviderRuntimeUpdateParams": {
+      "description": "Params of `localProvider/checkLocalProviderRuntimeUpdate`.",
+      "properties": {
+        "threadId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
     "LocalProviderDeleteLocalProviderModelParams": {
       "description": "Params of `localProvider/deleteLocalProviderModel`.",
       "properties": {
@@ -5991,6 +6024,24 @@
       ],
       "type": "object"
     },
+    "LocalProviderInstallLocalProviderRuntimeUpdateParams": {
+      "description": "Params of `localProvider/installLocalProviderRuntimeUpdate`.",
+      "properties": {
+        "opId": {
+          "type": "string"
+        },
+        "threadId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "opId"
+      ],
+      "type": "object"
+    },
     "LocalProviderRegisterHuggingFaceModelParams": {
       "description": "Params of `localProvider/registerHuggingFaceModel`.",
       "properties": {
@@ -6014,6 +6065,24 @@
         "licenseAccepted",
         "opId",
         "previewId"
+      ],
+      "type": "object"
+    },
+    "LocalProviderRevertLocalProviderRuntimeParams": {
+      "description": "Params of `localProvider/revertLocalProviderRuntime`.",
+      "properties": {
+        "opId": {
+          "type": "string"
+        },
+        "threadId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "opId"
       ],
       "type": "object"
     },
@@ -9811,6 +9880,15 @@
           "minimum": 0.0,
           "type": "integer"
         },
+        "maxOutputTokensAtMost": {
+          "description": "A bound that only narrows the limit the PC would send; a peer that predates it sends none.",
+          "format": "uint32",
+          "minimum": 0.0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "maxOutputTokensOverride": {
           "format": "uint32",
           "minimum": 0.0,
@@ -11727,6 +11805,38 @@
       ],
       "type": "object"
     },
+    "ThreadBackgroundTerminalOutputParams": {
+      "properties": {
+        "offset": {
+          "description": "Byte offset in the monotonic viewer output stream (`0` or absent for a full folded snapshot, otherwise the previous reply's `nextOffset`).",
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "taskId": {
+          "type": "string"
+        },
+        "threadId": {
+          "type": "string"
+        },
+        "waitMs": {
+          "format": "uint32",
+          "minimum": 0.0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "taskId",
+        "threadId"
+      ],
+      "type": "object"
+    },
     "ThreadBackgroundTerminalParams": {
       "properties": {
         "opId": {
@@ -12348,6 +12458,18 @@
     "ThreadPushNoticeParams": {
       "description": "Params of `thread/pushNotice`.",
       "properties": {
+        "code": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "detail": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "level": {
           "type": [
             "string",
@@ -12356,6 +12478,15 @@
         },
         "opId": {
           "type": "string"
+        },
+        "params": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": [
+            "object",
+            "null"
+          ]
         },
         "text": {
           "type": "string"
@@ -13207,6 +13338,88 @@
       ],
       "type": "object"
     },
+    "ThreadUndoAbandonParams": {
+      "additionalProperties": false,
+      "description": "Params of `thread/undo/abandon`: explicitly abandon a pending undo operation by `opId`.",
+      "properties": {
+        "opId": {
+          "type": "string"
+        },
+        "threadId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "opId",
+        "threadId"
+      ],
+      "type": "object"
+    },
+    "ThreadUndoParams": {
+      "additionalProperties": false,
+      "description": "Params of `thread/undo`: a fresh undo names `position`, `previewToken`, `mode` and `opId`; a retry or replay of an existing pending/settled operation identifies it by `opId` alone (`previewToken`, `position`, and `mode` may be omitted).",
+      "properties": {
+        "forceAllModified": {
+          "type": "boolean"
+        },
+        "forcePaths": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "mode": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/UndoMode"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "opId": {
+          "type": "string"
+        },
+        "position": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "previewToken": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "threadId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "opId",
+        "threadId"
+      ],
+      "type": "object"
+    },
+    "ThreadUndoPreviewParams": {
+      "additionalProperties": false,
+      "description": "Params of `thread/undo/preview`: target prompt occurrence only; paths, checkpoints and cut ordinals are core-owned.",
+      "properties": {
+        "position": {
+          "type": "string"
+        },
+        "threadId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "position",
+        "threadId"
+      ],
+      "type": "object"
+    },
     "ThreadWindowSetParams": {
       "description": "`thread/window/set`. A range held and not named in `want` is released. The call returning grants nothing and releases nothing: rows are dropped when `thread/window/changed` says so.",
       "properties": {
@@ -13946,6 +14159,13 @@
         "scope"
       ],
       "type": "object"
+    },
+    "UndoMode": {
+      "enum": [
+        "conversationAndFiles",
+        "conversationOnly"
+      ],
+      "type": "string"
     },
     "UpdateCheckForUpdateParams": {
       "description": "Params of `update/checkForUpdate`.",
@@ -15795,6 +16015,75 @@
       "type": "object"
     },
     {
+      "description": "Preview an \"undo to this point\" thread operation before committing.",
+      "properties": {
+        "id": {
+          "$ref": "#/definitions/RequestId"
+        },
+        "method": {
+          "enum": [
+            "thread/undo/preview"
+          ],
+          "type": "string"
+        },
+        "params": {
+          "$ref": "#/definitions/ThreadUndoPreviewParams"
+        }
+      },
+      "required": [
+        "id",
+        "method",
+        "params"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Commit an idempotent \"undo to this point\" thread operation.",
+      "properties": {
+        "id": {
+          "$ref": "#/definitions/RequestId"
+        },
+        "method": {
+          "enum": [
+            "thread/undo"
+          ],
+          "type": "string"
+        },
+        "params": {
+          "$ref": "#/definitions/ThreadUndoParams"
+        }
+      },
+      "required": [
+        "id",
+        "method",
+        "params"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Explicitly abandon a pending \"undo to this point\" thread operation.",
+      "properties": {
+        "id": {
+          "$ref": "#/definitions/RequestId"
+        },
+        "method": {
+          "enum": [
+            "thread/undo/abandon"
+          ],
+          "type": "string"
+        },
+        "params": {
+          "$ref": "#/definitions/ThreadUndoAbandonParams"
+        }
+      },
+      "required": [
+        "id",
+        "method",
+        "params"
+      ],
+      "type": "object"
+    },
+    {
       "description": "Clear history.",
       "properties": {
         "id": {
@@ -16084,6 +16373,29 @@
         },
         "params": {
           "$ref": "#/definitions/ThreadOpParams"
+        }
+      },
+      "required": [
+        "id",
+        "method",
+        "params"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Read or long-poll visible output of one background shell job.",
+      "properties": {
+        "id": {
+          "$ref": "#/definitions/RequestId"
+        },
+        "method": {
+          "enum": [
+            "thread/backgroundTerminals/output"
+          ],
+          "type": "string"
+        },
+        "params": {
+          "$ref": "#/definitions/ThreadBackgroundTerminalOutputParams"
         }
       },
       "required": [
@@ -21765,6 +22077,75 @@
         },
         "params": {
           "$ref": "#/definitions/LocalProviderDeleteLocalProviderModelParams"
+        }
+      },
+      "required": [
+        "id",
+        "method",
+        "params"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Session read action `checkLocalProviderRuntimeUpdate`.",
+      "properties": {
+        "id": {
+          "$ref": "#/definitions/RequestId"
+        },
+        "method": {
+          "enum": [
+            "localProvider/checkLocalProviderRuntimeUpdate"
+          ],
+          "type": "string"
+        },
+        "params": {
+          "$ref": "#/definitions/LocalProviderCheckLocalProviderRuntimeUpdateParams"
+        }
+      },
+      "required": [
+        "id",
+        "method",
+        "params"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Session configure action `installLocalProviderRuntimeUpdate`.",
+      "properties": {
+        "id": {
+          "$ref": "#/definitions/RequestId"
+        },
+        "method": {
+          "enum": [
+            "localProvider/installLocalProviderRuntimeUpdate"
+          ],
+          "type": "string"
+        },
+        "params": {
+          "$ref": "#/definitions/LocalProviderInstallLocalProviderRuntimeUpdateParams"
+        }
+      },
+      "required": [
+        "id",
+        "method",
+        "params"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Session configure action `revertLocalProviderRuntime`.",
+      "properties": {
+        "id": {
+          "$ref": "#/definitions/RequestId"
+        },
+        "method": {
+          "enum": [
+            "localProvider/revertLocalProviderRuntime"
+          ],
+          "type": "string"
+        },
+        "params": {
+          "$ref": "#/definitions/LocalProviderRevertLocalProviderRuntimeParams"
         }
       },
       "required": [

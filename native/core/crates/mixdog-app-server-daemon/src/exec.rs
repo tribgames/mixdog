@@ -18,6 +18,8 @@ use mixdog_spawn::LocalProcessManager;
 use mixdog_spawn::survivors::ProcessSurvivors;
 use mixdog_spawn::tasks::HostShellJobs;
 use mixdog_spawn::tasks::ShellJobsState;
+use mixdog_spawn::tasks::StripPublish;
+use mixdog_spawn::tasks::TaskIncarnation;
 use mixdog_spawn::tasks::TaskPublisher;
 use mixdog_spawn::tasks::TaskRegistry;
 use mixdog_tools::exec::ExecConfig;
@@ -47,66 +49,252 @@ pub struct Finished {
     pub owner: ThreadId,
     pub surface: String,
     pub task_id: String,
+    pub incarnation: Option<TaskIncarnation>,
     pub status: String,
     pub notification: String,
 }
 
 /// The runtime's `TaskNotifier`: completions go into the channel the session directory drains.
-struct ChannelNotifier(mpsc::Sender<Finished>);
+pub(crate) struct ChannelNotifier(pub(crate) mpsc::Sender<Finished>);
 
 #[async_trait::async_trait]
 impl TaskNotifier for ChannelNotifier {
-    async fn finished(&self, owner: &ThreadId, surface: &str, task_id: &str, status: &str, notification: String) {
+    async fn finished(&self, owner: &ThreadId, surface: &str, task_id: &str, status: &str, notification: String) -> bool {
+        self.finished_tracked(owner, surface, task_id, None, status, notification).await
+    }
+
+    async fn finished_tracked(
+        &self,
+        owner: &ThreadId,
+        surface: &str,
+        task_id: &str,
+        incarnation: Option<TaskIncarnation>,
+        status: &str,
+        notification: String,
+    ) -> bool {
         let _ = self
             .0
-            .send(Finished { owner: owner.clone(), surface: surface.to_owned(), task_id: task_id.to_owned(), status: status.to_owned(), notification })
+            .send(Finished {
+                owner: owner.clone(),
+                surface: surface.to_owned(),
+                task_id: task_id.to_owned(),
+                incarnation,
+                status: status.to_owned(),
+                notification,
+            })
             .await;
+        // Hand-off to the channel is not delivery; `exec_events::completions` marks delivery once the owner takes it.
+        false
     }
 }
 
-/// The registry's `TaskPublisher`. Strip states are full snapshots, so they ride `watch`
-/// channels: latest wins by construction, no capacity and no ordering hazard. The finished-row
-/// expiry is armed on the core ticker, as the publisher contract says.
+fn is_stale(current: u64, incoming: u64) -> bool {
+    if incoming == 0 { current > 0 } else { incoming <= current }
+}
+
+/// Per-thread shell job strips with per-thread publish generations so out-of-order updates,
+/// forgets, and prunes after `TaskRegistry` drops its lock cannot overwrite newer state.
+#[derive(Clone, Default, PartialEq, Eq, Debug)]
+pub struct ThreadStrips {
+    strips: HashMap<String, ShellJobsState>,
+    generations: HashMap<String, u64>,
+}
+
+impl ThreadStrips {
+    pub(crate) fn contains_key(&self, thread: &str) -> bool {
+        self.strips.contains_key(thread)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn get(&self, thread: &str) -> Option<&ShellJobsState> {
+        self.strips.get(thread)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.strips.is_empty()
+    }
+
+    pub(crate) fn into_entries(self) -> impl Iterator<Item = (String, ShellJobsState, u64)> {
+        let generations = self.generations;
+        self.strips.into_iter().map(move |(thread, state)| {
+            let generation = generations.get(&thread).copied().unwrap_or(0);
+            (thread, state, generation)
+        })
+    }
+
+    pub(crate) fn apply(&mut self, thread: &str, state: &ShellJobsState, generation: u64) -> bool {
+        let current = self.generations.get(thread).copied().unwrap_or(0);
+        if is_stale(current, generation) {
+            return false;
+        }
+        if generation > 0 {
+            self.generations.insert(thread.to_owned(), generation);
+        }
+        if self.strips.get(thread) == Some(state) {
+            return false;
+        }
+        self.strips.insert(thread.to_owned(), state.clone());
+        true
+    }
+
+    pub(crate) fn forget(&mut self, thread: &str, generation: u64) -> bool {
+        let current = self.generations.get(thread).copied().unwrap_or(0);
+        if generation < current {
+            return false;
+        }
+        if generation > 0 {
+            self.generations.insert(thread.to_owned(), generation);
+        }
+        self.strips.remove(thread).is_some()
+    }
+
+    pub(crate) fn prune_empty(&mut self, thread: &str, generation: u64) -> bool {
+        let current = self.generations.get(thread).copied().unwrap_or(0);
+        if generation < current {
+            return false;
+        }
+        if generation > 0 {
+            self.generations.insert(thread.to_owned(), generation);
+        }
+        if self.strips.get(thread).is_some_and(is_empty_strip) {
+            self.strips.remove(thread);
+        }
+        false
+    }
+}
+
+/// Host shell job strip with its publish generation.
+#[derive(Clone, Default, PartialEq, Eq, Debug)]
+pub struct HostStrip {
+    generation: u64,
+    state: HostShellJobs,
+}
+
+impl HostStrip {
+    pub(crate) fn state(&self) -> &HostShellJobs {
+        &self.state
+    }
+
+    pub(crate) fn apply(&mut self, state: HostShellJobs, generation: u64) -> bool {
+        if is_stale(self.generation, generation) {
+            return false;
+        }
+        if generation > 0 {
+            self.generation = generation;
+        }
+        if self.state == state {
+            return false;
+        }
+        self.state = state;
+        true
+    }
+}
+
+#[derive(Default)]
+struct ArmedExpiry {
+    generation: u64,
+    handle: Option<TimerHandle>,
+}
+
+/// The registry's `TaskPublisher`. Strip states are full snapshots carrying monotonic generations,
+/// so they ride `watch` channels without holding `TaskRegistry`'s lock and ignore older arrivals.
+/// The finished-row expiry is armed on the core ticker outside any lock.
 struct StripPublisher {
-    threads: watch::Sender<HashMap<String, ShellJobsState>>,
-    host: watch::Sender<HostShellJobs>,
+    threads: watch::Sender<ThreadStrips>,
+    host: watch::Sender<HostStrip>,
     registry: OnceLock<Weak<TaskRegistry>>,
-    armed: Mutex<Option<TimerHandle>>,
+    armed: Mutex<ArmedExpiry>,
 }
 
 pub(crate) fn is_empty_strip(state: &ShellJobsState) -> bool {
     state.count == 0 && state.jobs.is_empty() && state.finished.is_empty()
 }
 
+impl StripPublisher {
+    fn current_generation(&self) -> u64 {
+        self.registry.get().and_then(Weak::upgrade).map_or(0, |r| r.generation())
+    }
+
+    fn forget_thread(&self, thread: &str) {
+        self.forget_thread_at(thread, self.current_generation());
+    }
+
+    fn forget_thread_at(&self, thread: &str, generation: u64) {
+        self.threads.send_if_modified(|all| all.forget(thread, generation));
+    }
+
+    fn prune_empty_thread(&self, thread: &str, generation: u64) {
+        self.threads.send_if_modified(|all| all.prune_empty(thread, generation));
+    }
+
+    fn apply_expiry(&self, next: Option<u64>, generation: u64) {
+        {
+            let armed = self.armed.lock().unwrap_or_else(|e| e.into_inner());
+            if is_stale(armed.generation, generation) {
+                return;
+            }
+        }
+        let new_handle = match next {
+            Some(at_ms) => {
+                let Some(registry) = self.registry.get().cloned() else { return };
+                let at = Instant::now() + Duration::from_millis(at_ms.saturating_sub(now_ms()));
+                Some(mixdog_rt::ticker().register(at, move || {
+                    if let Some(registry) = registry.upgrade() {
+                        registry.expire_finished();
+                    }
+                }))
+            }
+            None => None,
+        };
+        let to_cancel = {
+            let mut armed = self.armed.lock().unwrap_or_else(|e| e.into_inner());
+            if is_stale(armed.generation, generation) {
+                new_handle
+            } else {
+                if generation > 0 {
+                    armed.generation = generation;
+                }
+                match new_handle {
+                    Some(handle) => armed.handle.replace(handle),
+                    None => armed.handle.take(),
+                }
+            }
+        };
+        if let Some(handle) = to_cancel {
+            let _ = handle.cancel();
+        }
+    }
+}
+
 impl TaskPublisher for StripPublisher {
     fn thread_updated(&self, thread: &str, state: &ShellJobsState) {
-        self.threads.send_if_modified(|all| {
-            if is_empty_strip(state) && !all.contains_key(thread) {
-                return false;
-            }
-            if all.get(thread) == Some(state) {
-                return false;
-            }
-            all.insert(thread.to_owned(), state.clone());
-            true
-        });
+        self.threads.send_if_modified(|all| all.apply(thread, state, 0));
     }
 
     fn host_updated(&self, state: &HostShellJobs) {
-        self.host.send_replace(state.clone());
+        self.host.send_if_modified(|current| current.apply(state.clone(), 0));
     }
 
     fn schedule_expiry(&self, at_ms: u64) {
-        let Some(registry) = self.registry.get().cloned() else { return };
-        let at = Instant::now() + Duration::from_millis(at_ms.saturating_sub(now_ms()));
-        let handle = mixdog_rt::ticker().register(at, move || {
-            if let Some(registry) = registry.upgrade() {
-                registry.expire_finished();
-            }
-        });
-        let mut armed = self.armed.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(earlier) = armed.replace(handle) {
-            let _ = earlier.cancel();
+        self.apply_expiry(Some(at_ms), 0);
+    }
+
+    fn publish(&self, batch: StripPublish) {
+        if !batch.threads.is_empty() {
+            self.threads.send_if_modified(|all| {
+                let mut modified = false;
+                for (thread, state) in &batch.threads {
+                    modified |= all.apply(thread, state, batch.generation);
+                }
+                modified
+            });
+        }
+        if let Some(host) = batch.host {
+            self.host.send_if_modified(|current| current.apply(host, batch.generation));
+        }
+        if let Some(expiry) = batch.schedule_expiry {
+            self.apply_expiry(expiry, batch.generation);
         }
     }
 }
@@ -116,15 +304,16 @@ impl TaskPublisher for StripPublisher {
 /// strip) and republishes whatever changed.
 pub struct ExecEvents {
     pub finished: mpsc::Receiver<Finished>,
-    pub thread_strips: watch::Receiver<HashMap<String, ShellJobsState>>,
-    pub host_strip: watch::Receiver<HostShellJobs>,
+    pub thread_strips: watch::Receiver<ThreadStrips>,
+    pub host_strip: watch::Receiver<HostStrip>,
     /// Drops a thread's snapshot from the strips, for a thread that no longer exists.
     pub forget_thread: ForgetThread,
-    /// Drops a thread's snapshot from the strips only if it is still empty.
-    pub(crate) prune_empty_thread: ForgetThread,
+    /// Drops a thread's snapshot from the strips only if it is still empty at or before `generation`.
+    pub(crate) prune_empty_thread: PruneEmptyThread,
 }
 
 pub type ForgetThread = Arc<dyn Fn(&str) + Send + Sync>;
+pub(crate) type PruneEmptyThread = Arc<dyn Fn(&str, u64) + Send + Sync>;
 
 type ForgetEntry = (Weak<ExecRuntime>, Weak<dyn Fn(&str) + Send + Sync>);
 
@@ -196,9 +385,9 @@ pub fn build_exec(
     hosts: ExecHosts,
 ) -> (Exec, ExecEvents) {
     let (finished_tx, finished) = mpsc::channel(FINISHED_CAPACITY);
-    let (threads, thread_strips) = watch::channel(HashMap::new());
-    let (host, host_strip) = watch::channel(HostShellJobs::default());
-    let publisher = Arc::new(StripPublisher { threads, host, registry: OnceLock::new(), armed: Mutex::new(None) });
+    let (threads, thread_strips) = watch::channel(ThreadStrips::default());
+    let (host, host_strip) = watch::channel(HostStrip::default());
+    let publisher = Arc::new(StripPublisher { threads, host, registry: OnceLock::new(), armed: Mutex::new(ArmedExpiry::default()) });
     let tasks = Arc::new(TaskRegistry::new(publisher.clone(), now_ms));
     let _ = publisher.registry.set(Arc::downgrade(&tasks));
     let wakes = WakeHub::new();
@@ -234,17 +423,12 @@ pub fn build_exec(
     let forget_thread: ForgetThread = {
         let publisher = publisher.clone();
         Arc::new(move |thread| {
-            publisher.threads.send_if_modified(|all| all.remove(thread).is_some());
+            publisher.forget_thread(thread);
         })
     };
     register_forget_thread(&runtime, &forget_thread);
-    let prune_empty_thread: ForgetThread = Arc::new(move |thread| {
-        publisher.threads.send_if_modified(|all| {
-            if all.get(thread).is_some_and(is_empty_strip) {
-                all.remove(thread);
-            }
-            false
-        });
+    let prune_empty_thread: PruneEmptyThread = Arc::new(move |thread, generation| {
+        publisher.prune_empty_thread(thread, generation);
     });
     (
         Exec { runtime, wakes, configured_shell, forget_thread: forget_thread.clone() },
@@ -432,18 +616,88 @@ mod forget_tests {
         assert!(Arc::ptr_eq(&resolved, &exec.forget_thread));
         let weak_forget = Arc::downgrade(&exec.forget_thread);
 
-        let (threads, thread_strips) = watch::channel(HashMap::new());
-        let (host, _host_strip) = watch::channel(HostShellJobs::default());
-        let publisher = Arc::new(StripPublisher { threads, host, registry: OnceLock::new(), armed: Mutex::new(None) });
+        let (threads, thread_strips) = watch::channel(ThreadStrips::default());
+        let (host, _host_strip) = watch::channel(HostStrip::default());
+        let publisher = Arc::new(StripPublisher { threads, host, registry: OnceLock::new(), armed: Mutex::new(ArmedExpiry::default()) });
         let non_empty = ShellJobsState { count: 1, ..Default::default() };
         publisher.thread_updated("t-drop", &non_empty);
         assert!(thread_strips.borrow().contains_key("t-drop"));
 
-        publisher.threads.send_if_modified(|all| all.remove("t-drop").is_some());
+        publisher.forget_thread("t-drop");
         assert!(!thread_strips.borrow().contains_key("t-drop"));
         drop(resolved);
         drop(events);
         drop(exec);
         assert!(weak_forget.upgrade().is_none(), "FORGET_BY_RUNTIME must not retain a strong reference after Exec and ExecEvents drop");
+    }
+
+    #[tokio::test]
+    async fn strip_publisher_ignores_older_generations_including_forget_and_prune() {
+        // An expiry the publisher arms is a task on the process's executors.
+        let _tokens = mixdog_rt::testing::tokens();
+        let (threads, thread_strips) = watch::channel(ThreadStrips::default());
+        let (host, host_strip) = watch::channel(HostStrip::default());
+        let publisher = Arc::new(StripPublisher { threads, host, registry: OnceLock::new(), armed: Mutex::new(ArmedExpiry::default()) });
+        let registry = Arc::new(TaskRegistry::new(publisher.clone(), now_ms));
+        let _ = publisher.registry.set(Arc::downgrade(&registry));
+
+        let running = ShellJobsState { count: 1, ..Default::default() };
+        let empty = ShellJobsState::default();
+        let host_one = HostShellJobs { count: 1, ..Default::default() };
+        let host_zero = HostShellJobs::default();
+
+        // Out-of-order thread, host, and expiry batches: generation 2 (empty) lands before generation 1 (running).
+        // The authoritative empty strip stays queued so an independently seeded session view receives it,
+        // while the delayed generation 1 is rejected; pruning after publish removes the entry and still blocks generation 1.
+        publisher.publish(StripPublish {
+            generation: 2,
+            threads: vec![("t1".into(), empty.clone())],
+            host: Some(host_zero.clone()),
+            schedule_expiry: Some(Some(now_ms() + 60_000)),
+        });
+        assert_eq!(thread_strips.borrow().get("t1"), Some(&empty), "authoritative empty must queue until published");
+        publisher.publish(StripPublish {
+            generation: 1,
+            threads: vec![("t1".into(), running.clone())],
+            host: Some(host_one.clone()),
+            schedule_expiry: Some(Some(now_ms() + 10_000)),
+        });
+        assert_eq!(thread_strips.borrow().get("t1"), Some(&empty), "older generation must not overwrite queued empty");
+        assert_eq!(host_strip.borrow().state(), &host_zero, "older generation must not overwrite host strip");
+        assert_eq!(publisher.armed.lock().unwrap().generation, 2, "older generation must not replace armed expiry");
+        publisher.prune_empty_thread("t1", 2);
+        assert!(!thread_strips.borrow().contains_key("t1"), "prune removes empty after publish");
+        publisher.publish(StripPublish { generation: 1, threads: vec![("t1".into(), running.clone())], host: None, schedule_expiry: None });
+        assert!(!thread_strips.borrow().contains_key("t1"), "older generation must not resurrect pruned t1");
+
+        // Different threads arriving out of order do not clobber each other.
+        publisher.publish(StripPublish { generation: 4, threads: vec![("t2".into(), running.clone())], host: None, schedule_expiry: None });
+        publisher.publish(StripPublish { generation: 3, threads: vec![("t1".into(), running.clone())], host: None, schedule_expiry: None });
+        assert_eq!(thread_strips.borrow().get("t1"), Some(&running));
+        assert_eq!(thread_strips.borrow().get("t2"), Some(&running));
+
+        // Prune at gen 5 removes empty t1 and blocks stale gen 4 from resurrecting it, while stale prune at gen 3 ignores gen 4 t2.
+        publisher.publish(StripPublish { generation: 5, threads: vec![("t1".into(), empty.clone())], host: None, schedule_expiry: None });
+        assert_eq!(thread_strips.borrow().get("t1"), Some(&empty));
+        publisher.prune_empty_thread("t1", 5);
+        assert!(!thread_strips.borrow().contains_key("t1"));
+        publisher.publish(StripPublish { generation: 4, threads: vec![("t1".into(), running.clone())], host: None, schedule_expiry: None });
+        assert!(!thread_strips.borrow().contains_key("t1"), "stale publish must not resurrect pruned thread");
+        publisher.prune_empty_thread("t2", 3);
+        assert_eq!(thread_strips.borrow().get("t2"), Some(&running), "older prune must not touch newer generation");
+
+        // Forget at gen 6 removes t2 and blocks stale gen 5, while older forget at gen 3 cannot drop newer gen 6 t1.
+        publisher.forget_thread_at("t2", 6);
+        assert!(!thread_strips.borrow().contains_key("t2"));
+        publisher.publish(StripPublish { generation: 5, threads: vec![("t2".into(), running.clone())], host: None, schedule_expiry: None });
+        assert!(!thread_strips.borrow().contains_key("t2"), "stale publish must not resurrect forgotten thread");
+
+        publisher.publish(StripPublish { generation: 6, threads: vec![("t1".into(), running.clone())], host: None, schedule_expiry: None });
+        publisher.forget_thread_at("t1", 5);
+        assert_eq!(thread_strips.borrow().get("t1"), Some(&running), "older forget must not drop newer thread state");
+
+        // Clean up armed ticker handle before returning.
+        publisher.apply_expiry(None, 7);
+        assert!(publisher.armed.lock().unwrap().handle.is_none());
     }
 }

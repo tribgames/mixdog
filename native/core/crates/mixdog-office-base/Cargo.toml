@@ -11,6 +11,7 @@ workspace = true
 serde_json = { workspace = true }
 sha2 = { workspace = true }
 uuid = { workspace = true, features = ["v4"] }
+mixdog-core-api = { workspace = true }
 mixdog-fsio = { workspace = true }
 mixdog-js = { workspace = true }
 mixdog-rt = { workspace = true }
@@ -31,3 +32,5 @@ mixdog-rt = { workspace = true, features = ["test-support", "virtual-clock"] }
 # whatever packages are selected (<build-tools>\unify-test-features.py).
 mixdog-fsio = { workspace = true, features = ["elide-syncs"] }
 mixdog-js = { workspace = true, features = ["prefilter-probe"] }
+mixdog-core-api = { workspace = true, features = ["mock"] }
+mixdog-image-egress = { workspace = true, features = ["test-support"] }

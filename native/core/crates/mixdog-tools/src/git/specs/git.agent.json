@@ -9,7 +9,7 @@
     "openWorldHint": true,
     "compressible": true
   },
-  "description": "Run Git here, never via shell. Array runs in order, stops on error; batch read-only calls. diff for known changes, status to discover (plain status→--short --branch); history only when needed. 120s timeout/cmd. git diff [-- <paths>] includes untracked. include_stage_ids:true then action:stage with diff_id/change_ids (rejects stale/cross-Project; returns per-file counts). Lead-managed worktrees: worktree_action:list, git worktree list, and git worktree add --detach (turn-scoped read-only snapshot) work; others refused.",
+  "description": "Run Git here, never via shell. Array runs in order, stops on error. diff for known changes, status to discover (plain status→--short --branch). 120s timeout/cmd. git diff [-- <paths>] includes untracked. Lead owns staging and commits. Lead-managed worktrees: worktree_action:list, git worktree list, and git worktree add --detach (turn-scoped read-only snapshot) work; others refused.",
   "inputSchema": {
     "type": "object",
     "properties": {
@@ -17,10 +17,9 @@
         "type": "string",
         "enum": [
           "command",
-          "stage",
           "worktree"
         ],
-        "description": "Default command. stage uses diff_id/change_ids; worktree uses worktree_action."
+        "description": "Default command. worktree uses worktree_action."
       },
       "command": {
         "anyOf": [
@@ -36,37 +35,13 @@
             "maxItems": 10
           }
         ],
-        "description": "git commands (no shell). '...' and \"...\" are literal (incl. $/backticks); embed quotes via '' or \"\"/\\\"; other \\ literal. No unquoted pipes/redirects/operators/$/backticks (use array for &&). Mutations allowed."
+        "description": "git commands (no shell). '...' and \"...\" are literal (incl. $/backticks); embed quotes via '' or \"\"/\\\"; other \\ literal. No unquoted pipes/redirects/operators/$/backticks (use array for &&)."
       },
       "output_limit": {
         "type": "integer",
         "minimum": 1,
         "maximum": 1000,
-        "description": "Body lines (staging IDs uncapped). Default 500 (log 100); also capped at 40k chars/cmd (60k/array). Cuts end with [output capped …]."
-      },
-      "include_stage_ids": {
-        "type": "boolean",
-        "description": "Include uncapped staging IDs for git diff [-- <paths>] only. Default false."
-      },
-      "diff_id": {
-        "type": "string",
-        "description": "stage: diff_id from git diff."
-      },
-      "change_ids": {
-        "anyOf": [
-          {
-            "type": "string"
-          },
-          {
-            "type": "array",
-            "items": {
-              "type": "string"
-            },
-            "minItems": 1,
-            "maxItems": 50
-          }
-        ],
-        "description": "stage: change ID(s) to stage, incl. new files."
+        "description": "Body lines. Default 500 (log 100); also capped at 40k chars/cmd (60k/array). Cuts end with [output capped …]."
       },
       "worktree_action": {
         "type": "string",

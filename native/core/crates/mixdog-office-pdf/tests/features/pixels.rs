@@ -70,6 +70,32 @@ fn at(image: &Image, x: f64, y: f64) -> [u8; 3] {
     [rgba[at], rgba[at + 1], rgba[at + 2]]
 }
 
+#[test]
+fn a_preview_render_writes_nothing_beside_the_users_pdf() {
+    use mixdog_office_pdf::preview::{PageRenderer, RasterPages};
+    let directory = std::env::temp_dir().join(format!("mixdog-office-pdf-preview-beside-{}", std::process::id()));
+    mixdog_testkit::create_dir_all(&directory);
+    let path = directory.join("price.pdf");
+    std::fs::write(&path, page_pdf("1 0 0 rg 20 30 40 20 re f")).expect("written");
+    // The user's own file under the name a page image beside the PDF would take.
+    let mine = directory.join("price-page-1.png");
+    std::fs::write(&mine, b"mine").expect("written");
+    let names = || {
+        let mut names: Vec<_> = std::fs::read_dir(&directory).expect("listed").map(|entry| entry.expect("entry").file_name()).collect();
+        names.sort();
+        names
+    };
+    let before = names();
+    let raster = RasterPages::new(mixdog_rt::testing::tokens(), Arc::new(Registry::new()), Arc::new(Noted(Mutex::new(Vec::new()))));
+    let runtime = tokio::runtime::Builder::new_current_thread().build().expect("runtime");
+    let pages = runtime.block_on(raster.render_pages(path, vec![1], 400, mixdog_rt::CancellationToken::new())).expect("rendered");
+    assert_eq!(pages.images.len(), 1);
+    assert!(!pages.images[0].data.is_empty(), "the page comes back in the reply");
+    assert_eq!(std::fs::read(&mine).expect("still there"), b"mine", "the user's file beside the PDF is left alone");
+    assert_eq!(names(), before, "nothing new lands beside the PDF");
+    mixdog_testkit::remove_dir_all(&directory);
+}
+
 const WHITE: [u8; 3] = [255, 255, 255];
 const RED: [u8; 3] = [255, 0, 0];
 const BLUE: [u8; 3] = [0, 0, 255];

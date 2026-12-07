@@ -227,6 +227,8 @@ pub struct SessionPromptInput<'a> {
     pub instruction_files_context: Option<&'a str>,
     /// `buildSkillManifest(surface.skills)`.
     pub skill_manifest: &'a str,
+    /// When an agent runs inside an isolated checkout copy, the copy's worktree root.
+    pub isolated_worktree_root: Option<&'a str>,
 }
 
 /// The prompt a new session starts with: the blocks (the `env` block is `sessionEnvironment`,
@@ -271,6 +273,15 @@ pub fn scratch_environment_line(session_id: &str, sources: &dyn PromptSources) -
         .map_or_else(String::new, |dir| format!("- Scratch: {dir} — this session's scratch directory; TEMP, TMP and TMPDIR in shell commands point here."))
 }
 
+/// Compact notice telling an isolated worker (or sub-agent confined to the same copy) its copy root,
+/// that paths in the brief map into it, what write/process boundaries are enforced vs. not
+/// OS-sandboxed, and that changes stay in the copy until Lead integrates.
+pub fn isolated_worker_notice(worktree_root: &str) -> String {
+    format!(
+        "You are running in an isolated checkout copy rooted at {worktree_root}; repository paths named in the brief (including absolute paths pointing at the Lead's checkout) map to the corresponding paths inside this copy. File-tool writes and process working directories outside this copy are refused, but arbitrary shell commands are not OS-sandboxed against absolute paths—never target the Lead's checkout path from shell commands. Nothing lands in the Lead's tree at turn end; Lead integrates this copy when work is done."
+    )
+}
+
 /// `buildShellEnvironmentContext`: the Cwd, shell, scratch, tools, git and listing facts.
 fn shell_environment_context(
     calls: ShellCalls<'_>,
@@ -290,18 +301,11 @@ fn shell_environment_context(
         Some(cwd) => sources.cwd_entries(cwd),
         None => calls.cwd.and(cwd_startup_entries).unwrap_or_default().to_owned(),
     };
-    [
-        cwd_line,
-        format!("- Shell: {shell}. Use {shell} syntax unless the user specifies otherwise."),
-        scratch_environment_line(session_id, sources),
-        sources.shell_tools_line(),
-        git,
-        entries,
-    ]
-    .into_iter()
-    .filter(|line| !line.is_empty())
-    .collect::<Vec<_>>()
-    .join("\n")
+    [cwd_line, format!("- Shell: {shell}; use its syntax."), scratch_environment_line(session_id, sources), sources.shell_tools_line(), git, entries]
+        .into_iter()
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// What `buildWorkspacePromptContext` reads of a session being re-rooted.
@@ -422,10 +426,20 @@ pub fn compose_session_prompt(input: &SessionPromptInput, paths: &PromptPaths, s
     let meta_context = if lead_only { build_lead_meta_content(&lead_paths, include_style) } else { String::new() };
     let locale = sources.system_locale();
     let language_context = if lead_only { build_lead_language_content(&lead_paths, include_style, &locale) } else { String::new() };
-    let shell_environment = match plan.shell {
+    let mut shell_environment = match plan.shell {
         Some(calls) => shell_environment_context(calls, input.cwd_startup_entries, input.owner_is_agent, input.session_id, sources),
         None => String::new(),
     };
+    if input.owner_is_agent
+        && let Some(root) = input.isolated_worktree_root.map(str::trim).filter(|root| !root.is_empty())
+    {
+        let notice = isolated_worker_notice(root);
+        if shell_environment.is_empty() {
+            shell_environment = notice;
+        } else {
+            shell_environment = format!("{shell_environment}\n\n{notice}");
+        }
+    }
     let environment_tail =
         [shell_environment.as_str(), language_context.as_str()].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(PART_SEPARATOR);
     let config_mode = plan.config_mode;
@@ -687,7 +701,7 @@ mod tests {
         };
         let prompt = compose(&input);
         let environment = "- Relative paths and shell commands resolve in the active Project shown by Session Cwd.\n\
-                           - Shell: Bash. Use Bash syntax unless the user specifies otherwise.\n\
+                           - Shell: Bash; use its syntax.\n\
                            - listing";
         assert_eq!(prompt.environment_tail, environment);
         assert_eq!(prompt.blocks.env.as_deref(), Some(environment));
@@ -719,5 +733,30 @@ mod tests {
         };
         let sections = compose(&input).sections;
         assert_eq!((sections.workflow.as_str(), sections.orchestration.as_str(), sections.orchestration_mode.as_str()), ("", "", ""));
+    }
+
+    #[test]
+    fn isolated_worker_prompt_includes_copy_root_and_leaves_non_isolated_unchanged() {
+        let shared = compose(&SessionPromptInput {
+            session_id: "w2",
+            owner_is_agent: true,
+            skip_agent_rules: true,
+            cwd: Some("/tmp/iso/w-1"),
+            isolated_worktree_root: None,
+            ..SessionPromptInput::default()
+        });
+        let isolated = compose(&SessionPromptInput {
+            session_id: "w1",
+            owner_is_agent: true,
+            skip_agent_rules: true,
+            cwd: Some("/tmp/iso/w-1"),
+            isolated_worktree_root: Some("/tmp/iso/w-1"),
+            ..SessionPromptInput::default()
+        });
+        let shared_env = shared.blocks.env.as_deref().unwrap_or_default();
+        let env = isolated.blocks.env.as_deref().expect("isolated worker must have env block");
+        let notice = isolated_worker_notice("/tmp/iso/w-1");
+        assert_eq!(env, format!("{shared_env}\n\n{notice}"));
+        assert!(isolated.environment_tail.contains("/tmp/iso/w-1"));
     }
 }

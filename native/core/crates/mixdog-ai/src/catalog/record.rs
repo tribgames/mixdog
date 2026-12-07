@@ -74,8 +74,8 @@ pub struct ModelRecord {
     /// Out of the picker; saved routes on it keep resolving.
     #[serde(default)]
     pub hidden: bool,
-    /// The effort the provider's own listing names as the model's default
-    /// (`defaultEffort`); the picker selects it when the route's ladder has it.
+    /// Upstream metadata reported by the provider's listing (`defaultEffort`);
+    /// not used to pick a route's reasoning level (the core defaults to `high`).
     #[serde(default)]
     pub default_effort: Option<String>,
     /// The kind of model the listing states (`chat`, `embedding`, …).

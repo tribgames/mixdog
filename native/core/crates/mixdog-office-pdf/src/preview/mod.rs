@@ -290,7 +290,8 @@ pub trait PageRenderer: Send + Sync {
     fn render_pages(&self, pdf: PathBuf, pages: Vec<u64>, max_width: u32, cancel: CancellationToken) -> BoxFuture<'_, Result<RawPages, PreviewError>>;
 }
 
-/// The page rasteriser of a process: [`render_pdf_pages`], whose images land beside their PDF as the cache directory expects.
+/// The page rasteriser of a process: [`render_pdf_pages`] with its images kept in memory. The PDF may be the user's own file,
+/// so nothing is written beside it; the page cache keeps its own copies.
 pub struct RasterPages {
     lanes: LaneTokens,
     registry: Arc<Registry>,
@@ -310,6 +311,7 @@ impl PageRenderer for RasterPages {
                 pages: Some(pages.iter().map(|page| *page as f64).collect()),
                 max_width: f64::from(max_width),
                 cancel: Some(cancel.clone()),
+                write_images: false,
                 ..RenderPagesOptions::default()
             };
             let rendered = render_pdf_pages(self.lanes, Arc::clone(&self.registry), Arc::clone(&self.note), &pdf, options)

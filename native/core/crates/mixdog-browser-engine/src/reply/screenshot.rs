@@ -13,8 +13,8 @@ use std::time::Instant;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use bytes::Bytes;
-use mixdog_app_protocol::v2::browser_engine::BrowserScreenshotScale;
-use mixdog_app_protocol::v2::browser_engine::HostBrowserScreenshotResult;
+use mixdog_app_protocol_host::v2::browser_engine::BrowserScreenshotScale;
+use mixdog_app_protocol_host::v2::browser_engine::HostBrowserScreenshotResult;
 
 use crate::port::BlobPort;
 use crate::port::FilePort;

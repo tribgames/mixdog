@@ -3,12 +3,15 @@
 use std::path::Path;
 use std::path::PathBuf;
 
+use mixdog_core_api::CallContext;
+use mixdog_core_api::CoreRequest;
 use mixdog_core_api::domain::mock::MockApprovalGate;
 use mixdog_core_api::domain::mock::MockProgress;
 use mixdog_core_api::domain::tool::SurfaceKind;
 use mixdog_core_api::domain::tool::ToolContext;
 use mixdog_core_api::domain::tool::ToolIo;
 use mixdog_core_api::domain::tool::ToolPart;
+use mixdog_core_api::ids::Method;
 use mixdog_core_api::ids::ThreadId;
 use serde_json::Value;
 use serde_json::json;
@@ -80,12 +83,19 @@ fn runtime() -> tokio::runtime::Builder {
 
 /// The core composed in `dir`, with the threads `lead` and `worker` stored in the folder `first`; `second` exists too.
 async fn composed_with_two_threads(dir: PathBuf) -> (ComposedCore, PathBuf, PathBuf) {
+    composed_with_two_threads_in(dir, false).await
+}
+
+async fn composed_with_two_threads_in(dir: PathBuf, seed_model: bool) -> (ComposedCore, PathBuf, PathBuf) {
     let (first, second) = (dir.join("first"), dir.join("second"));
     std::fs::create_dir_all(&first).unwrap();
     std::fs::create_dir_all(&second).unwrap();
     let data = dir.join("data");
     std::fs::create_dir_all(&data).unwrap();
     crate::compose_test_support::install(&data);
+    if seed_model {
+        crate::compose_test_support::seed_default_model(&data);
+    }
     let tokens = mixdog_rt::testing::tokens();
     let log = crate::daemon_log::DaemonLog::new(dir.join("daemon.log"), tokens.maintenance_io, mixdog_rt::CancellationToken::new());
     let config = tests::config_in(&data, &dir, log, mixdog_rt::CancellationToken::new());
@@ -141,6 +151,43 @@ fn the_session_tool_flags_a_thread_through_the_thread_settings_service() {
         let (core, _first, second) = composed_with_two_threads(dir).await;
         stage("the flag", session(&core, "lead", SurfaceKind::Lead, &second, json!({ "action": "favorite", "value": true }))).await.expect("favorite");
         assert!(stage("the stored header", header(&core, "lead")).await.contains_key("favoriteAt"), "the flag is stored");
+        stop(&core).await;
+    });
+}
+
+#[test]
+#[ignore = "integration: composes the real core, which needs a bundled Postgres runtime (MIXDOG_PG_RUNTIME); no network"]
+fn the_session_tool_requests_a_worktree_through_the_workspace_service() {
+    crate::compose_test_support::in_child(module_path!(), "the_session_tool_requests_a_worktree_through_the_workspace_service", runtime(), |dir| async move {
+        let (core, first, second) = composed_with_two_threads_in(dir, true).await;
+        let register = core.domain_for("project/create").expect("the workspace service handles project/create").call(CoreRequest {
+            method: Method("project/create"),
+            params: json!({ "path": second.to_string_lossy() }),
+            op: None,
+            ctx: CallContext::internal("test"),
+        });
+        stage("register the project", register).await.expect("project/create");
+        let create = session(
+            &core,
+            "lead",
+            SurfaceKind::Lead,
+            &first,
+            json!({
+                "action": "create",
+                "project": second.to_string_lossy(),
+                "brief": "Inspect the project.",
+                "worktree": { "mode": "worktree" },
+            }),
+        );
+        let refused = stage("the refused worktree create", create).await.expect_err("a non-repository Project cannot host a worktree");
+        assert!(
+            refused.starts_with("session: WORKTREE_UNSUPPORTED_REPO:"),
+            "create must reach the workspace service and report WORKTREE_UNSUPPORTED_REPO: {refused}"
+        );
+        assert!(!refused.contains("could not be deleted"), "the empty task session was dropped cleanly: {refused}");
+        let left: Vec<String> =
+            core.real.directory.loaded_ids().into_iter().map(|id| id.as_str().to_owned()).filter(|id| id != "lead" && id != "worker").collect();
+        assert!(left.is_empty(), "the dropped task session is no longer hosted: {left:?}");
         stop(&core).await;
     });
 }

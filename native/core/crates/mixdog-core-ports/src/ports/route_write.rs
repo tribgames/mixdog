@@ -105,9 +105,25 @@ impl RouteWriter for LiveRouteWriter {
             return Ok(None);
         }
         let live_provider = self.cell.route(thread).get("provider").and_then(Value::as_str).unwrap_or("").to_owned();
+        let rejected = self.facts.effort_rejection(&provider, &model);
+        let refresh_meta = match self.facts.effort_meta(&provider, &model) {
+            Some(ref anthropic_row) => {
+                let mut combined = meta.as_object().cloned().unwrap_or_default();
+                if let Some(obj) = anthropic_row.as_object() {
+                    for key in ["reasoningLevels", "customReasoning", "manualThinking"] {
+                        if let Some(val) = obj.get(key) {
+                            combined.insert(key.to_owned(), val.clone());
+                        }
+                    }
+                    combined.shift_remove("reasoningOptions");
+                }
+                Value::Object(combined)
+            }
+            None => meta.clone(),
+        };
         let fast = |provider: &str, meta: &Value, effort: Option<&str>, params: &Value| self.facts.fast_capable(provider, meta, effort, params);
         let windows = |provider: &str, model: &str| self.facts.window_meta(provider, model, &meta);
-        let route = refresh_route_fields(&config, &target, Some(&meta), &live_provider, &fast, &windows);
+        let route = refresh_route_fields(&config, &target, Some(&refresh_meta), &live_provider, rejected.as_ref(), &fast, &windows);
         self.cell.set_route_state(thread, route.clone());
         Ok(Some(route))
     }

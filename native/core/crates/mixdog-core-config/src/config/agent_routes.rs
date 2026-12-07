@@ -33,7 +33,12 @@ const BOTS_DIR: &str = "bots";
 /// it names. `None` for a value that is neither.
 pub fn route_of(agent: &Map<String, Value>, candidate: &Value) -> Option<Value> {
     let effective = crate::workflow::presets::effective(agent);
-    crate::workflow::presets::route_of_candidate(&effective.config, candidate).ok().flatten()
+    let mut route = crate::workflow::presets::route_of_candidate(&effective.config, candidate).ok().flatten()?;
+    if let Some(map) = route.as_object_mut() {
+        let legacy_switch_on = mixdog_ai::service::admin_route::config_default_auto_effort(agent);
+        crate::workflow::presets::resolve_route_map_effort_auto(map, legacy_switch_on);
+    }
+    Some(route)
 }
 const MIGRATION_MANIFEST: &str = "migration.json";
 const MIGRATION_VERSION: i64 = 1;
@@ -332,10 +337,11 @@ fn with_disabled(agent: &mut Map<String, Value>, key: &str, disabled: bool) {
 /// effective roster (what Node's tests and recordings build configs from): the roster stored as the
 /// delta (`withStoredDisabledAgents`), under the current marker. For tests that open such a config as a file.
 pub fn stored_file_of(agent: &Value) -> Value {
-    let Some(map) = agent.as_object() else { return json!({ "defaultsVersion": 2, "agent": agent }) };
+    let version = super::separation::DEFAULTS_VERSION_INT;
+    let Some(map) = agent.as_object() else { return json!({ "defaultsVersion": version, "agent": agent }) };
     let mut stored = map.clone();
     store_roster(&mut stored, &id_list(map.get("disabledAgents")));
-    json!({ "defaultsVersion": 2, "agent": stored })
+    json!({ "defaultsVersion": version, "agent": stored })
 }
 
 /// `separateDisabledAgents`: the full list of a file from before the separation is read against the

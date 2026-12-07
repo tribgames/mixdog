@@ -47,13 +47,13 @@ use crate::worktree::manager::Worktrees;
 const IDENTITY_PATH: &str = ".mixdog/project.id";
 const RECOVERY_REF_PREFIX: &str = "refs/mixdog/carry/";
 /// Untracked files beyond these limits are refused rather than snapshotted.
-const UNTRACKED_MAX_BYTES: u64 = 256 * 1024 * 1024;
-const UNTRACKED_MAX_FILES: usize = 10_000;
+pub(crate) const UNTRACKED_MAX_BYTES: u64 = 256 * 1024 * 1024;
+pub(crate) const UNTRACKED_MAX_FILES: usize = 10_000;
 const CHECK_ATTR_CHUNK: usize = 200;
 /// `CE_INTENT_TO_ADD` in an index entry's flags (`git add -N`).
 const INTENT_TO_ADD_FLAG: u64 = 0x2000_0000;
 /// Recovery commits are Mixdog's own, independent of the user's identity config.
-const COMMIT_ENV: [(&str, &str); 4] =
+pub(crate) const COMMIT_ENV: [(&str, &str); 4] =
     [("GIT_AUTHOR_NAME", "Mixdog"), ("GIT_AUTHOR_EMAIL", "mixdog@localhost"), ("GIT_COMMITTER_NAME", "Mixdog"), ("GIT_COMMITTER_EMAIL", "mixdog@localhost")];
 
 pub(crate) fn identity_path(project_subdir: &str) -> String {
@@ -188,7 +188,7 @@ impl Worktrees {
         self.scm().git.text(cancel, cwd, args, options).await
     }
 
-    async fn inspect_checkout(&self, top: &Path, subdir: &str, cancel: &CancellationToken) -> Result<Checkout, ScmFailure> {
+    pub(crate) async fn inspect_checkout(&self, top: &Path, subdir: &str, cancel: &CancellationToken) -> Result<Checkout, ScmFailure> {
         let status = self.gtext(top, &["status", "--porcelain=v2", "-z", "--untracked-files=all"], &RunOptions::read(), cancel).await?;
         let identity = identity_path(subdir);
         let all = parse_status_v2(&status);
@@ -249,6 +249,17 @@ impl Worktrees {
     /// `WORKTREE_DIRTY` (with a `reason`) when the checkout's changes cannot be carried
     /// faithfully. Resolves the status read the checks were made on.
     async fn check_carryable(&self, top: &Path, subdir: &str, cancel: &CancellationToken) -> Result<Checkout, ScmFailure> {
+        self.check_carryable_with_limits(top, subdir, UNTRACKED_MAX_FILES, UNTRACKED_MAX_BYTES, cancel).await
+    }
+
+    pub(crate) async fn check_carryable_with_limits(
+        &self,
+        top: &Path,
+        subdir: &str,
+        max_files: usize,
+        max_bytes: u64,
+        cancel: &CancellationToken,
+    ) -> Result<Checkout, ScmFailure> {
         let identity = self.scm().open(top, cancel).await?.identity;
         let hidden = self.hidden_index_entries(top, cancel).await?;
         let checkout = self.inspect_checkout(top, subdir, cancel).await?;
@@ -291,7 +302,7 @@ impl Worktrees {
             detail.paths = preview(&nested);
             return Err(detail.failure());
         }
-        self.assert_untracked_fit(top, &checkout.untracked, cancel).await?;
+        self.assert_untracked_fit(top, &checkout.untracked, max_files, max_bytes, cancel).await?;
         let filtered = self.filtered_paths(top, &checkout.files, cancel).await?;
         if !filtered.is_empty() {
             let mut detail = refusal("filtered-paths", "Changed files use a git filter (such as Git LFS), which a carry cannot reproduce exactly.");
@@ -301,14 +312,21 @@ impl Worktrees {
         Ok(checkout)
     }
 
-    async fn assert_untracked_fit(&self, top: &Path, untracked: &[String], cancel: &CancellationToken) -> Result<(), ScmFailure> {
-        if untracked.len() > UNTRACKED_MAX_FILES {
+    async fn assert_untracked_fit(
+        &self,
+        top: &Path,
+        untracked: &[String],
+        max_files: usize,
+        max_bytes: u64,
+        cancel: &CancellationToken,
+    ) -> Result<(), ScmFailure> {
+        if untracked.len() > max_files {
             let mut detail = refusal(
                 "too-large",
-                &format!("The project folder has {} untracked files (limit {UNTRACKED_MAX_FILES}); add generated output to .gitignore first.", untracked.len()),
+                &format!("The project folder has {} untracked files (limit {max_files}); add generated output to .gitignore first.", untracked.len()),
             );
             detail.files = Some(DirtyFiles::Count(untracked.len() as u64));
-            detail.max_files = Some(UNTRACKED_MAX_FILES as u64);
+            detail.max_files = Some(max_files as u64);
             return Err(detail.failure());
         }
         let (root, untracked) = (top.to_path_buf(), untracked.to_vec());
@@ -316,7 +334,7 @@ impl Worktrees {
             let mut bytes = 0u64;
             for rel in &untracked {
                 bytes += std::fs::symlink_metadata(rel.split('/').fold(root.clone(), |p, s| p.join(s))).map_or(0, |m| m.len());
-                if bytes > UNTRACKED_MAX_BYTES {
+                if bytes > max_bytes {
                     return true;
                 }
             }
@@ -327,11 +345,12 @@ impl Worktrees {
             let mut detail = refusal(
                 "too-large",
                 &format!(
-                    "The project folder's untracked files exceed {} MB; add large or generated files to .gitignore first.",
-                    UNTRACKED_MAX_BYTES / 1_048_576
+                    "The project folder's untracked files exceed {} bytes ({} MB); add large or generated files to .gitignore first.",
+                    max_bytes,
+                    max_bytes.div_ceil(1_048_576)
                 ),
             );
-            detail.max_bytes = Some(UNTRACKED_MAX_BYTES);
+            detail.max_bytes = Some(max_bytes);
             return Err(detail.failure());
         }
         Ok(())
@@ -350,7 +369,7 @@ impl Worktrees {
     /// `{head, index, tree}` of the checkout at `cwd`, read through temporary copies of its
     /// index: the live index is copied once, and two duplicates of that capture (one stays as
     /// staged, one takes `add --all`) are what git works on side by side.
-    async fn checkout_snapshot(&self, cwd: &Path, identity: Option<&str>, cancel: &CancellationToken) -> Result<Snap, ScmFailure> {
+    pub(crate) async fn checkout_snapshot(&self, cwd: &Path, identity: Option<&str>, cancel: &CancellationToken) -> Result<Snap, ScmFailure> {
         let paths = self.gtext(cwd, &["rev-parse", "--path-format=absolute", "HEAD^{commit}", "--git-path", "index"], &RunOptions::default(), cancel).await?;
         let mut lines = paths.lines().map(str::trim);
         let head = lines.next().unwrap_or("").to_owned();
@@ -422,7 +441,7 @@ impl Worktrees {
     }
 
     /// Makes the checkout at `cwd` (index and files) exactly `snap`; HEAD stays.
-    async fn write_snapshot(&self, cwd: &Path, snap: &Snap, reset: bool, cancel: &CancellationToken) -> Result<(), ScmFailure> {
+    pub(crate) async fn write_snapshot(&self, cwd: &Path, snap: &Snap, reset: bool, cancel: &CancellationToken) -> Result<(), ScmFailure> {
         let plain = RunOptions::default();
         if reset {
             self.gtext(cwd, &["read-tree", "--reset", "-u", &snap.tree], &plain, cancel).await?;

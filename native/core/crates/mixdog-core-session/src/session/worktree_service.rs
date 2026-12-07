@@ -51,6 +51,7 @@ pub struct ThreadScmService {
     workspaces: SessionWorkspaces,
     review: Arc<dyn TurnReviewApi>,
     ops: OpScopes,
+    directory: Option<Arc<crate::session::SessionDirectory>>,
 }
 
 /// A failure as the 1.4.5 daemon threw it: a plain `Error` or `TypeError` answers its sentence
@@ -68,8 +69,16 @@ pub(crate) fn scm_error(failure: ScmFailure) -> CoreError {
     }
 }
 
-fn review_error(error: ReviewError) -> CoreError {
-    failed(TURN_REVIEW_DOMAIN, error.message)
+pub(crate) fn review_error(error: ReviewError) -> CoreError {
+    match error.code {
+        Some(cause) => CoreError::DomainError {
+            domain: TURN_REVIEW_DOMAIN.into(),
+            code: Some(cause.as_str().into()),
+            message: Some(error.message.into()),
+            detail: Some(Box::new(mixdog_protocol::DomainErrorDetail::TurnReviewRefused { cause, path: error.path })),
+        },
+        None => failed(TURN_REVIEW_DOMAIN, error.message),
+    }
 }
 
 fn thread_of(id: Option<ThreadId>) -> Result<ThreadId, CoreError> {
@@ -247,13 +256,18 @@ impl ThreadScmService {
                 let bound = done.get("pending") == Some(&JsonValue::Bool(false)) && done.pointer("/workspace/worktreeId").is_some_and(JsonValue::is_string);
                 if bound { Ok(()) } else { Err(not_entered()) }
             }
-            Err(failure) if flag(draft, "fromDefault") && matches!(&failure, ScmFailure::Coded { code, .. } if *code == "WORKTREE_UNSUPPORTED_REPO") => Ok(()),
+            Err(failure) if flag(draft, "fromDefault") && errors::is_unsupported_repo_fallback(failure.code(), failure.detail()) => Ok(()),
             Err(failure) => Err(scm_error(failure)),
         }
     }
 
     pub fn new(workspaces: SessionWorkspaces, review: Arc<dyn TurnReviewApi>, ops: OpScopes) -> Self {
-        Self { workspaces, review, ops }
+        Self { workspaces, review, ops, directory: None }
+    }
+
+    pub fn with_directory(mut self, directory: Arc<crate::session::SessionDirectory>) -> Self {
+        self.directory = Some(directory);
+        self
     }
 
     /// The workspace as it is now, the answer of a duplicate whose result was not kept.
@@ -317,8 +331,20 @@ impl ThreadScmService {
                 self.review.revert_turn_changes(session, &checkpoint_id, file, revision as f64).await
             } else {
                 self.review.reapply_turn_changes(session, &checkpoint_id, file, revision as f64).await
-            };
-            reply.map(JsonValue::Object).map_err(review_error)
+            }
+            .map_err(review_error)?;
+            if let Some(directory) = &self.directory {
+                match crate::session::turn_snapshot::turn_changes_outcome_from_reply(&reply) {
+                    crate::session::turn_snapshot::TurnChangesOutcome::Ready(changes) => {
+                        directory.update_turn_end_changes(&thread, checkpoint_id.clone(), changes).await;
+                    }
+                    crate::session::turn_snapshot::TurnChangesOutcome::Missing => {
+                        directory.update_turn_end_changes(&thread, checkpoint_id.clone(), None).await;
+                    }
+                    crate::session::turn_snapshot::TurnChangesOutcome::Unchanged => {}
+                }
+            }
+            Ok(JsonValue::Object(reply))
         };
         // The record as it reads now: a duplicate's answer when the reply was too large to keep.
         let reproduce = || async {

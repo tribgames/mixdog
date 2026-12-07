@@ -44,6 +44,7 @@ use std::sync::PoisonError;
 use std::time::Duration;
 
 use crate::ident::StatVersion;
+use crate::ident::handle_path;
 use crate::ident::names_equal;
 use crate::ident::stat_version;
 use crate::ident::stat_with_version;
@@ -77,6 +78,8 @@ use mixdog_core_api::domain::fs::ReadRange;
 use mixdog_core_api::domain::fs::SearchClass;
 use mixdog_core_api::domain::fs::SearchMatch;
 use mixdog_core_api::domain::fs::SearchRequest;
+use mixdog_core_api::domain::fs::VersionedReader;
+use mixdog_core_api::domain::fs::WalkEntry;
 use mixdog_core_api::domain::fs::WalkRequest;
 use mixdog_core_api::domain::fs::WritePrecondition;
 use mixdog_core_api::domain::fs::WriteRequest;
@@ -115,8 +118,25 @@ pub struct LocalFileService {
 pub trait Searches: Send + Sync {
     /// [`FileService::walk`].
     fn walk(&self, request: WalkRequest) -> Box<dyn EventSource<Result<DirEntry, FsError>>>;
+    /// [`FileService::walk_stamped`].
+    fn walk_stamped(&self, request: WalkRequest) -> Box<dyn EventSource<Result<WalkEntry, FsError>>> {
+        Box::new(UnstampedSearchWalk(self.walk(request)))
+    }
     /// [`FileService::search_text`], or [`FileService::search_summary`] when `summary`.
     fn search(&self, request: SearchRequest, summary: bool) -> Box<dyn EventSource<Result<SearchMatch, FsError>>>;
+}
+
+struct UnstampedSearchWalk(Box<dyn EventSource<Result<DirEntry, FsError>>>);
+
+#[async_trait]
+impl EventSource<Result<WalkEntry, FsError>> for UnstampedSearchWalk {
+    async fn next(&mut self) -> Option<Result<WalkEntry, FsError>> {
+        self.0.next().await.map(|item| item.map(|DirEntry { path, kind }| WalkEntry { path, kind, modified: None }))
+    }
+
+    async fn close(&mut self) {
+        self.0.close().await;
+    }
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -146,6 +166,10 @@ struct InProcess;
 impl Searches for InProcess {
     fn walk(&self, request: WalkRequest) -> Box<dyn EventSource<Result<DirEntry, FsError>>> {
         Box::new(walk_stream(&request))
+    }
+
+    fn walk_stamped(&self, request: WalkRequest) -> Box<dyn EventSource<Result<WalkEntry, FsError>>> {
+        Box::new(walk_stamped_stream(&request))
     }
 
     fn search(&self, request: SearchRequest, summary: bool) -> Box<dyn EventSource<Result<SearchMatch, FsError>>> {
@@ -561,6 +585,48 @@ mod publish_barrier {
                     *slot = Some(hook);
                 }
             });
+        }
+    }
+}
+
+/// Test sleeper for [`publish_temp`]'s rename backoff loop: records delays instead of sleeping.
+#[cfg(test)]
+mod publish_sleep {
+    use std::cell::RefCell;
+    use std::time::Duration;
+
+    type Hook = Box<dyn FnMut(Duration)>;
+
+    thread_local! {
+        static HOOK: RefCell<Option<Hook>> = RefCell::new(None);
+    }
+
+    pub(super) fn set(hook: impl FnMut(Duration) + 'static) -> Guard {
+        HOOK.with(|slot| *slot.borrow_mut() = Some(Box::new(hook)));
+        Guard
+    }
+
+    pub(super) struct Guard;
+
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            HOOK.with(|slot| *slot.borrow_mut() = None);
+        }
+    }
+
+    pub(super) fn sleep(delay: Duration) -> bool {
+        let taken = HOOK.with(|slot| slot.borrow_mut().take());
+        if let Some(mut hook) = taken {
+            hook(delay);
+            HOOK.with(|slot| {
+                let mut slot = slot.borrow_mut();
+                if slot.is_none() {
+                    *slot = Some(hook);
+                }
+            });
+            true
+        } else {
+            false
         }
     }
 }
@@ -1139,6 +1205,12 @@ impl Weigh for SearchMatch {
 }
 
 impl Weigh for DirEntry {
+    fn weight(&self) -> usize {
+        self.path.as_path().as_os_str().len()
+    }
+}
+
+impl Weigh for WalkEntry {
     fn weight(&self) -> usize {
         self.path.as_path().as_os_str().len()
     }
@@ -2672,11 +2744,24 @@ mod tests {
         let target = dir.path().join("occupied");
         fs::create_dir(&target).unwrap();
         fs::write(target.join("inner"), b"x").unwrap();
+        let sleeps = Arc::new(Mutex::new(Vec::new()));
+        let recorded = sleeps.clone();
+        let _sleeper = publish_sleep::set(move |delay| recorded.lock().unwrap().push(delay));
         let error = atomic_write(&target, b"x", &Expect::Nothing, None).unwrap_err();
         let Some(FsStep::Rename { from, to }) = &error.step else { panic!("{error:?}") };
         assert_eq!(to.as_path(), target);
         assert!(tmp_suffix_is_eight_hex(&from.as_path().file_name().unwrap().to_string_lossy(), "occupied"));
         assert!(!from.as_path().exists(), "the temp file is removed");
+        let sleeps = sleeps.lock().unwrap();
+        #[cfg(windows)]
+        {
+            assert_eq!(sleeps.len(), RENAME_BACKOFFS_MS.len());
+            for (got, base) in sleeps.iter().zip(RENAME_BACKOFFS_MS) {
+                assert!((base..base + 40).contains(&(got.as_millis() as u64)), "{got:?} for base {base} ms");
+            }
+        }
+        #[cfg(not(windows))]
+        assert!(sleeps.is_empty());
     }
     /// A replaced file keeps its Hidden and System attributes, as the patch engine's writes keep them.
     #[cfg(windows)]
@@ -3532,35 +3617,35 @@ mod tests {
         assert!(matches!(alone.last(), Some(Err(FsError { kind: FsErrorKind::TimedOut, .. }))), "{:?}", alone.last());
     }
 
-    /// A file whose every read waits 20 ms.
-    struct Slow(File);
-
-    impl Read for Slow {
-        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-            std::thread::sleep(Duration::from_millis(20));
-            self.0.read(buf)
-        }
-    }
-
     /// A parallel search stops at once on close: its readers end with it and give their places back.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_parallel_search_stops_on_close_and_its_readers_give_their_places_back() {
         let (_dir, root) = root();
         numbered(&root, 400);
         let producers = Arc::new(Producers::new(scheduler(4, NODE_QUEUE, CLOSE_GRACE)));
-        let first = first_parallel();
-        let slow: SharedOpener = Arc::new(move |path: &Path| {
-            let file = File::open(path)?;
-            let late = path.file_name().unwrap().to_string_lossy().into_owned() >= first;
-            Ok(if late { Box::new(Slow(file)) as Box<dyn Read + Send> } else { Box::new(file) })
-        });
-        let mut stream = searched(&producers, &needle_request(&root, None), false, slow, true);
+        let gate = Arc::new(Gate::default());
+        let hold_from = format!("f{:03}.txt", PARALLEL_AFTER + 8);
+        let mut stream = searched(&producers, &needle_request(&root, None), false, gated(gate.clone(), hold_from, as_is()), true);
         for i in 0..PARALLEL_AFTER + 8 {
             assert_eq!(within("an item", stream.next()).await.unwrap().unwrap().text, format!("needle {i}"));
         }
+        reached("three readers at their gate", || gate.came() == 3).await;
         assert_eq!(producers.readers_started.load(Ordering::SeqCst), 3, "total 4: the search and three readers");
         let started = Instant::now();
-        stream.close().await;
+        let mut closing = Box::pin(stream.close());
+        tokio::select! {
+            biased;
+            () = &mut closing => panic!("close returned while three readers were still blocked at their gate"),
+            () = until(&producers, "close halted the search", |c| c.abandoned == 1) => {}
+        }
+        tokio::task::yield_now().await;
+        tokio::select! {
+            biased;
+            () = &mut closing => panic!("close returned before its blocked readers were released"),
+            () = std::future::ready(()) => {}
+        }
+        gate.let_through(3);
+        within("close once its readers are released", closing).await;
         assert!(started.elapsed() < CLOSE_GRACE, "{:?}", started.elapsed());
         assert_eq!(producers.counts(), ProducerCounts::default(), "close returns once its readers have ended");
         assert_eq!(producers.lock().readers, 0, "its readers gave their places back");
@@ -3615,25 +3700,25 @@ mod tests {
         let (_dir, root) = root();
         numbered(&root, 200);
         let producers = Arc::new(Producers::new(scheduler(2, NODE_QUEUE, CLOSE_GRACE)));
-        let first = first_parallel();
-        let slow: SharedOpener = Arc::new(move |path: &Path| {
-            let file = File::open(path)?;
-            let late = path.file_name().unwrap().to_string_lossy().into_owned() >= first;
-            Ok(if late { Box::new(Slow(file)) as Box<dyn Read + Send> } else { Box::new(file) })
-        });
-        let mut running = searched(&producers, &needle_request(&root, None), false, slow, true);
+        let gate = Arc::new(Gate::default());
+        let hold_from = format!("f{:03}.txt", PARALLEL_AFTER + 4);
+        let mut running = searched(&producers, &needle_request(&root, None), false, gated(gate.clone(), hold_from, as_is()), true);
         for i in 0..PARALLEL_AFTER + 4 {
             assert_eq!(within("an item", running.next()).await.unwrap().unwrap().text, format!("needle {i}"));
         }
+        reached("the reader at its gate", || gate.came() == 1).await;
         assert_eq!(producers.readers_started.load(Ordering::SeqCst), 1, "total 2: the search and its one reader");
         let (_other, other) = self::root();
         fs::write(other.join("a.txt").as_path(), "needle\n").unwrap();
         let (listing, open) = one_file(other.join("a.txt").as_path());
         let arriving = search_over(&producers, &needle_request(&other, None), listing, open);
+        until(&producers, "the arriving search waits", |c| c.waiting == 1 && c.live == 1).await;
+        gate.let_through(1);
         let arrived = within("the arriving search's answer", drained(arriving)).await;
         assert_eq!(arrived.len(), 1);
         assert_eq!(arrived[0].as_ref().unwrap().text, "needle");
         until(&producers, "the arriving search's end, the first still running", |c| c.live == 1).await;
+        gate.let_through(usize::MAX / 2);
         let rest: Vec<String> = drained(running).await.into_iter().map(|item| item.unwrap().text).collect();
         assert_eq!(rest, (PARALLEL_AFTER + 4..200).map(|i| format!("needle {i}")).collect::<Vec<_>>());
         assert!(producers.readers_started.load(Ordering::SeqCst) > 1, "a reader started again once none waited");
@@ -4898,7 +4983,7 @@ mod tests {
         let origin = Origin::new(None, root.as_path(), "file inventory");
         let walk = walking(&listing_request(&root, prune), gate()).unwrap();
         locked(&walk.volumes).table = table();
-        let mut walk = streamed(&producers, Box::new(walk), Deadline::default(), origin, false);
+        let mut walk: Streamed<DirEntry> = streamed(&producers, Box::new(walk), Deadline::default(), origin, false);
         let mut listed = Vec::new();
         while let Some(entry) = within("the listing's entries", walk.next()).await {
             listed.push(entry.unwrap().path.as_path().to_path_buf());
@@ -5031,7 +5116,7 @@ mod tests {
         assert!(saturated(within("a fuzzy search past 9 waiting", one_file(SearchClass::Fuzzy).next()).await));
         let walking = walking(&listing_request(&root, Vec::new()), Box::new(tree::RealDirs)).unwrap();
         let origin = Origin::new(None, root.as_path(), "file inventory");
-        let mut walk = streamed(&producers, Box::new(walking), Deadline::default(), origin, false);
+        let mut walk: Streamed<DirEntry> = streamed(&producers, Box::new(walking), Deadline::default(), origin, false);
         assert_eq!(producers.counts().waiting, QUEUE, "a walk Node does not queue runs at once");
         let mut walked = Vec::new();
         while let Some(entry) = within("the walk's entries", walk.next()).await {
@@ -5109,7 +5194,7 @@ mod tests {
                 let producers = Arc::new(Producers::new(scheduler(total, NODE_QUEUE, CLOSE_GRACE)));
                 let walk = walking(&listing_request(&root, Vec::new()), Box::new(tree::RealDirs)).unwrap();
                 let origin = Origin::new(None, root.as_path(), "file inventory");
-                let mut stream = streamed(&producers, Box::new(walk), Deadline::default(), origin, false);
+                let mut stream: Streamed<DirEntry> = streamed(&producers, Box::new(walk), Deadline::default(), origin, false);
                 let mut entries = Vec::new();
                 while let Some(entry) = within("the walk's entries", stream.next()).await {
                     entries.push(entry.unwrap());
@@ -5144,7 +5229,7 @@ mod tests {
         let request = WalkRequest { include_hidden: true, respect_ignore: false, ..listing_request(&root, Vec::new()) };
         let walk = walking(&request, Box::new(Reads(reads.clone()))).unwrap();
         let origin = Origin::new(None, root.as_path(), "file inventory");
-        let mut stream = streamed(&producers, Box::new(walk), Deadline::default(), origin, false);
+        let mut stream: Streamed<DirEntry> = streamed(&producers, Box::new(walk), Deadline::default(), origin, false);
         within("the first entry", stream.next()).await.unwrap().unwrap();
         let started = Instant::now();
         stream.close().await;
@@ -5371,7 +5456,14 @@ fn publish_temp(target: &Path, tmp: &Path, expect: &Expect, cancel: Option<&Canc
                 let transient = cfg!(windows) && (e.kind() == io::ErrorKind::PermissionDenied || e.raw_os_error() == Some(SHARING_VIOLATION));
                 if transient && attempt + 1 < attempts {
                     let jitter = u64::from(uuid::Uuid::new_v4().as_bytes()[0]) % 40;
-                    std::thread::sleep(Duration::from_millis(backoff.expect("a retried attempt has a backoff") + jitter));
+                    let delay = Duration::from_millis(backoff.expect("a retried attempt has a backoff") + jitter);
+                    #[cfg(test)]
+                    let slept = publish_sleep::sleep(delay);
+                    #[cfg(not(test))]
+                    let slept = false;
+                    if !slept {
+                        std::thread::sleep(delay);
+                    }
                     continue;
                 }
                 let _ = fs::remove_file(tmp);
@@ -5446,6 +5538,18 @@ impl FileService for LocalFileService {
                 return Err(FsError::new(FsErrorKind::OutcomeUnknown, Some(path)));
             }
             Ok((stat_from_version(&meta, &before), bytes))
+        })
+        .await?
+    }
+
+    #[allow(clippy::result_large_err, reason = "preserve the canonical FileService FsError payload and public error contract")]
+    async fn open_read_versioned(&self, lane: InteractiveIo, path: AbsPath, allow_symlink: bool) -> Result<Option<Box<dyn VersionedReader>>, FsError> {
+        on_read(lane, move || {
+            let p = path.as_path();
+            let (file, meta, version) = open_read_nofollow_or_link(p, allow_symlink)?;
+            let opened_path = handle_path(&file).ok();
+            let stat = stat_from_version(&meta, &version);
+            Ok(Some(Box::new(LocalVersionedReader { path, file: Arc::new(Mutex::new(file)), stat, version, opened_path }) as Box<dyn VersionedReader>))
         })
         .await?
     }
@@ -5557,6 +5661,10 @@ impl FileService for LocalFileService {
         self.searches.walk(request)
     }
 
+    fn walk_stamped(&self, _lane: MaintenanceIo, request: WalkRequest) -> Box<dyn EventSource<Result<WalkEntry, FsError>>> {
+        self.searches.walk_stamped(request)
+    }
+
     /// Run by the service's [`Searches`] ([`search_stream`]).
     fn search_text(&self, _lane: MaintenanceIo, request: SearchRequest) -> Box<dyn EventSource<Result<SearchMatch, FsError>>> {
         self.searches.search(request, false)
@@ -5566,6 +5674,129 @@ impl FileService for LocalFileService {
         self.searches.search(request, true)
     }
 }
+struct LocalVersionedReader {
+    path: AbsPath,
+    file: Arc<Mutex<File>>,
+    stat: FileStat,
+    version: StatVersion,
+    opened_path: Option<PathBuf>,
+}
+
+#[async_trait]
+impl VersionedReader for LocalVersionedReader {
+    fn opened_path(&self) -> Option<&Path> {
+        self.opened_path.as_deref()
+    }
+
+    #[allow(clippy::result_large_err, reason = "preserve the canonical FileService FsError payload and public error contract")]
+    async fn read_chunk(&self, lane: InteractiveIo, offset: u64, max_len: u64) -> Result<(FileStat, FileBytes), FsError> {
+        let path = self.path.clone();
+        let file = self.file.clone();
+        let stat = self.stat.clone();
+        let expected = self.version;
+        on_read(lane, move || {
+            let mut guard = locked(&file);
+            let bytes = read_at(&mut guard, offset, Some(max_len), stat.len).map_err(|e| io_error(&e, path.as_path()))?;
+            let (_, after) = handle_stat_with_version(&guard).map_err(|e| io_error(&e, path.as_path()))?;
+            if after != expected {
+                return Err(FsError::new(FsErrorKind::OutcomeUnknown, Some(path)));
+            }
+            Ok((stat, bytes))
+        })
+        .await?
+    }
+}
+
+/// Opens `p` for reading without following a leaf symlink or reparse point; only follows a leaf link when
+/// `allow_symlink` is true. Returns the open handle together with its handle-bound metadata and version.
+#[allow(clippy::result_large_err, reason = "preserve the canonical FileService FsError payload and public error contract")]
+fn open_read_nofollow_or_link(p: &Path, allow_symlink: bool) -> Result<(File, fs::Metadata, StatVersion), FsError> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt as _;
+        use std::os::windows::fs::OpenOptionsExt as _;
+        use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+        use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+        match OpenOptions::new().read(true).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(p) {
+            Ok(file) => {
+                let (meta, version) = handle_stat_with_version(&file).map_err(|e| io_error(&e, p))?;
+                if regular_leaf(&meta) {
+                    return Ok((file, meta, version));
+                }
+                let is_reparse = meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0;
+                drop(file);
+                if is_reparse {
+                    if !allow_symlink {
+                        return Err(plain(FsErrorKind::PermissionDenied, p));
+                    }
+                    let file = open_read(p)?;
+                    let (meta, version) = handle_stat_with_version(&file).map_err(|e| io_error(&e, p))?;
+                    return Ok((file, meta, version));
+                }
+                if meta.is_dir() {
+                    return Err(plain(FsErrorKind::IsADirectory, p));
+                }
+                Err(plain(FsErrorKind::Special, p))
+            }
+            Err(e) => {
+                if let Ok(lmeta) = fs::symlink_metadata(p) {
+                    if lmeta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+                        if !allow_symlink {
+                            return Err(plain(FsErrorKind::PermissionDenied, p));
+                        }
+                        let file = open_read(p)?;
+                        let (meta, version) = handle_stat_with_version(&file).map_err(|e| io_error(&e, p))?;
+                        return Ok((file, meta, version));
+                    }
+                    if lmeta.is_dir() {
+                        return Err(plain(FsErrorKind::IsADirectory, p));
+                    }
+                }
+                Err(io_error(&e, p))
+            }
+        }
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        let lmeta = fs::symlink_metadata(p).map_err(|e| io_error(&e, p))?;
+        if lmeta.is_dir() {
+            return Err(plain(FsErrorKind::IsADirectory, p));
+        }
+        if lmeta.is_symlink() {
+            if !allow_symlink {
+                return Err(plain(FsErrorKind::PermissionDenied, p));
+            }
+            let file = open_read(p)?;
+            let (meta, version) = handle_stat_with_version(&file).map_err(|e| io_error(&e, p))?;
+            return Ok((file, meta, version));
+        }
+        if !lmeta.is_file() {
+            return Err(plain(FsErrorKind::Special, p));
+        }
+        let file = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(p)
+            .map_err(|e| if e.raw_os_error() == Some(libc::ELOOP) { plain(FsErrorKind::PermissionDenied, p) } else { io_error(&e, p) })?;
+        let (meta, version) = handle_stat_with_version(&file).map_err(|e| io_error(&e, p))?;
+        if meta.is_dir() {
+            return Err(plain(FsErrorKind::IsADirectory, p));
+        }
+        if !meta.is_file() {
+            return Err(plain(FsErrorKind::Special, p));
+        }
+        Ok((file, meta, version))
+    }
+    #[cfg(not(any(windows, unix)))]
+    {
+        let _ = allow_symlink;
+        let file = open_read(p)?;
+        let (meta, version) = handle_stat_with_version(&file).map_err(|e| io_error(&e, p))?;
+        Ok((file, meta, version))
+    }
+}
+
 /// `request`'s walk: the walker runs on its own thread, at most [`QUEUE`] entries and [`QUEUE_BYTES`] ahead of the
 /// consumer (see [`Streamed`]).
 fn walk_stream(request: &WalkRequest) -> Streamed<DirEntry> {
@@ -5579,6 +5810,20 @@ fn walk_stream(request: &WalkRequest) -> Streamed<DirEntry> {
     #[cfg(not(feature = "replay-controls"))]
     let full = false;
     // A find's inventory is Node's fuzzy request, a glob's (and a walk Node makes itself) a file inventory.
+    let search = if request.server == Some(SearchClass::Fuzzy) { "fuzzy" } else { "file inventory" };
+    streamed(&PRODUCERS, walking, Deadline::default(), Origin::new(request.server, root, search), full)
+}
+
+fn walk_stamped_stream(request: &WalkRequest) -> Streamed<WalkEntry> {
+    let root = request.root.as_path();
+    let walking = match walking(request, Box::new(tree::RealDirs)) {
+        Ok(walking) => Box::new(walking),
+        Err(error) => return failed(error),
+    };
+    #[cfg(feature = "replay-controls")]
+    let full = request.server.is_some() && deadline_script::queue_full(root);
+    #[cfg(not(feature = "replay-controls"))]
+    let full = false;
     let search = if request.server == Some(SearchClass::Fuzzy) { "fuzzy" } else { "file inventory" };
     streamed(&PRODUCERS, walking, Deadline::default(), Origin::new(request.server, root, search), full)
 }
@@ -5608,6 +5853,10 @@ impl Room {
 pub fn served_walk(request: &WalkRequest) -> Served<DirEntry> {
     Served(walk_stream(request))
 }
+/// `request`'s stamped walk ([`walk_stamped_stream`]), served.
+pub fn served_walk_stamped(request: &WalkRequest) -> Served<WalkEntry> {
+    Served(walk_stamped_stream(request))
+}
 /// `request`'s text search ([`search_stream`]), served.
 pub fn served_search(request: &SearchRequest, summary: bool) -> Served<SearchMatch> {
     Served(search_stream(request, summary))
@@ -5620,6 +5869,17 @@ impl<T> Served<T> {
 impl Served<DirEntry> {
     /// The next entry or error, with its weight when it holds room in the queue until [`Room::taken`]; `None` at the end.
     pub async fn next(&mut self) -> Option<(Result<DirEntry, FsError>, Option<usize>)> {
+        self.0.pull().await
+    }
+
+    /// [`EventSource::close`]: returns once nothing of the producer still runs.
+    pub async fn close(&mut self) {
+        self.0.close().await;
+    }
+}
+impl Served<WalkEntry> {
+    /// The next stamped entry or error, with its weight when it holds room in the queue until [`Room::taken`]; `None` at the end.
+    pub async fn next(&mut self) -> Option<(Result<WalkEntry, FsError>, Option<usize>)> {
         self.0.pull().await
     }
 
@@ -6442,6 +6702,49 @@ struct Walking {
     volumes: SharedVolumes,
     root: PathBuf,
     include_dirs: bool,
+}
+impl Produce<WalkEntry> for Walking {
+    fn run(self: Box<Self>, out: Out<WalkEntry>, hold: Hold) {
+        let out = &out;
+        let refused = |refusal: Option<FsErrorKind>| {
+            if let Some(refusal) = refusal {
+                out.send(Err(FsError::new(refusal, None)));
+            }
+        };
+        let started = {
+            let mut volumes = locked(&self.volumes);
+            volumes.bind(&hold);
+            volumes.start()
+        };
+        if let Err(refusal) = started {
+            return refused(refusal);
+        }
+        let mut walk = self.walk;
+        loop {
+            if out.ctl.stopped() {
+                return;
+            }
+            let Some(item) = walk.next() else { return };
+            let sent = match item {
+                Ok(entry) if entry.depth == 0 => true,
+                Ok(entry) => {
+                    if entry.kind == EntryKind::Dir && !self.include_dirs {
+                        continue;
+                    }
+                    let Some(path) = AbsPath::new(entry.path) else { continue };
+                    out.send(Ok(WalkEntry { path, kind: entry.kind, modified: entry.modified }))
+                }
+                Err(error) => match halt_of(&error) {
+                    Some(Halt::Refused(refusal)) => return refused(Some(refusal.clone())),
+                    Some(_) => return,
+                    None => out.send(Err(io_error(&error, &self.root))),
+                },
+            };
+            if !sent {
+                return;
+            }
+        }
+    }
 }
 impl Produce<DirEntry> for Walking {
     fn run(self: Box<Self>, out: Out<DirEntry>, hold: Hold) {

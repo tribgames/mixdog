@@ -8,6 +8,7 @@ pub mod serve_search;
 mod serve_search_lifecycle;
 pub mod serve_search_usn;
 pub mod spans;
+pub mod syntax;
 pub mod tokens;
 
 // A source file above this size is not indexed at all. The extraction walk,

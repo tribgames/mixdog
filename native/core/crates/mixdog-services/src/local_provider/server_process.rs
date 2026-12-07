@@ -15,9 +15,10 @@ use tokio_util::sync::CancellationToken;
 
 use super::change::ChangeSignal;
 use super::hardware::Gpu;
-use crate::tidy::process::Processes;
+use crate::tidy::process::{Processes, RunOptions};
 
 const LOG_LIMIT: usize = 16_384;
+const SMOKE_CHECK_TIMEOUT: Duration = Duration::from_secs(15);
 
 pub type BoxFut<T> = Pin<Box<dyn Future<Output = T> + Send>>;
 
@@ -437,6 +438,16 @@ impl ServerProcess {
         self.stop_state(&current).await
     }
 
+    pub fn is_starting(&self) -> bool {
+        if !self.pending.lock().unwrap().1.is_empty() {
+            return true;
+        }
+        self.owner.lock().unwrap().current.as_ref().is_some_and(|c| {
+            let i = c.inner.lock().unwrap();
+            !i.ready && !i.exited
+        })
+    }
+
     pub fn status(&self) -> Value {
         let o = self.owner.lock().unwrap();
         let (running, starting) = o.current.as_ref().map_or((false, false), |c| {
@@ -450,6 +461,12 @@ impl ServerProcess {
             "loadTimeMs": o.current.as_ref().and_then(|c| c.inner.lock().unwrap().load_time_ms),
             "lastExit": o.last_exit, "lastError": o.last_error,
         })
+    }
+
+    /// Clears a settled launch error after the runtime has been repaired or reverted.
+    pub fn clear_last_error(&self) {
+        self.owner.lock().unwrap().last_error = None;
+        self.signal.notify();
     }
 
     /// Only the owning process's exit hook calls this synchronous fallback.
@@ -566,6 +583,41 @@ impl Health for LoopbackHealth {
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.map_err(|e| e.to_string())?;
         listener.local_addr().map(|a| a.port()).map_err(|e| e.to_string())
     }
+}
+
+/// Model-free smoke check for a newly staged `llama-server` binary: runs `--version` with `cwd`
+/// set to the staged runtime directory and requires exit code 0 with non-empty output.
+pub async fn smoke_check_binary(
+    processes: &Processes,
+    executable: &std::path::Path,
+    cwd: &std::path::Path,
+    cancel: &CancellationToken,
+) -> Result<String, String> {
+    if cancel.is_cancelled() {
+        return Err("aborted".into());
+    }
+    let mut options = RunOptions::new(cwd);
+    options.inherit_env = true;
+    options.timeout = SMOKE_CHECK_TIMEOUT;
+    options.cancel = Some(cancel);
+    let output = processes.run(&executable.to_string_lossy(), &["--version".to_owned()], options).await;
+    if cancel.is_cancelled() {
+        return Err("aborted".into());
+    }
+    if output.timed_out {
+        return Err("[local-provider] llama-server --version timed out".into());
+    }
+    let detail = mixdog_js::js_trim(&output.combined);
+    if output.code == 0 {
+        if detail.is_empty() {
+            return Err("[local-provider] llama-server --version produced no output".into());
+        }
+        return Ok(detail.to_owned());
+    }
+    if output.code == -1 && !output.error.is_empty() {
+        return Err(format!("[local-provider] llama-server --version failed to start: {}", output.error));
+    }
+    Err(format!("[local-provider] llama-server --version exited with {}: {}", output.code, if detail.is_empty() { "no output" } else { detail }))
 }
 
 /// The `/props` document of a ready server; an unavailable capability endpoint stays unknown.

@@ -35,7 +35,6 @@ use mixdog_protocol::ApprovalRemember;
 use mixdog_protocol::ApprovalResolution;
 use mixdog_protocol::ConnectionKind;
 use mixdog_protocol::HumanGateResponse;
-use mixdog_protocol::Origin;
 use mixdog_protocol::ToolApprovalDecision;
 use serde_json::Map;
 use serde_json::Value;
@@ -337,32 +336,52 @@ mod tests {
         book.insert(request, TurnId::from("r"), None);
         let id = aid.request_id();
 
-        let won = book.validate(&id, &json!({"approved": true, "remember": "session"}), device(), 5, Origin::Local).unwrap().expect("first decision");
+        let won = book.validate(&id, &json!({"approved": true, "remember": "session"}), device(), 5).unwrap().expect("first decision");
         assert_eq!(won.aid, aid);
-        assert!(book.validate(&id, &json!({"approved": false}), device(), 6, Origin::Local).unwrap().is_none());
+        assert!(book.validate(&id, &json!({"approved": false}), device(), 6).unwrap().is_none());
         assert!(book.decidable().is_empty());
-        assert!(book.validate(&ServerRequestId("nope".into()), &json!({}), device(), 6, Origin::Local).unwrap().is_none());
+        assert!(book.validate(&ServerRequestId("nope".into()), &json!({}), device(), 6).unwrap().is_none());
     }
 
     #[test]
-    fn only_the_pc_can_settle_a_browser_card_but_a_phone_can_still_answer_a_tool_card() {
+    fn a_browser_card_can_be_settled_and_remembers_offered_scopes() {
         let thread = ThreadId::from("t");
         let mut book = ApprovalBook::default();
-        let mut browser = ask(vec![]);
-        browser.kind = ApprovalKind::Browser;
-        for (aid, ask) in [(ApprovalId(1), ask(vec![])), (ApprovalId(2), browser)] {
+        let mut rememberable = ask(vec![ApprovalRemember::Session, ApprovalRemember::Always]);
+        rememberable.kind = ApprovalKind::Browser;
+        let mut payment = ask(vec![]);
+        payment.kind = ApprovalKind::Browser;
+        let mut deniable = ask(vec![ApprovalRemember::Always]);
+        deniable.kind = ApprovalKind::Browser;
+        for (aid, ask) in [(ApprovalId(1), rememberable), (ApprovalId(2), payment), (ApprovalId(3), deniable)] {
             book.insert(ApprovalBook::request(aid, &thread, &Lineage::top_level(&thread), ask, 0), TurnId::from("r"), None);
         }
-        for approved in [true, false] {
-            assert!(book.validate(&ApprovalId(2).request_id(), &json!({ "approved": approved }), device(), 1, Origin::Relay).unwrap().is_none());
-        }
-        let deny = json!({ "approved": false });
-        assert!(book.validate(&ApprovalId(1).request_id(), &deny, device(), 2, Origin::Relay).unwrap().is_some());
-        assert!(book.validate(&ApprovalId(2).request_id(), &deny, device(), 3, Origin::Local).unwrap().is_some());
+        let always = json!({ "approved": true, "remember": "always" });
+        let accepted = book.validate(&ApprovalId(1).request_id(), &always, device(), 1).unwrap().expect("browser always allow accepted");
+        let ApprovalResolution::Decided { decision, .. } = accepted.resolution else { panic!("decided") };
+        assert!(decision.approved);
+        assert_eq!(decision.remember, Some(ApprovalRemember::Always));
+        // Duplicate decision after another device already started resolving is ignored.
+        assert!(book.validate(&ApprovalId(1).request_id(), &json!({ "approved": false }), device(), 2).unwrap().is_none());
+
+        // Payment floor (no remember scopes offered): always-allow collapses to once-only.
+        let payment_accepted = book.validate(&ApprovalId(2).request_id(), &always, device(), 3).unwrap().expect("browser payment allow accepted");
+        let ApprovalResolution::Decided { decision: payment_decision, .. } = payment_accepted.resolution else { panic!("decided") };
+        assert!(payment_decision.approved);
+        assert_eq!(payment_decision.remember, None);
+
+        // Browser deny preserves reason.
+        let denied = book
+            .validate(&ApprovalId(3).request_id(), &json!({ "approved": false, "reason": "not now" }), device(), 4)
+            .unwrap()
+            .expect("browser deny accepted");
+        let ApprovalResolution::Decided { decision: deny_decision, .. } = denied.resolution else { panic!("decided") };
+        assert!(!deny_decision.approved);
+        assert_eq!(deny_decision.reason.as_deref(), Some("not now"));
     }
 
     #[test]
-    fn lasting_only_approval_requires_explicit_always_regardless_of_origin_or_queue_position() {
+    fn lasting_only_approval_requires_explicit_always_regardless_of_queue_position() {
         let thread = ThreadId::from("t");
         let mut book = ApprovalBook::default();
         let make_lasting = || {
@@ -375,21 +394,16 @@ mod tests {
         book.insert(ApprovalBook::request(ApprovalId(2), &thread, &Lineage::top_level(&thread), make_lasting(), 0), TurnId::from("r"), None);
         book.insert(ApprovalBook::request(ApprovalId(3), &thread, &Lineage::top_level(&thread), make_lasting(), 0), TurnId::from("r"), None);
 
-        for origin in [Origin::Local, Origin::Relay] {
-            for bad in [json!({ "approved": true }), json!({ "approved": true, "remember": "once" }), json!({ "approved": true, "remember": "session" })] {
-                assert!(
-                    book.validate(&ApprovalId(2).request_id(), &bad, device(), 1, origin).unwrap().is_none(),
-                    "lastingOnly must refuse {bad} from {origin:?}"
-                );
-            }
+        for bad in [json!({ "approved": true }), json!({ "approved": true, "remember": "once" }), json!({ "approved": true, "remember": "session" })] {
+            assert!(book.validate(&ApprovalId(2).request_id(), &bad, device(), 1).unwrap().is_none(), "lastingOnly must refuse {bad}");
         }
         let accepted = book
-            .validate(&ApprovalId(2).request_id(), &json!({ "approved": true, "remember": "always" }), device(), 2, Origin::Local)
+            .validate(&ApprovalId(2).request_id(), &json!({ "approved": true, "remember": "always" }), device(), 2)
             .unwrap()
             .expect("explicit always accepted");
         let ApprovalResolution::Decided { decision, .. } = accepted.resolution else { panic!("decided") };
         assert_eq!(decision.remember, Some(ApprovalRemember::Always));
-        assert!(book.validate(&ApprovalId(3).request_id(), &json!({ "approved": false }), device(), 3, Origin::Relay).unwrap().is_some());
+        assert!(book.validate(&ApprovalId(3).request_id(), &json!({ "approved": false }), device(), 3).unwrap().is_some());
     }
 
     /// A person's answer without words reads as the person's (Node's session api: `'denied by user'` / `'approved by user'`); words they
@@ -401,7 +415,7 @@ mod tests {
             let mut book = ApprovalBook::default();
             let aid = ApprovalId(1);
             book.insert(ApprovalBook::request(aid, &thread, &Lineage::top_level(&thread), ask(vec![]), 1000), TurnId::from("r"), None);
-            let mut accepted = book.validate(&aid.request_id(), &answer, device(), 1, Origin::Local).unwrap().expect("accepted");
+            let mut accepted = book.validate(&aid.request_id(), &answer, device(), 1).unwrap().expect("accepted");
             let unworded = match &accepted.resolution {
                 ApprovalResolution::Decided { decision, .. } => decision.reason.clone(),
                 _ => panic!("decided"),
@@ -424,10 +438,7 @@ mod tests {
         let mut card = ask(vec![ApprovalRemember::Session, ApprovalRemember::Always]);
         card.payload = json!({"kind": "approval", "remember": ["once", "session", "always"], "grantAction": "tool:shell"});
         book.insert(ApprovalBook::request(aid, &thread, &Lineage::top_level(&thread), card, 1000), TurnId::from("r"), None);
-        let accepted = book
-            .validate(&aid.request_id(), &json!({"approved": true, "remember": "agent"}), device(), 5, Origin::Local)
-            .unwrap()
-            .expect("the decision is taken");
+        let accepted = book.validate(&aid.request_id(), &json!({"approved": true, "remember": "agent"}), device(), 5).unwrap().expect("the decision is taken");
         let ApprovalResolution::Decided { decision, .. } = accepted.resolution else { panic!("decided") };
         assert_eq!(serde_json::to_value(decision).unwrap(), json!({"approved": true, "response": "approve", "remember": "once"}));
     }
@@ -442,7 +453,7 @@ mod tests {
             let mut card = ask(vec![ApprovalRemember::Session]);
             card.payload = json!({"kind": "approval", "remember": ["once", "session"]});
             book.insert(ApprovalBook::request(aid, &thread, &Lineage::top_level(&thread), card, 1000), TurnId::from("r"), None);
-            let accepted = book.validate(&aid.request_id(), &answer, device(), 1, Origin::Local).unwrap().expect("never refused");
+            let accepted = book.validate(&aid.request_id(), &answer, device(), 1).unwrap().expect("never refused");
             let ApprovalResolution::Decided { decision, .. } = accepted.resolution else { panic!("decided") };
             serde_json::to_value(decision).unwrap()
         };
@@ -461,7 +472,7 @@ mod tests {
         let mut card = ask(vec![]);
         card.payload = payload;
         book.insert(ApprovalBook::request(aid, &thread, &Lineage::top_level(&thread), card, 1000), TurnId::from("r"), None);
-        let accepted = book.validate(&aid.request_id(), &answer, device(), 1, Origin::Local).unwrap().expect("never refused");
+        let accepted = book.validate(&aid.request_id(), &answer, device(), 1).unwrap().expect("never refused");
         let ApprovalResolution::Decided { decision, .. } = accepted.resolution else { panic!("decided") };
         serde_json::to_value(decision).unwrap()
     }
@@ -658,23 +669,15 @@ impl ApprovalBook {
     /// P §8.4 step 2: still pending, and allowed for this request. An answer is never refused for what it holds (Node's `resolve`):
     /// what does not decode reads as the default ([`lenient_decision`]). The decision is the card's canonical response
     /// (`normalizeHumanResponse`), which words no reason: the session that takes it does ([`word_as_the_persons`]). `Ok(None)` is a
-    /// decision for a request the origin cannot answer or that is resolved or resolving (step 4: a no-op).
-    pub fn validate(
-        &mut self,
-        request: &ServerRequestId,
-        result: &Value,
-        device: DeviceInfo,
-        at_ms: i64,
-        origin: Origin,
-    ) -> Result<Option<Accepted>, CoreError> {
+    /// decision for a request that is not pending, is already resolved or resolving, or fails a lasting-only requirement (step 4: a no-op).
+    pub fn validate(&mut self, request: &ServerRequestId, result: &Value, device: DeviceInfo, at_ms: i64) -> Result<Option<Accepted>, CoreError> {
         let Some(aid) = parse_id(request) else {
             return Ok(None);
         };
         let Some(open) = self.open.get_mut(&aid) else {
             return Ok(None);
         };
-        // Browser cards are PC-only, even if a decision arrives outside server-request delivery.
-        if open.resolving || (open.request.ask.kind == ApprovalKind::Browser && origin == Origin::Relay) {
+        if open.resolving {
             return Ok(None);
         }
         let decision = normalize_decision(&open.request.ask, lenient_decision(result));

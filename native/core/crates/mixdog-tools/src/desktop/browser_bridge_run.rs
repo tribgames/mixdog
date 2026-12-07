@@ -22,7 +22,6 @@ use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 
 use async_trait::async_trait;
-use mixdog_app_protocol::v2::browser_engine::BrowserApprovalRememberKind;
 use mixdog_browser_engine::ApprovalPort;
 use mixdog_browser_engine::approval::requester::own_bot_of_session;
 use mixdog_browser_engine::runner::guard::SecretGuard;
@@ -37,9 +36,7 @@ use mixdog_core_api::DomainService;
 use mixdog_core_api::HostCapability;
 use mixdog_core_api::HostChannel;
 use mixdog_core_api::Reply;
-use mixdog_core_api::domain::approval::ActionKind;
 use mixdog_core_api::domain::tool::ToolError;
-use mixdog_core_api::domain::tool::ToolErrorCode;
 use mixdog_core_api::ids::ConnectionId;
 use mixdog_core_api::ids::Method;
 use mixdog_core_api::service::Admit;
@@ -56,16 +53,13 @@ use tokio::sync::Notify;
 use super::browser::DEVTOOLS_ACTIONS;
 use super::browser::MAX_REQUEST_BYTES;
 use super::browser::validate;
-use super::browser_approval::BLOCKED_BY_PERMISSION;
+use super::browser_approval::check_session_grant;
+use super::browser_approval::decide_unattended;
 use super::host::BROWSER_UNAVAILABLE;
 use super::host::HostCommandError;
 use super::host::HostCommands;
 use crate::orch::util::spec_from_def;
-use crate::policy::action::GrantKey;
-use crate::policy::action::kind_name;
-use crate::policy::grants::AuditEntry;
 use crate::policy::grants::GrantStore;
-use crate::policy::grants::PermissionMode;
 use crate::policy::session_grants::SessionGrantRegistry;
 use crate::policy::session_grants::SessionGrants;
 
@@ -81,10 +75,11 @@ const MAX_CONCURRENT: usize = 32;
 const DEFAULT_SESSION: &str = "browser";
 /// The runtime-only actions: not tool actions, so the tool's validation never sees them, and every one goes the way it went before
 /// (`HANDOFF_PAGE_ACTIONS` and the secret and saved-login actions of `agent-bridge.ts`).
-const RUNTIME_ONLY_ACTIONS: [&str; 10] = [
+const RUNTIME_ONLY_ACTIONS: [&str; 11] = [
     "secret_bind",
     "login_accounts",
     "page_url",
+    "page_card",
     "secret_precheck",
     "secret_fill",
     "saved_login_admit",
@@ -114,102 +109,23 @@ impl BridgeApprovals {
     pub fn new(inner: Arc<dyn ApprovalPort>, store: Arc<dyn GrantStore>, grants: Arc<SessionGrantRegistry>) -> Arc<Self> {
         Arc::new(Self { inner, store, grants })
     }
-
-    /// The store actions every kind of the step is kept under; `None` when the step is a payment or any kind of it can never have
-    /// a standing allow (`grantActions`).
-    fn actions(prompt: &BrowserApprovalPrompt) -> Option<Vec<ActionKind>> {
-        if prompt.payment || prompt.kinds.is_empty() {
-            return None;
-        }
-        prompt
-            .kinds
-            .iter()
-            .map(|kind| match kind {
-                BrowserApprovalRememberKind::Submit => Some(ActionKind::BrowserSubmit),
-                BrowserApprovalRememberKind::Post => Some(ActionKind::BrowserPost),
-                BrowserApprovalRememberKind::Upload => Some(ActionKind::BrowserUpload),
-                BrowserApprovalRememberKind::Confirm => None,
-            })
-            .collect()
-    }
-
-    /// Whether `agent` blocks any of the actions; a store that cannot answer means blocked (a run must not act on a permission it
-    /// could not read).
-    async fn blocked(&self, agent: &str, actions: &[ActionKind]) -> bool {
-        for kind in actions {
-            match self.store.mode_for(agent, &GrantKey::Kind(*kind), false).await {
-                Ok(PermissionMode::Block) | Err(_) => return true,
-                Ok(_) => {}
-            }
-        }
-        false
-    }
-
-    async fn audit(&self, agent: &str, actions: &[ActionKind], decision: &str) {
-        for kind in actions {
-            let entry = AuditEntry {
-                agent_id: agent.to_owned(),
-                kind: "outbound".to_owned(),
-                action: kind_name(*kind).to_owned(),
-                tool: "browser".to_owned(),
-                decision: decision.to_owned(),
-                ..AuditEntry::default()
-            };
-            // A failed audit never decides the approval it describes.
-            let _ = self.store.record_audit(entry).await;
-        }
-    }
-
-    fn refused(rule: &str, message: &str) -> ToolError {
-        ToolError::new(ToolErrorCode::DeniedByPolicy { rule: rule.to_owned() }, message)
-    }
-
-    /// A schedule or webhook run (and the work it started) never asks: saving the routine was the user's grant. The bot that owns
-    /// the run still blocks (an operator `confirm` always asks and a payment is refused, both in `ask`).
-    #[allow(
-        clippy::result_large_err,
-        reason = "Keep the canonical structured tool error and existing call contract by value without an extra boxing allocation"
-    )]
-    async fn unattended(&self, prompt: &BrowserApprovalPrompt) -> Result<ApprovalAnswer, ToolError> {
-        let owner = js_trim(&prompt.unattended_agent);
-        if owner.is_empty() {
-            return Err(Self::refused("run_owner_unknown", NO_RUN_OWNER));
-        }
-        let actions = Self::actions(prompt);
-        if let Some(actions) = &actions {
-            if self.blocked(owner, actions).await {
-                self.audit(owner, actions, "blocked").await;
-                return Err(Self::refused("blocked", BLOCKED_BY_PERMISSION));
-            }
-            self.audit(owner, actions, "run-allowed").await;
-        }
-        Ok(ApprovalAnswer::Allow { remember: Remember::Once })
-    }
 }
 
 #[async_trait]
 impl ApprovalPort for BridgeApprovals {
     async fn ask(&self, prompt: BrowserApprovalPrompt) -> Result<ApprovalAnswer, ToolError> {
         if prompt.unattended {
-            // A payment is never done in a run, an operator `confirm` step's included (`approval-dialog.ts` checks it first).
-            if prompt.payment {
-                return Err(Self::refused("payment_in_run", PAYMENT_IN_RUN));
-            }
-            if !prompt.kinds.contains(&BrowserApprovalRememberKind::Confirm) {
-                return self.unattended(&prompt).await;
+            if let Some(outcome) = decide_unattended(&*self.store, &prompt, &prompt.unattended_agent).await {
+                return outcome;
             }
             return self.inner.ask(prompt).await;
         }
-        // The session's own allowance, bound to the life mark the runtime sent: a cleared or replaced session has another one. A
-        // saved `block` still wins.
+        // The session's own allowance (per-kind across sites, or an existing site grant), bound to the life mark
+        // the runtime sent. Shares the single Rust grant decision implementation with `BrowserApprovals`.
         let bot = own_bot_of_session(&prompt.session_id);
-        if !bot.is_empty()
-            && !prompt.session_life.is_empty()
-            && let Some(actions) = Self::actions(&prompt)
-        {
+        if !bot.is_empty() && !prompt.session_life.is_empty() {
             let grants = SessionGrants::of(self.grants.clone(), prompt.session_id.clone());
-            if actions.iter().all(|kind| grants.has(&bot, &GrantKey::Kind(*kind), &prompt.session_life)) && !self.blocked(&bot, &actions).await {
-                self.audit(&bot, &actions, "session-remembered").await;
+            if check_session_grant(&*self.store, &grants, &bot, &prompt, &prompt.session_life).await {
                 return Ok(ApprovalAnswer::Allow { remember: Remember::Once });
             }
         }
@@ -594,7 +510,12 @@ mod tests {
     use super::super::host::ChannelHostCommands;
     use super::super::host::HOST_COMMAND_FAILED;
     use super::*;
+    use crate::desktop::browser_approval::BLOCKED_BY_PERMISSION;
+    use crate::policy::action::GrantKey;
     use crate::policy::grants::MemoryGrantStore;
+    use crate::policy::grants::PermissionMode;
+    use mixdog_app_protocol::v2::browser_engine::BrowserApprovalRememberKind;
+    use mixdog_core_api::domain::approval::ActionKind;
 
     const MARKETER: &str = "sess_home_marketer";
 
@@ -1094,7 +1015,9 @@ mod tests {
         policy.store.set_mode("marketer", &GrantKey::Kind(ActionKind::BrowserPost), PermissionMode::Block);
         let blocked = policy.approvals.ask(unattended("sess_task", &[Submit, Post], "marketer")).await.unwrap_err();
         assert_eq!(blocked.message_for_model, BLOCKED_BY_PERMISSION);
-        assert!(decisions(&policy).ends_with(&["blocked".to_owned(), "blocked".to_owned()]));
+        // A block is its own kind's: a submit-only step still runs under a post block.
+        policy.approvals.ask(unattended("sess_task", &[Submit], "marketer")).await.unwrap();
+        assert!(decisions(&policy).ends_with(&["blocked".to_owned(), "blocked".to_owned(), "run-allowed".to_owned()]));
         assert!(policy.inner.asked.lock().unwrap().is_empty());
     }
 
@@ -1106,27 +1029,43 @@ mod tests {
         assert_eq!(policy.inner.asked.lock().unwrap().len(), 1);
     }
 
-    /// The session's own allowance by the life mark the runtime sent: only for a bot's own session, every kind of the step, the same
-    /// life, no payment, no block; anything else is the inner path's.
+    /// The session's own allowance by the life mark the runtime sent: per-kind across any site (plus any existing site
+    /// grant), only for a bot's own session and matching life, no certain payment, no block; anything else is the inner path's.
     #[tokio::test]
     async fn a_session_allowance_answers_only_under_its_life_mark() {
         let policy = policy();
         let grants = SessionGrants::of(policy.grants.clone(), MARKETER);
         assert!(grants.grant("marketer", &GrantKey::Kind(ActionKind::BrowserSubmit), "5:0"));
         assert!(grants.grant("marketer", &GrantKey::Kind(ActionKind::BrowserPost), "5:0"));
-        let with_life = |kinds: &[BrowserApprovalRememberKind], life: &str| BrowserApprovalPrompt { session_life: life.to_owned(), ..step(MARKETER, kinds) };
+        let with_life = |kinds: &[BrowserApprovalRememberKind], life: &str, url: &str| BrowserApprovalPrompt {
+            session_life: life.to_owned(),
+            url: url.to_owned(),
+            ..step(MARKETER, kinds)
+        };
 
-        assert!(matches!(policy.approvals.ask(with_life(&[Submit, Post], "5:0")).await, Ok(ApprovalAnswer::Allow { .. })));
-        assert_eq!(decisions(&policy), ["session-remembered", "session-remembered"]);
+        assert!(matches!(policy.approvals.ask(with_life(&[Submit, Post], "5:0", "https://other.example/form")).await, Ok(ApprovalAnswer::Allow { .. })));
+        for risk in [
+            mixdog_browser_engine::types::SubmitRisk::Delete,
+            mixdog_browser_engine::types::SubmitRisk::Credential,
+            mixdog_browser_engine::types::SubmitRisk::Uncertain,
+        ] {
+            let risky = BrowserApprovalPrompt { submit_risk: risk, ..with_life(&[Submit], "5:0", "https://elsewhere.example/settings") };
+            assert!(matches!(policy.approvals.ask(risky).await, Ok(ApprovalAnswer::Allow { .. })), "session kind grant covers {risk:?}");
+        }
+        // Cross-site receiver is covered by per-kind session grant when attended.
+        let cross_receiver =
+            BrowserApprovalPrompt { receiver_origin: "https://other.example".to_owned(), ..with_life(&[Submit], "5:0", "https://a.example/form") };
+        assert!(matches!(policy.approvals.ask(cross_receiver).await, Ok(ApprovalAnswer::Allow { .. })));
+        assert_eq!(decisions(&policy), ["session-remembered"; 6]);
         assert!(policy.inner.asked.lock().unwrap().is_empty());
 
         for prompt in [
-            with_life(&[Submit, Post], "6:0"),
-            with_life(&[Submit, Post], ""),
-            with_life(&[Submit, Confirm], "5:0"),
-            BrowserApprovalPrompt { payment: true, ..with_life(&[Submit], "5:0") },
-            BrowserApprovalPrompt { session_life: "5:0".to_owned(), ..step("sess_task", &[Submit]) },
-            with_life(&[Upload], "5:0"),
+            with_life(&[Submit, Post], "6:0", "https://a.example/form"),
+            with_life(&[Submit, Post], "", "https://a.example/form"),
+            with_life(&[Submit, Confirm], "5:0", "https://a.example/form"),
+            BrowserApprovalPrompt { payment: true, ..with_life(&[Submit], "5:0", "https://a.example/form") },
+            BrowserApprovalPrompt { session_life: "5:0".to_owned(), url: "https://a.example/form".to_owned(), ..step("sess_task", &[Submit]) },
+            with_life(&[Upload], "5:0", "https://other.example/up"),
         ] {
             assert!(matches!(policy.approvals.ask(prompt.clone()).await, Err(_) | Ok(ApprovalAnswer::Deny { .. })), "{prompt:?}");
         }
@@ -1134,7 +1073,7 @@ mod tests {
 
         policy.store.set_mode("marketer", &GrantKey::Kind(ActionKind::BrowserPost), PermissionMode::Block);
         let before = policy.inner.asked.lock().unwrap().len();
-        let _ = policy.approvals.ask(with_life(&[Submit, Post], "5:0")).await;
+        let _ = policy.approvals.ask(with_life(&[Submit, Post], "5:0", "https://a.example/form")).await;
         assert_eq!(policy.inner.asked.lock().unwrap().len(), before + 1, "a block still wins over the allowance");
     }
 

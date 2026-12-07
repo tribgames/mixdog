@@ -4,11 +4,11 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::collections::HashSet;
 
-use mixdog_app_protocol::v2::browser_engine::BrowserPendingDialog;
-use mixdog_app_protocol::v2::browser_engine::BrowserPendingFileChooser;
-use mixdog_app_protocol::v2::browser_engine::BrowserSnapshotElement;
-use mixdog_app_protocol::v2::browser_engine::BrowserSnapshotPayload;
-use mixdog_app_protocol::v2::browser_engine::DownloadItem;
+use mixdog_app_protocol_host::v2::browser_engine::BrowserPendingDialog;
+use mixdog_app_protocol_host::v2::browser_engine::BrowserPendingFileChooser;
+use mixdog_app_protocol_host::v2::browser_engine::BrowserSnapshotElement;
+use mixdog_app_protocol_host::v2::browser_engine::BrowserSnapshotPayload;
+use mixdog_app_protocol_host::v2::browser_engine::DownloadItem;
 use mixdog_browser_policy::redaction::redact_browser_text;
 use mixdog_browser_policy::redaction::redact_url;
 use mixdog_js::is_js_space;

@@ -84,6 +84,15 @@ impl<V: Clone + Send + Sync + 'static> SingleFlight<V> {
     where
         F: Future<Output = V> + Send + 'static,
     {
+        self.run_cancellable(key, move |_| work()).await
+    }
+
+    /// Like [`SingleFlight::run`], passing the shared run's own [`CancellationToken`] into `work`
+    /// so the underlying work cancels only when the last waiter leaves (never when one caller leaves).
+    pub async fn run_cancellable<F>(&self, key: &str, work: impl FnOnce(CancellationToken) -> F) -> V
+    where
+        F: Future<Output = V> + Send + 'static,
+    {
         let mut work = Some(work);
         loop {
             let (id, mut value) = {
@@ -96,7 +105,7 @@ impl<V: Clone + Send + Sync + 'static> SingleFlight<V> {
                     flights.next_id += 1;
                     let (sender, receiver) = watch::channel(None);
                     let stop = CancellationToken::new();
-                    let run = work.take().expect("a run this caller led ended without a value")();
+                    let run = work.take().expect("a run this caller led ended without a value")(stop.clone());
                     flights.by_key.insert(key.to_owned(), Entry { id, waiters: 1, stop: stop.clone(), value: receiver.clone() });
                     let finish = Finish { flights: Arc::clone(&self.flights), key: key.to_owned(), id };
                     tokio::spawn(lead(finish, stop, sender, run));

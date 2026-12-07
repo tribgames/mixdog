@@ -110,6 +110,7 @@ fn normalise_window(key: &str, entry: &Value, source: &str) -> Value {
     let limit_credits = nn(first(entry, &["limitCredits", "limit_credits"]));
     let used_credits = nn(first(entry, &["usedCredits", "used_credits"]));
     let reset_at = nn(first(entry, &["resetAt", "reset_at", "resetsAt", "resets_at"]));
+    let expires_at = nn(first(entry, &["expiresAt", "expires_at"]));
     let label = match clean(entry.get("label")) {
         l if !l.is_empty() => l,
         _ => {
@@ -146,6 +147,9 @@ fn normalise_window(key: &str, entry: &Value, source: &str) -> Value {
     put("usedCredits", used_credits, 4);
     if let Some(reset) = reset_at.filter(|v| *v != 0.0) {
         out.insert("resetAt".into(), n(reset));
+    }
+    if let Some(expires) = expires_at.filter(|v| *v > 0.0) {
+        out.insert("expiresAt".into(), n(expires));
     }
     if !out.contains_key("usedPct") && out.get("limitUsd").and_then(Value::as_f64).is_some_and(|l| l > 0.0) && out.contains_key("usedUsd") {
         let used = out["usedUsd"].as_f64().unwrap_or(0.0);
@@ -341,6 +345,7 @@ fn provider_description(id: &str, group: &str) -> &'static str {
         "deepseek" => "DeepSeek API billing",
         "gemini" => "Gemini API billing",
         "xai" => "xAI API billing",
+        "stepfun" => "StepFun API billing",
         "mixdog-local" => "Mixdog Local Provider",
         _ if group == "local" => "Local provider",
         _ if group == "oauth" => "Subscription quota",
@@ -374,6 +379,8 @@ fn api_unavailable_detail(id: &str, snapshot: Option<&Value>) -> String {
         "xai" => "xAI balance needs XAI_MANAGEMENT_API_KEY and XAI_TEAM_ID".into(),
         "deepseek" if !message.is_empty() => format!("DeepSeek balance unavailable: {message}"),
         "deepseek" => "DeepSeek balance unavailable".into(),
+        "stepfun" if !message.is_empty() => format!("StepFun usage unavailable: {message}"),
+        "stepfun" => "StepFun usage unavailable".into(),
         _ if !message.is_empty() => message,
         _ => "Usage not exposed".into(),
     }
@@ -418,11 +425,20 @@ pub fn row_tone(row: &Row) -> &'static str {
         .flatten()
         .map(|w| num_or(w.get("usedPct"), Some(-1.0)).unwrap_or(-1.0))
         .fold(f64::NEG_INFINITY, f64::max);
-    if pct >= 95.0 {
-        return "danger";
-    }
-    if pct >= 80.0 {
-        return "warn";
+    if let Some(allowed) = row.get("quotaAllowed").and_then(Value::as_bool) {
+        if !allowed {
+            return "danger";
+        }
+        if pct >= 80.0 {
+            return "warn";
+        }
+    } else {
+        if pct >= 95.0 {
+            return "danger";
+        }
+        if pct >= 80.0 {
+            return "warn";
+        }
     }
     match row.get("status").and_then(Value::as_str) {
         Some("hidden" | "partial" | "estimated") => "warn",
@@ -482,6 +498,7 @@ fn provider_rank(row: &Row) -> f64 {
         "deepseek" => 70.0,
         "gemini" => 80.0,
         "xai" => 90.0,
+        "stepfun" => 95.0,
         "mixdog-local" => 100.0,
         _ => 900.0,
     }
@@ -766,15 +783,24 @@ async fn apply_api_snapshot(row: &mut Row, id: &str, provider_cfg: &Value, refre
     let source = snapshot_source(snapshot, None);
     let windows = snapshot.and_then(|s| s.get("quotaWindows")).filter(|w| !w.is_null());
     let normalised = normalise_windows(windows, &source);
+    let quota_allowed = snapshot.and_then(|s| s.get("quotaAllowed")).and_then(Value::as_bool);
     let estimated = local_budget(provider_cfg);
     set(row, "updatedAt", num_or(snapshot.and_then(|s| s.get("cachedAt")), None).map_or(Value::Null, n));
     set_credential_stamp(row, snapshot);
+    if let Some(allowed) = quota_allowed {
+        set(row, "quotaAllowed", allowed);
+    }
     if let Some(known) = &known {
         apply_known_remaining(row, known, false);
         set(row, "sourceLabel", "API");
         has_quota = true;
     } else if !normalised.is_empty() {
-        has_quota = apply_window_quota(row, windows.unwrap_or(&Value::Null), &source, "provider quota");
+        let detail = match quota_allowed {
+            Some(false) => "Quota exhausted",
+            Some(true) if normalised.iter().any(|w| num_or(w.get("usedPct"), None).is_some_and(|p| p >= 100.0)) => "Requests allowed",
+            _ => "provider quota",
+        };
+        has_quota = apply_window_quota(row, windows.unwrap_or(&Value::Null), &source, detail);
     } else if let Some(estimated) = &estimated {
         apply_known_remaining(row, estimated, true);
         has_quota = true;

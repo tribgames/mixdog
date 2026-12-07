@@ -170,7 +170,7 @@ fn parse_feedback(body: &str) -> Feedback {
 /// `feedbackDisplay(body)`: the live bubble's lines for one feedback block.
 fn render_feedback(feedback: &Feedback) -> String {
     let Feedback { pins, choices, tweak_sets } = feedback;
-    let mut lines: Vec<String> = pins.iter().map(|p| format!("📌 {} · {} — {}", p.n, p.label, collapse_spaces(&p.note))).collect();
+    let mut lines: Vec<String> = pins.iter().map(|p| format!("#{} · {} — {}", p.n, p.label, collapse_spaces(&p.note))).collect();
     if !choices.is_empty() {
         let picks: Vec<String> = choices
             .iter()
@@ -549,7 +549,7 @@ mod user_bubble_tests {
         let body = "<visualize_feedback>\npin 1 · Header\n  note: make it\n    bigger\nchoices:\n· group: \"Layout\" → choice: \"A\" (\"Wide\")\n· group: (none) → choice: \"B\"\ntweaks (x):\n  - tab: t\n    size (px): 12 (was 10)\n</visualize_feedback>";
         let blobs = OneBlob("");
         let text = UserText::new(&blobs).text(Some(&Value::String(body.to_owned())));
-        assert_eq!(text, "📌 1 · Header — make it bigger\n☑ Layout: Wide, B\n🎚 size: 12 (was 10)");
+        assert_eq!(text, "#1 · Header — make it bigger\n☑ Layout: Wide, B\n🎚 size: 12 (was 10)");
     }
 
     #[test]

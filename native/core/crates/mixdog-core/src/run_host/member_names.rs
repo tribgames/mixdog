@@ -31,7 +31,7 @@ impl NamesSource for AgentDefinitions {
     }
 
     async fn lead_name(&self) -> Result<String, String> {
-        self.lead_status().await.map(|status| status.name).map_err(|error| format!("{error:?}"))
+        AgentDefinitions::lead_name(self).await.map_err(|error| format!("{error:?}"))
     }
 }
 
@@ -125,6 +125,7 @@ mod tests {
                 kind: None,
                 body: String::new(),
                 persona: String::new(),
+                no_file_edits: false,
             }),
         }
     }

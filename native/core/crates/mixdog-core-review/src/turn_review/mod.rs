@@ -23,6 +23,8 @@ pub mod nodepath;
 mod patch;
 pub mod ports;
 mod reads;
+mod recovery;
+mod recovery_fs;
 mod review_diff;
 mod scm_ports;
 pub mod seams;
@@ -33,9 +35,12 @@ mod snapshot;
 mod store;
 mod tracker;
 mod undo;
+mod undo_to_point;
 
 #[cfg(test)]
 mod git_limit_tests;
+#[cfg(test)]
+mod recovery_tests;
 #[cfg(test)]
 mod review_rules_tests;
 #[cfg(test)]
@@ -48,6 +53,8 @@ pub mod testing;
 mod tests;
 #[cfg(test)]
 mod turn_flow_tests;
+#[cfg(test)]
+mod undo_to_point_tests;
 
 pub use call_diff::call_ui_diff;
 pub use disk::LaneDisk;

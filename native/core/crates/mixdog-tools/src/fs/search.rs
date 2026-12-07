@@ -5,6 +5,7 @@ use std::cmp::{Ordering, Reverse};
 use std::collections::{BinaryHeap, HashSet};
 use std::future::Future;
 use std::path::Path;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 use std::time::Instant;
@@ -23,6 +24,7 @@ use mixdog_core_api::domain::fs::FsErrorKind;
 use mixdog_core_api::domain::fs::SearchClass;
 use mixdog_core_api::domain::fs::SearchMatch;
 use mixdog_core_api::domain::fs::SearchRequest;
+use mixdog_core_api::domain::fs::WalkEntry;
 use mixdog_core_api::domain::fs::WalkRequest;
 use mixdog_core_api::domain::tool::Tool;
 use mixdog_core_api::domain::tool::ToolContext;
@@ -247,22 +249,50 @@ fn compile_globs(patterns: &[String]) -> Result<OrderedGlobs, ToolError> {
     Ok(OrderedGlobs { rules, any_include, max_depth: if any_include { max_depth } else { None } })
 }
 
-/// The mtime in ms (0 when the file service has none); `None` when the stat failed.
-async fn mtime_millis(ctx: &ToolContext, path: &AbsPath) -> Option<u128> {
-    if !super::common::followable(ctx, path).await {
-        return None;
+/// The mtime of an entry a walk found, paired with whether a symlink was followed; the outer `None` is an entry
+/// the guard refuses to follow. Walked regular files whose parent directory passed [`super::common::admit_dirs`]
+/// at rank time are checked against the path-string guard; when the directory listing already carried a plain-file
+/// modification time (for example Windows find data, non-reparse), that stamp is used with zero extra stat calls;
+/// otherwise non-following `lstat_for_locator` reads it, binding admission to the same filesystem object, and any
+/// entry that is no longer a regular file (or was not walked as one) runs full [`super::common::followable`] before
+/// `stat_for_locator`. A failed stat returns `Some((None, false))` so the path still ranks last as unstamped.
+async fn locator_mtime(
+    ctx: &ToolContext,
+    roots: &[String],
+    allowed_parents: &HashSet<PathBuf>,
+    path: &AbsPath,
+    kind: EntryKind,
+    walked_modified: Option<std::time::SystemTime>,
+) -> Option<(Option<u128>, bool)> {
+    if kind == EntryKind::File
+        && let Some(parent) = path.as_path().parent()
+    {
+        if !allowed_parents.contains(parent) {
+            return None;
+        }
+        if super::path_admit::judge(roots, &path.as_path().to_string_lossy(), super::path_admit::Access::Read).is_some() {
+            return None;
+        }
+        if let Some(modified) = walked_modified {
+            return Some((Some(epoch_millis(Some(modified))), false));
+        }
+        return match ctx.files.lstat_for_locator(ctx.io.interactive, path.clone()).await {
+            Ok(stat) if stat.kind == EntryKind::File => Some((Some(epoch_millis(stat.modified)), false)),
+            Ok(stat) => {
+                if !super::common::followable(ctx, path).await {
+                    return None;
+                }
+                let target = ctx.files.stat_for_locator(ctx.io.interactive, path.clone()).await.ok();
+                Some((target.map(|s| epoch_millis(s.modified)), stat.kind == EntryKind::Symlink))
+            }
+            Err(_) => Some((None, false)),
+        };
     }
-    let stat = ctx.files.stat(ctx.io.interactive, path.clone()).await.ok()?;
-    Some(epoch_millis(stat.modified))
-}
-
-/// The mtime of an entry the walk found; the outer `None` is an entry the guard refuses to follow.
-async fn locator_mtime(ctx: &ToolContext, path: &AbsPath) -> Option<Option<u128>> {
     if !super::common::followable(ctx, path).await {
         return None;
     }
     let stat = ctx.files.stat_for_locator(ctx.io.interactive, path.clone()).await.ok();
-    Some(stat.map(|stat| epoch_millis(stat.modified)))
+    Some((stat.map(|s| epoch_millis(s.modified)), kind == EntryKind::Symlink))
 }
 
 fn epoch_millis(modified: Option<std::time::SystemTime>) -> u128 {
@@ -1335,7 +1365,7 @@ struct PageRender<'a> {
     binary_matched: &'a [String],
     binary_note: &'a str,
     /// A file list's rows in the order it shows them ([`file_rows`]), ordered once for every rendering of the page.
-    files: Option<Vec<&'a str>>,
+    files: Option<FileRows<'a>>,
 }
 
 impl PageRender<'_> {
@@ -1373,7 +1403,7 @@ async fn render(
     prefix: bool,
 ) -> Result<(String, Option<usize>), ToolError> {
     Ok(match shape.mode {
-        Mode::Files => (files_body(&file_rows(io.0, all, shape).await?, window, shape), None),
+        Mode::Files => (files_body(&file_rows(io.0, all, window, shape).await?, window, shape), None),
         Mode::Count => (count_body(all, window, shape.complete), None),
         Mode::Content if window.context != Some(0) => adaptive_body(io, all, window, shape, pattern, budget, prefix).await?,
         Mode::Content => (bare_body(all, window, shape), None),
@@ -1427,18 +1457,23 @@ async fn adaptive_body(
     Ok((out, expanded.trimmed_to))
 }
 
-/// `formatGrepOutput`'s page: the rows after `offset`, at most `limit`, with the paging line when rows remain or the
-/// total is unknown (`total` is `offset` plus the rows after it).
-fn page_rows<'a, T>(rows: &'a [T], window: &Window, known: bool) -> (&'a [T], String) {
+fn page_rows_with_total<'a, T>(rows: &'a [T], total: usize, window: &Window, known: bool) -> (&'a [T], String) {
     let after = rows.get(window.offset..).unwrap_or(&[]);
     let page = &after[..after.len().min(window.limit)];
-    let remaining = after.len() - page.len();
+    let total_after = total.saturating_sub(window.offset);
+    let remaining = total_after.saturating_sub(page.len());
     let notice = if remaining > 0 || !known {
-        paging_notice(page.len(), window.offset + after.len(), known, window.offset, window.offset + page.len())
+        paging_notice(page.len(), window.offset + total_after, known, window.offset, window.offset + page.len())
     } else {
         String::new()
     };
     (page, notice)
+}
+
+/// `formatGrepOutput`'s page: the rows after `offset`, at most `limit`, with the paging line when rows remain or the
+/// total is unknown (`total` is `offset` plus the rows after it).
+fn page_rows<'a, T>(rows: &'a [T], window: &Window, known: bool) -> (&'a [T], String) {
+    page_rows_with_total(rows, rows.len(), window, known)
 }
 
 /// Bare match lines (`context: 0`): a streamed listing with a limit stopped one match past its page, so it knows its
@@ -1464,12 +1499,42 @@ fn empty_page(out: String, known: bool, totals: Totals) -> String {
     if out.is_empty() && totals == Totals::Streamed { no_matches(known) } else { out }
 }
 
+struct FileRows<'a> {
+    rows: Vec<&'a str>,
+    total: usize,
+}
+
+#[derive(Eq, PartialEq)]
+struct FileRowRank<'a> {
+    stamp: Option<u128>,
+    label: &'a str,
+}
+
+impl Ord for FileRowRank<'_> {
+    fn cmp(&self, other: &Self) -> Ordering {
+        match (self.stamp, other.stamp) {
+            (Some(a), Some(b)) => b.cmp(&a),
+            (Some(_), None) => Ordering::Less,
+            (None, Some(_)) => Ordering::Greater,
+            (None, None) => Ordering::Equal,
+        }
+        .then_with(|| self.label.encode_utf16().cmp(other.label.encode_utf16()))
+    }
+}
+
+impl PartialOrd for FileRowRank<'_> {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
 /// A file list's rows: one per file; on its own, newest first with the path breaking ties and files whose stat failed
 /// last in path order (`orderFileListLines`); in a combined scan, in scan order. A file whose count comes to 0 is not
 /// listed: grep-printer's summary printer (`PathWithMatch`) writes a path only when its first match counts (see
-/// [`count_body`]). The mtimes are read [`STATS_AHEAD`] at a time, in the list's order.
+/// [`count_body`]). Distinct parents are admitted once and files are stamped via non-following [`locator_mtime`];
+/// only the requested page prefix is ranked when bounded.
 #[allow(clippy::result_large_err, reason = "preserve the canonical ToolError/FsError payload and exact filesystem-tool error contract without API boxing")]
-async fn file_rows<'a>(ctx: &ToolContext, all: &'a [(String, Hit)], shape: Shape) -> Result<Vec<&'a str>, ToolError> {
+async fn file_rows<'a>(ctx: &ToolContext, all: &'a [(String, Hit)], window: &Window, shape: Shape) -> Result<FileRows<'a>, ToolError> {
     use futures::StreamExt as _;
     let mut files: Vec<(&str, &AbsPath, u64)> = Vec::new();
     for (label, h) in all {
@@ -1479,31 +1544,64 @@ async fn file_rows<'a>(ctx: &ToolContext, all: &'a [(String, Hit)], shape: Shape
         }
     }
     files.retain(|f| f.2 > 0);
-    if shape.totals != Totals::Streamed || files.len() <= 1 {
-        return Ok(files.into_iter().map(|(l, _, _)| l).collect());
+    let total = files.len();
+    if shape.totals != Totals::Streamed || total <= 1 {
+        return Ok(FileRows { rows: files.into_iter().map(|(l, _, _)| l).collect(), total });
     }
-    let code_units = |a: &str, b: &str| a.encode_utf16().cmp(b.encode_utf16());
-    let mut statted = Vec::new();
-    let mut unstatted = Vec::new();
-    let stamps: Vec<_> = files.into_iter().map(|(label, path, _)| async move { (label, mtime_millis(ctx, path).await) }).collect();
-    let mut stamped = futures::stream::iter(stamps).buffered(STATS_AHEAD);
-    while let Some((label, stamp)) = stamped.next().await {
-        if ctx.cancel.is_cancelled() {
-            return Err(cancelled());
-        }
-        match stamp {
-            Some(ms) => statted.push((label, ms)),
-            None => unstatted.push(label),
+    let bound = window.offset.saturating_add(window.limit);
+    if bound == 0 {
+        return Ok(FileRows { rows: Vec::new(), total });
+    }
+    let mut parent_dirs: HashSet<PathBuf> = HashSet::new();
+    for (_, path, _) in &files {
+        if let Some(parent) = path.as_path().parent()
+            && !parent_dirs.contains(parent)
+        {
+            parent_dirs.insert(parent.to_path_buf());
         }
     }
-    statted.sort_by(|a, b| b.1.cmp(&a.1).then(code_units(a.0, b.0)));
-    unstatted.sort_by(|a, b| code_units(a, b));
-    Ok(statted.into_iter().map(|(l, _)| l).chain(unstatted).collect())
+    let allowed_parents = super::common::admit_dirs(ctx, parent_dirs.into_iter().collect()).await?;
+    let roots = super::path_admit::roots_of(ctx.cwd.as_path());
+    let mut top = (bound < total).then(|| Top::new(bound));
+    let mut all_ranked = (bound >= total).then(|| Vec::with_capacity(total));
+    {
+        let stamps: Vec<_> = files
+            .into_iter()
+            .map(|(label, path, _)| {
+                let roots = &roots;
+                let allowed_parents = &allowed_parents;
+                async move {
+                    let stamp = locator_mtime(ctx, roots, allowed_parents, path, EntryKind::File, None).await.and_then(|(m, _)| m);
+                    FileRowRank { stamp, label }
+                }
+            })
+            .collect();
+        let mut stamped = futures::stream::iter(stamps).buffer_unordered(STATS_AHEAD);
+        while let Some(rank) = stamped.next().await {
+            if ctx.cancel.is_cancelled() {
+                return Err(cancelled());
+            }
+            if let Some(top) = &mut top {
+                top.push(rank);
+            } else if let Some(all_ranked) = &mut all_ranked {
+                all_ranked.push(rank);
+            }
+        }
+    }
+    let rows = match (top, all_ranked) {
+        (Some(top), _) => top.sorted().into_iter().map(|r| r.label).collect(),
+        (_, Some(mut all_ranked)) => {
+            all_ranked.sort_unstable();
+            all_ranked.into_iter().map(|r| r.label).collect()
+        }
+        _ => Vec::new(),
+    };
+    Ok(FileRows { rows, total })
 }
 
 /// A file list's page of `rows` ([`file_rows`]).
-fn files_body(rows: &[&str], window: &Window, shape: Shape) -> String {
-    let (page, notice) = page_rows(rows, window, shape.complete);
+fn files_body(files: &FileRows<'_>, window: &Window, shape: Shape) -> String {
+    let (page, notice) = page_rows_with_total(&files.rows, files.total, window, shape.complete);
     empty_page(format!("{}{notice}", page.join("\n")), shape.complete, shape.totals)
 }
 
@@ -1734,6 +1832,61 @@ async fn visit_walk(
     }
     Ok((complete, capped))
 }
+
+#[allow(clippy::result_large_err, reason = "preserve the canonical ToolError/FsError payload and exact filesystem-tool error contract without API boxing")]
+async fn visit_walk_stamped(
+    ctx: &ToolContext,
+    request: WalkRequest,
+    mut keep: impl FnMut(&WalkEntry) -> bool,
+    cap: Option<usize>,
+    budget_ms: u64,
+    mut visit: impl FnMut(WalkEntry) -> bool,
+) -> Result<(bool, bool), ToolError> {
+    let include_dirs = request.include_dirs;
+    let soft = request.server.map(|_| SearchDeadlines::within(ctx, budget_ms).soft);
+    let mut walk = ctx.files.walk_stamped(ctx.io.maintenance, request);
+    let mut kept = 0usize;
+    let mut capped = false;
+    let mut refused = None;
+    let mut missed_entry = false;
+    let timer = async move {
+        match soft {
+            Some(at) => mixdog_rt::time::sleep_until(at).await,
+            None => std::future::pending().await,
+        }
+    };
+    let end = pull_until(ctx, walk.as_mut(), timer, |item| {
+        match item {
+            Ok(entry) => {
+                if (include_dirs || entry.kind != EntryKind::Dir) && keep(&entry) {
+                    if cap.is_some_and(|cap| kept >= cap) {
+                        capped = true;
+                        return false;
+                    }
+                    kept += 1;
+                    if !visit(entry) {
+                        return false;
+                    }
+                }
+            }
+            Err(FsError { kind, .. }) => {
+                missed_entry = true;
+                refused = refused.take().or_else(|| refusal_reason(&kind));
+            }
+        }
+        true
+    })
+    .await;
+    let complete = match end {
+        PullEnd::Cancelled => return Err(cancelled()),
+        PullEnd::Deadline | PullEnd::Timer => false,
+        PullEnd::Exhausted => !missed_entry,
+    };
+    if let Some(reason) = refused {
+        return Err(refusal(reason));
+    }
+    Ok((complete, capped))
+}
 /// `work`, a broad search whose hard timeout is worded `kind` (`BROAD_REFUSALS`: a file inventory's, a fuzzy search's or a
 /// content search's), run in its turn on the process's one broad-search gate, for the session of the call.
 /// The search's budget (`SearchDeadlines`, native-search-client.mjs `requestNativeWithRestart`) covers the wait and the
@@ -1798,9 +1951,29 @@ pub(super) async fn broad_search_turn<T, W: Future<Output = Result<T, ToolError>
         mixdog_rt::Scoped::DeadlineExceeded => Err(refusal(format!("{kind}{left}ms remaining budget."))),
     }
 }
-fn path_in_noise_dir(path: &Path, root: &Path) -> bool {
-    let rel = path.strip_prefix(root).unwrap_or(path);
-    rel.components().any(|c| super::list::is_noise(&c.as_os_str().to_string_lossy()))
+fn write_fwd(path: &Path, out: &mut String) {
+    out.clear();
+    let lossy = path.to_string_lossy();
+    if lossy.contains('\\') {
+        out.reserve(lossy.len());
+        for (i, part) in lossy.split('\\').enumerate() {
+            if i > 0 {
+                out.push('/');
+            }
+            out.push_str(part);
+        }
+    } else {
+        out.push_str(&lossy);
+    }
+}
+
+fn write_display_under<'a>(path: &Path, root: &Path, out: &'a mut String) -> &'a str {
+    let target = match path.strip_prefix(root) {
+        Ok(rel) if !rel.as_os_str().is_empty() => rel,
+        _ => path,
+    };
+    write_fwd(target, out);
+    out.as_str()
 }
 
 /// Visit files under `root` matching any pattern, in walk order.
@@ -1814,7 +1987,7 @@ async fn visit_glob(
     cap: Option<usize>,
     budget: u64,
     unique: bool,
-    visit: impl FnMut(DirEntry) -> bool,
+    visit: impl FnMut(WalkEntry) -> bool,
 ) -> Result<(bool, bool), ToolError> {
     let root_path = root.as_path();
     let descent = Descent { max_depth: globs.max_depth, bare: if include_noise { Vec::new() } else { noise_bare() }, ..Descent::default() };
@@ -1830,16 +2003,18 @@ async fn visit_glob(
         server: Some(SearchClass::Bulk),
     };
     let mut seen = HashSet::new();
-    visit_walk(
+    let mut rel_buf = String::new();
+    visit_walk_stamped(
         ctx,
         request,
         |entry| {
             let path = entry.path.as_path();
-            if !include_noise && path_in_noise_dir(path, root_path) {
+            let rel_path = path.strip_prefix(root_path).unwrap_or(path);
+            if !include_noise && rel_path.file_name().is_some_and(|name| super::list::is_noise(&name.to_string_lossy())) {
                 return false;
             }
-            let relative = fwd(path.strip_prefix(root_path).unwrap_or(path));
-            globs.keeps(&relative) && (!unique || seen.insert(entry.path.clone()))
+            write_fwd(rel_path, &mut rel_buf);
+            globs.keeps(&rel_buf) && (!unique || seen.insert(entry.path.clone()))
         },
         cap,
         budget,
@@ -1848,7 +2023,10 @@ async fn visit_glob(
     .await
 }
 
-/// The read tool's inventory, with its own path guard and subsequent ranking.
+/// The read tool's inventory, ranked newest-first up to `keep` entries using per-parent [`super::common::admit_dirs`]
+/// and [`locator_mtime`] (using walker-carried find-data mtime on Windows when available, else non-following lstat).
+/// Entries refused by the read guard stay in the inventory at mtime 0 without paying a following stat so the survey
+/// still reports their refusals and counts them toward `total`.
 #[allow(clippy::result_large_err, reason = "preserve the canonical ToolError/FsError payload and exact filesystem-tool error contract without API boxing")]
 pub(crate) async fn glob_files(
     ctx: &ToolContext,
@@ -1856,8 +2034,8 @@ pub(crate) async fn glob_files(
     patterns: &[String],
     include_noise: bool,
     cap: Option<usize>,
-    guard_read_targets: bool,
-) -> Result<(Vec<(AbsPath, Option<u128>)>, bool, bool, bool, Turn), ToolError> {
+    keep: usize,
+) -> Result<(Vec<AbsPath>, usize, bool, bool, bool, Turn), ToolError> {
     let globs = compile_globs(patterns)?;
     let work = |budget: u64| async move {
         let mut entries = Vec::new();
@@ -1866,26 +2044,51 @@ pub(crate) async fn glob_files(
             true
         })
         .await?;
-        // The mtimes are read `STATS_AHEAD` at a time, in the walk's order (as `find` reads its stats).
-        use futures::StreamExt as _;
-        let mut out = Vec::with_capacity(entries.len());
-        let followed_link = entries.iter().any(|e| e.kind == EntryKind::Symlink);
-        let mut stamped = futures::stream::iter(entries.into_iter().map(|e| async move {
-            let allowed = !guard_read_targets || super::read::read_target(ctx, &fwd(e.path.as_path())).await?.is_ok();
-            let m = if allowed { mtime_millis(ctx, &e.path).await } else { None };
-            Ok::<_, ToolError>((e.path, m))
-        }))
-        .buffered(STATS_AHEAD);
-        while let Some(row) = stamped.next().await {
-            if ctx.cancel.is_cancelled() {
-                return Err(cancelled());
-            }
-            out.push(row?);
+        let total = entries.len();
+        if total == 0 || keep == 0 {
+            return Ok::<_, ToolError>((Vec::new(), total, complete, capped, false));
         }
-        Ok::<_, ToolError>((out, complete, capped, followed_link))
+        use futures::StreamExt as _;
+        let mut followed_link = entries.iter().any(|e| e.kind == EntryKind::Symlink);
+        let mut top = Top::new(keep);
+        let mut parent_dirs: HashSet<PathBuf> = HashSet::new();
+        for entry in &entries {
+            if entry.kind == EntryKind::File
+                && let Some(parent) = entry.path.as_path().parent()
+                && !parent_dirs.contains(parent)
+            {
+                parent_dirs.insert(parent.to_path_buf());
+            }
+        }
+        let allowed_parents = super::common::admit_dirs(ctx, parent_dirs.into_iter().collect()).await?;
+        let roots = super::path_admit::roots_of(ctx.cwd.as_path());
+        {
+            let stamps: Vec<_> = entries
+                .into_iter()
+                .map(|entry| {
+                    let roots = &roots;
+                    let allowed_parents = &allowed_parents;
+                    async move {
+                        let res = locator_mtime(ctx, roots, allowed_parents, &entry.path, entry.kind, entry.modified).await;
+                        (entry.path, res)
+                    }
+                })
+                .collect();
+            let mut stamped = futures::stream::iter(stamps).buffer_unordered(STATS_AHEAD);
+            while let Some((path, res)) = stamped.next().await {
+                if ctx.cancel.is_cancelled() {
+                    return Err(cancelled());
+                }
+                let (mtime, linked) = res.unwrap_or((None, false));
+                followed_link |= linked;
+                top.push((Reverse(mtime.unwrap_or(0)), path));
+            }
+        }
+        let out = top.sorted().into_iter().map(|(_, p)| p).collect();
+        Ok::<_, ToolError>((out, total, complete, capped, followed_link))
     };
-    let ((found, complete, capped, followed_link), turn) = broad_search_turn(ctx, BROAD_REFUSALS[1], work).await?;
-    Ok((found, complete, capped, followed_link, turn))
+    let ((found, total, complete, capped, followed_link), turn) = broad_search_turn(ctx, BROAD_REFUSALS[1], work).await?;
+    Ok((found, total, complete, capped, followed_link, turn))
 }
 
 #[derive(Eq, Ord, PartialEq, PartialOrd)]
@@ -2009,23 +2212,39 @@ async fn rank_glob_group(
                 merged_cap = true;
                 return false;
             }
-            entries.push(entry.path);
+            entries.push(entry);
             true
         })
         .await?;
         let capped = walk_cap || merged_cap;
         let mut missing_stat = false;
+        let mut parent_dirs: HashSet<PathBuf> = HashSet::new();
+        for entry in &entries {
+            if entry.kind == EntryKind::File
+                && let Some(parent) = entry.path.as_path().parent()
+                && !parent_dirs.contains(parent)
+            {
+                parent_dirs.insert(parent.to_path_buf());
+            }
+        }
+        let allowed_parents = super::common::admit_dirs(ctx, parent_dirs.into_iter().collect()).await?;
+        let roots = super::path_admit::roots_of(ctx.cwd.as_path());
         {
-            let mut stamped = futures::stream::iter(entries.into_iter().enumerate().map(|(number, path)| async move {
-                let mtime = locator_mtime(ctx, &path).await;
-                (number, path, mtime)
+            let mut stamped = futures::stream::iter(entries.into_iter().enumerate().map(|(number, entry)| {
+                let roots = &roots;
+                let allowed_parents = &allowed_parents;
+                async move {
+                    let mtime = locator_mtime(ctx, roots, allowed_parents, &entry.path, entry.kind, entry.modified).await;
+                    (number, entry.path, mtime)
+                }
             }))
             .buffer_unordered(STATS_AHEAD);
             while let Some((number, path, mtime)) = stamped.next().await {
                 if ctx.cancel.is_cancelled() {
                     return Err(cancelled());
                 }
-                let Some(mtime) = mtime else { continue };
+                let Some((mtime, linked)) = mtime else { continue };
+                followed_link |= linked;
                 total += 1;
                 missing_stat |= mtime.is_none();
                 top.push(ranking.rank(number, path, mtime));
@@ -2555,34 +2774,55 @@ impl FindTool {
         let atoms: Vec<Pattern> = query.split_whitespace().map(|t| Pattern::new(t, CaseMatching::Ignore, Normalization::Smart, AtomKind::Fuzzy)).collect();
         let (top, matched, complete) = broad_search(ctx, BROAD_REFUSALS[2], |budget| async move {
             let mut matcher = FuzzyMatcher::new(FuzzyConfig::DEFAULT.match_paths());
-            let mut top = Top::new(limit);
+            let mut top: Top<(Reverse<u32>, String)> = Top::new(limit);
             let mut matched = 0usize;
             let mut buf = Vec::new();
+            let mut rel_buf = String::new();
+            let mut shown_buf = String::new();
             let (complete, _) = visit_walk(
                 ctx,
                 request,
                 |entry| {
-                    let dotted = !hidden
-                        && entry
+                    hidden
+                        || !entry
                             .path
                             .as_path()
                             .strip_prefix(&root_path)
-                            .is_ok_and(|rel| rel.components().any(|part| part.as_os_str().to_string_lossy().starts_with('.')));
-                    !dotted && (include_noise || !path_in_noise_dir(entry.path.as_path().parent().unwrap_or(&root_path), &root_path))
+                            .is_ok_and(|rel| rel.components().any(|part| part.as_os_str().as_encoded_bytes().starts_with(b".")))
                 },
                 None,
                 budget,
                 |entry| {
-                    let rel = display_under(entry.path.as_path(), &root_path);
+                    let rel = write_display_under(entry.path.as_path(), &root_path, &mut rel_buf);
                     buf.clear();
-                    let text = Utf32Str::new(&rel, &mut buf);
+                    let text = Utf32Str::new(rel, &mut buf);
                     if let Some(score) = atoms.iter().try_fold(0u32, |sum, atom| atom.score(text, &mut matcher).map(|s| sum.saturating_add(s))) {
                         matched += 1;
-                        let mut shown = if root_cwd { fwd(entry.path.as_path()) } else { display_path(entry.path.as_path(), &ctx.cwd) };
-                        if entry.kind == EntryKind::Dir && !shown.ends_with('/') {
-                            shown.push('/');
+                        let rank_key = Reverse(score);
+                        let dominated = top.ranks.len() >= top.bound && top.ranks.peek().is_some_and(|worst| rank_key > worst.0);
+                        if !dominated {
+                            let candidate: &str = if !root_cwd && root_path == ctx.cwd.as_path() {
+                                if entry.kind == EntryKind::Dir && !rel_buf.ends_with('/') {
+                                    rel_buf.push('/');
+                                }
+                                rel_buf.as_str()
+                            } else {
+                                if root_cwd {
+                                    write_fwd(entry.path.as_path(), &mut shown_buf);
+                                } else {
+                                    write_display_under(entry.path.as_path(), ctx.cwd.as_path(), &mut shown_buf);
+                                }
+                                if entry.kind == EntryKind::Dir && !shown_buf.ends_with('/') {
+                                    shown_buf.push('/');
+                                }
+                                shown_buf.as_str()
+                            };
+                            let keep = top.ranks.len() < top.bound
+                                || top.ranks.peek().is_some_and(|worst| rank_key < worst.0 || (rank_key == worst.0 && candidate < worst.1.as_str()));
+                            if keep {
+                                top.push((rank_key, candidate.to_owned()));
+                            }
                         }
-                        top.push((Reverse(score), shown));
                     }
                     true
                 },
@@ -2692,7 +2932,7 @@ impl GrepTool {
         };
         let single_file = stat.kind == EntryKind::File;
         let (request, deadlines) = scan_request(&abs, single_file, (args, pattern, globs), (mode, bound, class), budget_ms, ctx);
-        let mut stream = if mode == Mode::Content {
+        let mut stream = if mode == Mode::Content || (mode == Mode::Files && bound.is_some()) {
             ctx.files.search_text(ctx.io.maintenance, request.clone())
         } else {
             ctx.files.search_summary(ctx.io.maintenance, request.clone())
@@ -2712,6 +2952,11 @@ impl GrepTool {
         }
         Ok(scanned)
     }
+}
+
+enum CombinedPatterns {
+    Answered((Vec<String>, Vec<String>, Option<String>)),
+    Declined { skip_prefilter: bool },
 }
 
 /// The scan of one root as a server request, and the deadlines it runs under.
@@ -2772,10 +3017,14 @@ fn scan_request(
         multiline: multiline_mode(args),
         pcre2: UNSUPPORTED_REGEX.is_match(pattern),
         binary_as_text: arg_bool(args, "text"),
-        // The scan itself ends at the window (a file list or counts read every match), as Node's server's
-        // `collect_until` does; an unlimited listing at the 200,000-match content cap. The sink below takes one
-        // hit before it checks a spent bound, so a bound of 0 still reads one.
-        limit: (mode == Mode::Content).then(|| bound.map_or(CONTENT_MATCH_CAP, |n| n.max(1))),
+        // The scan itself ends at the window (an unbounded file list or counts read every match), as Node's server's
+        // `collect_until` does; an unlimited content listing stops at the 200,000-match cap. Bounded Files probes (such
+        // as `no_candidate_files` with `Some(1)`) pass their bound so the scan stops at the first matching file.
+        limit: match mode {
+            Mode::Content => Some(bound.map_or(CONTENT_MATCH_CAP, |n| n.max(1))),
+            Mode::Files => bound.map(|n| n.max(1)),
+            Mode::Count => None,
+        },
         // A file list reads each file to its first match (`--files-with-matches`).
         first_per_file: mode == Mode::Files,
         deadline: Some(deadlines.soft.into_std()),
@@ -3173,10 +3422,10 @@ impl GrepTool {
             // `perPatternCharBudget` (grep-pattern-fanout.mjs).
             let per_pattern = (budget / patterns.len()).max(512);
             let (bodies, residual, partial) = match self.combined_patterns((ctx, sources), &args, &patterns, per_pattern).await? {
-                Some(answer) => answer,
+                CombinedPatterns::Answered(answer) => answer,
                 // `runPerPatternFanout`: each pattern an independent grep, scanned concurrently.
-                None => {
-                    if self.no_candidate_files(ctx, &args, &patterns).await? {
+                CombinedPatterns::Declined { skip_prefilter } => {
+                    if !skip_prefilter && self.no_candidate_files(ctx, &args, &patterns).await? {
                         return Ok(no_matches(true));
                     }
                     let window = Window::of(&args, mode);
@@ -3320,7 +3569,7 @@ impl GrepTool {
         let streamed = window.stream_bound(mode).is_some();
         let partial = if complete { String::new() } else { partial_warning(timed_out, scan_errors, streamed) };
         let binary_note = if binary_skipped > 0 { format!("\n[{binary_skipped} binary file(s) skipped; text:true searches them]") } else { String::new() };
-        let files = if mode == Mode::Files { Some(file_rows(ctx, &all, shape).await?) } else { None };
+        let files = if mode == Mode::Files { Some(file_rows(ctx, &all, &window, shape).await?) } else { None };
         let render = PageRender {
             all: &all,
             errors: &errors,
@@ -3540,33 +3789,27 @@ impl GrepTool {
     /// grep-pattern-fanout.mjs `runCombinedFanout`: one scan carrying every pattern over a folder, its lines attributed
     /// to each pattern they match, when every pattern compiles as a JavaScript regex. It keeps `min(4000, max(400,
     /// (offset + limit + 4) × patterns))` lines (300 per pattern when unlimited); past that, or over a file, a missing
-    /// path or a pattern the scan refuses, it declines (`None`). Its sections know their totals.
+    /// path or a pattern the scan refuses, it declines. Its sections know their totals.
     #[allow(clippy::result_large_err, reason = "preserve the canonical ToolError/FsError payload and exact filesystem-tool error contract without API boxing")]
-    async fn combined_patterns(
-        &self,
-        (ctx, sources): GrepIo<'_>,
-        args: &JsonValue,
-        patterns: &[String],
-        budget: usize,
-    ) -> Result<Option<(Vec<String>, Vec<String>, Option<String>)>, ToolError> {
+    async fn combined_patterns(&self, (ctx, sources): GrepIo<'_>, args: &JsonValue, patterns: &[String], budget: usize) -> Result<CombinedPatterns, ToolError> {
         // `new RegExp(p, request.caseInsensitive ? 'i' : '')`, `caseInsensitive` being `args['-i'] === true`.
         let flags = if args.get("-i") == Some(&JsonValue::Bool(true)) { "i" } else { "" };
         let Ok(regexes) = patterns.iter().map(|p| mixdog_js::JsRegex::new(p, flags)).collect::<Result<Vec<_>, _>>() else {
-            return Ok(None);
+            return Ok(CombinedPatterns::Declined { skip_prefilter: false });
         };
         let window = Window::of(args, Mode::Content);
         if multiline_mode(args) {
-            return Ok(None);
+            return Ok(CombinedPatterns::Declined { skip_prefilter: false });
         }
         let per_window = if window.limit == usize::MAX { 300 } else { window.offset.saturating_add(window.limit).saturating_add(4) };
         let cap = per_window.saturating_mul(patterns.len()).clamp(400, 4000);
         // `combinedBulkHint`: sent as a bulk search unless a glob or a type narrows it (grep-pattern-fanout.mjs:249).
         let class = if arg_strings(args, "glob").is_empty() && arg_str(args, "type").is_none() { SearchClass::Bulk } else { SearchClass::Interactive };
         let Some(mut found) = declined_on_failure(self.collect(ctx, args, &combined_regex(patterns), Mode::Content, Some(cap + 1), class).await)? else {
-            return Ok(None);
+            return Ok(CombinedPatterns::Declined { skip_prefilter: false });
         };
         if !found.errors.is_empty() || found.single || found.binary_skipped > 0 || !found.binary_matched.is_empty() {
-            return Ok(None);
+            return Ok(CombinedPatterns::Declined { skip_prefilter: true });
         }
         // `runCombinedFanout`: a partial scan (its deadline cut it, or a file could not be read) keeps the lines it found
         // (the server's window, at most the cap) and declines only when it found none; one that ran past its cap
@@ -3574,17 +3817,19 @@ impl GrepTool {
         let partial = found.timed_out || found.scan_errors > 0;
         if partial {
             if found.all.is_empty() {
-                return Ok(None);
+                return Ok(CombinedPatterns::Declined { skip_prefilter: false });
             }
             found.all.truncate(cap);
         } else if !found.complete || found.all.len() > cap {
-            return Ok(None);
+            return Ok(CombinedPatterns::Declined { skip_prefilter: !found.all.is_empty() });
         }
         // The stream's lines as ripgrep printed them: `path:line:text`, the path with the platform's separator, the text
         // clipped at 500 columns.
         let lines: Vec<String> =
             found.all.iter().map(|(label, h)| format!("{}:{}:{}", label.replace('/', std::path::MAIN_SEPARATOR_STR), h.line, h.text)).collect();
-        let Some((by_pattern, residual)) = attribute_combined(&lines, &regexes) else { return Ok(None) };
+        let Some((by_pattern, residual)) = attribute_combined(&lines, &regexes) else {
+            return Ok(CombinedPatterns::Declined { skip_prefilter: !found.all.is_empty() });
+        };
         let mut bodies = Vec::with_capacity(patterns.len());
         for (pattern, indices) in patterns.iter().zip(&by_pattern) {
             bodies.push(if indices.is_empty() {
@@ -3596,7 +3841,7 @@ impl GrepTool {
             });
         }
         let residual = residual.into_iter().map(|i| lines[i].clone()).collect();
-        Ok(Some((bodies, residual, partial.then(|| partial_warning(found.timed_out, found.scan_errors, true)))))
+        Ok(CombinedPatterns::Answered((bodies, residual, partial.then(|| partial_warning(found.timed_out, found.scan_errors, true)))))
     }
 
     /// grep-pattern-fanout.mjs `fanoutPrefilterCandidates`: before the per-pattern greps, one files-with-matches scan of
@@ -3672,6 +3917,9 @@ impl GrepTool {
                 continue;
             }
             all.extend(label_hits(ctx, raw, scanned.single_file, scanned.hits)?);
+            if mode == Mode::Files && bound.is_some_and(|n| all.len() >= n.max(1)) {
+                break;
+            }
         }
         sort_hits(&mut all, mode);
         Ok(Collected { all, complete, timed_out, scan_errors, binary_skipped, binary_matched, errors, single, all_bad })
@@ -3817,19 +4065,18 @@ mod search_audit_tests {
     use tokio::sync::Notify;
 
     use super::super::read::ReadTool;
-    use super::super::tests::{context_seeded, small_dir, text_of};
+    use super::super::tests::{context_seeded, context_seeded_local, small_dir, text_of};
     use super::{FindTool, GlobTool};
 
     #[cfg(windows)]
     #[tokio::test]
     async fn glob_matches_case_insensitively_on_windows() {
         let (_dir, root) = small_dir();
-        let ctx = context_seeded(
+        let ctx = context_seeded_local(
             &root,
             Arc::new(LocalFileService::new()),
             vec![("a.json".to_owned(), b"{}\n".to_vec()), ("sub/b.json".to_owned(), b"{}\n".to_vec())],
-        )
-        .await;
+        );
         let glob = GlobTool::new();
         let (is_error, text) = text_of(glob.call(&ctx, json!({ "pattern": "*.JSON", "sort": "natural" })).await);
         assert!(!is_error, "{text}");
@@ -3843,12 +4090,11 @@ mod search_audit_tests {
     #[tokio::test]
     async fn glob_dot_slash_and_windows_leading_slash_stay_base_anchored() {
         let (_dir, root) = small_dir();
-        let ctx = context_seeded(
+        let ctx = context_seeded_local(
             &root,
             Arc::new(LocalFileService::new()),
             vec![("top.json".to_owned(), b"{}\n".to_vec()), ("specs/nested.json".to_owned(), b"{}\n".to_vec())],
-        )
-        .await;
+        );
         let glob = GlobTool::new();
         let (is_error, base_only) = text_of(glob.call(&ctx, json!({ "pattern": "./*.json", "sort": "natural" })).await);
         assert!(!is_error, "{base_only}");
@@ -3977,7 +4223,7 @@ mod search_audit_tests {
     async fn find_omitted_footer_reports_total_match_count() {
         let (_dir, root) = small_dir();
         let seeds: Vec<(String, Vec<u8>)> = (1..=5).map(|i| (format!("f{i}_needle.rs"), Vec::new())).collect();
-        let ctx = context_seeded(&root, Arc::new(LocalFileService::new()), seeds).await;
+        let ctx = context_seeded_local(&root, Arc::new(LocalFileService::new()), seeds);
         let (is_error, text) = text_of(FindTool::new().call(&ctx, json!({ "query": "needle", "limit": 2 })).await);
         assert!(!is_error, "{text}");
         assert!(text.ends_with("[top 2 of 5 matches; narrow query or raise limit]"), "{text}");
@@ -3986,12 +4232,11 @@ mod search_audit_tests {
     #[tokio::test]
     async fn find_rows_are_project_relative_readable_and_mark_directories() {
         let (_dir, root) = small_dir();
-        let ctx = context_seeded(
+        let ctx = context_seeded_local(
             &root,
             Arc::new(LocalFileService::new()),
             vec![("sub/nested/target.txt".to_owned(), b"hello\n".to_vec()), ("sub/app/[variants]/page.ts".to_owned(), b"export {};\n".to_vec())],
-        )
-        .await;
+        );
         let find = FindTool::new();
         let (is_error, file_text) = text_of(find.call(&ctx, json!({ "path": "sub", "query": "target" })).await);
         assert!(!is_error, "{file_text}");
@@ -4009,12 +4254,11 @@ mod search_audit_tests {
     #[tokio::test]
     async fn find_ignores_gitignore_outside_git_repo() {
         let (_dir, root) = small_dir();
-        let ctx = context_seeded(
+        let ctx = context_seeded_local(
             &root,
             Arc::new(LocalFileService::new()),
             vec![(".gitignore".to_owned(), b"ignored.txt\n".to_vec()), ("ignored.txt".to_owned(), b"present\n".to_vec())],
-        )
-        .await;
+        );
         let (is_error, text) = text_of(FindTool::new().call(&ctx, json!({ "query": "ignored.txt" })).await);
         assert!(!is_error, "{text}");
         assert!(text.lines().any(|line| line == "ignored.txt"), "{text}");

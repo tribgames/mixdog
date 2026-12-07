@@ -12,6 +12,8 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use mixdog_app_protocol::v2::params::ThreadListShellJobsParams;
 use mixdog_app_protocol::v2::params::ThreadListStoppableShellJobsParams;
+use mixdog_app_protocol::v2::thread::ThreadBackgroundTerminalOutputParams;
+use mixdog_app_protocol::v2::thread::ThreadBackgroundTerminalOutputResponse;
 use mixdog_app_protocol::v2::thread::ThreadBackgroundTerminalParams;
 use mixdog_app_protocol::v2::thread::ThreadOpParams;
 use mixdog_core_api::call::CoreRequest;
@@ -35,6 +37,7 @@ use serde_json::json;
 pub const TERMINATE: &str = "thread/backgroundTerminals/terminate";
 pub const RELEASE: &str = "thread/backgroundTerminals/release";
 pub const CLEAN: &str = "thread/backgroundTerminals/clean";
+pub const OUTPUT: &str = "thread/backgroundTerminals/output";
 pub const LIST: &str = "thread/listShellJobs";
 pub const LIST_STOPPABLE: &str = "thread/listStoppableShellJobs";
 
@@ -79,7 +82,7 @@ pub trait ShellStrips: Send + Sync {
 
 impl ShellStrips for ShellControl {
     fn strip(&self, thread: &ThreadId) -> Option<Value> {
-        Some(thread_strip(&self.tasks().thread_state(thread.as_str())))
+        Some(thread_strip(&self.tasks().thread_state(thread.as_str()), |id| self.is_delivered(id)))
     }
 }
 
@@ -114,22 +117,25 @@ fn row_json(row: &ShellJobRow) -> Value {
 }
 
 /// A finished row of a thread's strip: the running fields plus the outcome (`normalizedJobs(.., finished)` of the shell-jobs poller).
-fn finished_row_json(row: &ShellJobRow) -> Value {
+fn finished_row_json(row: &ShellJobRow, delivered: bool) -> Value {
     let mut job = row_json(row);
     job["status"] = json!(row.status.map_or("", mixdog_spawn::tasks::TaskStatus::as_str));
     job["exitCode"] = json!(row.exit_code);
     job["finishedAt"] = json!(row.finished_at_ms);
+    if delivered {
+        job["delivered"] = Value::Bool(true);
+    }
     job
 }
 
 /// One thread's strip as the `shellJobs` section carries it (`normalizedStatus`): `elapsedLabel` travels only for jobs the list does not carry, and the
 /// registry lists every running job, so it is always empty.
-pub fn thread_strip(state: &mixdog_spawn::tasks::ShellJobsState) -> Value {
+pub fn thread_strip(state: &mixdog_spawn::tasks::ShellJobsState, is_delivered: impl Fn(&str) -> bool) -> Value {
     json!({
         "count": state.count,
         "elapsedLabel": "",
         "jobs": state.jobs.iter().map(row_json).collect::<Vec<_>>(),
-        "finished": state.finished.iter().map(finished_row_json).collect::<Vec<_>>(),
+        "finished": state.finished.iter().map(|row| finished_row_json(row, is_delivered(&row.task_id))).collect::<Vec<_>>(),
     })
 }
 
@@ -159,7 +165,7 @@ impl ShellJobsService {
     async fn release_hold(&self, caller: &ThreadId, task_id: &str) -> Value {
         let key = mixdog_js::js_trim(task_id);
         let refused = json!({ "released": false, "error": format!("no unconfirmed termination hold: {key}") });
-        let Some(hold) = self.shells.hold(key) else { return refused };
+        let Some((hold, incarnation)) = self.shells.hold_tracked(key) else { return refused };
         let owner = hold.owner.as_deref().filter(|owner| !owner.is_empty());
         let may = match owner {
             None => true,
@@ -179,7 +185,9 @@ impl ShellJobsService {
         if !may {
             return refused;
         }
-        self.shells.release(key);
+        if !self.shells.release_tracked(key, incarnation) {
+            return refused;
+        }
         json!({ "released": true })
     }
 
@@ -226,12 +234,54 @@ impl ShellJobsService {
         }
         list
     }
+
+    async fn read_output(
+        &self,
+        caller: &ThreadId,
+        task_id: &str,
+        offset: u64,
+        wait_ms: u32,
+        cancel: &tokio_util::sync::CancellationToken,
+    ) -> Result<Value, CoreError> {
+        let mut chunk = self.shells.read_output(caller, task_id, offset, wait_ms, cancel).await;
+        if !chunk.found {
+            let key = mixdog_js::js_trim(task_id);
+            if let Some(hold) = self.shells.hold(key) {
+                let owner = hold.owner.as_deref().filter(|owner| !owner.is_empty());
+                let may = match owner {
+                    None => true,
+                    Some(owner) if owner == caller.as_str() => true,
+                    Some(_) => {
+                        hold.owner_closed
+                            && match self.cwd_of(caller).await {
+                                Some(viewer) => self.sight.sees(&hold.cwd, &viewer).await.unwrap_or(false),
+                                None => false,
+                            }
+                    }
+                };
+                if may {
+                    chunk = self.shells.read_held_output(key, offset, wait_ms, cancel).await;
+                }
+            }
+        }
+        let response = ThreadBackgroundTerminalOutputResponse {
+            found: chunk.found,
+            running: chunk.running,
+            status: chunk.status,
+            exit_code: chunk.exit_code,
+            text: chunk.text,
+            offset: chunk.offset,
+            next_offset: chunk.next_offset,
+            truncated: chunk.truncated,
+        };
+        serde_json::to_value(response).map_err(|error| failed(DOMAIN, format!("failed to serialize output chunk: {error}")))
+    }
 }
 
 #[async_trait]
 impl DomainService for ShellJobsService {
     fn methods(&self) -> &'static [&'static str] {
-        &[TERMINATE, RELEASE, CLEAN, LIST, LIST_STOPPABLE]
+        &[TERMINATE, RELEASE, CLEAN, OUTPUT, LIST, LIST_STOPPABLE]
     }
 
     async fn call(&self, req: CoreRequest) -> Result<Reply, CoreError> {
@@ -256,6 +306,12 @@ impl DomainService for ShellJobsService {
                     Ok(self.shells.stop_jobs(&params.thread_id).await)
                 })
                 .await
+            }
+            OUTPUT => {
+                let params: ThreadBackgroundTerminalOutputParams = decode(&req)?;
+                let value =
+                    self.read_output(&params.thread_id, &params.task_id, params.offset.unwrap_or(0), params.wait_ms.unwrap_or(0), &req.ctx.cancel).await?;
+                Ok(Reply::Value(value))
             }
             LIST => {
                 let params: ThreadListShellJobsParams = decode(&req)?;
@@ -575,5 +631,108 @@ mod tests {
         assert_eq!(*stopped.lock().unwrap(), ["closing"]);
         assert_eq!(calls.get(&closing, &Scope::default()).unwrap().status, "cancelled");
         assert_eq!(calls.get(&other, &Scope::default()).unwrap().status, "running");
+    }
+
+    #[tokio::test]
+    async fn output_rpc_returns_not_found_for_missing_or_unauthorized_job() {
+        let dir = tempfile::tempdir().unwrap();
+        let now = Arc::new(std::sync::atomic::AtomicU64::new(1_767_323_045_678));
+        let (service, tasks, folders) = service_at(dir.path(), Arc::new(Sees(vec![("/w", "/w")])), now).await;
+        folders.0.lock().unwrap().insert("viewer".into(), "/w".into());
+        folders.0.lock().unwrap().insert("stranger".into(), "/other".into());
+        start(&tasks, "held", "shell", Some("closed-session"), "serve", "/w", true);
+        tasks.owner_closed("closed-session");
+
+        let req = |thread_id: &str, task_id: &str| CoreRequest {
+            op: None,
+            method: Method(OUTPUT),
+            params: json!({ "threadId": thread_id, "taskId": task_id, "offset": 0, "waitMs": 0 }),
+            ctx: mixdog_core_api::call::CallContext::internal("test"),
+        };
+
+        let Reply::Value(missing) = service.call(req("viewer", "missing")).await.unwrap() else {
+            panic!("expected value reply");
+        };
+        assert_eq!(missing["found"], json!(false));
+        assert_eq!(missing["running"], json!(false));
+
+        // Stranger outside the held job's workspace sees nothing.
+        let Reply::Value(denied) = service.call(req("stranger", "held")).await.unwrap() else {
+            panic!("expected value reply");
+        };
+        assert_eq!(denied["found"], json!(false));
+    }
+
+    #[tokio::test]
+    async fn delayed_release_hold_does_not_drop_a_held_successor_and_reports_refused() {
+        struct PausedSight {
+            entered: Arc<tokio::sync::Notify>,
+            proceed: Arc<tokio::sync::Notify>,
+        }
+        #[async_trait]
+        impl WorkspaceSight for PausedSight {
+            async fn sees(&self, target: &str, viewer: &str) -> Result<bool, CoreError> {
+                self.entered.notify_one();
+                self.proceed.notified().await;
+                Ok(target == viewer)
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let now = Arc::new(std::sync::atomic::AtomicU64::new(1_767_323_045_678));
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let proceed = Arc::new(tokio::sync::Notify::new());
+        let sight = Arc::new(PausedSight { entered: entered.clone(), proceed: proceed.clone() });
+        let (service, tasks, folders) = service_at(dir.path(), sight, now).await;
+        let service = Arc::new(service);
+        folders.0.lock().unwrap().insert("viewer".into(), "/w".into());
+
+        // Hold A: owned by a closed session in `/w`, visible to `viewer`.
+        start(&tasks, "same-id", "shell", Some("closed-owner"), "old-cmd", "/w", true);
+        tasks.owner_closed("closed-owner");
+
+        let viewer = ThreadId::from("viewer");
+        let call = {
+            let service = service.clone();
+            let viewer = viewer.clone();
+            tokio::spawn(async move { service.release_hold(&viewer, "same-id").await })
+        };
+
+        // Wait until `release_hold` has looked up hold A and is awaiting workspace sight.
+        tokio::time::timeout(std::time::Duration::from_secs(5), entered.notified()).await.expect("release_hold reached sight check");
+
+        // Replace `same-id` with a successor hold B that is itself held under another live session.
+        let successor_inc = tasks.reserve_incarnation();
+        tasks.replace_tracked(
+            TaskSpec {
+                task_id: "same-id".into(),
+                surface: "shell".into(),
+                op: "shell".into(),
+                command: "new-cmd".into(),
+                cwd: "/other".into(),
+                owner: Some("live-owner".into()),
+                foreground: false,
+                process: None,
+                started_at_ms: 1_767_323_000_001,
+            },
+            successor_inc,
+        );
+        tasks.set_termination_unconfirmed("same-id", true).unwrap();
+
+        proceed.notify_one();
+        let reply = tokio::time::timeout(std::time::Duration::from_secs(5), call).await.expect("release_hold settled").unwrap();
+        assert_eq!(reply["released"], json!(false), "stale release must not report released: {reply}");
+        assert_eq!(reply["error"], json!("no unconfirmed termination hold: same-id"));
+
+        // Hold B must survive intact and still be held.
+        let kept = tasks.get("same-id").expect("held successor must remain registered");
+        assert_eq!(kept.owner.as_deref(), Some("live-owner"));
+        assert_eq!(kept.command, "new-cmd");
+        assert!(kept.termination_unconfirmed, "successor must remain held");
+
+        // Releasing hold B by its own owner succeeds and drops it.
+        let own_reply = service.release_hold(&ThreadId::from("live-owner"), "same-id").await;
+        assert_eq!(own_reply, json!({ "released": true }));
+        assert!(tasks.get("same-id").is_none());
     }
 }

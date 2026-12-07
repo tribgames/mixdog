@@ -52,6 +52,7 @@ pub use jobs::ExecRuntime;
 pub use jobs::FixedShell;
 pub use jobs::IoLanes;
 pub use jobs::Job;
+pub use jobs::JobOutputChunk;
 pub use jobs::JobStatus;
 pub use jobs::OsPromptElevation;
 pub use jobs::ShellSource;

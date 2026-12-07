@@ -2,17 +2,17 @@
 //! carries a hit guard naming the element, which the host checks as the press lands. The engine never replays a gesture: only the
 //! read-only preflights (resolving a target, probing a ref's point, preparing a ref) run under recovery.
 
-use mixdog_app_protocol::v2::browser_engine::BrowserInputOutcome;
-use mixdog_app_protocol::v2::browser_engine::BrowserInputTiming;
-use mixdog_app_protocol::v2::browser_engine::BrowserPointerButton;
-use mixdog_app_protocol::v2::browser_engine::BrowserPointerKind;
-use mixdog_app_protocol::v2::browser_engine::BrowserPointerStep;
-use mixdog_app_protocol::v2::browser_engine::BrowserPressStep;
-use mixdog_app_protocol::v2::browser_engine::FrameRef;
-use mixdog_app_protocol::v2::browser_engine::HostBrowserInputBatchParams;
-use mixdog_app_protocol::v2::browser_engine::HostBrowserPageEvalParams;
-use mixdog_app_protocol::v2::browser_engine::HostBrowserSnapshotResult;
-use mixdog_app_protocol::v2::browser_engine::InputStep;
+use mixdog_app_protocol_host::v2::browser_engine::BrowserInputOutcome;
+use mixdog_app_protocol_host::v2::browser_engine::BrowserInputTiming;
+use mixdog_app_protocol_host::v2::browser_engine::BrowserPointerButton;
+use mixdog_app_protocol_host::v2::browser_engine::BrowserPointerKind;
+use mixdog_app_protocol_host::v2::browser_engine::BrowserPointerStep;
+use mixdog_app_protocol_host::v2::browser_engine::BrowserPressStep;
+use mixdog_app_protocol_host::v2::browser_engine::FrameRef;
+use mixdog_app_protocol_host::v2::browser_engine::HostBrowserInputBatchParams;
+use mixdog_app_protocol_host::v2::browser_engine::HostBrowserPageEvalParams;
+use mixdog_app_protocol_host::v2::browser_engine::HostBrowserSnapshotResult;
+use mixdog_app_protocol_host::v2::browser_engine::InputStep;
 use mixdog_browser_policy::redaction::redact_browser_text;
 use mixdog_browser_policy::timing::Phase;
 use mixdog_js::js_to_lowercase;
@@ -239,6 +239,15 @@ pub async fn click(cx: &mut ActionContext<'_>) -> Result<ActionOutput, ActionErr
         press.modifiers = modifiers;
         press
     };
+    if let (Some(expected_key), Some(eff_ref)) = (cx.recovery.approved_element_key.as_deref(), effective.as_deref()) {
+        let page_id = cx.page.facts().page_id;
+        let expect = expect_for(cx.page, Some(eff_ref));
+        let ref_target = RefTarget { page_id: &page_id, snapshot_id: snapshot_of_ref(eff_ref), ref_id: eff_ref, expect: Some(&expect) };
+        let live_key = crate::approval::inspect::read_ref_node_identity(cx.host, &ref_target, cx.token()).await;
+        if live_key.as_deref() != Some(expected_key) {
+            return Err(ActionError::Failed(crate::approval::classify::ApprovalError::TargetChanged.to_string()));
+        }
+    }
     step.hit_guard = effective.as_deref().map(hit_guard);
     let timing = send_input(cx, vec![InputStep::Pointer(step)], effective.as_deref()).await?;
     Ok(finished(semantic, timing))
@@ -277,6 +286,15 @@ pub async fn drag(cx: &mut ActionContext<'_>) -> Result<ActionOutput, ActionErro
 
 /// `press`: a key or a chord (`Enter`, `Control+A`); which keys exist, and which the clipboard rules refuse, is the host's.
 pub async fn press(cx: &mut ActionContext<'_>) -> Result<ActionOutput, ActionError> {
+    if let Some(expected_key) = cx.recovery.approved_element_key.as_deref() {
+        let facts = cx.page.facts();
+        let target = crate::approval::inspect::InspectTarget { use_active: true, ..Default::default() };
+        let inspected = crate::approval::inspect::inspect_step_targets(cx.host, &facts.page_id, &[target], &facts.child_sessions, cx.token()).await;
+        let live_key = inspected.first().and_then(|slot| slot.as_ref()).filter(|dom| dom.resolved).map(|dom| dom.element_key.as_str()).unwrap_or("");
+        if live_key.is_empty() || live_key != expected_key {
+            return Err(ActionError::Failed(crate::approval::classify::ApprovalError::TargetChanged.to_string()));
+        }
+    }
     cx.page.invalidate_interaction();
     let step = InputStep::Press(BrowserPressStep { key: text_of(cx.field("key")), modifiers: None, repeat: None });
     let timing = send_input(cx, vec![step], None).await?;
@@ -500,7 +518,7 @@ async fn scroll_page(cx: &mut ActionContext<'_>, dx: i64, dy: Option<i64>) -> Re
 
 #[cfg(test)]
 mod tests {
-    use mixdog_app_protocol::v2::browser_engine::PageFacts;
+    use mixdog_app_protocol_host::v2::browser_engine::PageFacts;
     use serde_json::json;
 
     use super::super::target::testing::Rig;
@@ -724,7 +742,7 @@ mod tests {
 
     fn frame_facts() -> PageFacts {
         let mut facts: PageFacts = serde_json::from_value(page_facts("p1", 1)).expect("facts");
-        facts.child_sessions = vec![mixdog_app_protocol::v2::browser_engine::BrowserChildSession {
+        facts.child_sessions = vec![mixdog_app_protocol_host::v2::browser_engine::BrowserChildSession {
             session_id: "c1".into(),
             frame_id: "f1".into(),
             url: "https://b.test/".into(),

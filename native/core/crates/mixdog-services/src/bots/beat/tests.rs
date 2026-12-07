@@ -587,7 +587,13 @@ async fn three_unusable_replies_trip_the_breaker_with_one_notice_until_the_model
     assert_eq!(notices[0].0, home);
     assert_eq!(
         notices[0].1,
-        json!({ "text": "Heartbeat: the Maintainer model gave 3 unusable replies in a row, so heartbeat checks no longer ask it until Mixdog restarts or its model changes. Only failing routines wake Mixy meanwhile.", "tone": "warn" })
+        json!({
+            "text": "Heartbeat: the Maintainer model gave 3 unusable replies in a row, so heartbeat checks no longer ask it until Mixdog restarts or its model changes. Only failing routines wake Mixy meanwhile.",
+            "tone": "warn",
+            "code": "heartbeat-breaker-tripped",
+            "params": { "kind": "parse", "count": "3" },
+            "detail": "unusable reply",
+        })
     );
     r.model.set_model(Some("other"));
     r.world.rows.lock().unwrap().clear();
@@ -611,6 +617,9 @@ async fn five_provider_failures_trip_it_and_a_failing_routine_still_wakes_mixy()
         notices[0].1["text"],
         "Heartbeat: the Maintainer model gave 5 failed calls in a row, so heartbeat checks no longer ask it until Mixdog restarts or its model changes. Only failing routines wake Mixy meanwhile."
     );
+    assert_eq!(notices[0].1["code"], "heartbeat-breaker-tripped");
+    assert_eq!(notices[0].1["params"], json!({ "kind": "provider", "count": "5" }));
+    assert!(notices[0].1["detail"].as_str().is_some_and(|detail| !detail.is_empty()), "provider breaker carries raw cause: {}", notices[0].1);
     r.world.failing(3, false);
     r.advance();
     r.reply("Reported.");

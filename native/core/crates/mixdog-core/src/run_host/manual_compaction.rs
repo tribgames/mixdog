@@ -191,9 +191,10 @@ fn summarizing(header: &Header) -> Header {
 
 /// The header a manual pass builds its compactor over. A session whose agent still holds the conversation holds more than the
 /// stored rows show (what the agent did itself is not in them), so the rows' size says nothing of whether a summary is
-/// due: the pass summarizes them, as the agent's automatic compaction does.
-fn pass_header(header: &Header) -> Header {
-    if header.contains_key(mixdog_core_session::session::turn_ops::AGENT_SESSION) { summarizing(header) } else { header.clone() }
+/// due: the pass summarizes them, as the agent's automatic compaction does. So does a user's own compaction (`summarize`):
+/// the rows-only pass a conversation under the threshold would get keeps every row and reduces nothing.
+fn pass_header(header: &Header, summarize: bool) -> Header {
+    if summarize || header.contains_key(mixdog_core_session::session::turn_ops::AGENT_SESSION) { summarizing(header) } else { header.clone() }
 }
 
 /// `handoffSummaryTimeoutMs(session)` (`compaction-runner.mjs`): a pass between turns bounds its summary by
@@ -454,6 +455,7 @@ impl HostManualCompaction {
         thread: &ThreadId,
         trigger: &str,
         require_reduction: bool,
+        summarize: bool,
         snapshot: ContextSnapshot,
         transcript: &dyn PassTranscript,
         cancel: &Cancel,
@@ -482,7 +484,7 @@ impl HostManualCompaction {
             archive: Arc::new(ToolResultArtifacts::new(parts.io, &parts.data_dir, thread.as_str())),
             blobs: parts.blobs.clone(),
         };
-        let Some(compactor) = parts.compactors.compactor(thread, &pass_header(&snapshot.header), &rows, input).await else {
+        let Some(compactor) = parts.compactors.compactor(thread, &pass_header(&snapshot.header, summarize), &rows, input).await else {
             return Err(failed(DOMAIN, "no compactor for this session"));
         };
         // `plan.requireReduction`: an explicit request (a manual pass is not automatic) unless the
@@ -607,10 +609,10 @@ impl ManualCompaction for HostManualCompaction {
         self.warm_uses.as_ref().and_then(|touches| touches.warm_use(thread.as_str())).map_or(0.0, |warm| warm.at as f64)
     }
 
-    async fn compact(&self, thread: &ThreadId, trigger: &str, require_reduction: bool, cancel: &Cancel) -> Result<Option<Value>, CoreError> {
+    async fn compact(&self, thread: &ThreadId, trigger: &str, require_reduction: bool, summarize: bool, cancel: &Cancel) -> Result<Option<Value>, CoreError> {
         let Some(snapshot) = self.parts.world.snapshot(Some(thread)).await? else { return Ok(None) };
         let Some(directory) = self.parts.directory.directory() else { return Ok(None) };
-        self.pass(thread, trigger, require_reduction, snapshot, &*directory, cancel).await
+        self.pass(thread, trigger, require_reduction, summarize, snapshot, &*directory, cancel).await
     }
 
     /// `compactConversationForHeir`: the carry's rows (`carrySource.messages`) through the source's own compactor, sized by the

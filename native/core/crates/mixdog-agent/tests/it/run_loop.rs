@@ -346,11 +346,15 @@ struct HeldTimer {
 }
 
 #[derive(Default)]
-struct Steer(Mutex<Vec<(DrainStage, SteerEntry)>>);
+struct Steer(Mutex<Vec<(DrainStage, Priority, SteerEntry)>>);
 impl Steer {
     fn push(&self, stage: DrainStage, text: &str) {
+        self.push_at(stage, Priority::Next, text);
+    }
+    fn push_at(&self, stage: DrainStage, priority: Priority, text: &str) {
         self.0.lock().unwrap().push((
             stage,
+            priority,
             SteerEntry {
                 content: Content::Text(text.into()),
                 text: None,
@@ -369,9 +373,14 @@ impl Steer {
 impl SteerSource for Steer {
     async fn drain(&self, request: DrainRequest) -> Vec<SteerEntry> {
         let mut queue = self.0.lock().unwrap();
-        let (taken, kept): (Vec<_>, Vec<_>) = queue.drain(..).partition(|(stage, _)| *stage == request.stage);
+        let rank = |priority: Priority| match priority {
+            Priority::Next => 1,
+            Priority::Later => 2,
+        };
+        let (taken, kept): (Vec<_>, Vec<_>) =
+            queue.drain(..).partition(|(stage, priority, _)| *stage == request.stage && rank(*priority) <= rank(request.max_priority));
         *queue = kept;
-        taken.into_iter().map(|(_, entry)| entry).collect()
+        taken.into_iter().map(|(_, _, entry)| entry).collect()
     }
 }
 
@@ -584,13 +593,16 @@ impl Compactor for Compactor100 {
 struct Echo(ToolSpec);
 impl Echo {
     fn tool() -> Arc<dyn Tool> {
+        Self::named("echo")
+    }
+    fn named(name: &str) -> Arc<dyn Tool> {
         Arc::new(Self(ToolSpec {
-            name: "echo".into(),
+            name: name.into(),
             title: None,
             trigger: None,
             public: true,
             aliases: Vec::new(),
-            description: "echo".into(),
+            description: name.into(),
             input_schema: json!({"type": "object"}),
             annotations: ToolAnnotations { read_only_hint: Some(true), idempotent_hint: Some(true), ..ToolAnnotations::default() },
             parallel_safe: true,
@@ -1414,6 +1426,108 @@ async fn overlapping_same_response_edit_miss_names_earlier_edit() {
     assert!(body.contains("let b = 2;"), "{body}");
 }
 
+#[tokio::test]
+async fn batch_edits_check_syntax_once_on_final_file_against_pre_batch() {
+    use mixdog_core_api::domain::fs::FileService;
+    use mixdog_core_api::domain::fs::WritePrecondition;
+    use mixdog_core_api::domain::fs::WriteRequest;
+
+    let raw_root = std::env::temp_dir();
+    #[cfg(unix)]
+    let raw_root = std::fs::canonicalize(&raw_root).unwrap_or(raw_root);
+    let root = mixdog_core_api::domain::common::AbsPath::new(raw_root).unwrap();
+    let file_name = "batch_syntax_app.py";
+    let file_path = mixdog_core_api::domain::common::AbsPath::new(root.as_path().join(file_name)).unwrap();
+    let files = Arc::new(MockFileService::default());
+    let tokens = mixdog_rt::testing::tokens();
+    files
+        .write(
+            tokens.durability_io,
+            WriteRequest { path: file_path.clone(), content: b"def add(a, b):\n    return a + b\n".to_vec(), precondition: WritePrecondition::Unconditional },
+        )
+        .await
+        .unwrap();
+
+    let mut h = Harness::new(vec![
+        // Batch 1: edit 1 breaks syntax transiently, edit 2 restores valid syntax -> both results stay silent.
+        turn(vec![
+            call("b1_e1", "edit", json!({ "file_path": file_name, "old_string": "def add(a, b):", "new_string": "def add(a, b:" })),
+            call(
+                "b1_e2",
+                "edit",
+                json!({ "file_path": file_name, "old_string": "def add(a, b:\n    return a + b", "new_string": "def add(a, b, c):\n    return a + b + c" }),
+            ),
+            done(StopReason::ToolUse),
+        ]),
+        // Batch 2: edit 1 is clean, edit 2 leaves the final file broken -> only the last edit in the batch carries one warning line.
+        turn(vec![
+            call("b2_e1", "edit", json!({ "file_path": file_name, "old_string": "def add(a, b, c):", "new_string": "def sum3(a, b, c):" })),
+            call("b2_e2", "edit", json!({ "file_path": file_name, "old_string": "return a + b + c", "new_string": "return (a + b + c" })),
+            done(StopReason::ToolUse),
+        ]),
+        // Batch 3: file already had syntax errors before the batch -> stays silent even when final state is broken.
+        turn(vec![
+            call("b3_e1", "edit", json!({ "file_path": file_name, "old_string": "return (a + b + c", "new_string": "return a + b + c" })),
+            call("b3_e2", "edit", json!({ "file_path": file_name, "old_string": "return a + b + c", "new_string": "return (a + b + c" })),
+            done(StopReason::ToolUse),
+        ]),
+        turn(vec![text("done"), done(StopReason::EndTurn)]),
+    ]);
+    h.sandbox = Some((root, files));
+    let edit_tool: Arc<dyn Tool> = Arc::new(mixdog_tools::fs::EditTool::new());
+    let out = finish(h.run(config(), vec![edit_tool], vec![AgentMessage::user("go")])).await;
+
+    let result_text = |id: &str| out.transcript.iter().find(|m| m.tool_call_id() == Some(id)).expect(id).text();
+    for silent in ["b1_e1", "b1_e2", "b2_e1", "b3_e1", "b3_e2"] {
+        let body = result_text(silent);
+        assert!(body.contains("Updated"), "{silent}: {body}");
+        assert!(!body.contains("Syntax error"), "{silent} must stay silent: {body}");
+    }
+    let broken = result_text("b2_e2");
+    let lines: Vec<&str> = broken.lines().collect();
+    assert_eq!(lines.len(), 2, "{broken}");
+    assert!(lines[1].starts_with("Syntax error in batch_syntax_app.py:"), "{broken}");
+}
+
+/// A write that follows the edit in the same batch may have replaced the file: the edit's own text is not judged.
+#[tokio::test]
+async fn an_edit_followed_by_another_writer_in_its_batch_gets_no_syntax_hint() {
+    use mixdog_core_api::domain::fs::FileService;
+    use mixdog_core_api::domain::fs::WritePrecondition;
+    use mixdog_core_api::domain::fs::WriteRequest;
+
+    let raw_root = std::env::temp_dir();
+    #[cfg(unix)]
+    let raw_root = std::fs::canonicalize(&raw_root).unwrap_or(raw_root);
+    let root = mixdog_core_api::domain::common::AbsPath::new(raw_root).unwrap();
+    let file_name = "batch_syntax_rewritten.py";
+    let file_path = mixdog_core_api::domain::common::AbsPath::new(root.as_path().join(file_name)).unwrap();
+    let files = Arc::new(MockFileService::default());
+    let tokens = mixdog_rt::testing::tokens();
+    files
+        .write(
+            tokens.durability_io,
+            WriteRequest { path: file_path, content: b"def add(a, b):\n    return a + b\n".to_vec(), precondition: WritePrecondition::Unconditional },
+        )
+        .await
+        .unwrap();
+
+    let mut h = Harness::new(vec![
+        turn(vec![
+            call("e1", "edit", json!({ "file_path": file_name, "old_string": "def add(a, b):", "new_string": "def add(a, b:" })),
+            call("w1", "write", json!({ "file_path": file_name, "content": "def add(a, b):\n    return a + b\n" })),
+            done(StopReason::ToolUse),
+        ]),
+        turn(vec![text("done"), done(StopReason::EndTurn)]),
+    ]);
+    h.sandbox = Some((root, files));
+    let edit_tool: Arc<dyn Tool> = Arc::new(mixdog_tools::fs::EditTool::new());
+    let out = finish(h.run(config(), vec![edit_tool, Echo::named("write")], vec![AgentMessage::user("go")])).await;
+    let body = out.transcript.iter().find(|m| m.tool_call_id() == Some("e1")).expect("e1").text();
+    assert!(body.contains("Updated"), "{body}");
+    assert!(!body.contains("Syntax error"), "{body}");
+}
+
 /// A read whose first run waits to be released and whose later runs answer at once; it counts the runs started and ended.
 struct HeldOnce {
     spec: ToolSpec,
@@ -2012,7 +2126,13 @@ async fn stop_continuations_are_capped_per_turn() {
     // The ninth block is past the cap: the loop ends the turn and tells the hooks so.
     let settled = hook.settled.lock().unwrap().clone();
     assert_eq!((settled.len(), settled[..8].iter().all(|c| *c), settled[8]), (9, true, false));
-    let warned = h.observer.events().iter().any(|e| matches!(e, RunEvent::Stage(Stage::Notice { tone: Tone::Warn, message }) if message.contains("Stop hook")));
+    let warned = h.observer.events().iter().any(|e| {
+        matches!(
+            e,
+            RunEvent::Stage(Stage::CodedNotice { tone: Tone::Warn, message, notice })
+                if message.contains("Stop hook") && notice.code == "stop-hook-limit-reached"
+        )
+    });
     assert!(warned);
 }
 
@@ -2027,8 +2147,13 @@ async fn a_turn_ending_on_a_refusal_asks_the_stop_hooks_once_and_ignores_a_block
     assert_eq!(output.iterations, 2);
     assert_eq!(*hook.asked.lock().unwrap(), [false]);
     assert_eq!(*hook.settled.lock().unwrap(), [false], "a block of a turn that cannot go on ends it");
-    let warned =
-        h.observer.events().iter().any(|e| matches!(e, RunEvent::Stage(Stage::Notice { tone: Tone::Warn, message }) if message.contains("cannot go on")));
+    let warned = h.observer.events().iter().any(|e| {
+        matches!(
+            e,
+            RunEvent::Stage(Stage::CodedNotice { tone: Tone::Warn, message, notice })
+                if message.contains("cannot go on") && notice.code == "stop-hook-cannot-continue" && notice.detail.as_deref() == Some("go on")
+        )
+    });
     assert!(warned);
 }
 
@@ -2091,6 +2216,23 @@ async fn steering_enters_after_the_tool_batch_and_before_the_next_request() {
     // The second id of the run: the assistant message that called the tool took the first.
     assert_eq!(injected.message_id, "m2");
     assert_eq!(output.transcript[1].message_id.as_deref(), Some("m1"), "the message the run keeps has the id its row is stored under");
+}
+
+#[tokio::test]
+async fn sleep_tool_batch_drains_next_steering_but_leaves_later_queued() {
+    for tool_name in ["sleep", "srv/sleep"] {
+        let h = Harness::new(vec![turn(vec![call("c1", tool_name, json!({})), done(StopReason::ToolUse)]), turn(vec![text("ok"), done(StopReason::EndTurn)])]);
+        h.steer.push_at(DrainStage::PreSend, Priority::Later, "run after this task");
+        h.steer.push_at(DrainStage::PreSend, Priority::Next, "urgent follow-up");
+        let output = finish(h.run(config(), vec![Echo::named(tool_name)], vec![AgentMessage::user("go")])).await;
+        assert_eq!(
+            dump(&output.transcript),
+            ["user:go", &format!("assistant[{tool_name}#c1]:"), "tool#c1(Normal):echo:{}", "user<Steering>:urgent follow-up"],
+            "{tool_name}"
+        );
+        let remaining: Vec<_> = h.steer.0.lock().unwrap().iter().map(|(_, priority, entry)| (*priority, entry.content.clone())).collect();
+        assert_eq!(remaining, vec![(Priority::Later, Content::Text("run after this task".into()))], "{tool_name}");
+    }
 }
 
 #[tokio::test]
@@ -2398,6 +2540,39 @@ async fn a_notice_raised_inside_an_attempt_reaches_the_observer_as_a_notice() {
         })
         .collect();
     assert_eq!(seen, vec![("claude-a is no longer offered — continuing on claude-b".to_owned(), Tone::Info)]);
+}
+
+/// A coded provider notice raised via `raise_coded_notice_once` inside an attempt reaches the observer as
+/// `Stage::CodedNotice` with its code, params, and English fallback.
+#[tokio::test]
+async fn a_coded_notice_raised_inside_an_attempt_reaches_the_observer_as_coded_notice() {
+    let provider = Scripted::new(vec![turn(vec![text("ok"), done(StopReason::EndTurn)])]);
+    let payload = serde_json::json!({
+        "tone": "info",
+        "message": "claude-a is no longer offered — continuing on claude-b",
+        "code": "provider-model-substituted",
+        "params": { "from": "claude-a", "to": "claude-b" },
+    });
+    provider.raised.lock().unwrap().push(("notice", payload));
+    let h = Harness { provider, ..Harness::new(Vec::new()) };
+    finish(h.run(config(), vec![], vec![AgentMessage::user("go")])).await;
+    let seen: Vec<_> = h
+        .observer
+        .events()
+        .into_iter()
+        .filter_map(|e| match e {
+            RunEvent::Stage(Stage::CodedNotice { message, tone, notice }) => Some((message, tone, notice)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        seen,
+        vec![(
+            "claude-a is no longer offered — continuing on claude-b".to_owned(),
+            Tone::Info,
+            mixdog_agent::env::NoticePayload::new("provider-model-substituted").param("from", "claude-a").param("to", "claude-b"),
+        )]
+    );
 }
 
 /// The count belongs to the logical send: a send that returns a recovered partial turn (a completed call, then a cut)
@@ -4201,7 +4376,7 @@ async fn a_one_shot_call_retries_through_the_decider_keeps_its_cap_and_sends_row
     transient.message = "blip".into();
     let h = Harness::new(vec![Attempt::Reject(transient), turn(vec![text("SUMMARY"), done(StopReason::EndTurn)])]);
     let one = OneShot::new(&h.run_env(), h.tool_env(), h.provider.clone(), h.cancel.clone());
-    let call = OneShotCall { model: "m".into(), max_output_tokens: Some(4096), fast: true, shape: CallShape::compaction() };
+    let call = OneShotCall { model: "m".into(), max_output_tokens: Some(4096), max_output_tokens_at_most: None, fast: true, shape: CallShape::compaction() };
     // a prompt that the loop would wrap as a synthetic row goes out as written
     let prompt = "[mixdog-runtime] not a real runtime row";
     let out = one.call_prompt(&call, "sys", prompt).await.expect("one shot");
@@ -4229,7 +4404,7 @@ async fn a_cancelled_one_shot_call_is_an_aborted_summary_failure() {
     use mixdog_agent::one_shot::OneShot;
     let h = Harness::new(vec![turn(vec![text("par"), Step::Hang])]);
     let one = OneShot::new(&h.run_env(), h.tool_env(), h.provider.clone(), h.cancel.clone());
-    let call = SummaryCall { model: "m".into(), max_output_tokens: Some(4096), fast: false, shape: CallShape::compaction() };
+    let call = SummaryCall { model: "m".into(), max_output_tokens: Some(4096), max_output_tokens_at_most: None, fast: false, shape: CallShape::compaction() };
     let task = tokio::spawn(async move { one.send("sys", "prompt", &call).await });
     while h.provider.requests().is_empty() {
         tokio::task::yield_now().await;
@@ -4264,7 +4439,7 @@ async fn a_summary_call_runs_on_a_task_of_its_own_and_ends_with_its_caller() {
     let tool_env = h.tool_env();
     let before = Arc::strong_count(&h.provider);
     let one = OneShot::new(&env, tool_env, h.provider.clone(), h.cancel.clone());
-    let call = SummaryCall { model: "m".into(), max_output_tokens: None, fast: false, shape: CallShape::compaction() };
+    let call = SummaryCall { model: "m".into(), max_output_tokens: None, max_output_tokens_at_most: None, fast: false, shape: CallShape::compaction() };
     let caller = tokio::spawn(async move { one.send("sys", "prompt", &call).await });
     let caller_task = caller.id();
     let reached = tokio::time::timeout(Duration::from_secs(5), async {
@@ -4300,24 +4475,40 @@ fn overloaded() -> Attempt {
 }
 
 fn shaped(model: &str, shape: mixdog_agent::one_shot::CallShape) -> mixdog_agent::one_shot::OneShotCall {
-    mixdog_agent::one_shot::OneShotCall { model: model.into(), max_output_tokens: Some(400), fast: false, shape }
+    mixdog_agent::one_shot::OneShotCall { model: model.into(), max_output_tokens: Some(400), max_output_tokens_at_most: None, fast: false, shape }
 }
 
-/// The compaction summary keeps Node's values: kind `compaction`, effort `low`, the provider's own
-/// cache policy, and an overload retried like any transient failure.
+/// The isolated compaction summary sends kind `compaction`, effort `low`, disables all prompt-cache
+/// layers while keeping other model parameters, and retries an overload like any transient failure.
 #[tokio::test]
-async fn a_compaction_call_keeps_its_kind_effort_cache_and_retries_an_overload() {
+async fn a_compaction_call_keeps_its_kind_effort_disables_cache_and_retries_an_overload() {
     use mixdog_agent::one_shot::{CallShape, OneShot};
+    let mut parameters = serde_json::Map::new();
+    parameters.insert("temperature".into(), json!(0.2));
+    parameters.insert("cacheStrategy".into(), json!({ "messages": "1h" }));
+    let options = mixdog_core_api::domain::provider::RequestOptions { model_parameters: Some(JsonValue::Object(parameters)), ..Default::default() };
     let h = Harness::new(vec![overloaded(), turn(vec![text("SUMMARY"), done(StopReason::EndTurn)])]);
-    let one = OneShot::new(&h.run_env(), h.tool_env(), h.provider.clone(), h.cancel.clone());
-    let out = one.call_prompt(&shaped("m", CallShape::compaction()), "sys", "p").await.expect("retried");
+    let one = OneShot::new(&h.run_env(), h.tool_env(), h.provider.clone(), h.cancel.clone()).with_options(options);
+    let mut call = shaped("m", CallShape::compaction());
+    call.max_output_tokens = None;
+    call.max_output_tokens_at_most = Some(45_000);
+    let out = one.call_prompt(&call, "sys", "p").await.expect("retried");
     assert_eq!(out.text, "SUMMARY");
     let requests = h.provider.requests();
     assert_eq!(requests.len(), 2, "the 529 is retried");
     for r in &requests {
         assert_eq!(r.options.request_kind.as_deref(), Some("compaction"));
         assert_eq!(r.options.effort.as_deref(), Some("low"));
-        assert_eq!(r.options.model_parameters, None, "the route's cache policy is left alone");
+        assert_eq!(r.options.max_output_tokens_override, None);
+        assert_eq!(r.options.max_output_tokens_at_most, Some(45_000));
+        assert_eq!(
+            r.options.model_parameters,
+            Some(json!({
+                "temperature": 0.2,
+                "cacheStrategy": { "tools": "none", "system": "none", "tier3": "none", "messages": "none" },
+            })),
+            "isolated compaction requests write no prompt cache"
+        );
     }
 }
 
@@ -4394,6 +4585,7 @@ async fn a_switch_drops_the_left_providers_state_and_renews_its_one_shot_recover
             provider: next.clone(),
             model: "m2".into(),
             notice: "m1 refused — switched to m2.".into(),
+            notice_payload: None,
             request: Default::default(),
             effort: None,
             text_only: None,
@@ -4448,7 +4640,8 @@ async fn a_failed_hop_replaces_the_providers_error_with_its_own_text() {
 async fn a_hop_onto_an_outside_agents_route_ends_the_run_with_that_route() {
     let header = json!({ "provider": "acp-agent", "model": "gem" }).as_object().unwrap().clone();
     let notice = "m1 usage limit reached — switched to gem.".to_owned();
-    let route = PlayRoute::new(RouteDecision::Outside(Box::new(RouteOutside { header: header.clone(), notice: notice.clone() })), Vec::new());
+    let route =
+        PlayRoute::new(RouteDecision::Outside(Box::new(RouteOutside { header: header.clone(), notice: notice.clone(), notice_payload: None })), Vec::new());
     let mut h = Harness::new(vec![refused()]);
     h.route = Some(route.clone());
     let failure = h.run(config(), vec![], vec![AgentMessage::user("go")]).run().await.expect_err("the run leaves the loop");
@@ -5812,7 +6005,7 @@ async fn a_summary_cut_by_a_broken_stream_is_not_an_answer_and_a_later_attempt_i
     use mixdog_agent::compact::summary_run::SummarySender;
     use mixdog_agent::one_shot::CallShape;
     use mixdog_agent::one_shot::OneShot;
-    let call = SummaryCall { model: "m".into(), max_output_tokens: None, fast: false, shape: CallShape::compaction() };
+    let call = SummaryCall { model: "m".into(), max_output_tokens: None, max_output_tokens_at_most: None, fast: false, shape: CallShape::compaction() };
     // text, then the stream dies on every attempt: a one-shot call withdraws the cut text and replays it on the provider's
     // ladder (every attempt cut again here), so the script covers the whole ladder and the compaction still has no summary
     let h = Harness::new((0..40).map(|_| turn(vec![text("## Goal\n- par"), Step::Fail(truncated())])).collect());
@@ -6008,6 +6201,7 @@ async fn a_quota_hop_sends_the_destination_tuning_and_keeps_prior_work() {
             provider: next.clone(),
             model: "gpt-6.2-sol".into(),
             notice: "m1 refused — switched to m2.".into(),
+            notice_payload: None,
             request: mixdog_agent::env::RouteSwitchRequest {
                 options: mixdog_core_api::domain::provider::RequestOptions {
                     effort: Some("high".into()),
@@ -6066,6 +6260,7 @@ async fn a_hop_sends_the_destination_the_system_messages_the_hop_wrote() {
                 provider: next.clone(),
                 model: "m2".into(),
                 notice: "m1 refused — switched to m2.".into(),
+                notice_payload: None,
                 request: mixdog_agent::env::RouteSwitchRequest {
                     system: rewritten.then(|| vec![system("rules"), system("roster of the bridge"), system("env")]),
                     ..Default::default()
@@ -6121,6 +6316,7 @@ async fn a_reconsidered_route_takes_the_request_after_a_tool_round() {
             provider: next.clone(),
             model: "claude-fable-5-2".into(),
             notice: "available again".into(),
+            notice_payload: None,
             request: mixdog_agent::env::RouteSwitchRequest {
                 options: mixdog_core_api::domain::provider::RequestOptions { effort: Some("medium".into()), ..Default::default() },
                 ..Default::default()
@@ -6160,6 +6356,7 @@ async fn a_tool_the_left_provider_rejected_is_offered_on_the_route_taken() {
             provider: next.clone(),
             model: "claude-fable-5-2".into(),
             notice: "available again".into(),
+            notice_payload: None,
             request: Default::default(),
             effort: None,
             text_only: None,
@@ -6195,6 +6392,7 @@ async fn a_step_judged_on_the_route_left_behind_does_not_reach_the_route_taken()
             provider: next.clone(),
             model: "claude-fable-5-2".into(),
             notice: "available again".into(),
+            notice_payload: None,
             request: mixdog_agent::env::RouteSwitchRequest {
                 options: mixdog_core_api::domain::provider::RequestOptions { effort: Some("medium".into()), ..Default::default() },
                 ..Default::default()
@@ -6285,6 +6483,7 @@ async fn a_quota_hop_moves_the_request_capture_and_the_compactor_to_the_destinat
             provider: next.clone(),
             model: "gpt-6.2-sol".into(),
             notice: "m refused — switched to gpt-6.2-sol.".into(),
+            notice_payload: None,
             request: mixdog_agent::env::RouteSwitchRequest {
                 compact: Some(mixdog_agent::boundary::CompactSettings {
                     auto: true,
@@ -6507,6 +6706,7 @@ async fn a_worker_turn_whose_compactor_fails_keeps_the_cause_on_the_task() {
         cwd: "/work".into(),
         skill_selection: None,
         canonical: true,
+        isolated: false,
     };
 
     let err = runner.run(plan, None, Some(job)).await.expect_err("worker turn must fail on compaction failure");

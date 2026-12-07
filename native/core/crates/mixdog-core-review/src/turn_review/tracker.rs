@@ -8,7 +8,6 @@
 use indexmap::IndexMap;
 use indexmap::IndexSet;
 use mixdog_core_api::turn_review::ReviewContent;
-use mixdog_js::locale_compare;
 use serde_json::Value;
 
 use super::call_diff::TrackedChange;
@@ -31,10 +30,8 @@ use super::review_diff::bound_review_patch;
 use std::sync::Arc;
 
 pub const MAX_PATCH_BYTES: usize = 2_000_000;
-/// Per-file snapshot limit (Node `PATCH_EDIT_MAX_BYTES`).
-pub const PATCH_EDIT_MAX_BYTES: usize = 64 * 1024 * 1024;
-// Room for one maximum-size edit's before and after content plus small edits.
-pub const MAX_TRACKED_CONTENT_BYTES: usize = 2 * PATCH_EDIT_MAX_BYTES + 32 * 1024 * 1024;
+pub use mixdog_core_api::turn_review::MAX_TRACKED_CONTENT_BYTES;
+pub use mixdog_core_api::turn_review::PATCH_EDIT_MAX_BYTES;
 
 /// `pathKey`: trimmed, folded on Windows.
 pub fn path_key(value: &str) -> String {
@@ -42,9 +39,9 @@ pub fn path_key(value: &str) -> String {
     if cfg!(windows) { text.to_lowercase() } else { text.to_owned() }
 }
 
-/// `displayPath`: forward slashes, no leading `a/` or `b/`.
+/// `displayPath`: forward slashes on Windows, no leading `a/` or `b/`.
 pub fn display_path(value: &str) -> String {
-    let text = clean(value).replace('\\', "/");
+    let text = super::patch::normalize_sep(clean(value));
     let text = match text.strip_prefix("a/").or_else(|| text.strip_prefix("b/")) {
         Some(rest) => rest.to_owned(),
         None => text,
@@ -59,7 +56,7 @@ fn owned_path_entry(path: &str, display: &str) -> String {
     if !full.is_empty() && nodepath::is_absolute_host(full) { nodepath::resolve_host(&[full]) } else { display.to_owned() }
 }
 
-/// Owned paths as forward-slashed paths relative to `root`. Absolute entries outside the root
+/// Owned paths as normalized paths relative to `root`. Absolute entries outside the root
 /// cannot scope a diff of that root and are dropped; relative entries pass through unchanged.
 pub fn owned_paths_under(root: &str, owned: &IndexSet<String>) -> IndexSet<String> {
     let base = nodepath::resolve_host(&[if clean(root).is_empty() { "." } else { clean(root) }]);
@@ -70,14 +67,15 @@ pub fn owned_paths_under(root: &str, owned: &IndexSet<String>) -> IndexSet<Strin
             continue;
         }
         if !nodepath::is_absolute_host(target) {
-            out.insert(target.replace('\\', "/"));
+            out.insert(super::patch::normalize_sep(target));
             continue;
         }
         let rel = nodepath::relative_host(&base, target);
-        if rel.is_empty() || rel == "." || nodepath::is_absolute_host(&rel) || nodepath::split_segments(&rel).contains(&"..") {
+        let norm = super::patch::normalize_sep(&rel);
+        if norm.is_empty() || norm == "." || nodepath::is_absolute_host(&rel) || norm.split('/').any(|s| s == "..") {
             continue;
         }
-        out.insert(rel.replace('\\', "/"));
+        out.insert(norm);
     }
     out
 }
@@ -87,12 +85,14 @@ pub struct Side {
     pub path: String,
     pub display_path: String,
     pub content: ReviewContent,
+    pub mode: Option<u32>,
 }
 
 #[derive(Clone, PartialEq, Debug)]
 pub struct Segment {
     pub before: Side,
     pub after: Side,
+    pub created_dirs: Vec<String>,
     pub first_seq: u64,
     pub last_seq: u64,
 }
@@ -218,10 +218,11 @@ pub fn append_segment(state: &mut TrackerState, segment: Segment) {
     let end_key = path_key(&segment.after.path);
     if start_key != end_key && state.chains.contains_key(&end_key) {
         let mut removal = segment.clone();
-        removal.after = Side { content: ReviewContent::Absent, ..segment.before.clone() };
+        removal.after = Side { content: ReviewContent::Absent, mode: None, ..segment.before.clone() };
+        removal.created_dirs.clear();
         append_segment(state, removal);
         let mut write = segment;
-        write.before = Side { content: ReviewContent::Absent, ..write.after.clone() };
+        write.before = Side { content: ReviewContent::Absent, mode: None, ..write.after.clone() };
         append_segment(state, write);
         return;
     }
@@ -230,6 +231,11 @@ pub fn append_segment(state: &mut TrackerState, segment: Segment) {
         Some(last) if same_content(&last.after.content, &segment.before.content) => {
             last.after = segment.after;
             last.last_seq = segment.last_seq;
+            for dir in segment.created_dirs {
+                if !last.created_dirs.iter().any(|existing| path_key(existing) == path_key(&dir)) {
+                    last.created_dirs.push(dir);
+                }
+            }
         }
         _ => chain.segments.push(segment),
     }
@@ -249,10 +255,11 @@ pub fn tracked_relative_path(root: &str, side: &Side) -> String {
     }
     let target = if nodepath::is_absolute_host(value) { nodepath::resolve_host(&[value]) } else { nodepath::resolve_host(&[root, value]) };
     let rel = nodepath::relative_host(root, &target);
-    if rel.is_empty() || nodepath::is_absolute_host(&rel) || nodepath::split_segments(&rel).contains(&"..") {
+    let norm = super::patch::normalize_sep(&rel);
+    if norm.is_empty() || nodepath::is_absolute_host(&rel) || norm.split('/').any(|s| s == "..") {
         return String::new();
     }
-    rel.replace('\\', "/")
+    norm
 }
 
 /// A side's name in the review: relative to `root` inside it, else its absolute path when `root`
@@ -287,6 +294,7 @@ pub struct Edit {
     pub binary: bool,
     pub inside: bool,
     pub omitted: bool,
+    pub created_dirs: Vec<String>,
 }
 
 impl Edit {
@@ -320,16 +328,28 @@ pub fn chain_edit(chain: &Chain, root: &str) -> Option<Edit> {
     let start = if is_absent(&first.before.content) { first.after.clone() } else { first.before.clone() };
     let end = if is_absent(&last.after.content) { last.before.clone() } else { last.after.clone() };
     let mut status = 'M';
+    let before_symlink = super::content::is_symlink(&first.before.content) || first.before.mode == Some(0o120000);
+    let after_symlink = super::content::is_symlink(&last.after.content) || last.after.mode == Some(0o120000);
     if is_absent(&first.before.content) && !is_absent(&last.after.content) {
         status = 'A';
     } else if is_absent(&last.after.content) && !is_absent(&first.before.content) {
         status = 'D';
     } else if path_key(&start.path) != path_key(&end.path) {
         status = 'R';
+    } else if super::content::is_type_change(&first.before.content, &last.after.content) || before_symlink != after_symlink {
+        status = 'T';
     }
     let inside = steps.iter().all(|s| !s.old_path.is_empty() && !s.new_path.is_empty());
     let omitted = steps.iter().any(|s| is_omitted(&s.before.content) || is_omitted(&s.after.content));
-    Some(Edit { steps, start, end, status, binary, inside, omitted })
+    let mut created_dirs = Vec::new();
+    for seg in &chain.segments {
+        for dir in &seg.created_dirs {
+            if !created_dirs.iter().any(|existing: &String| path_key(existing) == path_key(dir)) {
+                created_dirs.push(dir.clone());
+            }
+        }
+    }
+    Some(Edit { steps, start, end, status, binary, inside, omitted, created_dirs })
 }
 
 pub struct Rendered {
@@ -348,13 +368,15 @@ pub fn render_step(differ: &LineDiffer, step: &Step, root: &str, budget: &mut Li
     let new_header = if is_absent(&after.content) { "/dev/null".to_owned() } else { new_git.clone() };
     let mut head = format!("diff --git {old_git} {new_git}\n");
     if is_absent(&before.content) {
-        head.push_str("new file mode 100644\n");
+        let mode = if super::content::is_symlink(&after.content) || after.mode == Some(0o120000) { "120000" } else { "100644" };
+        head.push_str(&format!("new file mode {mode}\n"));
     } else if is_absent(&after.content) {
-        head.push_str("deleted file mode 100644\n");
+        let mode = if super::content::is_symlink(&before.content) || before.mode == Some(0o120000) { "120000" } else { "100644" };
+        head.push_str(&format!("deleted file mode {mode}\n"));
     }
     let binary_line = format!("Binary files {old_header} and {new_header} differ\n");
     let omitted = [&before.content, &after.content].into_iter().find(|c| is_omitted(c));
-    if let Some(ReviewContent::Omitted { size, .. }) = omitted {
+    if let Some(ReviewContent::Omitted { size, reason }) = omitted {
         let change = if is_absent(&after.content) {
             "deleted"
         } else if is_absent(&before.content) {
@@ -362,14 +384,18 @@ pub fn render_step(differ: &LineDiffer, step: &Step, root: &str, budget: &mut Li
         } else {
             "changed"
         };
-        let note = format!("binary/large file {change} ({size} bytes; content not captured)\n");
+        let note = if super::content::omitted_is_binary_or_large(reason.as_deref()) {
+            format!("binary/large file {change} ({size} bytes; content not captured)\n")
+        } else {
+            format!("file {change} ({})\n", super::content::omitted_reason_text(reason.as_deref()))
+        };
         return Rendered { text: format!("{head}{note}{binary_line}"), additions: 0, deletions: 0 };
     }
     if is_binary_change_content(&before.content) || is_binary_change_content(&after.content) {
         return Rendered { text: format!("{head}{binary_line}"), additions: 0, deletions: 0 };
     }
     let text = |content: &ReviewContent| match content {
-        ReviewContent::Bytes(bytes) => lossy(bytes),
+        ReviewContent::Bytes(bytes) | ReviewContent::Symlink(bytes) => lossy(bytes),
         _ => String::new(),
     };
     let hunks = differ.hunks(&text(&before.content), &text(&after.content), budget, [raw_bytes(&before.content), raw_bytes(&after.content)]);
@@ -481,7 +507,7 @@ pub fn tracker_view(differ: &LineDiffer, state: &mut TrackerState, root: &PatchR
     rows.sort_by(|left, right| {
         let l = left.obj.get("path").and_then(Value::as_str).unwrap_or("");
         let r = right.obj.get("path").and_then(Value::as_str).unwrap_or("");
-        locale_compare(l, r)
+        super::patch::cmp_change_path(l, r)
     });
     let joined: String = rows.iter().map(|r| r.text.as_str()).collect();
     let (patch, _) = bound_review_patch(&joined, MAX_PATCH_BYTES);
@@ -709,14 +735,15 @@ pub fn fold_tracked_changes(state: &mut TrackerState, list: &[TrackedChange], sn
         drop_undone_chains(state, &keys);
         let seq = next_seq();
         let after_side = match &destination {
-            Some(d) => Side { path: destination_path.to_owned(), display_path: d.display.clone(), content: after },
-            None => Side { path: source_path.to_owned(), display_path: source_display.clone(), content: after },
+            Some(d) => Side { path: destination_path.to_owned(), display_path: d.display.clone(), content: after, mode: raw.after_mode },
+            None => Side { path: source_path.to_owned(), display_path: source_display.clone(), content: after, mode: raw.after_mode },
         };
         append_segment(
             state,
             Segment {
-                before: Side { path: source_path.to_owned(), display_path: source_display, content: before },
+                before: Side { path: source_path.to_owned(), display_path: source_display, content: before, mode: raw.before_mode },
                 after: after_side,
+                created_dirs: raw.created_dirs.clone(),
                 first_seq: seq,
                 last_seq: seq,
             },

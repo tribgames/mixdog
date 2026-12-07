@@ -23,8 +23,8 @@ impl AgentEvidence for NoEvidence {
     async fn home_greeted(&self, _: &str) -> bool {
         false
     }
-    async fn home_chatted(&self, _: &str) -> bool {
-        false
+    async fn home_chatted(&self, _: &str) -> Result<bool, String> {
+        Ok(false)
     }
     async fn mixy_owns_routines(&self) -> Result<bool, String> {
         Ok(false)
@@ -99,22 +99,19 @@ async fn an_installed_session_follows_the_empty_compaction_section_of_a_config_w
     let got = seams.synced_compaction(&header, true).expect("the session follows the empty section");
     assert_eq!(got, json!({ "auto": true, "lastStage": "pre_send_check", "onModelChange": true, "summaryMode": "smart" }));
 }
-/// A session resumed after the auto-clear changed takes the cache policy the saved auto-clear derives (`refreshSessionProviderCacheOpts`
-/// on resume): off, or an idle window of an hour or more, is a 1h message tail; a shorter window 5m; a session with its own policy keeps it.
+/// A resumed session previously stamped with `5m` picks up `1h` regardless of `autoClear` (unless `MIXDOG_CACHE_MESSAGES_TTL`
+/// overrides it); a session already on that tail or with its own explicit policy is left alone.
 #[tokio::test]
-async fn a_resumed_lead_session_takes_the_cache_ttl_of_the_saved_auto_clear() {
+async fn a_resumed_session_upgrades_a_five_minute_tail_to_one_hour_and_keeps_explicit_overrides() {
     let held = json!({ "cacheStrategy": { "tools": "none", "system": "1h", "tier3": "1h", "messages": "5m" } });
     let lead = header(json!({ "id": "sess_1", "provider": "anthropic-oauth", "providerCacheOpts": held, "providerCacheOptsOverride": false }));
     let messages = |opts: Option<Value>| opts.map(|opts| opts["cacheStrategy"]["messages"].clone());
-    // `MIXDOG_CACHE_MESSAGES_TTL` overrides the saved window for every session with a tail, and a machine may set it: then the tail
-    // is the override whatever the window, and a header already on it is left alone.
+    // `MIXDOG_CACHE_MESSAGES_TTL` overrides the default `1h` tail for every non-one-shot session, and a machine may set it.
     let forced = std::env::var("MIXDOG_CACHE_MESSAGES_TTL").unwrap_or_default();
     let forced = Some(forced.trim()).filter(|ttl| matches!(*ttl, "1h" | "5m" | "none"));
-    for (auto_clear, saved) in
-        [(json!({ "enabled": false }), "1h"), (json!({ "enabled": true, "idleMs": 3_600_000 }), "1h"), (json!({ "enabled": true, "idleMs": 600_000 }), "5m")]
-    {
-        let tail = forced.unwrap_or(saved);
-        let want = (tail != "5m").then(|| json!(tail));
+    let tail = forced.unwrap_or("1h");
+    let want = (tail != "5m").then(|| json!(tail));
+    for auto_clear in [json!({ "enabled": false }), json!({ "enabled": true, "idleMs": 3_600_000 }), json!({ "enabled": true, "idleMs": 600_000 })] {
         let (_dir, seams) = seams(Some(json!({ "agent": { "autoClear": auto_clear } })), HashMap::new()).await;
         assert_eq!(messages(seams.synced_cache_opts(&lead)), want, "{auto_clear}");
         let mut own = lead.clone();

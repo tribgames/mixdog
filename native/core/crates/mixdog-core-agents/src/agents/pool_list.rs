@@ -173,6 +173,14 @@ pub trait PoolLive: Send + Sync {
     fn ledger_tokens(&self, groups: &[(String, Vec<String>)]) -> HashMap<String, String>;
     /// `resolveAgentStallThresholds(agent).warn * 1000`.
     fn stall_warn_ms(&self, agent: Option<&str>) -> f64;
+    /// Whether this worker's latest background task result has been delivered to its conversation.
+    fn delivered(&self, _session_id: &str, _task_id: Option<&str>) -> bool {
+        false
+    }
+    /// Whether no completion notice is pending for this worker and none will ever be sent.
+    fn undeliverable(&self, _session_id: &str, _task_id: Option<&str>) -> bool {
+        false
+    }
 }
 
 pub struct AgentPool {
@@ -619,7 +627,16 @@ impl Assembly<'_> {
         out.insert("reapAt".into(), or_null(&[row.get("reapAt")]));
         out.insert("cwd".into(), text_or_null(clean_value(first_truthy(&[row.get("cwd"), session_get("cwd")]))));
         out.insert("clientHostPid".into(), pid(first_truthy(&[row.get("clientHostPid"), session_get("clientHostPid")])));
-        out.insert("taskId".into(), text_or_null(clean_value(first_truthy(&[row.get("task_id"), row.get("taskId")]))));
+        let task_id_text = clean_value(first_truthy(&[row.get("task_id"), row.get("taskId")]));
+        let task_id_opt = (!task_id_text.is_empty()).then_some(task_id_text.as_str());
+        if outcome {
+            if self.live.delivered(&session_id, task_id_opt) {
+                out.insert("delivered".into(), Value::Bool(true));
+            } else if self.live.undeliverable(&session_id, task_id_opt) {
+                out.insert("undeliverable".into(), Value::Bool(true));
+            }
+        }
+        out.insert("taskId".into(), text_or_null(task_id_text));
         let (usage, tool_calls) = usage_totals(session);
         out.insert("usage".into(), usage.unwrap_or(Value::Null));
         out.insert("toolCalls".into(), tool_calls.unwrap_or(Value::Null));

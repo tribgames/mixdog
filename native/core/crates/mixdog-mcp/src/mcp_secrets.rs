@@ -86,7 +86,7 @@ pub fn oauth_credential_of(cfg: &Value, env: &Env) -> Option<String> {
 #[async_trait]
 pub trait SecretOps: Send + Sync {
     /// `saveGmailAppPassword`: Gmail must accept the password over IMAP and SMTP before it is kept.
-    async fn save_gmail_app_password(&self, email: &str, password: &str) -> Result<(), String>;
+    async fn save_gmail_app_password(&self, email: &str, password: &str) -> Result<(), crate::mcp_error_codes::McpFailure>;
     async fn forget_gmail_app_password(&self, email: &str) -> Result<(), String>;
     /// `saveMcpOAuthClientSecret`; an empty secret deletes.
     async fn save_oauth_client_secret(&self, url: &str, secret: &str) -> Result<(), String>;
@@ -107,7 +107,7 @@ pub trait SecretOps: Send + Sync {
 /// `GMAIL_APP_PASSWORD_<CODE>: …` sentence and Gmail's reply, never the password.
 #[async_trait]
 pub trait GmailVerifier: Send + Sync {
-    async fn verify(&self, email: &str, password: &str) -> Result<(), String>;
+    async fn verify(&self, email: &str, password: &str) -> Result<(), crate::mcp_error_codes::McpFailure>;
 }
 
 /// The keychain half of [`SecretOps`].
@@ -117,9 +117,9 @@ pub struct KeychainOps {
 }
 
 impl KeychainOps {
-    pub async fn save_gmail(&self, email: &str, password: &str) -> Result<(), String> {
+    pub async fn save_gmail(&self, email: &str, password: &str) -> Result<(), crate::mcp_error_codes::McpFailure> {
         self.verifier.verify(email, password).await?;
-        self.store.set(&gmail_app_password_secret_account(email), password).await.map_err(|e| e.to_string())
+        self.store.set(&gmail_app_password_secret_account(email), password).await.map_err(|e| crate::mcp_error_codes::McpFailure::plain(e.to_string()))
     }
 
     pub async fn forget_gmail(&self, email: &str) -> Result<(), String> {
@@ -250,7 +250,7 @@ impl McpServerSecrets {
 
     /// Gmail with an app password: checked with Gmail before anything is saved and kept in the
     /// keychain only. A new connection needs one; an edit without one keeps it.
-    pub async fn store_gmail_app_password(&self, input: &Value, cfg: &Value, required: bool) -> Result<(), String> {
+    pub async fn store_gmail_app_password(&self, input: &Value, cfg: &Value, required: bool) -> Result<(), crate::mcp_error_codes::McpFailure> {
         let account = gmail_app_password_account(cfg);
         if account.is_empty() {
             return Ok(());
@@ -261,7 +261,10 @@ impl McpServerSecrets {
             return self.ops.save_gmail_app_password(&account, &password).await;
         }
         if required || given.is_some() {
-            return Err("GMAIL_APP_PASSWORD_FORMAT: An app password has 16 characters.".to_owned());
+            return Err(crate::mcp_error_codes::McpFailure::coded(
+                crate::mcp_error_codes::McpErrorCode::GmailPasswordInvalid,
+                "GMAIL_APP_PASSWORD_FORMAT: An app password has 16 characters.",
+            ));
         }
         Ok(())
     }

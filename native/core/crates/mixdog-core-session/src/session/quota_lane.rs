@@ -33,6 +33,7 @@ use mixdog_core_ports::ports::domain_sessions::QuotaResumeSessions;
 
 /// The notice of a quota-failed turn nothing can replay.
 pub const UNRESUMABLE: &str = "This turn cannot be resumed automatically. Send a new message to continue.";
+pub const UNRESUMABLE_CODE: &str = "quota-turn-unresumable";
 
 /// The daemon-wide quota-resume queue as a session uses it.
 #[derive(Clone)]
@@ -64,11 +65,14 @@ pub(crate) struct QuotaLane {
     tail: Option<tokio::task::JoinHandle<()>>,
     /// `goalBefore` of a turn that failed on quota, until its Goal settled.
     pub before: Option<Option<Goal>>,
+    /// In-flight quota settlements (from `begin_quota_settlement` until `finish_quota_settlement`'s
+    /// queued `finish_goal` completes on `tail`).
+    pub settling: usize,
 }
 
 impl QuotaLane {
     pub fn new(quota: &SessionQuota) -> Self {
-        Self { settlement: Arc::new(QuotaSettlement::new(quota.goals.clone())), tail: None, before: None }
+        Self { settlement: Arc::new(QuotaSettlement::new(quota.goals.clone())), tail: None, before: None, settling: 0 }
     }
 
     /// Runs `call` after every earlier call of this lane.

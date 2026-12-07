@@ -29,6 +29,7 @@ pub mod sink;
 pub mod state;
 pub mod thread;
 pub mod turn_review;
+pub mod work_provenance;
 
 pub use call::AfterAnswer;
 pub use call::AnswerQueued;
@@ -45,6 +46,7 @@ pub use feed::ScopedFeed;
 pub use feed::ScopedFeeds;
 pub use handle::CoreHandle;
 pub use handle::CoreState;
+pub use handle::StartHold;
 pub use host::ApprovalPresence;
 pub use host::ApprovalSurfaces;
 pub use host::ClaimedHostChannel;

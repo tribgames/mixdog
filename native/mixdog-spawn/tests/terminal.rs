@@ -187,6 +187,7 @@ fn shell_integration_plans_match_the_node_twin() {
     for case in recorded["plans"].as_array().unwrap() {
         let spawn = &case["spawn"];
         let profile = SpawnProfile {
+            id: None,
             path: spawn["path"].as_str().unwrap().to_owned(),
             args: spawn["args"].as_array().map_or_else(Vec::new, |a| a.iter().map(|v| v.as_str().unwrap().to_owned()).collect()),
             env: spawn["env"].as_object().map_or_else(Vec::new, |o| o.iter().map(|(k, v)| (k.clone(), v.as_str().unwrap().to_owned())).collect()),
@@ -211,15 +212,19 @@ fn shell_startup_files_match_the_node_twin() {
     let recorded = fixture("tests/fixtures/terminal-pipeline.json");
     let shell = &recorded["shellFiles"];
     let files_root = scratch_dir("plans-files");
-    let bash =
-        plan_shell_integration(&SpawnProfile { path: "/bin/bash".into(), args: vec!["-i".into()], env: vec![] }, Some(files_root.as_path()), &|_| None, false);
+    let bash = plan_shell_integration(
+        &SpawnProfile { id: None, path: "/bin/bash".into(), args: vec!["-i".into()], env: vec![] },
+        Some(files_root.as_path()),
+        &|_| None,
+        false,
+    );
     assert_eq!(bash.integration, Some(Integration::Bash));
     let shape: Vec<&str> = bash.args.iter().enumerate().map(|(i, a)| if i == 1 { "<script>" } else { a.as_str() }).collect();
     let want: Vec<&str> = shell["bashArgsShape"].as_array().unwrap().iter().map(|v| v.as_str().unwrap()).collect();
     assert_eq!(shape, want);
     assert!(bash.args[1].ends_with("/bash/mixdog.bash"), "{:?}", bash.args);
     let zsh = plan_shell_integration(
-        &SpawnProfile { path: "/bin/zsh".into(), args: vec![], env: vec![] },
+        &SpawnProfile { id: None, path: "/bin/zsh".into(), args: vec![], env: vec![] },
         Some(files_root.as_path()),
         &|name| (name == "HOME").then(|| "/home/u".to_owned()),
         false,
@@ -232,7 +237,7 @@ fn shell_startup_files_match_the_node_twin() {
     assert_eq!(zsh_env["MIXDOG_USER_ZDOTDIR"], shell["zshUserZdotdir"].as_str().unwrap());
     assert_eq!(zsh_env["MIXDOG_ZDOTDIR_UNSET"], shell["zshUnsetFlag"].as_str().unwrap());
     let login = plan_shell_integration(
-        &SpawnProfile { path: "/bin/bash".into(), args: vec!["--login".into()], env: vec![("PROMPT_COMMAND".into(), "inherited".into())] },
+        &SpawnProfile { id: None, path: "/bin/bash".into(), args: vec!["--login".into()], env: vec![("PROMPT_COMMAND".into(), "inherited".into())] },
         Some(files_root.as_path()),
         &|_| None,
         false,

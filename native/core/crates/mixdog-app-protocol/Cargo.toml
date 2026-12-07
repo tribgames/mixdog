@@ -10,9 +10,19 @@ workspace = true
 [features]
 # JSON Schema and TypeScript derives plus the `export` module that writes the goldens.
 # Off for every ordinary build; the crate's own tests turn it on (see dev-dependencies).
-codegen = ["dep:schemars", "dep:ts-rs", "mixdog-protocol/codegen"]
+codegen = [
+    "dep:schemars",
+    "dep:ts-rs",
+    "mixdog-protocol/codegen",
+    "mixdog-app-wire/codegen",
+    "mixdog-app-protocol-params/codegen",
+    "mixdog-app-protocol-host/codegen",
+]
 
 [dependencies]
+mixdog-app-protocol-host = { workspace = true }
+mixdog-app-protocol-params = { workspace = true }
+mixdog-app-wire = { workspace = true }
 mixdog-js = { workspace = true }
 mixdog-protocol = { workspace = true }
 schemars = { workspace = true, optional = true }

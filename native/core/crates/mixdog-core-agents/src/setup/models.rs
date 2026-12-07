@@ -12,7 +12,7 @@ use super::settings::truthy;
 const PAGE_DEFAULT: i64 = 25;
 
 /// `OPENAI_COMPAT_PRESETS[provider]?.defaultModel`.
-const DEFAULT_MODELS: [(&str, &str); 3] = [("deepseek", "deepseek-v4-pro"), ("xai", "grok-4.5"), ("openrouter", "openrouter/auto")];
+const DEFAULT_MODELS: [(&str, &str); 4] = [("deepseek", "deepseek-v4-pro"), ("xai", "grok-4.5"), ("openrouter", "openrouter/auto"), ("stepfun", "step-5")];
 
 /// `Number(value)` of a JSON value.
 fn number(value: Option<&Value>) -> f64 {

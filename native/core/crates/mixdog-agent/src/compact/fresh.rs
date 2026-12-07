@@ -2,11 +2,13 @@
 //! previous one), a stable acknowledgement and the volatile tail, within the
 //! compact budget. Rule-only when no handoff text is given.
 
+use std::collections::HashMap;
 use std::sync::LazyLock;
 
 use async_trait::async_trait;
 use mixdog_core_api::domain::provider::Content;
 use mixdog_core_api::domain::provider::ContentPart;
+use mixdog_core_api::domain::provider::ImageSource;
 use mixdog_core_api::domain::provider::Role;
 use mixdog_js::JsRegex;
 use serde_json::Value as JsonValue;
@@ -24,6 +26,7 @@ use super::messages::pending_task_notification_indexes;
 use super::messages::split_protected_context;
 use super::skills::{CurrentSkills, SkillState, window_marker, window_start};
 use crate::message::AgentMessage;
+use crate::message::CompactStub;
 use crate::message::Source;
 use crate::project::is_summary_message;
 use crate::project::strip_runtime_user_context;
@@ -35,16 +38,216 @@ pub const LATEST_TURN_EXCEEDS_CONTEXT: &str = "LATEST_TURN_EXCEEDS_CONTEXT";
 
 /// Floor for the reserve-adjusted compact budget.
 const MIN_EFFECTIVE_COMPACT_BUDGET_TOKENS: u64 = 1024;
-const ACTIVE_TURN_CONTINUATION_TEXT: [&str; 8] = [
+const ACTIVE_TURN_CONTINUATION_HEAD: [&str; 5] = [
     "<system-reminder>",
     crate::project::ACTIVE_TURN_CONTINUATION_ANCHOR,
     "The latest real user request or task notification was already in progress when Compact ran.",
     "The handoff and retained execution records above describe progress so far. A plan is not evidence that a tool succeeded; use the recorded outcomes.",
     "Continue from that state without repeating progress messages or completed tool calls.",
-    "Use tools only for incomplete or failed work, or to recover missing evidence from an execution archive.",
-    "</active-turn-continuation>",
-    "</system-reminder>",
 ];
+const ACTIVE_TURN_CONTINUATION_TOOLS_WITH_ARCHIVE: &str =
+    "Use tools only for incomplete or failed work, or to recover missing evidence from an execution archive.";
+const ACTIVE_TURN_CONTINUATION_TOOLS_WITHOUT_ARCHIVE: &str = "Use tools only for incomplete or failed work.";
+const ACTIVE_TURN_CONTINUATION_TAIL: [&str; 2] = ["</active-turn-continuation>", "</system-reminder>"];
+
+/// A compacted conversation ready to hand off to a fresh session (such as an ACP agent session).
+/// Retains structured message entries until delivery so unreachable execution-archive reminders and
+/// compaction-generated archive stubs can be omitted/neutralized by structure without ever scanning
+/// or rewriting genuine retained records.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Handoff {
+    body: HandoffBody,
+    reminder: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum HandoffBody {
+    Messages(Vec<AgentMessage>),
+    Text(String),
+}
+
+impl Handoff {
+    pub fn from_messages(messages: Vec<AgentMessage>) -> Self {
+        Self { body: HandoffBody::Messages(messages), reminder: None }
+    }
+
+    pub fn from_text(text: impl Into<String>) -> Self {
+        Self { body: HandoffBody::Text(text.into()), reminder: None }
+    }
+
+    pub fn with_reminder(mut self, reminder: String) -> Self {
+        self.reminder = Some(reminder);
+        self
+    }
+
+    /// Renders the handoff messages (and optional compaction Goal/todo reminder) into the text
+    /// representation sent to an external agent. When `archive_accessible` is `false`, only
+    /// runtime-generated compaction archive reminders and stubs are omitted or neutralized by
+    /// structure; all retained records remain byte-for-byte intact.
+    pub fn render_body(&self, archive_accessible: bool) -> String {
+        let body = match &self.body {
+            HandoffBody::Messages(messages) => render_handoff_messages(messages, archive_accessible),
+            HandoffBody::Text(text) => text.clone(),
+        };
+        match &self.reminder {
+            Some(reminder) if !reminder.is_empty() => {
+                if body.is_empty() {
+                    reminder.clone()
+                } else {
+                    format!("{body}\n\n{reminder}")
+                }
+            }
+            _ => body,
+        }
+    }
+
+    /// Renders the full handoff lead with [`SUMMARY_PREFIX`] applied once.
+    pub fn render_lead(&self, archive_accessible: bool) -> String {
+        handoff_lead(&self.render_body(archive_accessible))
+    }
+}
+
+/// Text of `message` for an ACP handover/compaction summary: carries no old image bytes, replacing
+/// each image part with a short text mark naming what it was. Only tool-produced images suggest
+/// capturing or reading again; user-attached images cannot be re-captured by the agent.
+fn handoff_message_text(message: &AgentMessage, tool_name: Option<&str>, archive_accessible: bool) -> String {
+    if !archive_accessible && let Some(CompactStub::SupersededObservation { without_archive }) = &message.compact_stub {
+        return without_archive.clone();
+    }
+    let mark = |what: String| {
+        if message.role() == Role::Tool {
+            format!("[image omitted from summary: {what}; capture or read again if needed]")
+        } else {
+            format!("[image omitted from summary: {what}]")
+        }
+    };
+    match &message.message.content {
+        Content::Text(text) => text.to_string(),
+        Content::Parts(parts) => parts
+            .iter()
+            .filter_map(|part| match part {
+                ContentPart::Text(text, _) if !text.is_empty() => Some(text.clone()),
+                ContentPart::Image(source) => {
+                    let what = match (tool_name, source) {
+                        (Some(tool), ImageSource::Base64 { mime_type, .. }) if !mime_type.is_empty() => format!("{tool} ({mime_type})"),
+                        (Some(tool), _) => tool.to_owned(),
+                        (None, ImageSource::Base64 { mime_type, .. }) if !mime_type.is_empty() => mime_type.clone(),
+                        (None, _) => "image".to_owned(),
+                    };
+                    Some(mark(what))
+                }
+                ContentPart::File { mime_type, filename, text: None, .. } if mime_type.trim().to_ascii_lowercase().starts_with("image/") => {
+                    let what = filename.as_deref().map(str::trim).filter(|name| !name.is_empty()).map(str::to_owned).unwrap_or_else(|| match tool_name {
+                        Some(tool) => format!("{tool} ({mime_type})"),
+                        None => mime_type.clone(),
+                    });
+                    Some(mark(what))
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n"),
+    }
+}
+
+fn render_handoff_messages(messages: &[AgentMessage], archive_accessible: bool) -> String {
+    let mut call_names: HashMap<&str, &str> = HashMap::new();
+    for message in messages {
+        if message.role() == Role::Assistant {
+            for call in message.tool_calls() {
+                call_names.insert(call.id.as_str(), call.name.as_str());
+            }
+        }
+    }
+    let mut text = Vec::new();
+    for message in messages {
+        if !archive_accessible && (message.source == Some(Source::CompactExecutionRecovery) || matches!(message.compact_stub, Some(CompactStub::ArchivedGroup)))
+        {
+            continue;
+        }
+        let name = (message.role() == Role::Tool).then(|| message.tool_call_id().and_then(|id| call_names.get(id).copied())).flatten();
+        match message.role() {
+            Role::Assistant => {
+                let said = handoff_message_text(message, None, archive_accessible);
+                let trimmed = mixdog_js::js_trim(&said);
+                let mut parts = Vec::new();
+                if !trimmed.is_empty() {
+                    parts.push(said);
+                }
+                let archived_ids = match &message.compact_stub {
+                    Some(CompactStub::ArchivedToolArgs(ids)) => ids.as_slice(),
+                    _ => &[],
+                };
+                for call in message.tool_calls() {
+                    let args = if !archive_accessible && archived_ids.iter().any(|id| id == &call.id) {
+                        r#"{"omitted":"Tool call arguments omitted to fit context budget."}"#.to_owned()
+                    } else {
+                        match &call.arguments {
+                            JsonValue::String(s) => s.clone(),
+                            JsonValue::Null => "{}".to_owned(),
+                            other => mixdog_js::json_stringify(other),
+                        }
+                    };
+                    parts.push(format!("[tool call] {}({args})", call.name));
+                }
+                if !parts.is_empty() {
+                    text.push(format!("## Assistant\n{}", parts.join("\n")));
+                }
+            }
+            Role::Tool => {
+                let said = if !archive_accessible && matches!(message.compact_stub, Some(CompactStub::ArchivedToolResult)) {
+                    "[Tool result body omitted to fit context budget. This call already ran; run it again only if its exact content is needed.]".to_owned()
+                } else {
+                    handoff_message_text(message, name, archive_accessible)
+                };
+                let trimmed = mixdog_js::js_trim(&said);
+                if !trimmed.is_empty() || name.is_some() {
+                    let heading = match name {
+                        Some(name) => format!("## Tool result ({name})"),
+                        None => "## Tool result".to_owned(),
+                    };
+                    let body = if trimmed.is_empty() { "(empty result)".to_owned() } else { said };
+                    text.push(format!("{heading}\n{body}"));
+                }
+            }
+            _ => {
+                let said = handoff_message_text(message, None, archive_accessible);
+                if !mixdog_js::js_trim(&said).is_empty() {
+                    text.push(format!("## User\n{said}"));
+                }
+            }
+        }
+    }
+    text.join("\n\n")
+}
+
+/// Shared lead text for a compacted conversation handoff (such as a fresh ACP session starting from
+/// Mixdog's compacted summary and retained records). Uses [`SUMMARY_PREFIX`] as the single source
+/// of wording without duplicating it when `summary` already carries it, and removes only a
+/// redundant leading `## User` heading so trailing whitespace in retained tool results stays intact.
+pub fn handoff_lead(summary: &str) -> String {
+    if mixdog_js::js_trim(summary).is_empty() {
+        return SUMMARY_PREFIX.to_owned();
+    }
+    if let Some(rest) = summary.strip_prefix("## User\n").or_else(|| summary.strip_prefix("## User\r\n"))
+        && rest.starts_with(SUMMARY_PREFIX)
+    {
+        return rest.to_owned();
+    }
+    if summary.contains(SUMMARY_PREFIX) {
+        return summary.to_owned();
+    }
+    format!("{SUMMARY_PREFIX}\n\n{summary}")
+}
+
+/// Shared active-turn continuation reminder telling a model to resume an in-progress turn after
+/// compaction without repeating completed work. When `archive_accessible` is `false`, the clause
+/// referring to recovering missing evidence from an execution archive is omitted rather than
+/// claiming access the session does not have.
+pub fn active_turn_continuation_text(archive_accessible: bool) -> String {
+    let tool_rule = if archive_accessible { ACTIVE_TURN_CONTINUATION_TOOLS_WITH_ARCHIVE } else { ACTIVE_TURN_CONTINUATION_TOOLS_WITHOUT_ARCHIVE };
+    ACTIVE_TURN_CONTINUATION_HEAD.into_iter().chain([tool_rule]).chain(ACTIVE_TURN_CONTINUATION_TAIL).collect::<Vec<_>>().join("\n")
+}
 
 /// What the attachment store knows about a message's media.
 #[async_trait]
@@ -319,7 +522,7 @@ fn active_turn_continuation(messages: &[AgentMessage]) -> Option<AgentMessage> {
 
 /// The user turn that tells the model to resume a request Compact (or a thinking repair) interrupted.
 pub(crate) fn active_turn_continuation_message() -> AgentMessage {
-    AgentMessage::sourced(Source::ActiveTurnContinuation, ACTIVE_TURN_CONTINUATION_TEXT.join("\n"))
+    AgentMessage::sourced(Source::ActiveTurnContinuation, active_turn_continuation_text(true))
 }
 
 struct Tail {

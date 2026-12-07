@@ -53,10 +53,10 @@ impl AgentEvidence for LateAgentEvidence {
         }
     }
 
-    async fn home_chatted(&self, agent_id: &str) -> bool {
+    async fn home_chatted(&self, agent_id: &str) -> Result<bool, String> {
         match self.0.get() {
             Some(evidence) => evidence.home_chatted(agent_id).await,
-            None => false,
+            None => Err("the session layer is not up yet".to_owned()),
         }
     }
 
@@ -166,9 +166,9 @@ mod tests {
             true
         }
 
-        async fn home_chatted(&self, _: &str) -> bool {
+        async fn home_chatted(&self, _: &str) -> Result<bool, String> {
             self.hit();
-            true
+            Ok(true)
         }
 
         async fn mixy_owns_routines(&self) -> Result<bool, String> {
@@ -223,12 +223,12 @@ mod tests {
         let late = LateAgentEvidence::default();
         assert!(!late.is_bound());
         assert!(!late.home_greeted("a").await);
-        assert!(!late.home_chatted("a").await);
+        assert!(late.home_chatted("a").await.is_err());
         assert!(late.mixy_owns_routines().await.is_err());
         let counting = Arc::new(Counting::default());
         assert!(late.bind(counting.clone()).is_ok());
         assert!(late.home_greeted("a").await);
-        assert!(late.home_chatted("a").await);
+        assert_eq!(late.home_chatted("a").await, Ok(true));
         assert_eq!(late.mixy_owns_routines().await, Ok(true));
         assert_eq!(counting.hits(), 3);
         assert!(late.bind(counting).is_err(), "a second bind is refused");

@@ -33,10 +33,16 @@ const SUMMARY_RUNTIME_ROW_CHARS: usize = 4_000;
 /// Cheap threshold projection limits for tool calls (used when `summary == false`).
 const THRESHOLD_TOOL_ARGS_CHARS: usize = 200;
 const THRESHOLD_TOOL_OUTCOME_CHARS: usize = 300;
+/// Isolated summary projection limits for the active request, which every first batch carries whole (UTF-16 units).
+const SUMMARY_TEXT_MAX_CHARS: usize = 6_000;
+const SUMMARY_TEXT_HEAD_CHARS: usize = 4_000;
+const SUMMARY_TEXT_TAIL_CHARS: usize = 1_500;
 /// Isolated summary projection limits for tool arguments and tool results (UTF-16 units).
-pub const SUMMARY_TOOL_MAX_CHARS: usize = 6_000;
-pub const SUMMARY_TOOL_HEAD_CHARS: usize = 4_000;
-pub const SUMMARY_TOOL_TAIL_CHARS: usize = 1_500;
+/// The limit is the size above which a result is offloaded from the conversation, so the summarizer reads every
+/// result as the agent read it; only arguments and results that bypassed the offload are cut.
+pub const SUMMARY_TOOL_MAX_CHARS: usize = crate::offload::DEFAULT_THRESHOLD;
+pub const SUMMARY_TOOL_HEAD_CHARS: usize = 34_000;
+pub const SUMMARY_TOOL_TAIL_CHARS: usize = 14_000;
 
 /// The first text of a content (a string, or the first text part).
 fn first_text(content: &Content) -> String {
@@ -217,7 +223,9 @@ fn conversation_rows(messages: &[AgentMessage], summary: bool) -> Vec<AgentMessa
             let text = if summary { bounded(&redact_raw_secret_string(&content), SUMMARY_RUNTIME_ROW_CHARS) } else { content };
             if !text.is_empty() {
                 if summary {
-                    out.push(single_record(Role::User, text));
+                    let mut record = single_record(Role::User, text);
+                    record.source = m.source;
+                    out.push(record);
                 } else {
                     out.extend(chunk(Role::User, &text));
                 }
@@ -229,7 +237,10 @@ fn conversation_rows(messages: &[AgentMessage], summary: bool) -> Vec<AgentMessa
             && !should_exclude(m)
         {
             if summary {
-                out.push(single_record(role, content));
+                let mut record = single_record(role, content);
+                record.source = m.source;
+                record.typed = m.typed;
+                out.push(record);
             } else {
                 out.extend(chunk(role, &content));
             }
@@ -267,7 +278,7 @@ pub async fn conversation_summary_input(ctx: &FreshContext<'_>, messages: &[Agen
             let stripped = strip_runtime_user_context(&source.live[index]);
             let mut resolved = super::text_utils::with_referenced_text(ctx.attachments, vec![stripped]).await?;
             let text = redact_raw_secret_string(&content_text(&resolved.remove(0).message.content));
-            (!js_trim(&text).is_empty()).then(|| head_tail_bounded(&text, SUMMARY_TOOL_MAX_CHARS, SUMMARY_TOOL_HEAD_CHARS, SUMMARY_TOOL_TAIL_CHARS))
+            (!js_trim(&text).is_empty()).then(|| head_tail_bounded(&text, SUMMARY_TEXT_MAX_CHARS, SUMMARY_TEXT_HEAD_CHARS, SUMMARY_TEXT_TAIL_CHARS))
         }
         None => None,
     };

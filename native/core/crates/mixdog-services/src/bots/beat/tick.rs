@@ -207,7 +207,7 @@ impl Heartbeat {
     }
 
     fn fail(self: &Arc<Self>, kind: Failure, detail: &str) {
-        let (count, why) = {
+        let (count, why, kind_token) = {
             let mut breaker = self.breaker();
             let (count, limit, word, label) = match kind {
                 Failure::Parse => (&mut breaker.parse, PARSE_FAILURES_TO_TRIP, "parse", "unusable replies"),
@@ -220,18 +220,29 @@ impl Heartbeat {
                 return;
             }
             breaker.tripped = true;
-            (count, label)
+            (count, label, word)
         };
         mixdog_rt::node_stderr!("mixdog heartbeat: Maintainer gate off after {count} {why} in a row, until a restart or a Maintainer model change");
-        // The app translates this exact text by its pattern
-        // (apps/desktop/src/renderer/error-notice-copy.ts localizeHeartbeatBreakerNotice).
         let text = format!(
             "Heartbeat: the Maintainer model gave {count} {why} in a row, so heartbeat checks no longer ask it until Mixdog restarts or its model changes. Only failing routines wake Mixy meanwhile."
         );
+        let raw_detail = detail.trim().to_owned();
+        let mut payload = json!({
+            "text": text,
+            "tone": "warn",
+            "code": "heartbeat-breaker-tripped",
+            "params": {
+                "kind": kind_token,
+                "count": count.to_string(),
+            },
+        });
+        if !raw_detail.is_empty() {
+            payload["detail"] = json!(raw_detail);
+        }
         let this = Arc::clone(self);
         mixdog_rt::spawn("services.heartbeat.breaker-notice", TaskClass::Work, async move {
             let home = agent_home_session_id(MIXY_AGENT_ID).unwrap_or_default();
-            if let Err(error) = this.live.notice(&home, json!({ "text": text, "tone": "warn" })).await {
+            if let Err(error) = this.live.notice(&home, payload).await {
                 mixdog_rt::node_stderr!("mixdog heartbeat: breaker notice failed: {error}");
             }
         });

@@ -275,39 +275,117 @@ async fn a_window_declining_a_setup_change_reaches_its_service_with_its_connecti
     assert_eq!(*declines.0.lock().unwrap(), vec![(ConnectionId(2), json!({ "id": "req-1" }))]);
 }
 
+/// Defect caught: a queued `voice/transcribeAudio` request on the `global("voice")` queue was not registered
+/// before `call()`, so cancelling its `takeId` while queued failed to cancel it or hit the running take.
 #[tokio::test(start_paused = true)]
-async fn a_phone_cannot_claim_a_terminal_reveal_but_a_local_window_can() {
-    struct Claims(std::sync::Mutex<Vec<ConnectionId>>);
+async fn queued_voice_transcription_cancel_only_cancels_queued_take_not_running_take() {
+    use mixdog_rt::CancellationToken;
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+    use tokio::sync::Notify;
+
+    type Takes = Arc<Mutex<HashMap<(ConnectionId, String), CancellationToken>>>;
+    struct Guard(Takes, (ConnectionId, String));
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            self.0.lock().unwrap().remove(&self.1);
+        }
+    }
+    struct VoiceQueueStub {
+        active: Takes,
+        first_started: Arc<Notify>,
+        first_release: Arc<Notify>,
+        calls: Mutex<Vec<(String, bool)>>,
+    }
     #[async_trait::async_trait]
-    impl mixdog_core_api::DomainService for Claims {
+    impl mixdog_core_api::DomainService for VoiceQueueStub {
         fn methods(&self) -> &'static [&'static str] {
-            &["ui/terminalRun/claimed"]
+            &["voice/transcribeAudio", "voice/transcription/cancel"]
         }
-        async fn call(&self, _: mixdog_core_api::CoreRequest) -> Result<Reply, CoreError> {
-            unreachable!()
+        fn accept_request(
+            &self,
+            method: Method,
+            params: Option<&serde_json::Value>,
+            from: ConnectionId,
+            connection_cancel: &CancellationToken,
+        ) -> Option<(CancellationToken, mixdog_core_api::handle::RequestGuard)> {
+            if method.as_str() != "voice/transcribeAudio" {
+                return None;
+            }
+            let take_id = params?.get("input")?.get("takeId")?.as_str()?.to_owned();
+            let token = connection_cancel.child_token();
+            let key = (from, take_id);
+            self.active.lock().unwrap().insert(key.clone(), token.clone());
+            Some((token, Box::new(Guard(Arc::clone(&self.active), key))))
         }
-        fn notify(&self, _: Method, _: serde_json::Value, from: ConnectionId) -> mixdog_core_api::service::Admit {
-            self.0.lock().unwrap().push(from);
+        async fn call(&self, req: mixdog_core_api::CoreRequest) -> Result<Reply, CoreError> {
+            let take_id = req.params["input"]["takeId"].as_str().unwrap_or("").to_owned();
+            let cancelled_at_entry = req.ctx.cancel.is_cancelled();
+            self.calls.lock().unwrap().push((take_id.clone(), cancelled_at_entry));
+            if cancelled_at_entry {
+                return Err(CoreError::DomainError {
+                    domain: "voice".into(),
+                    code: Some("VOICE_CANCELLED".into()),
+                    message: Some("transcription cancelled".into()),
+                    detail: None,
+                });
+            }
+            if take_id == "take-1" {
+                self.first_started.notify_one();
+                tokio::select! {
+                    () = self.first_release.notified() => Ok(Reply::Value(json!("first take"))),
+                    () = req.ctx.cancel.cancelled() => Err(CoreError::DomainError {
+                        domain: "voice".into(),
+                        code: Some("VOICE_CANCELLED".into()),
+                        message: Some("transcription cancelled".into()),
+                        detail: None,
+                    }),
+                }
+            } else {
+                Ok(Reply::Value(json!("unexpected")))
+            }
+        }
+        fn notify(&self, method: Method, params: serde_json::Value, from: ConnectionId) -> mixdog_core_api::service::Admit {
+            if method.as_str() == "voice/transcription/cancel"
+                && let Some(take_id) = params.get("takeId").and_then(|v| v.as_str())
+                && let Some(token) = self.active.lock().unwrap().get(&(from, take_id.to_owned())).cloned()
+            {
+                token.cancel();
+            }
             mixdog_core_api::service::Admit::Accepted
         }
     }
+
     let (rig, _) = rig();
-    let claims = Arc::new(Claims(std::sync::Mutex::new(Vec::new())));
-    rig.core.serve(claims.clone());
-    let phone = rig.connect(4, mixdog_protocol::Origin::Relay);
-    phone.request(
-        0,
-        "initialize",
-        json!({
-            "clientInfo":{"name":"phone","title":"Phone","version":super::VERSION,"kind":"phone"},
-            "capabilities":{}
-        }),
-    );
-    phone.response(0).await;
+    let first_started = Arc::new(Notify::new());
+    let first_release = Arc::new(Notify::new());
+    let stub = Arc::new(VoiceQueueStub {
+        active: Arc::new(Mutex::new(HashMap::new())),
+        first_started: first_started.clone(),
+        first_release: first_release.clone(),
+        calls: Mutex::new(Vec::new()),
+    });
+    rig.core.serve(stub.clone());
     let window = rig.ready(2, json!({}));
-    let notification = json!({"method":"ui/terminalRun/claimed","params":{"requestId":"run-1"}});
-    phone.send(notification.clone());
-    assert!(claims.0.lock().unwrap().is_empty());
-    window.send(notification);
-    assert_eq!(*claims.0.lock().unwrap(), vec![ConnectionId(2)]);
+
+    // Draft requests (no threadId) serialize on the global("voice") queue: take-2 waits behind take-1.
+    window.send(json!({"id": 1, "method": "voice/transcribeAudio", "params": {"opId": "0190f3c2-7a31-7c00-8000-000000000001", "input": {"data": "YWJj", "mimeType": "audio/webm", "takeId": "take-1"}}}));
+    first_started.notified().await;
+    window.send(json!({"id": 2, "method": "voice/transcribeAudio", "params": {"opId": "0190f3c2-7a31-7c00-8000-000000000002", "input": {"data": "YWJj", "mimeType": "audio/webm", "takeId": "take-2"}}}));
+    tokio::task::yield_now().await;
+
+    // Cancel take-2 while it is still queued behind take-1.
+    window.send(json!({"method": "voice/transcription/cancel", "params": {"takeId": "take-2"}}));
+    super::settle().await;
+    assert!(window.drain().is_empty(), "cancelling queued take-2 must not abort running take-1");
+
+    // Release take-1: take-1 finishes with its transcript, then take-2 returns VOICE_CANCELLED immediately.
+    first_release.notify_one();
+    let frames = window.frames(2).await;
+    let reply_1 = &frames.iter().find(|w| w.body["id"] == json!(1)).expect("reply for take-1").body;
+    let reply_2 = &frames.iter().find(|w| w.body["id"] == json!(2)).expect("reply for take-2").body;
+    assert_eq!(reply_1["result"], json!("first take"));
+    assert_eq!(reply_2["error"]["data"]["reason"], json!("domainError"));
+    assert_eq!(reply_2["error"]["data"]["code"], json!("VOICE_CANCELLED"));
+    assert_eq!(*stub.calls.lock().unwrap(), vec![("take-1".to_owned(), false), ("take-2".to_owned(), true)]);
 }

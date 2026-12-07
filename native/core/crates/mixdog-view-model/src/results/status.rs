@@ -96,6 +96,9 @@ impl ToolCallOutcome {
 /// HTTP, domain or task status text without making the call itself fail. A recognised plain shell exit wins over provider
 /// envelope error flags: adapters commonly label non-zero process exits as tool errors although the shell tool ran fine.
 pub fn tool_call_outcome(message: &Value, raw_text: &str) -> ToolCallOutcome {
+    if tool_result_terminal_status(raw_text) == "outcome-unknown" {
+        return ToolCallOutcome { is_call_error: false, is_exit_error: false, exit_code: None };
+    }
     let tool_name = picked_text(message, &["toolName", "name"]);
     if normalize_tool_name(&tool_name) == "git" {
         if let Some(exit) = git_result_exit_code(raw_text) {
@@ -124,6 +127,7 @@ pub struct FailureCounts {
     pub succeeded: usize,
     pub real_errors: usize,
     pub exit_errors: usize,
+    pub unknown: usize,
     pub exit_code: Option<f64>,
 }
 
@@ -138,17 +142,21 @@ pub fn failure_detail_text(counts: &FailureCounts) -> String {
         parts.push(format!("{} Failed", counts.real_errors));
     }
     if counts.exit_errors > 0 {
-        let solo = counts.exit_errors == 1 && counts.real_errors == 0 && counts.succeeded == 0;
+        let solo = counts.exit_errors == 1 && counts.real_errors == 0 && counts.succeeded == 0 && counts.unknown == 0;
         match counts.exit_code.filter(|code| solo && code.is_finite()) {
             Some(code) => parts.push(format!("Exited {}", number_to_string(code))),
             None => parts.push(format!("{} Exited non-zero", counts.exit_errors)),
         }
     }
+    if counts.unknown > 0 {
+        let solo = counts.unknown == 1 && counts.real_errors == 0 && counts.exit_errors == 0 && counts.succeeded == 0;
+        parts.push(if solo { "Interrupted".to_owned() } else { format!("{} Interrupted", counts.unknown) });
+    }
     parts.join(" · ")
 }
 
 fn known_terminal_status(item: &Value, texts: &[String]) -> bool {
-    let settled = |status: &str| matches!(status, "completed" | "failed" | "cancelled");
+    let settled = |status: &str| matches!(status, "completed" | "failed" | "cancelled" | "outcome-unknown");
     let from_args = field(item, "args").and_then(|args| field(args, "status"));
     if settled(normalize_tool_terminal_status(&text_or_empty(from_args))) {
         return true;
@@ -413,11 +421,16 @@ pub fn aggregate_result_patch(aggregate_calls: &[Value], all_calls: &[Value], co
 /// merged summaries), the error counts, and the member list. `aggregate_calls` are the aggregate's own call records (the
 /// `calls` map of Node's aggregate), `all_calls` the calls the patch counts.
 pub fn aggregate_result_patch_steps(aggregate_calls: &[Value], all_calls: &[Value], completed_count: usize, mut yield_point: impl FnMut()) -> Value {
-    let (mut errors, mut call_errors, mut exit_errors) = (0usize, 0usize, 0usize);
+    let (mut errors, mut call_errors, mut exit_errors, mut unknown) = (0usize, 0usize, 0usize, 0usize);
     let mut first_exit: Option<&Value> = None;
     for (seen, record) in all_calls.iter().enumerate() {
         if (seen + 1) % STEP == 0 {
             yield_point();
+        }
+        let raw = text_of(coalesce(record, &["resultText", "rawResultText"]));
+        if tool_result_terminal_status(&raw) == "outcome-unknown" {
+            unknown += 1;
+            continue;
         }
         if truthy(field(record, "isError")) {
             errors += 1;
@@ -430,10 +443,10 @@ pub fn aggregate_result_patch_steps(aggregate_calls: &[Value], all_calls: &[Valu
             first_exit.get_or_insert(record);
         }
     }
-    let succeeded = completed_count.saturating_sub(errors + exit_errors);
-    let display_detail = if errors > 0 || exit_errors > 0 {
+    let succeeded = completed_count.saturating_sub(errors + exit_errors + unknown);
+    let display_detail = if errors > 0 || exit_errors > 0 || unknown > 0 {
         let exit_code = first_exit.and_then(|record| field(record, "exitCode")).and_then(Value::as_f64);
-        failure_detail_text(&FailureCounts { succeeded, real_errors: call_errors, exit_errors, exit_code })
+        failure_detail_text(&FailureCounts { succeeded, real_errors: call_errors, exit_errors, unknown, exit_code })
     } else {
         let summaries = aggregate_summaries_steps(aggregate_calls, &mut yield_point);
         format_aggregate_detail_steps(&summaries, &mut yield_point)
@@ -445,6 +458,9 @@ pub fn aggregate_result_patch_steps(aggregate_calls: &[Value], all_calls: &[Valu
     patch.insert("errorCount".to_owned(), Value::from(errors));
     patch.insert("callErrorCount".to_owned(), Value::from(call_errors));
     patch.insert("exitErrorCount".to_owned(), Value::from(exit_errors));
+    if unknown > 0 {
+        patch.insert("unknownCount".to_owned(), Value::from(unknown));
+    }
     patch.insert("count".to_owned(), Value::from(all_calls.len()));
     patch.insert("toolMembers".to_owned(), Value::Array(aggregate_tool_members_steps(all_calls, &mut yield_point)));
     Value::Object(patch)
@@ -502,11 +518,31 @@ mod tests {
 
     #[test]
     fn failure_details() {
-        let counts = |succeeded, real_errors, exit_errors, exit_code| FailureCounts { succeeded, real_errors, exit_errors, exit_code };
+        let counts = |succeeded, real_errors, exit_errors, exit_code| FailureCounts { succeeded, real_errors, exit_errors, unknown: 0, exit_code };
         assert_eq!(failure_detail_text(&counts(2, 1, 0, None)), "2 Ok · 1 Failed");
         assert_eq!(failure_detail_text(&counts(0, 0, 1, Some(7.0))), "Exited 7");
         assert_eq!(failure_detail_text(&counts(1, 0, 1, Some(7.0))), "1 Ok · 1 Exited non-zero");
         assert_eq!(failure_detail_text(&counts(0, 0, 2, None)), "2 Exited non-zero");
+        assert_eq!(failure_detail_text(&FailureCounts { unknown: 1, ..Default::default() }), "Interrupted");
+        assert_eq!(failure_detail_text(&FailureCounts { succeeded: 1, unknown: 1, ..Default::default() }), "1 Ok · 1 Interrupted");
+        assert_eq!(failure_detail_text(&FailureCounts { real_errors: 1, unknown: 1, ..Default::default() }), "1 Failed · 1 Interrupted");
+    }
+
+    #[test]
+    fn outcome_unknown_is_neither_error_nor_completed() {
+        let body = "[status: outcome-unknown]\nNo result was saved before the restart. Changes may already have taken effect.";
+        let outcome = tool_call_outcome(&json!({ "name": "shell", "isError": true }), body);
+        assert_eq!((outcome.is_call_error, outcome.is_exit_error, outcome.exit_code), (false, false, None));
+        assert_eq!(with_cancelled_result_marker(body, &json!({ "result": body, "args": {} })), body);
+
+        let mixed = [json!({ "name": "read", "resultText": "ok" }), json!({ "name": "read", "resultText": body, "isError": true, "isCallError": true })];
+        let patch = aggregate_result_patch(&mixed, &mixed, 2);
+        assert_eq!(patch["result"], json!("1 Ok · 1 Interrupted"));
+        assert_eq!((patch["isError"].clone(), patch["errorCount"].clone(), patch["unknownCount"].clone()), (json!(false), json!(0), json!(1)));
+
+        let failed_and_unknown = [json!({ "name": "read", "isError": true, "isCallError": true }), json!({ "name": "read", "resultText": body })];
+        let patch = aggregate_result_patch(&failed_and_unknown, &failed_and_unknown, 2);
+        assert_eq!(patch["result"], json!("1 Failed · 1 Interrupted"));
     }
 
     #[test]

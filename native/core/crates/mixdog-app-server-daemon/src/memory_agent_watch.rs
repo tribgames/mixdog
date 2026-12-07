@@ -10,7 +10,7 @@ use mixdog_agent::cancel::Cancel;
 use mixdog_core::run_host::agent_dispatch::RunHold;
 use mixdog_core::run_host::agent_dispatch::RunWatch;
 
-use mixdog_core_session::session::StartHold;
+use mixdog_core_api::StartHold;
 
 use crate::late_lifecycle::LateLifecycle;
 use crate::lifecycle::ActivityInfo;

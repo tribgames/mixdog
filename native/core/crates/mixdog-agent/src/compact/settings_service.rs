@@ -45,9 +45,6 @@ pub trait CompactionHost: Send + Sync {
     /// thread there is no session and it returns at once.
     fn adopt_session_compaction(&self, thread: Option<&ThreadId>, saved: &Doc);
     fn invalidate_context_status(&self, thread: Option<&ThreadId>);
-    /// Refreshes the thread's session provider cache options (a no-op without one) and then every live
-    /// Lead session, whatever the caller's thread.
-    fn refresh_lead_cache_opts(&self, thread: Option<&ThreadId>, agent: &Doc);
 }
 
 pub struct CompactionSettingsService {
@@ -110,7 +107,6 @@ impl CompactionSettingsService {
                 let route = self.host.route_provider(thread);
                 let input = input_of(params)?;
                 self.store.update(replace_key("autoClear", move |agent| set_auto_clear(agent, route.as_deref(), &input))).await?;
-                self.host.refresh_lead_cache_opts(thread, &self.store.agent());
                 Ok(self.auto_clear(thread))
             }
             other => Err(CoreError::CapabilityUnavailable { capability: other.into(), detail: "not a compaction settings method".into() }),

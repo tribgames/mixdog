@@ -69,6 +69,16 @@ impl Incarnation for Posting {
         post.await
     }
 
+    async fn coded_toast(&self, text: &str, tone: &str, notice: mixdog_core_api::domain::provider::NoticePayload) -> Result<(), String> {
+        let post = self.session.coded_toast(text, tone, notice);
+        tokio::pin!(post);
+        if let Poll::Ready(done) = futures::poll!(post.as_mut()) {
+            return done;
+        }
+        self.queued.notify_one();
+        post.await
+    }
+
     fn disposed(&self) -> bool {
         self.session.disposed()
     }
@@ -329,5 +339,31 @@ async fn a_reopen_waits_for_the_previous_runtimes_teardown() {
         assert_eq!(world.shown(&handle.id, 1), notice(method), "{method}: the new notice");
         assert!(handle.cell.closed.load(SeqCst));
         assert!(!reopened.cell.closed.load(SeqCst));
+    }
+}
+
+/// MCP OAuth start and sign-out push coded runtime toasts carrying code, params, and English fallback text.
+#[tokio::test(start_paused = true)]
+async fn mcp_oauth_and_sign_out_toasts_carry_structured_notice_code_and_params() {
+    for (method, expected_code) in [("beginMcpOAuthLogin", "mcp-sign-in-started"), ("signOutMcpServer", "mcp-signed-out")] {
+        let world = World::new(method);
+        let handle = start_thread(&world.directory).await;
+        let call = world.parked(&handle.id).await;
+        world.park.go.notify_one();
+        let reply = world.reply(call).await;
+        assert_eq!(reply, json!({ "result": runtime_result(method) }), "{method}");
+
+        let histories = world.rig.feeds.histories(handle.id.as_str());
+        let toast = histories[0]
+            .iter()
+            .rev()
+            .find(|(_, frame)| frame["method"] == "thread/runtime/updated")
+            .and_then(|(_, frame)| frame["params"]["value"]["toasts"].as_array())
+            .and_then(|toasts| toasts.first())
+            .cloned()
+            .expect("published toast");
+        assert_eq!(toast["code"], json!(expected_code), "{method}: {toast}");
+        assert_eq!(toast["params"], json!({ "name": "linear" }), "{method}: {toast}");
+        assert_eq!(toast["text"], json!(notice_of(method).0), "{method}: {toast}");
     }
 }

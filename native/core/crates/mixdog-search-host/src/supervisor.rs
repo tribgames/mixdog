@@ -33,6 +33,7 @@ use mixdog_core_api::domain::fs::DirEntry;
 use mixdog_core_api::domain::fs::FsError;
 use mixdog_core_api::domain::fs::SearchMatch;
 use mixdog_core_api::domain::fs::SearchRequest;
+use mixdog_core_api::domain::fs::WalkEntry;
 use mixdog_core_api::domain::fs::WalkRequest;
 use mixdog_graph_host::Clock;
 use mixdog_graph_host::RuntimeClock;
@@ -246,6 +247,11 @@ impl SearchHost {
         self.open(Open::Walk(request))
     }
 
+    /// `FileService::walk_stamped`, run by the helper.
+    pub fn walk_stamped(&self, request: WalkRequest) -> Box<dyn EventSource<Result<WalkEntry, FsError>>> {
+        self.open(Open::Walk(request))
+    }
+
     /// `FileService::search_text`, or `search_summary` when `summary`, run by the helper.
     pub fn search(&self, request: SearchRequest, summary: bool) -> Box<dyn EventSource<Result<SearchMatch, FsError>>> {
         self.open(Open::Search { request, summary })
@@ -289,6 +295,10 @@ impl SearchHost {
 impl Searches for SearchHost {
     fn walk(&self, request: WalkRequest) -> Box<dyn EventSource<Result<DirEntry, FsError>>> {
         SearchHost::walk(self, request)
+    }
+
+    fn walk_stamped(&self, request: WalkRequest) -> Box<dyn EventSource<Result<WalkEntry, FsError>>> {
+        SearchHost::walk_stamped(self, request)
     }
 
     fn search(&self, request: SearchRequest, summary: bool) -> Box<dyn EventSource<Result<SearchMatch, FsError>>> {

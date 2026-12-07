@@ -86,16 +86,33 @@ impl WriteHost for ReviewedWriteHost {
     }
 
     async fn record_changes(&self, cwd: &Path, session_id: &str, changes: Vec<FileChange>) {
-        let changes: Vec<CallChange> = changes
-            .into_iter()
-            .map(|change| CallChange {
-                path: change.full_path.to_string_lossy().into_owned(),
-                new_path: None,
-                before: bounded(change.before),
-                after: bounded(change.after),
-            })
-            .collect();
-        self.review.record_tool_changes(session_id, &cwd.to_string_lossy(), changes).await;
+        let mut with_modes = Vec::with_capacity(changes.len());
+        for change in changes {
+            let mode = match absolute(&change.full_path) {
+                Ok(abs) => self.files.stat(self.io.interactive, abs).await.ok().and_then(|st| {
+                    #[cfg(windows)]
+                    {
+                        Some(mixdog_core_api::turn_review::windows_readonly_mode(st.readonly))
+                    }
+                    #[cfg(not(windows))]
+                    {
+                        let _ = st;
+                        None
+                    }
+                }),
+                Err(_) => None,
+            };
+            with_modes.push((
+                CallChange {
+                    path: change.full_path.to_string_lossy().into_owned(),
+                    new_path: None,
+                    before: bounded(change.before),
+                    after: bounded(change.after),
+                },
+                mixdog_core_api::turn_review::CallChangeModes { before_mode: mode, after_mode: mode, created_dirs: Vec::new() },
+            ));
+        }
+        self.review.record_tool_changes_with_modes(session_id, &cwd.to_string_lossy(), with_modes).await;
     }
 }
 

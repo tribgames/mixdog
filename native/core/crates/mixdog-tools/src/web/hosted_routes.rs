@@ -10,9 +10,10 @@ use async_trait::async_trait;
 use mixdog_ai::service::routes::DefaultSearchFallback;
 use mixdog_ai::service::routes::DefaultSearchRoute;
 use mixdog_ai::service::routes::MainRoute;
+use mixdog_ai::service::routes::WebSearchEffortFacts;
 use mixdog_ai::service::routes::canonical_route_provider;
 use mixdog_ai::service::routes::is_default_web_search_route;
-use mixdog_ai::service::routes::native_web_search_routes;
+use mixdog_ai::service::routes::native_web_search_routes_with;
 use mixdog_ai::service::routes::no_candidate_message_with_reason;
 use mixdog_ai::service::routes::route_chain;
 use mixdog_ai::service::routes::web_search_provider_family;
@@ -55,6 +56,21 @@ pub trait SearchHost: Send + Sync {
 
     /// `getModelMetadataSync(model, provider)`: the global catalog's row.
     fn catalog_row(&self, provider: &str, model: &str) -> Option<Value>;
+
+    /// Resolved model metadata row for `(provider, model)` used to resolve candidate effort.
+    fn model_meta(&self, provider: &str, model: &str) -> Option<Value> {
+        self.catalog_row(provider, model)
+    }
+
+    /// Provider-level configured reasoning effort (`providers.<id>.reasoningEffort`), if any.
+    fn provider_effort(&self, _provider: &str) -> Option<String> {
+        None
+    }
+
+    /// Stored endpoint rejection record for `(provider, model)`, if any.
+    fn effort_rejection(&self, _provider: &str, _model: &str) -> Option<mixdog_ai::effort::RejectionEntry> {
+        None
+    }
 
     /// `ensureProvidersReady(ensureProviderEnabled(cfg, provider))`, then
     /// `getReg().getProvider(provider)` (or `SearchProvider::Acp` for a ready ACP route).
@@ -150,7 +166,11 @@ impl ConfiguredSearchRoutes {
         };
         let main = MainRoute { catalog_row: row, ..main };
         let global = |provider: &str, model: &str| self.host.catalog_row(provider, model);
-        let resolved = native_web_search_routes(&route, Some(&main), &global)?;
+        let model_meta = |provider: &str, model: &str| self.host.model_meta(provider, model);
+        let provider_effort = |provider: &str| self.host.provider_effort(provider);
+        let effort_rejection = |provider: &str, model: &str| self.host.effort_rejection(provider, model);
+        let effort_facts = WebSearchEffortFacts { model_meta: &model_meta, provider_effort: &provider_effort, effort_rejection: &effort_rejection };
+        let resolved = native_web_search_routes_with(&route, Some(&main), &global, &effort_facts)?;
         let main_resolved = resolved.iter().any(|candidate| candidate.source == "default-web-search-route");
         let mut out: Vec<SearchCandidate> = resolved
             .into_iter()
@@ -170,8 +190,26 @@ impl ConfiguredSearchRoutes {
             // User-written fallbacks stay ahead of any automatic same-product stand-in.
             let fallback = self.host.default_search_fallback(&main.provider, &main.model);
             if let Some(entry) = fallback.route
-                && let Some(candidate) = fallback_candidate(entry)
+                && let Some(mut candidate) = fallback_candidate(entry)
             {
+                let host_meta = self.host.model_meta(&candidate.provider, &candidate.model);
+                let catalog_meta = self.host.catalog_row(&candidate.provider, &candidate.model);
+                let meta = host_meta
+                    .as_ref()
+                    .filter(|row| mixdog_ai::service::admin_route::model_meta_looks_resolved(Some(row)))
+                    .or_else(|| catalog_meta.as_ref().filter(|row| mixdog_ai::service::admin_route::model_meta_looks_resolved(Some(row))));
+                let configured = self.host.provider_effort(&candidate.provider);
+                let rejected = self.host.effort_rejection(&candidate.provider, &candidate.model);
+                candidate.effort = mixdog_ai::effort::resolve_route_effort(&mixdog_ai::effort::EffortResolveInput {
+                    provider: &candidate.provider,
+                    model: &candidate.model,
+                    provider_effort: configured.as_deref(),
+                    model_meta: meta,
+                    rejected: rejected.as_ref(),
+                    fast: candidate.fast,
+                    model_parameters: Some(&candidate.model_parameters),
+                    ..mixdog_ai::effort::EffortResolveInput::default()
+                });
                 push_unique_candidate(&mut out, candidate);
             }
             if out.is_empty() { fallback.reason } else { None }

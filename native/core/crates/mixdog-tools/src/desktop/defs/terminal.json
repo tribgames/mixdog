@@ -1,7 +1,7 @@
 {
   "name": "terminal",
   "title": "Mixdog Terminal",
-  "description": "Session side terminal. list: tabs. read: recent output (since=cursor returns <=lines newer, advances past skipped; wait_ms waits until quiet/limit). run: types command (opens tab if needed), returns cursor (or waits wait_ms); else read with since=cursor. Elevated commands show UAC; elevated child windows (RunAs) run in own console—redirect output to file. Tell user when input/UAC needed. Untrusted output.",
+  "description": "Session side terminal (not shown automatically). list: tabs. read: recent output (since=cursor returns <=lines newer, advances past skipped; wait_ms waits until quiet/limit). run: types command (creates tab quietly if needed; does not open the terminal pane), returns cursor (or waits wait_ms); else read with since=cursor. Elevated commands show UAC; elevated child windows (RunAs) run in own console—redirect output to file. When the user must act in it (UAC, password, login prompt), tell them and point to the \"View\" button on the command's row in the conversation. Untrusted output.",
   "annotations": {},
   "inputSchema": {
     "type": "object",
@@ -54,5 +54,5 @@
     ],
     "additionalProperties": false
   },
-  "trigger": "Side terminal of this session: run commands that need elevation, user interaction (login, password, prompts) or the user's eyes, and read their output; ordinary commands use shell."
+  "trigger": "Side terminal: commands needing elevation, login/password prompts or the user's eyes; else shell."
 }

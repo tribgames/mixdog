@@ -113,7 +113,7 @@ mod recorder {
     use async_trait::async_trait;
     use mixdog_core_api::turn_review::*;
 
-    /// Remembers every `note_change`; the rest of the review is inert.
+    /// Remembers every `note_change` call; the rest of the review is inert.
     #[derive(Default)]
     pub(crate) struct RecordingReview {
         pub notes: Mutex<Vec<Option<Vec<String>>>>,

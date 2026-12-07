@@ -797,6 +797,156 @@ pub enum DomainErrorDetail {
     /// `MERGE_CONFLICT`: the conflicted files, as git listed them.
     #[serde(rename_all = "camelCase")]
     MergeConflict { files: Vec<String> },
+    /// Refusal or conflict from a per-turn change card undo/reapply (`domain: "turnReview"`).
+    #[serde(rename_all = "camelCase")]
+    TurnReviewRefused {
+        cause: TurnReviewErrorCode,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "codegen", ts(optional))]
+        path: Option<String>,
+    },
+    /// Closed ineligibility cause for `thread/undo/preview` or `thread/undo` (`domain: "session"`).
+    #[serde(rename_all = "camelCase")]
+    UndoIneligible { reason: UndoIneligibleCode },
+    /// Closed operational refusal/cancellation cause for `thread/undo` / `thread/undo/abandon`
+    /// or mutations blocked while an undo is pending (`domain: "session"`).
+    #[serde(rename_all = "camelCase")]
+    UndoError { reason: UndoErrorCode },
+}
+
+/// Closed operational error code for `thread/undo` / `thread/undo/abandon` and pending-undo guards.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "codegen", derive(schemars::JsonSchema, ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub enum UndoErrorCode {
+    /// An undo operation is currently pending or in flight on this thread.
+    UndoPending,
+    /// No pending undo operation matches the requested `opId`.
+    UndoNotPending,
+    /// Cannot abandon an undo after conversation history has been cut.
+    UndoAlreadyCut,
+    /// The in-flight undo request was cancelled by an explicit abandon.
+    UndoCancelled,
+}
+
+impl UndoErrorCode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::UndoPending => "undoPending",
+            Self::UndoNotPending => "undoNotPending",
+            Self::UndoAlreadyCut => "undoAlreadyCut",
+            Self::UndoCancelled => "undoCancelled",
+        }
+    }
+}
+
+/// Closed reason why a target message is not eligible for `thread/undo/preview` or `thread/undo`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "codegen", derive(schemars::JsonSchema, ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub enum UndoIneligibleCode {
+    /// Target message is still waiting in the input queue.
+    PendingQueue,
+    /// Target item is not a user prompt message.
+    NotUserPrompt,
+    /// Target item has no live prompt occurrence in the transcript.
+    NoLiveOccurrence,
+    /// Target message does not start a turn.
+    NotTurnStart,
+    /// Target message is a mid-turn steer rather than a turn start.
+    MidTurnSteer,
+    /// Target message is a synthetic Git request.
+    SyntheticGitRequest,
+    /// Target message is a group room message.
+    RoomRow,
+    /// Target message is a wake or runtime trigger.
+    Wake,
+    /// Target message was authored by an agent rather than the user.
+    AgentAuthored,
+    /// Target message is an internal or synthetic message.
+    Synthetic,
+}
+
+impl UndoIneligibleCode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::PendingQueue => "undoTargetPendingQueue",
+            Self::NotUserPrompt => "undoTargetNotUserPrompt",
+            Self::NoLiveOccurrence => "undoTargetNoLiveOccurrence",
+            Self::NotTurnStart => "undoTargetNotTurnStart",
+            Self::MidTurnSteer => "undoTargetMidTurnSteer",
+            Self::SyntheticGitRequest => "undoTargetSyntheticGitRequest",
+            Self::RoomRow => "undoTargetRoomRow",
+            Self::Wake => "undoTargetWake",
+            Self::AgentAuthored => "undoTargetAgentAuthored",
+            Self::Synthetic => "undoTargetSynthetic",
+        }
+    }
+}
+
+/// Closed refusal/conflict cause for per-turn change card undo/reapply (`mixdog-core-review`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "codegen", derive(schemars::JsonSchema, ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub enum TurnReviewErrorCode {
+    /// File on disk was modified after this turn so the recorded patch no longer applies cleanly.
+    ChangedAfterTurn,
+    /// Target file is missing from the working tree when applying the patch.
+    FileMissing,
+    /// Target path already exists in the working directory when reversing a delete or reapplying an add/rename.
+    FileAlreadyExists,
+    /// `git apply` rejected the patch or failed to run cleanly.
+    Conflict,
+    /// Recorded Git root is no longer the repository top level.
+    NotARepo,
+    /// Recorded workspace root is missing or unavailable on disk.
+    RootUnavailable,
+    /// File has no replayable recorded patch (omitted, binary/large, or missing).
+    PatchUnavailable,
+    /// Recorded patch is malformed, unsafe, or names a different path.
+    InvalidPatch,
+    /// A turn is currently running or sealing on this session.
+    TurnRunning,
+    /// No change record or snapshot exists for this turn/checkpoint.
+    RecordMissing,
+    /// Record revision or checkpoint changed since the client read it; refresh needed.
+    StaleRevision,
+    /// Named file is not part of this turn's recorded changes (or cannot be attributed).
+    NotInTurn,
+    /// File or turn is already in the requested state (nothing to undo or reapply).
+    AlreadyInState,
+    /// File is marked non-revertable (e.g. outside root, binary/oversized, tracking limit).
+    NotRevertable,
+    /// Worktree state could not be persisted and rollback failed; manual check required.
+    StateUnknown,
+    /// Recording the new undo/reapply state failed after worktree rollback restored the files.
+    StateWriteFailed,
+    /// Invalid request parameter (missing session, checkpointId, file path, or non-integer revision).
+    InvalidRequest,
+}
+
+impl TurnReviewErrorCode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::ChangedAfterTurn => "changedAfterTurn",
+            Self::FileMissing => "fileMissing",
+            Self::FileAlreadyExists => "fileAlreadyExists",
+            Self::Conflict => "conflict",
+            Self::NotARepo => "notARepo",
+            Self::RootUnavailable => "rootUnavailable",
+            Self::PatchUnavailable => "patchUnavailable",
+            Self::InvalidPatch => "invalidPatch",
+            Self::TurnRunning => "turnRunning",
+            Self::RecordMissing => "recordMissing",
+            Self::StaleRevision => "staleRevision",
+            Self::NotInTurn => "notInTurn",
+            Self::AlreadyInState => "alreadyInState",
+            Self::NotRevertable => "notRevertable",
+            Self::StateUnknown => "stateUnknown",
+            Self::StateWriteFailed => "stateWriteFailed",
+            Self::InvalidRequest => "invalidRequest",
+        }
+    }
 }
 
 /// `files` of `WORKTREE_DIRTY`: a path preview, or a count (carry `too-large`).

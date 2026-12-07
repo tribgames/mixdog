@@ -1,7 +1,7 @@
 {
   "name": "tidy",
   "title": "Tidy",
-  "description": "Clean up project code here, not shell. fix writes only with apply:true. Managed engines auto-download unless tidy.downloads=ask (user approves). results pages last check/fix without re-running. Files from git ls-files (non-git dir, failed listing, or unhonourable .mixdog/tidy.json fails). emptyPaths lists empty requested paths + reason (all empty fails). unprocessed (missing/failed coverage or engine-unprocessed) = unchecked, not clean. skipped = intentionally excluded (engine config, engines/languages filters, .mixdog/tidy.json structural.exclude; per-engine as ignoredCount). Engines use project settings. Formatted files appear in filesChanged, not diagnostics; lineEndings lists EOL-only files. .mixdog/tidy.json structural:{disable,exclude}. byRule carries message when shared; rows omit matching severity/message. Over budget, file lists shrink before diagnostics. status:partial = engines ran, structural failed, no structural fix written.",
+  "description": "Clean up project code here, not shell. fix writes only with apply:true. Managed engines auto-download unless tidy.downloads=ask (user approves). results pages last check/fix without re-running. Files from git ls-files (non-git dir, failed listing, or unhonourable .mixdog/tidy.json fails). unprocessed = unchecked, not clean; skipped = intentionally excluded. Engines use project settings; .mixdog/tidy.json structural:{disable,exclude}. status:partial = engines ran, structural failed, no structural fix written.",
   "annotations": {},
   "inputSchema": {
     "type": "object",

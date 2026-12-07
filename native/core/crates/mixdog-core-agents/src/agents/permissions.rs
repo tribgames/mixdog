@@ -96,6 +96,9 @@ impl AgentPermissions {
         if key.is_tool() && mode != PermissionMode::Ask {
             return Err(refused(format!("{name} can only be set back to ask")));
         }
+        if key.is_browser_site() && mode == PermissionMode::Block {
+            return Err(refused(format!("{name} cannot be blocked")));
+        }
         match self.store.set_mode(agent, &key, mode, "", no_widen).await.map_err(|error| refused(error.0))? {
             Ok(_) => self.rows(agent).await,
             Err(_) => Err(refused(NO_WIDEN_MESSAGE)),

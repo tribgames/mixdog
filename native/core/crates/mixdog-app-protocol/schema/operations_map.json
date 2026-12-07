@@ -2283,6 +2283,30 @@
     },
     {
       "list": "remote",
+      "name": "previewUndo",
+      "target": {
+        "kind": "method",
+        "target": "thread/undo/preview"
+      }
+    },
+    {
+      "list": "remote",
+      "name": "undoToPoint",
+      "target": {
+        "kind": "method",
+        "target": "thread/undo"
+      }
+    },
+    {
+      "list": "remote",
+      "name": "abandonUndo",
+      "target": {
+        "kind": "method",
+        "target": "thread/undo/abandon"
+      }
+    },
+    {
+      "list": "remote",
       "name": "submitNewTask",
       "target": {
         "kind": "method",
@@ -3948,6 +3972,14 @@
     },
     {
       "list": "actions",
+      "name": "checkLocalProviderRuntimeUpdate",
+      "target": {
+        "kind": "method",
+        "target": "localProvider/checkLocalProviderRuntimeUpdate"
+      }
+    },
+    {
+      "list": "actions",
       "name": "getSessionReviewDiff",
       "target": {
         "kind": "method",
@@ -5040,6 +5072,30 @@
     },
     {
       "list": "actions",
+      "name": "previewUndo",
+      "target": {
+        "kind": "method",
+        "target": "thread/undo/preview"
+      }
+    },
+    {
+      "list": "actions",
+      "name": "undoToPoint",
+      "target": {
+        "kind": "method",
+        "target": "thread/undo"
+      }
+    },
+    {
+      "list": "actions",
+      "name": "abandonUndo",
+      "target": {
+        "kind": "method",
+        "target": "thread/undo/abandon"
+      }
+    },
+    {
+      "list": "actions",
       "name": "rewindToItem",
       "target": {
         "kind": "method",
@@ -5444,6 +5500,22 @@
       "target": {
         "kind": "method",
         "target": "localProvider/deleteLocalProviderModel"
+      }
+    },
+    {
+      "list": "actions",
+      "name": "installLocalProviderRuntimeUpdate",
+      "target": {
+        "kind": "method",
+        "target": "localProvider/installLocalProviderRuntimeUpdate"
+      }
+    },
+    {
+      "list": "actions",
+      "name": "revertLocalProviderRuntime",
+      "target": {
+        "kind": "method",
+        "target": "localProvider/revertLocalProviderRuntime"
       }
     },
     {

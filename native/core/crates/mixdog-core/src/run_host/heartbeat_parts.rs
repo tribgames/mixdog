@@ -109,7 +109,16 @@ impl LiveSurface for DirectoryLiveSurface {
         let text = notice.get("text").and_then(Value::as_str).unwrap_or_default();
         let tone = notice.get("tone").and_then(Value::as_str).unwrap_or("info");
         let op = OpId::from(format!("live-notice:{}", uuid::Uuid::new_v4()));
-        let params = json!({ "threadId": thread, "opId": op, "text": text, "level": tone });
+        let mut params = json!({ "threadId": thread, "opId": op, "text": text, "level": tone });
+        if let Some(code) = notice.get("code").and_then(Value::as_str).filter(|code| !code.is_empty()) {
+            params["code"] = json!(code);
+        }
+        if let Some(notice_params) = notice.get("params").filter(|value| value.is_object()) {
+            params["params"] = notice_params.clone();
+        }
+        if let Some(detail) = notice.get("detail").and_then(Value::as_str).filter(|detail| !detail.trim().is_empty()) {
+            params["detail"] = json!(detail);
+        }
         let request = CoreRequest { method: Method("thread/pushNotice"), params, op: Some(op), ctx: CallContext::internal("live-notice") };
         handle.request(request).await.map(|_| true).map_err(|error| format!("{error:?}"))
     }
@@ -177,6 +186,7 @@ impl MaintainerModel for HeartbeatMaintainer {
         let call = OneShotCall {
             model: route.model.clone(),
             max_output_tokens: Some(max_output_tokens),
+            max_output_tokens_at_most: None,
             fast: route.fast,
             shape: CallShape {
                 request_kind: None,

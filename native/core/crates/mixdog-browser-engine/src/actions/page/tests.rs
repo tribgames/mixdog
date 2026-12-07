@@ -111,7 +111,7 @@ async fn a_failing_script_still_drops_the_refs_it_may_have_invalidated() {
     let refused = FakeHost::scripted(vec![Expect::err(
         "host/browser/page/eval",
         HostCallError::PreconditionFailed {
-            reason: mixdog_app_protocol::v2::browser_engine::BrowserPreconditionReason::Url,
+            reason: mixdog_app_protocol_host::v2::browser_engine::BrowserPreconditionReason::Url,
             facts: Box::new(serde_json::from_value(page_facts("p1", 3)).expect("facts")),
         },
     )]);

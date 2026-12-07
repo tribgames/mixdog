@@ -354,7 +354,7 @@ pub struct SessionDispatch {
     threads: Arc<DispatchThreads>,
     providers: Arc<ProviderRegistry>,
     agents: Option<Arc<dyn AgentRoutes>>,
-    /// The saved configuration: the `autoClear` a session's cache policy follows.
+    /// The saved configuration.
     config: Config,
     /// Optional catalog window lookup for fallback context-window rebinding.
     windows: Option<Arc<dyn RouteWindows>>,
@@ -448,7 +448,7 @@ impl DispatchSessions for SessionDispatch {
                 (rebind_fallback_context(bound_preset, windows), resolve_runtime_spec(bound_preset, &spec.agent))
             })
             .await?;
-        super::session_cache_opts::stamp_cache_opts(&mut header, &config.get("autoClear").cloned().unwrap_or(Value::Null));
+        super::session_cache_opts::stamp_cache_opts(&mut header);
         // The MCP scope of the session that asked for the run (`mcpScopeId` of the spawning runtime).
         if let Some(parent) = spec.parent_session_id.as_deref().filter(|parent| !parent.is_empty())
             && let Some(scope) = self.threads.mcp_scope_of(parent).await

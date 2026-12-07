@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::collections::HashSet;
 
-use mixdog_app_protocol::v2::browser_engine::BrowserSnapshotElement;
+use mixdog_app_protocol_host::v2::browser_engine::BrowserSnapshotElement;
 
 use super::ref_set::RefSet;
 use super::ref_set::state_key;

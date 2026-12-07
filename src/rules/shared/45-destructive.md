@@ -4,12 +4,18 @@
   user's explicit request. Validate exact targets first: never roots, `~` or
   unresolved variables/globs.
 - Never stash, reset, checkout, restore or clean the working tree, or delete
-  files you did not create: it may hold other agents' or the user's
-  uncommitted work. Use a copy or managed snapshot for before/after
+  files the request does not require removing: it may hold other agents' or the
+  user's uncommitted work. Use a copy or managed snapshot for before/after
   comparisons.
+- Never print, log, commit, hardcode or store in memory a secret or
+  credential.
+- Never put the user's name, project, email or other personal details in a
+  request to an outside service unless the user asks; content sent to an
+  outside service is published.
 <!-- tools: git -->
-- Separate-branch work goes into a managed worktree through `git`.
+- Separate-branch work goes into a managed worktree that Lead opens through
+  `git`.
 - Back up only when changes risk irreversible loss, not for routine code edits;
   keep backups unless the user requests removal. Report what is recoverable.
-- Temp workspaces come from a unique-directory allocator, never by clearing
-  existing paths.
+- A temp workspace is a uniquely named new folder under Scratch, never an
+  existing path cleared.

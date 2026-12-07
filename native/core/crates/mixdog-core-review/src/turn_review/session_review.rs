@@ -36,7 +36,8 @@ use super::review_diff::patch_omitted_file;
 use super::review_diff::review_diff_too_large;
 use super::service::Inner;
 use super::service::Tracker;
-use super::store::SharedRecord;
+use super::store::Record;
+use super::store::RecordKind;
 use super::tracker::owned_paths_under;
 use super::tracker::path_key;
 use std::sync::Arc;
@@ -99,7 +100,7 @@ fn from_measured(m: super::named::Measured) -> Change {
 }
 
 fn slash_path(value: &str) -> String {
-    clean(value).replace('\\', "/")
+    super::patch::normalize_sep(clean(value))
 }
 
 fn is_outside_path(path: &str) -> bool {
@@ -112,7 +113,8 @@ fn absolute_path(root: &str, path: &str) -> String {
 
 fn inside_directory(parent: &str, child: &str) -> bool {
     let rel = nodepath::relative_host(parent, child);
-    rel.is_empty() || (!nodepath::is_absolute_host(&rel) && nodepath::split_segments(&rel).first().copied() != Some(".."))
+    let norm = super::patch::normalize_sep(&rel);
+    rel.is_empty() || (!nodepath::is_absolute_host(&rel) && norm.split('/').next() != Some(".."))
 }
 
 /// An absolute file under the link rules of `currentText`: relative to its recorded root when
@@ -177,65 +179,62 @@ struct LegacyGroup {
     old_root: Option<String>,
 }
 
-/// The retained records' files no baseline lists, one group per path across turns, plus the keys
-/// of listed paths a record older than `since` touched.
-fn group_legacy_files(
-    records: &[SharedRecord],
+/// Accumulates one retained turn record's files that no baseline lists into `groups`, plus any
+/// listed path keys touched by a record older than `since` into `late`.
+fn accumulate_legacy_record(
+    groups: &mut IndexMap<String, LegacyGroup>,
+    late: &mut IndexSet<String>,
+    record: &Record,
     kinds: &[&str],
     listed: &IndexSet<String>,
-    covered: &(dyn Fn(&str) -> bool + Sync),
+    covered: &dyn Fn(&str) -> bool,
     since: f64,
-) -> (IndexMap<String, LegacyGroup>, IndexSet<String>) {
-    let mut groups: IndexMap<String, LegacyGroup> = IndexMap::new();
-    let mut late: IndexSet<String> = IndexSet::new();
-    for record in records {
-        let root = clean(obj_str(record, "root")).to_owned();
-        let mut entries: Vec<(Obj, bool)> = Vec::new();
-        if kinds.contains(&obj_str(record, "kind")) {
-            entries.extend(record.get("files").and_then(Value::as_array).into_iter().flatten().filter_map(|v| v.as_object().cloned()).map(|f| (f, false)));
-        }
-        entries.extend(record.get("outside").and_then(Value::as_array).into_iter().flatten().filter_map(|v| v.as_object().cloned()).map(|f| (f, true)));
-        for (file, from_outside) in entries {
-            if obj_str(&file, "path").is_empty() || obj_str(&file, "state") == "reverted" || is_relative_outside_file(&file, from_outside) {
-                continue;
-            }
-            let abs = absolute_path(&root, obj_str(&file, "path"));
-            let key = change_path_key(&abs);
-            let old_abs = (!obj_str(&file, "oldPath").is_empty()).then(|| absolute_path(&root, obj_str(&file, "oldPath")));
-            if covered(&abs) {
-                continue;
-            }
-            if listed.contains(&key) || old_abs.as_ref().is_some_and(|o| listed.contains(&change_path_key(o))) {
-                let created = mixdog_js::to_number_of(record.get("createdAt"));
-                if !matches!(created.partial_cmp(&since), Some(std::cmp::Ordering::Greater | std::cmp::Ordering::Equal)) {
-                    late.insert(key);
-                }
-                continue;
-            }
-            let prior_key =
-                if groups.contains_key(&key) { Some(key.clone()) } else { old_abs.as_ref().map(|o| change_path_key(o)).filter(|k| groups.contains_key(k)) };
-            let prior = prior_key.and_then(|k| groups.shift_remove(&k));
-            let (origin_abs, origin_root) = match (&prior, &old_abs) {
-                (Some(p), _) => (p.old_abs.clone(), p.old_root.clone()),
-                (None, Some(o)) => (Some(o.clone()), Some(root.clone())),
-                _ => (None, None),
-            };
-            groups.insert(
-                key.clone(),
-                LegacyGroup {
-                    key,
-                    abs,
-                    root: root.clone(),
-                    first: prior.as_ref().map_or_else(|| file.clone(), |p| p.first.clone()),
-                    turns: prior.as_ref().map_or(0, |p| p.turns) + 1,
-                    file,
-                    old_abs: origin_abs,
-                    old_root: origin_root,
-                },
-            );
-        }
+) {
+    let root = clean(obj_str(record, "root")).to_owned();
+    let mut entries: Vec<(Obj, bool)> = Vec::new();
+    if kinds.contains(&obj_str(record, "kind")) {
+        entries.extend(record.get("files").and_then(Value::as_array).into_iter().flatten().filter_map(|v| v.as_object().cloned()).map(|f| (f, false)));
     }
-    (groups, late)
+    entries.extend(record.get("outside").and_then(Value::as_array).into_iter().flatten().filter_map(|v| v.as_object().cloned()).map(|f| (f, true)));
+    for (file, from_outside) in entries {
+        if obj_str(&file, "path").is_empty() || obj_str(&file, "state") == "reverted" || is_relative_outside_file(&file, from_outside) {
+            continue;
+        }
+        let abs = absolute_path(&root, obj_str(&file, "path"));
+        let key = change_path_key(&abs);
+        let old_abs = (!obj_str(&file, "oldPath").is_empty()).then(|| absolute_path(&root, obj_str(&file, "oldPath")));
+        if covered(&abs) {
+            continue;
+        }
+        if listed.contains(&key) || old_abs.as_ref().is_some_and(|o| listed.contains(&change_path_key(o))) {
+            let created = mixdog_js::to_number_of(record.get("createdAt"));
+            if !matches!(created.partial_cmp(&since), Some(std::cmp::Ordering::Greater | std::cmp::Ordering::Equal)) {
+                late.insert(key);
+            }
+            continue;
+        }
+        let prior_key =
+            if groups.contains_key(&key) { Some(key.clone()) } else { old_abs.as_ref().map(|o| change_path_key(o)).filter(|k| groups.contains_key(k)) };
+        let prior = prior_key.and_then(|k| groups.shift_remove(&k));
+        let (origin_abs, origin_root) = match (&prior, &old_abs) {
+            (Some(p), _) => (p.old_abs.clone(), p.old_root.clone()),
+            (None, Some(o)) => (Some(o.clone()), Some(root.clone())),
+            _ => (None, None),
+        };
+        groups.insert(
+            key.clone(),
+            LegacyGroup {
+                key,
+                abs,
+                root: root.clone(),
+                first: prior.as_ref().map_or_else(|| file.clone(), |p| p.first.clone()),
+                turns: prior.as_ref().map_or(0, |p| p.turns) + 1,
+                file,
+                old_abs: origin_abs,
+                old_root: origin_root,
+            },
+        );
+    }
 }
 
 /// A single-turn legacy record file as the review measures it.
@@ -448,14 +447,32 @@ impl Inner {
     /// touched: those baselines were first seen after an unrecorded edit.
     async fn legacy_changes(
         &self,
-        records: &[SharedRecord],
-        kinds: &[&str],
+        owner: &str,
+        kinds: &'static [&'static str],
         listed: &IndexSet<String>,
-        covered: &(dyn Fn(&str) -> bool + Sync),
+        git_backed: bool,
+        base_root: &str,
         since: f64,
         budget: &mut LineDiffBudget,
     ) -> (Vec<Unit>, IndexSet<String>) {
-        let (groups, late) = group_legacy_files(records, kinds, listed, covered, since);
+        let want_git = kinds.contains(&"git");
+        let want_tracked = kinds.contains(&"tracked");
+        let listed_owned = listed.clone();
+        let base_root_owned = base_root.to_owned();
+        let (groups, late) = self
+            .store
+            .stream_turn_change_records_where(
+                owner,
+                || (IndexMap::new(), IndexSet::new()),
+                move |meta| {
+                    meta.has_outside || (meta.has_files && ((want_git && meta.kind == RecordKind::Git) || (want_tracked && meta.kind == RecordKind::Tracked)))
+                },
+                move |(groups, late), record| {
+                    let covered = |abs: &str| git_backed && !base_root_owned.is_empty() && inside_directory(&base_root_owned, abs);
+                    accumulate_legacy_record(groups, late, record, kinds, &listed_owned, &covered, since);
+                },
+            )
+            .await;
         let mut changes = Vec::new();
         for group in groups.into_values() {
             let (file, first) = (&group.file, &group.first);
@@ -510,13 +527,13 @@ impl Inner {
     /// The session-wide review: the Git baseline review (`base`) completed with every file it
     /// does not cover, measured from its first-seen state against the disk now. `file` answers
     /// that one file's patch instead.
-    pub(super) async fn session_change_review(&self, base: &Obj, loaded: Option<&Loaded>, records: &[SharedRecord], target: &str) -> Obj {
+    pub(super) async fn session_change_review(&self, base: &Obj, loaded: Option<&Loaded>, owner: &str, target: &str) -> Obj {
         let source = obj_str(base, "source").to_owned();
         let git_backed = source == "git";
         let base_root = clean(obj_str(base, "root")).to_owned();
         let covered = |abs: &str| git_backed && !base_root.is_empty() && inside_directory(&base_root, abs);
         let mut listed: IndexSet<String> = loaded.map(|l| l.files.iter().map(|e| e.key.clone()).collect()).unwrap_or_default();
-        let kinds: &[&str] = if git_backed {
+        let kinds: &'static [&'static str] = if git_backed {
             &[]
         } else if source == "absent" || source == "unavailable" {
             &["git", "tracked"]
@@ -542,7 +559,7 @@ impl Inner {
         // Units named but not measured still claim their names.
         let (named_only, measured): (Vec<Unit>, Vec<Unit>) = baseline_units.into_iter().partition(|u| u.name_only);
         let since = loaded.map_or(f64::INFINITY, |l| if l.created_at != 0.0 { l.created_at } else { f64::INFINITY });
-        let (legacy_changes, late) = self.legacy_changes(records, kinds, &listed, &covered, since, &mut budget).await;
+        let (legacy_changes, late) = self.legacy_changes(owner, kinds, &listed, git_backed, &base_root, since, &mut budget).await;
         for change in &legacy_changes {
             listed.insert(change.key.clone());
         }
@@ -792,10 +809,11 @@ fn relative_inside(root: &str, value: &str) -> Option<String> {
     let base = nodepath::resolve_host(&[root]);
     let abs = if nodepath::is_absolute_host(target) { nodepath::resolve_host(&[target]) } else { nodepath::resolve_host(&[root, target]) };
     let rel = nodepath::relative_host(&base, &abs);
-    if rel.is_empty() || nodepath::is_absolute_host(&rel) || nodepath::split_segments(&rel).contains(&"..") {
+    let norm = super::patch::normalize_sep(&rel);
+    if norm.is_empty() || nodepath::is_absolute_host(&rel) || norm.split('/').any(|s| s == "..") {
         return None;
     }
-    Some(rel.replace('\\', "/"))
+    Some(norm)
 }
 
 impl Inner {
@@ -934,9 +952,7 @@ impl Inner {
         }
         let review = self.baseline_session_review_diff(worktree, &owner).await;
         let loaded = self.baselines.load(&owner).await;
-        // Read through the mtime-keyed cache: only files no baseline knows come from them.
-        let records = self.store.load_turn_change_records(&owner).await;
-        self.session_change_review(&review, loaded.as_ref(), &records, "").await
+        self.session_change_review(&review, loaded.as_ref(), &owner, "").await
     }
 
     /// One file of the session review with its whole patch (`getSessionReviewFilePatch`).
@@ -995,7 +1011,6 @@ impl Inner {
             self.baseline_session_review_diff(worktree, &owner).await
         };
         let loaded = self.baselines.load(&owner).await;
-        let records = self.store.load_turn_change_records(&owner).await;
-        self.session_change_review(&base, loaded.as_ref(), &records, &path).await
+        self.session_change_review(&base, loaded.as_ref(), &owner, &path).await
     }
 }

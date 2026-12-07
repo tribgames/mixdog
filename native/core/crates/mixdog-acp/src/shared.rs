@@ -1110,9 +1110,9 @@ impl Agents {
         }
     }
 
-    /// A temporary folder of its own for one start of an agent's server, `<acp data>/tmp/pid-<daemon pid>-<n>`.
+    /// A temporary folder of its own for one start of an agent's server, `<temp_dir>/pid-<daemon pid>-<n>`.
     pub(crate) async fn server_temp(&self) -> Result<AbsPath, Fault> {
-        let root = self.parts.data_dir.join("tmp");
+        let root = &self.parts.temp_dir;
         let folder = root.join(format!("pid-{}-{}", std::process::id(), NEXT_TEMP.fetch_add(1, Ordering::Relaxed)));
         let folder = AbsPath::new(folder).ok_or_else(|| Fault::Start(format!("{} is not an absolute folder", root.display())))?;
         self.parts.files.make_folder(folder.clone()).await.map_err(|error| Fault::Start(format!("its temporary folder was not made: {error}")))?;
@@ -1130,9 +1130,18 @@ impl Agents {
     }
 
     /// Clears away the temporary folders of the agents' servers that daemons gone since left behind: what their servers
-    /// unpacked when they were ended by force.
+    /// unpacked when they were ended by force. Also sweeps the legacy `<acp data>/tmp` folder when it differs from
+    /// `temp_dir` so pre-upgrade leftovers do not linger under the data folder.
     async fn sweep_temps(&self) {
-        let Some(root) = AbsPath::new(self.parts.data_dir.join("tmp")) else { return };
+        self.sweep_temp_root(&self.parts.temp_dir).await;
+        let legacy = self.parts.data_dir.join("tmp");
+        if legacy != self.parts.temp_dir {
+            self.sweep_temp_root(&legacy).await;
+        }
+    }
+
+    async fn sweep_temp_root(&self, root: &std::path::Path) {
+        let Some(root) = AbsPath::new(root) else { return };
         let Ok(folders) = self.parts.files.folders(root.clone()).await else { return };
         for name in folders {
             let pid = name.strip_prefix("pid-").and_then(|rest| rest.split('-').next()).and_then(|pid| pid.parse::<u32>().ok());
@@ -1326,6 +1335,7 @@ mod tests {
             fit: crate::mcp::in_process_fit(),
             probe_cwd: cwd.clone(),
             data_dir: cwd.clone(),
+            temp_dir: cwd.join("tmp"),
             definitions: cwd,
             refusals: Arc::new(DummyRefusals),
             registry: None,

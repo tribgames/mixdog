@@ -72,10 +72,29 @@ use mixdog_core_base::approvals::Lineage;
 use mixdog_core_ports::ports::gate::LiveHeader;
 use mixdog_core_ports::ports::threads::Section;
 
-#[derive(Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum ResumedToolsPhase {
+    #[default]
+    Done,
+    /// Cold-opened with `for_use = false`; promotes to `InFlight` on first use.
+    PendingOpen,
+    /// Background `refresh_resumed_tools` task is armed or running.
+    InFlight,
+}
+
 struct ResumedToolsState {
-    in_flight: bool,
+    phase: ResumedToolsPhase,
+    generation: u64,
+    active_tasks: usize,
     entered: bool,
+    completed: bool,
+    cancel: mixdog_rt::CancellationToken,
+}
+
+impl Default for ResumedToolsState {
+    fn default() -> Self {
+        Self { phase: ResumedToolsPhase::Done, generation: 0, active_tasks: 0, entered: false, completed: true, cancel: mixdog_rt::CancellationToken::new() }
+    }
 }
 
 /// Coordinates the background open-time `refresh_resumed_tools` task with `turn/start`,
@@ -83,7 +102,6 @@ struct ResumedToolsState {
 #[derive(Default)]
 pub(crate) struct ResumedToolsGate {
     state: std::sync::Mutex<ResumedToolsState>,
-    cancel: mixdog_rt::CancellationToken,
     changed: tokio::sync::Notify,
 }
 
@@ -93,50 +111,147 @@ impl ResumedToolsGate {
     }
 
     pub(crate) fn begin(&self) {
-        self.lock().in_flight = true;
+        let mut state = self.lock();
+        state.phase = ResumedToolsPhase::InFlight;
+        state.generation += 1;
+        state.completed = false;
     }
 
-    pub(crate) fn try_enter(&self, closed: &std::sync::atomic::AtomicBool) -> bool {
+    pub(crate) fn mark_pending_open(&self) {
         let mut state = self.lock();
-        if self.cancel.is_cancelled() || closed.load(std::sync::atomic::Ordering::SeqCst) {
+        state.phase = ResumedToolsPhase::PendingOpen;
+        state.completed = false;
+    }
+
+    pub(crate) fn is_pending_open(&self) -> bool {
+        self.lock().phase == ResumedToolsPhase::PendingOpen
+    }
+
+    /// Promotes a `for_use = false` cold-opened thread into an in-flight refresh once.
+    pub(crate) fn try_promote(&self, closed: &std::sync::atomic::AtomicBool) -> bool {
+        let mut state = self.lock();
+        if state.phase != ResumedToolsPhase::PendingOpen || state.cancel.is_cancelled() || closed.load(std::sync::atomic::Ordering::SeqCst) {
+            return false;
+        }
+        state.phase = ResumedToolsPhase::InFlight;
+        state.generation += 1;
+        true
+    }
+
+    /// Registers a spawned `refresh_resumed_tools` task for the current generation.
+    pub(crate) fn start_task(&self) -> (u64, mixdog_rt::CancellationToken) {
+        let mut state = self.lock();
+        state.active_tasks += 1;
+        (state.generation, state.cancel.clone())
+    }
+
+    pub(crate) fn try_enter(&self, generation: u64, token: &mixdog_rt::CancellationToken, closed: &std::sync::atomic::AtomicBool) -> bool {
+        let mut state = self.lock();
+        if state.generation != generation || token.is_cancelled() || closed.load(std::sync::atomic::Ordering::SeqCst) {
             return false;
         }
         state.entered = true;
         true
     }
 
-    pub(crate) fn finish(&self) {
+    pub(crate) fn mark_completed(&self, generation: u64) {
+        let mut state = self.lock();
+        if state.generation == generation && !state.cancel.is_cancelled() {
+            state.completed = true;
+        }
+    }
+
+    pub(crate) fn finish_task(&self, generation: u64) {
+        let notify = {
+            let mut state = self.lock();
+            state.active_tasks = state.active_tasks.saturating_sub(1);
+            if state.generation == generation && state.phase == ResumedToolsPhase::InFlight {
+                state.phase = ResumedToolsPhase::Done;
+            }
+            state.phase == ResumedToolsPhase::Done && state.active_tasks == 0
+        };
+        if notify {
+            self.changed.notify_waiters();
+        }
+    }
+
+    /// Finishes an armed gate whose task was never spawned (e.g. `publish_opened` failed).
+    pub(crate) fn abort_unspawned(&self) {
+        let notify = {
+            let mut state = self.lock();
+            state.cancel.cancel();
+            state.phase = ResumedToolsPhase::Done;
+            state.active_tasks == 0
+        };
+        if notify {
+            self.changed.notify_waiters();
+        }
+    }
+
+    /// Re-arms an uncompleted gate after a failed delete reopens the thread, giving it a fresh
+    /// cancellation token and generation so any unwinding prior task cannot clobber the new state.
+    pub(crate) fn rearm_after_reopen(&self) -> bool {
         {
             let mut state = self.lock();
-            if !state.in_flight {
-                return;
+            state.cancel = mixdog_rt::CancellationToken::new();
+            if state.completed {
+                return false;
             }
-            state.in_flight = false;
+            state.generation += 1;
+            state.phase = ResumedToolsPhase::PendingOpen;
+            state.entered = false;
         }
+        // A start already waiting sees the gate pending again and promotes it.
         self.changed.notify_waiters();
+        true
     }
 
-    /// Cancels the refresh task and reports whether it was still in flight.
+    /// Waits for the gate to settle (`true`) or to be pending-open (`false`): a waiter that finds it pending promotes it.
+    async fn settled_or_pending(&self) -> bool {
+        loop {
+            let changed = self.changed.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            {
+                let state = self.lock();
+                if state.phase == ResumedToolsPhase::PendingOpen {
+                    return false;
+                }
+                if state.phase == ResumedToolsPhase::Done && state.active_tasks == 0 {
+                    return true;
+                }
+            }
+            changed.await;
+        }
+    }
+
+    /// Cancels the refresh task and reports whether a task was still in flight.
     pub(crate) fn cancel(&self) -> bool {
-        let state = self.lock();
-        self.cancel.cancel();
-        state.in_flight
-    }
-
-    pub(crate) fn token(&self) -> mixdog_rt::CancellationToken {
-        self.cancel.clone()
+        let (in_flight, notify) = {
+            let mut state = self.lock();
+            state.cancel.cancel();
+            let in_flight = state.phase == ResumedToolsPhase::InFlight || state.active_tasks > 0;
+            if state.phase == ResumedToolsPhase::PendingOpen {
+                state.phase = ResumedToolsPhase::Done;
+            }
+            (in_flight, state.phase == ResumedToolsPhase::Done && state.active_tasks == 0)
+        };
+        if notify {
+            self.changed.notify_waiters();
+        }
+        in_flight
     }
 
     pub(crate) fn was_entered(&self) -> bool {
         self.lock().entered
     }
 
-    pub(crate) fn is_in_flight(&self) -> bool {
-        self.lock().in_flight
+    pub(crate) fn is_holding(&self) -> bool {
+        self.lock().phase != ResumedToolsPhase::Done
     }
 
     pub(crate) fn is_cancelled(&self) -> bool {
-        self.cancel.is_cancelled()
+        self.lock().cancel.is_cancelled()
     }
 
     pub(crate) async fn settled(&self) {
@@ -144,7 +259,11 @@ impl ResumedToolsGate {
             let changed = self.changed.notified();
             tokio::pin!(changed);
             changed.as_mut().enable();
-            if !self.lock().in_flight {
+            let settled = {
+                let state = self.lock();
+                state.phase == ResumedToolsPhase::Done && state.active_tasks == 0
+            };
+            if settled {
                 return;
             }
             changed.await;
@@ -232,7 +351,17 @@ impl SessionHandle {
         self.cell.recovered.load(std::sync::atomic::Ordering::SeqCst)
     }
 
-    fn closing(&self) -> CoreError {
+    /// `(queued_count, unacked_count)` read in cell-publication order (`queue` before `unacked`, matching
+    /// `publish_cell`) so tests can wait for queued entries — including runtime notifications omitted from
+    /// `thread/queue/changed` — to become durable and acked.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn queue_durable_counts(&self) -> (usize, usize) {
+        let queued = self.cell.queue.load().len();
+        let unacked = self.cell.unacked.load(std::sync::atomic::Ordering::SeqCst);
+        (queued, unacked)
+    }
+
+    pub(super) fn closing(&self) -> CoreError {
         CoreError::ThreadClosing { thread_id: self.id.clone() }
     }
 
@@ -449,6 +578,20 @@ impl SessionHandle {
         Scope::new().cancel(cancel).run(wait).await.done().map(|(out, _)| out).ok_or(mixdog_rt::GateCancelled).map_err(caller_cancelled)
     }
 
+    /// The resumed tool surface settled for a use of the thread: a gate that is pending-open, or becomes so again while
+    /// this waits (a delete that failed reopened the thread), is promoted. A thread the directory no longer holds has
+    /// nothing to promote, and its caller goes on to that thread's own refusal.
+    pub(super) async fn resumed_tools_ready(&self) {
+        while !self.resumed_tools.settled_or_pending().await {
+            if let Some(directory) = self.directory.upgrade() {
+                directory.ensure_resumed_for_use_loaded(&self.id, &self.cell);
+            }
+            if self.resumed_tools.is_pending_open() {
+                return;
+            }
+        }
+    }
+
     async fn turn_start(&self, mut req: CoreRequest) -> Result<Reply, CoreError> {
         let cancel = req.ctx.cancel.clone();
         let id = self.id.as_str();
@@ -464,8 +607,8 @@ impl SessionHandle {
         if let Some(sentence) = self.image_gate.refusal() {
             return Err(mixdog_core_base::support::failed("session", sentence));
         }
-        // Cold open refreshes the resumed tool surface and MCP scope asynchronously; wait for it before starting a turn.
-        self.start_wait(&cancel, "resume-tools", self.resumed_tools.settled()).await?;
+        // Cold open refreshes the resumed tool surface and MCP scope asynchronously; promote a non-use open and wait before starting a turn.
+        self.start_wait(&cancel, "resume-tools", self.resumed_tools_ready()).await?;
         // An admitted start (`admitted`, turn-gate.mjs): the idle-only delete refuses while one is
         // in its intake, and the thread refuses starts while that delete runs.
         let directory = self.directory.upgrade().ok_or_else(|| self.closing())?;
@@ -547,6 +690,11 @@ impl SessionHandle {
         });
         let view = self.cell.view.load_full();
         let feed: Arc<dyn FeedSource> = self.subscriptions.clone();
+        if self.resumed_tools.is_pending_open()
+            && let Some(directory) = self.directory.upgrade()
+        {
+            directory.ensure_resumed_for_use_loaded(&self.id, &self.cell);
+        }
         // The resume's release drains what an earlier process left queued (`resume.mjs:72`) and restarts the idle clock, a full
         // control lane or not.
         self.cell.deliver(super::control::Ctl::Resumed);
@@ -607,6 +755,10 @@ impl SessionHandle {
     /// `thread/read`: the acked view, encoded on cpu-interactive (it can be a 2 MiB window).
     async fn read(&self, req: &CoreRequest) -> Result<Reply, CoreError> {
         let view = self.cell.view.load_full();
+        let viewer_device = match &req.ctx.caller {
+            Caller::Connection(connection) => Some(self.deps.devices.describe(*connection).device),
+            Caller::Internal(_) => None,
+        };
         // The read's `window` (the desktop asks `lastItems: 32`) selects as a resume's snapshot does; none sends the whole view.
         let window = req.params.get("window").cloned().and_then(|w| serde_json::from_value::<ResumeWindow>(w).ok()).map(|w| window_of(&w));
         // A read waits for room on a full lane, bounded by the caller's cancel (never `QueueFull`).
@@ -625,6 +777,7 @@ impl SessionHandle {
             if let Some(spinner) = read.pointer_mut("/state/runtime/spinner") {
                 super::spinner::project_retry(spinner, super::spinner::core_now_ms());
             }
+            super::undo::strip_read_restored_prompt(&mut read, viewer_device.as_deref());
             read
         })
         .await
@@ -788,6 +941,13 @@ impl SessionHandle {
         self.to_actor_cancellable(append).await
     }
 
+    /// Durably amends stored `turndone` rows and notifies live subscribers when review state changes.
+    pub(crate) async fn update_turn_end_changes(&self, patch: super::actor::TurnChangesPatch) -> Result<(), CoreError> {
+        let (tx, rx) = oneshot::channel();
+        self.inbox.send(Inbox::UpdateTurnEndChanges { patch, tx }).await.map_err(|_| self.closing())?;
+        rx.await.map_err(|_| self.closing())?
+    }
+
     /// `thread/revertTurnReview {checkpointId?}` / `thread/revertTurnReviewFile {file, checkpointId?}`:
     /// the session runtime's `revertTurnReview(getCwd(), getSessionId(), ...)`. A refusal is a domain
     /// error carrying Node's message.
@@ -810,7 +970,24 @@ impl SessionHandle {
             Some(file) => review.revert_turn_review_file(&cwd, self.id.as_str(), &file, &checkpoint).await,
             None => review.revert_turn_review(&cwd, self.id.as_str(), &checkpoint).await,
         };
-        done.map(|reply| Reply::Value(Value::Object(reply))).map_err(|error| mixdog_core_base::support::failed("turnReview", error.message))
+        let reply = done.map_err(super::worktree::worktree_service::review_error)?;
+        let cp = if !checkpoint.trim().is_empty() {
+            checkpoint.trim().to_owned()
+        } else {
+            reply.get("checkpointId").and_then(Value::as_str).map(str::trim).unwrap_or_default().to_owned()
+        };
+        if !cp.is_empty() {
+            match super::turn_snapshot::read_turn_changes_outcome(review, self.id.as_str(), &cp).await {
+                super::turn_snapshot::TurnChangesOutcome::Ready(changes) => {
+                    self.update_turn_end_changes(super::actor::TurnChangesPatch::Checkpoint { checkpoint_id: cp, changes }).await?;
+                }
+                super::turn_snapshot::TurnChangesOutcome::Missing => {
+                    self.update_turn_end_changes(super::actor::TurnChangesPatch::Checkpoint { checkpoint_id: cp, changes: None }).await?;
+                }
+                super::turn_snapshot::TurnChangesOutcome::Unchanged => {}
+            }
+        }
+        Ok(Reply::Value(Value::Object(reply)))
     }
 
     /// `thread/delete`: `deleteSession` (`true` once the session is gone, `false` when nothing
@@ -1090,7 +1267,7 @@ fn run_stop_reply(
 fn fresh_heir_state(header: &mut mixdog_store::schema::record::Header) {
     const COMPACTION_CONFIG: [&str; 9] =
         ["auto", "model", "summaryModel", "timeoutMs", "memoryTimeoutMs", "bufferTokens", "mainBufferTokens", "reservedTokens", "boundaryTokens"];
-    const NOT_CARRIED: [&str; 48] = [
+    const NOT_CARRIED: [&str; 49] = [
         "offloadInheriting",
         "offloadInheritingBoot",
         "bp3Cursor",
@@ -1139,6 +1316,7 @@ fn fresh_heir_state(header: &mut mixdog_store::schema::record::Header) {
         "sessionVisibility",
         "task_id",
         "taskId",
+        "pendingUndo",
     ];
     for key in NOT_CARRIED {
         header.shift_remove(key);
@@ -1306,22 +1484,30 @@ impl FeedSource for SessionHandle {
 pub(crate) struct CountedFeed {
     cell: Arc<ControlCell>,
     feed: Arc<dyn Feed>,
+    devices: Arc<dyn super::Devices>,
     counted: std::sync::Mutex<std::collections::HashSet<SubscriptionId>>,
 }
 
 impl CountedFeed {
-    pub(crate) fn new(cell: Arc<ControlCell>, feed: Arc<dyn Feed>) -> Self {
-        Self { cell, feed, counted: std::sync::Mutex::default() }
+    pub(crate) fn new(cell: Arc<ControlCell>, feed: Arc<dyn Feed>, devices: Arc<dyn super::Devices>) -> Self {
+        Self { cell, feed, devices, counted: std::sync::Mutex::default() }
     }
 
     fn counted(&self) -> std::sync::MutexGuard<'_, std::collections::HashSet<SubscriptionId>> {
         self.counted.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
+    fn scope_attach(&self, mut req: AttachRequest) -> AttachRequest {
+        if let AttachStart::Open { lane, .. } = &mut req.start {
+            *lane = super::undo::UndoScopedLane::wrap(lane.clone(), self.devices.as_ref());
+        }
+        req
+    }
+
     /// The attach of a new subscription whose admission ([`ControlCell::subscribing`]) was already taken.
     fn attach_admitted(&self, req: AttachRequest) -> Result<AttachDecision, CoreError> {
         let sub = req.sub.clone();
-        let decision = self.feed.attach(req);
+        let decision = self.feed.attach(self.scope_attach(req));
         let counted = decision.is_ok() && self.counted().insert(sub);
         self.cell.subscribed(counted);
         decision
@@ -1406,7 +1592,7 @@ impl FeedSource for CountedFeed {
     fn attach(&self, req: AttachRequest) -> Result<AttachDecision, CoreError> {
         // A lag recovery re-enters a subscription already counted.
         if matches!(req.start, AttachStart::Recover { .. }) {
-            return self.feed.attach(req);
+            return self.feed.attach(self.scope_attach(req));
         }
         if !self.cell.subscribing() {
             return Err(CoreError::ThreadClosing { thread_id: self.cell.thread.clone() });
@@ -1453,10 +1639,18 @@ impl RunControl for SessionHandle {
 
     /// R10: the input names the queued entry to steer (`{queuedId}`).
     fn steer(&self, expected_turn: Option<&TurnId>, input: Value, _op: OpId) -> Result<Value, CoreError> {
+        if self.cell.undo_blocking.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(super::undo::undo_error(mixdog_protocol::UndoErrorCode::UndoPending, "An undo operation is pending on this thread."));
+        }
         let queued = input
             .get("queuedId")
             .and_then(Value::as_str)
             .ok_or_else(|| CoreError::InvalidParams { path: "queuedId".into(), expected: "a queued entry id".into() })?;
+        if self.resumed_tools.is_pending_open()
+            && let Some(directory) = self.directory.upgrade()
+        {
+            directory.ensure_resumed_for_use_loaded(&self.id, &self.cell);
+        }
         self.cell.steer(expected_turn, QueuedId::from(queued))
     }
 
@@ -1532,7 +1726,7 @@ impl SessionHandle {
     }
 
     /// Resolve the exact row the actor previewed, including a prompt archived by a compaction.
-    async fn rewind_restore(&self, preview: &RewindPreview, restore_files: bool) -> Result<Option<Value>, CoreError> {
+    pub(super) async fn rewind_restore(&self, preview: &RewindPreview, restore_files: bool) -> Result<Option<Value>, CoreError> {
         let rows = self.history_context().read().await?;
         let body = match rows.into_iter().find(|(iid, _)| iid == &preview.item) {
             Some((_, body)) => body,
@@ -1733,7 +1927,7 @@ impl SessionHandle {
         };
         let canceller = self.canceller_of(&ctx);
         let facts = run.prompt.snapshot();
-        let steering = self.cell.queue.load().iter().any(|queued| super::control::is_editable_entry(&queued.entry));
+        let steering = self.cell.queue.load().iter().any(|queued| super::control::is_steering_entry(&queued.entry));
         let (restored, unreadable) = if stop::wants_restore(&facts, restore_prompt, &canceller, steering) && facts.has_attachments() {
             self.read_handback(&facts).await
         } else {
@@ -1744,12 +1938,12 @@ impl SessionHandle {
         let (tx, rx) = oneshot::channel();
         let stop = Ctl::StopRun { turn: run.turn.clone(), named: named_turn, restore_prompt, canceller, unreadable: unreadable.is_some(), reply: tx };
         self.cell.deliver(stop);
-        let (decision, wait, restore_id) = match rx.await.map_err(|_| self.closing())? {
-            super::control::RunStop::Decided(decision, wait, restore_id) => (decision, wait, restore_id),
+        let (decision, waits, restore_id) = match rx.await.map_err(|_| self.closing())? {
+            super::control::RunStop::Decided(decision, waits, restore_id) => (decision, waits, restore_id),
             super::control::RunStop::NotActive => return Err(CoreError::TurnNotActive { thread_id: self.id.clone(), turn_id: Some(run.turn.clone()) }),
             super::control::RunStop::Busy(busy) => return self.busy_reply(busy, submission_id, ctx).await,
         };
-        self.stop_saved(vec![wait]).await?;
+        self.stop_saved(waits).await?;
         Ok(run_stop_reply(&run.turn, &decision, restore_id, restored.as_ref(), unreadable, &facts))
     }
 
@@ -1774,7 +1968,7 @@ impl SessionHandle {
         self.to_actor(req).await
     }
 
-    fn canceller_of(&self, ctx: &CallContext) -> String {
+    pub(super) fn canceller_of(&self, ctx: &CallContext) -> String {
         match &ctx.caller {
             Caller::Connection(connection) => self.deps.devices.describe(*connection).device,
             Caller::Internal(_) => String::new(),
@@ -1800,52 +1994,180 @@ impl SessionHandle {
         }
     }
 
-    async fn request_inner(&self, req: CoreRequest) -> Result<Reply, CoreError> {
+    fn request_inner<'a>(&'a self, req: CoreRequest) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Reply, CoreError>> + Send + 'a>> {
         match req.method.as_str() {
-            "thread/resume" => self.resume(&req).await,
-            "thread/read" => self.read(&req).await,
-            "thread/clear" => self.clear(req).await,
-            "thread/rewind" => self.rewind(req).await,
-            "thread/fork" => self.fork(req).await,
-            "turn/start" => self.turn_start(req).await,
-            "turn/takeover" => self.takeover(req).await,
+            "thread/resume" => self.dispatch_resume(req),
+            "thread/read" => self.dispatch_read(req),
+            "thread/clear" => self.dispatch_clear(req),
+            "thread/rewind" => self.dispatch_rewind(req),
+            "thread/undo/preview" => self.dispatch_undo_preview(req),
+            "thread/undo" => self.dispatch_undo_execute(req),
+            "thread/undo/abandon" => self.dispatch_undo_abandon(req),
+            "thread/fork" => self.dispatch_fork(req),
+            "turn/start" => self.dispatch_turn_start(req),
+            "turn/takeover" => self.dispatch_takeover(req),
             // `goalControl` makes the session when there is none (`createCurrentSession('goal')`).
-            "thread/goal/set" | "thread/goal/clear" | "thread/goal/control" => {
-                self.create_session().await?;
-                self.to_actor(req).await
-            }
-            "thread/delete" => self.delete(&req).await,
-            "thread/window/set" => self.window_set(&req).await,
-            "thread/rewindTargets/list" => self.rewind_targets_list(&req).await,
-            "thread/revertTurnReview" => self.revert_turn_review(&req, false).await,
-            "thread/revertTurnReviewFile" => self.revert_turn_review(&req, true).await,
-            "thread/reactions/set" if !matches!(req.ctx.caller, Caller::Connection(_)) => self.reactions_set(req).await,
-            "thread/appliedSkills/set" if !matches!(req.ctx.caller, Caller::Connection(_)) => self.applied_skills_set(req).await,
-            "thread/roomRows/append" if !matches!(req.ctx.caller, Caller::Connection(_)) => self.room_rows_append(req, true).await,
-            "thread/inheritedRows/append" if !matches!(req.ctx.caller, Caller::Connection(_)) => self.room_rows_append(req, false).await,
+            "thread/goal/set" | "thread/goal/clear" | "thread/goal/control" => self.dispatch_goal(req),
+            "thread/delete" => self.dispatch_delete(req),
+            "thread/window/set" => self.dispatch_window_set(req),
+            "thread/rewindTargets/list" => self.dispatch_rewind_targets_list(req),
+            "thread/revertTurnReview" => self.dispatch_revert_turn_review(req, false),
+            "thread/revertTurnReviewFile" => self.dispatch_revert_turn_review(req, true),
+            "thread/reactions/set" if !matches!(req.ctx.caller, Caller::Connection(_)) => self.dispatch_reactions_set(req),
+            "thread/appliedSkills/set" if !matches!(req.ctx.caller, Caller::Connection(_)) => self.dispatch_applied_skills_set(req),
+            "thread/roomRows/append" if !matches!(req.ctx.caller, Caller::Connection(_)) => self.dispatch_room_rows_append(req, true),
+            "thread/inheritedRows/append" if !matches!(req.ctx.caller, Caller::Connection(_)) => self.dispatch_room_rows_append(req, false),
             // The acked header, for the core's own ports; never a connection's read.
-            "thread/header/read" if !matches!(req.ctx.caller, Caller::Connection(_)) => Ok(Reply::Value(json!({ "header": *self.cell.header.load_full() }))),
+            "thread/header/read" if !matches!(req.ctx.caller, Caller::Connection(_)) => {
+                let reply = Ok(Reply::Value(json!({ "header": *self.cell.header.load_full() })));
+                Box::pin(std::future::ready(reply))
+            }
             // The model conversation (`session.messages`), for the core's own ports: what is stored, then what is held in
             // memory unsaved (asked first, so a record stored in between is read from the store; an amend replaces its row).
-            "thread/messages/read" if !matches!(req.ctx.caller, Caller::Connection(_)) => {
-                let messages = self.model_messages(None).await?;
-                Ok(Reply::Value(json!({ "messages": messages })))
-            }
+            "thread/messages/read" if !matches!(req.ctx.caller, Caller::Connection(_)) => self.dispatch_messages_read(),
             // `restoreQueued` gives the entries' attachments back with their bytes: the actor answers the
             // references, read here on the interactive lane (the actor never touches the store).
-            "thread/queue/delete" if req.params.get("restore") == Some(&serde_json::Value::Bool(true)) => {
-                let Reply::Value(raw) = self.to_actor(req).await? else {
-                    return Err(CoreError::InvalidParams { path: "reply".into(), expected: "a value".into() });
-                };
-                let store = self.deps.attachments.clone();
-                // The actor has taken the entries out: their attachments are read back whether or not the caller still waits.
-                let hydrated =
-                    on_lane_wait(self.deps.lanes.io, &mixdog_rt::CancellationToken::new(), move |lane| super::restore_hydrate::hydrate(&store, lane, raw))
-                        .await??;
-                Ok(Reply::Value(hydrated))
-            }
-            _ => self.to_actor(req).await,
+            "thread/queue/delete" if req.params.get("restore") == Some(&serde_json::Value::Bool(true)) => self.dispatch_queue_delete_restore(req),
+            _ => self.dispatch_to_actor(req),
         }
+    }
+
+    #[inline(never)]
+    fn dispatch_resume<'a>(&'a self, req: CoreRequest) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Reply, CoreError>> + Send + 'a>> {
+        Box::pin(async move { self.resume(&req).await })
+    }
+
+    #[inline(never)]
+    fn dispatch_read<'a>(&'a self, req: CoreRequest) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Reply, CoreError>> + Send + 'a>> {
+        Box::pin(async move { self.read(&req).await })
+    }
+
+    #[inline(never)]
+    fn dispatch_clear<'a>(&'a self, req: CoreRequest) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Reply, CoreError>> + Send + 'a>> {
+        Box::pin(self.clear(req))
+    }
+
+    #[inline(never)]
+    fn dispatch_rewind<'a>(&'a self, req: CoreRequest) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Reply, CoreError>> + Send + 'a>> {
+        Box::pin(self.rewind(req))
+    }
+
+    #[inline(never)]
+    fn dispatch_undo_preview<'a>(&'a self, req: CoreRequest) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Reply, CoreError>> + Send + 'a>> {
+        Box::pin(self.undo_preview(req))
+    }
+
+    #[inline(never)]
+    fn dispatch_undo_execute<'a>(&'a self, req: CoreRequest) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Reply, CoreError>> + Send + 'a>> {
+        Box::pin(self.undo_execute(req))
+    }
+
+    #[inline(never)]
+    fn dispatch_undo_abandon<'a>(&'a self, req: CoreRequest) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Reply, CoreError>> + Send + 'a>> {
+        Box::pin(self.undo_abandon(req))
+    }
+
+    #[inline(never)]
+    fn dispatch_fork<'a>(&'a self, req: CoreRequest) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Reply, CoreError>> + Send + 'a>> {
+        Box::pin(self.fork(req))
+    }
+
+    #[inline(never)]
+    fn dispatch_turn_start<'a>(&'a self, req: CoreRequest) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Reply, CoreError>> + Send + 'a>> {
+        Box::pin(self.turn_start(req))
+    }
+
+    #[inline(never)]
+    fn dispatch_takeover<'a>(&'a self, req: CoreRequest) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Reply, CoreError>> + Send + 'a>> {
+        Box::pin(self.takeover(req))
+    }
+
+    #[inline(never)]
+    fn dispatch_goal<'a>(&'a self, req: CoreRequest) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Reply, CoreError>> + Send + 'a>> {
+        Box::pin(async move {
+            self.create_session().await?;
+            self.to_actor(req).await
+        })
+    }
+
+    #[inline(never)]
+    fn dispatch_delete<'a>(&'a self, req: CoreRequest) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Reply, CoreError>> + Send + 'a>> {
+        Box::pin(async move { self.delete(&req).await })
+    }
+
+    #[inline(never)]
+    fn dispatch_window_set<'a>(&'a self, req: CoreRequest) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Reply, CoreError>> + Send + 'a>> {
+        Box::pin(async move { self.window_set(&req).await })
+    }
+
+    #[inline(never)]
+    fn dispatch_rewind_targets_list<'a>(
+        &'a self,
+        req: CoreRequest,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Reply, CoreError>> + Send + 'a>> {
+        Box::pin(async move { self.rewind_targets_list(&req).await })
+    }
+
+    #[inline(never)]
+    fn dispatch_revert_turn_review<'a>(
+        &'a self,
+        req: CoreRequest,
+        file: bool,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Reply, CoreError>> + Send + 'a>> {
+        Box::pin(async move { self.revert_turn_review(&req, file).await })
+    }
+
+    #[inline(never)]
+    fn dispatch_reactions_set<'a>(&'a self, req: CoreRequest) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Reply, CoreError>> + Send + 'a>> {
+        Box::pin(self.reactions_set(req))
+    }
+
+    #[inline(never)]
+    fn dispatch_applied_skills_set<'a>(
+        &'a self,
+        req: CoreRequest,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Reply, CoreError>> + Send + 'a>> {
+        Box::pin(self.applied_skills_set(req))
+    }
+
+    #[inline(never)]
+    fn dispatch_room_rows_append<'a>(
+        &'a self,
+        req: CoreRequest,
+        room: bool,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Reply, CoreError>> + Send + 'a>> {
+        Box::pin(self.room_rows_append(req, room))
+    }
+
+    #[inline(never)]
+    fn dispatch_messages_read<'a>(&'a self) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Reply, CoreError>> + Send + 'a>> {
+        Box::pin(async move {
+            let messages = self.model_messages(None).await?;
+            Ok(Reply::Value(json!({ "messages": messages })))
+        })
+    }
+
+    #[inline(never)]
+    fn dispatch_queue_delete_restore<'a>(
+        &'a self,
+        req: CoreRequest,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Reply, CoreError>> + Send + 'a>> {
+        Box::pin(async move {
+            let Reply::Value(raw) = self.to_actor(req).await? else {
+                return Err(CoreError::InvalidParams { path: "reply".into(), expected: "a value".into() });
+            };
+            let store = self.deps.attachments.clone();
+            // The actor has taken the entries out: their attachments are read back whether or not the caller still waits.
+            let hydrated =
+                on_lane_wait(self.deps.lanes.io, &mixdog_rt::CancellationToken::new(), move |lane| super::restore_hydrate::hydrate(&store, lane, raw))
+                    .await??;
+            Ok(Reply::Value(hydrated))
+        })
+    }
+
+    #[inline(never)]
+    fn dispatch_to_actor<'a>(&'a self, req: CoreRequest) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Reply, CoreError>> + Send + 'a>> {
+        Box::pin(self.to_actor(req))
     }
 }
 
@@ -2138,5 +2460,49 @@ mod recovery_history_tests {
         let req = request("thread/rewind", json!({ "threadId": source.id, "opId": "stale", "itemId": item }), "stale");
         assert!(matches!(source.commit_history(req, preview.revision).await, Err(CoreError::PreconditionFailed { .. })));
         assert_eq!(source.view_items().len(), 2);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn thread_undo_rejects_client_supplied_internals_and_publishes_pending_undo() {
+        let rig = Rig::new();
+        let directory = SessionDirectory::new(rig.deps());
+        let handle = start_thread(&directory).await;
+
+        let missing = handle.request(request("thread/undo/preview", json!({ "threadId": handle.id, "position": "missing-id" }), "undo-preview")).await;
+        assert!(matches!(missing, Err(CoreError::ItemNotFound { .. })));
+
+        for bad_preview in [
+            json!({ "threadId": handle.id, "position": "1", "paths": ["a.txt"] }),
+            json!({ "threadId": handle.id, "position": "1", "checkpointId": "cp-1" }),
+            json!({ "threadId": handle.id, "position": "1", "cutOrdinal": 1 }),
+        ] {
+            let rejected = handle.request(request("thread/undo/preview", bad_preview, "undo-bad-preview")).await;
+            assert!(matches!(rejected, Err(CoreError::InvalidParams { .. })));
+        }
+
+        for bad_commit in [
+            json!({ "threadId": handle.id, "position": "1", "previewToken": "t", "mode": "conversationOnly", "opId": "op-1", "paths": ["a.txt"] }),
+            json!({ "threadId": handle.id, "position": "1", "previewToken": "t", "mode": "conversationOnly", "opId": "op-2", "checkpointId": "cp-1" }),
+            json!({ "threadId": handle.id, "position": "1", "previewToken": "t", "mode": "conversationOnly", "opId": "op-3", "cutOrdinal": 1 }),
+        ] {
+            let rejected = handle.request(request("thread/undo", bad_commit, "undo-bad-commit")).await;
+            assert!(matches!(rejected, Err(CoreError::InvalidParams { .. })));
+        }
+
+        let pending = mixdog_app_protocol::v2::thread::PendingUndoState {
+            op_id: "op-undo-1".into(),
+            position: "1".into(),
+            mode: mixdog_app_protocol::v2::thread::UndoMode::ConversationOnly,
+            phase: mixdog_app_protocol::v2::thread::PendingUndoPhase::Stopping,
+            started_at: Some(123),
+            receipt: None,
+        };
+        handle.set_section(mixdog_core_ports::ports::threads::Section::PendingUndo(Some(pending.clone()))).await.expect("set pending undo");
+        crate::session::tests::caught_up(&handle).await;
+        assert_eq!(handle.cell.view.load_full().state.pending_undo, Some(pending));
+        assert!(
+            rig.feeds.frames(handle.id.as_str()).iter().any(|(_, method, _)| method == "thread/pendingUndo/updated"),
+            "thread/pendingUndo/updated frame emitted"
+        );
     }
 }

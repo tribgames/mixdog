@@ -72,7 +72,7 @@ pub fn apply<H: HeaderMap + ?Sized>(header: &mut H, sid: &str, phase: WorkStopPh
                 owed.entry(sid.to_owned()).or_insert_with(|| body.clone());
             }
             let queues = queues(body);
-            for qid in queues.iter().filter(|qid| qid.starts_with("completion_")) {
+            for qid in queues.iter().filter(|qid| crate::completion_receipts::is_queue_id(qid)) {
                 crate::completion_receipts::record(header, qid);
             }
             queues

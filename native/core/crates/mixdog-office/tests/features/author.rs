@@ -12,8 +12,8 @@ use mixdog_office::author::pptx_session::{
     AuthorError, STAGING_PREFIX, land_staged_deck, release_existing_session, release_staging_target, reusable_authored_session, staging_target,
     swap_authored_document, throw_if_authoring_cancelled,
 };
-use mixdog_office::author::{AuthorCall, AuthorHost, StageHost, author};
-use mixdog_office::session::registry::lock;
+use mixdog_office::author::{AuthorCall, AuthorHost, StageHost, author, sweep_stale_picture_dirs_in};
+use mixdog_office::session::registry::{clear_session_picture_dirs, lock};
 use mixdog_office::session::{Backend, DesignState, Mode, Session, SessionHandle, SessionInit, SnapshotCache};
 use mixdog_office_author::html_browser::RunError;
 use mixdog_rt::CancellationToken;
@@ -33,6 +33,16 @@ struct Fake {
     closed: Cell<usize>,
     noted: RefCell<Vec<String>>,
     runs: Cell<usize>,
+    /// The folder each HTML run was given for the browser's page pictures.
+    pictures: RefCell<Vec<PathBuf>>,
+    /// What an Excel run answers.
+    xlsx_answer: RefCell<Value>,
+    /// Optional override for `render(...)`.
+    render_answer: RefCell<Option<Value>>,
+    /// When true, `run_docx_html` returns `htmlPages` pointing into `pictures`.
+    docx_returns_pages: Cell<bool>,
+    /// When true, `run_docx_html` suspends forever after writing a picture, to test drop cleanup.
+    suspend_after_picture: Cell<bool>,
 }
 
 impl Fake {
@@ -45,7 +55,19 @@ impl Fake {
             closed: Cell::new(0),
             noted: RefCell::new(Vec::new()),
             runs: Cell::new(0),
+            pictures: RefCell::new(Vec::new()),
+            xlsx_answer: RefCell::new(json!({ "ok": false, "error": { "message": "no data-sheet" }, "elapsedMs": 2 })),
+            render_answer: RefCell::new(None),
+            docx_returns_pages: Cell::new(false),
+            suspend_after_picture: Cell::new(false),
         }
+    }
+
+    /// As the runners do: the browser's picture of page 1 goes to the folder the run was given, under the document's name.
+    fn draw_picture(&self, pictures: &Path, target: &Path, suffix: &str) {
+        let name = format!("{}{suffix}", target.file_name().expect("name").to_string_lossy());
+        mixdog_fsio::write(&Unlaned, &pictures.join(name), "png").expect("write the page picture");
+        self.pictures.borrow_mut().push(pictures.to_path_buf());
     }
 
     fn register(&self, target: &str, backend: Backend, mode: Mode, authored: bool) -> SessionHandle {
@@ -111,15 +133,21 @@ impl StageHost for Fake {
         let _ = mixdog_fsio::remove_dir_all(&Unlaned, path);
     }
 
+    fn remove_dir_all_now(&self, path: &Path) {
+        let _ = mixdog_fsio::remove_dir_all(&Unlaned, path);
+    }
+
     fn session_for_document(&self, target: &str) -> Option<SessionHandle> {
         self.sessions.lock().expect("sessions").iter().find(|(path, _)| path == target).map(|(_, handle)| Arc::clone(handle))
     }
 
     fn release_session(&self, handle: &SessionHandle) {
+        clear_session_picture_dirs(handle);
         self.sessions.lock().expect("sessions").retain(|(_, held)| !Arc::ptr_eq(held, handle));
     }
 
-    async fn close_session(&self, _handle: &SessionHandle, _signal: Option<&CancellationToken>) -> Result<(), String> {
+    async fn close_session(&self, handle: &SessionHandle, _signal: Option<&CancellationToken>) -> Result<(), String> {
+        self.release_session(handle);
         self.closed.set(self.closed.get() + 1);
         Ok(())
     }
@@ -166,25 +194,45 @@ impl AuthorHost for Fake {
         Err("no script runtime".to_owned())
     }
 
-    async fn run_pptx_html(&self, _html: &str, output: &Path, _target: &Path, _signal: Option<&CancellationToken>, _frame: bool) -> Result<Value, RunError> {
+    async fn run_pptx_html(
+        &self,
+        _html: &str,
+        output: &Path,
+        target: &Path,
+        pictures: &Path,
+        _signal: Option<&CancellationToken>,
+        _frame: bool,
+    ) -> Result<Value, RunError> {
         self.runs.set(self.runs.get() + 1);
         let answer = self.answer.borrow().clone();
         if answer["ok"] == json!(true) {
             self.write_staged(output, "<html deck>");
+            self.draw_picture(pictures, target, ".mixdog-html-page-1.png");
         }
         Ok(answer)
     }
 
-    async fn run_docx_html(&self, _html: &str, output: &Path, _target: &Path, _signal: Option<&CancellationToken>) -> Result<Value, RunError> {
+    async fn run_docx_html(&self, _html: &str, output: &Path, target: &Path, pictures: &Path, _signal: Option<&CancellationToken>) -> Result<Value, RunError> {
         self.runs.set(self.runs.get() + 1);
         self.write_staged(output, "<html docx>");
-        Ok(json!({ "ok": true, "bytes": 11, "logs": [], "elapsedMs": 2, "htmlPages": [] }))
+        self.draw_picture(pictures, target, ".mixdog-html-page-1.png");
+        if self.suspend_after_picture.get() {
+            std::future::pending::<()>().await;
+        }
+        let html_pages = if self.docx_returns_pages.get() {
+            let shot = mixdog_office_author::html_browser::call_picture(pictures, target, ".mixdog-html-page-1.png");
+            json!([{ "page": 1, "path": shot.display().to_string() }])
+        } else {
+            json!([])
+        };
+        Ok(json!({ "ok": true, "bytes": 11, "logs": [], "elapsedMs": 2, "htmlPages": html_pages }))
     }
 
-    async fn run_xlsx_html(&self, _html: &str, output: &Path, _target: &Path, _signal: Option<&CancellationToken>) -> Result<Value, RunError> {
+    async fn run_xlsx_html(&self, _html: &str, output: &Path, target: &Path, pictures: &Path, _signal: Option<&CancellationToken>) -> Result<Value, RunError> {
         self.runs.set(self.runs.get() + 1);
         self.write_staged(output, "<html xlsx>");
-        Ok(json!({ "ok": false, "error": { "message": "no data-sheet" }, "elapsedMs": 2 }))
+        self.draw_picture(pictures, target, ".mixdog-html-sheet-1.png");
+        Ok(self.xlsx_answer.borrow().clone())
     }
 
     async fn print_pdf(
@@ -206,7 +254,11 @@ impl AuthorHost for Fake {
     }
 
     async fn render(&self, _handle: &SessionHandle, _args: &Value, _cwd: &Path) -> Result<Value, String> {
-        Ok(json!({ "output": "preview.pdf", "pageCount": 2, "images": [], "_images": [], "reviewToken": "t" }))
+        Ok(self
+            .render_answer
+            .borrow()
+            .clone()
+            .unwrap_or_else(|| json!({ "output": "preview.pdf", "pageCount": 2, "images": [], "_images": [], "reviewToken": "t" })))
     }
 
     async fn read_composition_receipt(&self, _handle: &SessionHandle) -> Option<Value> {
@@ -217,20 +269,22 @@ impl AuthorHost for Fake {
         receipt.clone()
     }
 
-    async fn write_html_comparisons(&self, _target: &Path, _shots: &Value, _images: &[Value]) -> Result<Vec<Value>, String> {
-        Ok(Vec::new())
+    async fn write_html_comparisons(&self, target: &Path, pictures: &Path, _shots: &Value, _images: &[Value]) -> Result<Vec<Value>, String> {
+        let path = mixdog_office_author::html_browser::call_picture(pictures, target, ".mixdog-compare-page-1.png");
+        self.write_staged(&path, "compare-png");
+        Ok(vec![json!({ "page": 1, "path": path.display().to_string() })])
     }
 
     async fn measure_html_drift(&self, _shots: &Value, _text: &Value, _images: &[Value]) -> Result<Value, String> {
         Ok(json!({ "pages": [] }))
     }
 
-    async fn read_bytes(&self, _path: &Path) -> Result<Vec<u8>, String> {
-        Err("no image".to_owned())
+    async fn read_bytes(&self, path: &Path) -> Result<Vec<u8>, String> {
+        mixdog_fsio::read(&Unlaned, path).map_err(|error| error.to_string())
     }
 
-    async fn write_bytes(&self, _path: &Path, _bytes: Vec<u8>) -> Result<(), String> {
-        Ok(())
+    async fn write_bytes(&self, path: &Path, bytes: Vec<u8>) -> Result<(), String> {
+        mixdog_fsio::write(&Unlaned, path, bytes).map_err(|error| error.to_string())
     }
 
     async fn compose_comparison(&self, _left: Option<Vec<u8>>, _right: Option<Vec<u8>>) -> Result<Vec<u8>, String> {
@@ -674,6 +728,165 @@ fn a_word_document_is_written_landed_and_opened_with_its_html_source_named() {
     assert_eq!(get(&directory.path().join("memo.docx")), "<html docx>");
     assert!(result["htmlSource"].as_str().expect("source").ends_with("memo.docx.mixdog-source.html"));
     assert!(result["nextAction"].as_str().expect("next").starts_with("Written and measured, not visually reviewed"));
+}
+
+/// Authors `path` from `script` beside a file of the user's named as the browser's picture of page 1 (`picture`), and checks
+/// that the run drew into a folder of the call's own, outside the document's, that the folder is gone once the call ended,
+/// and that the document's folder holds only the document and the user's file, unchanged.
+fn assert_pictures_stay_out_of_the_documents_folder(host: &Fake, path: &str, script: &str, picture: &str) {
+    let directory = tempfile::tempdir().expect("folder");
+    let users = directory.path().join(picture);
+    put(&users, "the user's own picture");
+    author_with(host, json!({ "path": path, "script": script, "render": false, "overwrite": true }), &folder(&directory)).expect("authored");
+    let pictures = host.pictures.borrow().clone();
+    assert!(!pictures.is_empty(), "the run drew its pictures");
+    for given in &pictures {
+        assert!(!given.starts_with(directory.path()), "the pictures are not in the document's folder: {}", given.display());
+        assert!(!there(given), "the call's picture folder is removed once the call ends: {}", given.display());
+    }
+    assert_eq!(names(directory.path()), vec![path.to_owned(), picture.to_owned()]);
+    assert_eq!(get(&users), "the user's own picture");
+}
+
+#[test]
+fn a_word_print_leaves_no_page_image_beside_the_document_and_its_own_folder_is_removed() {
+    let html = "<!doctype html><p>Memo</p>";
+    assert_pictures_stay_out_of_the_documents_folder(&Fake::new(), "memo.docx", html, "memo.docx.mixdog-html-page-1.png");
+}
+
+#[test]
+fn an_excel_run_leaves_no_sheet_picture_beside_the_workbook_and_its_own_folder_is_removed() {
+    let host = Fake::new();
+    *host.xlsx_answer.borrow_mut() = json!({ "ok": true, "bytes": 11, "logs": [], "elapsedMs": 2, "htmlPages": [] });
+    let html = "<!doctype html><section data-sheet=\"Sales\"><table></table></section>";
+    assert_pictures_stay_out_of_the_documents_folder(&host, "book.xlsx", html, "book.xlsx.mixdog-html-sheet-1.png");
+}
+
+#[test]
+fn a_deck_run_leaves_no_page_picture_beside_the_deck_and_its_own_folder_is_removed() {
+    assert_pictures_stay_out_of_the_documents_folder(&Fake::new(), "deck.pptx", SLIDE_HTML, "deck.pptx.mixdog-html-page-1.png");
+}
+
+#[test]
+fn a_framed_pdf_leaves_no_page_picture_beside_the_pdf_and_its_own_folder_is_removed() {
+    assert_pictures_stay_out_of_the_documents_folder(&Fake::new(), "report.pdf", SLIDE_HTML, "report.pdf.mixdog-html-page-1.png");
+}
+
+/// Defect caught: review/compare PNGs were either written beside the user's document or deleted
+/// before the follow-up visual review step could open them.
+#[test]
+fn compare_page_pictures_stay_out_of_the_documents_folder_until_session_ends() {
+    // 1. Word document compare path (`html_document::write_comparisons`).
+    let docx_dir = tempfile::tempdir().expect("folder");
+    let user_compare = docx_dir.path().join("memo.docx.mixdog-compare-page-1.png");
+    put(&user_compare, "user compare file");
+    let docx_host = Fake::new();
+    docx_host.docx_returns_pages.set(true);
+    let rendered =
+        author_with(&docx_host, json!({ "path": "memo.docx", "script": "<!doctype html><p>Memo</p>", "render": true, "overwrite": true }), &folder(&docx_dir))
+            .expect("authored");
+    let compare_path = PathBuf::from(rendered["render"]["compare"][0]["path"].as_str().expect("compare path"));
+    let pictures = docx_host.pictures.borrow()[0].clone();
+    assert!(compare_path.starts_with(&pictures), "compare image must sit in the temp folder: {}", compare_path.display());
+    assert!(!compare_path.starts_with(docx_dir.path()), "compare image must not sit beside the document");
+    assert!(there(&compare_path), "compare image must remain readable for the review step after author returns");
+    assert_eq!(get(&user_compare), "user compare file");
+
+    // Re-authoring replaces the session and removes the previous compare folder while keeping the new one readable.
+    let reauthored = author_with(
+        &docx_host,
+        json!({ "path": "memo.docx", "script": "<!doctype html><p>Memo v2</p>", "render": true, "overwrite": true }),
+        &folder(&docx_dir),
+    )
+    .expect("reauthored");
+    let compare_path_2 = PathBuf::from(reauthored["render"]["compare"][0]["path"].as_str().expect("compare path 2"));
+    let pictures_2 = docx_host.pictures.borrow()[1].clone();
+    assert!(!there(&pictures), "re-authoring must remove the superseded compare folder");
+    assert!(there(&compare_path_2), "re-authored compare image must stay readable");
+
+    // Closing/releasing the session removes the compare folder.
+    let docx_session = docx_host.session_for_document(reauthored["output"].as_str().unwrap()).expect("session");
+    docx_host.release_session(&docx_session);
+    assert!(!there(&pictures_2), "closing the session must remove its compare folder");
+
+    // 2. PowerPoint deck compare path (`pptx::compare_with_html`).
+    let pptx_dir = tempfile::tempdir().expect("folder");
+    let user_deck_compare = pptx_dir.path().join("deck.pptx.mixdog-compare-page-1.png");
+    put(&user_deck_compare, "user deck compare");
+    let pptx_host = Fake::new();
+    *pptx_host.answer.borrow_mut() = json!({
+        "ok": true,
+        "bytes": 11,
+        "logs": [],
+        "kit": "html",
+        "elapsedMs": 4,
+        "slideCount": 1,
+        "htmlShots": ["shot-1.png"],
+    });
+    *pptx_host.render_answer.borrow_mut() = Some(json!({
+        "output": "preview.pdf",
+        "pageCount": 1,
+        "images": [{ "page": 1, "path": "render-1.png" }],
+        "_images": [],
+        "reviewToken": "t",
+    }));
+    let deck_res =
+        author_with(&pptx_host, json!({ "path": "deck.pptx", "script": SLIDE_HTML, "render": true, "overwrite": true }), &folder(&pptx_dir)).expect("authored");
+    let deck_compare = PathBuf::from(deck_res["render"]["compare"][0]["path"].as_str().expect("deck compare path"));
+    let deck_pictures = pptx_host.pictures.borrow()[0].clone();
+    assert!(deck_compare.starts_with(&deck_pictures), "deck compare image must sit in the temp folder: {}", deck_compare.display());
+    assert!(!deck_compare.starts_with(pptx_dir.path()));
+    assert!(there(&deck_compare), "deck compare image must remain readable for the review step");
+    assert_eq!(get(&deck_compare), "compare-png");
+    assert_eq!(get(&user_deck_compare), "user deck compare");
+
+    // Releasing the deck session ends the compare folder's lifetime.
+    let deck_session = pptx_host.session_for_document(deck_res["output"].as_str().unwrap()).expect("deck session");
+    pptx_host.release_session(&deck_session);
+    assert!(!there(&deck_pictures), "releasing the deck session must remove its compare folder");
+}
+
+/// Defect caught: a process crash left `mixdog-author-pictures-*` folders in temp forever without a startup sweep.
+#[test]
+fn sweep_stale_picture_dirs_removes_dead_pid_and_keeps_live_pid() {
+    let root = tempfile::tempdir().expect("temp root");
+    let live_dir = root.path().join(format!("mixdog-author-pictures-{}-live", std::process::id()));
+    let dead_dir = root.path().join("mixdog-author-pictures-99999999-crashed");
+    let unrelated = root.path().join("other-temp-dir");
+    mixdog_fsio::create_dir_all(&Unlaned, &live_dir).unwrap();
+    mixdog_fsio::create_dir_all(&Unlaned, &dead_dir).unwrap();
+    mixdog_fsio::create_dir_all(&Unlaned, &unrelated).unwrap();
+    put(&dead_dir.join("page.png"), "orphan");
+
+    sweep_stale_picture_dirs_in(root.path());
+
+    assert!(!there(&dead_dir), "dead-PID picture folder must be swept");
+    assert!(there(&live_dir), "current-PID picture folder must stay intact");
+    assert!(there(&unrelated), "unrelated folders must not be touched");
+}
+
+/// Defect caught: dropping an `author(...)` future mid-flight leaked the per-call temp picture folder.
+#[test]
+fn dropping_an_author_future_still_removes_its_temp_picture_folder() {
+    use std::task::{Context, Poll, Waker};
+
+    let directory = tempfile::tempdir().expect("folder");
+    let cwd = folder(&directory);
+    let host = Fake::new();
+    host.suspend_after_picture.set(true);
+    let args = json!({ "path": "memo.docx", "script": "<!doctype html><p>Memo</p>", "render": false });
+    let author_call = call(&cwd, None);
+
+    let mut fut = Box::pin(author(&host, &args, &author_call));
+    let waker = Waker::noop();
+    let mut cx = Context::from_waker(waker);
+    assert!(matches!(fut.as_mut().poll(&mut cx), Poll::Pending), "future must suspend inside run_docx_html");
+
+    let pictures = host.pictures.borrow()[0].clone();
+    assert!(there(&pictures), "temp picture folder exists while call is in flight");
+
+    drop(fut);
+    assert!(!there(&pictures), "dropping the author future must remove the temp picture folder");
 }
 
 #[test]

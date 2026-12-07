@@ -9,11 +9,11 @@ use mixdog_protocol::ProcessHandle;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
-use super::pipeline::VoicePipeline;
 use super::pipeline::tests::Fixed;
+use super::pipeline::{ServerContract, VoicePipeline};
 use super::runtime::{RuntimeManifest, SERVER_NAME};
 use super::whisper_owner::{Os, listener_owned_on, listener_pids_include, tree_kill_command};
-use super::whisper_server::{ProcessAudioTools, WhisperServer};
+use super::whisper_server::{ProcessAudioTools, WhisperServer, server_args};
 use super::whisper_test_support::{Scripted, WHISPER_PID};
 use crate::tidy::process::Processes;
 
@@ -82,6 +82,7 @@ async fn one_transcription_converts_the_audio_starts_the_server_and_posts_the_wa
     let at = |flag: &str| args.iter().position(|a| a == flag).unwrap();
     assert!(args[at("-i") + 1].ends_with("clip.ogg"));
     assert_eq!((args[at("-ar") + 1].as_str(), args[at("-ac") + 1].as_str(), args[at("-threads") + 1].as_str()), ("16000", "1", "3"));
+    assert_eq!(args[at("-progress") + 1].as_str(), "pipe:2");
     assert!(args.last().unwrap().ends_with("clip.wav"));
 
     let started = &calls_of(&manager, "whisper-server")[0];
@@ -89,7 +90,7 @@ async fn one_transcription_converts_the_audio_starts_the_server_and_posts_the_wa
     assert_eq!(args[0], "--model");
     assert!(args[1].ends_with("ggml-small.bin"));
     assert_eq!((&args[2..4], args[6], args[7]), (&["--host", "127.0.0.1"][..], "-t", "3"));
-    assert_eq!(&args[8..], &["-bs", "5", "-bo", "5", "-sns"]);
+    assert_eq!(&args[8..], &["-bs", "5", "-bo", "5", "-sns", "-nlp", "-pp", "-nfa"]);
 
     let requests = manager.requests_shared.lock().unwrap().clone();
     // The first request is the warm-up the start runs; the transcription is the second.
@@ -116,6 +117,26 @@ async fn one_transcription_converts_the_audio_starts_the_server_and_posts_the_wa
     }
     assert!(!pid_path.exists(), "the exit watcher clears the pid file");
     server.stop().await;
+}
+
+/// Defect caught: Vulkan whisper-server runs with flash attention and verbose_json language probabilities enabled,
+/// turning short utterances into ~17 s stalls, or `-nfa` leaks onto Metal builds or is guessed from directory names.
+#[test]
+fn vulkan_runtime_disables_flash_attention_and_skips_language_probs() {
+    let contract = |server_cmd: &str, backend: Option<&str>| ServerContract {
+        server_cmd: std::path::PathBuf::from(server_cmd),
+        model_path: std::path::PathBuf::from("models/ggml-large-v3-turbo-q8_0.bin"),
+        thread_count: 5,
+        host: "127.0.0.1".into(),
+        backend: backend.map(str::to_owned),
+    };
+    // Manifest backend controls `-nfa`, even when the directory name does not end in `-vulkan`.
+    let vulkan = server_args(&contract("voice-runtime/custom-dir/whisper-server.exe", Some("vulkan")), 8771);
+    assert_eq!(&vulkan[8..], &["-bs", "5", "-bo", "5", "-sns", "-nlp", "-pp", "-nfa"]);
+
+    // Directory name `whisper-*-vulkan` alone must not toggle `-nfa` when manifest backend is not vulkan.
+    let metal = server_args(&contract("voice-runtime/whisper-1.10.2-vulkan/whisper-server", Some("metal")), 8771);
+    assert_eq!(&metal[8..], &["-bs", "5", "-bo", "5", "-sns", "-nlp", "-pp"]);
 }
 
 #[tokio::test]

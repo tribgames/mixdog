@@ -73,6 +73,11 @@ struct Snap {
     tool_paths: HashSet<String>,
     pending: IndexMap<String, Pending>,
     baseline_files: IndexMap<String, Value>,
+    capture_excluded: std::collections::HashMap<String, super::ports::ExcludedPathEntry>,
+    non_utf8_excluded: Vec<Vec<u8>>,
+    start_stat_dirty_tracked: Vec<String>,
+    stat_dirty_tracked: Vec<String>,
+    last_capture_error: Option<String>,
 }
 
 pub(super) struct ShadowSnapshot {
@@ -94,6 +99,9 @@ impl ShadowSnapshot {
         let guard = root.lock().await;
         let mark = root.change_stamp();
         let tree = root.capture_tree(&HashSet::new(), None).await.ok().filter(|t| !t.is_empty())?;
+        let capture_excluded = root.last_excluded();
+        let non_utf8_excluded = root.last_non_utf8();
+        let start_stat_dirty_tracked = root.last_stat_dirty_tracked();
         drop(guard);
         root.schedule_gc();
         Some(Arc::new(Self {
@@ -108,6 +116,11 @@ impl ShadowSnapshot {
                 tool_paths: HashSet::new(),
                 pending: IndexMap::new(),
                 baseline_files: IndexMap::new(),
+                capture_excluded,
+                non_utf8_excluded,
+                start_stat_dirty_tracked,
+                stat_dirty_tracked: Vec::new(),
+                last_capture_error: None,
             }),
             gate: SerialChain::new(),
         }))
@@ -152,6 +165,11 @@ impl ShadowSnapshot {
                 tool_paths,
                 pending: IndexMap::new(),
                 baseline_files: files.into_iter().map(|e| (shadow_key(e["path"].as_str().unwrap_or("")), e)).collect(),
+                capture_excluded: std::collections::HashMap::new(),
+                non_utf8_excluded: Vec::new(),
+                start_stat_dirty_tracked: Vec::new(),
+                stat_dirty_tracked: Vec::new(),
+                last_capture_error: None,
             }),
             gate: SerialChain::new(),
         };
@@ -247,7 +265,7 @@ impl ShadowSnapshot {
             file.insert("size".into(), Value::from(size));
             review.files.push(file);
         }
-        review.files.sort_by(|a, b| mixdog_js::locale_compare(a["path"].as_str().unwrap_or(""), b["path"].as_str().unwrap_or("")));
+        review.files.sort_by(|a, b| super::patch::cmp_change_path(a["path"].as_str().unwrap_or(""), b["path"].as_str().unwrap_or("")));
         review.diff_too_large = review_diff_too_large(&review.files, &review.patch);
         review
     }
@@ -331,7 +349,27 @@ impl ShadowSnapshot {
             let snap = self.snap();
             (snap.tool_paths.clone(), snap.baseline_tree.clone(), snap.current_tree.clone(), snap.scope_paths.clone())
         };
-        let current = self.root.capture_tree(&tool_paths, Some(after)).await?;
+        let current = match self.root.capture_tree(&tool_paths, Some(after)).await {
+            Ok(tree) => {
+                let excluded = self.root.last_excluded();
+                let non_utf8 = self.root.last_non_utf8();
+                let dirty_tracked = self.root.last_stat_dirty_tracked();
+                let mut snap = self.snap();
+                snap.capture_excluded = excluded;
+                snap.non_utf8_excluded = non_utf8;
+                for p in dirty_tracked {
+                    if !snap.stat_dirty_tracked.contains(&p) {
+                        snap.stat_dirty_tracked.push(p);
+                    }
+                }
+                snap.last_capture_error = None;
+                tree
+            }
+            Err(err) => {
+                self.snap().last_capture_error = Some(err.clone());
+                return Err(err);
+            }
+        };
         if current != previous {
             let review = self.root.diff_trees(&baseline, &current, scope.as_deref()).await?;
             let review = self.with_omitted_baselines(review).await;
@@ -356,6 +394,30 @@ impl WorktreeBase for ShadowSnapshot {
         self.snap().baseline_tree.clone()
     }
 
+    fn current_tree(&self) -> String {
+        self.snap().current_tree.clone()
+    }
+
+    fn capture_excluded(&self) -> std::collections::HashMap<String, super::ports::ExcludedPathEntry> {
+        self.snap().capture_excluded.clone()
+    }
+
+    fn non_utf8_excluded(&self) -> Vec<Vec<u8>> {
+        self.snap().non_utf8_excluded.clone()
+    }
+
+    fn start_stat_dirty_tracked(&self) -> Vec<String> {
+        self.snap().start_stat_dirty_tracked.clone()
+    }
+
+    fn stat_dirty_tracked(&self) -> Vec<String> {
+        self.snap().stat_dirty_tracked.clone()
+    }
+
+    fn last_capture_error(&self) -> Option<String> {
+        self.snap().last_capture_error.clone()
+    }
+
     fn baseline_files(&self) -> Vec<Value> {
         self.snap().baseline_files.values().cloned().collect()
     }
@@ -367,7 +429,7 @@ impl WorktreeBase for ShadowSnapshot {
 
     /// `recordTurnWorktreeFileChange`.
     fn record_file_change(&self, path: &str, before: &ReviewContent) {
-        let rel = nodepath::relative_host(&self.root.root, &canonical_path(path)).replace('\\', "/");
+        let rel = super::patch::normalize_sep(&nodepath::relative_host(&self.root.root, &canonical_path(path)));
         if rel.is_empty() || nodepath::is_absolute_host(&rel) || rel.split('/').any(|s| s == "..") {
             return;
         }

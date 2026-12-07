@@ -245,6 +245,10 @@ impl TurnSurface for Accounted {
         self.inner.notice(text, warn).await
     }
 
+    async fn coded_notice(&self, text: String, warn: bool, notice: mixdog_agent::env::NoticePayload) -> Result<(), RunError> {
+        self.inner.coded_notice(text, warn, notice).await
+    }
+
     async fn context_update(&self, usage: TurnUsage) -> Result<(), RunError> {
         self.inner.context_update(usage).await
     }
@@ -298,19 +302,6 @@ impl TurnSurface for Accounted {
         self.inner.call_epoch()
     }
 
-    async fn peek_steers(&self) -> Result<Vec<mixdog_acp::surface::SteerDelivery>, RunError> {
-        self.inner.peek_steers().await
-    }
-
-    async fn commit_steers(
-        &self,
-        queued_ids: Vec<mixdog_core_api::ids::QueuedId>,
-        now_ms: i64,
-        cancel: mixdog_rt::CancellationToken,
-    ) -> Result<Vec<mixdog_acp::surface::SteerDelivery>, RunError> {
-        self.inner.commit_steers(queued_ids, now_ms, cancel).await
-    }
-
     fn closing(&self) -> Arc<dyn TurnSurface> {
         Arc::new(Self { inner: self.inner.closing(), ..self.clone() })
     }
@@ -341,7 +332,7 @@ struct Held(History);
 
 #[async_trait]
 impl Conversation for Held {
-    async fn hand_over(&self) -> Result<Option<String>, String> {
+    async fn hand_over(&self) -> Result<Option<mixdog_agent::compact::fresh::Handoff>, String> {
         self.0.hand_over().await
     }
 
@@ -357,16 +348,20 @@ impl Conversation for Held {
         self.0.auto_compaction_trigger(effective_window)
     }
 
-    async fn compact(&self) -> Result<Option<String>, String> {
+    async fn compact(&self) -> Result<Option<mixdog_agent::compact::fresh::Handoff>, String> {
         self.0.compact().await
     }
 
-    async fn compact_mid_turn(&self, effective_window: Option<u64>) -> Result<Option<String>, String> {
+    async fn compact_mid_turn(&self, effective_window: Option<u64>) -> Result<Option<mixdog_agent::compact::fresh::Handoff>, String> {
         self.0.compact_mid_turn(effective_window).await
     }
 
-    fn rebuilt_prompt(&self) -> Option<Option<String>> {
-        self.0.rebuilt_prompt().map(|system| prompt_text(system.iter().map(mixdog_agent::message::AgentMessage::text)))
+    fn has_undelivered_summary(&self) -> bool {
+        self.0.has_undelivered_summary()
+    }
+
+    fn rebuilt_prompt(&self) -> Result<Option<Option<String>>, String> {
+        self.0.rebuilt_prompt().map(|rebuilt| rebuilt.map(|system| prompt_text(system.iter().map(mixdog_agent::message::AgentMessage::text))))
     }
 
     fn live_cwd(&self) -> Option<mixdog_core_api::domain::common::AbsPath> {
@@ -497,6 +492,23 @@ impl OutsideAgents for AgentTurns {
         }
     }
 
+    fn refusal_notice(&self, header: &Header) -> Option<mixdog_agent::env::NoticePayload> {
+        let preset = self.preset_of(header)?;
+        let model = header.get("model").and_then(Value::as_str).unwrap_or(mixdog_acp::agents::DEFAULT_MODEL);
+        if self.agents.refuses_model(preset, model).is_some() {
+            return None;
+        }
+        match self.agents.selectable(preset) {
+            Err(refusal) if refusal != Refusal::NotReady(Readiness::Checking) => Some(refusal.notice(preset)),
+            _ => None,
+        }
+    }
+
+    async fn checked(&self, header: &Header) -> Option<Result<(), (String, mixdog_agent::env::NoticePayload)>> {
+        let preset = self.preset_of(header)?;
+        Some(self.agents.checked(preset).await.map_err(|refusal| (refusal.message(preset), refusal.notice(preset))))
+    }
+
     fn signed_out(&self, header: &Header) -> bool {
         self.preset_of(header).is_some_and(|preset| self.agents.selectable(preset).err().is_some_and(|refusal| refusal.signed_out()))
     }
@@ -506,12 +518,14 @@ impl OutsideAgents for AgentTurns {
     }
 
     async fn run(&self, turn: OutsideTurn) -> RunOutcome {
-        let OutsideTurn { thread, turn, header, input, port, cancel, progress, transcript, calls, history, on_tool_result, report } = turn;
+        let OutsideTurn { thread, turn, header, input, port, cancel, progress, transcript, calls, history, on_tool_result, prompt_permit, report } = turn;
         let Some(preset) = self.preset_of(&header).cloned() else {
             return RunOutcome::Failed(TurnError { message: "The session's route names no agent.".to_owned(), data: Value::Null, provider_error: None });
         };
         let output_produced = report.output_produced.clone();
         let defer_final = report.pending_final.clone();
+        let send_now = report.send_now.clone();
+        let steer_port = port.clone();
         let surface = Accounted {
             inner: Arc::new(port),
             ledger: self.ledger.clone(),
@@ -537,6 +551,9 @@ impl OutsideAgents for AgentTurns {
                 Arc::new(move |ui_diff: Option<String>| told(&mixdog_agent::agent_tool::flow::seams::ToolResultMessage { ui_diff }))
                     as mixdog_acp::turn::ToolResultHook
             }),
+            prompt_permit: prompt_permit.map(|p| mixdog_acp::turn::PromptSteerHandoff::new(p.permit, p.on_flushed)),
+            steer_port: Some(steer_port),
+            send_now,
             output_produced: Some(output_produced),
             defer_final,
         };
@@ -649,8 +666,8 @@ impl mixdog_acp::agents::Refusals for KeptRefusals {
     }
 }
 
-/// The feature's own folder under the data folder `data_dir`: the builds and homes of the registry's agents, what they
-/// told of themselves, and their servers' temporary folders.
+/// The feature's own folder under the data folder `data_dir`: the builds and homes of the registry's agents and what
+/// they told of themselves.
 pub fn acp_data_dir(data_dir: &std::path::Path) -> std::path::PathBuf {
     data_dir.join("acp-agents")
 }
@@ -929,6 +946,7 @@ mod tests {
             probe_cwd: dir.path().to_path_buf(),
             definitions: dir.path().join("acp-agents"),
             data_dir: dir.path().join("acp-agents"),
+            temp_dir: dir.path().join("acp-tmp"),
             env: Arc::new(|_: &str| None),
             mcp_bridge: None,
             registry: None,
@@ -1122,6 +1140,7 @@ mod tests {
             probe_cwd: dir.path().to_path_buf(),
             definitions: dir.path().join("acp-agents"),
             data_dir: dir.path().join("acp-agents"),
+            temp_dir: dir.path().join("acp-tmp"),
             env: Arc::new(|_: &str| None),
             mcp_bridge: None,
             registry: None,
@@ -1569,6 +1588,7 @@ mod tests {
             probe_cwd: dir.path().to_path_buf(),
             definitions: dir.path().join("defs"),
             data_dir: dir.path().join("acp"),
+            temp_dir: dir.path().join("acp-tmp"),
             env: Arc::new(|_| None),
             mcp_bridge: None,
             registry: None,

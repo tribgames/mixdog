@@ -959,6 +959,69 @@
             "type"
           ],
           "type": "object"
+        },
+        {
+          "description": "Refusal or conflict from a per-turn change card undo/reapply (`domain: \"turnReview\"`).",
+          "properties": {
+            "cause": {
+              "$ref": "#/definitions/TurnReviewErrorCode"
+            },
+            "path": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "type": {
+              "enum": [
+                "turnReviewRefused"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "cause",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Closed ineligibility cause for `thread/undo/preview` or `thread/undo` (`domain: \"session\"`).",
+          "properties": {
+            "reason": {
+              "$ref": "#/definitions/UndoIneligibleCode"
+            },
+            "type": {
+              "enum": [
+                "undoIneligible"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "reason",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Closed operational refusal/cancellation cause for `thread/undo` / `thread/undo/abandon` or mutations blocked while an undo is pending (`domain: \"session\"`).",
+          "properties": {
+            "reason": {
+              "$ref": "#/definitions/UndoErrorCode"
+            },
+            "type": {
+              "enum": [
+                "undoError"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "reason",
+            "type"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -1070,6 +1133,238 @@
         {
           "format": "int64",
           "type": "integer"
+        }
+      ]
+    },
+    "TurnReviewErrorCode": {
+      "description": "Closed refusal/conflict cause for per-turn change card undo/reapply (`mixdog-core-review`).",
+      "oneOf": [
+        {
+          "description": "File on disk was modified after this turn so the recorded patch no longer applies cleanly.",
+          "enum": [
+            "changedAfterTurn"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "Target file is missing from the working tree when applying the patch.",
+          "enum": [
+            "fileMissing"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "Target path already exists in the working directory when reversing a delete or reapplying an add/rename.",
+          "enum": [
+            "fileAlreadyExists"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "`git apply` rejected the patch or failed to run cleanly.",
+          "enum": [
+            "conflict"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "Recorded Git root is no longer the repository top level.",
+          "enum": [
+            "notARepo"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "Recorded workspace root is missing or unavailable on disk.",
+          "enum": [
+            "rootUnavailable"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "File has no replayable recorded patch (omitted, binary/large, or missing).",
+          "enum": [
+            "patchUnavailable"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "Recorded patch is malformed, unsafe, or names a different path.",
+          "enum": [
+            "invalidPatch"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "A turn is currently running or sealing on this session.",
+          "enum": [
+            "turnRunning"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "No change record or snapshot exists for this turn/checkpoint.",
+          "enum": [
+            "recordMissing"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "Record revision or checkpoint changed since the client read it; refresh needed.",
+          "enum": [
+            "staleRevision"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "Named file is not part of this turn's recorded changes (or cannot be attributed).",
+          "enum": [
+            "notInTurn"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "File or turn is already in the requested state (nothing to undo or reapply).",
+          "enum": [
+            "alreadyInState"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "File is marked non-revertable (e.g. outside root, binary/oversized, tracking limit).",
+          "enum": [
+            "notRevertable"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "Worktree state could not be persisted and rollback failed; manual check required.",
+          "enum": [
+            "stateUnknown"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "Recording the new undo/reapply state failed after worktree rollback restored the files.",
+          "enum": [
+            "stateWriteFailed"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "Invalid request parameter (missing session, checkpointId, file path, or non-integer revision).",
+          "enum": [
+            "invalidRequest"
+          ],
+          "type": "string"
+        }
+      ]
+    },
+    "UndoErrorCode": {
+      "description": "Closed operational error code for `thread/undo` / `thread/undo/abandon` and pending-undo guards.",
+      "oneOf": [
+        {
+          "description": "An undo operation is currently pending or in flight on this thread.",
+          "enum": [
+            "undoPending"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "No pending undo operation matches the requested `opId`.",
+          "enum": [
+            "undoNotPending"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "Cannot abandon an undo after conversation history has been cut.",
+          "enum": [
+            "undoAlreadyCut"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "The in-flight undo request was cancelled by an explicit abandon.",
+          "enum": [
+            "undoCancelled"
+          ],
+          "type": "string"
+        }
+      ]
+    },
+    "UndoIneligibleCode": {
+      "description": "Closed reason why a target message is not eligible for `thread/undo/preview` or `thread/undo`.",
+      "oneOf": [
+        {
+          "description": "Target message is still waiting in the input queue.",
+          "enum": [
+            "pendingQueue"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "Target item is not a user prompt message.",
+          "enum": [
+            "notUserPrompt"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "Target item has no live prompt occurrence in the transcript.",
+          "enum": [
+            "noLiveOccurrence"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "Target message does not start a turn.",
+          "enum": [
+            "notTurnStart"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "Target message is a mid-turn steer rather than a turn start.",
+          "enum": [
+            "midTurnSteer"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "Target message is a synthetic Git request.",
+          "enum": [
+            "syntheticGitRequest"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "Target message is a group room message.",
+          "enum": [
+            "roomRow"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "Target message is a wake or runtime trigger.",
+          "enum": [
+            "wake"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "Target message was authored by an agent rather than the user.",
+          "enum": [
+            "agentAuthored"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "Target message is an internal or synthetic message.",
+          "enum": [
+            "synthetic"
+          ],
+          "type": "string"
         }
       ]
     }

@@ -39,7 +39,7 @@ use std::path::PathBuf;
 
 use async_trait::async_trait;
 use bytes::Bytes;
-use mixdog_app_protocol::v2::browser_engine::*;
+use mixdog_app_protocol_host::v2::browser_engine::*;
 use mixdog_core_api::domain::tool::ToolError;
 use mixdog_protocol::ThreadId;
 use mixdog_rt::CancellationToken;

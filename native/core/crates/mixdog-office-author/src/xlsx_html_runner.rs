@@ -1,7 +1,7 @@
 //! The `author` action's Excel input (`authoring/xlsx-html-runner.mjs`): lay the HTML's `<section data-sheet>` pages out in
 //! the shared render browser, read each back as a grid (`measure_xlsx`), photograph the pictures and each section for the
-//! review, and write the .xlsx (`xlsx_build`). The HTML source and the browser's picture of each sheet are kept beside the
-//! workbook.
+//! review, and write the .xlsx (`xlsx_build`). The HTML source is kept beside the workbook; the browser's picture of each
+//! sheet, which only the review's comparison reads, goes to the call's own picture folder.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -24,6 +24,7 @@ use crate::html_browser::AuthorLanes;
 use crate::html_browser::HtmlBrowser;
 use crate::html_browser::LAYOUT_TIMEOUT;
 use crate::html_browser::RunError;
+use crate::html_browser::call_picture;
 use crate::html_browser::html_failure;
 use crate::html_browser::run_in_browser;
 use crate::measure_xlsx::measure_xlsx_page;
@@ -114,14 +115,15 @@ impl XlsxHtmlArtifacts {
         self.beside(".mixdog-source.html")
     }
 
-    /// `<workbook>.mixdog-html-sheet-<n>.png`: the browser's picture of sheet `n` (counted from 1).
-    pub fn shot(&self, sheet: usize) -> PathBuf {
-        self.beside(&format!(".mixdog-html-sheet-{sheet}.png"))
+    /// `<workbook>.mixdog-html-sheet-<n>.png` in the call's `pictures` folder: the browser's picture of sheet `n` (counted
+    /// from 1).
+    pub fn shot(&self, pictures: &Path, sheet: usize) -> PathBuf {
+        call_picture(pictures, &self.target, &format!(".mixdog-html-sheet-{sheet}.png"))
     }
 
-    /// `<workbook>.mixdog-compare-page-<n>.png`: the HTML and the Excel render of page `n` side by side.
-    pub fn compare(&self, page: usize) -> PathBuf {
-        self.beside(&format!(".mixdog-compare-page-{page}.png"))
+    /// `<workbook>.mixdog-compare-page-<n>.png` in the call's `pictures` folder: the HTML and the Excel render of page `n` side by side.
+    pub fn compare(&self, pictures: &Path, page: usize) -> PathBuf {
+        call_picture(pictures, &self.target, &format!(".mixdog-compare-page-{page}.png"))
     }
 }
 
@@ -129,14 +131,16 @@ impl XlsxHtmlArtifacts {
 pub struct XlsxRunOptions<'a> {
     /// The workbook the artifacts are kept beside.
     pub target: &'a Path,
+    /// The call's own picture folder (see [`call_picture`]): the sheets' pictures go there.
+    pub pictures: &'a Path,
     pub timeout: Duration,
     pub cancel: CancellationToken,
 }
 
 impl<'a> XlsxRunOptions<'a> {
     /// The options of a plain workbook: the layout deadline and no cancellation.
-    pub fn new(target: &'a Path) -> Self {
-        Self { target, timeout: LAYOUT_TIMEOUT, cancel: CancellationToken::new() }
+    pub fn new(target: &'a Path, pictures: &'a Path) -> Self {
+        Self { target, pictures, timeout: LAYOUT_TIMEOUT, cancel: CancellationToken::new() }
     }
 }
 
@@ -182,14 +186,21 @@ fn clips_of(extents: &Value) -> Vec<Rect> {
 
 /// The work inside the browser: the sheets measured, then the reference each is held against (its section as the browser
 /// drew it, cut at its content, with its charts drawn; a chart over its cells from the text those cells show).
-async fn lay_out(page: &Page, lanes: &AuthorLanes, note: &dyn WriteNote, artifacts: &XlsxHtmlArtifacts, scratch: &Path) -> Result<Laid, String> {
+async fn lay_out(
+    page: &Page,
+    lanes: &AuthorLanes,
+    note: &dyn WriteNote,
+    artifacts: &XlsxHtmlArtifacts,
+    scratch: &Path,
+    pictures: &Path,
+) -> Result<Laid, String> {
     let measured = measure_xlsx_page(page, lanes, note, &artifacts.source(), scratch).await?;
     page.evaluate(&page_function(FILL_RANGE_CHARTS, "fillRangeCharts"), &[]).await?;
     draw_data_charts(page).await?;
     let extents = page.evaluate(&page_function(SECTION_EXTENTS, "sectionExtents"), &[]).await?;
     let mut html_pages = Vec::new();
     for (index, clip) in clips_of(&extents).into_iter().enumerate() {
-        let path = artifacts.shot(index + 1);
+        let path = artifacts.shot(pictures, index + 1);
         note.note_write(&path);
         let png = page.screenshot(ScreenshotOptions { clip: Some(clip), omit_background: false }).await?;
         lanes.write_file(&path, png).await?;
@@ -198,8 +209,8 @@ async fn lay_out(page: &Page, lanes: &AuthorLanes, note: &dyn WriteNote, artifac
     Ok(Laid { measure: measured.measure, captures: measured.captures, html_pages, title: page.title().await? })
 }
 
-/// Lays an HTML workbook out in the shared render browser, writes it to `output` as a native Excel workbook and keeps the
-/// HTML source and the browser's picture of each sheet beside `options.target`.
+/// Lays an HTML workbook out in the shared render browser, writes it to `output` as a native Excel workbook, keeps the
+/// HTML source beside `options.target` and the browser's picture of each sheet in `options.pictures`.
 ///
 /// Answers `{ ok: true, output, bytes, htmlSource, htmlPages, logs, elapsedMs }`, or `{ ok: false, error: { message },
 /// elapsedMs }` when the browser or the build failed; a cancellation is the only error. `registry` is the font registry the
@@ -213,14 +224,14 @@ pub async fn run_xlsx_html_authoring(
     output: &Path,
     options: XlsxRunOptions<'_>,
 ) -> Result<Value, RunError> {
-    let XlsxRunOptions { target, timeout, cancel } = options;
+    let XlsxRunOptions { target, pictures, timeout, cancel } = options;
     let started_at = Instant::now();
     let artifacts = xlsx_html_artifacts(target);
     let lanes = AuthorLanes::new(tokens);
     clear_output(&tokens, output).await?;
     lanes.write_file(&artifacts.source(), html.as_bytes().to_vec()).await?;
     let scratch = lanes.make_scratch_dir("mixdog-xlsx-captures-").await?;
-    let outcome = run(endpoint, tokens, &lanes, registry, &*note, output, &artifacts, &scratch, timeout, &cancel).await;
+    let outcome = run(endpoint, tokens, &lanes, registry, &*note, output, &artifacts, &scratch, pictures, timeout, &cancel).await;
     lanes.remove_dir_all(&scratch).await;
     match outcome {
         Err(RunError::Cancelled) => Err(RunError::Cancelled),
@@ -244,13 +255,14 @@ async fn run(
     output: &Path,
     artifacts: &XlsxHtmlArtifacts,
     scratch: &Path,
+    pictures: &Path,
     timeout: Duration,
     cancel: &CancellationToken,
 ) -> Result<Result<Value, String>, RunError> {
     let browser = HtmlBrowser::launch(endpoint).await?;
     let work = |browser: Arc<HtmlBrowser>| async move {
         let page = browser.new_page().await?;
-        lay_out(&page, lanes, note, artifacts, scratch).await
+        lay_out(&page, lanes, note, artifacts, scratch, pictures).await
     };
     let laid = run_in_browser(browser, cancel, timeout, work).await?;
     Ok(write_workbook(tokens, lanes, registry, note, output, artifacts, laid).await)
@@ -298,11 +310,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_artifacts_sit_beside_the_workbook() {
+    fn the_source_sits_beside_the_workbook_and_a_sheet_picture_in_the_calls_folder() {
         let artifacts = xlsx_html_artifacts(Path::new("out/report.xlsx"));
         assert_eq!(artifacts.source(), PathBuf::from("out/report.xlsx.mixdog-source.html"));
-        assert_eq!(artifacts.shot(2), PathBuf::from("out/report.xlsx.mixdog-html-sheet-2.png"));
-        assert_eq!(artifacts.compare(1), PathBuf::from("out/report.xlsx.mixdog-compare-page-1.png"));
+        assert_eq!(artifacts.shot(Path::new("pictures"), 2), PathBuf::from("pictures/report.xlsx.mixdog-html-sheet-2.png"));
+        assert_eq!(artifacts.compare(Path::new("pictures"), 1), PathBuf::from("pictures/report.xlsx.mixdog-compare-page-1.png"));
     }
 
     #[test]
@@ -334,7 +346,7 @@ mod tests {
 
     #[test]
     fn the_options_carry_the_layout_deadline() {
-        let options = XlsxRunOptions::new(Path::new("a.xlsx"));
+        let options = XlsxRunOptions::new(Path::new("a.xlsx"), Path::new("pictures"));
         assert_eq!(options.timeout, LAYOUT_TIMEOUT);
         assert!(!options.cancel.is_cancelled());
     }

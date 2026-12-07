@@ -153,6 +153,7 @@ pub struct QuotaExhausted {
     pub provider: String,
     pub model: String,
     pub reset_at: Option<i64>,
+    pub limit_scope: Option<mixdog_core_api::domain::provider::QuotaLimitScope>,
 }
 
 #[derive(Debug)]
@@ -663,6 +664,35 @@ impl AccountRotation {
         None
     }
 
+    /// What limit and earliest reset time hold an exhausted route (`quota_eligibility == Some(false)`), when known.
+    pub(crate) async fn quota_exhaustion_info(&self, provider: &str, ctx: &SendContext) -> Option<mixdog_core_api::domain::provider::QuotaExhaustionInfo> {
+        if !ctx.plan_meters_apply {
+            return None;
+        }
+        let pool = self.pool_for_service(provider, ctx.plan_meters_apply).await.ok()?;
+        let model = ctx.model.as_str();
+        let now = self.now();
+        if pool.accounts.is_empty() {
+            let proof = self.plan_quota_spent(provider, &pool, ctx).and_then(|err| err.quota_exhausted)?;
+            return Some(mixdog_core_api::domain::provider::QuotaExhaustionInfo {
+                reset_at: proof.reset_at.and_then(|ms| u64::try_from(ms).ok()).filter(|&ms| ms > 0),
+                limit_scope: proof.limit_scope,
+            });
+        }
+        let none = HashSet::new();
+        let (rows, credits, _, all) = self.roster_exhaustion(&pool, model, &none, None);
+        if all && policy::choose_account(&pool, &none, now, model, None).is_none() {
+            for row in &rows {
+                self.store.quota_credential(provider, &row.id).await?;
+            }
+            return Some(mixdog_core_api::domain::provider::QuotaExhaustionInfo {
+                reset_at: policy::accounts_reset_at(&rows, now, model, credits).and_then(|ms| u64::try_from(ms).ok()).filter(|&ms| ms > 0),
+                limit_scope: policy::accounts_limit_scope(&rows, now, model, credits),
+            });
+        }
+        None
+    }
+
     /// Whether every account in `ids` (default: the roster; under manual
     /// policy the selected account alone) is exhausted with quota evidence:
     /// observed in this send, or a full window.
@@ -708,6 +738,7 @@ impl AccountRotation {
                     provider: provider.to_owned(),
                     model: model.to_owned(),
                     reset_at: policy::accounts_reset_at(&rows, now, model, credits),
+                    limit_scope: policy::accounts_limit_scope(&rows, now, model, credits),
                 }),
             };
         }
@@ -744,6 +775,7 @@ impl AccountRotation {
                         provider: provider.to_owned(),
                         model: model.to_owned(),
                         reset_at: policy::accounts_reset_at(&rows, now, model, credits),
+                        limit_scope: policy::accounts_limit_scope(&rows, now, model, credits),
                     }),
                 };
             }
@@ -879,6 +911,7 @@ impl AccountRotation {
                     provider: provider.to_owned(),
                     model: ctx.model.clone(),
                     reset_at: policy::accounts_reset_at(std::slice::from_ref(row), now, &ctx.model, credits),
+                    limit_scope: policy::accounts_limit_scope(std::slice::from_ref(row), now, &ctx.model, credits),
                 }),
             });
         }

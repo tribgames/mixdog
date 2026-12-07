@@ -881,3 +881,70 @@ async fn implicit_account_with_credits_still_pre_blocks_non_credit_model_buckets
     assert!(err.quota_exhausted.is_some());
     assert!(script.calls().is_empty());
 }
+
+#[tokio::test]
+async fn quota_exhaustion_info_carries_earliest_reset_time_and_scope() {
+    use mixdog_core_api::domain::provider::QuotaExhaustionInfo;
+    use mixdog_core_api::domain::provider::QuotaLimitScope;
+
+    mixdog_rt::testing::tokens();
+    let dir = tempfile::tempdir().unwrap();
+    let pace = clock();
+    let now = pace.now_ms() as i64;
+    let early_reset = now + 600_000;
+    let late_reset = now + 1_200_000;
+    let s = store(&dir).with_clock(pace.clone());
+    s.register("anthropic-oauth", ID_A, "A", false).await.unwrap();
+    s.register("anthropic-oauth", ID_B, "B", false).await.unwrap();
+    for (id, token) in [(ID_A, "tok-a"), (ID_B, "tok-b")] {
+        let doc = serde_json::json!({
+            "claudeAiOauth": {
+                "accessToken": token,
+                "refreshToken": format!("ref-{token}"),
+                "scopes": ["user:inference"],
+                "expiresAt": now + 3_600_000,
+            }
+        });
+        s.credential_file("anthropic-oauth", id).unwrap().save(&doc).await.unwrap();
+    }
+    let stamp_a = s.quota_credential("anthropic-oauth", ID_A).await.expect("stamp A");
+    let stamp_b = s.quota_credential("anthropic-oauth", ID_B).await.expect("stamp B");
+    s.record_usage(
+        "anthropic-oauth",
+        ID_A,
+        vec![QuotaWindowInput {
+            label: "5H".into(),
+            used_pct: Some(100.0),
+            reset_at: Some(late_reset),
+            credential: Some(stamp_a),
+            ..QuotaWindowInput::default()
+        }],
+    )
+    .await
+    .unwrap();
+    s.record_usage(
+        "anthropic-oauth",
+        ID_B,
+        vec![QuotaWindowInput {
+            label: "7D Opus".into(),
+            used_pct: Some(100.0),
+            reset_at: Some(early_reset),
+            credential: Some(stamp_b),
+            ..QuotaWindowInput::default()
+        }],
+    )
+    .await
+    .unwrap();
+
+    let rotation = AccountRotation::new(s, Arc::new(NoProbe), pace);
+    let mut send_ctx = ctx();
+    send_ctx.model = "claude-opus-4-6".into();
+    assert_eq!(rotation.quota_eligibility("anthropic-oauth", &send_ctx).await, Some(false));
+    assert_eq!(
+        rotation.quota_exhaustion_info("anthropic-oauth", &send_ctx).await,
+        Some(QuotaExhaustionInfo {
+            reset_at: Some(early_reset as u64),
+            limit_scope: Some(QuotaLimitScope::Model { models: vec!["opus".into()], except: Vec::new() }),
+        })
+    );
+}

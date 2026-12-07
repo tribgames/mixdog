@@ -22,6 +22,8 @@ use async_trait::async_trait;
 use regex::Regex;
 use rustls::{ClientConfig, RootCertStore};
 
+use crate::mcp_error_codes::McpErrorCode;
+use crate::mcp_error_codes::McpFailure;
 use crate::mcp_secrets::GmailVerifier;
 pub(crate) use wire::Failure;
 pub use wire::{Target, Timeouts};
@@ -98,8 +100,8 @@ fn shown(text: &str) -> String {
     clip(&collapse(&URL_QUERY.replace_all(&bracketed, "$1")))
 }
 
-/// `gmailError(error, password)` rendered as the error's message.
-pub(crate) fn describe(failure: &Failure, password: &str) -> String {
+/// `gmailError(error, password)` with its structured `McpErrorCode` set at classification time.
+pub(crate) fn describe_failure(failure: &Failure, password: &str) -> McpFailure {
     let joined = [failure.response.as_deref(), failure.response_text.as_deref(), Some(failure.message.as_str())]
         .into_iter()
         .flatten()
@@ -108,14 +110,17 @@ pub(crate) fn describe(failure: &Failure, password: &str) -> String {
         .join(" ");
     let redact = |text: &str| if password.is_empty() { text.to_owned() } else { text.replace(password, "[redacted]") };
     let detail = redact(&joined);
-    let code = if UNAVAILABLE.is_match(&detail) || failure.response_code == Some(534) {
-        "UNAVAILABLE"
+    let (code, mcp_code) = if UNAVAILABLE.is_match(&detail) || failure.response_code == Some(534) {
+        ("UNAVAILABLE", McpErrorCode::GmailAppPasswordUnavailable)
+    } else if matches!(failure.response_code, Some(400..=499)) {
+        // A transient reply (`454 4.7.0`): the server could not check the password, which is not a refusal of it.
+        ("FAILED", McpErrorCode::GmailAuthFailed)
     } else if failure.authentication_failed || failure.code == "EAUTH" || failure.response_code == Some(535) || REJECTED.is_match(&detail) {
-        "REJECTED"
+        ("REJECTED", McpErrorCode::GmailPasswordRejected)
     } else if NETWORK_CODES.contains(&failure.code.as_str()) {
-        "NETWORK"
+        ("NETWORK", McpErrorCode::GmailNetworkError)
     } else {
-        "FAILED"
+        ("FAILED", McpErrorCode::GmailAuthFailed)
     };
     // A refusal has several causes with different remedies that only the server's own words tell apart.
     let reply = || {
@@ -127,18 +132,30 @@ pub(crate) fn describe(failure: &Failure, password: &str) -> String {
         "REJECTED" | "UNAVAILABLE" => reply().unwrap_or_default(),
         _ => String::new(),
     };
-    if suffix.is_empty() {
+    let message = if suffix.is_empty() {
         format!("GMAIL_APP_PASSWORD_{code}: {}", sentence(code))
     } else {
         format!("GMAIL_APP_PASSWORD_{code}: {} ({suffix})", sentence(code))
-    }
+    };
+    McpFailure::coded(mcp_code, message)
+}
+
+/// `gmailError(error, password)` rendered as the error's message.
+#[cfg(test)]
+pub(crate) fn describe(failure: &Failure, password: &str) -> String {
+    describe_failure(failure, password).message
+}
+
+/// [`describe_failure`], also written to the daemon log.
+pub(crate) fn report_failure(failure: &Failure, password: &str) -> McpFailure {
+    let described = describe_failure(failure, password);
+    crate::config::daemon_line(&format!("[gmail-app-password] {}", described.message));
+    described
 }
 
 /// [`describe`], also written to the daemon log.
 pub(crate) fn report(failure: &Failure, password: &str) -> String {
-    let text = describe(failure, password);
-    crate::config::daemon_line(&format!("[gmail-app-password] {text}"));
-    text
+    report_failure(failure, password).message
 }
 
 /// `.replace(/\s+/g, ' ').trim()`.
@@ -223,15 +240,20 @@ impl GmailAppPassword {
         &self.hello
     }
 
-    /// `verifyGmailAppPassword`: IMAP, then SMTP; the first failure ends it.
-    pub async fn check(&self, email: &str, password: &str) -> Result<(), String> {
+    /// `verifyGmailAppPassword` returning a coded [`McpFailure`].
+    pub async fn check_failure(&self, email: &str, password: &str) -> Result<(), McpFailure> {
         let imap = Leg { target: &self.imap, tls: &self.tls, timeouts: self.timeouts };
         let smtp = Leg { target: &self.smtp, tls: &self.tls, timeouts: self.timeouts };
         let outcome = match imap::verify(&imap, email, password).await {
             Ok(()) => smtp::verify(&smtp, &self.hello, email, password).await,
             Err(failure) => Err(failure),
         };
-        outcome.map_err(|failure| report(&failure, password))
+        outcome.map_err(|failure| report_failure(&failure, password))
+    }
+
+    /// `verifyGmailAppPassword`: IMAP, then SMTP; the first failure ends it.
+    pub async fn check(&self, email: &str, password: &str) -> Result<(), String> {
+        self.check_failure(email, password).await.map_err(|failure| failure.message)
     }
 }
 
@@ -243,7 +265,7 @@ impl Default for GmailAppPassword {
 
 #[async_trait]
 impl GmailVerifier for GmailAppPassword {
-    async fn verify(&self, email: &str, password: &str) -> Result<(), String> {
-        self.check(email, password).await
+    async fn verify(&self, email: &str, password: &str) -> Result<(), McpFailure> {
+        self.check_failure(email, password).await
     }
 }

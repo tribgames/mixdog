@@ -553,7 +553,14 @@ impl ApprovalContext for BrowserApprovalContext {
     async fn save_failed(&self, thread: &ThreadId) {
         let Some(directory) = self.late.directory() else { return };
         let Some(session) = mixdog_mcp::mcp_service::SessionToasts::incarnation(&*directory, thread.as_str()) else { return };
-        if let Err(error) = session.toast(mixdog_tools::desktop::browser_approval::SAVE_FAILED_NOTICE, "warn").await {
+        if let Err(error) = session
+            .coded_toast(
+                mixdog_tools::desktop::browser_approval::SAVE_FAILED_NOTICE,
+                "warn",
+                mixdog_core_api::domain::provider::NoticePayload::new("allow-not-saved"),
+            )
+            .await
+        {
             tracing::warn!(%error, "the notice that an always-allow was not saved could not be posted");
         }
     }

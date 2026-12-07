@@ -486,6 +486,38 @@ fn an_effort_the_model_does_not_list_is_lowered_to_the_highest_it_takes() {
 }
 
 #[test]
+fn an_adaptive_model_with_no_effort_omits_output_config_instead_of_rebuilding_high() {
+    // When the core resolver returns high/medium for an adaptive model, the wire carries it.
+    let adaptive_row = json!({ "id": "claude-sonnet-4-6", "reasoningLevels": ["low", "medium", "high"], "customReasoning": true });
+    let resolved_high = mixdog_ai::effort::resolve_route_effort(&mixdog_ai::effort::EffortResolveInput {
+        provider: "anthropic",
+        model: "claude-sonnet-4-6",
+        model_meta: Some(&adaptive_row),
+        ..mixdog_ai::effort::EffortResolveInput::default()
+    });
+    assert_eq!(resolved_high.as_deref(), Some("high"));
+    let (sent, betas) = with_effort(adaptive(&["low", "medium", "high"]), resolved_high.as_deref(), None);
+    assert_eq!(sent["thinking"], json!({ "type": "adaptive" }));
+    assert_eq!(sent["output_config"], json!({ "effort": "high" }));
+    assert!(betas.contains("effort-2025-11-24"));
+
+    // When every advertised level is rejected, the resolver returns None and anthropic/body.rs must
+    // not rebuild `high` from unfiltered caps.
+    let all_rejected = mixdog_ai::effort::RejectionEntry { rejected: vec!["low".into(), "medium".into(), "high".into()], allowed: Vec::new() };
+    let resolved_none = mixdog_ai::effort::resolve_route_effort(&mixdog_ai::effort::EffortResolveInput {
+        provider: "anthropic",
+        model: "claude-sonnet-4-6",
+        model_meta: Some(&adaptive_row),
+        rejected: Some(&all_rejected),
+        ..mixdog_ai::effort::EffortResolveInput::default()
+    });
+    assert_eq!(resolved_none, None);
+    let (omitted, _) = with_effort(adaptive(&["low", "medium", "high"]), resolved_none.as_deref(), None);
+    assert_eq!(omitted["thinking"], json!({ "type": "adaptive" }));
+    assert!(omitted.get("output_config").is_none(), "all-rejected adaptive model must not rebuild high: {omitted}");
+}
+
+#[test]
 fn an_unknown_effort_is_not_sent_but_the_adaptive_thinking_still_is() {
     let (sent, _) = with_effort(adaptive(&["low", "high"]), Some("turbo"), None);
     assert_eq!(sent["thinking"], json!({ "type": "adaptive" }));
@@ -546,6 +578,13 @@ fn max_tokens_follows_the_override_then_the_catalog_then_the_family() {
     assert_eq!(max("claude-opus-4-1", None, RequestOptions::default()), 65536);
     assert_eq!(max("claude-sonnet-4-6", None, RequestOptions::default()), 16384);
     assert_eq!(max("claude-haiku-3", None, RequestOptions::default()), 8192);
+    // `max_output_tokens_at_most` only narrows what Anthropic would already send.
+    assert_eq!(max("claude-sonnet-4-6", Some(manual(64_000)), RequestOptions { max_output_tokens_at_most: Some(45_000), ..RequestOptions::default() }), 45_000);
+    assert_eq!(
+        max("claude-sonnet-4-6", Some(manual(64_000)), RequestOptions { max_output_tokens_at_most: Some(120_000), ..RequestOptions::default() }),
+        64_000
+    );
+    assert_eq!(max("claude-3-5-haiku", Some(manual(8192)), RequestOptions { max_output_tokens_at_most: Some(120_000), ..RequestOptions::default() }), 8192);
 }
 
 #[test]

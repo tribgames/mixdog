@@ -8,10 +8,15 @@ use super::completions;
 use super::run::SteerInput;
 use super::run::SteerMode;
 
+/// Delivery ids for a queued entry: any preserved ids from a durable dispatch intent, else its submission/queue id.
+pub(crate) fn delivery_ids_of(qid: QueuedId, entry: &Value) -> Vec<QueuedId> {
+    super::control::dispatch_delivery_ids(entry).unwrap_or_else(|| vec![submission_of(qid, entry)])
+}
+
 /// A steered entry as the host drain hands it over, alone and unmerged.
 pub(crate) fn steered(qid: QueuedId, entry: &Value) -> SteerInput {
     SteerInput {
-        queued_ids: vec![submission_of(qid, entry)],
+        queued_ids: delivery_ids_of(qid, entry),
         content: entry.get("message").cloned().unwrap_or(Value::Null),
         text: entry.get("text").and_then(Value::as_str).map(str::to_owned),
         mode: SteerMode::Prompt,
@@ -20,6 +25,7 @@ pub(crate) fn steered(qid: QueuedId, entry: &Value) -> SteerInput {
         message_id: entry.get("messageId").and_then(Value::as_str).map(str::to_owned),
         originals_missing: super::staged_originals::lost_in_entry(entry),
         transcript_meta: prompt_meta(entry),
+        redelivery: super::control::is_delivery_uncertain(entry),
     }
 }
 
@@ -34,21 +40,23 @@ pub(crate) fn groups(entries: &[(QueuedId, Value)]) -> Vec<SteerInput> {
         };
         if completions::is_notification(entry) {
             out.push(input(
-                vec![submission_of(id.clone(), entry)],
+                delivery_ids_of(id.clone(), entry),
                 merged,
                 SteerMode::TaskNotification,
                 completions::execution(entry),
                 0,
                 completions::card_meta(meta_of(entry).cloned(), std::slice::from_ref(entry)),
+                false,
             ));
         } else {
             out.push(input(
-                vec![submission_of(id.clone(), entry)],
+                delivery_ids_of(id.clone(), entry),
                 merged,
                 SteerMode::Prompt,
                 None,
                 super::staged_originals::lost_in_entry(entry),
                 prompt_meta(entry),
+                super::control::is_delivery_uncertain(entry),
             ));
         }
     }
@@ -120,7 +128,7 @@ fn submission_of(qid: QueuedId, entry: &Value) -> QueuedId {
 /// an entry that names no submission, keeps its own meta.
 fn prompt_meta(entry: &Value) -> Option<Value> {
     let mut meta = meta_of(entry).cloned();
-    if let Some(submission) = client_submission(entry).filter(|_| super::control::is_editable_entry(entry)) {
+    if let Some(submission) = client_submission(entry).filter(|_| super::control::is_user_prompt_entry(entry)) {
         let fields = meta.get_or_insert_with(|| Value::Object(Default::default())).as_object_mut().expect("an object");
         // The submission the entry was sent with wins over one its `transcriptMeta` already names.
         fields.insert("clientSubmissionId".into(), Value::String(submission.to_owned()));
@@ -170,6 +178,7 @@ fn input(
     execution: Option<Value>,
     originals_missing: u32,
     transcript_meta: Option<Value>,
+    redelivery: bool,
 ) -> SteerInput {
     SteerInput {
         queued_ids,
@@ -181,6 +190,7 @@ fn input(
         message_id: None,
         originals_missing,
         transcript_meta,
+        redelivery,
     }
 }
 

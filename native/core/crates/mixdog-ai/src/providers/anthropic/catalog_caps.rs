@@ -171,6 +171,31 @@ impl CatalogCaps {
         levels
     }
 
+    /// Authoritative adaptive effort levels for an Anthropic route (including explicit `max` when
+    /// supported); empty for any model without adaptive effort (manual-thinking Claude 3.7 /
+    /// Sonnet 4/4.5 / Opus 4.1/4.5 / Haiku).
+    pub fn route_effort_levels(&self, model: &str) -> Vec<String> {
+        match self.caps(model) {
+            Some(caps) if caps.supports_effort() && caps.adaptive_thinking => caps.effort_levels,
+            _ => Vec::new(),
+        }
+    }
+
+    /// Authoritative Anthropic effort metadata row for [`crate::effort::resolve_route_effort`]
+    /// and [`crate::effort::effort_options_for`].
+    pub fn route_effort_row(&self, model: &str) -> Value {
+        let caps = self.caps(model);
+        let levels = match &caps {
+            Some(c) if c.supports_effort() && c.adaptive_thinking => c.effort_levels.clone(),
+            _ => Vec::new(),
+        };
+        let mut row = crate::effort::anthropic_ladder_row(model, levels);
+        if caps.as_ref().is_some_and(|c| c.manual_thinking) {
+            row["manualThinking"] = Value::Bool(true);
+        }
+        row
+    }
+
     /// `anthropicEffortLevelsFor(model).length === 0`: the fact the cache warmer reads of a
     /// request (`WarmRequest::effort_levels_empty`).
     pub fn effort_levels_empty(&self, model: &str) -> bool {

@@ -124,6 +124,7 @@ const SECTIONS: &[(&str, Section)] = &[
     ("thread/shellJobs/updated", Section::Field { key: "shellJobs", field: "shellJobs" }),
     ("thread/workspace/updated", Section::Field { key: "workspace", field: "workspace" }),
     ("thread/promptRestore", Section::Field { key: "promptRestore", field: "promptRestore" }),
+    ("thread/pendingUndo/updated", Section::Field { key: "pendingUndo", field: "pendingUndo" }),
     ("thread/providerAccount/changed", Section::Field { key: "providerAccountChange", field: "providerAccountChange" }),
     ("thread/remote/updated", Section::Field { key: "remoteEnabled", field: "remoteEnabled" }),
     // The setup tool's desktop request (`{ id, at }`, Node's session store `setupUiRequest`), held by the thread until a window
@@ -826,5 +827,30 @@ mod tests {
         assert_eq!(state["transcript"][0]["name"], "__aggregate__");
         state = reducer.apply(&state, &note("thread/historyReset", json!({})));
         assert_eq!((state["liveRows"].clone(), state["transcript"].clone()), (json!([]), json!([])));
+    }
+
+    #[test]
+    fn pending_undo_flows_through_snapshot_and_updates() {
+        let reducer = SessionReducer;
+        let pending = json!({
+            "opId": "op-undo-1",
+            "position": "42",
+            "mode": "conversationAndFiles",
+            "phase": "installing",
+            "startedAt": 100
+        });
+        let mut state = reducer.initial(&snapshot(json!({ "pendingUndo": pending }), false));
+        assert_eq!(fields(&state)["pendingUndo"], pending);
+        let needs_attention = json!({
+            "opId": "op-undo-1",
+            "position": "42",
+            "mode": "conversationAndFiles",
+            "phase": "needsAttention",
+            "receipt": { "outcome": { "kind": "needsAttention", "paths": ["a.rs"], "jobIds": [] }, "removedTurns": 1, "removedMessages": 2 }
+        });
+        state = reducer.apply(&state, &note("thread/pendingUndo/updated", json!({ "threadId": "t", "value": needs_attention })));
+        assert_eq!(fields(&state)["pendingUndo"], needs_attention);
+        state = reducer.apply(&state, &note("thread/pendingUndo/updated", json!({ "threadId": "t", "value": null })));
+        assert!(fields(&state).get("pendingUndo").is_none());
     }
 }

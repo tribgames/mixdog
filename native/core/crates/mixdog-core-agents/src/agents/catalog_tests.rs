@@ -20,13 +20,13 @@ use mixdog_core_config::config::ConfigLanes;
 /// and whether a routine of hers exists (or the answer that could not be read).
 struct Facts {
     greeted: Vec<&'static str>,
-    chatted: bool,
+    chatted: Result<bool, String>,
     owns: Result<bool, String>,
 }
 
 impl Default for Facts {
     fn default() -> Self {
-        Self { greeted: Vec::new(), chatted: false, owns: Ok(false) }
+        Self { greeted: Vec::new(), chatted: Ok(false), owns: Ok(false) }
     }
 }
 
@@ -35,8 +35,8 @@ impl AgentEvidence for Facts {
     async fn home_greeted(&self, agent_id: &str) -> bool {
         self.greeted.contains(&agent_id)
     }
-    async fn home_chatted(&self, _: &str) -> bool {
-        self.chatted
+    async fn home_chatted(&self, _: &str) -> Result<bool, String> {
+        self.chatted.clone()
     }
     async fn mixy_owns_routines(&self) -> Result<bool, String> {
         self.owns.clone()
@@ -187,7 +187,7 @@ async fn mixys_home_route_is_her_own_complete_route_else_mains() {
 
 #[tokio::test]
 async fn mixys_status_reads_her_identity_folder_and_the_old_created_flag_after_the_split() {
-    let (dir, agents) = world(json!({}), Facts { chatted: true, ..Facts::default() }).await;
+    let (dir, agents) = world(json!({}), Facts { chatted: Ok(true), ..Facts::default() }).await;
     let data = dir.path().join("data");
     let blank = agents.lead_status().await.unwrap();
     assert_eq!((blank.created, blank.name.as_str(), blank.avatar.clone(), blank.home_chatted), (None, "", Value::Null, true));
@@ -220,21 +220,30 @@ async fn mixy_exists_when_not_declined_and_named_or_written_to_or_running_a_rout
         (r#"{}"#, false, Ok(false), false),
     ];
     for (manifest, chatted, owns, expected) in cases {
-        let (dir, agents) = world(json!({}), Facts { chatted, owns, ..Facts::default() }).await;
+        let (dir, agents) = world(json!({}), Facts { chatted: Ok(chatted), owns, ..Facts::default() }).await;
         put(&dir.path().join("data"), "agents/lead/agent.json", manifest);
         assert_eq!(agents.mixy_exists().await.unwrap(), expected, "{manifest} chatted={chatted}");
         let catalog: &dyn AgentCatalog = &agents;
-        assert_eq!(catalog.mixy_created().await, expected);
+        assert_eq!(catalog.mixy_created().await.unwrap(), expected);
     }
 }
 
 #[tokio::test]
-async fn when_the_routines_cannot_be_read_mixy_is_an_error_and_the_rooms_see_no_mixy() {
+async fn when_the_routines_cannot_be_read_mixy_is_an_error_for_rooms_too() {
     let (_dir, agents) = world(json!({}), Facts { owns: Err("store unreadable".into()), ..Facts::default() }).await;
     let error = agents.mixy_exists().await.unwrap_err();
     assert_eq!(error.to_string(), "store unreadable");
     let catalog: &dyn AgentCatalog = &agents;
-    assert!(!catalog.mixy_created().await);
+    assert!(matches!(catalog.mixy_created().await, Err(mixdog_core_rooms::rooms::RoomError::Port(ref msg)) if msg == "store unreadable"));
+}
+
+#[tokio::test]
+async fn when_home_chat_cannot_be_read_mixy_is_an_error_for_rooms_too() {
+    let (_dir, agents) = world(json!({}), Facts { chatted: Err("home unreadable".into()), ..Facts::default() }).await;
+    let error = agents.mixy_exists().await.unwrap_err();
+    assert_eq!(error.to_string(), "home unreadable");
+    let catalog: &dyn AgentCatalog = &agents;
+    assert!(matches!(catalog.mixy_created().await, Err(mixdog_core_rooms::rooms::RoomError::Port(ref msg)) if msg == "home unreadable"));
 }
 
 #[tokio::test]

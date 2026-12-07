@@ -1,4 +1,4 @@
-//! The Auto-clear panel (`maintenance-pickers/auto-clear-picker.mjs`): the on/off toggle with its lead-cache TTL note, and the
+//! The Auto-clear panel (`maintenance-pickers/auto-clear-picker.mjs`): the on/off toggle, and the
 //! Advanced list of provider default idle windows edited as text.
 
 use mixdog_tui_style::Key;
@@ -13,8 +13,6 @@ use super::{PickerController, duration_text, open_panel, report};
 use crate::slash::host::{Opener, PromptSurface, TextPrompt, Tone};
 use crate::slash::notices::{first_truthy_text, truthy, value_text};
 
-// The lead messages cache TTL follows autoClear: off or an idle window of an hour or more (including unlimited) keeps the 1h
-// cache, a shorter idle window the 5m one.
 const HOUR_MS: f64 = 60.0 * 60.0 * 1000.0;
 /// Typed (and shown) for "never auto-clear"; the runtime stores it as 0.
 const UNLIMITED_INPUT: &str = "unlimited";
@@ -132,7 +130,6 @@ impl AutoClearPicker {
         let enabled = member(&current, "enabled") != &Value::Bool(false);
         let idle_ms = if truthy(member(&current, "idleMs")) { mixdog_js::to_number(member(&current, "idleMs")) } else { HOUR_MS };
         let unlimited = member(&current, "unlimited") == &Value::Bool(true);
-        let cache_ttl = if !enabled || idle_ms >= HOUR_MS { "1h" } else { "5m" };
         let provider = first_truthy_text(&current, &["provider"]).unwrap_or_else(|| "default".to_owned());
         let source = if truthy(member(&current, "providerCustom")) {
             format!("{} override", text_of(member(&current, "provider")))
@@ -145,13 +142,13 @@ impl AutoClearPicker {
         let clear_text = if unlimited { format!("Never clear idle sessions ({source})") } else { format!("Clear idle sessions after {idle} ({source})") };
         let mut toggle = PickerItem::new("toggle", "Auto-clear");
         toggle.meta = if enabled { "On" } else { "Off" }.to_owned();
-        toggle.description = if enabled { format!("{clear_text} \u{b7} lead cache TTL {cache_ttl}.") } else { "Idle auto-clear disabled.".to_owned() };
+        toggle.description = if enabled { format!("{clear_text}.") } else { "Idle auto-clear disabled.".to_owned() };
         let mut advanced = PickerItem::new("advanced", "Advanced");
         advanced.description = "Edit provider-paired default idle windows as text.".to_owned();
         let window = if enabled && !unlimited { format!("{idle} ({source})") } else { "never".to_owned() };
         let panel = Panel {
             title: "Auto-clear".to_owned(),
-            description: format!("Clear idle context after {window} \u{b7} lead cache TTL {cache_ttl}."),
+            description: format!("Clear idle context after {window}."),
             help: Some("\u{2191}/\u{2193} Select \u{b7} \u{2190}/\u{2192} Toggle On/Off \u{b7} Enter Open/Toggle \u{b7} Esc Close".to_owned()),
             index_mode: Some(IndexMode::Always),
             label_width: Some(10),

@@ -257,7 +257,7 @@ pub fn resolve(profiles: &[ShellProfile], id: &str) -> Option<SpawnProfile> {
     let wanted = mixdog_js::js_trim(id);
     let default = default_profile_id(profiles, cfg!(windows), &env_var("SHELL").unwrap_or_default());
     let found = (!wanted.is_empty()).then(|| profiles.iter().find(|p| p.id == wanted)).flatten().or_else(|| profiles.iter().find(|p| p.id == default))?;
-    Some(SpawnProfile { path: found.path.clone(), args: found.args.clone(), env: found.env.clone() })
+    Some(SpawnProfile { id: Some(found.id.clone()), path: found.path.clone(), args: found.args.clone(), env: found.env.clone() })
 }
 
 #[cfg(test)]

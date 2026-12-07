@@ -210,6 +210,128 @@ pub fn takeover_outcome(resolution: &ApprovalResolution, page_url: &str) -> Stri
     }
 }
 
+/// Whether `tab` is a `p14`-style page ID (case-insensitive).
+fn is_page_id_ref(tab: &str) -> bool {
+    let mut chars = tab.chars();
+    matches!(chars.next(), Some('p' | 'P')) && !chars.as_str().is_empty() && chars.all(|c| c.is_ascii_digit())
+}
+
+/// Parses a 1-based visible position (`v1`, `V01`, ...), matching `tabs-target.ts`.
+fn parse_visible_position(tab: &str) -> Option<usize> {
+    let digits = tab.strip_prefix('v').or_else(|| tab.strip_prefix('V'))?;
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let pos: usize = digits.parse().ok()?;
+    (pos > 0).then_some(pos)
+}
+
+enum ParsedTabKind<'a> {
+    Visible(usize),
+    Named(&'a str),
+}
+
+struct ParsedTabLine<'a> {
+    page_id: String,
+    kind: ParsedTabKind<'a>,
+}
+
+/// Whether `after_close` starts with the exact `list_tabs` named-tab kind suffix:
+/// ` (background): ` or ` (popup from p<digits>): `.
+fn is_named_kind_suffix(after_close: &str) -> bool {
+    if after_close.starts_with(" (background): ") {
+        return true;
+    }
+    if let Some(rest) = after_close.strip_prefix(" (popup from ")
+        && let Some((opener, _)) = rest.split_once("): ")
+    {
+        return is_page_id_ref(opener);
+    }
+    false
+}
+
+/// Parses one `- p1 [v1]…` or `- p14 ["name"] (background): …` line from `list_tabs` output.
+fn parse_tab_list_line(line: &str) -> Option<ParsedTabLine<'_>> {
+    let rest = line.strip_prefix("- ")?;
+    let (page_id, after) = rest.split_once(' ')?;
+    if !is_page_id_ref(page_id) {
+        return None;
+    }
+    let page_id = page_id.to_ascii_lowercase();
+    if let Some(vis) = after.strip_prefix("[v") {
+        let (digits, tail) = vis.split_once(']')?;
+        if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        if !tail.starts_with(": ") && !tail.starts_with(" (active): ") {
+            return None;
+        }
+        let pos: usize = digits.parse().ok()?;
+        return (pos > 0).then_some(ParsedTabLine { page_id, kind: ParsedTabKind::Visible(pos) });
+    }
+    if let Some(body) = after.strip_prefix("[\"") {
+        let mut search_from = 0;
+        while let Some(rel) = body[search_from..].find("\"]") {
+            let idx = search_from + rel;
+            if is_named_kind_suffix(&body[idx + 2..]) {
+                return Some(ParsedTabLine { page_id, kind: ParsedTabKind::Named(&body[..idx]) });
+            }
+            search_from = idx + 2;
+        }
+    }
+    None
+}
+
+/// Resolves a `handoff_user` tab reference (`p14`/`P14`, `v1`/`V01`, or a background tab name) to
+/// its canonical lowercase `p<digits>` page ID by matching parsed `list_tabs` fields exactly.
+fn resolve_takeover_tab_from_list(list_text: &str, tab: &str) -> Option<String> {
+    let tab = tab.trim();
+    if tab.is_empty() {
+        return None;
+    }
+    let wanted_page = is_page_id_ref(tab).then(|| tab.to_ascii_lowercase());
+    let wanted_visible = parse_visible_position(tab);
+    for line in list_text.lines() {
+        let Some(entry) = parse_tab_list_line(line) else { continue };
+        if let Some(wanted) = &wanted_page {
+            if entry.page_id == *wanted {
+                return Some(entry.page_id);
+            }
+        } else if let Some(pos) = wanted_visible {
+            if matches!(entry.kind, ParsedTabKind::Visible(p) if p == pos) {
+                return Some(entry.page_id);
+            }
+        } else if matches!(entry.kind, ParsedTabKind::Named(name) if name == tab) {
+            return Some(entry.page_id);
+        }
+    }
+    None
+}
+
+/// Copies optional page-card metadata (`url`, `pageTitle`, `favicon`, `snapshot`)
+/// returned by the desktop host onto a `secret` or `takeover` payload without failing
+/// or overwriting fields already set.
+fn copy_page_card_fields(src: &Value, dst: &mut serde_json::Map<String, Value>, include_url: bool) {
+    let Some(obj) = src.as_object() else { return };
+    if include_url && !dst.contains_key("url") {
+        if let Some(url) = obj.get("url").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+            dst.insert("url".to_owned(), json!(url));
+        }
+    }
+    for key in ["pageTitle", "favicon"] {
+        if !dst.contains_key(key) {
+            if let Some(val) = obj.get(key).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+                dst.insert(key.to_owned(), json!(val));
+            }
+        }
+    }
+    if !dst.contains_key("snapshot") {
+        if let Some(snapshot) = obj.get("snapshot").filter(|v| v.is_object()) {
+            dst.insert("snapshot".to_owned(), snapshot.clone());
+        }
+    }
+}
+
 /// The takeover card's request: it expires after [`TAKEOVER_EXPIRY`], resolved `timedOut`, which
 /// [`takeover_outcome`] answers as `expired`.
 fn takeover_ask(call_id: Option<mixdog_protocol::ToolCallId>, takeover: Value) -> ApprovalAsk {
@@ -296,6 +418,9 @@ impl HandoffUserTool {
         if let Some(length) = facts.as_ref().and_then(|f| f.get("length")).filter(|l| l.as_u64().is_some_and(|n| n > 0)) {
             bound["length"] = length.clone();
         }
+        if let (Some(src), Some(dst)) = (facts.as_ref(), bound.as_object_mut()) {
+            copy_page_card_fields(src, dst, false);
+        }
         Ok(bound)
     }
 
@@ -365,17 +490,24 @@ impl HandoffUserTool {
             base
         };
         let fill_id = h.login.as_ref().map(|_| (self.ids)()).unwrap_or_default();
-        let accounts = match &h.login {
-            Some(login) => self
-                .page(thread, "login_accounts", tab_input(json!({"url": login.url, "request_id": fill_id})), &ctx.cancel)
-                .await
-                .and_then(|v| v.get("accounts").cloned())
-                .filter(|a| a.as_array().is_some_and(|a| !a.is_empty())),
+        let login_reply = match &h.login {
+            Some(login) => self.page(thread, "login_accounts", tab_input(json!({"url": login.url, "request_id": fill_id})), &ctx.cancel).await,
             None => None,
+        };
+        let accounts = login_reply.as_ref().and_then(|v| v.get("accounts").cloned()).filter(|a| a.as_array().is_some_and(|a| !a.is_empty()));
+        let card_tab = if h.surface == "browser" && !h.identity.tab.is_empty() {
+            match self.page(thread, "list_tabs", json!({}), &ctx.cancel).await.and_then(|v| v.get("text").and_then(Value::as_str).map(str::to_owned)) {
+                Some(list_text) => resolve_takeover_tab_from_list(&list_text, &h.identity.tab)
+                    .ok_or_else(|| invalid("handoff", format!("browser tab \"{}\" is not open; call list_tabs", h.identity.tab)))?,
+                // The card names a tab only when the browser confirmed it; its Open then shows the browser as it is.
+                None => String::new(),
+            }
+        } else {
+            h.identity.tab.clone()
         };
         let mut takeover = json!({"surface": h.surface, "instructions": h.instructions, "target": h.target});
         if let Some(map) = takeover.as_object_mut() {
-            for (key, value) in [("tab", &h.identity.tab), ("windowId", &h.identity.window_id), ("app", &h.identity.app)] {
+            for (key, value) in [("tab", &card_tab), ("windowId", &h.identity.window_id), ("app", &h.identity.app)] {
                 if !value.is_empty() {
                     map.insert(key.to_owned(), json!(value));
                 }
@@ -387,6 +519,23 @@ impl HandoffUserTool {
             if let Some(accounts) = accounts {
                 map.insert("accounts".into(), accounts);
                 map.insert("fillId".into(), json!(fill_id));
+            }
+            if let Some(reply) = login_reply.as_ref() {
+                copy_page_card_fields(reply, map, false);
+            }
+            if h.surface == "browser" && !map.contains_key("snapshot") {
+                let mut req = json!({});
+                if !card_tab.is_empty() {
+                    req["tab"] = json!(card_tab);
+                } else if !h.identity.tab.is_empty() {
+                    req["tab"] = json!(h.identity.tab);
+                }
+                if let Some(login) = &h.login {
+                    req["url"] = json!(login.url);
+                }
+                if let Some(page_card) = self.page(thread, "page_card", req, &ctx.cancel).await {
+                    copy_page_card_fields(&page_card, map, h.login.is_none());
+                }
             }
         }
         let resolution = ctx.approvals.request(takeover_ask(Some(ctx.call_id.clone()), takeover)).await;
@@ -640,11 +789,153 @@ mod tests {
     }
 
     #[test]
+    fn resolve_takeover_tab_resolves_names_visible_positions_zero_padding_and_checks_existence() {
+        let list = "Tabs:\n- p1 [v1] (active): Home — https://example.com/\n- p14 [\"qiita\"] (background): Qiita Sign Up — https://qiita.com/signup";
+        assert_eq!(resolve_takeover_tab_from_list(list, "qiita").as_deref(), Some("p14"));
+        assert_eq!(resolve_takeover_tab_from_list(list, "v1").as_deref(), Some("p1"));
+        assert_eq!(resolve_takeover_tab_from_list(list, "V1").as_deref(), Some("p1"));
+        assert_eq!(resolve_takeover_tab_from_list(list, "V01").as_deref(), Some("p1"));
+        assert_eq!(resolve_takeover_tab_from_list(list, "v001").as_deref(), Some("p1"));
+        assert_eq!(resolve_takeover_tab_from_list(list, "v0"), None);
+        assert_eq!(resolve_takeover_tab_from_list(list, "P14").as_deref(), Some("p14"));
+        assert_eq!(resolve_takeover_tab_from_list(list, "p999"), None);
+        assert_eq!(resolve_takeover_tab_from_list(list, "missing"), None);
+    }
+
+    #[test]
+    fn resolve_takeover_tab_matches_parsed_fields_not_prefixes() {
+        let with_tricky_only = "Tabs:\n- p14 [\"foo\"] bar\"] (background): Title — https://example.com/";
+        assert_eq!(resolve_takeover_tab_from_list(with_tricky_only, "foo"), None);
+        assert_eq!(resolve_takeover_tab_from_list(with_tricky_only, "foo\"] bar").as_deref(), Some("p14"));
+
+        let with_both =
+            "Tabs:\n- p14 [\"foo\"] bar\"] (background): Title — https://example.com/\n- p15 [\"foo\"] (popup from p1): Popup — https://example.com/pop";
+        assert_eq!(resolve_takeover_tab_from_list(with_both, "foo").as_deref(), Some("p15"));
+        assert_eq!(resolve_takeover_tab_from_list(with_both, "foo\"] bar").as_deref(), Some("p14"));
+    }
+
+    #[tokio::test]
+    async fn a_browser_takeover_resolves_a_named_tab_to_its_page_id() {
+        let args = json!({"handoff": {"kind": "takeover", "surface": "browser", "instructions": "complete reCAPTCHA", "tab": "qiita"}});
+        let list = "Tabs:\n- p1 [v1] (active): Home — https://example.com/\n- p14 [\"qiita\"] (background): Qiita — https://qiita.com/signup";
+        let page = [("list_tabs", json!({"text": list})), ("page_url", json!({"url": "https://qiita.com/home"}))];
+        let run = handoff(args, &page, "", "", vec![decision(true, None, Some(HumanGateResponse::Done))]).await;
+        assert_eq!(run.asks[0].payload["takeover"]["tab"], "p14");
+        assert_eq!(run.answer, "User pressed Done; page now at https://qiita.com/home");
+    }
+
+    #[tokio::test]
+    async fn a_browser_takeover_rejects_a_well_formed_page_id_missing_from_list_tabs() {
+        let args = json!({"handoff": {"kind": "takeover", "surface": "browser", "instructions": "complete reCAPTCHA", "tab": "p999"}});
+        let list = "Tabs:\n- p1 [v1] (active): Home — https://example.com/\n- p14 [\"qiita\"] (background): Qiita — https://qiita.com/signup";
+        let gate = Arc::new(mixdog_core_api::domain::mock::MockApprovalGate::default());
+        let env = Arc::new(Desk { bind: "", input: "", recorded: Default::default() });
+        let page = [("list_tabs", json!({"text": list}))];
+        let tool = HandoffUserTool::new(Arc::new(Present), Arc::new(Page(page.into_iter().collect())), env, Arc::new(|| "req_1".to_owned()));
+        let ctx = ToolContext { approvals: gate.clone(), ..crate::orch::tests::ctx() };
+        let err = tool.call(&ctx, args).await.expect_err("nonexistent p999 must be rejected");
+        assert!(err.message_for_model.contains("p999"), "unexpected error: {}", err.message_for_model);
+        assert!(gate.asks.lock().unwrap().is_empty(), "must not send a card for a nonexistent tab");
+    }
+
+    #[tokio::test]
+    async fn a_browser_takeover_names_no_tab_when_the_tab_list_cannot_be_read() {
+        for tab in ["qiita", "P999"] {
+            let args = json!({"handoff": {"kind": "takeover", "surface": "browser", "instructions": "complete reCAPTCHA", "tab": tab}});
+            let run = handoff(args, &[], "", "", vec![decision(true, None, Some(HumanGateResponse::Done))]).await;
+            assert!(run.asks[0].payload["takeover"].get("tab").is_none(), "an unconfirmed tab {tab} reached the card");
+        }
+    }
+
+    #[test]
     fn validation_wordings_and_defaults() {
         assert_eq!(validate(&json!({})).unwrap_err(), "handoff_user needs a handoff");
         assert_eq!(validate(&json!({"handoff":{"kind":"takeover","surface":"browser"}})).unwrap_err(), "handoff_user takeover needs instructions");
         let h = validate(&json!({"handoff":{"kind":"takeover","surface":"browser","instructions":"do it on shop.example.com","tab":"p1"}})).unwrap();
         assert_eq!((h.need.as_str(), h.identity.tab.as_str()), ("action", "p1"));
         assert_eq!(handoff_site(&h), "shop.example.com");
+    }
+
+    #[tokio::test]
+    async fn secret_login_and_takeover_forward_page_card_metadata_and_snapshot() {
+        let snap = json!({
+            "dataUrl": "data:image/jpeg;base64,/9j/4AAQ",
+            "width": 640,
+            "height": 360,
+            "targetBox": { "x": 100, "y": 80, "width": 200, "height": 40 }
+        });
+        let favicon = "data:image/png;base64,iVBORw0KGgo=";
+
+        // 1. Secret sign-in forwards pageTitle, favicon, and snapshot from secret_bind.
+        let secret_page = [
+            (
+                "secret_bind",
+                json!({
+                    "origin": "https://auth.example.com",
+                    "form": "login",
+                    "pageTitle": "Sign in — Example",
+                    "favicon": favicon,
+                    "snapshot": snap
+                }),
+            ),
+            ("secret_input", json!({"text": "entered"})),
+        ];
+        let secret_run = handoff(secret_args("browser"), &secret_page, "", "", vec![decision(true, None, Some(HumanGateResponse::ProvideSecret))]).await;
+        assert_eq!(secret_run.asks[0].payload["secret"]["pageTitle"], json!("Sign in — Example"));
+        assert_eq!(secret_run.asks[0].payload["secret"]["favicon"], json!(favicon));
+        assert_eq!(secret_run.asks[0].payload["secret"]["snapshot"], snap);
+
+        // 2. Login takeover forwards metadata + snapshot from login_accounts (or falls back to page_card).
+        let login_args = json!({
+            "handoff": {
+                "kind": "takeover",
+                "surface": "browser",
+                "purpose": "login",
+                "url": "https://auth.example.com/login",
+                "instructions": "Sign in to continue"
+            }
+        });
+        let login_page = [
+            (
+                "login_accounts",
+                json!({
+                    "accounts": [{ "id": "acc1", "label": "alice@example.com" }],
+                    "pageTitle": "Account Login",
+                    "favicon": favicon,
+                    "snapshot": snap
+                }),
+            ),
+            ("page_url", json!({"url": "https://auth.example.com/dashboard"})),
+        ];
+        let login_run = handoff(login_args, &login_page, "", "", vec![decision(true, None, Some(HumanGateResponse::Done))]).await;
+        assert_eq!(login_run.asks[0].payload["takeover"]["pageTitle"], json!("Account Login"));
+        assert_eq!(login_run.asks[0].payload["takeover"]["favicon"], json!(favicon));
+        assert_eq!(login_run.asks[0].payload["takeover"]["snapshot"], snap);
+
+        // 3. Generic browser hand-off fetches url, pageTitle, favicon, snapshot via page_card.
+        let takeover_args = json!({
+            "handoff": {
+                "kind": "takeover",
+                "surface": "browser",
+                "instructions": "Complete captcha"
+            }
+        });
+        let takeover_page = [
+            (
+                "page_card",
+                json!({
+                    "url": "https://shop.example.com/verify",
+                    "pageTitle": "Verify Human",
+                    "favicon": favicon,
+                    "snapshot": snap
+                }),
+            ),
+            ("page_url", json!({"url": "https://shop.example.com/done"})),
+        ];
+        let takeover_run = handoff(takeover_args, &takeover_page, "", "", vec![decision(true, None, Some(HumanGateResponse::Done))]).await;
+        assert_eq!(takeover_run.asks[0].payload["takeover"]["url"], json!("https://shop.example.com/verify"));
+        assert_eq!(takeover_run.asks[0].payload["takeover"]["pageTitle"], json!("Verify Human"));
+        assert_eq!(takeover_run.asks[0].payload["takeover"]["favicon"], json!(favicon));
+        assert_eq!(takeover_run.asks[0].payload["takeover"]["snapshot"], snap);
     }
 }

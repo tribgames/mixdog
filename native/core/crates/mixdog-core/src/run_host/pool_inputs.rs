@@ -117,9 +117,11 @@ pub struct DirectoryPoolLive {
     tokens: Arc<GroupUsageTokens>,
     /// `process.env` (`STALL_TIMEOUT_S`).
     env: Arc<EnvironmentLookup>,
+    board: mixdog_agent::agent_tool::board::JobBoard,
 }
 
 impl DirectoryPoolLive {
+    #[allow(clippy::too_many_arguments, reason = "Direct runtime dependencies for agent pool projection.")]
     pub fn new(
         directory: Arc<SessionDirectory>,
         liveness: Arc<RuntimeLiveness>,
@@ -128,8 +130,9 @@ impl DirectoryPoolLive {
         shells: Arc<dyn AwaitedShells>,
         tokens: Arc<GroupUsageTokens>,
         env: Arc<EnvironmentLookup>,
+        board: mixdog_agent::agent_tool::board::JobBoard,
     ) -> Self {
-        Self { directory, liveness, jobs, clock, shells, tokens, env }
+        Self { directory, liveness, jobs, clock, shells, tokens, env, board }
     }
 }
 
@@ -193,5 +196,13 @@ impl PoolLive for DirectoryPoolLive {
         let hidden = agent.filter(|name| !name.is_empty()).and_then(hidden_agent);
         let kind = AgentKind { name: agent, hidden: hidden.is_some(), stall_cap_idle_seconds: agent.and_then(hidden_agent_stall_cap_idle_seconds) };
         stall_warn_ms(kind, &*self.env) as f64
+    }
+
+    fn delivered(&self, session_id: &str, task_id: Option<&str>) -> bool {
+        self.board.session_delivered(session_id, task_id)
+    }
+
+    fn undeliverable(&self, session_id: &str, task_id: Option<&str>) -> bool {
+        self.board.session_undeliverable(session_id, task_id)
     }
 }

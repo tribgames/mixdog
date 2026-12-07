@@ -278,6 +278,14 @@ pub fn launch_for(base: &Env) -> Launch {
     Launch { program: layout.command, env: changed }
 }
 
+/// A git child of this process, started as [launch_for] says: the real binary, without the launcher's extra process.
+pub fn std_command() -> std::process::Command {
+    let launch = launch_for(&process_env());
+    let mut command = std::process::Command::new(launch.program);
+    command.envs(launch.env);
+    command
+}
+
 /// [launch_for] when this PATH was resolved before: no file system is touched then, so a caller may take it without leaving its turn.
 pub fn launch_if_resolved(base: &Env) -> Option<Launch> {
     let path = env_value(base, "PATH").unwrap_or_default();

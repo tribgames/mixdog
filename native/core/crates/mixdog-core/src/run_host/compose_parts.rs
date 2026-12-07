@@ -420,6 +420,13 @@ impl ThreadHeaders for LateHeaders {
         let Some(directory) = self.0.directory() else { return Ok(None) };
         directory.try_stored_header(thread).await
     }
+
+    async fn adopt_mcp_scope(&self, thread: &ThreadId, expected: Option<&str>, scope: &str) -> Result<Option<String>, mixdog_core_api::CoreError> {
+        let Some(directory) = self.0.directory() else {
+            return Err(mixdog_core_base::support::failed("mcp", "the session directory is not ready"));
+        };
+        directory.adopt_mcp_scope(thread, expected, scope).await
+    }
 }
 
 /// `ApprovalSurfaces` over the late directory, for the held-request home, which is built before the

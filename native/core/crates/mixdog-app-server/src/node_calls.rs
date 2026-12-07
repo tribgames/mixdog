@@ -3,7 +3,7 @@
 //! each its own method. These are the methods the protocol table documents as "Today's session configure action" / "session read
 //! action" (`mixdog-app-protocol/src/methods.rs`), and the
 //! methods Node reached through an action the table names differently.
-const CONFIGURE_ACTIONS: [&str; 167] = [
+const CONFIGURE_ACTIONS: [&str; 169] = [
     "thread/rememberPromptHistory",
     "thread/restoreNewerTranscript",
     "thread/restoreOlderTranscript",
@@ -152,6 +152,8 @@ const CONFIGURE_ACTIONS: [&str; 167] = [
     "localProvider/registerHuggingFaceModel",
     "localProvider/startLocalProviderModelMaintenance",
     "localProvider/deleteLocalProviderModel",
+    "localProvider/installLocalProviderRuntimeUpdate",
+    "localProvider/revertLocalProviderRuntime",
     "update/checkForUpdate",
     "update/runUpdateNow",
     "voice/toggleVoice",
@@ -173,7 +175,7 @@ const CONFIGURE_ACTIONS: [&str; 167] = [
     "diagnostics/runDoctor",
 ];
 
-const READ_ACTIONS: [&str; 88] = [
+const READ_ACTIONS: [&str; 89] = [
     "config/getSettingsSnapshot",
     "thread/contextStatus",
     "thread/getSessionUsage",
@@ -250,6 +252,7 @@ const READ_ACTIONS: [&str; 88] = [
     "localProvider/searchLocalProviderModels",
     "localProvider/inspectHuggingFaceModel",
     "localProvider/getLocalProviderModelDetails",
+    "localProvider/checkLocalProviderRuntimeUpdate",
     "usage/getUsageDashboard",
     "usage/getUsageStats",
     "usage/getUsageRequests",
@@ -268,7 +271,7 @@ const READ_ACTIONS: [&str; 88] = [
 /// `inheritFrom`, `continueSessionInModel`, `scheduleQuotaResume`, `cancelQuotaResume`, `renameSessionTitle`, `restoreQueued`,
 /// `rewindToItem`, `setRoute`/`setFast`, `stopShellJob`/`stopShellJobs`/`releaseShellJob`, and the read `session.read` carries for
 /// `attachmentHistory` and `messageStart`, `getTurnReviewDiff` and `getProviderSetup`.
-const NAMED_DIFFERENTLY: [&str; 22] = [
+const NAMED_DIFFERENTLY: [&str; 26] = [
     "thread/attachment/list",
     "thread/modelMessages/list",
     "thread/clear",
@@ -277,6 +280,9 @@ const NAMED_DIFFERENTLY: [&str; 22] = [
     "thread/fork",
     "thread/continueInModel",
     "thread/rewind",
+    "thread/undo/preview",
+    "thread/undo",
+    "thread/undo/abandon",
     "thread/name/set",
     "thread/queue/delete",
     "thread/goal/set",
@@ -287,6 +293,7 @@ const NAMED_DIFFERENTLY: [&str; 22] = [
     "thread/backgroundTerminals/terminate",
     "thread/backgroundTerminals/release",
     "thread/backgroundTerminals/clean",
+    "thread/backgroundTerminals/output",
     "route/set",
     "fast/set",
     "review/diff/get",

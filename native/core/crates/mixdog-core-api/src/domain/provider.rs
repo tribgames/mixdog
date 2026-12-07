@@ -13,6 +13,8 @@ use std::time::SystemTime;
 
 use async_trait::async_trait;
 use mixdog_protocol::JsonValue;
+use serde::Deserialize;
+use serde::Serialize;
 
 use super::keepalive::KeepaliveSchedule;
 use super::keepalive::TransportKind;
@@ -1338,6 +1340,22 @@ impl SendIdentity {
         }
     }
 
+    /// Raises a coded transcript notice once for the whole send: a later attempt with the same fallback text raises nothing.
+    pub fn raise_coded_notice_once(&self, message: String, warn: bool, notice: NoticePayload) {
+        if self.noticed.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(message.clone()) {
+            let mut payload = serde_json::json!({
+                "tone": if warn { "warn" } else { "info" },
+                "message": message,
+                "code": notice.code,
+                "params": notice.params,
+            });
+            if let Some(detail) = notice.detail {
+                payload["detail"] = serde_json::Value::String(detail);
+            }
+            self.raise_stage_with("notice", payload);
+        }
+    }
+
     /// Raises `requesting` for a provider that raises it once before its whole retry ladder (Node raises it outside
     /// `withRetry`): the send's first attempt raises it, a retry does not; a re-issue ([`Self::reissue`]) raises it again.
     pub fn raise_requesting_once(&self) {
@@ -1464,6 +1482,9 @@ pub struct RequestOptions {
     pub model_max_output_tokens: Option<u32>,
     /// One-shot recovery override.
     pub max_output_tokens_override: Option<u32>,
+    /// Upper bound that only narrows an output limit the provider would already send
+    /// (never raises it and never causes a provider to emit a limit it would omit).
+    pub max_output_tokens_at_most: Option<u32>,
     pub fast: bool,
     /// `None` is the wire default (`auto`); `"auto"`, `"none"`, `"required"`,
     /// or a tool name, which forces that tool.
@@ -1659,6 +1680,43 @@ impl ProgressKind {
         matches!(self, Self::Text | Self::Reasoning | Self::Tool)
     }
 }
+/// Optional structured metadata for a localized notice or toast beside its English fallback text.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct NoticePayload {
+    pub code: String,
+    #[serde(default)]
+    pub params: std::collections::BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+impl NoticePayload {
+    pub fn new(code: impl Into<String>) -> Self {
+        Self { code: code.into(), params: std::collections::BTreeMap::new(), detail: None }
+    }
+
+    pub fn param(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
+        self.params.insert(key.into(), value.into());
+        self
+    }
+
+    pub fn detail(mut self, detail: impl Into<String>) -> Self {
+        let value = detail.into();
+        if !value.trim().is_empty() {
+            self.detail = Some(value);
+        }
+        self
+    }
+}
+
+/// Display-only transcript notice carried on a failed [`ProviderError`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProviderNotice {
+    pub message: String,
+    pub warn: bool,
+    pub notice: Option<NoticePayload>,
+}
+
 /// Deltas are hints; the folded result is the truth. Partial output of a dead
 /// attempt is discarded by the consumer.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -1726,6 +1784,7 @@ pub enum StreamEvent {
     Notice {
         message: String,
         warn: bool,
+        notice: Option<NoticePayload>,
     },
     /// The model that answered when the adapter served the request as another one than the request named (Node
     /// `send` result `model`: Gemini's dated redirect). The usage ledger books the send under it and the turn's
@@ -1964,6 +2023,36 @@ pub struct ConnectionInfo {
     pub id: u64,
     pub protocol: &'static str,
 }
+/// What a quota exhaustion covers on the exhausted provider: the whole account (every model on
+/// that provider hits the same limit), a model-scoped bucket matching `models`/`except` tokens
+/// by the same boundary rule as `quota_window_applies_to_model`, or a boolean combination across
+/// buckets (`Any`) and pooled accounts (`All`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum QuotaLimitScope {
+    Account,
+    Model {
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        models: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        except: Vec<String>,
+    },
+    All {
+        scopes: Vec<QuotaLimitScope>,
+    },
+    Any {
+        scopes: Vec<QuotaLimitScope>,
+    },
+}
+
+/// What an exhausted route's account pool knows about the stop (`quota_eligibility(model) == Some(false)`):
+/// when the earliest account recovers (Unix epoch ms) and what models the pool's limits cover.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct QuotaExhaustionInfo {
+    pub reset_at: Option<u64>,
+    pub limit_scope: Option<QuotaLimitScope>,
+}
+
 /// Classified once at the adapter boundary; downstream reads fields only. The record sits behind one box, so a `Result<_, ProviderError>`
 /// is a pointer wide; its fields are read and written through `Deref` as if they were the error's own.
 #[derive(Clone, PartialEq, Eq)]
@@ -2000,6 +2089,7 @@ impl std::fmt::Debug for ProviderError {
             unsafe_to_retry,
             timed_out,
             quota_limit,
+            quota_limit_scope,
             finish_reason,
             timeout_phase,
             ws_phase,
@@ -2037,6 +2127,7 @@ impl std::fmt::Debug for ProviderError {
             .field("unsafe_to_retry", unsafe_to_retry)
             .field("timed_out", timed_out)
             .field("quota_limit", quota_limit)
+            .field("quota_limit_scope", quota_limit_scope)
             .field("finish_reason", finish_reason)
             .field("timeout_phase", timeout_phase)
             .field("ws_phase", ws_phase)
@@ -2128,10 +2219,10 @@ pub struct ProviderErrorFields {
     /// rotation cools the whole account and rotates even when
     /// `unsafe_to_retry` is set.
     pub account_blocked: bool,
-    /// Display-only notices (message, `warn`) the adapter raised before the request failed, in the shape of
+    /// Display-only notices the adapter raised before the request failed, in the shape of
     /// [`StreamEvent::Notice`]: Node's `onStageChange('notice', …)` fires before the request is built, so a
     /// request that fails still shows them. Never matched or retried on.
-    pub notices: Vec<(String, bool)>,
+    pub notices: Vec<ProviderNotice>,
     /// Re-sending this request is unsafe (Node `unsafeToRetry`) for a reason
     /// [`Exposure`] does not record, e.g. reasoning already streamed; set by
     /// the sender that knows it, never inferred downstream.
@@ -2144,6 +2235,10 @@ pub struct ProviderErrorFields {
     /// sent; empty ids are `None`. Boxed to keep `Result<_, ProviderError>`
     /// small.
     pub quota_limit: Option<Box<str>>,
+    /// What a quota exhaustion covers on the provider (whole account vs. model-scoped bucket),
+    /// carried from the account pool or refusal claim so the stop record states whether another
+    /// model on the same provider escapes the limit.
+    pub quota_limit_scope: Option<QuotaLimitScope>,
     /// The wire's finish reason of a turn that ended on one other than a clean stop (Node `finishReason` of a
     /// `ProviderIncompleteError`), as sent; `None` for every other failure.
     pub finish_reason: Option<Box<str>>,
@@ -2224,6 +2319,7 @@ impl ProviderError {
             unsafe_to_retry: false,
             timed_out: false,
             quota_limit: None,
+            quota_limit_scope: None,
             ws_phase: None,
             failing_image: None,
             notices: Vec::new(),
@@ -2323,6 +2419,11 @@ pub trait ProviderAdapter: Send + Sync {
     /// serve the model, `Some(false)` proves all applicable accounts exhausted, and `None` is unknown.
     /// This must not prepare a send, refresh auth, or probe the wire.
     async fn quota_eligibility(&self, _model: &str) -> Option<bool> {
+        None
+    }
+
+    /// What limit and earliest reset time hold an exhausted route (`quota_eligibility(model) == Some(false)`), when known.
+    async fn quota_exhaustion_info(&self, _model: &str) -> Option<QuotaExhaustionInfo> {
         None
     }
     fn retry_policy(&self) -> &RetryPolicy;

@@ -9,6 +9,7 @@ use std::sync::Mutex;
 use async_trait::async_trait;
 use mixdog_core_api::ids::ThreadId;
 use mixdog_services::memory::service::MemoryModule;
+use serde_json::Map;
 use serde_json::Value;
 use serde_json::json;
 
@@ -51,6 +52,7 @@ fn auto_effort_mode_follows_the_env_then_the_config() {
     assert_eq!(mode(Some("sometimes"), &on, &no_env), "off");
     assert_eq!(mode(Some(""), &off, &no_env), "off");
     let supported = mixdog_services::tool_state::onnx_runtime_supported();
+    assert_eq!(mode(None, &Map::new(), &no_env), "off");
     assert_eq!(mode(None, &on, &no_env), if supported { "on" } else { "off" });
     let forced = |name: &str| (name == "MIXDOG_FEATURE_AUTO_EFFORT").then(|| "0".to_owned());
     assert_eq!(mode(None, &on, &forced), "off");

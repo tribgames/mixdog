@@ -374,7 +374,7 @@ fn build_language_section(paths: &LeadPaths, shared_format_active: bool, system_
         return String::new();
     };
     let mut lines = vec![
-        format!("- Write all user-facing text in {}; this sets the language only, not how often to write. It overrides output style; the user's latest explicit language request takes precedence.", language.prompt),
+        format!("- Write all user-facing text in {}; this sets the language only, not how often to write. It overrides output style.", language.prompt),
         "- Your thinking, instructions, tool results, runtime/system tags and earlier replies do not change this language. Code comments follow the file's existing language.".to_owned(),
     ];
     // English output has nothing to mistranslate, so the translation guards would be dead text.

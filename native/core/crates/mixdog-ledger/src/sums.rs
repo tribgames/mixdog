@@ -225,9 +225,10 @@ pub fn build_sums_step(conn: &mut Connection, budget: i64) -> Result<bool> {
     Ok(applied == Applied::Done(true))
 }
 
-/// Sessions named by value, plus every session recorded as run for one of `owners`,
-/// transitively.
-const MEMBERS: &str = "WITH RECURSIVE owned(id) AS (
+/// Member-driven usage-token query: seeks `usage_session_days` by member, `usage_routes` and
+/// `usage_session_revisions` by rowid, and `usage_key_revisions` by its primary key without scanning
+/// `usage_key_revisions`.
+const USAGE_TOKEN_SQL: &str = "WITH RECURSIVE owned(id) AS (
         SELECT o.session FROM usage_session_owners o JOIN usage_sessions s ON s.id=o.owner
         WHERE s.value IN (SELECT value FROM json_each(?1))
         UNION
@@ -235,26 +236,26 @@ const MEMBERS: &str = "WITH RECURSIVE owned(id) AS (
     ), members AS (
         SELECT id FROM usage_sessions WHERE value IN (SELECT value FROM json_each(?2))
         UNION SELECT id FROM owned
-    )";
+    )
+    SELECT (SELECT rev FROM usage_membership_revision WHERE id=1),
+        (SELECT COUNT(*) FROM members),
+        (SELECT COALESCE(SUM(r.rev),0) FROM members m CROSS JOIN usage_session_revisions r ON r.session = m.id),
+        (SELECT COALESCE(SUM(k.rev),0) FROM (
+            SELECT DISTINCT d.day,
+                json_extract(r.signature,'$[0]') AS provider,
+                json_extract(r.signature,'$[1]') AS model
+            FROM members m
+            CROSS JOIN usage_session_days d ON d.session = m.id
+            CROSS JOIN usage_routes r ON r.id = d.route
+        ) g CROSS JOIN usage_key_revisions k
+            ON k.day = g.day AND k.provider = g.provider AND k.model = g.model)";
 
 /// The token of a group of sessions: it changes whenever a number [`read_session_usage`]
 /// would return for the group can have changed, and not otherwise.
 pub(crate) fn read_usage_token(conn: &Connection, session_ids: &[String], owner_ids: &[String]) -> Result<String> {
-    let sql = format!(
-        "{MEMBERS}
-        SELECT (SELECT rev FROM usage_membership_revision),
-            (SELECT COUNT(*) FROM members),
-            (SELECT COALESCE(SUM(rev),0) FROM usage_session_revisions WHERE session IN (SELECT id FROM members)),
-            (SELECT COALESCE(SUM(k.rev),0) FROM usage_key_revisions k WHERE EXISTS (
-                SELECT 1 FROM usage_session_days d JOIN usage_routes r ON r.id = d.route
-                WHERE d.session IN (SELECT id FROM members) AND d.day = k.day
-                    AND json_extract(r.signature,'$[0]') = k.provider
-                    AND json_extract(r.signature,'$[1]') = k.model))"
-    );
-    let (membership, members, sessions, keys): (i64, i64, i64, i64) =
-        conn.query_row(&sql, params![serde_json::to_string(owner_ids)?, serde_json::to_string(session_ids)?], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
-        })?;
+    let (membership, members, sessions, keys): (i64, i64, i64, i64) = conn
+        .prepare_cached(USAGE_TOKEN_SQL)?
+        .query_row(params![serde_json::to_string(owner_ids)?, serde_json::to_string(session_ids)?], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
     Ok(format!("{membership}.{members}.{sessions}.{keys}"))
 }
 
@@ -467,5 +468,101 @@ mod tests {
         let snapshot = aggregate_batch(&conn, 0, 1).unwrap();
         build_sums_step(&mut conn, 1).unwrap();
         assert_eq!(apply_in_tx(&mut conn, &snapshot, &[]), Applied::Stale);
+    }
+
+    fn seeded_record(
+        id: &str,
+        ts: i64,
+        day: &str,
+        provider: &str,
+        model: &str,
+        session: &str,
+        owner: Option<&str>,
+        cost_source: &str,
+        origin: &str,
+    ) -> UsageRecord {
+        serde_json::from_value(serde_json::json!({
+            "id": id, "ts": ts, "day": day, "provider": provider, "model": model, "kind": "api",
+            "sessionId": session, "ownerSessionId": owner, "sourceType": "user", "input": 10,
+            "output": 5, "cacheRead": 1, "cacheWrite": 2,
+            "costUsd": if cost_source == "none" { serde_json::Value::Null } else { serde_json::json!(0.25) },
+            "costSource": cost_source, "origin": origin, "durationMs": 100
+        }))
+        .unwrap()
+    }
+
+    fn legacy_usage_token(conn: &Connection, session_ids: &[String], owner_ids: &[String]) -> String {
+        let sql = "WITH RECURSIVE owned(id) AS (
+                SELECT o.session FROM usage_session_owners o JOIN usage_sessions s ON s.id=o.owner
+                WHERE s.value IN (SELECT value FROM json_each(?1))
+                UNION
+                SELECT o.session FROM usage_session_owners o JOIN owned ON o.owner=owned.id
+            ), members AS (
+                SELECT id FROM usage_sessions WHERE value IN (SELECT value FROM json_each(?2))
+                UNION SELECT id FROM owned
+            )
+            SELECT (SELECT rev FROM usage_membership_revision),
+                (SELECT COUNT(*) FROM members),
+                (SELECT COALESCE(SUM(rev),0) FROM usage_session_revisions WHERE session IN (SELECT id FROM members)),
+                (SELECT COALESCE(SUM(k.rev),0) FROM usage_key_revisions k WHERE EXISTS (
+                    SELECT 1 FROM usage_session_days d JOIN usage_routes r ON r.id = d.route
+                    WHERE d.session IN (SELECT id FROM members) AND d.day = k.day
+                        AND json_extract(r.signature,'$[0]') = k.provider
+                        AND json_extract(r.signature,'$[1]') = k.model))";
+        let (membership, members, sessions, keys): (i64, i64, i64, i64) = conn
+            .query_row(sql, params![serde_json::to_string(owner_ids).unwrap(), serde_json::to_string(session_ids).unwrap()], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+            })
+            .unwrap();
+        format!("{membership}.{members}.{sessions}.{keys}")
+    }
+
+    fn seed_multi_group_ledger() -> Connection {
+        let mut conn = Connection::open_in_memory().unwrap();
+        prepare(&mut conn).unwrap();
+        let rows = vec![
+            // Group A: lead-a -> w-a1 -> g-a1 across two days and multiple routes sharing (provider, model)
+            seeded_record("a1", 100, "2026-01-01", "openai", "gpt-5", "lead-a", None, "catalog", "live"),
+            seeded_record("a2", 101, "2026-01-01", "openai", "gpt-5", "w-a1", Some("lead-a"), "provider", "live"),
+            seeded_record("a3", 102, "2026-01-02", "anthropic", "claude", "g-a1", Some("w-a1"), "catalog", "gateway"),
+            seeded_record("a4", 103, "2026-01-02", "anthropic", "claude", "g-a1", Some("w-a1"), "catalog", "live"),
+            seeded_record("a5", 104, "2026-01-02", "google", "gemini", "w-a1", Some("lead-a"), "none", "live"),
+            // Group B: lead-b -> w-b1 sharing a day/model with Group A and owning its own
+            seeded_record("b1", 200, "2026-01-01", "openai", "gpt-5", "lead-b", None, "catalog", "live"),
+            seeded_record("b2", 201, "2026-01-03", "anthropic", "claude", "w-b1", Some("lead-b"), "catalog", "gateway"),
+            // Group C: standalone lead with a single no-cost route (no daily/key_revisions entry for its model)
+            seeded_record("c1", 300, "2026-01-03", "xai", "grok", "lead-c", None, "none", "live"),
+            // Unrelated session touching an overlapping key and its own key
+            seeded_record("u1", 400, "2026-01-02", "google", "gemini", "solo", None, "catalog", "live"),
+            seeded_record("u2", 401, "2026-01-03", "anthropic", "claude", "solo", None, "catalog", "live"),
+        ];
+        append_batch(&mut conn, &rows).unwrap();
+        conn
+    }
+
+    #[test]
+    fn usage_token_matches_legacy_query_across_groups_sessions_days_and_routes() {
+        let conn = seed_multi_group_ledger();
+        let queries: Vec<(Vec<String>, Vec<String>)> = vec![
+            (vec!["lead-a".into(), "w-a1".into()], vec!["lead-a".into()]),
+            (vec!["lead-a".into()], vec!["lead-a".into()]),
+            (vec!["lead-b".into(), "w-b1".into()], vec!["lead-b".into()]),
+            (vec!["lead-c".into()], vec!["lead-c".into()]),
+            (vec!["solo".into()], vec![]),
+            (vec!["missing".into()], vec!["missing".into()]),
+            (vec![], vec![]),
+        ];
+        for (sessions, owners) in &queries {
+            let expected = legacy_usage_token(&conn, sessions, owners);
+            let actual = read_usage_token(&conn, sessions, owners).unwrap();
+            assert_eq!(actual, expected, "token mismatch for sessions={sessions:?} owners={owners:?}");
+        }
+        // Mutating membership and key revisions stays identical.
+        conn.execute("UPDATE usage_membership_revision SET rev = rev + 3 WHERE id = 1", []).unwrap();
+        conn.execute("UPDATE usage_key_revisions SET rev = rev + 5 WHERE day = 20260102 AND provider = 'anthropic'", []).unwrap();
+        for (sessions, owners) in &queries {
+            let expected = legacy_usage_token(&conn, sessions, owners);
+            assert_eq!(read_usage_token(&conn, sessions, owners).unwrap(), expected);
+        }
     }
 }

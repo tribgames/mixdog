@@ -533,6 +533,10 @@ impl Sessions for AgentSessions {
         super::LiveSessions::running(&*self.directory, session_id)
     }
 
+    fn has_live_work(&self, session_id: &str) -> bool {
+        super::LiveSessions::has_live_work(&*self.directory, session_id)
+    }
+
     /// `parkSession` (`agent-tree.mjs`): an agent that is known and not closed is parked once no runtime of it is left.
     /// Node releases a runtime that is neither busy nor watched there and then, reaping the background work the session
     /// runs (`keepBackgroundWork: false`). Here a quiet session nobody watches leaves memory by the session's own idle

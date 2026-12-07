@@ -2,7 +2,10 @@
 //! model-recency (sort, selectable, cache row), model-select `providerRows`,
 //! openai-daybreak / OpenRouter parameter options, and row hydration.
 
+use std::cell::OnceCell;
 use std::cmp::Ordering;
+use std::collections::HashMap;
+use std::sync::Arc;
 
 use super::admin_route::{Obj, clean, context_window_range, fast_preference_for, jnum, model_settings_for, truthy};
 use mixdog_js::time::date_parse;
@@ -461,6 +464,15 @@ pub trait HydrationFacts {
     fn fast_capable(&self, provider: &str, row: &Value) -> bool;
     fn ultrafast_capable(&self, provider: &str, row: &Value) -> bool;
     fn effort_items(&self, provider: &str, row: &Value) -> Value;
+    /// Authoritative metadata row for resolving effort on `(provider, row)` when the facts hold a
+    /// richer source (e.g. Anthropic `CatalogCaps`). `None` uses `row` directly.
+    fn effort_meta(&self, _provider: &str, _row: &Value) -> Option<Value> {
+        None
+    }
+    /// Stored endpoint rejection record for `(provider, model)`, if any.
+    fn effort_rejection(&self, _provider: &str, _model: &str) -> Option<crate::effort::RejectionEntry> {
+        None
+    }
     /// The options the turn judge's ladder is built from for this route (the same row and rejections it reads), when the
     /// facts can state them; `None` reads them from the row's own `effortOptions`.
     fn auto_effort_options(&self, _provider: &str, _model: &str) -> Option<Vec<String>> {
@@ -471,6 +483,120 @@ pub trait HydrationFacts {
     fn custom_auto_effort_capable(&self, provider: &str, protocol: Option<&Value>, row: &Value) -> bool;
     /// `getProvider(provider)?.config`.
     fn provider_config(&self, provider: &str) -> Obj;
+}
+
+/// Catalog-backed [`HydrationFacts`] shared by model-row hydration (`model/list`) and route
+/// Auto-capability clamping (`RouteFacts::auto_effort_capable`).
+pub struct CatalogRowFacts<'a> {
+    catalog: &'a Arc<crate::catalog::CatalogService>,
+    snapshot: &'a crate::catalog::CatalogSnapshot,
+    unsupported: &'a crate::service::effort_configuration::UnsupportedEfforts,
+    config: &'a Obj,
+    rejections: OnceCell<HashMap<String, crate::effort::RejectionEntry>>,
+}
+
+impl<'a> CatalogRowFacts<'a> {
+    pub fn new(
+        catalog: &'a Arc<crate::catalog::CatalogService>,
+        snapshot: &'a crate::catalog::CatalogSnapshot,
+        unsupported: &'a crate::service::effort_configuration::UnsupportedEfforts,
+        config: &'a Obj,
+    ) -> Self {
+        Self { catalog, snapshot, unsupported, config, rejections: OnceCell::new() }
+    }
+}
+
+impl HydrationFacts for CatalogRowFacts<'_> {
+    fn fast_capable(&self, provider: &str, row: &Value) -> bool {
+        self.catalog.fast_capable(provider, row, None, &json!({}))
+    }
+
+    fn ultrafast_capable(&self, provider: &str, row: &Value) -> bool {
+        self.catalog.ultrafast_capable(provider, row)
+    }
+
+    fn effort_items(&self, provider: &str, row: &Value) -> Value {
+        let effort_row = self.effort_meta(provider, row);
+        let target = effort_row.as_ref().unwrap_or(row);
+        Value::Array(
+            crate::effort::effort_items_for(provider, target, None, {
+                let id = row.get("id").and_then(Value::as_str).unwrap_or_default();
+                self.rejections.get_or_init(|| self.catalog.effort_rejections()).get(&crate::effort::rejection_key(provider, id))
+            })
+            .into_iter()
+            .map(|item| json!({ "value": item.value, "label": item.label, "description": item.description }))
+            .collect(),
+        )
+    }
+
+    fn effort_meta(&self, provider: &str, row: &Value) -> Option<Value> {
+        if matches!(provider, "anthropic" | "anthropic-oauth") {
+            let id = row.get("id").and_then(Value::as_str).unwrap_or_default();
+            return Some(self.catalog.anthropic_route_effort_row(id));
+        }
+        None
+    }
+
+    fn effort_rejection(&self, provider: &str, model: &str) -> Option<crate::effort::RejectionEntry> {
+        self.rejections.get_or_init(|| self.catalog.effort_rejections()).get(&crate::effort::rejection_key(provider, model)).cloned()
+    }
+
+    fn auto_effort_options(&self, provider: &str, model: &str) -> Option<Vec<String>> {
+        let rejected = self.rejections.get_or_init(|| self.catalog.effort_rejections());
+        let rejected = rejected.get(&crate::effort::rejection_key(provider, model));
+        if matches!(provider, "anthropic" | "anthropic-oauth") {
+            let levels = self.catalog.anthropic_caps().effort_levels_for(model);
+            return Some(crate::effort::effort_options_for(provider, &crate::effort::anthropic_ladder_row(model, levels), rejected));
+        }
+        let stored = self.catalog.cached_row(provider, model).and_then(|row| row.as_object().cloned());
+        let row = crate::effort::ladder_row(model, stored);
+        Some(crate::effort::effort_options_for(provider, &row, rejected))
+    }
+
+    fn effort_configuration_mode(&self, provider: &str, model: &str, opts: &Value) -> bool {
+        let declared = |id: &str| {
+            let (_, records) = self.snapshot.models.iter().find(|(p, _)| p.as_str() == "openai-oauth")?;
+            records.iter().find(|r| r.id == id)?.supports_reasoning_effort_updates
+        };
+        crate::service::effort_configuration::effort_configuration_mode(provider, &Value::from(model), opts, self.unsupported, &declared).is_some()
+    }
+
+    fn custom_auto_effort_capable(&self, provider: &str, protocol: Option<&Value>, row: &Value) -> bool {
+        crate::service::effort_configuration::custom_auto_effort_capable(provider, protocol, row)
+    }
+
+    fn provider_config(&self, provider: &str) -> Obj {
+        self.config.get("providers").and_then(|p| p.get(provider)).and_then(Value::as_object).cloned().unwrap_or_default()
+    }
+}
+
+/// Whether `(provider, model)` with `row` and `model_parameters` supports Auto effort: the single
+/// `autoEffortCapable` fact published on model rows and read when clamping routes.
+pub fn auto_effort_capable(
+    cfg: &Obj,
+    provider: &str,
+    model: &str,
+    row: &Value,
+    model_parameters: Option<&Value>,
+    effort_options: Option<&[String]>,
+    facts: &dyn HydrationFacts,
+) -> bool {
+    let provider_config = cfg.get("providers").and_then(|p| p.get(provider));
+    let mut opts = facts.provider_config(provider);
+    opts.insert("modelParameters".into(), model_parameters.filter(|p| truthy(Some(p))).cloned().unwrap_or_else(|| json!({})));
+    // Auto applies where the route takes a judged effort AND the row gives it a ladder to move along (the judge skips
+    // an empty one). A custom route snaps onto its row's own levels instead. The id alone never makes a route capable:
+    // a row without effort data (a saved route's placeholder) is not Auto-capable, so the UI shows the saved level.
+    let options: Vec<String> = facts.auto_effort_options(provider, model).unwrap_or_else(|| {
+        if let Some(opts) = effort_options {
+            return opts.to_vec();
+        }
+        let items = facts.effort_items(provider, row);
+        items.as_array().map(|list| list.iter().filter_map(|i| i.get("value").and_then(Value::as_str)).map(str::to_owned).collect()).unwrap_or_default()
+    });
+    let ladder_nonempty = !crate::effort::auto_effort_ladder(&options).is_empty();
+    (facts.effort_configuration_mode(provider, model, &Value::Object(opts)) && ladder_nonempty)
+        || facts.custom_auto_effort_capable(provider, provider_config.and_then(|c| c.get("protocol")), row)
 }
 
 pub fn daybreak_option() -> Value {
@@ -515,6 +641,16 @@ fn with_added_parameter_options(row: &Value, provider: &str, fast_capable: bool,
 }
 /// `hydrateProviderModelRow(cfg, row)`.
 pub fn hydrate_provider_model_row(cfg: &Obj, row: &Value, facts: &dyn HydrationFacts) -> Value {
+    hydrate_provider_model_row_with_options(cfg, row, facts, true)
+}
+
+/// Like [`hydrate_provider_model_row`], but for Web Search model listings where Main's saved
+/// `modelSettings` effort does not apply to a pinned Web Search route.
+pub fn hydrate_web_search_model_row(cfg: &Obj, row: &Value, facts: &dyn HydrationFacts) -> Value {
+    hydrate_provider_model_row_with_options(cfg, row, facts, false)
+}
+
+fn hydrate_provider_model_row_with_options(cfg: &Obj, row: &Value, facts: &dyn HydrationFacts, include_saved_effort: bool) -> Value {
     let provider = text(row.get("provider"));
     let provider_raw = row.get("provider").and_then(Value::as_str).map(str::to_owned).unwrap_or_else(|| provider.clone());
     let id = row.get("id").map(value_to_string).unwrap_or_default();
@@ -547,7 +683,12 @@ pub fn hydrate_provider_model_row(cfg: &Obj, row: &Value, facts: &dyn HydrationF
     if let Some(options) = parameter_options.filter(|o| truthy(Some(o))) {
         out.insert("modelParameterOptions".into(), options);
     }
-    out.insert("effortOptions".into(), facts.effort_items(&provider_raw, row));
+    let effort_items = facts.effort_items(&provider_raw, row);
+    let effort_options: Vec<String> = effort_items
+        .as_array()
+        .map(|items| items.iter().filter_map(|i| i.get("value").and_then(Value::as_str)).map(str::to_owned).collect())
+        .unwrap_or_default();
+    out.insert("effortOptions".into(), effort_items);
     out.insert("fastCapable".into(), Value::Bool(fast_capable));
     let has_fast = saved.contains_key("fast");
     out.insert(
@@ -558,20 +699,28 @@ pub fn hydrate_provider_model_row(cfg: &Obj, row: &Value, facts: &dyn HydrationF
             row.get("defaultFast") == Some(&Value::Bool(true)) || fast_preference_for(cfg, &provider_raw, &id)
         }),
     );
-    let mut opts = facts.provider_config(&provider_raw);
-    opts.insert("modelParameters".into(), if truthy(saved.get("modelParameters")) { saved["modelParameters"].clone() } else { json!({}) });
-    // Auto applies where the route takes a judged effort AND the row gives it a ladder to move along (the judge skips
-    // an empty one). A custom route snaps onto its row's own levels instead. The id alone never makes a route capable:
-    // a row without effort data (a saved route's placeholder) is not Auto-capable, so the UI shows the saved level.
-    let options: Vec<String> = facts.auto_effort_options(&provider_raw, &id).unwrap_or_else(|| {
-        let items = out.get("effortOptions").and_then(Value::as_array).cloned().unwrap_or_default();
-        items.iter().filter_map(|i| i.get("value").and_then(Value::as_str)).map(str::to_owned).collect()
-    });
-    let ladder_nonempty = !crate::effort::auto_effort_ladder(&options).is_empty();
-    let auto = (facts.effort_configuration_mode(&provider_raw, &id, &Value::Object(opts)) && ladder_nonempty)
-        || facts.custom_auto_effort_capable(&provider_raw, provider_config.and_then(|c| c.get("protocol")), row);
+    let auto = auto_effort_capable(cfg, &provider_raw, &id, row, saved.get("modelParameters"), Some(&effort_options), facts);
     out.insert("autoEffortCapable".into(), Value::Bool(auto));
-    out.insert("savedEffort".into(), or_null(saved.get("effort")));
+    out.insert("savedEffort".into(), if include_saved_effort { or_null(saved.get("effort")) } else { Value::Null });
+    let effort_meta = facts.effort_meta(&provider_raw, row);
+    if effort_meta.as_ref().and_then(|meta| meta.get("manualThinking")) == Some(&Value::Bool(true)) {
+        out.insert("manualThinking".into(), Value::Bool(true));
+    }
+    let provider_effort = crate::effort::configured_provider_effort(cfg, &provider_raw);
+    let rejected = facts.effort_rejection(&provider_raw, &id);
+    let wants_fast = if has_fast { saved.get("fast") == Some(&Value::Bool(true)) } else { out.get("fastPreferred") == Some(&Value::Bool(true)) };
+    // What a route on this model sends when it names no effort; `savedEffort` beside it is the user's choice, which
+    // only a Main route reads.
+    let resolved_effort = crate::effort::resolve_route_effort(&crate::effort::EffortResolveInput {
+        provider: &provider_raw,
+        model: &id,
+        provider_effort: provider_effort.as_deref(),
+        model_meta: Some(effort_meta.as_ref().unwrap_or(row)),
+        rejected: rejected.as_ref(),
+        fast: wants_fast,
+        ..crate::effort::EffortResolveInput::default()
+    });
+    out.insert("resolvedEffort".into(), resolved_effort.map_or(Value::Null, Value::String));
     if has_fast {
         out.insert("savedFast".into(), Value::Bool(saved.get("fast") == Some(&Value::Bool(true))));
     }

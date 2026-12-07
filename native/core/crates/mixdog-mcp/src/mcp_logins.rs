@@ -24,6 +24,8 @@ use serde_json::json;
 use tokio::sync::oneshot;
 use tokio::sync::watch;
 
+use crate::mcp_error_codes::McpErrorCode;
+use crate::mcp_error_codes::McpFailure;
 use crate::oauth::account::AccountMode;
 
 /// Settled flows stay readable long enough for a poller to observe the result.
@@ -50,10 +52,10 @@ pub enum Started {
 pub trait LoginBackend: Send + Sync {
     /// Starts the sign-in of `name`: the server's own, or an account of a connector, in `mode`.
     /// `beside` runs any mode as a sign-in beside the stored one.
-    async fn start(&self, name: &str, mode: AccountMode, beside: bool) -> Result<Started, String>;
+    async fn start(&self, name: &str, mode: AccountMode, beside: bool) -> Result<Started, McpFailure>;
     /// Tokens are stored: connects the server with them. `(connected, error)` is the outcome;
     /// a switch that cannot connect is rolled back here.
-    async fn settle(&self, name: &str, mode: AccountMode, beside: bool, account: Option<String>) -> (bool, Option<String>);
+    async fn settle(&self, name: &str, mode: AccountMode, beside: bool, account: Option<String>) -> (bool, Option<McpFailure>);
     /// `openInBrowser(url)`.
     fn open_browser(&self, url: &str);
     /// The flow reports complete; the other runtimes reconnect (`onComplete`).
@@ -84,7 +86,7 @@ struct View {
     /// `starting`, `browser` (the sign-in page), `connecting` (the callback arrived), `tools`.
     step: &'static str,
     url: Option<String>,
-    error: Option<String>,
+    error: Option<McpFailure>,
     reason: Option<String>,
     awaiting_callback: bool,
 }
@@ -110,10 +112,10 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 impl View {
-    fn settle(&mut self, state: State, error: Option<String>) {
+    fn settle(&mut self, state: State, error: Option<McpFailure>) {
         self.state = state;
         if state == State::Failed {
-            self.error = Some(error.filter(|e| !e.is_empty()).unwrap_or_else(|| NOT_COMPLETED.to_owned()));
+            self.error = Some(error.filter(|e| !e.message.is_empty()).unwrap_or_else(|| McpFailure::coded(McpErrorCode::LoginNotCompleted, NOT_COMPLETED)));
         }
     }
 }
@@ -131,8 +133,11 @@ impl Flow {
                 out["url"] = json!(url);
             }
         }
-        if let Some(error) = view.error.as_ref().filter(|e| !e.is_empty()) {
-            out["error"] = json!(error);
+        if let Some(error) = view.error.as_ref().filter(|e| !e.message.is_empty()) {
+            out["error"] = json!(error.message);
+            if let Some(code) = error.code {
+                out["errorCode"] = json!(code.as_str());
+            }
         }
         if let Some(reason) = &view.reason {
             out["reason"] = json!(reason);
@@ -166,7 +171,7 @@ impl Flow {
         self.change(|view| std::mem::replace(&mut view.step, step) != step);
     }
 
-    fn settle(&self, state: State, error: Option<String>) -> bool {
+    fn settle(&self, state: State, error: Option<McpFailure>) -> bool {
         self.change(|view| {
             view.settle(state, error);
             true
@@ -190,12 +195,12 @@ struct Options {
     beside: bool,
 }
 
-fn options_of(options: &Value) -> Result<Options, String> {
+fn options_of(options: &Value) -> Result<Options, McpFailure> {
     let mut out = Options::default();
     match options.get("openBrowser") {
         None | Some(Value::Null) => {}
         Some(Value::Bool(open)) => out.open_browser = Some(*open),
-        Some(_) => return Err("openBrowser must be a boolean".to_owned()),
+        Some(_) => return Err(McpFailure::plain("openBrowser must be a boolean")),
     }
     out.mode = match options.get("mode") {
         None | Some(Value::Null) => AccountMode::Connect,
@@ -203,9 +208,9 @@ fn options_of(options: &Value) -> Result<Options, String> {
             "connect" => AccountMode::Connect,
             "reauth" => AccountMode::Reauth,
             "switch" => AccountMode::Switch,
-            _ => return Err("mode must be connect, reauth or switch".to_owned()),
+            _ => return Err(McpFailure::plain("mode must be connect, reauth or switch")),
         },
-        Some(_) => return Err("mode must be connect, reauth or switch".to_owned()),
+        Some(_) => return Err(McpFailure::plain("mode must be connect, reauth or switch")),
     };
     out.beside = options.get("beside") == Some(&Value::Bool(true));
     Ok(out)
@@ -230,8 +235,8 @@ impl McpLogins {
         Self { backend, flows: Arc::default(), lanes: mixdog_rt::KeyedChains::new(), login_deadline, feeds }
     }
 
-    fn flow_of(&self, flow_id: &str) -> Result<Arc<Flow>, String> {
-        lock(&self.flows).get(flow_id).cloned().ok_or_else(|| "MCP OAuth login not found".to_owned())
+    fn flow_of(&self, flow_id: &str) -> Result<Arc<Flow>, McpFailure> {
+        lock(&self.flows).get(flow_id).cloned().ok_or_else(|| McpFailure::coded(McpErrorCode::LoginNotFound, "MCP OAuth login not found"))
     }
 
     /// `cancelFlow`: a pending flow is cancelled and awaited.
@@ -255,7 +260,7 @@ impl McpLogins {
 
     /// `begin`: `{ flowId, state: 'pending', url }` once the browser login starts, or
     /// `{ flowId, state: 'complete' }` when stored credentials sufficed.
-    pub async fn begin(&self, name: &str, options: &Value) -> Result<Value, String> {
+    pub async fn begin(&self, name: &str, options: &Value) -> Result<Value, McpFailure> {
         let options = options_of(options)?;
         let (url_tx, url_rx) = oneshot::channel::<String>();
         let flow = {
@@ -306,20 +311,24 @@ impl McpLogins {
             return Ok(flow.view());
         }
         // A superseded or failed begin stays readable (cancelled / failed).
-        Err(lock(&flow.view).error.clone().filter(|e| !e.is_empty()).unwrap_or_else(|| NOT_COMPLETED.to_owned()))
+        Err(lock(&flow.view)
+            .error
+            .clone()
+            .filter(|e| !e.message.is_empty())
+            .unwrap_or_else(|| McpFailure::coded(McpErrorCode::LoginNotCompleted, NOT_COMPLETED)))
     }
 
     /// The flow's view. With `{ since, waitMs }` (the `state:step` a caller last saw) the read
     /// resolves on the flow's next change, or after at most `waitMs` unchanged.
-    pub async fn status(&self, flow_id: &str, options: &Value) -> Result<Value, String> {
+    pub async fn status(&self, flow_id: &str, options: &Value) -> Result<Value, McpFailure> {
         let flow = self.flow_of(flow_id)?;
         let since = match options.get("since") {
             None => return Ok(flow.view()),
             Some(Value::String(since)) => since.clone(),
-            Some(_) => return Err("since must be a string".to_owned()),
+            Some(_) => return Err(McpFailure::plain("since must be a string")),
         };
         let wait_ms = options.get("waitMs").and_then(Value::as_f64).filter(|w| w.is_finite() && *w >= 0.0);
-        let Some(wait_ms) = wait_ms else { return Err("waitMs must be a non-negative number".to_owned()) };
+        let Some(wait_ms) = wait_ms else { return Err(McpFailure::plain("waitMs must be a non-negative number")) };
         if since != flow.version() || !flow.is_pending() || wait_ms == 0.0 {
             return Ok(flow.view());
         }
@@ -333,7 +342,7 @@ impl McpLogins {
         Ok(flow.view())
     }
 
-    pub async fn cancel(&self, flow_id: &str) -> Result<Value, String> {
+    pub async fn cancel(&self, flow_id: &str) -> Result<Value, McpFailure> {
         let flow = self.flow_of(flow_id)?;
         let _turn = self.lanes.acquire(&flow.name).await;
         Ok(Self::cancel_flow(&flow).await)
@@ -341,20 +350,20 @@ impl McpLogins {
 
     /// Answers the pending flow with the redirect URL pasted from the browser and resolves once
     /// it settles. An invalid paste fails with a fixed message and leaves the flow pending.
-    pub async fn complete(&self, flow_id: &str, callback_url: &str) -> Result<Value, String> {
+    pub async fn complete(&self, flow_id: &str, callback_url: &str) -> Result<Value, McpFailure> {
         let flow = self.flow_of(flow_id)?;
         let session = {
             let view = lock(&flow.view);
             if view.state != State::Pending || flow.cancelled.load(Ordering::SeqCst) || !view.awaiting_callback {
-                return Err(NOT_PENDING.to_owned());
+                return Err(McpFailure::coded(McpErrorCode::LoginNotPending, NOT_PENDING));
             }
             lock(&flow.session).clone()
         };
-        let Some(session) = session else { return Err(NOT_PENDING.to_owned()) };
+        let Some(session) = session else { return Err(McpFailure::coded(McpErrorCode::LoginNotPending, NOT_PENDING)) };
         match session.provide(LoginInput::AuthorizationCode(callback_url.to_owned())).await {
             Ok(()) => {}
-            Err(LoginError::Failed(LoginFailure::Failed { message, .. })) => return Err(message),
-            Err(_) => return Err(NOT_PENDING.to_owned()),
+            Err(LoginError::Failed(LoginFailure::Failed { code, message })) => return Err(McpFailure::of_login(&code, message)),
+            Err(_) => return Err(McpFailure::coded(McpErrorCode::LoginNotPending, NOT_PENDING)),
         }
         flow.settled().await;
         Ok(flow.view())
@@ -397,12 +406,12 @@ impl Driver {
         });
     }
 
-    fn end(&self, state: State, error: Option<String>) {
+    fn end(&self, state: State, error: Option<McpFailure>) {
         let flow = &self.flow;
         if flow.timed_out.load(Ordering::SeqCst) {
             flow.change(|view| {
                 view.reason = Some("timeout".to_owned());
-                view.settle(State::Failed, Some(TIMED_OUT.to_owned()));
+                view.settle(State::Failed, Some(McpFailure::coded(McpErrorCode::LoginTimedOut, TIMED_OUT)));
                 true
             });
         } else if flow.cancelled.load(Ordering::SeqCst) {
@@ -506,7 +515,7 @@ impl Driver {
                 }
                 LoginState::Failed(failure) => {
                     let message = match failure {
-                        LoginFailure::Failed { message, .. } => Some(message),
+                        LoginFailure::Failed { code, message } => Some(McpFailure::of_login(&code, message)),
                         _ => None,
                     };
                     return self.end(State::Failed, message);

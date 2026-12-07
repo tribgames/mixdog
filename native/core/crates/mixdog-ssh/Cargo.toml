@@ -49,3 +49,4 @@ mixdog-core-base = { workspace = true, features = ["test-support"] }
 mixdog-image-egress = { workspace = true, features = ["test-support"] }
 mixdog-imaging = { workspace = true, features = ["test-support"] }
 mixdog-secrets = { workspace = true, features = ["count-work", "test-support"] }
+fancy-regex = { workspace = true, features = ["probe"] }

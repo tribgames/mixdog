@@ -116,20 +116,57 @@ impl SessionActor {
             return;
         }
         self.head_follows += 1;
+        self.head_cancel.cancel();
+        self.head_cancel = CancellationToken::new();
         self.head_task = None;
+        self.head_released = None;
         self.head_cwd = cwd.clone();
         if cwd.is_empty() {
             return;
         }
-        let (done, seq) = (self.jobs_tx.clone(), self.head_follows);
+        let (done, seq, cancel) = (self.jobs_tx.clone(), self.head_follows, self.head_cancel.clone());
         mixdog_core_base::support::lane_job(
             self.deps.lanes.io,
             "head-follow",
             // Never cancelled: a superseded follow is discarded by its sequence number when it answers.
             &CancellationToken::new(),
-            move |_| mixdog_scm::head_watch::HeadWatchers::shared().follow(std::path::Path::new(&cwd)),
+            move |_| mixdog_scm::head_watch::HeadWatchers::shared().follow_while(std::path::Path::new(&cwd), &cancel),
             move |followed| drop(done.send(JobDone::HeadFollowing(seq, followed.ok().flatten()))),
         );
+    }
+
+    /// Stops following HEAD when the session's `cwd` lies at or under any path in `roots` (the removed folder first, then
+    /// its other spellings). `head_cwd` is kept: the follow stays off until the folder is a project again.
+    pub(super) fn release_head_under(&mut self, roots: &[std::path::PathBuf]) {
+        if self.head_cwd.is_empty() {
+            return;
+        }
+        let cwd = std::path::Path::new(&self.head_cwd);
+        if roots.iter().any(|root| mixdog_workspace::pathguard::is_within(root, cwd)) {
+            self.head_follows += 1;
+            self.head_cancel.cancel();
+            self.head_cancel = CancellationToken::new();
+            self.head_task = None;
+            self.head_released = roots.first().cloned();
+        }
+    }
+
+    /// The watch of follow `seq` is gone: `released` names the removed folder that took it (a checkout whose git directory
+    /// lies under it, while the session's own folder does not).
+    pub(super) fn head_ended(&mut self, seq: u64, released: Option<std::path::PathBuf>) {
+        if seq == self.head_follows {
+            self.head_task = None;
+            self.head_released = released;
+        }
+    }
+
+    /// `root` is a project again: the follow its removal ended starts again.
+    pub(super) fn restore_head_under(&mut self, root: &std::path::Path) {
+        let ended_by = |released: &std::path::PathBuf| mixdog_workspace::pathguard::comparable(released) == mixdog_workspace::pathguard::comparable(root);
+        if self.head_released.as_ref().is_some_and(ended_by) {
+            self.head_cwd.clear();
+            self.follow_head();
+        }
     }
 
     /// The follow `seq` is made: the live workspace of the (new) `cwd` is read now, which also covers a HEAD that moved before the
@@ -147,6 +184,7 @@ impl SessionActor {
                         return;
                     }
                 }
+                let _ = jobs.send(JobDone::HeadEnded(seq, follow.released()));
             })));
         }
         self.read_live_workspace();

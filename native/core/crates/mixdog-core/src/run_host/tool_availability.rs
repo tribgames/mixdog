@@ -53,10 +53,12 @@ fn strings(value: Option<&Value>) -> Vec<String> {
     value.and_then(Value::as_array).map(|items| items.iter().map(mixdog_js::value_to_string).collect()).unwrap_or_default()
 }
 
-fn gates(session: &Header, feature_denied: &[String]) -> Gates {
+/// `file_write` are the pool's file-writing tools, which an agent's `noFileEdits` gates as a setting does.
+fn gates(session: &Header, feature_denied: &[String], file_write: &[String]) -> Gates {
+    let gated = |name: &str| FEATURE_GATED_TOOL_NAMES.contains(&name) || file_write.iter().any(|tool| tool == name);
     let mut live: Vec<String> = Vec::new();
     for name in feature_denied {
-        if FEATURE_GATED_TOOL_NAMES.contains(&name.as_str()) && !live.contains(name) {
+        if gated(name.as_str()) && !live.contains(name) {
             live.push(name.clone());
         }
     }
@@ -67,8 +69,7 @@ fn gates(session: &Header, feature_denied: &[String]) -> Gates {
         fixed.insert("react".to_owned());
     }
     let closed = live.iter().filter(|name| !disallowed.contains(name)).cloned().collect();
-    let opened =
-        disallowed.iter().filter(|name| FEATURE_GATED_TOOL_NAMES.contains(&name.as_str()) && !live.contains(name) && !fixed.contains(*name)).cloned().collect();
+    let opened = disallowed.iter().filter(|name| gated(name.as_str()) && !live.contains(name) && !fixed.contains(*name)).cloned().collect();
     Gates { live, disallowed, closed, opened }
 }
 
@@ -88,11 +89,11 @@ fn known_tools(session: &Header) -> HashMap<String, Value> {
 
 /// The opened tools the thread never held: the ones whose definitions `stage_tool_availability`
 /// will need (`definitionsFor(missing)`). Empty when no gate moved.
-pub fn missing_definitions(session: &Header, feature_denied: &[String]) -> Vec<String> {
+pub fn missing_definitions(session: &Header, feature_denied: &[String], file_write: &[String]) -> Vec<String> {
     if !session.get("tools").is_some_and(Value::is_array) {
         return Vec::new();
     }
-    let gates = gates(session, feature_denied);
+    let gates = gates(session, feature_denied, file_write);
     let known = known_tools(session);
     gates.opened.into_iter().filter(|name| !known.contains_key(name)).collect()
 }
@@ -104,11 +105,11 @@ fn allowlist_excludes(session: &Header, name: &str) -> bool {
     !allowed.iter().any(|entry| mixdog_js::value_to_string(entry).to_lowercase() == wanted)
 }
 
-pub fn stage_tool_availability(session: &mut Header, feature_denied: &[String], definitions: &[Value], now: i64) -> Option<Moved> {
+pub fn stage_tool_availability(session: &mut Header, feature_denied: &[String], file_write: &[String], definitions: &[Value], now: i64) -> Option<Moved> {
     if !session.get("tools").is_some_and(Value::is_array) {
         return None;
     }
-    let gates = gates(session, feature_denied);
+    let gates = gates(session, feature_denied, file_write);
     let mut sorted = gates.live.clone();
     sorted.sort();
     session.insert("featureDeniedTools".to_owned(), json!(sorted));

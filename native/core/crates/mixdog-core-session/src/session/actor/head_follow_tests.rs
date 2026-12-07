@@ -126,3 +126,138 @@ async fn a_branch_switched_outside_the_app_reaches_every_session_of_the_reposito
     assert!(branch_of(&first, "topic").await, "the session in the repository root names the new branch");
     assert!(branch_of(&second, "topic").await, "the session in a folder of it names it too");
 }
+
+struct NoTracked;
+
+#[async_trait]
+impl mixdog_workspace::zip::TrackedFiles for NoTracked {
+    async fn files(&self, _: &Path, _: &CancellationToken) -> Option<Vec<String>> {
+        None
+    }
+    async fn ignored(&self, _: &Path, _: &CancellationToken) -> Option<u64> {
+        None
+    }
+}
+
+/// Issue #518: deleting a project must close every directory handle we hold under it
+/// (session HEAD watches, `fs/watch`, and search-index watches) before `project/delete` answers,
+/// so Windows can immediately rename the folder while the session remains loaded.
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::disallowed_methods, reason = "test fixture setup and Windows directory rename assertion")]
+async fn project_delete_releases_watches_so_folder_can_be_renamed() {
+    use mixdog_core_api::call::{CallContext, CoreRequest, Reply};
+    use mixdog_core_api::domain::mock::MockProcessManager;
+    use mixdog_core_api::ids::{ConnectionId, Method};
+    use mixdog_core_api::mock::{FeedTap, MockLimits, MockScopedFeeds};
+    use mixdog_core_api::service::DomainService;
+    use mixdog_workspace::lanes::Lanes;
+    use mixdog_workspace::release::FolderReleases;
+    use mixdog_workspace::service::{Deps, WorkspaceService};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let project = tmp.path().join("proj");
+    let git = project.join(".git");
+    std::fs::create_dir_all(git.join("refs/heads")).unwrap();
+    std::fs::write(git.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+    std::fs::write(project.join("readme.txt"), "hello").unwrap();
+
+    let rig = Rig::new();
+    let mut deps = rig.deps_parts(rig.store.clone());
+    deps.live_workspace = Arc::new(HeadFile(project.clone()));
+    let directory = SessionDirectory::new(Arc::new(deps));
+
+    let releases = FolderReleases::new();
+    releases.add(directory.head_release());
+    let tokens = mixdog_rt::testing::tokens();
+    let feeds = Arc::new(MockScopedFeeds::new(MockLimits::default()));
+    let (state, _) = mixdog_store::state::CoreState::open(tokens.sqlite_writer_thread, tokens.interactive_io, &tmp.path().join("core.sqlite")).unwrap();
+    let workspace = WorkspaceService::new(Deps {
+        lanes: Lanes { interactive: tokens.interactive_io, durability: tokens.durability_io, maintenance: tokens.maintenance_io, cpu_bulk: tokens.cpu_bulk },
+        feeds: feeds.clone(),
+        processes: Arc::new(MockProcessManager::default()),
+        tracked: Arc::new(NoTracked),
+        state,
+        recovery_dir: tmp.path().join("recovery"),
+        user_data_dir: tmp.path().join("userData"),
+        sources: Vec::new(),
+        code_graph: None,
+        turn_review: None,
+        releases: releases.clone(),
+        upload_chunk_bytes: mixdog_app_protocol::limits::Limits::default().max_blob_put_chunk_bytes,
+        secret_folders: Vec::new(),
+    })
+    .unwrap();
+
+    let call = |method: &'static str, params: Value| {
+        let workspace = workspace.clone();
+        async move {
+            let ctx = CallContext::connection(ConnectionId(7), mixdog_protocol::Origin::Local, CancellationToken::new());
+            workspace.call(CoreRequest { method: Method(method), params, op: None, ctx }).await
+        }
+    };
+
+    // 1. Register the project and open a loaded session that follows its HEAD.
+    let project_str = project.to_string_lossy().into_owned();
+    let Reply::Value(_) = call("project/create", json!({ "path": project_str })).await.unwrap() else {
+        panic!("project/create answers with value");
+    };
+    let handle = open(&directory, "sess_issue_518", &project).await;
+    assert!(branch_of(&handle, "main").await, "session loaded and read initial branch");
+    // Prove the session's HEAD watch is actually armed before deleting the project.
+    std::fs::write(git.join("HEAD.lock"), "ref: refs/heads/topic\n").unwrap();
+    std::fs::rename(git.join("HEAD.lock"), git.join("HEAD")).unwrap();
+    assert!(branch_of(&handle, "topic").await, "session HEAD watch is live before project/delete");
+
+    // 2. Open an `fs/watch` subscription and a `search/start` index watch on the project folder.
+    let Reply::Subscribe(watch_sub) = call("fs/watch", json!({ "watchId": "project-1", "path": project_str, "recursive": true })).await.unwrap() else {
+        panic!("fs/watch answers with subscribe");
+    };
+    let watch_feed = feeds.find(&watch_sub.feed.feed_id()).expect("fs watch feed created");
+    let tap = FeedTap::attach(&watch_feed);
+    let Reply::Subscribe(_) = call("search/start", json!({ "sessionId": "search-1", "roots": [project_str] })).await.unwrap() else {
+        panic!("search/start answers with subscribe");
+    };
+    assert!(workspace.open_os_watches() > 0, "workspace holds OS watches before project/delete");
+
+    // A folder that is no project removes nothing: what the projects under it hold stays.
+    let Reply::Value(parent) = call("project/delete", json!({ "path": tmp.path().to_string_lossy() })).await.unwrap() else {
+        panic!("project/delete answers with value");
+    };
+    assert_eq!(parent["removed"], json!(false));
+    assert!(workspace.open_os_watches() > 0, "the watches of the project under a folder that is no project stay");
+    assert!(mixdog_scm::head_watch::HeadWatchers::shared().open_watches() > 0, "and so does its session's HEAD watch");
+
+    // 3. Remove the project while the session stays loaded and watches are open.
+    let Reply::Value(deleted) = call("project/delete", json!({ "path": project_str })).await.unwrap() else {
+        panic!("project/delete answers with value");
+    };
+    assert_eq!(deleted["removed"], json!(true));
+    assert!(deleted.get("releaseFailures").is_none(), "no release hook failed: {deleted}");
+
+    // 4. Nothing of ours is open under the folder, on any platform; on Windows that is what lets it be renamed at once.
+    assert_eq!(workspace.open_os_watches(), 0, "all workspace OS watches under the removed project are closed");
+    assert_eq!(mixdog_scm::head_watch::HeadWatchers::shared().open_watches(), 0, "the loaded session's HEAD watch is closed");
+    let renamed = tmp.path().join("proj-renamed");
+    std::fs::rename(&project, &renamed).expect("folder must be renameable immediately after project/delete");
+
+    // 5. The `fs/watch` client is told via `fs/changed` kind `lost`.
+    let lost = |f: &Value| f["method"] == "fs/changed" && f["params"]["watchId"] == "project-1" && f["params"]["kind"] == "lost";
+    let frames = mixdog_rt::time::timeout(Duration::from_secs(8), tap.notifications_until(|seen| seen.iter().any(lost)))
+        .await
+        .expect("the watch's client is told that it was lost");
+    assert!(frames.iter().any(lost));
+
+    // 6. The folder a project again, the session still loaded follows its HEAD again.
+    assert!(directory.handle(&ThreadId::from("sess_issue_518")).is_some(), "session remains loaded");
+    std::fs::rename(&renamed, &project).expect("rename back");
+    let Reply::Value(_) = call("project/create", json!({ "path": project_str })).await.unwrap() else {
+        panic!("re-adding project succeeds");
+    };
+    std::fs::write(git.join("HEAD.lock"), "ref: refs/heads/again\n").unwrap();
+    std::fs::rename(git.join("HEAD.lock"), git.join("HEAD")).unwrap();
+    assert!(branch_of(&handle, "again").await, "a branch switched after the folder was added again reaches the session");
+    // The follow's own first read could have shown that one: a second switch is seen only through its watch.
+    std::fs::write(git.join("HEAD.lock"), "ref: refs/heads/once-more\n").unwrap();
+    std::fs::rename(git.join("HEAD.lock"), git.join("HEAD")).unwrap();
+    assert!(branch_of(&handle, "once-more").await, "and so does the next one");
+}

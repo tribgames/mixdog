@@ -300,7 +300,7 @@ fn resolve_context_tokens(context_tokens: Option<&Value>, explicit_percent: bool
     normalize_context_tokens(nullish(saved.get("contextTokens"), preset.and_then(|p| p.get("contextTokens"))))
 }
 
-/// Default Auto effort state for routes without an explicit `autoEffort` pick: matches
+/// Auto effort feature switch state (`modules.autoEffort.enabled == true`): matches
 /// `builtin_feature_active(..., "autoEffort", ..., onnx)` so `MIXDOG_FEATURE_AUTO_EFFORT`
 /// and platform ONNX support are respected consistently with runtime judging and UI.
 pub fn config_default_auto_effort_with(config: &Obj, env_var: Option<&str>, onnx_supported: bool) -> bool {
@@ -313,7 +313,7 @@ pub fn config_default_auto_effort_with(config: &Obj, env_var: Option<&str>, onnx
             return !matches!(trimmed.as_str(), "0" | "false" | "no" | "off");
         }
     }
-    config.get("modules").and_then(|m| m.get("autoEffort")).and_then(|e| e.get("enabled")) != Some(&Value::Bool(false))
+    config.get("modules").and_then(|m| m.get("autoEffort")).and_then(|e| e.get("enabled")) == Some(&Value::Bool(true))
 }
 
 pub fn config_default_auto_effort(config: &Obj) -> bool {
@@ -358,7 +358,13 @@ pub fn resolve_route(config: &Obj, request: &Obj, is_known: &dyn Fn(&str, &Obj) 
                         .or_else(|| p.get(crate::effort::EffortAuto::LEGACY_KEY).map(|v| crate::effort::EffortAuto::from_legacy(Some(v), legacy_switch_on)))
                 })
             })
-            .unwrap_or_else(|| crate::effort::EffortAuto::default_for_new(legacy_switch_on));
+            .unwrap_or_else(|| {
+                if !saved.is_empty() || preset.is_some() {
+                    crate::effort::EffortAuto::from_legacy(None, legacy_switch_on)
+                } else {
+                    crate::effort::EffortAuto::default_for_new()
+                }
+            });
         let params = if has_params {
             clean_model_parameters(request.get("modelParameters"))
         } else {
@@ -594,22 +600,66 @@ pub type FastCapable<'a> = &'a dyn Fn(&str, &Value, Option<&str>, &Value) -> boo
 
 /// `resolveRouteEffortState` (route-state.mjs:11): the effective effort (`null` when none) and
 /// whether the route may run Fast.
-pub fn resolve_route_effort_state(target: &Obj, meta: Option<&Value>, fast: FastCapable<'_>) -> (Value, bool) {
+pub fn resolve_route_effort_state(
+    target: &Obj,
+    meta: Option<&Value>,
+    provider_effort: Option<&str>,
+    rejected: Option<&crate::effort::RejectionEntry>,
+    fast: FastCapable<'_>,
+) -> (Value, bool) {
     let requested = if target.contains_key("effort") {
         target["effort"].clone()
     } else {
         let preset_effort = target.get("preset").and_then(|p| p.get("effort"));
         if truthy(preset_effort) { preset_effort.cloned().unwrap_or(Value::Null) } else { Value::Null }
     };
-    if !model_meta_looks_resolved(meta) {
-        let effective = if truthy(Some(&requested)) { requested } else { Value::Null };
-        return (effective, target.get("fast") == Some(&Value::Bool(true)));
-    }
-    let meta = meta.unwrap_or(&Value::Null);
     let provider = target.get("provider").and_then(Value::as_str).unwrap_or("");
-    let effective = requested.as_str().and_then(|e| crate::effort::coerce_effort_for(provider, meta, e, None));
+    let model = target.get("model").and_then(Value::as_str).unwrap_or("");
+    let route_effort = requested.as_str().map(mixdog_js::js_trim).filter(|e| !e.is_empty());
+    let wants_fast = target.get("fast") == Some(&Value::Bool(true));
     let params = target.get("modelParameters").cloned().unwrap_or(Value::Null);
-    let capable = fast(provider, meta, effective.as_deref(), &params);
+    if !model_meta_looks_resolved(meta) {
+        let effective = crate::effort::resolve_route_effort(&crate::effort::EffortResolveInput {
+            provider,
+            model,
+            route_effort,
+            provider_effort,
+            model_meta: meta,
+            rejected,
+            fast: wants_fast,
+            model_parameters: Some(&params),
+            ..crate::effort::EffortResolveInput::default()
+        });
+        return (effective.map_or(Value::Null, Value::String), wants_fast);
+    }
+    let meta_val = meta.unwrap_or(&Value::Null);
+    let effective = crate::effort::resolve_route_effort(&crate::effort::EffortResolveInput {
+        provider,
+        model,
+        route_effort,
+        provider_effort,
+        model_meta: Some(meta_val),
+        rejected,
+        fast: wants_fast,
+        model_parameters: Some(&params),
+        ..crate::effort::EffortResolveInput::default()
+    });
+    let fast_check_effort = if !wants_fast && route_effort.is_none() && matches!(provider, "cursor-oauth" | "cursor-api") {
+        crate::effort::resolve_route_effort(&crate::effort::EffortResolveInput {
+            provider,
+            model,
+            route_effort: None,
+            provider_effort,
+            model_meta: Some(meta_val),
+            rejected,
+            fast: true,
+            model_parameters: Some(&params),
+            ..crate::effort::EffortResolveInput::default()
+        })
+    } else {
+        effective.clone()
+    };
+    let capable = fast(provider, meta_val, fast_check_effort.as_deref(), &params);
     (effective.map_or(Value::Null, Value::String), capable)
 }
 
@@ -627,10 +677,12 @@ pub fn refresh_route_fields(
     target: &Obj,
     meta: Option<&Value>,
     live_provider: &str,
+    rejected: Option<&crate::effort::RejectionEntry>,
     fast: FastCapable<'_>,
     windows: &dyn Fn(&str, &str) -> Option<Value>,
 ) -> Obj {
-    let (effective_effort, fast_capable) = resolve_route_effort_state(target, meta, fast);
+    let provider_effort = crate::effort::configured_provider_effort(config, &clean(target.get("provider")));
+    let (effective_effort, fast_capable) = resolve_route_effort_state(target, meta, provider_effort.as_deref(), rejected, fast);
     let cached = if states_window(meta) { None } else { windows(&clean(target.get("provider")), &clean(target.get("model"))) };
     let state = resolve_route_context_state(target, window_meta_of(meta, cached.as_ref()));
     let context_value = clean(target.get("modelParameters").and_then(|p| p.get("context")));
@@ -655,7 +707,7 @@ pub fn refresh_route_fields(
     route.insert("fastCapable".into(), Value::Bool(fast_capable));
     let active = effective_effort.as_str().map(str::to_owned);
     route.insert("effectiveEffort".into(), effective_effort);
-    let items = crate::effort::effort_items_for(live_provider, meta.unwrap_or(&Value::Null), active.as_deref(), None);
+    let items = crate::effort::effort_items_for(live_provider, meta.unwrap_or(&Value::Null), active.as_deref(), rejected);
     route.insert(
         "effortOptions".into(),
         Value::Array(items.into_iter().map(|i| serde_json::json!({ "value": i.value, "label": i.label, "description": i.description })).collect()),
@@ -865,6 +917,12 @@ pub fn selection_fast_capable(meta: Option<&Value>, catalog_capable: impl FnOnce
     !model_meta_looks_resolved(meta) || catalog_capable()
 }
 
+/// Whether the selection may keep Auto effort: `None` means the model's effort facts have not
+/// arrived yet (unknown, not "no Auto"); `Some(capable)` is the row's `autoEffortCapable` fact.
+pub fn selection_auto_effort_capable(catalog_capable: impl FnOnce() -> Option<bool>) -> bool {
+    catalog_capable().unwrap_or(true)
+}
+
 fn put(map: &mut Obj, key: &str, value: Option<Value>) {
     match value {
         Some(v) => {
@@ -903,6 +961,7 @@ pub fn start_chain_entry(config: &Obj, requested: &Obj, stored: &Obj, is_known: 
                 })
                 .flatten()
         })
+        .or_else(|| (same_model && !stored.is_empty()).then(|| crate::effort::EffortAuto::from_legacy(None, legacy_switch_on)))
         .unwrap_or_else(|| crate::effort::EffortAuto::resolve(&selected, legacy_switch_on));
     let model_parameters = if defined("modelParameters") {
         selected.get("modelParameters").cloned()
@@ -932,9 +991,16 @@ pub fn start_chain_entry(config: &Obj, requested: &Obj, stored: &Obj, is_known: 
     Ok(selected)
 }
 
-/// `resolveChainEntry`, second half: the window clamp and the Fast clamp against the model
-/// row. `window_meta` is [`window_meta_of`]; `fast_catalog` is `fastCapableFor(...)`.
-pub fn finish_chain_entry(mut selected: Obj, meta: Option<&Value>, window_meta: Option<&Value>, fast_catalog: impl FnOnce(&Obj) -> bool) -> Obj {
+/// `resolveChainEntry`, second half: the window clamp, Fast clamp and Auto-effort clamp against
+/// the model row. `window_meta` is [`window_meta_of`]; `fast_catalog` is `fastCapableFor(...)`;
+/// `auto_catalog` is the row's `autoEffortCapable` fact (`None` while effort facts are pending).
+pub fn finish_chain_entry(
+    mut selected: Obj,
+    meta: Option<&Value>,
+    window_meta: Option<&Value>,
+    fast_catalog: impl FnOnce(&Obj) -> bool,
+    auto_catalog: impl FnOnce(&Obj) -> Option<bool>,
+) -> Obj {
     let state = resolve_route_context_state(&selected, window_meta);
     if state.context_default_percent.is_some() {
         put(&mut selected, "contextTokens", state.context_tokens.map(jnum));
@@ -942,6 +1008,10 @@ pub fn finish_chain_entry(mut selected: Obj, meta: Option<&Value>, window_meta: 
     let capable = selection_fast_capable(meta, || fast_catalog(&selected));
     let fast = capable && selected.get("fast") == Some(&Value::Bool(true));
     selected.insert("fast".into(), Value::Bool(fast));
+    let auto_capable = selection_auto_effort_capable(|| auto_catalog(&selected));
+    if !auto_capable {
+        crate::effort::EffortAuto::Manual.write_to(&mut selected);
+    }
     selected
 }
 

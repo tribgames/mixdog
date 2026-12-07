@@ -179,6 +179,10 @@ impl<P: WriteProof, H: OfficeHost + ComHost, C: SessionCloser, R: RenderEngine> 
         let _ = lane_job(self.lanes.durability_io, move |lane| mixdog_fsio::remove_dir_all(lane, &path)).await;
     }
 
+    fn remove_dir_all_now(&self, path: &Path) {
+        let _ = mixdog_fsio::remove_dir_all(&mixdog_fsio::Unlaned, path);
+    }
+
     fn session_for_document(&self, target: &str) -> Option<SessionHandle> {
         self.env.registry.for_document(self.env.design.env, target)
     }
@@ -233,8 +237,16 @@ impl<P: WriteProof, H: OfficeHost + ComHost, C: SessionCloser, R: RenderEngine> 
         super::script_runtime::run_pptx_script(script, output, cwd).await
     }
 
-    async fn run_pptx_html(&self, html: &str, output: &Path, target: &Path, signal: Option<&CancellationToken>, frame: bool) -> Result<Value, RunError> {
-        let mut options = RunOptions::new(target);
+    async fn run_pptx_html(
+        &self,
+        html: &str,
+        output: &Path,
+        target: &Path,
+        pictures: &Path,
+        signal: Option<&CancellationToken>,
+        frame: bool,
+    ) -> Result<Value, RunError> {
+        let mut options = RunOptions::new(target, pictures);
         options.cancel = signal.cloned().unwrap_or_default();
         if frame {
             // A PDF's designed pages: the sheet the document declared is the canvas.
@@ -244,14 +256,14 @@ impl<P: WriteProof, H: OfficeHost + ComHost, C: SessionCloser, R: RenderEngine> 
         run_pptx_html_authoring(self.endpoint, self.lanes, self.svg_fonts, self.note.as_ref(), html, output, options).await
     }
 
-    async fn run_docx_html(&self, html: &str, output: &Path, target: &Path, signal: Option<&CancellationToken>) -> Result<Value, RunError> {
-        let mut options = DocxRunOptions::new(target);
+    async fn run_docx_html(&self, html: &str, output: &Path, target: &Path, pictures: &Path, signal: Option<&CancellationToken>) -> Result<Value, RunError> {
+        let mut options = DocxRunOptions::new(target, pictures);
         options.cancel = signal.cloned().unwrap_or_default();
         run_docx_html_authoring(self.endpoint, self.lanes, Arc::clone(&self.fonts), Arc::clone(&self.note), html, output, options).await
     }
 
-    async fn run_xlsx_html(&self, html: &str, output: &Path, target: &Path, signal: Option<&CancellationToken>) -> Result<Value, RunError> {
-        let mut options = XlsxRunOptions::new(target);
+    async fn run_xlsx_html(&self, html: &str, output: &Path, target: &Path, pictures: &Path, signal: Option<&CancellationToken>) -> Result<Value, RunError> {
+        let mut options = XlsxRunOptions::new(target, pictures);
         options.cancel = signal.cloned().unwrap_or_default();
         run_xlsx_html_authoring(self.endpoint, self.lanes, Arc::clone(&self.fonts), Arc::clone(&self.note), html, output, options).await
     }
@@ -297,8 +309,8 @@ impl<P: WriteProof, H: OfficeHost + ComHost, C: SessionCloser, R: RenderEngine> 
         deliver(&self.deliveries, &lock(handle).id, receipt)
     }
 
-    async fn write_html_comparisons(&self, target: &Path, html_shots: &Value, rendered_images: &[Value]) -> Result<Vec<Value>, String> {
-        write_html_comparisons(self.lanes, self.note.as_ref(), target, html_shots, rendered_images).await
+    async fn write_html_comparisons(&self, target: &Path, pictures: &Path, html_shots: &Value, rendered_images: &[Value]) -> Result<Vec<Value>, String> {
+        write_html_comparisons(self.lanes, self.note.as_ref(), target, pictures, html_shots, rendered_images).await
     }
 
     async fn measure_html_drift(&self, html_shots: &Value, html_text: &Value, rendered_images: &[Value]) -> Result<Value, String> {

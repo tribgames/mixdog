@@ -118,6 +118,9 @@ pub mod gate {
         /// Its type when the listing gave it without a call: Windows' find data. `None` on Unix, whose `std` type is
         /// the listing's `d_type` or else an `lstat` of the entry, which only [`probe`] may ask for.
         kind: Option<EntryKind>,
+        /// Windows: modification time from the listing's find data for plain regular files (non-reparse). `None`
+        /// elsewhere so callers fall back to non-following `lstat`.
+        modified: Option<std::time::SystemTime>,
         /// Unix: the listing's entry, which `std` is asked its type of ([`Asked::stat`]).
         #[cfg(unix)]
         entry: std::fs::DirEntry,
@@ -130,19 +133,25 @@ pub mod gate {
             {
                 use std::os::windows::fs::MetadataExt as _;
                 const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
+                const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
                 // On Windows `DirEntry::metadata` is the listing's find data, read without a call.
-                let (hidden, kind) = match entry.metadata() {
-                    Ok(m) => (m.file_attributes() & FILE_ATTRIBUTE_HIDDEN != 0, Some(entry_kind(m.file_type()))),
-                    Err(_) => (false, None),
+                let (hidden, kind, modified) = match entry.metadata() {
+                    Ok(m) => {
+                        let attrs = m.file_attributes();
+                        let kind = entry_kind(m.file_type());
+                        let modified = if kind == EntryKind::File && (attrs & FILE_ATTRIBUTE_REPARSE_POINT == 0) { m.modified().ok() } else { None };
+                        (attrs & FILE_ATTRIBUTE_HIDDEN != 0, Some(kind), modified)
+                    }
+                    Err(_) => (false, None, None),
                 };
-                Self { path, hidden, kind }
+                Self { path, hidden, kind, modified }
             }
             #[cfg(unix)]
-            return Self { path, hidden: false, kind: None, entry };
+            return Self { path, hidden: false, kind: None, modified: None, entry };
             #[cfg(not(any(unix, windows)))]
             {
                 drop(entry);
-                Self { path, hidden: false, kind: None }
+                Self { path, hidden: false, kind: None, modified: None }
             }
         }
 
@@ -232,6 +241,20 @@ pub mod gate {
             match self.0 {
                 State::Root(path) => path,
                 State::Admitted { listed, .. } | State::Undecided { listed, .. } => listed.path,
+            }
+        }
+
+        pub fn modified(&self) -> Option<std::time::SystemTime> {
+            match &self.0 {
+                State::Root(_) => None,
+                State::Admitted { listed, .. } | State::Undecided { listed, .. } => listed.modified,
+            }
+        }
+
+        pub fn into_parts(self) -> (PathBuf, Option<std::time::SystemTime>) {
+            match self.0 {
+                State::Root(path) => (path, None),
+                State::Admitted { listed, .. } | State::Undecided { listed, .. } => (listed.path, listed.modified),
             }
         }
     }
@@ -403,6 +426,7 @@ impl Rules {
 pub struct Entry {
     pub path: PathBuf,
     pub kind: EntryKind,
+    pub modified: Option<std::time::SystemTime>,
     pub depth: usize,
 }
 
@@ -446,6 +470,7 @@ struct Reach {
 struct Given {
     path: PathBuf,
     kind: EntryKind,
+    modified: Option<std::time::SystemTime>,
     enters: bool,
 }
 
@@ -529,10 +554,12 @@ impl Reach {
             };
             let enters = kind == EntryKind::Dir && self.max_depth.is_none_or(|max| depth < max) && !self.is_bare(&decision);
             if enters {
-                given.push(Ok(Given { path: decision.path().to_path_buf(), kind, enters }));
+                let modified = decision.modified();
+                given.push(Ok(Given { path: decision.path().to_path_buf(), kind, modified, enters }));
                 folders.push(Folder { decision, depth: depth + 1 });
             } else {
-                given.push(Ok(Given { path: decision.into_path(), kind, enters }));
+                let (path, modified) = decision.into_parts();
+                given.push(Ok(Given { path, kind, modified, enters }));
             }
         }
         Listing { given, folders }
@@ -859,7 +886,7 @@ impl Iterator for Tree {
                     Err(error) => return Some(Err(error)),
                 }
             }
-            return Some(Ok(Entry { path: root.into_path(), kind, depth: 0 }));
+            return Some(Ok(Entry { path: root.into_path(), kind, modified: None, depth: 0 }));
         }
         loop {
             let depth = self.stack.len();
@@ -878,7 +905,7 @@ impl Iterator for Tree {
                 }
                 continue;
             };
-            let Given { path, kind, enters } = match item {
+            let Given { path, kind, modified, enters } = match item {
                 Ok(given) => given,
                 Err(error) => return Some(Err(error)),
             };
@@ -888,7 +915,7 @@ impl Iterator for Tree {
                     Err(error) => return Some(Err(error)),
                 }
             }
-            return Some(Ok(Entry { path, kind, depth }));
+            return Some(Ok(Entry { path, kind, modified, depth }));
         }
     }
 }

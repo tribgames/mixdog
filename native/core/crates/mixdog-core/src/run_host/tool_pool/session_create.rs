@@ -10,6 +10,8 @@ use mixdog_core_session::session::SessionDirectory;
 use mixdog_core_session::session::delegation::bot_chain_of;
 use mixdog_core_session::session::heartbeat_host::hidden_session_header;
 use mixdog_core_session::session::heartbeat_host::model_route_fields;
+use mixdog_core_session::session::worktree::is_unsupported_repo_fallback;
+use mixdog_protocol::DomainErrorDetail;
 use mixdog_services::task_reports::send::Origin;
 use mixdog_services::task_reports::send::Submission;
 use mixdog_tools::orch::session::ControlCall;
@@ -352,6 +354,29 @@ fn created_answer(session_id: &str, title: &str, project: Option<&str>, sent: &M
     Value::Object(out)
 }
 
+fn is_unsupported_repo_fallback_failure(failure: &CreateFailure) -> bool {
+    match &failure.details {
+        None => is_unsupported_repo_fallback(failure.code.as_deref(), None),
+        Some(value) => serde_json::from_value::<DomainErrorDetail>(value.clone())
+            .ok()
+            .is_some_and(|detail| is_unsupported_repo_fallback(failure.code.as_deref(), Some(&detail))),
+    }
+}
+
+async fn request_task_worktree_with(create: &dyn CreateHost, session_id: &str, input: Value, explicit: bool) -> Result<(), CreateFailure> {
+    let failure = match create.request_worktree(session_id, input).await {
+        Ok(value) if value.get("pending") == Some(&Value::Bool(false)) && value.pointer("/workspace/worktreeId").is_some_and(Value::is_string) => {
+            return Ok(());
+        }
+        Ok(_) => CreateFailure::coded("WORKTREE_NOT_IMPLEMENTED", "The session did not enter its worktree before the brief."),
+        Err(failure) => failure,
+    };
+    if !explicit && is_unsupported_repo_fallback_failure(&failure) {
+        return Ok(());
+    }
+    Err(failure)
+}
+
 impl SessionSend {
     /// `resolveTaskProject(project, { projects, cwd })` and `createWhere`'s registration check.
     async fn task_where(&self, args: &Value, projects: &[ProjectRow], cwd: &str, location: &Location) -> Result<Where, String> {
@@ -460,17 +485,7 @@ impl SessionSend {
     /// `requestTaskWorktree`: the new session enters its own worktree before the brief; unless
     /// `explicit`, a repository that cannot have one keeps the Project folder.
     async fn request_task_worktree(&self, session_id: &str, input: Value, explicit: bool) -> Result<(), CreateFailure> {
-        let failure = match self.create.request_worktree(session_id, input).await {
-            Ok(value) if value.get("pending") == Some(&Value::Bool(false)) && value.pointer("/workspace/worktreeId").is_some_and(Value::is_string) => {
-                return Ok(());
-            }
-            Ok(_) => CreateFailure::coded("WORKTREE_NOT_IMPLEMENTED", "The session did not enter its worktree before the brief."),
-            Err(failure) => failure,
-        };
-        if !explicit && failure.code.as_deref() == Some("WORKTREE_UNSUPPORTED_REPO") {
-            return Ok(());
-        }
-        Err(failure)
+        request_task_worktree_with(&*self.create, session_id, input, explicit).await
     }
 
     /// `dropEmptyTaskSession`: nothing was sent after the worktree failure `error`; the empty
@@ -627,6 +642,8 @@ pub struct DirectoryCreate {
     pub config: mixdog_core_config::config::Config,
     pub routes: Arc<dyn mixdog_core_domains::domains::ai_admin::chain::RouteContext>,
     pub listing: Arc<dyn super::session_control::SessionListing>,
+    /// The workspace service: `thread/requestWorktree` is its method, not the thread's own.
+    pub worktrees: Arc<dyn mixdog_core_api::DomainService>,
     /// Where the saved openai-oauth catalog lives (`getPluginData()`).
     pub data_dir: std::path::PathBuf,
     pub io: mixdog_rt::InteractiveIo,
@@ -702,15 +719,24 @@ impl CreateHost for DirectoryCreate {
     }
 
     async fn request_worktree(&self, session_id: &str, input: Value) -> Result<Value, CreateFailure> {
-        let params = json!({ "threadId": session_id, "opId": uuid::Uuid::now_v7().to_string(), "input": input });
-        super::session_port::directory_call(&self.directory, &ThreadId::from(session_id), "thread/requestWorktree", params).await.map_err(|error| match error {
-            CoreError::DomainError { code, message, detail, .. } => CreateFailure {
+        let op = uuid::Uuid::now_v7().to_string();
+        let params = json!({ "threadId": session_id, "opId": op, "input": input });
+        let request = mixdog_core_api::call::CoreRequest {
+            method: mixdog_core_api::ids::Method("thread/requestWorktree"),
+            params,
+            op: Some(mixdog_core_api::ids::OpId::from(op)),
+            ctx: mixdog_core_api::call::CallContext::internal("session-tool"),
+        };
+        match self.worktrees.call(request).await {
+            Ok(mixdog_core_api::Reply::Value(value)) => Ok(value),
+            Ok(mixdog_core_api::Reply::Subscribe(_)) => Ok(Value::Null),
+            Err(CoreError::DomainError { code, message, detail, .. }) => Err(CreateFailure {
                 code: code.map(|c| c.to_string()),
                 message: message.map(|m| m.to_string()).unwrap_or_default(),
                 details: detail.and_then(|d| serde_json::to_value(*d).ok()),
-            },
-            other => CreateFailure::plain(format!("{other:?}")),
-        })
+            }),
+            Err(other) => Err(CreateFailure::plain(format!("{other:?}"))),
+        }
     }
 
     async fn delete_session(&self, session_id: &str) -> Result<Value, String> {
@@ -857,5 +883,116 @@ mod tests {
     fn a_project_path_is_compared_without_its_trailing_separator() {
         assert_eq!(path_key("/work/repo/"), path_key("/work/repo"));
         assert_eq!(path_key("C:\\Work\\Repo\\"), if cfg!(windows) { "c:/work/repo" } else { "C:/Work/Repo" });
+    }
+
+    struct StubWorktreeHost(CreateFailure);
+
+    #[async_trait]
+    impl CreateHost for StubWorktreeHost {
+        async fn projects(&self) -> Vec<ProjectRow> {
+            Vec::new()
+        }
+        async fn directory(&self, _: &str) -> Option<String> {
+            None
+        }
+        async fn new_task_default(&self) -> Option<String> {
+            Some("worktree".into())
+        }
+        async fn presets(&self) -> Vec<Value> {
+            Vec::new()
+        }
+        async fn codex_route(&self, route: Value) -> Value {
+            route
+        }
+        async fn lead_route(&self) -> Result<Option<Value>, String> {
+            Ok(None)
+        }
+        async fn catalog_page(&self, _: usize, _: Option<String>) -> Result<(Vec<Value>, Option<String>), String> {
+            Ok((Vec::new(), None))
+        }
+        async fn create_session(&self, _: Value) -> Result<String, String> {
+            Ok("s1".into())
+        }
+        async fn request_worktree(&self, _: &str, _: Value) -> Result<Value, CreateFailure> {
+            Err(self.0.clone())
+        }
+        async fn delete_session(&self, _: &str) -> Result<Value, String> {
+            Ok(json!(true))
+        }
+    }
+
+    #[tokio::test]
+    async fn default_worktree_falls_back_only_for_unsupported_repositories() {
+        let non_repo = CreateFailure {
+            code: Some("WORKTREE_UNSUPPORTED_REPO".into()),
+            message: "The project folder is not a git repository.".into(),
+            details: Some(
+                serde_json::to_value(DomainErrorDetail::WorktreeUnsupportedRepo {
+                    project_path: Some("/plain".into()),
+                    file: None,
+                    line: None,
+                    rel: None,
+                    base_branch: None,
+                    branch: None,
+                })
+                .expect("serialize detail"),
+            ),
+        };
+        assert_eq!(request_task_worktree_with(&StubWorktreeHost(non_repo.clone()), "s1", json!({}), false).await, Ok(()));
+        assert_eq!(
+            request_task_worktree_with(&StubWorktreeHost(non_repo), "s1", json!({}), true).await.unwrap_err().code.as_deref(),
+            Some("WORKTREE_UNSUPPORTED_REPO")
+        );
+
+        let bad_include = CreateFailure {
+            code: Some("WORKTREE_UNSUPPORTED_REPO".into()),
+            message: "This repository does not support managed worktrees.".into(),
+            details: Some(
+                serde_json::to_value(DomainErrorDetail::WorktreeUnsupportedRepo {
+                    project_path: None,
+                    file: Some(".worktreeinclude".into()),
+                    line: Some(2),
+                    rel: None,
+                    base_branch: None,
+                    branch: Some("\"a/b\" overlaps \"a\" (line 1)".into()),
+                })
+                .expect("serialize detail"),
+            ),
+        };
+        assert_eq!(request_task_worktree_with(&StubWorktreeHost(bad_include.clone()), "s1", json!({}), false).await, Err(bad_include));
+
+        let missing_base = CreateFailure {
+            code: Some("WORKTREE_UNSUPPORTED_REPO".into()),
+            message: "Base branch ghost does not exist.".into(),
+            details: Some(
+                serde_json::to_value(DomainErrorDetail::WorktreeUnsupportedRepo {
+                    project_path: None,
+                    file: None,
+                    line: None,
+                    rel: None,
+                    base_branch: Some("ghost".into()),
+                    branch: None,
+                })
+                .expect("serialize detail"),
+            ),
+        };
+        assert_eq!(request_task_worktree_with(&StubWorktreeHost(missing_base.clone()), "s1", json!({}), false).await, Err(missing_base));
+
+        let bad_ref = CreateFailure {
+            code: Some("WORKTREE_UNSUPPORTED_REPO".into()),
+            message: "This repository does not support managed worktrees.".into(),
+            details: Some(
+                serde_json::to_value(DomainErrorDetail::WorktreeUnsupportedRepo {
+                    project_path: Some("/repo".into()),
+                    file: None,
+                    line: None,
+                    rel: None,
+                    base_branch: None,
+                    branch: Some("bad..ref".into()),
+                })
+                .expect("serialize detail"),
+            ),
+        };
+        assert_eq!(request_task_worktree_with(&StubWorktreeHost(bad_ref.clone()), "s1", json!({}), false).await, Err(bad_ref));
     }
 }

@@ -13,7 +13,7 @@ use mixdog_tools::orch::util::PortError;
 
 use super::route_service::RouteService;
 use super::route_set_service::Plan;
-use super::route_set_service::plan;
+use super::route_set_service::plan_with;
 
 /// The chats' route setter: the daemon's one [`RouteService`].
 pub struct ChatRoutes {
@@ -31,7 +31,8 @@ impl ChatRouteSetter for ChatRoutes {
     /// `_options` is what `AgentRouteFollow` names for every pick; the write's own follow options
     /// are the plan's, as the route API derives them from the pick (the same two flags).
     async fn set_route(&self, thread: &ThreadId, pick: Route, _options: FollowOptions) -> Result<(), PortError> {
-        match plan(&pick, &self.routes.writer.route(thread)) {
+        let legacy_switch_on = mixdog_ai::service::admin_route::config_default_auto_effort(&self.routes.config.agent());
+        match plan_with(&pick, &self.routes.writer.route(thread), legacy_switch_on) {
             Plan::Unchanged => Ok(()),
             Plan::Write(requested, options) => self
                 .routes

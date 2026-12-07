@@ -3,6 +3,7 @@
 use async_trait::async_trait;
 use mixdog_core_api::turn_review::AgentReview;
 use mixdog_core_api::turn_review::CallChange;
+use mixdog_core_api::turn_review::CallChangeModes;
 use mixdog_core_api::turn_review::ChangesRead;
 use mixdog_core_api::turn_review::Reply;
 use mixdog_core_api::turn_review::ReviewChanged;
@@ -12,6 +13,15 @@ use mixdog_core_api::turn_review::ReviewUnsubscribe;
 use mixdog_core_api::turn_review::TurnOpen;
 use mixdog_core_api::turn_review::TurnReviewApi;
 use mixdog_core_api::turn_review::TurnToken;
+use mixdog_core_api::turn_review::UndoClassification;
+use mixdog_core_api::turn_review::UndoInstallOutcome;
+use mixdog_core_api::turn_review::UndoPrepared;
+use mixdog_core_api::turn_review::UndoReclaimOutcome;
+use mixdog_core_api::turn_review::UndoRollbackOutcome;
+use mixdog_core_api::turn_review::UndoToPointError;
+use mixdog_core_api::turn_review::UndoToPointPrepareRequest;
+use mixdog_core_api::turn_review::UndoToPointPreview;
+use mixdog_core_api::turn_review::UndoToPointPreviewRequest;
 
 use super::service::OwnedAgentReview;
 use super::service::TurnReview;
@@ -28,6 +38,15 @@ impl TurnReviewApi for TurnReview {
         let _ = self.inner.on_cpu(move || inner.record_call_changes(&call_id, &session_id, &base_path, changes)).await;
     }
 
+    async fn record_call_with_modes(&self, call_id: &str, session_id: &str, base_path: &str, changes: Vec<(CallChange, CallChangeModes)>) {
+        if call_id.is_empty() || session_id.is_empty() {
+            return;
+        }
+        let inner = self.inner.clone();
+        let (call_id, session_id, base_path) = (call_id.to_owned(), session_id.to_owned(), base_path.to_owned());
+        let _ = self.inner.on_cpu(move || inner.record_call_changes_with_modes(&call_id, &session_id, &base_path, changes)).await;
+    }
+
     async fn record_tool_changes(&self, session_id: &str, base_path: &str, changes: Vec<CallChange>) {
         if session_id.is_empty() || changes.is_empty() {
             return;
@@ -36,6 +55,28 @@ impl TurnReviewApi for TurnReview {
         let (session_id, base_path) = (session_id.to_owned(), base_path.to_owned());
         // Best-effort review channel.
         let _ = self.inner.on_cpu(move || inner.record_tool_file_changes(&session_id, &base_path, changes)).await;
+    }
+
+    async fn record_tool_changes_with_modes(&self, session_id: &str, base_path: &str, changes: Vec<(CallChange, CallChangeModes)>) {
+        if session_id.is_empty() || changes.is_empty() {
+            return;
+        }
+        let inner = self.inner.clone();
+        let (session_id, base_path) = (session_id.to_owned(), base_path.to_owned());
+        let _ = self.inner.on_cpu(move || inner.record_tool_file_changes_with_modes(&session_id, &base_path, changes)).await;
+    }
+
+    fn tracked_content_budget(&self, session_id: &str) -> usize {
+        self.inner.tracked_content_budget(session_id)
+    }
+
+    async fn record_tool_changes_within_budget(&self, session_id: &str, base_path: &str, changes: Vec<(CallChange, CallChangeModes)>) {
+        if session_id.is_empty() || changes.is_empty() {
+            return;
+        }
+        let inner = self.inner.clone();
+        let (session_id, base_path) = (session_id.to_owned(), base_path.to_owned());
+        let _ = self.inner.on_cpu(move || inner.record_tool_file_changes_within_budget(&session_id, &base_path, changes)).await;
     }
 
     fn take_call_diff(&self, call_id: &str) -> Option<String> {
@@ -77,6 +118,7 @@ impl TurnReviewApi for TurnReview {
         let removal = mixdog_rt::spawn("turn_review.forget_session", mixdog_rt::TaskClass::Work, async move {
             inner.store.forget_session_change_history_marker(&id).await;
             inner.baselines.forget(&id).await;
+            inner.gc_unreferenced_recovery_blobs().await;
         });
         let mut forgets = self.inner.forgets.lock().unwrap_or_else(|e| e.into_inner());
         forgets.retain(|task| !task.is_finished());
@@ -105,7 +147,7 @@ impl TurnReviewApi for TurnReview {
 
     async fn revert_turn_review_file(&self, worktree: &str, session_id: &str, file: &str, checkpoint_id: &str) -> Result<Reply, ReviewError> {
         if super::patch::clean(file).is_empty() {
-            return Err(ReviewError::type_error("turn review file path is required"));
+            return Err(ReviewError::type_error_coded(mixdog_protocol::TurnReviewErrorCode::InvalidRequest, "turn review file path is required"));
         }
         self.inner.revert_latest_turn(worktree, session_id, Some(file), checkpoint_id).await
     }
@@ -124,5 +166,46 @@ impl TurnReviewApi for TurnReview {
 
     async fn clear_change_history(&self, session_id: &str) -> Result<Reply, ReviewError> {
         self.inner.clear_session_change_history(session_id).await
+    }
+
+    async fn preview_undo_to_point(&self, request: UndoToPointPreviewRequest) -> Result<UndoToPointPreview, UndoToPointError> {
+        self.inner.preview_undo_to_point(request).await
+    }
+
+    async fn prepare_undo_to_point(&self, request: UndoToPointPrepareRequest) -> Result<UndoPrepared, UndoToPointError> {
+        self.inner.prepare_undo_to_point(request).await
+    }
+
+    async fn install_undo_to_point(&self, session_id: &str, operation_id: &str) -> Result<UndoInstallOutcome, UndoToPointError> {
+        self.inner.install_undo_to_point(session_id, operation_id).await
+    }
+
+    async fn rollback_undo_to_point(&self, session_id: &str, operation_id: &str) -> Result<UndoRollbackOutcome, UndoToPointError> {
+        self.inner.rollback_undo_to_point(session_id, operation_id).await
+    }
+
+    async fn classify_undo_to_point(&self, session_id: &str, operation_id: &str) -> Result<UndoClassification, UndoToPointError> {
+        self.inner.classify_undo_to_point(session_id, operation_id).await
+    }
+
+    async fn resume_undo_to_point(&self, session_id: &str, operation_id: &str) -> Result<UndoInstallOutcome, UndoToPointError> {
+        self.inner.resume_undo_to_point(session_id, operation_id).await
+    }
+
+    async fn reclaim_undo_to_point(
+        &self,
+        session_id: &str,
+        operation_id: &str,
+        target: mixdog_core_api::turn_review::UndoReclaimTarget,
+    ) -> Result<UndoReclaimOutcome, UndoToPointError> {
+        self.inner.reclaim_undo_to_point(session_id, operation_id, target).await
+    }
+
+    fn note_turn_tool_dispatch(&self, session_id: &str, checkpoint_id: &str) {
+        self.inner.note_turn_tool_dispatch(session_id, checkpoint_id);
+    }
+
+    async fn read_recovery_blob(&self, session_id: &str, checkpoint_id: &str, path: &str) -> Result<Option<Vec<u8>>, ReviewError> {
+        self.inner.read_recovery_blob(session_id, checkpoint_id, path).await
     }
 }

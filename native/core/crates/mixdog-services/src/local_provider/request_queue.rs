@@ -60,7 +60,7 @@ struct State {
 
 struct Inner {
     // One permit: the semaphore is never closed, so an acquire only waits its turn.
-    serial: tokio::sync::Semaphore,
+    serial: Arc<tokio::sync::Semaphore>,
     state: Mutex<State>,
     unloader: Arc<dyn Unload>,
     max_queue: usize,
@@ -69,6 +69,11 @@ struct Inner {
 
 #[derive(Clone)]
 pub struct RequestQueue(Arc<Inner>);
+
+/// Holds the queue's exclusive lane while switching or reverting the runtime binary.
+pub struct IdleSwitchGuard {
+    _permit: tokio::sync::OwnedSemaphorePermit,
+}
 
 struct RequestGuard<'a> {
     queue: &'a RequestQueue,
@@ -259,7 +264,7 @@ impl RequestQueue {
     pub fn with_signal(unloader: Arc<dyn Unload>, idle_ttl_seconds: u64, max_queue: Option<usize>, signal: ChangeSignal) -> Self {
         Self(Arc::new(Inner {
             signal,
-            serial: tokio::sync::Semaphore::new(1),
+            serial: Arc::new(tokio::sync::Semaphore::new(1)),
             state: Mutex::new(State { ttl: idle_ttl_seconds, ..State::default() }),
             unloader,
             max_queue: max_queue.unwrap_or(DEFAULT_MAX_QUEUE),
@@ -378,6 +383,18 @@ impl RequestQueue {
             self.0.state.lock().unwrap().last_unload_error = Some(error.to_string());
             self.0.signal.notify();
         }
+    }
+
+    /// Claims the exclusive lane only when no request is active or queued and no stop/unload holds
+    /// it. Incoming requests queue behind the guard until the runtime switch completes.
+    pub fn try_acquire_idle(&self) -> Option<IdleSwitchGuard> {
+        let mut state = self.0.state.lock().unwrap();
+        if state.stopping || state.active > 0 || !state.requests.is_empty() {
+            return None;
+        }
+        let permit = self.0.serial.clone().try_acquire_owned().ok()?;
+        Self::clear_idle(&mut state);
+        Some(IdleSwitchGuard { _permit: permit })
     }
 
     pub fn configure(&self, seconds: u64) {

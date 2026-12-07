@@ -446,6 +446,7 @@ pub(super) fn web_search(rig: &Rig) -> WebSearchModelsService {
         readiness: rig.readiness.clone(),
         registry: rig.registry.clone(),
         config: rig.config.clone(),
+        unsupported: Arc::default(),
     });
     WebSearchModelsService::new(
         rig.catalog.clone(),

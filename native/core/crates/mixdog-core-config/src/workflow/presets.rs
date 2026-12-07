@@ -4,7 +4,7 @@ use mixdog_ai::service::admin_route::find_preset;
 use mixdog_ai::service::admin_route::normalize_workflow_route;
 use mixdog_ai::service::admin_route::workflow_preset_id;
 use mixdog_core_files::presets::anthropic_family_model;
-pub(crate) use mixdog_core_files::presets::default_presets_for;
+pub(crate) use mixdog_core_files::presets::default_presets;
 use mixdog_core_files::presets::first_text;
 pub use mixdog_core_files::presets::with_default_presets;
 use mixdog_js::js_trim;
@@ -249,11 +249,11 @@ mod tests {
         let maint = normalize_maintenance_routes(agent["maintenance"].as_object().unwrap());
         assert_eq!(maint["webhook"]["effortAuto"], json!(true), "maintenance slot keeps explicit effortAuto: true");
 
-        // Default presets follow the legacy switch on creation (matching shipped_default_presets).
+        // Shipped default presets always start at Manual regardless of the feature switch.
         let on_agent: Doc = serde_json::from_value(json!({ "modules": { "autoEffort": { "enabled": true } } })).unwrap();
         let off_agent: Doc = serde_json::from_value(json!({ "modules": { "autoEffort": { "enabled": false } } })).unwrap();
         for preset in effective_presets(&on_agent) {
-            assert_eq!(preset["effortAuto"], json!(true), "switch-on default preset {} uses Auto", preset["id"]);
+            assert_eq!(preset["effortAuto"], json!(false), "switch-on default preset {} uses Manual", preset["id"]);
         }
         for preset in effective_presets(&off_agent) {
             assert_eq!(preset["effortAuto"], json!(false), "switch-off default preset {} uses Manual", preset["id"]);
@@ -327,14 +327,14 @@ mod tests {
 }
 
 /// `DEFAULT_MAINTENANCE`: the shipped route of each maintenance slot.
-pub(crate) fn default_maintenance_for(legacy_switch_on: bool) -> Map<String, Value> {
+pub(crate) fn default_maintenance() -> Map<String, Value> {
     let mut slots = Map::new();
     slots.insert(
         "webhook".into(),
         json!({
             "provider": "anthropic-oauth",
             "model": anthropic_family_model("haiku"),
-            "effortAuto": mixdog_ai::effort::EffortAuto::default_for_new(legacy_switch_on).as_bool(),
+            "effortAuto": mixdog_ai::effort::EffortAuto::default_for_new().as_bool(),
         }),
     );
     slots
@@ -346,6 +346,17 @@ pub fn effective_presets(agent: &Doc) -> Vec<Value> {
 pub(crate) fn effective(agent: &Doc) -> Effective {
     effective_keeping(agent, &[])
 }
+pub(crate) fn resolve_route_map_effort_auto(map: &mut Map<String, Value>, legacy_switch_on: bool) {
+    mixdog_ai::effort::EffortAuto::resolve(map, legacy_switch_on).write_to(map);
+    if let Some(fallbacks) = map.get_mut("fallbacks").and_then(Value::as_array_mut) {
+        for entry in fallbacks {
+            if let Some(entry_map) = entry.as_object_mut() {
+                mixdog_ai::effort::EffortAuto::resolve(entry_map, legacy_switch_on).write_to(entry_map);
+            }
+        }
+    }
+}
+
 /// `effective`, except that the presets with an id in `written` stay as a save wrote them. The
 /// runtime adopts the config it just saved without a reload, so those still hold what the
 /// loader's `normalizePreset` drops (a context window, a non-string parameter).
@@ -360,7 +371,7 @@ pub(crate) fn effective_keeping(agent: &Doc, written: &[String]) -> Effective {
         } else {
             normalize_preset(preset).map(|mut p| {
                 if let Some(map) = p.as_object_mut() {
-                    mixdog_ai::effort::EffortAuto::convert_on_load(map, legacy_switch_on);
+                    resolve_route_map_effort_auto(map, legacy_switch_on);
                 }
                 p
             })
@@ -373,13 +384,18 @@ pub(crate) fn effective_keeping(agent: &Doc, written: &[String]) -> Effective {
         .unwrap_or_default();
     let key = |preset: &Value| first_text(preset, &["id", "name"]);
     let present: Vec<String> = presets.iter().map(key).collect();
-    presets.extend(default_presets_for(legacy_switch_on).into_iter().filter(|shipped| !present.contains(&key(shipped))));
+    presets.extend(default_presets().into_iter().filter(|shipped| !present.contains(&key(shipped))));
     let default_id = if truthy(Some(&default)) { js_trim(&value_to_string(&default)).to_owned() } else { String::new() };
     presets.retain(|preset| !redundant_generated(preset, &default_id));
     let mut config = Obj::new();
     config.insert("presets".into(), Value::Array(presets));
     config.insert("default".into(), default);
-    let agents = stored.get("agents").and_then(Value::as_object).cloned().unwrap_or_default();
+    let mut agents = stored.get("agents").and_then(Value::as_object).cloned().unwrap_or_default();
+    for route in agents.values_mut() {
+        if let Some(map) = route.as_object_mut() {
+            resolve_route_map_effort_auto(map, legacy_switch_on);
+        }
+    }
     let onboarding = agent.get("onboarding").and_then(Value::as_object).cloned().unwrap_or_default();
     Effective { config, agents, onboarding }
 }

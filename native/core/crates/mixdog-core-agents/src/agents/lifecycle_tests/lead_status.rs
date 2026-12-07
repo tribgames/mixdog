@@ -18,7 +18,7 @@ use mixdog_core_config::config::Config;
 use mixdog_core_config::config::ConfigLanes;
 
 struct Facts {
-    chatted: bool,
+    chatted: Result<bool, String>,
     owns: Result<bool, String>,
 }
 
@@ -27,8 +27,8 @@ impl AgentEvidence for Facts {
     async fn home_greeted(&self, _: &str) -> bool {
         false
     }
-    async fn home_chatted(&self, _: &str) -> bool {
-        self.chatted
+    async fn home_chatted(&self, _: &str) -> Result<bool, String> {
+        self.chatted.clone()
     }
     async fn mixy_owns_routines(&self) -> Result<bool, String> {
         self.owns.clone()
@@ -110,7 +110,7 @@ async fn the_status_says_whether_mixy_exists_and_shows_it_as_created() {
         (Some("{}"), false, Ok(false), false),
     ];
     for (manifest, chatted, owns, exists) in cases {
-        let window = window(manifest, Facts { chatted, owns: owns.clone() }, false).await;
+        let window = window(manifest, Facts { chatted: Ok(chatted), owns: owns.clone() }, false).await;
         let status = ask(&window).await.unwrap();
         assert_eq!((status["exists"].clone(), status["created"].clone()), (json!(exists), json!(exists)), "{manifest:?} chatted={chatted} owns={owns:?}");
     }
@@ -118,13 +118,13 @@ async fn the_status_says_whether_mixy_exists_and_shows_it_as_created() {
 
 #[tokio::test]
 async fn a_profile_with_no_decision_has_created_persisted_once_her_name_or_home_thread_proves_her() {
-    let window = window(Some(r#"{"name":"Mixy"}"#), Facts { chatted: false, owns: Ok(false) }, false).await;
+    let window = window(Some(r#"{"name":"Mixy"}"#), Facts { chatted: Ok(false), owns: Ok(false) }, false).await;
     assert_eq!(window.agents.lead_status().await.unwrap().created, None);
     ask(&window).await.unwrap();
     assert_eq!(window.agents.lead_status().await.unwrap().created, Some(true), "her existing settled it");
 
     // Her home thread is there but nothing else proves her: the answer is no, the decision is yes.
-    let window = self::window(Some("{}"), Facts { chatted: false, owns: Ok(false) }, true).await;
+    let window = self::window(Some("{}"), Facts { chatted: Ok(false), owns: Ok(false) }, true).await;
     let status = ask(&window).await.unwrap();
     assert_eq!((status["exists"].clone(), status["created"].clone()), (json!(false), json!(false)));
     assert_eq!(window.agents.lead_status().await.unwrap().created, Some(true), "her thread marks her created");
@@ -132,7 +132,7 @@ async fn a_profile_with_no_decision_has_created_persisted_once_her_name_or_home_
 
 #[tokio::test]
 async fn a_decided_profile_is_never_decided_again() {
-    let window = window(Some(r#"{"created":false,"name":"Mixy"}"#), Facts { chatted: true, owns: Ok(true) }, true).await;
+    let window = window(Some(r#"{"created":false,"name":"Mixy"}"#), Facts { chatted: Ok(true), owns: Ok(true) }, true).await;
     let status = ask(&window).await.unwrap();
     assert_eq!(status["exists"], false);
     assert_eq!(window.agents.lead_status().await.unwrap().created, Some(false), "the stored decision stands");
@@ -140,8 +140,43 @@ async fn a_decided_profile_is_never_decided_again() {
 
 #[tokio::test]
 async fn when_her_routines_cannot_be_read_nothing_is_answered_or_decided() {
-    let window = window(Some("{}"), Facts { chatted: false, owns: Err("routines unreadable".into()) }, true).await;
+    let window = window(Some("{}"), Facts { chatted: Ok(false), owns: Err("routines unreadable".into()) }, true).await;
     let error = ask(&window).await.unwrap_err();
     assert_eq!(message(&error), "Mixy's status could not be read.");
     assert_eq!(window.agents.lead_status().await.unwrap().created, None);
+}
+
+#[tokio::test]
+async fn when_her_home_chat_cannot_be_read_nothing_is_answered_or_decided() {
+    for manifest in ["{}", r#"{"created":true}"#] {
+        let window = window(Some(manifest), Facts { chatted: Err("home history unreadable".into()), owns: Ok(false) }, true).await;
+        let error = ask(&window).await.unwrap_err();
+        assert_eq!(message(&error), "Mixy's status could not be read.", "{manifest}");
+        let stored: Value = serde_json::from_str(&std::fs::read_to_string(window._dir.path().join("data/agents/lead/agent.json")).unwrap()).unwrap();
+        let expected: Value = serde_json::from_str(manifest).unwrap();
+        assert_eq!(stored, expected, "nothing persisted for {manifest}");
+    }
+}
+
+#[tokio::test]
+async fn named_mixy_exists_and_saving_a_name_succeeds_when_home_chat_is_unreadable() {
+    let named = window(Some(r#"{"name":"Mixy"}"#), Facts { chatted: Err("home history unreadable".into()), owns: Ok(false) }, false).await;
+    let status = ask(&named).await.unwrap();
+    assert_eq!((status["exists"].clone(), status["created"].clone()), (json!(true), json!(true)));
+    assert_eq!(named.agents.mixy_exists().await.unwrap(), true);
+    assert_eq!(named.agents.lead_status().await.unwrap().created, Some(true));
+
+    let declined = window(Some(r#"{"created":false}"#), Facts { chatted: Err("home history unreadable".into()), owns: Ok(false) }, false).await;
+    let status = ask(&declined).await.unwrap();
+    assert_eq!((status["exists"].clone(), status["created"].clone()), (json!(false), json!(false)));
+
+    let routine_owner = window(Some("{}"), Facts { chatted: Err("home history unreadable".into()), owns: Ok(true) }, false).await;
+    let status = ask(&routine_owner).await.unwrap();
+    assert_eq!((status["exists"].clone(), status["created"].clone()), (json!(true), json!(true)));
+
+    let fresh = window(Some("{}"), Facts { chatted: Err("home history unreadable".into()), owns: Ok(false) }, false).await;
+    let saved = fresh.agents.save_lead_identity(&json!({ "name": "Mixy" })).await.unwrap();
+    assert_eq!(saved["name"], json!("Mixy"));
+    let status = ask(&fresh).await.unwrap();
+    assert_eq!((status["exists"].clone(), status["created"].clone()), (json!(true), json!(true)));
 }

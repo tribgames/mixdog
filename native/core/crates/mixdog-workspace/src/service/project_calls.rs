@@ -27,7 +27,11 @@ impl WorkspaceService {
         let params = &req.params;
         let cancel = req.ctx.cancel.clone();
         let value = |v: Value| Ok(Reply::Value(v));
-        value(json!({ "project": self.catalog.add(s(params, "path")?, &cancel, op).await? }))
+        let project = self.catalog.add(s(params, "path")?, &cancel, op).await?;
+        if let Some(root) = project.get("path").and_then(Value::as_str) {
+            self.releases.restore_under(Path::new(root)).await;
+        }
+        value(json!({ "project": project }))
     }
 
     pub(super) async fn handle_project_touch(self: &Arc<Self>, req: &CoreRequest, op: Option<OpRecord>) -> WsResult<Reply> {
@@ -51,8 +55,11 @@ impl WorkspaceService {
         // What holds the removed folder open is released with it (DS §4.1: Node's
         // `lspDisposeUnder` / `termDisposeUnder`); a hook that fails is named in the answer.
         let path = s(params, "path")?;
+        let resolved = self.catalog.resolve(path).await.ok();
         let mut removed = self.catalog.remove(path, op).await?;
-        let failures = self.releases.release_under(Path::new(path)).await;
+        // A path that names no project removed nothing: the projects under it keep what they hold.
+        let Some(release_root) = resolved.filter(|_| removed["removed"] == json!(true)) else { return value(removed) };
+        let failures = self.releases.release_under(&release_root).await;
         if !failures.is_empty() {
             removed["releaseFailures"] = failures.iter().map(|f| json!({ "name": f.name, "error": f.error })).collect();
         }

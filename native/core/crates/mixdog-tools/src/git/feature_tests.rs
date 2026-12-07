@@ -6,7 +6,6 @@ use std::collections::HashMap;
 use std::collections::HashSet;
 use std::path::Path;
 use std::path::PathBuf;
-use std::process::Command;
 use std::sync::Arc;
 use std::sync::Mutex;
 
@@ -72,7 +71,7 @@ fn apply_op(ws: &Path, op: &Value) {
         return;
     }
     let args: Vec<&str> = op["git"].as_array().unwrap().iter().map(|a| a.as_str().unwrap()).collect();
-    let status = Command::new("git").args(&args).current_dir(ws).output().unwrap();
+    let status = mixdog_scm::git_launch::std_command().args(&args).current_dir(ws).output().unwrap();
     assert!(status.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&status.stderr));
 }
 
@@ -817,13 +816,18 @@ fn git_specs_document_quoting_timeout_caps_status_rewrite_and_worker_snapshots()
     let agent = tool.agent_spec().expect("agent spec");
     for spec in [lead, agent] {
         let props = &spec.input_schema["properties"];
-        assert_eq!(props["action"]["enum"], json!(["command", "stage", "worktree"]));
         assert_eq!(props["output_limit"]["minimum"], json!(1));
         assert_eq!(props["output_limit"]["maximum"], json!(1000));
-        for key in ["command", "include_stage_ids", "diff_id", "change_ids", "worktree_action"] {
+        for key in ["command", "worktree_action"] {
             assert!(props.get(key).is_some(), "missing {key}");
         }
         assert_eq!(spec.input_schema["additionalProperties"], json!(false));
+    }
+    assert_eq!(lead.input_schema["properties"]["action"]["enum"], json!(["command", "stage", "worktree"]));
+    assert_eq!(agent.input_schema["properties"]["action"]["enum"], json!(["command", "worktree"]));
+    for key in ["include_stage_ids", "diff_id", "change_ids"] {
+        assert!(lead.input_schema["properties"].get(key).is_some(), "missing {key}");
+        assert!(agent.input_schema["properties"].get(key).is_none(), "the agent spec offers staging through {key}");
     }
     assert_eq!(lead.input_schema["properties"]["worktree_action"]["enum"], json!(["enter", "return", "merge", "remove", "list", "prune"]));
     assert_eq!(agent.input_schema["properties"]["worktree_action"]["enum"], json!(["list"]));

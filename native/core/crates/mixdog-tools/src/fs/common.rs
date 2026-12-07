@@ -2,10 +2,12 @@
 //! text decoding, output markers, cancellation/deadline guards.
 
 use std::cmp::Ordering;
+use std::collections::HashSet;
 use std::future::Future;
 use std::path::Component;
 use std::path::Path;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use crate::git::path_locks::PathLocks;
 use crate::git::path_locks::lock_paths;
@@ -316,6 +318,67 @@ pub(crate) async fn followable(ctx: &ToolContext, path: &AbsPath) -> bool {
     matches!(admit(ctx, &ctx.cwd, &path.as_path().to_string_lossy(), Access::Read).await, Ok(Ok(_)))
 }
 
+/// Admits a batch of distinct directory paths for reading with the same judgement as [`followable`], computing the
+/// canonical roots once and checking each non-link ancestor at most once per chunk.
+#[allow(clippy::result_large_err, reason = "preserve the canonical ToolError/FsError payload and exact filesystem-tool error contract without API boxing")]
+pub(crate) async fn admit_dirs(ctx: &ToolContext, dirs: Vec<PathBuf>) -> Result<HashSet<PathBuf>, ToolError> {
+    if dirs.is_empty() {
+        return Ok(HashSet::new());
+    }
+    let roots = super::path_admit::roots_of(ctx.cwd.as_path());
+    let mut candidates = Vec::with_capacity(dirs.len());
+    for dir in dirs {
+        let raw = dir.to_string_lossy().into_owned();
+        if super::path_admit::string_refusal(&roots, &raw, Access::Read).is_some() {
+            continue;
+        }
+        let Ok(abs) = lexical_path(&ctx.cwd, &raw) else { continue };
+        if super::path_admit::string_refusal(&roots, &abs.as_path().to_string_lossy(), Access::Read).is_some() {
+            continue;
+        }
+        candidates.push((dir, abs.as_path().to_path_buf(), raw));
+    }
+    if candidates.is_empty() {
+        return Ok(HashSet::new());
+    }
+    const BATCH: usize = 256;
+    let mut lane_roots: Option<Arc<Vec<String>>> = None;
+    let mut allowed = HashSet::with_capacity(candidates.len());
+    let mut iter = candidates.into_iter();
+    loop {
+        if ctx.cancel.is_cancelled() {
+            return Err(cancelled());
+        }
+        let chunk: Vec<_> = iter.by_ref().take(BATCH).collect();
+        if chunk.is_empty() {
+            break;
+        }
+        let base = ctx.cwd.as_path().to_path_buf();
+        let existing_roots = lane_roots.clone();
+        let res = on_interactive(ctx, move || {
+            let roots = existing_roots.unwrap_or_else(|| Arc::new(super::path_admit::lane_roots(&base)));
+            let mut non_links = HashSet::new();
+            let mut ok = Vec::with_capacity(chunk.len());
+            for (orig, full, shown) in chunk {
+                if symlink_target_refusal_with(&roots, &full, &shown, Some(&mut non_links)).is_none() {
+                    ok.push(orig);
+                }
+            }
+            (roots, ok)
+        })
+        .await;
+        match res {
+            Ok((roots, ok)) => {
+                lane_roots = Some(roots);
+                allowed.extend(ok);
+            }
+            Err(_) if ctx.cancel.is_cancelled() => return Err(cancelled()),
+            Err(_) => break,
+        }
+    }
+    Ok(allowed)
+}
+
 /// Node `resolveTargetPath` of the edit adapter: [`admit`] for a write, a refusal rather than malformed arguments (Node's
 /// `_isToolArgShapeFailure` does not count it). A blank spelling is the cwd.
 #[allow(clippy::result_large_err, reason = "preserve the canonical ToolError/FsError payload and exact filesystem-tool error contract without API boxing")]
@@ -356,6 +419,11 @@ fn refused_link_target(roots: &[String], path: &Path, refusal: &str, shown: &str
 /// refusal names the link and its target.
 #[allow(clippy::disallowed_methods, reason = "runs only as an interactive-lane job body (symlink_refusal)")]
 fn symlink_target_refusal(roots: &[String], full: &Path, shown: &str) -> Option<String> {
+    symlink_target_refusal_with(roots, full, shown, None)
+}
+
+#[allow(clippy::disallowed_methods, reason = "runs only as an interactive-lane job body (symlink_refusal)")]
+fn symlink_target_refusal_with(roots: &[String], full: &Path, shown: &str, mut non_links: Option<&mut HashSet<PathBuf>>) -> Option<String> {
     let judge = |text: &str| super::path_admit::judge(roots, text, Access::Read);
     // Inspect ancestors before the leaf; probing through a refused directory link already crosses it.
     let mut full = full.to_path_buf();
@@ -366,6 +434,9 @@ fn symlink_target_refusal(roots: &[String], full: &Path, shown: &str) -> Option<
         for path in ancestors.into_iter().rev() {
             // Skip Windows' bare drive prefix (`C:`); `C:\` is the first actual ancestor.
             if cfg!(windows) && !path.has_root() {
+                continue;
+            }
+            if non_links.as_deref().is_some_and(|seen| seen.contains(path)) {
                 continue;
             }
             let Ok(meta) = std::fs::symlink_metadata(path) else { break };
@@ -384,6 +455,9 @@ fn symlink_target_refusal(roots: &[String], full: &Path, shown: &str) -> Option<
                 }
                 next_link = Some(target.join(full.strip_prefix(path).ok()?));
                 break;
+            }
+            if let Some(seen) = non_links.as_deref_mut() {
+                seen.insert(path.to_path_buf());
             }
         }
         match next_link {

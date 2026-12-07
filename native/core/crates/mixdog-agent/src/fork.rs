@@ -39,6 +39,7 @@ pub fn fork_options(saved: &RequestOptions) -> RequestOptions {
     // A fork is its own logical request: it shares no ids, deadlines or output state with the send it was saved from.
     options.send_identity = Default::default();
     options.max_output_tokens_override = None;
+    options.max_output_tokens_at_most = None;
     if options.tool_choice.as_deref() != Some("none") {
         options.tool_choice = None;
     }

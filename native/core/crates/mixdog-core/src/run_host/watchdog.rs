@@ -103,7 +103,7 @@ impl Watchdog {
             // Node's `setInterval(…, 1000)` is made as the watchdog arms (`startDispatchWatchdog`), so the first sweep is one period after
             // arming however soon the task first runs; taken inside the task, the period would count from its first poll.
             let first = tokio::time::Instant::now() + SWEEP;
-            Self(mixdog_rt::spawn("agent-progress-watchdog", TaskClass::Control, async move {
+            Self(mixdog_rt::spawn("agent-progress-watchdog", TaskClass::Work, async move {
                 // Node's interval is `unref()`ed (`agent-dispatch/watchdog.mjs:37`).
                 let mut sweep = mixdog_rt::time::interval_at_unrefed(first, SWEEP);
                 loop {

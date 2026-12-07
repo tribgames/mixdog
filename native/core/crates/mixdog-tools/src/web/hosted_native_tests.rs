@@ -613,3 +613,67 @@ async fn a_search_asks_the_provider_for_its_hosted_tool_and_answers_with_citatio
     });
     check_sends(&[case], 1_700_000_000_000).await;
 }
+
+#[tokio::test]
+async fn web_search_candidates_resolve_effort_through_core_resolver() {
+    struct EffortHost {
+        route: Value,
+        meta: HashMap<(String, String), Value>,
+        provider_efforts: HashMap<String, String>,
+    }
+
+    #[async_trait]
+    impl SearchHost for EffortHost {
+        fn main_route(&self, _: &ThreadId) -> Value {
+            Value::Null
+        }
+        fn stored_web_search_route(&self) -> Value {
+            self.route.clone()
+        }
+        async fn main_model_row(&self, _: &str, _: &str) -> Result<Option<Value>, String> {
+            Ok(None)
+        }
+        fn catalog_row(&self, provider: &str, model: &str) -> Option<Value> {
+            self.meta.get(&(provider.to_owned(), model.to_owned())).cloned()
+        }
+        fn provider_effort(&self, provider: &str) -> Option<String> {
+            self.provider_efforts.get(provider).cloned()
+        }
+        async fn provider(&self, _: &str) -> Result<Option<super::hosted_routes::SearchProvider>, String> {
+            Ok(None)
+        }
+        fn session_id(&self, _: &ThreadId) -> Option<String> {
+            Some("s1".into())
+        }
+    }
+
+    let mut meta = HashMap::new();
+    meta.insert(
+        ("openai".into(), "gpt-5.4".into()),
+        json!({ "id": "gpt-5.4", "provider": "openai", "reasoningLevels": ["none", "low", "medium", "high", "xhigh"] }),
+    );
+    meta.insert(
+        ("xai".into(), "grok-4-fast-non-reasoning".into()),
+        json!({ "id": "grok-4-fast-non-reasoning", "provider": "xai", "supportsReasoning": false }),
+    );
+    meta.insert(("xai".into(), "grok-4.3".into()), json!({ "id": "grok-4.3", "provider": "xai", "reasoningLevels": ["low", "medium", "high", "xhigh"] }));
+
+    // Explicit web search route without effort resolves to high (matching the Web Search row display).
+    let routes = ConfiguredSearchRoutes::new(Arc::new(EffortHost {
+        route: json!({
+            "provider": "openai",
+            "model": "gpt-5.4",
+            "fallbacks": [
+                { "provider": "xai", "model": "grok-4-fast-non-reasoning" },
+                { "provider": "xai", "model": "grok-4.3" }
+            ]
+        }),
+        meta,
+        provider_efforts: HashMap::from([("xai".into(), "low".into())]),
+    }));
+    let candidates = routes.candidates(&ThreadId::from("t1")).await.unwrap();
+    assert_eq!(candidates.len(), 3);
+    assert_eq!(candidates[0].effort.as_deref(), Some("high"), "OpenAI web search candidate sends default high");
+    assert_eq!(candidates[1].effort, None, "xAI non-reasoning web search candidate sends no effort");
+    assert_eq!(candidates[2].effort.as_deref(), Some("low"), "configured provider effort wins over high default");
+}

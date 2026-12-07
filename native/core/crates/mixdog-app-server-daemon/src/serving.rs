@@ -100,12 +100,16 @@ pub struct Serving {
 }
 
 impl Serving {
-    /// Starts the stall monitor over `executors` (LR §5.4): it probes RT-W with a posted task and watches every pooled lane for workers stuck past their lease, and
-    /// reports both to the core's `health` / `lane_health` and to `stall.jsonl` beside `daemon.json`. It reports; a runtime that answered nothing for `lifecycle::END_AFTER` ends the process through the lifecycle's stalled-core exit. Dropping it stops the watch.
+    /// Starts the stall monitor over `executors` (LR §5.4): it probes RT-W and RT-C with posted
+    /// tasks and watches every pooled lane for workers stuck past their lease, and reports both to
+    /// the core's `health` / `lane_health`, `daemon.log`, and `stall.jsonl` beside `daemon.json`.
+    /// A runtime that answered nothing for `lifecycle::END_AFTER` ends the process through the
+    /// lifecycle's stalled-core exit after writing the record. Dropping it stops the watch.
     pub fn watch_stalls(&self, executors: Arc<Executors>, description: crate::lifecycle::StallDescription) -> StallMonitor {
         let work = executors.handle(TaskClass::Work);
+        let control = executors.handle(TaskClass::Control);
         let reporter = StallReporter::new(self.core_port.clone(), self.runtime_root.join(STALL_FILE)).watching_lanes(executors).describing(description);
-        StallMonitor::spawn(StallConfig::default(), tokio_post(work), self.lifecycle.clone(), reporter)
+        StallMonitor::spawn_with_control(StallConfig::default(), tokio_post(work), Some(tokio_post(control)), self.lifecycle.clone(), reporter)
     }
 }
 

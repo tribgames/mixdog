@@ -424,8 +424,9 @@ mod tests {
         assert_eq!(store.list_grants(None).await.expect("list").len(), 1);
     }
 
-    /// Upgrade rule. Category grants stored by 1.4.5 and per-tool grants stored by 1.5.0 are both
-    /// kept on load and survive subsequent writes; payments and permanent deletes are still dropped.
+    /// Upgrade rule. Category grants stored by 1.4.5, per-tool grants stored by 1.5.0, and saved
+    /// browser allow/block rows (`browser_submit`, `browser_post`, `browser_upload`) all survive
+    /// load and subsequent writes untouched; only payments and permanent deletes are dropped.
     #[tokio::test]
     async fn category_allows_from_1_4_5_and_tool_allows_from_1_5_0_both_stand_on_load() {
         let dir = tempfile::tempdir().expect("dir");
@@ -438,12 +439,16 @@ mod tests {
             row("*", "email", "allow"),
             row("bot", "message", "block"),
             row("bot", "browser_submit", "allow"),
+            row("bot", "browser_post", "allow"),
+            row("other", "browser_upload", "allow"),
+            row("bot", "browser_upload", "block"),
             row("bot", "tool:shell", "allow"),
             row("bot", "tool:mcp__gmail__send_email", "allow"),
             row("bot", "payment", "allow"),
             row("bot", "delete", "allow"),
         ];
-        std::fs::write(dir.path().join(GRANTS_FILE), format!("{{\n  \"grants\": [\n    {}\n  ]\n}}\n", rows.join(",\n    "))).expect("write");
+        let initial = format!("{{\n  \"grants\": [\n    {}\n  ]\n}}\n", rows.join(",\n    "));
+        std::fs::write(dir.path().join(GRANTS_FILE), &initial).expect("write");
         let store = store_in(dir.path());
         let kind = |kind| GrantKey::Kind(kind);
         assert_eq!(store.mode_for("bot", &kind(ActionKind::Comment), false).await, Ok(PermissionMode::Allow));
@@ -451,18 +456,38 @@ mod tests {
         assert_eq!(store.mode_for("bot", &kind(ActionKind::Email), false).await, Ok(PermissionMode::Allow), "an every-agent 1.4.5 category allow");
         assert_eq!(store.mode_for("other", &kind(ActionKind::Email), false).await, Ok(PermissionMode::Allow));
         assert_eq!(store.mode_for("bot", &kind(ActionKind::Message), false).await, Ok(PermissionMode::Block));
+        // Saved browser allow and block rows survive load without rewriting the file.
         assert_eq!(store.mode_for("bot", &kind(ActionKind::BrowserSubmit), false).await, Ok(PermissionMode::Allow));
+        assert_eq!(store.mode_for("other", &kind(ActionKind::BrowserSubmit), false).await, Ok(PermissionMode::Ask));
+        assert_eq!(store.mode_for("bot", &kind(ActionKind::BrowserPost), false).await, Ok(PermissionMode::Allow));
+        assert_eq!(store.mode_for("other", &kind(ActionKind::BrowserUpload), false).await, Ok(PermissionMode::Allow));
+        assert_eq!(store.mode_for("bot", &kind(ActionKind::BrowserUpload), false).await, Ok(PermissionMode::Block));
         assert_eq!(store.mode_for("bot", &GrantKey::tool("shell").expect("key"), false).await, Ok(PermissionMode::Allow));
         assert_eq!(store.mode_for("bot", &GrantKey::tool("mcp__gmail__send_email").expect("key"), false).await, Ok(PermissionMode::Allow));
         assert_eq!(store.mode_for("bot", &kind(ActionKind::Payment), false).await, Ok(PermissionMode::Ask));
         assert_eq!(store.mode_for("bot", &kind(ActionKind::Delete), false).await, Ok(PermissionMode::Ask));
-        assert_eq!(store.list_grants(None).await.expect("list").len(), 6);
-        // A new category grant is written alongside existing 1.4.5 category and 1.5.0 tool rows.
+        assert_eq!(store.list_grants(None).await.expect("list").len(), 9);
+        assert_eq!(std::fs::read_to_string(dir.path().join(GRANTS_FILE)).expect("file"), initial, "reads never rewrite grants.json");
+        // A new category grant is written alongside existing 1.4.5 category, browser, and 1.5.0 tool rows.
         assert_eq!(store.grant("bot", &kind(ActionKind::Publish), ApprovalRemember::Agent, "").await, Ok(true));
         let doc: Value = serde_json::from_str(&std::fs::read_to_string(dir.path().join(GRANTS_FILE)).expect("file")).expect("json");
         let mut actions: Vec<&str> = doc["grants"].as_array().expect("rows").iter().map(|r| r["action"].as_str().expect("action")).collect();
         actions.sort_unstable();
-        assert_eq!(actions, ["browser_submit", "comment", "email", "message", "publish", "tool:mcp__gmail__send_email", "tool:shell"]);
+        assert_eq!(
+            actions,
+            [
+                "browser_post",
+                "browser_submit",
+                "browser_upload",
+                "browser_upload",
+                "comment",
+                "email",
+                "message",
+                "publish",
+                "tool:mcp__gmail__send_email",
+                "tool:shell",
+            ]
+        );
     }
 
     /// A row hand-edited to another owner or action keeps the id of the row it was: it is damaged, grants nothing to

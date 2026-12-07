@@ -342,7 +342,7 @@ impl State {
     }
 
     fn note_ready(&mut self) {
-        if self.record.ready {
+        if self.record.ready || self.record.exited_at.is_some() {
             return;
         }
         self.record.ready = true;

@@ -20,6 +20,7 @@ pub(super) const HOLD_REFUSAL: &str = "daemon is holding new work for an update 
 
 /// What a user who asked for a compaction that changed nothing is told.
 const NOTHING_TO_COMPACT: &str = "Nothing to compact";
+const NOTHING_TO_COMPACT_CODE: &str = "compact-nothing-to-compact";
 
 /// The reason a compaction asked while another owns the session is skipped with.
 const COMPACTION_RUNNING: &str = "compact skipped: compaction in progress";
@@ -92,6 +93,12 @@ impl SessionActor {
                 Err(error) => Err(error),
             },
             "thread/askSide" => {
+                if self.pending_undo_blocking() {
+                    return Err((
+                        super::super::undo::undo_error(mixdog_protocol::UndoErrorCode::UndoPending, "An undo operation is pending on this thread."),
+                        tx,
+                    ));
+                }
                 let params: mixdog_app_protocol::v2::params::ThreadAskSideParams = match parse(&req.params, "ThreadAskSideParams") {
                     Ok(params) => params,
                     Err(error) => return Err((error, tx)),
@@ -138,6 +145,12 @@ impl SessionActor {
                 Ok(Value::Null)
             }
             "thread/compact/start" => {
+                if self.pending_undo_blocking() {
+                    return Err((
+                        super::super::undo::undo_error(mixdog_protocol::UndoErrorCode::UndoPending, "An undo operation is pending on this thread."),
+                        tx,
+                    ));
+                }
                 let params: mixdog_app_protocol::v2::thread::ThreadCompactStartParams = match parse(&req.params, "ThreadCompactStartParams") {
                     Ok(params) => params,
                     Err(error) => return Err((error, tx)),
@@ -157,10 +170,22 @@ impl SessionActor {
             }
             // The session tool's `compact` (`pendingCompactSessionIds`): runs once the turn settles.
             "thread/compact/schedule" => {
+                if self.pending_undo_blocking() {
+                    return Err((
+                        super::super::undo::undo_error(mixdog_protocol::UndoErrorCode::UndoPending, "An undo operation is pending on this thread."),
+                        tx,
+                    ));
+                }
                 self.compact_scheduled = true;
                 Ok(json!({}))
             }
             "turn/retryFailed" => {
+                if self.pending_undo_blocking() {
+                    return Err((
+                        super::super::undo::undo_error(mixdog_protocol::UndoErrorCode::UndoPending, "An undo operation is pending on this thread."),
+                        tx,
+                    ));
+                }
                 let params: mixdog_app_protocol::v2::thread::TurnRetryFailedParams = match parse(&req.params, "TurnRetryFailedParams") {
                     Ok(params) => params,
                     Err(error) => return Err((error, tx)),
@@ -178,6 +203,12 @@ impl SessionActor {
                 }
             }
             "thread/clearSessionChangeHistory" => {
+                if self.pending_undo_blocking() {
+                    return Err((
+                        super::super::undo::undo_error(mixdog_protocol::UndoErrorCode::UndoPending, "An undo operation is pending on this thread."),
+                        tx,
+                    ));
+                }
                 self.clear_change_history(req.op.clone(), tx);
                 return Ok(());
             }
@@ -228,6 +259,14 @@ impl SessionActor {
     /// The compaction's number once it starts; `None` when it is refused (its answer is given). `requested`: a user's own
     /// compaction, told when it changed nothing.
     pub(super) fn compact_start(&mut self, op: Option<OpId>, tx: Waiter, options: Option<Value>, requested: bool) -> Option<u64> {
+        if self.pending_undo_blocking() {
+            self.replied(
+                op,
+                tx,
+                Err(super::super::undo::undo_error(mixdog_protocol::UndoErrorCode::UndoPending, "An undo operation is pending on this thread.")),
+            );
+            return None;
+        }
         if self.ui_busy() {
             self.replied(op, tx, Ok(super::super::turn_ops::compact_in_turn()));
             return None;
@@ -270,7 +309,7 @@ impl SessionActor {
             let _core_abort = core_abort;
             // However the task ends (a panic, a drop), the compaction's end is reported, so its command status cannot stay set.
             let mut ending = CompactionEnding(Some((jobs.clone(), id)));
-            let result = match compaction.compact(&thread, trigger, require_reduction, &cancel).await {
+            let result = match compaction.compact(&thread, trigger, require_reduction, requested, &cancel).await {
                 Ok(result) => result.unwrap_or(Value::Null),
                 Err(error) => {
                     ending.report();
@@ -292,12 +331,12 @@ impl SessionActor {
     /// `scheduleCompactForTurnEnd` (`session-api/commands.mjs`): a user's `/compact` while a turn runs is announced and runs once
     /// the turn and the queued follow-ups finish ([`Self::drain_pass`]); one schedule at a time, a repeat is told it already is.
     fn schedule_compact_for_turn_end(&mut self) -> Value {
-        let text = if std::mem::replace(&mut self.manual_compact_due, true) {
-            "Compact already scheduled for turn end"
+        let (code, text) = if std::mem::replace(&mut self.manual_compact_due, true) {
+            ("compact-already-scheduled", "Compact already scheduled for turn end")
         } else {
-            "Compact scheduled: runs when the current turn finishes"
+            ("compact-scheduled", "Compact scheduled: runs when the current turn finishes")
         };
-        self.notice(None, text, "info");
+        self.notice_coded(None, text, "info", mixdog_agent::env::NoticePayload::new(code));
         super::super::turn_ops::compact_scheduled_for_turn_end()
     }
 
@@ -480,15 +519,48 @@ impl SessionActor {
         self.try_unload();
     }
 
-    pub(super) fn retry_blocked(&self) -> bool {
+    fn retry_settling(&self) -> bool {
+        self.settling || self.quota.settling > 0 || self.quota.settlement.settling()
+    }
+
+    fn retry_blocked_hard(&self) -> bool {
         self.deleting
+            || self.tombstoned
             || self.cell.closed.load(SeqCst)
-            || self.quota.settlement.settling()
-            || self.turn_busy()
+            || self.run.is_some()
+            || self.starting
+            || self.deferred_start.is_some()
+            || self.carrying()
+            || self.turn_pending()
             || (self.compacting() && !self.compaction_held())
             || self.pending_retry.is_some()
             || self.after_compaction.as_ref().is_some_and(|after| after.waiting.iter().any(|w| matches!(w, super::Waiting::Retry(_))))
             || self.queue_holds_work()
+            || self.pending_undo_blocking()
+    }
+
+    pub(super) fn retry_blocked(&self) -> bool {
+        self.retry_blocked_hard() || self.retry_settling()
+    }
+
+    pub(super) fn flush_settling_retries(&mut self) {
+        if self.retry_settling() && !self.deleting && !self.tombstoned && !self.cell.closed.load(SeqCst) {
+            return;
+        }
+        let retries = std::mem::take(&mut self.settling_retries);
+        for (op, tx, key) in retries {
+            self.retry_failed(op, tx, key);
+        }
+    }
+
+    /// A Stop while a retry waits for the failed turn to settle: the retry is refused, so nothing starts after the Stop.
+    pub(super) fn refuse_settling_retries(&mut self) -> bool {
+        let retries = std::mem::take(&mut self.settling_retries);
+        let refused = !retries.is_empty();
+        for (op, tx, _) in retries {
+            self.replied(op, tx, Ok(Value::Bool(false)));
+        }
+        refused
     }
 
     fn failed_turn_items(&self) -> Vec<Value> {
@@ -502,10 +574,17 @@ impl SessionActor {
 
     fn retry_failed(&mut self, op: Option<OpId>, tx: Waiter, key: String) {
         if key.is_empty()
-            || self.retry_blocked()
-            || super::super::quota_lane::latest_failed_turn_key(&self.failed_turn_items()) != key
+            || self.retry_blocked_hard()
             || self.retry_claim == format!("{}\0{key}", self.id.as_str())
+            || self.settling_retries.iter().any(|(_, _, pending_key)| pending_key == &key)
         {
+            return self.replied(op, tx, Ok(Value::Bool(false)));
+        }
+        if self.retry_settling() {
+            self.settling_retries.push((op, tx, key));
+            return;
+        }
+        if super::super::quota_lane::latest_failed_turn_key(&self.failed_turn_items()) != key {
             return self.replied(op, tx, Ok(Value::Bool(false)));
         }
         let (check, jobs) = (self.resume_check(), self.jobs_tx.clone());
@@ -581,7 +660,9 @@ impl SessionActor {
         let items = self.failed_turn_items();
         let goal_id = self.deps.quota.goals.suspended(self.id.as_str(), &key);
         let prompt = mixdog_core_goal::quota_settlement::failed_turn_retry_prompt(&items, &key);
+        let claim = format!("{}\0{key}", self.id.as_str());
         if self.retry_blocked()
+            || self.retry_claim == claim
             || super::super::quota_lane::latest_failed_turn_key(&items) != key
             || (retained.is_none() && prompt.is_none() && goal_id.is_empty())
         {
@@ -592,7 +673,7 @@ impl SessionActor {
             Ok(retry) => retry,
             Err(error) => return self.replied(op, tx, Err(error)),
         };
-        self.retry_claim = format!("{}\0{key}", self.id.as_str());
+        self.retry_claim = claim;
         if !goal_id.is_empty() {
             return self.resume_goal(op, tx, key, goal_id, generation, retry);
         }
@@ -606,6 +687,7 @@ impl SessionActor {
     /// `finishResume(id, entry, goalId)`: the entry the resume answered goes, and the note of
     /// the Goal it revived.
     fn finish_resume(&mut self, key: &str, goal_id: &str, generation: Option<u64>) {
+        self.quota.settlement.raise_epoch();
         if generation.is_some() {
             self.quota_answered = generation;
             // `cancelQuotaResumeEntry` publishes as it removes the entry: the state stops showing it now, not when the
@@ -728,7 +810,12 @@ impl SessionActor {
                 return drop(tx.send(Ok(FireOutcome::Superseded)));
             }
             FireStep::Unreplayable => {
-                self.notice(None, super::super::quota_lane::UNRESUMABLE, "warn");
+                self.notice_coded(
+                    None,
+                    super::super::quota_lane::UNRESUMABLE,
+                    "warn",
+                    mixdog_agent::env::NoticePayload::new(super::super::quota_lane::UNRESUMABLE_CODE),
+                );
                 self.finish_resume("", "", Some(generation));
                 return drop(tx.send(Ok(FireOutcome::Unreplayable)));
             }
@@ -821,7 +908,13 @@ impl SessionActor {
         let (accepted, answer, release) = match &result {
             Ok(goal) => (goal.as_ref().is_some_and(|goal| mixdog_core_goal::goal::js::string(goal, "status") == "active") && admitted.is_some(), Ok(()), true),
             Err(error) => {
-                self.notice(None, &format!("Goal resume failed: {}", error.message), "warn");
+                let reason = super::super::failure_record::classify_notice_reason(&error.message);
+                let text = match super::super::failure_record::notice_reason_english(reason) {
+                    Some(short) => format!("Goal resume failed ({short})."),
+                    None => "Goal resume failed.".to_owned(),
+                };
+                let payload = mixdog_agent::env::NoticePayload::new("goal-resume-failed").param("reason", reason).detail(error.message.as_str());
+                self.notice_coded(None, &text, "warn", payload);
                 (false, Err(super::super::turn_ops::failure(&error.message)), !error.rollback_failed)
             }
         };
@@ -853,7 +946,7 @@ impl SessionActor {
             self.context_compacted();
             self.mark_goal_reminder("compaction");
         } else if requested && result.get("error").is_none() {
-            self.notice(None, NOTHING_TO_COMPACT, "info");
+            self.notice_coded(None, NOTHING_TO_COMPACT, "info", mixdog_agent::env::NoticePayload::new(NOTHING_TO_COMPACT_CODE));
         }
         let (compaction, thread, jobs) = (self.deps.compaction.clone(), self.id.clone(), self.jobs_tx.clone());
         tokio::spawn(async move {
@@ -875,7 +968,20 @@ impl SessionActor {
             return Ok(Value::Null);
         }
         let tone = params.level.as_deref().unwrap_or("info");
-        Ok(self.notice(None, &value, tone).map_or(Value::Null, Value::String))
+        let id = match params.code.as_deref().filter(|code| !code.is_empty()) {
+            Some(code) => {
+                let mut payload = mixdog_agent::env::NoticePayload::new(code);
+                if let Some(map) = params.params {
+                    payload.params = map;
+                }
+                if let Some(detail) = params.detail.filter(|detail| !detail.trim().is_empty()) {
+                    payload = payload.detail(detail);
+                }
+                self.notice_coded(None, &value, tone, payload)
+            }
+            None => self.notice(None, &value, tone),
+        };
+        Ok(id.map_or(Value::Null, Value::String))
     }
 
     /// `clearSessionChangeHistory` (`integrations.mjs`): refused while the session runs a turn,
@@ -892,7 +998,7 @@ impl SessionActor {
                 Ok(reply) => Ok(Value::Object(reply)),
                 Err(error) => Err(super::super::turn_ops::failure(&error.message)),
             };
-            let _ = jobs.send(JobDone::Replied { op, tx, result });
+            let _ = jobs.send(JobDone::ChangeHistoryCleared { op, tx, result });
         });
     }
 
@@ -926,7 +1032,7 @@ impl SessionActor {
 
     /// `isSessionCompactionBlocked`: a turn's provider or tool work runs now, or the thread is going.
     pub(super) fn compaction_blocked(&self) -> bool {
-        self.deleting || self.cell.closed.load(SeqCst) || self.ui_busy()
+        self.deleting || self.cell.closed.load(SeqCst) || self.ui_busy() || self.pending_undo_blocking()
     }
 
     pub(super) fn compaction_rows(&mut self, done: CommitRows) {

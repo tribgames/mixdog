@@ -14,16 +14,14 @@ use futures::future::{BoxFuture, Shared};
 
 use async_trait::async_trait;
 use mixdog_ai::catalog::{CatalogService, CatalogSnapshot, ProviderReadiness};
-use mixdog_ai::effort::effort_items_for;
-use mixdog_ai::effort::effort_options_for;
 use mixdog_ai::registry::effective::EffectiveProviders;
 use mixdog_ai::registry::providers::NO_ENABLED_PROVIDERS;
 use mixdog_ai::service::admin_models::{
-    HydrationFacts, hydrate_provider_model_row, is_selectable_llm_model, model_proxy_client_mode, provider_available, provider_model_cache_row,
+    CatalogRowFacts, hydrate_provider_model_row, is_selectable_llm_model, model_proxy_client_mode, provider_available, provider_model_cache_row,
     sort_provider_models, with_catalog_state,
 };
 use mixdog_ai::service::admin_route::Obj;
-use mixdog_ai::service::effort_configuration::{UnsupportedEfforts, custom_auto_effort_capable, effort_configuration_mode};
+use mixdog_ai::service::effort_configuration::UnsupportedEfforts;
 use mixdog_ai::service::model_listing::listing_value;
 use mixdog_ai::service::routes::web_search_capable_for;
 use mixdog_app_protocol::v2::params::ModelListParams;
@@ -374,73 +372,6 @@ impl ListHost {
         Ok(true)
     }
 }
-/// The facts row hydration reads, over the catalog and the effort modules.
-struct RowFacts<'a> {
-    catalog: &'a CatalogService,
-    /// The same catalog, shared: an Anthropic route's wire gates read through it.
-    catalog_arc: &'a Arc<CatalogService>,
-    snapshot: &'a CatalogSnapshot,
-    unsupported: &'a UnsupportedEfforts,
-    config: &'a Obj,
-    /// What endpoints refused, read once per hydration pass: the judge's ladder removes the same levels.
-    rejections: std::cell::OnceCell<std::collections::HashMap<String, mixdog_ai::effort::RejectionEntry>>,
-}
-
-impl HydrationFacts for RowFacts<'_> {
-    fn fast_capable(&self, provider: &str, row: &Value) -> bool {
-        self.catalog.fast_capable(provider, row, None, &json!({}))
-    }
-
-    fn ultrafast_capable(&self, provider: &str, row: &Value) -> bool {
-        self.catalog.ultrafast_capable(provider, row)
-    }
-
-    fn effort_items(&self, provider: &str, row: &Value) -> Value {
-        Value::Array(
-            effort_items_for(provider, row, None, {
-                let id = row.get("id").and_then(Value::as_str).unwrap_or_default();
-                self.rejections.get_or_init(|| self.catalog.effort_rejections()).get(&mixdog_ai::effort::rejection_key(provider, id))
-            })
-            .into_iter()
-            .map(|item| json!({ "value": item.value, "label": item.label, "description": item.description }))
-            .collect(),
-        )
-    }
-
-    /// The turn judge's options for the route: `effortOptionsFor(provider, autoEffortModel(..))` over the provider's stored
-    /// row and the endpoint's refusals. An Anthropic route's ladder comes from its wire gates (`CatalogCaps`), not read here.
-    fn auto_effort_options(&self, provider: &str, model: &str) -> Option<Vec<String>> {
-        let rejected = self.rejections.get_or_init(|| self.catalog.effort_rejections());
-        let rejected = rejected.get(&mixdog_ai::effort::rejection_key(provider, model));
-        if matches!(provider, "anthropic" | "anthropic-oauth") {
-            let flag = std::env::var("MIXDOG_ANTHROPIC_ALWAYS_ENABLE_EFFORT").ok();
-            let levels =
-                mixdog_ai::providers::anthropic::catalog_caps::CatalogCaps::with_flag(self.catalog_arc.clone(), flag.as_deref()).effort_levels_for(model);
-            return Some(effort_options_for(provider, &mixdog_ai::effort::anthropic_ladder_row(model, levels), rejected));
-        }
-        let stored = self.catalog.cached_row(provider, model).and_then(|row| row.as_object().cloned());
-        let row = mixdog_ai::effort::ladder_row(model, stored);
-        Some(effort_options_for(provider, &row, rejected))
-    }
-
-    fn effort_configuration_mode(&self, provider: &str, model: &str, opts: &Value) -> bool {
-        // `codexModelSupportsEffortUpdates(id)`: the OAuth catalog's own statement for the model.
-        let declared = |id: &str| {
-            let (_, records) = self.snapshot.models.iter().find(|(p, _)| p.as_str() == "openai-oauth")?;
-            records.iter().find(|r| r.id == id)?.supports_reasoning_effort_updates
-        };
-        effort_configuration_mode(provider, &Value::from(model), opts, self.unsupported, &declared).is_some()
-    }
-
-    fn custom_auto_effort_capable(&self, provider: &str, protocol: Option<&Value>, row: &Value) -> bool {
-        custom_auto_effort_capable(provider, protocol, row)
-    }
-
-    /// `getProvider(provider)?.config`: the provider's entry of the configuration it was built from.
-    fn provider_config(&self, provider: &str) -> Obj {
-        self.config.get("providers").and_then(|p| p.get(provider)).and_then(Value::as_object).cloned().unwrap_or_default()
-    }
-}
 
 impl ModelListService {
     /// The catalog before the first read: a snapshot nothing was listed into (the compiled-in
@@ -664,21 +595,30 @@ impl ModelListService {
 
     /// `providerModelsFromCacheRows`: availability applied at read time, then hydrated and sorted.
     pub fn from_cache_rows(&self, snapshot: &CatalogSnapshot, rows: &[Value]) -> Vec<Value> {
+        self.from_cache_rows_with_options(snapshot, rows, true)
+    }
+
+    /// Web-search catalog hydration: ignores Main's `modelSettings` effort so each row's
+    /// `resolvedEffort` matches what a pinned Web Search route with no effort sends.
+    pub fn from_web_search_cache_rows(&self, snapshot: &CatalogSnapshot, rows: &[Value]) -> Vec<Value> {
+        self.from_cache_rows_with_options(snapshot, rows, false)
+    }
+
+    fn from_cache_rows_with_options(&self, snapshot: &CatalogSnapshot, rows: &[Value], include_saved_effort: bool) -> Vec<Value> {
         let config = self.config.agent();
         let developer = config.get("developer").cloned().unwrap_or(Value::Null);
         let client_mode = model_proxy_client_mode(&|name| std::env::var(name).ok());
-        let facts = RowFacts {
-            catalog: &self.catalog,
-            catalog_arc: &self.catalog,
-            snapshot,
-            unsupported: &self.unsupported,
-            config: &config,
-            rejections: Default::default(),
-        };
+        let facts = CatalogRowFacts::new(&self.catalog, snapshot, &self.unsupported, &config);
         let mut rows: Vec<Value> = rows
             .iter()
             .filter(|row| provider_available(row.get("provider").and_then(Value::as_str).unwrap_or_default(), client_mode, &developer))
-            .map(|row| hydrate_provider_model_row(&config, row, &facts))
+            .map(|row| {
+                if include_saved_effort {
+                    hydrate_provider_model_row(&config, row, &facts)
+                } else {
+                    mixdog_ai::service::admin_models::hydrate_web_search_model_row(&config, row, &facts)
+                }
+            })
             .collect();
         sort_provider_models(&mut rows, &(self.primary_provider)());
         rows

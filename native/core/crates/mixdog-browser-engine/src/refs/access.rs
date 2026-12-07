@@ -8,8 +8,8 @@
 
 use std::fmt;
 
-use mixdog_app_protocol::v2::browser_engine::HostBrowserRefCallParams;
-use mixdog_app_protocol::v2::browser_engine::Precondition;
+use mixdog_app_protocol_host::v2::browser_engine::HostBrowserRefCallParams;
+use mixdog_app_protocol_host::v2::browser_engine::Precondition;
 use mixdog_rt::CancellationToken;
 use serde_json::Value;
 
@@ -193,16 +193,52 @@ fn detached_message(ref_id: &str) -> String {
 /// document, and when `editable` it must accept writing: a reason the page gives is a [`ActionabilityReason::NotEditable`]
 /// refusal (the caller's wait may repeat it), a detached node a plain failure.
 pub async fn prepare_ref(host: &dyn BrowserHost, target: &RefTarget<'_>, editable: bool, cancel: &CancellationToken) -> Result<(), RefError> {
-    let connected = call_ref(host, target, "function() { return Boolean(this && this.isConnected); }", Vec::new(), cancel).await?;
-    if connected != Value::Bool(true) {
-        return Err(RefError::Failed(detached_message(target.ref_id)));
-    }
-    if editable {
-        let declaration = format!("function() {{ return ({EDITABILITY_CHECK})(this); }}");
-        match call_ref(host, target, &declaration, Vec::new(), cancel).await? {
-            Value::String(error) if error == "stale" => return Err(RefError::Failed(detached_message(target.ref_id))),
-            Value::String(error) if !error.is_empty() => return Err(RefError::Refused { reason: ActionabilityReason::NotEditable, message: error }),
-            _ => {}
+    prepare_ref_bound(host, target, editable, None, cancel).await
+}
+
+/// [`prepare_ref`] with an optional approval-bound per-document node identity key checked LAST so nothing is awaited
+/// between the node-identity verification and the mutation dispatch.
+pub async fn prepare_ref_bound(
+    host: &dyn BrowserHost,
+    target: &RefTarget<'_>,
+    editable: bool,
+    expected_element_key: Option<&str>,
+    cancel: &CancellationToken,
+) -> Result<(), RefError> {
+    if let Some(expected_key) = expected_element_key {
+        if editable {
+            let declaration = format!("function() {{ return ({EDITABILITY_CHECK})(this); }}");
+            match call_ref(host, target, &declaration, Vec::new(), cancel).await? {
+                Value::String(error) if error == "stale" => return Err(RefError::Failed(detached_message(target.ref_id))),
+                Value::String(error) if !error.is_empty() => return Err(RefError::Refused { reason: ActionabilityReason::NotEditable, message: error }),
+                _ => {}
+            }
+        }
+        let check = call_ref(
+            host,
+            target,
+            "function() { const reg = typeof globalThis !== 'undefined' && globalThis[Symbol.for('mixdog.approval.nodes')]; return { connected: Boolean(this && this.isConnected), key: (this && this.isConnected && reg && reg.ids && reg.ids.get(this)) || '' }; }",
+            Vec::new(),
+            cancel,
+        )
+        .await?;
+        let connected = check.get("connected").and_then(Value::as_bool) == Some(true);
+        let key = check.get("key").and_then(Value::as_str).unwrap_or("");
+        if !connected || key.is_empty() || key != expected_key {
+            return Err(RefError::Failed(crate::approval::classify::ApprovalError::TargetChanged.to_string()));
+        }
+    } else {
+        let connected = call_ref(host, target, "function() { return Boolean(this && this.isConnected); }", Vec::new(), cancel).await?;
+        if connected != Value::Bool(true) {
+            return Err(RefError::Failed(detached_message(target.ref_id)));
+        }
+        if editable {
+            let declaration = format!("function() {{ return ({EDITABILITY_CHECK})(this); }}");
+            match call_ref(host, target, &declaration, Vec::new(), cancel).await? {
+                Value::String(error) if error == "stale" => return Err(RefError::Failed(detached_message(target.ref_id))),
+                Value::String(error) if !error.is_empty() => return Err(RefError::Refused { reason: ActionabilityReason::NotEditable, message: error }),
+                _ => {}
+            }
         }
     }
     Ok(())

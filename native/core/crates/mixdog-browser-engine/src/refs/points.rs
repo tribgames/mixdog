@@ -9,8 +9,8 @@
 //! Each call is one probe. The wait that repeats a probe while the element is covered, moving or hidden belongs to the settle
 //! module (`settle::actionability`) and hands its last refusal to [`with_covered_guidance`].
 
-use mixdog_app_protocol::v2::browser_engine::HostBrowserSnapshotParams;
-use mixdog_app_protocol::v2::browser_engine::HostBrowserSnapshotResult;
+use mixdog_app_protocol_host::v2::browser_engine::HostBrowserSnapshotParams;
+use mixdog_app_protocol_host::v2::browser_engine::HostBrowserSnapshotResult;
 use mixdog_rt::CancellationToken;
 
 use super::access::ActionabilityReason;
@@ -147,7 +147,7 @@ mod tests {
     fn default_params() -> HostBrowserSnapshotParams {
         HostBrowserSnapshotParams {
             page_id: "p1".into(),
-            mode: mixdog_app_protocol::v2::browser_engine::BrowserSnapshotMode::Full,
+            mode: mixdog_app_protocol_host::v2::browser_engine::BrowserSnapshotMode::Full,
             query: None,
             max_elements: Some(40),
             text_chars: Some(800),

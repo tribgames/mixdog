@@ -381,6 +381,7 @@ mod tests {
                 on_terminal_result,
                 on_submitted: None,
                 on_stage: None,
+                parent_task_id: None,
             },
             slot: None,
             cancel: None,
@@ -969,7 +970,7 @@ mod tests {
             rig.store
                 .records(&worker)
                 .iter()
-                .any(|(_, record)| matches!(record, mixdog_store::schema::record::Record::Queue(q) if q.qid.as_str().starts_with("completion_")))
+                .any(|(_, record)| matches!(record, mixdog_store::schema::record::Record::Queue(q) if mixdog_store::completion_receipts::is_queue_id(q.qid.as_str())))
         };
         crate::eventually_on!(&[&directory.handle(&worker).expect("loaded").cell.stepped], || queued().then_some(())).await;
         let owner = ThreadId::from("sess_owner");
@@ -1726,6 +1727,11 @@ pub struct SessionTurns {
     /// The lane the files a turn wrote are read on, and the folders no report names a file of (`sensitive_scopes`); without it
     /// a report lists no produced files.
     files: Option<(mixdog_rt::DurabilityIo, Vec<Vec<String>>)>,
+    /// Durable launch provenance store for binding worker turns and live descendant propagation.
+    provenance: Option<Arc<dyn mixdog_core_api::work_provenance::WorkProvenance>>,
+    /// In-flight `unstart` barriers keyed by parent task id: resolves with `Some(turn_id)` if
+    /// `turn/start` had already started a turn that was aborted, or `None` if unqueued/refused.
+    pending_unstarts: Arc<std::sync::Mutex<std::collections::HashMap<String, Vec<oneshot::Receiver<Option<String>>>>>>,
 }
 /// How long a spawned agent's first turn waits for the MCP servers still connecting
 /// (`MIXDOG_MCP_AGENT_GRACE_MS`, 3 s).
@@ -1819,7 +1825,27 @@ fn report_redacted(marks: &dyn crate::session::seams::SensitiveMarks, worker: &T
 }
 impl SessionTurns {
     pub fn new(directory: Arc<SessionDirectory>, release: Arc<dyn RuntimeRelease>) -> Self {
-        Self { directory, release, shells: None, admission: None, mcp: None, files: None }
+        Self { directory, release, shells: None, admission: None, mcp: None, files: None, provenance: None, pending_unstarts: Arc::default() }
+    }
+
+    /// Attaches the durable launch provenance store so worker turns bind `(worker_session_id,
+    /// worker_turn_id)` at start and unbind on exit.
+    pub fn with_provenance(mut self, provenance: Arc<dyn mixdog_core_api::work_provenance::WorkProvenance>) -> Self {
+        self.provenance = Some(provenance);
+        self
+    }
+
+    /// Awaits every pending `unstart` detached when `task_id`'s turn was cancelled during
+    /// `TurnStage::Starting`, returning any `turn_id`s that had already been started by the actor.
+    pub async fn wait_unstarts(&self, task_id: &str) -> Vec<String> {
+        let receivers = self.pending_unstarts.lock().unwrap_or_else(|p| p.into_inner()).remove(task_id).unwrap_or_default();
+        let mut started_turns = Vec::new();
+        for rx in receivers {
+            if let Ok(Some(turn_id)) = rx.await {
+                started_turns.push(turn_id);
+            }
+        }
+        started_turns
     }
 
     /// Lets a turn's report name the files it wrote that the report does not (`Files produced:`).
@@ -1938,13 +1964,22 @@ impl SessionTurns {
     /// A start its job stopped waiting for, which the session's actor may still answer: the answer is taken here, so a
     /// turn the session starts for it is stopped and one it queued is taken off the queue. A start the cancellation
     /// ended before it reached the actor answers its refusal, and nothing is left.
-    fn unstart(handle: Arc<crate::session::handle::SessionHandle>, thread: ThreadId, op: OpId, submission: String, start: PendingStart) {
+    fn unstart(
+        handle: Arc<crate::session::handle::SessionHandle>,
+        thread: ThreadId,
+        op: OpId,
+        submission: String,
+        start: PendingStart,
+        done: Option<oneshot::Sender<Option<String>>>,
+    ) {
         drop(mixdog_rt::spawn("agent-turn-unstart", mixdog_rt::TaskClass::Work, async move {
             let answer = start.await;
             Self::take_waiting(&handle, &submission);
+            let mut started_turn = None;
             match answer {
                 Ok(Reply::Value(value)) if value["kind"] == "started" => {
                     if let Some(turn) = value["turnId"].as_str() {
+                        started_turn = Some(turn.to_owned());
                         let turn = mixdog_core_api::ids::TurnId::from(turn.to_owned());
                         let abort = mixdog_agent::cancel::Abort::close_session(thread.as_str(), mixdog_agent::cancel::AGENT_TASK_CANCEL);
                         let _ = handle.cell.abort(&turn, &abort);
@@ -1956,6 +1991,9 @@ impl SessionTurns {
                     }
                 }
                 _ => {}
+            }
+            if let Some(done) = done {
+                let _ = done.send(started_turn);
             }
         }));
     }
@@ -1998,6 +2036,7 @@ impl SessionTurns {
         // The report and the failure leave the worker for its owner: the worker's sensitive values as the marker.
         let marks = self.directory.deps().sensitive.clone();
         let mut hooks = request.hooks;
+        let parent_task_id = hooks.parent_task_id.clone();
         // The terminal hook is not given to the run: Node collects the turn's files, builds the result and only then invokes
         // it (`agent-turns.mjs`), so it is called below with the report that carries them.
         let terminal = hooks.on_terminal_result.take();
@@ -2030,11 +2069,28 @@ impl SessionTurns {
                 // The request may be with the actor: its answer is waited for apart from the job, which ends now.
                 () = cancel.cancelled() => {
                     mixdog_rt::turn_trace!("[turn-start] session={thread} stage=starting cancelled");
-                    Self::unstart(handle, thread, op, submission, start);
+                    let unstart_done = parent_task_id.as_ref().map(|task_id| {
+                        let (tx, rx) = oneshot::channel();
+                        self.pending_unstarts.lock().unwrap_or_else(|p| p.into_inner()).entry(task_id.clone()).or_default().push(rx);
+                        tx
+                    });
+                    Self::unstart(handle, thread, op, submission, start, unstart_done);
                     return Err(TurnError::new(cancel.reason()));
                 }
             },
         };
+        struct LiveTurnGuard {
+            provenance: Arc<dyn mixdog_core_api::work_provenance::WorkProvenance>,
+            worker_session: String,
+            worker_turn: String,
+            parent_task: String,
+        }
+        impl Drop for LiveTurnGuard {
+            fn drop(&mut self) {
+                self.provenance.unbind_live_turn(&self.worker_session, &self.worker_turn, &self.parent_task);
+            }
+        }
+        let mut _live_turn_guard: Option<LiveTurnGuard> = None;
         let unstarted = |message: String| {
             Self::take_waiting(&handle, &submission);
             ended(&stages, message)
@@ -2052,8 +2108,19 @@ impl SessionTurns {
                     ));
                 }
                 stages.enter(TurnStage::Started);
-                if let (Some(submitted), Some(turn)) = (&submitted, value["turnId"].as_str()) {
-                    submitted(turn);
+                if let Some(turn) = value["turnId"].as_str() {
+                    if let (Some(prov), Some(parent)) = (&self.provenance, parent_task_id.as_deref()) {
+                        prov.bind_worker_turn(parent, thread.as_str(), turn).await;
+                        _live_turn_guard = Some(LiveTurnGuard {
+                            provenance: prov.clone(),
+                            worker_session: thread.as_str().to_owned(),
+                            worker_turn: turn.to_owned(),
+                            parent_task: parent.to_owned(),
+                        });
+                    }
+                    if let Some(submitted) = &submitted {
+                        submitted(turn);
+                    }
                 }
             }
             Ok(Reply::Value(value)) => {

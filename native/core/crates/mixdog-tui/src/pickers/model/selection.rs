@@ -16,7 +16,7 @@ pub fn model_key(model: &Value) -> String {
     format!("{}\n{}", text("provider"), text("id"))
 }
 
-const EFFORT_PREFERENCE: [&str; 7] = ["high", "medium", "low", "none", "xhigh", "max", "ultra"];
+const EFFORT_PREFERENCE: [&str; 8] = ["high", "medium", "xhigh", "low", "max", "minimal", "ultra", "none"];
 
 fn preferred_effort(values: &[String]) -> Option<String> {
     EFFORT_PREFERENCE.iter().find(|wanted| values.iter().any(|value| value == *wanted)).map(|value| (*value).to_owned()).or_else(|| values.first().cloned())
@@ -35,16 +35,19 @@ fn text_field<'a>(model: &'a Value, key: &str) -> Option<&'a str> {
     model.get(key).and_then(Value::as_str).filter(|text| !text.is_empty())
 }
 
-/// `catalogDefaultEffort(model)`: the saved choice, else the catalog default, else the preference order.
+/// `catalogDefaultEffort(model)`: the saved choice, else the core-resolved default (including
+/// explicit `null` for models like Gemini 2.5 budget-only where no default effort is sent),
+/// else `high` clamped to the nearest offered level.
 pub fn catalog_default_effort(model: &Value) -> Option<String> {
     let values = model_effort_values(model);
     if values.is_empty() {
         return None;
     }
-    for key in ["savedEffort", "defaultEffort"] {
-        if let Some(effort) = text_field(model, key).filter(|effort| values.iter().any(|value| value == effort)) {
-            return Some(effort.to_owned());
-        }
+    if let Some(effort) = text_field(model, "savedEffort").filter(|effort| values.iter().any(|value| value == effort)) {
+        return Some(effort.to_owned());
+    }
+    if let Some(resolved) = model.get("resolvedEffort") {
+        return resolved.as_str().filter(|effort| !effort.is_empty() && values.iter().any(|value| value == effort)).map(str::to_owned);
     }
     preferred_effort(&values)
 }
@@ -90,8 +93,8 @@ impl RouteSelection {
 
     // ---- effort ----
 
-    /// The effort a model starts on when nothing selects one: the current route, the UI state, the saved choice, the catalog
-    /// default, then the preference order.
+    /// The effort a model starts on when nothing selects one: the current route, the UI state, the saved choice,
+    /// the core-resolved default, then `high` clamped to the nearest offered level.
     pub fn model_default_effort(&self, model: &Value) -> Option<String> {
         let values = model_effort_values(model);
         if values.is_empty() {

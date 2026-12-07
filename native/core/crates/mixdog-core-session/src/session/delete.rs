@@ -559,6 +559,11 @@ async fn client_delete(directory: &super::directory::DirInner, id: &str) -> Resu
     let Some(header) = directory.stored_header(&thread).await else {
         return Ok(false);
     };
+    let live_undo_blocking = directory.loaded(&thread).is_some_and(|handle| handle.cell.undo_blocking.load(std::sync::atomic::Ordering::SeqCst));
+    let header_undo_blocking = super::undo::pending_undo_from_header(&header).is_some_and(|d| super::undo::is_blocking(&d.public));
+    if live_undo_blocking || header_undo_blocking {
+        return Err(super::undo::undo_error(mixdog_protocol::UndoErrorCode::UndoPending, "Cannot delete a thread while an undo operation is pending."));
+    }
     // A deleted bot's archived chat deleted again: the bot goes for good too (`deleteSessionLocked`).
     if let Some(agent) = mixdog_core_base::rooms::ids::agent_id_of_home_session(trimmed)
         && header.get("retiredAt").and_then(serde_json::Value::as_f64).is_some_and(|at| at > 0.0)
@@ -605,8 +610,12 @@ pub(crate) async fn delete_session(
         None => (None, None),
     };
     let abort = mixdog_agent::cancel::Abort::close_session(id, DELETE_REASON);
-    let Ok(hold) = directory.close_for_delete(&thread, &abort, false, guard).await? else {
-        return Ok(false);
+    let hold = match directory.close_for_delete(&thread, &abort, false, guard).await? {
+        Ok(hold) => hold,
+        Err("undo-pending") => {
+            return Err(super::undo::undo_error(mixdog_protocol::UndoErrorCode::UndoPending, "Cannot delete a thread while an undo operation is pending."));
+        }
+        Err(_) => return Ok(false),
     };
     let closed = Closed { reason: DELETE_REASON, header: hold.header(), at_ms: deps.clock.now_ms() };
     deps.deletion.release_session_work(id, DELETE_REASON).await;

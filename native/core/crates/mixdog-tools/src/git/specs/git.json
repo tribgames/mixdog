@@ -9,7 +9,7 @@
     "openWorldHint": true,
     "compressible": true
   },
-  "description": "Run Git here, never via shell. Array runs in order, stops on error; batch read-only calls. diff for known changes, status to discover (plain status→--short --branch); history only when needed. 120s timeout/cmd. git diff [-- <paths>] includes untracked. include_stage_ids:true then action:stage with diff_id/change_ids (rejects stale/cross-Project; returns per-file counts). Managed worktrees only: action:worktree or git worktree add/remove/list/prune (add -b stays in place; add --detach makes turn-scoped read-only snapshot, allowed for workers; list --porcelain stays raw; move/lock/unlock/repair refused). Merge/remove only on user request.",
+  "description": "Run Git here, never via shell. Array runs in order, stops on error. diff for known changes, status to discover (plain status→--short --branch). 120s timeout/cmd. git diff [-- <paths>] includes untracked. include_stage_ids:true then action:stage with diff_id/change_ids (rejects stale/cross-Project; returns per-file counts). Managed worktrees only: action:worktree or git worktree add/remove/list/prune (add -b stays in place; add --detach makes turn-scoped read-only snapshot, allowed for workers; list --porcelain stays raw; move/lock/unlock/repair refused). Merge/remove only on user request.",
   "inputSchema": {
     "type": "object",
     "properties": {
@@ -36,7 +36,7 @@
             "maxItems": 10
           }
         ],
-        "description": "git commands (no shell). '...' and \"...\" are literal (incl. $/backticks); embed quotes via '' or \"\"/\\\"; other \\ literal. No unquoted pipes/redirects/operators/$/backticks (use array for &&). Mutations allowed."
+        "description": "git commands (no shell). '...' and \"...\" are literal (incl. $/backticks); embed quotes via '' or \"\"/\\\"; other \\ literal. No unquoted pipes/redirects/operators/$/backticks (use array for &&)."
       },
       "output_limit": {
         "type": "integer",

@@ -520,6 +520,7 @@ mod tests {
             probe_cwd: dir.path().to_path_buf(),
             definitions: dir.path().join("acp-agents"),
             data_dir: dir.path().join("acp-agents"),
+            temp_dir: dir.path().join("acp-tmp"),
             env: Arc::new(|_: &str| None),
             mcp_bridge: None,
             registry: None,

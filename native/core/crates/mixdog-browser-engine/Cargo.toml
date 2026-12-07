@@ -17,7 +17,7 @@ path = "tests/it/main.rs"
 test-support = []
 
 [dependencies]
-mixdog-app-protocol = { workspace = true }
+mixdog-app-protocol-host = { workspace = true }
 mixdog-core-api = { workspace = true }
 mixdog-protocol = { workspace = true }
 mixdog-rt = { workspace = true }
@@ -59,3 +59,4 @@ mixdog-workspace = { workspace = true, features = ["count-jobs", "kill-points", 
 mixdog-image-egress = { workspace = true, features = ["test-support"] }
 mixdog-imaging = { workspace = true, features = ["test-support"] }
 mixdog-graph-host = { workspace = true, features = ["test-support"] }
+fancy-regex = { workspace = true, features = ["probe"] }

@@ -216,6 +216,7 @@ impl ToolModulesHost for ServicesToolModulesHost {
     }
 
     async fn sync_local_provider_registry(&self, enabled: bool) {
+        self.parts.local_provider.set_enabled(enabled);
         self.parts.effects.sync_local_provider_registry(enabled).await;
     }
 

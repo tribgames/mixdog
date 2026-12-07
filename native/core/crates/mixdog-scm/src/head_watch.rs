@@ -26,6 +26,7 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::OnceLock;
 use std::sync::PoisonError;
+use std::sync::Weak;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 
@@ -33,6 +34,7 @@ use mixdog_workspace::watcher::ChangeKind;
 use mixdog_workspace::watcher::ChangeSink;
 use mixdog_workspace::watcher::FolderWatcher;
 use tokio::sync::watch;
+use tokio_util::sync::CancellationToken;
 
 /// The prefix of a follower's folder watch ids on the HEAD watcher's own `FolderWatcher`.
 const WATCH_PREFIX: &str = "scm.head:";
@@ -193,15 +195,15 @@ impl ChangeSink for HeadSink {
             }
             tap.core.clone()
         };
-        if core.sync(lost) {
-            core.moved.send_modify(|moves| *moves = moves.wrapping_add(1));
-        }
+        core.sync(lost, true);
     }
 }
 
 /// What a follower holds: where it follows and what it last resolved.
 struct Inner {
     closed: bool,
+    released: Option<PathBuf>,
+    moved: Option<watch::Sender<u64>>,
     answer: Option<Answer>,
     /// Its directory watches: the directory and the id of its watch on the folder watcher.
     watches: HashMap<PathBuf, String>,
@@ -249,7 +251,6 @@ fn os_backend(folders: Arc<FolderWatcher>) -> WatchBackend {
 struct Core {
     key: u64,
     cwd: PathBuf,
-    moved: watch::Sender<u64>,
     heads: Arc<Heads>,
     folders: WatchBackend,
     inner: Mutex<Inner>,
@@ -260,11 +261,20 @@ pub struct HeadWatchers {
     heads: Arc<Heads>,
     folders: OnceLock<Option<Arc<FolderWatcher>>>,
     followers: AtomicU64,
+    cores: Mutex<HashMap<u64, Weak<Core>>>,
+    /// Serializes starting a follower (`follow_while`) against releasing followers under a removed folder (`release_under`).
+    lifecycle: Mutex<()>,
 }
 
 impl HeadWatchers {
     fn new() -> Self {
-        Self { heads: Arc::new(Heads::default()), folders: OnceLock::new(), followers: AtomicU64::new(0) }
+        Self {
+            heads: Arc::new(Heads::default()),
+            folders: OnceLock::new(),
+            followers: AtomicU64::new(0),
+            cores: Mutex::new(HashMap::new()),
+            lifecycle: Mutex::new(()),
+        }
     }
 
     /// The one set of watchers every session shares.
@@ -289,18 +299,73 @@ impl HeadWatchers {
     /// the file watcher is not available. The follower re-resolves by itself when the repository is deleted and recreated. Reads
     /// files: call it on a lane.
     pub fn follow(&self, cwd: &Path) -> Option<HeadFollow> {
+        self.follow_while(cwd, &CancellationToken::new())
+    }
+
+    /// [`Self::follow`], returning `None` without opening any watch if `cancel` was already cancelled before starting.
+    pub fn follow_while(&self, cwd: &Path, cancel: &CancellationToken) -> Option<HeadFollow> {
         let folders = os_backend(self.folders()?.clone());
         let (moved, receiver) = watch::channel(0);
+        let key = self.followers.fetch_add(1, Ordering::Relaxed);
         let core = Arc::new(Core {
-            key: self.followers.fetch_add(1, Ordering::Relaxed),
+            key,
             cwd: cwd.to_path_buf(),
-            moved,
             heads: self.heads.clone(),
             folders,
-            inner: Mutex::new(Inner { closed: false, answer: None, watches: HashMap::new() }),
+            inner: Mutex::new(Inner { closed: false, released: None, moved: Some(moved), answer: None, watches: HashMap::new() }),
         });
-        core.sync(false);
+        {
+            // A release either cancelled this follow before the check, or finds its core below and closes it: `sync` opens
+            // nothing for a closed core.
+            let _gate = self.lifecycle.lock().unwrap_or_else(PoisonError::into_inner);
+            if cancel.is_cancelled() {
+                return None;
+            }
+            let mut cores = self.cores.lock().unwrap_or_else(PoisonError::into_inner);
+            cores.retain(|_, weak| weak.strong_count() > 0);
+            cores.insert(key, Arc::downgrade(&core));
+        }
+        core.sync(false, false);
         Some(HeadFollow { moved: receiver, core })
+    }
+
+    /// The directory watches the followers hold open.
+    pub fn open_watches(&self) -> usize {
+        self.folders.get().and_then(Option::as_ref).map_or(0, |folders| folders.open_watches())
+    }
+
+    /// Ends every follower whose folder or watched directories lie at or under `root`, and waits for the OS watcher backend
+    /// to finish closing their directory handles before returning. Reads paths: call on a lane.
+    pub fn release_under(&self, root: &Path) -> mixdog_workspace::error::WsResult<()> {
+        let _gate = self.lifecycle.lock().unwrap_or_else(PoisonError::into_inner);
+        let resolved = mixdog_workspace::pathguard::resolved(root);
+        let roots = if mixdog_workspace::pathguard::comparable(&resolved) == mixdog_workspace::pathguard::comparable(root) {
+            vec![root.to_path_buf()]
+        } else {
+            vec![root.to_path_buf(), resolved]
+        };
+        let matches_path = |candidate: &Path| {
+            roots.iter().any(|r| mixdog_workspace::pathguard::is_within(r, candidate)) || {
+                let real = mixdog_workspace::pathguard::resolved(candidate);
+                roots.iter().any(|r| mixdog_workspace::pathguard::is_within(r, &real))
+            }
+        };
+        let live: Vec<Arc<Core>> = {
+            let mut cores = self.cores.lock().unwrap_or_else(PoisonError::into_inner);
+            cores.retain(|_, weak| weak.strong_count() > 0);
+            cores.values().filter_map(Weak::upgrade).collect()
+        };
+        for core in live {
+            let holds_under = matches_path(&core.cwd) || core.inner.lock().unwrap_or_else(PoisonError::into_inner).watches.keys().any(|dir| matches_path(dir));
+            if holds_under {
+                core.close(Some(root));
+                self.cores.lock().unwrap_or_else(PoisonError::into_inner).remove(&core.key);
+            }
+        }
+        if let Some(Some(folders)) = self.folders.get() {
+            folders.settle()?;
+        }
+        Ok(())
     }
 }
 
@@ -316,16 +381,16 @@ impl HeadFollow {
     pub async fn moved(&mut self) -> bool {
         self.moved.changed().await.is_ok()
     }
+
+    /// The removed folder whose release ended this follow ([`HeadWatchers::release_under`]).
+    pub fn released(&self) -> Option<PathBuf> {
+        self.core.inner.lock().unwrap_or_else(PoisonError::into_inner).released.clone()
+    }
 }
 
 impl Drop for HeadFollow {
     fn drop(&mut self) {
-        let mut inner = self.core.inner.lock().unwrap_or_else(PoisonError::into_inner);
-        inner.closed = true;
-        for (_, id) in inner.watches.drain() {
-            self.core.heads.lock().remove(&id);
-            self.core.folders.unwatch(&id);
-        }
+        self.core.close(None);
     }
 }
 
@@ -560,12 +625,11 @@ mod tests {
         let core = Arc::new(Core {
             key: 0,
             cwd: cwd.to_path_buf(),
-            moved,
             heads,
             folders: WatchBackend::Fake(fake.clone()),
-            inner: Mutex::new(Inner { closed: false, answer: None, watches: HashMap::new() }),
+            inner: Mutex::new(Inner { closed: false, released: None, moved: Some(moved), answer: None, watches: HashMap::new() }),
         });
-        core.sync(false);
+        core.sync(false, false);
         (fake, HeadFollow { moved: receiver, core })
     }
 
@@ -637,12 +701,27 @@ fn resolve(cwd: &Path, last: Option<&Answer>) -> Resolution {
     Resolution { answer: None, watches: Some(watches) }
 }
 impl Core {
-    /// Resolves the folder again and brings the watches to what it needs. `true` when the answer differs from the last one, or when
-    /// `lost` (the backend lost events, so every follower reads again). Reads files, on the watcher's thread or a lane.
-    fn sync(self: &Arc<Self>, lost: bool) -> bool {
+    /// `released`: the removed folder this close lets go of, for the follower to read once its watch is gone.
+    fn close(&self, released: Option<&Path>) {
         let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
         if inner.closed {
-            return false;
+            return;
+        }
+        inner.closed = true;
+        inner.released = released.map(Path::to_path_buf);
+        inner.moved = None;
+        for (_, id) in inner.watches.drain() {
+            self.heads.lock().remove(&id);
+            self.folders.unwatch(&id);
+        }
+    }
+
+    /// Resolves the folder again and brings the watches to what it needs. When `notify` is `true`, wakes the receiver if the
+    /// answer differs from the last one or when `lost` (the backend lost events). Reads files, on the watcher's thread or a lane.
+    fn sync(self: &Arc<Self>, lost: bool, notify: bool) {
+        let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        if inner.closed {
+            return;
         }
         let mut resolution = resolve(&self.cwd, inner.answer.as_ref());
         // Starting or releasing a watch can miss a write in between (macOS FSEvents restarts its stream on either): read once more,
@@ -658,7 +737,12 @@ impl Core {
         }
         let changed = lost || resolution.answer != inner.answer;
         inner.answer = resolution.answer;
-        changed
+        if changed
+            && notify
+            && let Some(moved) = &inner.moved
+        {
+            moved.send_modify(|moves| *moves = moves.wrapping_add(1));
+        }
     }
 
     /// Makes the watches `wanted`: the ones no longer needed are released, the new ones started, a kept one takes its new names.

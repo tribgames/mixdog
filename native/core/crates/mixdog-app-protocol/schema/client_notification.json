@@ -629,6 +629,12 @@
             "null"
           ]
         },
+        "favicon": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "loadId": {
           "description": "Changes when a document is loaded and stays when only the URL changed inside it (a pushState or hash navigation gives a new `document_id` and keeps this one); the console log and the failure list belong to it. Absent: the `document_id` stands for it.",
           "type": [
@@ -1180,6 +1186,16 @@
             "message": {
               "type": "string"
             },
+            "notice": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/ProxyNoticePayload"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
             "type": {
               "enum": [
                 "notice"
@@ -1630,6 +1646,30 @@
       ],
       "type": "object"
     },
+    "ProxyNoticePayload": {
+      "description": "Structured localization payload carried on a display-only notice (`NoticePayload`).",
+      "properties": {
+        "code": {
+          "type": "string"
+        },
+        "detail": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "params": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object"
+        }
+      },
+      "required": [
+        "code"
+      ],
+      "type": "object"
+    },
     "ProxyPhase": {
       "enum": [
         "commentary",
@@ -2026,16 +2066,16 @@
       },
       "type": "object"
     },
-    "UiTerminalRunClaimedParams": {
-      "description": "Client notification `ui/terminalRun/claimed` (UI → core): a pane now shows the terminal of a `ui/openRequested` terminal open that carried `requestId`.\n\nNo response. The core waits for the claim 2000 ms (the renderer's 1500 ms shown-wait plus 500 ms for the claim's trip back) and then settles the run as `shown: false`, reported to the agent as running in the background; with no UI attached it settles `shown: false` at once. A claim settles its run once: a claim for an unknown or already-settled id has no effect.",
+    "VoiceTranscriptionCancelParams": {
+      "description": "`voice/transcription/cancel`: caller cancelled its in-flight `voice/transcribeAudio` request.",
       "properties": {
-        "requestId": {
-          "type": "string"
+        "takeId": {
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
-      "required": [
-        "requestId"
-      ],
       "type": "object"
     }
   },
@@ -2524,25 +2564,6 @@
       "type": "object"
     },
     {
-      "description": "A pane shows the terminal of a `ui/openRequested` terminal open.",
-      "properties": {
-        "method": {
-          "enum": [
-            "ui/terminalRun/claimed"
-          ],
-          "type": "string"
-        },
-        "params": {
-          "$ref": "#/definitions/UiTerminalRunClaimedParams"
-        }
-      },
-      "required": [
-        "method",
-        "params"
-      ],
-      "type": "object"
-    },
-    {
       "description": "The sessions the user is looking at (the desktop notifier's `isSessionOnScreen`).",
       "properties": {
         "method": {
@@ -2591,6 +2612,25 @@
         },
         "params": {
           "$ref": "#/definitions/SetupDeclinedParams"
+        }
+      },
+      "required": [
+        "method",
+        "params"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Caller cancelled its in-flight `voice/transcribeAudio` request.",
+      "properties": {
+        "method": {
+          "enum": [
+            "voice/transcription/cancel"
+          ],
+          "type": "string"
+        },
+        "params": {
+          "$ref": "#/definitions/VoiceTranscriptionCancelParams"
         }
       },
       "required": [

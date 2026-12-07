@@ -10,6 +10,7 @@ use std::sync::Mutex;
 
 use mixdog_tools::orch::agent::AgentReply;
 use serde_json::Value;
+use tokio_util::sync::CancellationToken;
 
 use super::flow::worker_turns::COMPACT_FAILED_FAILURE;
 use super::host::DispatchOptions;
@@ -17,6 +18,7 @@ use super::host::Environment;
 use super::host::Prepared;
 use super::host::Registry;
 use super::host::SendFlow;
+use super::isolation::IsolationPort;
 use super::scope::Caller;
 use super::scope::TagRecord;
 use super::scope::clean;
@@ -71,13 +73,18 @@ pub struct TagResume {
     send_flow: Arc<dyn SendFlow>,
     env: Arc<dyn Environment>,
     default_cwd: String,
+    isolation: Option<Arc<dyn IsolationPort>>,
     /// Owner scope + tag -> a lock every decision on that tag passes through, in order.
     in_flight: Mutex<HashMap<String, Arc<tokio::sync::Semaphore>>>,
 }
 
 impl TagResume {
     pub fn new(registry: Arc<dyn Registry>, send_flow: Arc<dyn SendFlow>, env: Arc<dyn Environment>, default_cwd: String) -> Self {
-        Self { registry, send_flow, env, default_cwd, in_flight: Mutex::new(HashMap::new()) }
+        Self { registry, send_flow, env, default_cwd, isolation: None, in_flight: Mutex::new(HashMap::new()) }
+    }
+
+    pub fn set_isolation(&mut self, isolation: Option<Arc<dyn IsolationPort>>) {
+        self.isolation = isolation;
     }
 
     pub fn default_cwd(&self) -> &str {
@@ -159,13 +166,27 @@ impl TagResume {
         if self.registry.worker_row(session_id).is_some_and(|row| row.failure_reason == COMPACT_FAILED_FAILURE) {
             return Ok(None);
         }
+        let wants_isolated = request.operation == "spawn" && clean(request.args.get("isolation")) == "worktree";
         let Some(found) = self.registry.resumable_tag_session(tag, session_id, &request.caller.scope).await? else {
             return Ok(None);
         };
         let Some(session) = found.session else {
+            if wants_isolated {
+                return Ok(None);
+            }
             self.refuse_missing_cwd(request.operation, tag, found.missing_cwd.as_deref(), request.args, request.caller_cwd).await?;
             return Ok(None);
         };
+        if wants_isolated {
+            let cancel = CancellationToken::new();
+            let session_isolated = match self.isolation.as_ref() {
+                Some(iso) => iso.worker_for_session(&session.id, &cancel).await.is_some(),
+                None => false,
+            };
+            if !session_isolated {
+                return Ok(None);
+            }
+        }
         if !self.request_fits(&session.agent, &session.cwd, request.args, request.caller_cwd) {
             return Ok(None);
         }

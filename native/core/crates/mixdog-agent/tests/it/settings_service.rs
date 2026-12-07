@@ -47,13 +47,11 @@ struct Host {
     session: Mutex<Option<Doc>>,
     invalidated: Mutex<u64>,
     last_thread: Mutex<Option<ThreadId>>,
-    /// Every `refresh_lead_cache_opts` call: its thread and the agent config it was given.
-    refreshes: Mutex<Vec<(Option<ThreadId>, Doc)>>,
 }
 
 impl Host {
     fn new(provider: Option<String>, session: Option<Doc>) -> Self {
-        Self { provider, session: Mutex::new(session), invalidated: Mutex::new(0), last_thread: Mutex::new(None), refreshes: Mutex::new(Vec::new()) }
+        Self { provider, session: Mutex::new(session), invalidated: Mutex::new(0), last_thread: Mutex::new(None) }
     }
 }
 
@@ -73,10 +71,6 @@ impl CompactionHost for Host {
     fn invalidate_context_status(&self, thread: Option<&ThreadId>) {
         *self.invalidated.lock().unwrap() += 1;
         *self.last_thread.lock().unwrap() = thread.cloned();
-    }
-
-    fn refresh_lead_cache_opts(&self, thread: Option<&ThreadId>, agent: &Doc) {
-        self.refreshes.lock().unwrap().push((thread.cloned(), agent.clone()));
     }
 }
 
@@ -134,20 +128,19 @@ async fn saving_compaction_settings_from_a_thread_stores_them_and_invalidates_it
     }
 }
 
-/// The auto-clear window of a conversation with no route is global; with a provider it is that provider's. Every saved
-/// change refreshes the Lead's cache options once with what was saved, and a request the global window cannot take
-/// (`unlimited` with no route) is refused with the usage line and saves nothing.
+/// The auto-clear window of a conversation with no route is global; with a provider it is that provider's. A request the
+/// global window cannot take (`unlimited` with no route) is refused with the usage line and saves nothing.
 #[tokio::test]
-async fn setting_the_auto_clear_window_saves_it_globally_or_per_provider_and_refreshes_the_lead_once() {
+async fn setting_the_auto_clear_window_saves_it_globally_or_per_provider() {
     let store = Arc::new(Store(Mutex::new(Doc::new())));
     let host = Arc::new(Host::new(None, None));
-    let service = CompactionSettingsService::new(store.clone(), host.clone());
+    let service = CompactionSettingsService::new(store.clone(), host);
     let refused = service.call(request("config/setAutoClear", serde_json::json!({ "input": { "duration": "unlimited" } }))).await;
     assert!(
         matches!(&refused, Err(CoreError::DomainError { message: Some(text), .. }) if &**text == "usage: /autoclear [on|off|status|<minutes|1h|90m>|unlimited]"),
         "{refused:?}"
     );
-    assert!(store.agent().is_empty() && host.refreshes.lock().unwrap().is_empty());
+    assert!(store.agent().is_empty());
 
     let reply = service.call(request("config/setAutoClear", serde_json::json!({ "input": { "duration": "10m" } }))).await.unwrap();
     let Reply::Value(view) = reply else { panic!("a value") };
@@ -159,7 +152,6 @@ async fn setting_the_auto_clear_window_saves_it_globally_or_per_provider_and_ref
     set(&service, "config/setAutoClear", serde_json::json!({ "provider": "mistral", "duration": "3600s" })).await;
     assert_eq!(store.agent()["autoClear"]["providerIdleMs"], serde_json::json!({ "mistral": 3_600_000 }));
     assert_eq!(store.agent()["autoClear"]["idleMs"], serde_json::json!(600_000), "the global window is not touched by a provider's");
-    assert_eq!(host.refreshes.lock().unwrap().len(), 2);
 }
 
 /// How long a finished agent's session is kept before it is released: the provider's own default (30 minutes for

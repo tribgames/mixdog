@@ -57,6 +57,26 @@ impl SearchHost for RegistrySearchHost {
         self.catalog.sync_meta(model, provider).map(Value::Object)
     }
 
+    fn model_meta(&self, provider: &str, model: &str) -> Option<Value> {
+        if let Some(row) = self.facts.effort_meta(provider, model) {
+            return Some(row);
+        }
+        listed_row(&self.catalog, provider, model)
+            .or_else(|| {
+                let row = self.facts.model_meta(provider, model);
+                mixdog_ai::service::admin_route::model_meta_looks_resolved(Some(&row)).then_some(row)
+            })
+            .or_else(|| self.catalog_row(provider, model))
+    }
+
+    fn provider_effort(&self, provider: &str) -> Option<String> {
+        self.facts.provider_effort(provider)
+    }
+
+    fn effort_rejection(&self, provider: &str, model: &str) -> Option<mixdog_ai::effort::RejectionEntry> {
+        self.facts.effort_rejection(provider, model)
+    }
+
     async fn provider(&self, provider: &str) -> Result<Option<SearchProvider>, String> {
         self.ready(provider).await?;
         Ok(match self.facts.sender(None, provider).await? {

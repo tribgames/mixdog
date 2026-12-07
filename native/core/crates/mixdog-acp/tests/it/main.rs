@@ -33,7 +33,6 @@ use mixdog_acp::runs::TurnRequest;
 use mixdog_acp::runs::WAKE_TEXT;
 use mixdog_acp::surface::CallMark;
 use mixdog_acp::surface::CompactEvent;
-use mixdog_acp::surface::SteerDelivery;
 use mixdog_acp::surface::TurnSurface;
 use mixdog_acp::surface::TurnUsage;
 use mixdog_acp::turn::Ask;
@@ -63,9 +62,6 @@ use mixdog_core_api::domain::login::LoginState;
 use mixdog_core_api::domain::mock::MockFileService;
 use mixdog_core_api::domain::mock::MockProgress;
 use mixdog_core_api::domain::process::ProcessManager;
-use mixdog_core_api::domain::provider::BinarySource;
-use mixdog_core_api::domain::provider::Content;
-use mixdog_core_api::domain::provider::ContentPart;
 use mixdog_core_api::domain::provider::ToolDefinition;
 use mixdog_core_api::domain::tool::FollowUpMessage;
 use mixdog_core_api::domain::tool::SurfaceKind;
@@ -76,7 +72,6 @@ use mixdog_core_api::domain::tool::ToolOutcome;
 use mixdog_core_api::domain::tool::ToolOutput;
 use mixdog_core_api::domain::tool::ToolPart;
 use mixdog_core_api::domain::tool::ToolSpec;
-use mixdog_core_api::ids::QueuedId;
 use mixdog_core_domains::domains::ai_admin::chain::RouteFacts;
 use mixdog_core_ports::ports::route::Route;
 use mixdog_core_ports::ports::route_write::RouteWriter;
@@ -162,8 +157,12 @@ struct Turns {
     /// The summary the session's compaction makes of the conversation before the turn: none for a session that holds
     /// none, the reason for one that cannot be made.
     summary: Option<Result<&'static str, &'static str>>,
+    /// Optional structured handoff returned by `hand_over`/`compact`; overrides `summary` when `Some`.
+    handoff: Option<mixdog_agent::compact::fresh::Handoff>,
     /// Optional override summary returned by `compact_mid_turn`; falls back to `summary` when `None`.
     mid_turn_summary: Option<Result<&'static str, &'static str>>,
+    /// Optional structured handoff returned by `compact_mid_turn`; overrides `mid_turn_summary`/`handoff`/`summary` when `Some`.
+    mid_turn_handoff: Option<mixdog_agent::compact::fresh::Handoff>,
     /// The session's tools, each call run by the loop's own execution of one.
     calls: Option<Arc<HandedCalls>>,
     /// The agent's context reached the session's compaction trigger.
@@ -200,6 +199,10 @@ struct Turns {
     kept_images: Arc<Mutex<Vec<mixdog_acp::runs::ShownImage>>>,
     /// Mixdog's prompt as a summary the turn stores rebuilds it, which the next turn is asked with.
     rebuilt: Option<&'static str>,
+    /// Optional error returned by `rebuilt_prompt` when rebuilding the system prompt fails after compaction.
+    rebuilt_error: Option<&'static str>,
+    /// Whether the conversation holds a standing stored summary not yet delivered to any agent session.
+    undelivered_summary: bool,
     /// The folder the turn is served in; `None` serves it in the world's.
     cwd: Option<AbsPath>,
     /// The session's folder as it stands now, which a workspace move during the turn changed.
@@ -218,7 +221,7 @@ impl Turns {
 
 #[async_trait]
 impl Conversation for Turns {
-    async fn hand_over(&self) -> Result<Option<String>, String> {
+    async fn hand_over(&self) -> Result<Option<mixdog_agent::compact::fresh::Handoff>, String> {
         if let Some(calls) = &self.hand_over_calls {
             calls.fetch_add(1, Ordering::SeqCst);
         }
@@ -226,14 +229,18 @@ impl Conversation for Turns {
             stop.cancel();
             std::future::pending::<()>().await;
         }
+        if let Some(handoff) = &self.handoff {
+            self.summarized();
+            return Ok(Some(handoff.clone()));
+        }
         if matches!(self.summary, Some(Ok(_))) {
             self.summarized();
         }
-        self.summary.map(|summary| summary.map(str::to_owned).map_err(str::to_owned)).transpose()
+        self.summary.map(|summary| summary.map(mixdog_agent::compact::fresh::Handoff::from_text).map_err(str::to_owned)).transpose()
     }
 
     fn hand_over_summarizes(&self) -> bool {
-        self.summary.is_some() || self.stops_summary.is_some()
+        self.handoff.is_some() || self.summary.is_some() || self.stops_summary.is_some()
     }
 
     fn compaction_due(&self) -> Option<mixdog_acp::runs::Due> {
@@ -247,7 +254,7 @@ impl Conversation for Turns {
         self.auto_compact.then_some(effective_window)
     }
 
-    async fn compact_mid_turn(&self, _effective_window: Option<u64>) -> Result<Option<String>, String> {
+    async fn compact_mid_turn(&self, _effective_window: Option<u64>) -> Result<Option<mixdog_agent::compact::fresh::Handoff>, String> {
         if let Some(calls) = &self.mid_turn_compacts {
             calls.fetch_add(1, Ordering::SeqCst);
         }
@@ -255,15 +262,26 @@ impl Conversation for Turns {
             stop.cancel();
             std::future::pending::<()>().await;
         }
+        if let Some(handoff) = self.mid_turn_handoff.as_ref().or(self.handoff.as_ref()) {
+            self.summarized();
+            return Ok(Some(handoff.clone()));
+        }
         let summary = self.mid_turn_summary.or(self.summary);
         if matches!(summary, Some(Ok(_))) {
             self.summarized();
         }
-        summary.map(|summary| summary.map(str::to_owned).map_err(str::to_owned)).transpose()
+        summary.map(|summary| summary.map(mixdog_agent::compact::fresh::Handoff::from_text).map_err(str::to_owned)).transpose()
     }
 
-    fn rebuilt_prompt(&self) -> Option<Option<String>> {
-        self.rebuilt.map(|rebuilt| Some(rebuilt.to_owned()))
+    fn has_undelivered_summary(&self) -> bool {
+        self.undelivered_summary
+    }
+
+    fn rebuilt_prompt(&self) -> Result<Option<Option<String>>, String> {
+        if let Some(error) = self.rebuilt_error {
+            return Err(error.to_owned());
+        }
+        Ok(self.rebuilt.map(|rebuilt| Some(rebuilt.to_owned())))
     }
 
     fn live_cwd(&self) -> Option<AbsPath> {
@@ -339,19 +357,12 @@ struct Recorded {
     settled: Mutex<Vec<(String, String, Value)>>,
     /// The turn's own surface refuses a call's result row and stops the turn with this token; the closing one takes it.
     stops_at_result: Mutex<Option<CancellationToken>>,
-    /// Queued mid-turn user messages and task notifications visible to `peek_steers`, removed only on `commit_steers`.
-    steers: Mutex<VecDeque<SteerDelivery>>,
-    steer_peeks: AtomicUsize,
-    steer_commits: AtomicUsize,
-    committed_steers: Mutex<Vec<QueuedId>>,
-    /// Optional hook invoked inside `commit_steers` right before dequeuing (can cancel pre-mutation).
-    on_commit_steers: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
-    /// When set, `commit_steers` blocks prior to mutation until its `cancel` token fires (simulating a stalled actor).
-    hold_commit_steers: AtomicBool,
     /// The clock a commit and a text delta each move on: by `.1` and `.2` ms.
     takes: Mutex<Option<(Arc<std::sync::atomic::AtomicI64>, i64, i64)>>,
     /// Item ids committed via `TurnSurface::commit_final`.
     final_commits: Mutex<Vec<ItemId>>,
+    /// Coded notices emitted via `TurnSurface::coded_notice`, with their English fallback text.
+    coded_notices: Mutex<Vec<(String, mixdog_agent::env::NoticePayload)>>,
     changed: Notify,
 }
 
@@ -414,6 +425,22 @@ impl Surface {
             .into_iter()
             .filter_map(|event| match event {
                 Event::Notice(text) => Some(text),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The coded notices the turn showed (`(fallback_text, payload)`).
+    fn coded_notices(&self) -> Vec<(String, mixdog_agent::env::NoticePayload)> {
+        self.0.coded_notices.lock().unwrap().clone()
+    }
+
+    /// The header changes the turn saved.
+    fn headers(&self) -> Vec<HeaderChange> {
+        self.events()
+            .into_iter()
+            .filter_map(|event| match event {
+                Event::Header(change) => Some(change),
                 _ => None,
             })
             .collect()
@@ -505,6 +532,11 @@ impl TurnSurface for Surface {
         self.record(Event::Notice(text))
     }
 
+    async fn coded_notice(&self, text: String, warn: bool, payload: mixdog_agent::env::NoticePayload) -> Result<(), RunError> {
+        self.0.coded_notices.lock().unwrap().push((text.clone(), payload));
+        self.notice(text, warn).await
+    }
+
     async fn usage(&self, usage: TurnUsage) -> Result<(), RunError> {
         self.record(Event::Usage(usage))
     }
@@ -555,43 +587,6 @@ impl TurnSurface for Surface {
 
     fn call_epoch(&self) -> u64 {
         0
-    }
-
-    async fn peek_steers(&self) -> Result<Vec<SteerDelivery>, RunError> {
-        self.0.steer_peeks.fetch_add(1, Ordering::SeqCst);
-        Ok(self.0.steers.lock().unwrap().iter().cloned().collect())
-    }
-
-    async fn commit_steers(&self, queued_ids: Vec<QueuedId>, _now_ms: i64, cancel: CancellationToken) -> Result<Vec<SteerDelivery>, RunError> {
-        self.0.steer_commits.fetch_add(1, Ordering::SeqCst);
-        let hook = self.0.on_commit_steers.lock().unwrap().clone();
-        if let Some(hook) = hook {
-            hook();
-        }
-        if self.0.hold_commit_steers.load(Ordering::SeqCst) {
-            cancel.cancelled().await;
-            return Err(RunError::Cancelled);
-        }
-        if cancel.is_cancelled() {
-            return Err(RunError::Cancelled);
-        }
-        let committed: std::collections::HashSet<QueuedId> = queued_ids.iter().cloned().collect();
-        let mut steers = self.0.steers.lock().unwrap();
-        let mut claimed = Vec::new();
-        steers.retain(|steer| {
-            let matching: Vec<QueuedId> = steer.queued_ids.iter().filter(|id| committed.contains(*id)).cloned().collect();
-            if matching.is_empty() {
-                true
-            } else {
-                let mut delivered = steer.clone();
-                delivered.queued_ids = matching;
-                claimed.push(delivered);
-                false
-            }
-        });
-        let claimed_ids: Vec<QueuedId> = claimed.iter().flat_map(|steer| steer.queued_ids.iter().cloned()).collect();
-        self.0.committed_steers.lock().unwrap().extend(claimed_ids);
-        Ok(claimed)
     }
 
     fn closing(&self) -> Arc<dyn TurnSurface> {
@@ -883,6 +878,31 @@ fn agents_of(
     changed: &Arc<Notify>,
     dir: &std::path::Path,
 ) -> Arc<Agents> {
+    agents_of_with_bridge(
+        presets,
+        processes,
+        opened,
+        enabled,
+        refusals,
+        registry,
+        changed,
+        dir,
+        Some(Command { program: mixdog_testkit::bin_exe!("mixdog-acp-fake-agent"), args: vec!["mcp-bridge".into()] }),
+    )
+}
+
+#[allow(clippy::too_many_arguments, reason = "test helper mirrors AgentsParts")]
+fn agents_of_with_bridge(
+    presets: &[AgentPreset],
+    processes: &Arc<dyn ProcessManager>,
+    opened: &Arc<Mutex<Vec<std::path::PathBuf>>>,
+    enabled: &Arc<AtomicBool>,
+    refusals: &Arc<Kept>,
+    registry: &Arc<Registry>,
+    changed: &Arc<Notify>,
+    dir: &std::path::Path,
+    mcp_bridge: Option<Command>,
+) -> Arc<Agents> {
     let home = dir.join("home").to_string_lossy().into_owned();
     Agents::new(AgentsParts {
         refusals: refusals.clone(),
@@ -901,8 +921,9 @@ fn agents_of(
         probe_cwd: dir.to_path_buf(),
         definitions: dir.join("acp-agents"),
         data_dir: dir.join("acp-agents"),
+        temp_dir: dir.join("runtime-tmp"),
         env: Arc::new(move |name: &str| (name == "FAKE_HOME").then(|| home.clone())),
-        mcp_bridge: Some(Command { program: mixdog_testkit::bin_exe!("mixdog-acp-fake-agent"), args: vec!["mcp-bridge".into()] }),
+        mcp_bridge,
         registry: Some(registry.clone()),
     })
 }
@@ -1016,6 +1037,23 @@ impl World {
         self.agents = agents_of(&self.presets, &self.processes, &self.opened, &self.enabled, &self.refusals, &self.registry, &self.changed, self.dir.path());
     }
 
+    /// Rebuilds the world's `Agents` without an `mcp_bridge`, so an agent that does not advertise
+    /// HTTP MCP capability receives no tool server during ACP negotiation.
+    fn without_mcp_bridge(&mut self) {
+        self.agents.release_all();
+        self.agents = agents_of_with_bridge(
+            &self.presets,
+            &self.processes,
+            &self.opened,
+            &self.enabled,
+            &self.refusals,
+            &self.registry,
+            &self.changed,
+            self.dir.path(),
+            None,
+        );
+    }
+
     /// Waits for the fake agent to have logged `line`.
     async fn logs(&self, line: &str) {
         within(line, async {
@@ -1068,6 +1106,9 @@ impl World {
             progress: None,
             calls: None,
             on_tool_result: None,
+            prompt_permit: None,
+            steer_port: None,
+            send_now: None,
             record: None,
             selected_window: None,
             attachments: None,
@@ -1272,7 +1313,7 @@ impl World {
 
     /// The temporary folders the starts of the official server were given, in order: Mixdog's own, not a check's.
     fn server_temps(&self) -> Vec<std::path::PathBuf> {
-        let root = self.dir.path().join("acp-agents").join("tmp");
+        let root = self.dir.path().join("runtime-tmp");
         self.log().iter().filter_map(|line| line.strip_prefix("official temp=")).map(std::path::PathBuf::from).filter(|temp| temp.starts_with(&root)).collect()
     }
 
@@ -1805,7 +1846,7 @@ async fn an_agent_session_that_starts_in_the_middle_of_a_conversation_is_sent_mi
     let surface = Surface::default();
     let end = world.ask(&surface, "whoami", Turns { summary: Some(Ok("## User\nearlier talk")), ..Turns::default() }).await;
     let lead = completed_text(&end).split_once(" lead=").expect("the lead").1;
-    assert!(lead.starts_with("# The conversation before this session") && lead.contains("## User\nearlier talk"), "{end:?}");
+    assert!(lead.starts_with(mixdog_agent::compact::fresh::SUMMARY_PREFIX) && lead.contains("## User\nearlier talk"), "{end:?}");
     assert!(surface.notices().is_empty(), "the stored summary's divider is all the transcript shows: {:?}", surface.notices());
     let next = Surface::default();
     let input = json!({ "role": "user", "content": "whoami" });
@@ -1826,13 +1867,15 @@ async fn a_summary_that_cannot_be_made_fails_the_turn_and_the_agent_is_not_start
     let world = World::new(&[]);
     let surface = Surface::default();
     let end = world.ask(&surface, "whoami", Turns { summary: Some(Err("the summary route answered nothing")), ..Turns::default() }).await;
-    assert_eq!(
-        end,
-        TurnEnd::Failed {
-            message: "The conversation could not be summarized for Antigravity: the summary route answered nothing".into(),
-            code: None,
-            reported: false
-        }
+    assert!(
+        matches!(
+            &end,
+            TurnEnd::Failed { message, code: None, reported: false, notice: Some(n) }
+                if message == "The conversation could not be summarized for Antigravity: the summary route answered nothing"
+                    && n.code == "acp-summary-failed"
+                    && n.detail.as_deref() == Some("the summary route answered nothing")
+        ),
+        "{end:?}"
     );
     assert_eq!(world.logged("session/prompt"), 0);
     // No agent session is recorded, so the next turn makes the summary again.
@@ -1952,7 +1995,7 @@ async fn a_failure_notice_the_reply_ends_on_is_the_turns_error() {
     let surface = Surface::default();
     let failed = "failed to construct executor: plan model not specified; you must specify a valid model";
     let end = world.ask(&surface, &format!("notice {failed}"), Turns::default()).await;
-    assert_eq!(end, TurnEnd::Failed { message: failed.into(), code: None, reported: true });
+    assert_eq!(end, TurnEnd::Failed { message: failed.into(), code: None, reported: true, notice: None });
     no_notice_shown(&surface);
     assert_eq!(world.agents.status()["agents"][0]["state"], "ready");
 }
@@ -2044,6 +2087,26 @@ async fn only_a_failure_the_agent_reported_is_checked_against_the_quota() {
         .failure(&failing.preset, "limit".into(), None, json!({}), Some(QuotaCheck { model: "gemini-3-pro", current: None, now_ms, stop: &stop }))
         .await;
     assert!(unread.provider_error.is_none());
+}
+
+#[tokio::test]
+async fn acp_timeout_failure_is_classified_as_transient_timeout() {
+    let world = World::new(&[]);
+    let timed_out = world.agents.failure(&world.preset, "The operation was aborted due to timeout".into(), None, json!({ "reason": "acpAgent" }), None).await;
+    let detail = timed_out.provider_error.expect("timeout failure must carry provider_error");
+    assert_eq!(detail.provider, world.preset.provider);
+    assert_eq!(detail.kind, "transient");
+    assert_eq!(timed_out.data["providerFacts"]["code"], json!("ETIMEDOUT"));
+
+    let rate_limited = world.agents.failure(&world.preset, "HTTP 429 rate_limit_exceeded".into(), None, json!({ "reason": "acpAgent" }), None).await;
+    assert_eq!(rate_limited.provider_error.as_ref().map(|d| d.kind.as_str()), Some("rate_limited"));
+
+    let expired = world.agents.failure(&world.preset, "HTTP 401 unauthorized: access token expired".into(), None, json!({ "reason": "acpAgent" }), None).await;
+    assert_eq!(expired.provider_error.as_ref().map(|d| d.kind.as_str()), Some("auth"));
+
+    let network = world.agents.failure(&world.preset, "connect ECONNREFUSED 127.0.0.1:443".into(), None, json!({ "reason": "acpAgent" }), None).await;
+    assert_eq!(network.provider_error.as_ref().map(|d| d.kind.as_str()), Some("transient"));
+    assert_eq!(network.data["providerFacts"]["code"], json!("ECONNREFUSED"));
 }
 
 /// A turn whose agent no longer holds its session (it answers the prompt that the session is not found, or tells of it
@@ -2490,7 +2553,7 @@ async fn a_model_the_agent_lists_at_several_tiers_is_one_row_and_the_routes_effo
     let row = |id: &str| rows.iter().find(|row| row["id"] == id).cloned().expect("the model's row");
     assert_eq!(rows.iter().map(|row| row["id"].as_str().unwrap()).collect::<Vec<_>>(), ["gem", "solo"]);
     let gem = row("gem");
-    assert_eq!((&gem["display"], &gem["modelName"], &gem["defaultEffort"]), (&json!("Antigravity · Gem"), &json!("Gem"), &json!("low")));
+    assert_eq!((&gem["display"], &gem["modelName"], gem.get("defaultEffort")), (&json!("Antigravity · Gem"), &json!("Gem"), None));
     assert_eq!(gem["effortOptions"].as_array().expect("efforts").iter().map(|item| item["value"].as_str().unwrap()).collect::<Vec<_>>(), ["low", "high"]);
     assert!(!gem["notApplicable"].as_array().unwrap().contains(&json!("effort")));
     // A model the agent lists once has no effort to choose.
@@ -2515,10 +2578,10 @@ async fn a_model_the_agent_lists_at_several_tiers_is_one_row_and_the_routes_effo
         let context = TurnContext { model: "gem".to_owned(), effort: effort.map(str::to_owned), ..world.context(CancellationToken::new()) };
         mixdog_acp::runs::serve(&world.agents, &world.preset, request, Arc::new(Surface::default()), context)
     };
-    let end = within("the turn at high", run(Some("high"))).await;
-    assert!(completed_text(&end).contains(" model=gem-high "), "{end:?}");
-    let end = within("the turn with no effort", run(None)).await;
+    let end = within("the turn at low", run(Some("low"))).await;
     assert!(completed_text(&end).contains(" model=gem-low "), "{end:?}");
+    let end = within("the turn with no effort", run(None)).await;
+    assert!(completed_text(&end).contains(" model=gem-high "), "{end:?}");
 }
 
 /// The model list's catalog half: no rows of its own.
@@ -2704,10 +2767,81 @@ async fn a_route_refreshed_with_no_row_takes_the_agents_row_with_its_efforts_or_
     assert_eq!(efforts, ["low", "high"]);
     assert_eq!(writer.route(&thread()), gem, "the filled route is the session's");
 
+    writer.set_route_state(&thread(), route("gem", None));
+    let gem_default = within("the default refresh", writer.refresh_route_effort(&thread(), None, true, None)).await.expect("refreshed").expect("written");
+    assert_eq!(gem_default["effectiveEffort"], "high");
+
     writer.set_route_state(&thread(), route("solo", None));
     let solo = within("the refresh", writer.refresh_route_effort(&thread(), None, true, None)).await.expect("refreshed").expect("written");
     assert_eq!((&solo["effortOptions"], &solo["effectiveEffort"]), (&json!([]), &Value::Null), "{solo:?}");
     assert_eq!((&solo["modelDisplay"], &solo["fastCapable"]), (&json!("Antigravity · Solo"), &json!(false)));
+}
+
+#[tokio::test]
+async fn legacy_tier_pinned_acp_route_displays_and_runs_saved_tier_not_high() {
+    let models = r#"[{"modelId":"gem-low","name":"Gem (Low)"},{"modelId":"gem-high","name":"Gem (High)"}]"#;
+    let world = World::new(&[("FAKE_AGENT_MODELS", models)]);
+    world.checked().await;
+    let (_dir, writer) = live_writer(&world).await;
+
+    // Legacy saved route with tier embedded in model id and no separate effort.
+    let legacy = json!({ "provider": world.preset.provider, "model": "gem-low" }).as_object().cloned().expect("a route");
+    writer.set_route_state(&thread(), legacy);
+    let refreshed = within("the legacy refresh", writer.refresh_route_effort(&thread(), None, true, None)).await.expect("refreshed").expect("written");
+    assert_eq!(refreshed["effectiveEffort"], "low", "display must show the saved tier from the model id, not high");
+
+    // End-to-end send path: whether the session header carries no effort or the refreshed effectiveEffort,
+    // `agent_model` keeps the saved tier `gem-low`.
+    let available = mixdog_acp::session::Models {
+        available: vec![
+            mixdog_acp::session::AgentModel { id: "gem-low".into(), name: "Gem (Low)".into() },
+            mixdog_acp::session::AgentModel { id: "gem-high".into(), name: "Gem (High)".into() },
+        ],
+        current: Some("gem-high".into()),
+        config_option: None,
+    };
+    let sent_from_refreshed = mixdog_acp::tiers::agent_model(&available, &world.preset.quirks.effort_tiers, "gem-low", refreshed["effectiveEffort"].as_str());
+    assert_eq!(sent_from_refreshed, "gem-low", "refreshed effort passed to send path must keep saved tier");
+    let sent_from_raw = mixdog_acp::tiers::agent_model(&available, &world.preset.quirks.effort_tiers, "gem-low", None);
+    assert_eq!(sent_from_raw, "gem-low", "raw header without effort must keep saved tier");
+}
+
+#[tokio::test]
+async fn acp_turn_on_bare_tiered_model_honors_provider_effort_matching_route_state() {
+    let models = r#"[{"modelId":"gem-low","name":"Gem (Low)"},{"modelId":"gem-medium","name":"Gem (Medium)"},{"modelId":"gem-high","name":"Gem (High)"}]"#;
+    let world = World::new(&[("FAKE_AGENT_MODELS", models)]);
+    world.checked().await;
+    let provider = world.preset.provider.clone();
+    world.agents.bind_provider_effort(Arc::new(move |p| (p == provider).then(|| "low".to_owned())));
+    let available = mixdog_acp::session::Models {
+        available: vec![
+            mixdog_acp::session::AgentModel { id: "gem-low".into(), name: "Gem (Low)".into() },
+            mixdog_acp::session::AgentModel { id: "gem-medium".into(), name: "Gem (Medium)".into() },
+            mixdog_acp::session::AgentModel { id: "gem-high".into(), name: "Gem (High)".into() },
+        ],
+        current: Some("gem-high".into()),
+        config_option: None,
+    };
+    let sent = mixdog_acp::tiers::agent_model_for(
+        &available,
+        &world.preset.quirks.effort_tiers,
+        "gem",
+        None,
+        world.agents.provider_effort(&world.preset.provider).as_deref(),
+    );
+    assert_eq!(sent, "gem-low", "bare tiered model with provider reasoningEffort=low must run -low");
+
+    let config = json!({
+        "providers": { world.preset.provider.clone(): { "reasoningEffort": "low" } }
+    })
+    .as_object()
+    .cloned()
+    .unwrap();
+    let meta = world.agents.model_row(&world.preset, "gem");
+    let target = json!({ "provider": world.preset.provider, "model": "gem" }).as_object().cloned().unwrap();
+    let refreshed =
+        mixdog_ai::service::admin_route::refresh_route_fields(&config, &target, Some(&meta), &world.preset.provider, None, &|_, _, _, _| false, &|_, _| None);
+    assert_eq!(refreshed["effectiveEffort"], json!("low"), "route state and ACP turn must both resolve to low");
 }
 
 /// A refresh whose lease names a session generation that has moved on writes nothing over the newer session.
@@ -3095,7 +3229,19 @@ impl Tool for Slow {
         }
         self.release.acquire().await.expect("the test's release").forget();
         // A call that asks for silence ends with no output.
-        let mut parts = if arguments["silent"] == true { Vec::new() } else { vec![ToolPart::Text(format!("{name} ended with {arguments}"))] };
+        let mut parts = if arguments["silent"] == true {
+            Vec::new()
+        } else if let Some(repeat_bytes) = arguments.get("repeatBytes").and_then(Value::as_u64) {
+            let index = arguments.get("index").and_then(Value::as_u64).unwrap_or(0);
+            let mut text = format!("PARALLEL_MARKER_{index}\n");
+            let line = format!("read-{index}: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n");
+            while text.len() < repeat_bytes as usize {
+                text.push_str(&line);
+            }
+            vec![ToolPart::Text(text)]
+        } else {
+            vec![ToolPart::Text(format!("{name} ended with {arguments}"))]
+        };
         // A call that asks for a picture ends with one.
         if arguments["picture"] == true {
             parts.push(ToolPart::Image {
@@ -3125,8 +3271,9 @@ struct Delivered(Mutex<Vec<(ThreadId, String, String, String, String)>>);
 
 #[async_trait]
 impl TaskNotifier for Delivered {
-    async fn finished(&self, owner: &ThreadId, surface: &str, task_id: &str, status: &str, notification: String) {
+    async fn finished(&self, owner: &ThreadId, surface: &str, task_id: &str, status: &str, notification: String) -> bool {
         self.0.lock().unwrap().push((owner.clone(), surface.to_owned(), task_id.to_owned(), status.to_owned(), notification));
+        true
     }
 }
 
@@ -3327,11 +3474,26 @@ impl Tools {
 
     /// The calls of one turn whose approvals are asked on `surface`.
     fn calls(&self, surface: &Surface) -> Arc<HandedCalls> {
-        self.calls_with_gate(surface, Arc::new(Witness(self.seen.clone())))
+        self.calls_with_gate_and_artifacts(surface, Arc::new(Witness(self.seen.clone())), None)
+    }
+
+    /// The calls of one turn with an artifact store for oversized-result offloading.
+    fn calls_with_artifacts(&self, surface: &Surface, artifacts: Arc<dyn mixdog_agent::offload::ArtifactStore>) -> Arc<HandedCalls> {
+        self.calls_with_gate_and_artifacts(surface, Arc::new(Witness(self.seen.clone())), Some(artifacts))
     }
 
     /// The calls of one turn with a custom `ToolGate`.
     fn calls_with_gate(&self, surface: &Surface, gate: Arc<dyn ToolGate>) -> Arc<HandedCalls> {
+        self.calls_with_gate_and_artifacts(surface, gate, None)
+    }
+
+    /// The calls of one turn with a custom `ToolGate` and optional `ArtifactStore`.
+    fn calls_with_gate_and_artifacts(
+        &self,
+        surface: &Surface,
+        gate: Arc<dyn ToolGate>,
+        artifacts: Option<Arc<dyn mixdog_agent::offload::ArtifactStore>>,
+    ) -> Arc<HandedCalls> {
         let tokens = mixdog_rt::testing::tokens();
         Arc::new(HandedCalls::new(HandedParts {
             tools: ToolSet::new(self.set.clone()),
@@ -3357,7 +3519,7 @@ impl Tools {
             observer: Arc::new(mixdog_agent::env::NullObserver),
             mcp: None,
             live_cwd: None,
-            artifacts: None,
+            artifacts,
             images: None,
             failures: None,
             repeat: Default::default(),
@@ -3509,8 +3671,7 @@ async fn a_plan_the_agent_tells_leaves_its_time_running_to_its_next_call() {
 }
 
 /// The same call made again of a Mixdog tool still running as a task is answered with that task, and the agent waits on
-/// that answer from the call's receipt as on any other: what the turn does before it sends it (the claim of the user's
-/// message it carries, 1 s here) is none of the agent's time, which goes on as the answer is sent.
+/// that answer from the call's receipt as on any other.
 #[tokio::test]
 async fn a_call_made_again_of_a_tool_still_running_is_out_of_the_agents_time_until_its_answer_is_sent() {
     let (world, tools) = handing_in(World::build(&[], |preset, _| preset.quirks.mcp_call_deadline = Some(Duration::from_secs(2))));
@@ -3519,18 +3680,9 @@ async fn a_call_made_again_of_a_tool_still_running_is_out_of_the_agents_time_unt
     assert!(completed_text(&first).contains("task_id: "), "the call goes on as a task: {first:?}");
 
     let (surface, clock) = (Surface::default(), Arc::new(std::sync::atomic::AtomicI64::new(0)));
-    surface.0.steers.lock().unwrap().push_back(SteerDelivery {
-        queued_ids: vec![QueuedId::from("q-1")],
-        content: Content::Text("and the tests too".into()),
-        task_notification: false,
-    });
-    let claim = clock.clone();
-    *surface.0.on_commit_steers.lock().unwrap() = Some(Arc::new(move || {
-        claim.fetch_add(1_000, Ordering::SeqCst);
-    }));
     let again = within("the call made again", timed_turn(&world, &tools, &surface, &clock, &call)).await;
     let said = completed_text(&again);
-    assert!(said.contains("and the tests too"), "the answer carries the message: {said}");
+    assert!(said.contains("still running as Mixdog background task"), "the answer names the running task: {said}");
     assert_eq!(surface.usage().request_ms, text_ms(&surface), "the agent had the turn for its text alone");
 }
 
@@ -4706,7 +4858,7 @@ async fn a_context_at_the_sessions_trigger_is_compacted_before_the_prompt_and_th
     let said = completed_text(&end);
     assert!(said.starts_with("session=sess-1 resumed=false"), "{said}");
     let lead = said.split_once(" lead=").expect("the lead").1;
-    assert!(lead.starts_with("# The conversation before this session") && lead.contains("## User\nearlier talk"), "{said}");
+    assert!(lead.starts_with(mixdog_agent::compact::fresh::SUMMARY_PREFIX) && lead.contains("## User\nearlier talk"), "{said}");
     assert!(surface.notices().is_empty(), "{:?}", surface.notices());
     assert_eq!(shown(&surface), ["compacting", "requesting", "Compacted"]);
     assert_eq!(world.logged("session/resume"), 0, "the session that held the context is not reopened");
@@ -5257,7 +5409,7 @@ async fn a_prompt_the_official_server_answers_with_the_lost_session_code_leaves_
     let input = json!({ "role": "user", "content": "lost" });
     let end =
         within("the turn", world.serve_with(&surface, input, Some(held("sess-9")), Some("RULES"), "default", CancellationToken::new(), Turns::default())).await;
-    assert_eq!(end, TurnEnd::Failed { message: "Resource not found: sess-9".into(), code: Some(-32002), reported: true });
+    assert_eq!(end, TurnEnd::Failed { message: "Resource not found: sess-9".into(), code: Some(-32002), reported: true, notice: None });
     let changes: Vec<_> = surface.events().into_iter().filter_map(|event| if let Event::Header(change) = event { Some(change) } else { None }).collect();
     assert_eq!(changes.last().map(|change| change.unset.clone()), Some(vec![mixdog_acp::runs::SESSION_KEY.to_owned()]));
     assert!(world.agents.running(&thread()).is_none());
@@ -5301,7 +5453,14 @@ async fn each_preset_offers_and_runs_only_its_own_models() {
         (&cli, "default", "Antigravity (acp-antigravity-cli) does not run its agent's default model. Choose it under Antigravity (acp-antigravity)."),
     ] {
         let end = within("the refused turn", world.serve_on(preset, model)).await;
-        assert_eq!(end, TurnEnd::Failed { message: said.to_owned(), code: None, reported: false }, "{model}");
+        assert!(
+            matches!(
+                &end,
+                TurnEnd::Failed { message, code: None, reported: false, notice: Some(n) }
+                    if message == said && n.code == "acp-model-unsupported"
+            ),
+            "{model}: {end:?}"
+        );
         let asked = within("the refused question", mixdog_acp::runs::ask_once(&world.agents, preset, model, "SUMMARIZE", "whoami", now.clone())).await;
         assert_eq!(asked, Err(said.to_owned()), "{model}");
     }
@@ -5318,7 +5477,14 @@ async fn a_route_on_the_other_presets_model_is_refused_by_the_model_before_the_p
     std::fs::remove_file(world.dir.path().join("acp-agents").join("bin").join("antigravity").join("installed.json")).expect("the install");
     let end = within("the refused turn", world.serve_on(&world.preset, "claude-opus-5-5")).await;
     let said = "Antigravity (acp-antigravity) does not run the model \"claude-opus-5-5\". Choose it under Antigravity (acp-antigravity-cli).";
-    assert_eq!(end, TurnEnd::Failed { message: said.to_owned(), code: None, reported: false });
+    assert!(
+        matches!(
+            &end,
+            TurnEnd::Failed { message, code: None, reported: false, notice: Some(n) }
+                if message == said && n.code == "acp-model-unsupported"
+        ),
+        "{end:?}"
+    );
     let gemini = within("the turn on its own model", world.serve_on(&world.preset, "gemini-4-neon")).await;
     assert!(matches!(&gemini, TurnEnd::Failed { message, .. } if message.contains("is not installed")), "{gemini:?}");
     assert!(world.processes.list().is_empty(), "{:?}", world.log());
@@ -5884,24 +6050,31 @@ async fn a_shared_server_that_closes_its_sessions_stays_the_one_server_when_a_se
     assert!(!server.exited().is_cancelled());
 }
 
-/// Each start of the server has a temporary folder of its own, removed once it exits however it ended; the daemon's start
-/// removes those that daemons gone since left behind, and keeps those of the daemon that runs.
+/// Each start of the server has a temporary folder of its own under `temp_dir` (outside `data_dir`), removed once it
+/// exits however it ended; the daemon's start removes those that daemons gone since left behind (including pre-upgrade
+/// leftovers under legacy `<data_dir>/tmp`), and keeps those of the daemon that runs.
 #[tokio::test]
 async fn each_server_start_has_its_own_temporary_folder_and_those_of_gone_daemons_are_swept() {
     let world = World::official(&[]);
-    let tmp = world.dir.path().join("acp-agents").join("tmp");
-    let (gone, own) = (tmp.join("pid-2000000000-3"), tmp.join(format!("pid-{}-999999", std::process::id())));
+    let tmp = world.dir.path().join("runtime-tmp");
+    let data_dir = world.dir.path().join("acp-agents");
+    let legacy_tmp = data_dir.join("tmp");
+    let (gone, legacy_gone, own) = (tmp.join("pid-2000000000-3"), legacy_tmp.join("pid-2000000000-4"), tmp.join(format!("pid-{}-999999", std::process::id())));
     #[allow(clippy::disallowed_methods, reason = "a test leaves what daemons left behind")]
     {
         std::fs::create_dir_all(gone.join("_MEI123")).expect("a gone daemon's folder");
         std::fs::write(gone.join("_MEI123").join("python3.dll"), "unpacked").expect("its file");
+        std::fs::create_dir_all(legacy_gone.join("_MEI456")).expect("a legacy gone daemon's folder");
+        std::fs::write(legacy_gone.join("_MEI456").join("python3.dll"), "unpacked").expect("its legacy file");
         std::fs::create_dir_all(&own).expect("this daemon's folder");
     }
     // As the daemon's start sweeps them.
     within("the sweep", world.agents.sweep_leftovers()).await;
-    assert!(!exists(&gone) && exists(&own));
+    assert!(!exists(&gone) && !exists(&legacy_gone) && exists(&own));
     world.answer_in(&thread(), &world.cwd(), "whoami").await;
     let temp = world.server_temps().pop().expect("the server's temporary folder");
+    assert!(temp.starts_with(&tmp), "server temp must live under temp_dir: {temp:?}");
+    assert!(!temp.starts_with(&data_dir), "server temp must not live under data_dir: {temp:?}");
     assert!(temp.file_name().and_then(|name| name.to_str()).is_some_and(|name| name.starts_with(&format!("pid-{}-", std::process::id()))), "{temp:?}");
     assert!(exists(&temp.join("_MEIfake")));
     // A server ended by force leaves nothing either.
@@ -7046,254 +7219,6 @@ async fn unanswered_session_cancel_ends_turn_promptly_and_recovers_next_turn() {
     assert_eq!(shared.logged("start acp"), 2, "probe plus one shared server kept alive for thread B: {:?}", shared.log());
 }
 
-/// A queued mid-turn user message reaches the running ACP agent at its next Mixdog tool-call boundary exactly once,
-/// and stays queued untouched when a turn makes no Mixdog tool call.
-#[tokio::test]
-async fn mid_turn_user_steer_delivers_at_mixdog_tool_boundary_and_otherwise_waits() {
-    let (world, tools) = handing(&[]);
-    let surface = Surface::default();
-    surface.0.steers.lock().unwrap().push_back(SteerDelivery {
-        queued_ids: vec![QueuedId::from("q-user-1")],
-        content: Content::Text("pivot to plan B".into()),
-        task_notification: false,
-    });
-
-    let first = tools.prompt(&world, &surface, r#"tool read {"path":"a.txt"}"#).await;
-    let first_text = completed_text(&first);
-    assert!(first_text.contains(r#"read ran with {"path":"a.txt"}"#), "{first_text:?}");
-    assert!(first_text.contains("[User message received while you were working]\npivot to plan B"), "{first_text:?}");
-    assert_eq!(surface.0.steer_peeks.load(Ordering::SeqCst), 1);
-    assert_eq!(surface.0.steer_commits.load(Ordering::SeqCst), 1);
-    assert_eq!(*surface.0.committed_steers.lock().unwrap(), vec![QueuedId::from("q-user-1")]);
-    assert!(surface.0.steers.lock().unwrap().is_empty(), "steered message committed once");
-
-    // A later tool call with nothing queued receives no duplicate copy.
-    let second = tools.prompt(&world, &surface, r#"tool read {"path":"b.txt"}"#).await;
-    assert!(!completed_text(&second).contains("pivot to plan B"), "{second:?}");
-
-    // With no Mixdog tool call in the turn, peek_steers is not called and the queued message stays for the next turn.
-    surface.0.steers.lock().unwrap().push_back(SteerDelivery {
-        queued_ids: vec![QueuedId::from("q-user-2")],
-        content: Content::Text("next turn prompt".into()),
-        task_notification: false,
-    });
-    let peeks_before = surface.0.steer_peeks.load(Ordering::SeqCst);
-    let commits_before = surface.0.steer_commits.load(Ordering::SeqCst);
-    let plain = tools.prompt(&world, &surface, "whoami").await;
-    assert!(completed_text(&plain).starts_with("session="), "{plain:?}");
-    assert_eq!(surface.0.steer_peeks.load(Ordering::SeqCst), peeks_before);
-    assert_eq!(surface.0.steer_commits.load(Ordering::SeqCst), commits_before);
-    assert_eq!(surface.0.steers.lock().unwrap().len(), 1, "uncommitted message remains queued for the next turn");
-}
-
-/// A queued `<task-notification>` reaches the running ACP agent verbatim at its next Mixdog tool-call boundary on a
-/// shared-server session, and stays queued untouched when a turn makes no Mixdog tool call.
-#[tokio::test]
-async fn mid_turn_task_notification_delivers_at_mixdog_tool_boundary_and_otherwise_waits() {
-    let (world, tools) = handing_in(World::official(&[]));
-    let surface = Surface::default();
-    let notice = "<task-notification>\n<task-id>bg_1</task-id>\n<status>completed</status>\n<summary>worker done</summary>\n</task-notification>";
-    surface.0.steers.lock().unwrap().push_back(SteerDelivery {
-        queued_ids: vec![QueuedId::from("q-task-1")],
-        content: Content::Text(notice.into()),
-        task_notification: true,
-    });
-
-    let delivered = tools.prompt(&world, &surface, r#"tool read {"path":"a.txt"}"#).await;
-    let text = completed_text(&delivered);
-    assert!(text.contains(r#"read ran with {"path":"a.txt"}"#), "{text:?}");
-    assert!(text.contains(notice), "{text:?}");
-    assert!(!text.contains("[User message received while you were working]"), "task notifications are not wrapped as typed user messages: {text:?}");
-    assert_eq!(surface.0.steer_peeks.load(Ordering::SeqCst), 1);
-    assert_eq!(surface.0.steer_commits.load(Ordering::SeqCst), 1);
-    assert!(surface.0.steers.lock().unwrap().is_empty(), "notification committed once");
-
-    // With no Mixdog tool call in the turn, the notification remains queued for the next turn.
-    surface.0.steers.lock().unwrap().push_back(SteerDelivery {
-        queued_ids: vec![QueuedId::from("q-task-2")],
-        content: Content::Text(notice.into()),
-        task_notification: true,
-    });
-    let plain = tools.prompt(&world, &surface, "whoami").await;
-    assert!(completed_text(&plain).starts_with("session="), "{plain:?}");
-    assert_eq!(surface.0.steer_peeks.load(Ordering::SeqCst), 1);
-    assert_eq!(surface.0.steer_commits.load(Ordering::SeqCst), 1);
-    assert_eq!(surface.0.steers.lock().unwrap().len(), 1, "uncommitted notification remains queued for the next turn");
-}
-
-/// Mid-turn steers resolve `AttachmentRef` images and offloaded text pastes through the turn's real attachment store,
-/// and a Stop racing attachment resolution leaves the queued steer uncommitted for the next turn.
-#[tokio::test]
-async fn mid_turn_steer_resolves_attachment_refs_and_preserves_uncommitted_steers_on_stop() {
-    let (world, tools) = handing(&[]);
-    let surface = Surface::default();
-    surface.0.steers.lock().unwrap().push_back(SteerDelivery {
-        queued_ids: vec![QueuedId::from("q-attach-1")],
-        content: Content::Parts(vec![
-            ContentPart::Text("inspect these".into(), None),
-            ContentPart::File {
-                source: BinarySource::AttachmentRef("note".into()),
-                mime_type: "text/plain".into(),
-                filename: Some("paste.txt".into()),
-                text: None,
-            },
-            ContentPart::File {
-                source: BinarySource::AttachmentRef("stored".into()),
-                mime_type: "image/png".into(),
-                filename: Some("shot.png".into()),
-                text: None,
-            },
-        ]),
-        task_notification: false,
-    });
-    let delivered = within(
-        "steered attachments",
-        world.serve_with(
-            &surface,
-            json!({ "role": "user", "content": r#"tool read {"path":"a.txt"}"# }),
-            None,
-            Some("RULES"),
-            "default",
-            CancellationToken::new(),
-            Turns { calls: Some(tools.calls(&surface)), ..Turns::default() },
-        ),
-    )
-    .await;
-    let text = completed_text(&delivered);
-    assert!(text.contains("[Attached file: paste.txt]\n# Notes\nplover"), "offloaded paste resolved: {text:?}");
-    assert!(text.contains("images=1"), "attached image resolved: {text:?}");
-    assert_eq!(surface.0.steer_commits.load(Ordering::SeqCst), 1);
-    assert!(surface.0.steers.lock().unwrap().is_empty());
-
-    // If Stop fires while attachment resolution is running, the steer is not committed and stays queued.
-    let stop = CancellationToken::new();
-    let surface = Surface::default();
-    surface.0.steers.lock().unwrap().push_back(SteerDelivery {
-        queued_ids: vec![QueuedId::from("q-attach-stop")],
-        content: Content::Parts(vec![ContentPart::File {
-            source: BinarySource::AttachmentRef("stop".into()),
-            mime_type: "text/plain".into(),
-            filename: Some("late.txt".into()),
-            text: None,
-        }]),
-        task_notification: false,
-    });
-    let interrupted = within(
-        "stop during steer attachment resolution",
-        world.serve_with(
-            &surface,
-            json!({ "role": "user", "content": r#"tool read {"path":"b.txt"}"# }),
-            None,
-            Some("RULES"),
-            "default",
-            stop.clone(),
-            Turns { calls: Some(tools.calls(&surface)), stops_sending: Some(stop), ..Turns::default() },
-        ),
-    )
-    .await;
-    assert_eq!(interrupted, TurnEnd::Interrupted);
-    assert_eq!(surface.0.steer_peeks.load(Ordering::SeqCst), 1);
-    assert_eq!(surface.0.steer_commits.load(Ordering::SeqCst), 0, "cancelled steer must not commit");
-    assert_eq!(surface.0.steers.lock().unwrap().len(), 1, "cancelled steer remains queued");
-}
-
-/// If `stop_submissions` removes a queued steer during async attachment resolution without cancelling the active turn,
-/// `deliver_answer` claims before sending so the stopped submission is never delivered to the ACP agent, while any
-/// surviving steer is still claimed, recorded, and delivered.
-#[tokio::test]
-async fn stopped_submission_during_steer_attachment_resolution_is_never_delivered() {
-    let (world, tools) = handing(&[]);
-
-    // Case 1: The only queued steer is stopped while its attachment is being read; the active turn stays alive.
-    let surface = Surface::default();
-    surface.0.steers.lock().unwrap().push_back(SteerDelivery {
-        queued_ids: vec![QueuedId::from("q-stopped-only")],
-        content: Content::Parts(vec![
-            ContentPart::Text("stopped steer text".into(), None),
-            ContentPart::File {
-                source: BinarySource::AttachmentRef("note".into()),
-                mime_type: "text/plain".into(),
-                filename: Some("paste.txt".into()),
-                text: None,
-            },
-        ]),
-        task_notification: false,
-    });
-    let surface_for_stop = surface.0.clone();
-    let stop_only = Arc::new(move |reference: &str| {
-        if reference == "note" {
-            surface_for_stop.steers.lock().unwrap().retain(|steer| !steer.queued_ids.iter().any(|id| id.as_str() == "q-stopped-only"));
-        }
-    });
-    let only_stopped = within(
-        "stopped sole steer during attachment resolution",
-        world.serve_with(
-            &surface,
-            json!({ "role": "user", "content": r#"tool read {"path":"a.txt"}"# }),
-            None,
-            Some("RULES"),
-            "default",
-            CancellationToken::new(),
-            Turns { calls: Some(tools.calls(&surface)), on_attachment_read: Some(stop_only), ..Turns::default() },
-        ),
-    )
-    .await;
-    let only_text = completed_text(&only_stopped);
-    assert!(only_text.contains(r#"read ran with {"path":"a.txt"}"#), "{only_text:?}");
-    assert!(!only_text.contains("stopped steer text"), "stopped steer must never reach agent: {only_text:?}");
-    assert!(!only_text.contains("plover"), "stopped steer attachment must never reach agent: {only_text:?}");
-    assert!(surface.0.committed_steers.lock().unwrap().is_empty(), "stopped steer must not be committed");
-
-    // Case 2: Two steers are peeked; the first is stopped during attachment resolution while the second survives.
-    let surface = Surface::default();
-    {
-        let mut queue = surface.0.steers.lock().unwrap();
-        queue.push_back(SteerDelivery {
-            queued_ids: vec![QueuedId::from("q-stopped-first")],
-            content: Content::Parts(vec![
-                ContentPart::Text("dropped first steer".into(), None),
-                ContentPart::File {
-                    source: BinarySource::AttachmentRef("note".into()),
-                    mime_type: "text/plain".into(),
-                    filename: Some("paste.txt".into()),
-                    text: None,
-                },
-            ]),
-            task_notification: false,
-        });
-        queue.push_back(SteerDelivery {
-            queued_ids: vec![QueuedId::from("q-surviving-second")],
-            content: Content::Text("surviving second steer".into()),
-            task_notification: false,
-        });
-    }
-    let surface_for_partial = surface.0.clone();
-    let stop_first = Arc::new(move |reference: &str| {
-        if reference == "note" {
-            surface_for_partial.steers.lock().unwrap().retain(|steer| !steer.queued_ids.iter().any(|id| id.as_str() == "q-stopped-first"));
-        }
-    });
-    let partial = within(
-        "partial stop during steer attachment resolution",
-        world.serve_with(
-            &surface,
-            json!({ "role": "user", "content": r#"tool read {"path":"b.txt"}"# }),
-            None,
-            Some("RULES"),
-            "default",
-            CancellationToken::new(),
-            Turns { calls: Some(tools.calls(&surface)), on_attachment_read: Some(stop_first), ..Turns::default() },
-        ),
-    )
-    .await;
-    let partial_text = completed_text(&partial);
-    assert!(partial_text.contains(r#"read ran with {"path":"b.txt"}"#), "{partial_text:?}");
-    assert!(!partial_text.contains("dropped first steer"), "stopped first steer must not reach agent: {partial_text:?}");
-    assert!(!partial_text.contains("plover"), "stopped first steer attachment must not reach agent: {partial_text:?}");
-    assert!(partial_text.contains("surviving second steer"), "surviving steer must reach agent: {partial_text:?}");
-    assert_eq!(*surface.0.committed_steers.lock().unwrap(), vec![QueuedId::from("q-surviving-second")]);
-}
-
 /// On a shared server, dropping a stuck cancelled session after `cancel_close_grace` and stopping during post-open
 /// `hand_over()` invalidates `SESSION_KEY` in the header and prevents the next turn from reattaching to the stuck session.
 #[tokio::test]
@@ -7353,204 +7278,6 @@ async fn shared_server_invalidates_stored_session_key_on_cancel_grace_and_post_o
     assert!(text.contains("resumed=false"), "must not reattach to abandoned sess-2: {text:?}");
     assert!(!text.contains("session=sess-2"), "must not reuse sess-2: {text:?}");
     assert!(world.answer_in(&other, &cwd, "whoami").await.starts_with("session=sess-1"));
-}
-
-/// Agent-initiated wake turns (`Ask::Reply`) populate `TurnContext::attachments` from `TurnRequest::attachments`,
-/// so mid-turn steer attachments (offloaded pastes and images) resolve at Mixdog tool-call boundaries on wake turns.
-#[tokio::test]
-async fn wake_turn_tool_call_resolves_steer_attachments_from_request() {
-    use http_body_util::BodyExt;
-    use http_body_util::Full;
-    use hyper_util::rt::TokioIo;
-
-    let (world, tools) = handing(&[]);
-    let servers_end = tools.prompt(&world, &Surface::default(), "servers").await;
-    let servers_text = completed_text(&servers_end);
-    let servers_json = servers_text.strip_prefix("servers=").expect("servers json prefix");
-    let servers: Value = serde_json::from_str(servers_json).expect("servers json");
-    let url = servers[0]["url"].as_str().expect("mcp server url").to_owned();
-    let auth = servers[0]["headers"][0]["value"].as_str().expect("mcp bearer auth").to_owned();
-    let addr = url.strip_prefix("http://").and_then(|rest| rest.split('/').next()).expect("loopback host:port").to_owned();
-
-    // Trigger an agent-initiated wake via `selfask`, which opens a wake turn paused on `surface.approve`.
-    within("selfask turn", world.prompt(&thread(), &Surface::default(), "selfask", None, CancellationToken::new())).await;
-    world.wakes(1).await;
-
-    let surface = Surface::default();
-    let (approve_tx, approve_rx) = tokio::sync::oneshot::channel();
-    *surface.0.approve_gate.lock().unwrap() = Some(approve_rx);
-    surface.0.steers.lock().unwrap().push_back(SteerDelivery {
-        queued_ids: vec![QueuedId::from("q-wake-attach")],
-        content: Content::Parts(vec![
-            ContentPart::Text("wake steer".into(), None),
-            ContentPart::File {
-                source: BinarySource::AttachmentRef("note".into()),
-                mime_type: "text/plain".into(),
-                filename: Some("paste.txt".into()),
-                text: None,
-            },
-            ContentPart::File {
-                source: BinarySource::AttachmentRef("stored".into()),
-                mime_type: "image/png".into(),
-                filename: Some("shot.png".into()),
-                text: None,
-            },
-        ]),
-        task_notification: false,
-    });
-
-    let wake_input = json!({ "role": "user", "content": WAKE_TEXT, "meta": { "source": "task-notification" } });
-    let wake_fut = world.serve_with(
-        &surface,
-        wake_input,
-        None,
-        Some("RULES"),
-        "default",
-        CancellationToken::new(),
-        Turns { calls: Some(tools.calls(&surface)), ..Turns::default() },
-    );
-    let drive_mcp = async {
-        // Wait until the wake turn is attached and paused in `approve`.
-        surface.until(|_| !surface.0.asks.lock().unwrap().is_empty()).await;
-        let stream = tokio::net::TcpStream::connect(&addr).await.expect("connect mcp server");
-        let (mut sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream)).await.expect("http1 handshake");
-        let conn_task = tokio::spawn(async move {
-            let _ = conn.await;
-        });
-        let body = json!({
-            "jsonrpc": "2.0",
-            "id": 7,
-            "method": "tools/call",
-            "params": { "name": "read", "arguments": { "path": "a.txt" } }
-        })
-        .to_string();
-        let req = hyper::Request::builder()
-            .method(hyper::Method::POST)
-            .uri("/mcp")
-            .header(hyper::header::HOST, &addr)
-            .header(hyper::header::AUTHORIZATION, &auth)
-            .header(hyper::header::CONTENT_TYPE, "application/json")
-            .body(Full::new(bytes::Bytes::from(body)))
-            .expect("mcp request");
-        let response_fut = tokio::spawn(async move {
-            let resp = sender.send_request(req).await.expect("mcp response");
-            let collected = resp.into_body().collect().await.expect("mcp body").to_bytes();
-            serde_json::from_slice::<Value>(&collected).expect("mcp json")
-        });
-        // Give the loopback HTTP request a moment to queue `Incoming::Tool` into the active wake turn, then release `approve`.
-        tokio::time::sleep(Duration::from_millis(50)).await;
-        let _ = approve_tx.send(ApprovalResolution::Unavailable { at: 0 });
-        let reply = response_fut.await.expect("mcp reply");
-        conn_task.abort();
-        reply
-    };
-    let (_wake_end, mcp_reply) = within("wake turn with mcp tool call", async { tokio::join!(wake_fut, drive_mcp) }).await;
-    let content = mcp_reply["result"]["content"].as_array().expect("tool result content blocks");
-    let texts: Vec<&str> = content.iter().filter_map(|block| block.get("text").and_then(Value::as_str)).collect();
-    let has_paste = texts.iter().any(|text| text.contains("[Attached file: paste.txt]\n# Notes\nplover"));
-    let has_image = content.iter().any(|block| block["type"] == "image" && block["mimeType"] == "image/png" && block["data"] == "cG5n");
-    assert!(has_paste, "wake turn must resolve offloaded paste attachment from request: {content:?}");
-    assert!(has_image, "wake turn must resolve image attachment from request: {content:?}");
-    assert_eq!(surface.0.steer_commits.load(Ordering::SeqCst), 1);
-    assert!(surface.0.steers.lock().unwrap().is_empty());
-}
-
-/// Partial steer claims assemble the tool answer from already-resolved per-steer blocks without re-reading
-/// attachments after `commit_steers`, and a turn stop racing `commit_steers` prevents delivering the steered answer.
-#[tokio::test]
-async fn partial_steer_claim_reuses_resolved_attachments_without_re_reading_and_respects_cancel_before_send() {
-    let (world, tools) = handing(&[]);
-
-    // Case 1: Two steers with attachments are peeked; the first is stopped during resolution while the second survives.
-    // The surviving steer's attachment must be read once (pre-commit), never a second time after `commit_steers`.
-    let surface = Surface::default();
-    {
-        let mut queue = surface.0.steers.lock().unwrap();
-        queue.push_back(SteerDelivery {
-            queued_ids: vec![QueuedId::from("q-drop-1")],
-            content: Content::Parts(vec![
-                ContentPart::Text("dropped first".into(), None),
-                ContentPart::File {
-                    source: BinarySource::AttachmentRef("note".into()),
-                    mime_type: "text/plain".into(),
-                    filename: Some("paste.txt".into()),
-                    text: None,
-                },
-            ]),
-            task_notification: false,
-        });
-        queue.push_back(SteerDelivery {
-            queued_ids: vec![QueuedId::from("q-keep-2")],
-            content: Content::Parts(vec![
-                ContentPart::Text("surviving with image".into(), None),
-                ContentPart::File {
-                    source: BinarySource::AttachmentRef("stored".into()),
-                    mime_type: "image/png".into(),
-                    filename: Some("shot.png".into()),
-                    text: None,
-                },
-            ]),
-            task_notification: false,
-        });
-    }
-    let stored_reads = Arc::new(AtomicUsize::new(0));
-    let surface_for_stop = surface.0.clone();
-    let reads_hook = stored_reads.clone();
-    let hook = Arc::new(move |reference: &str| {
-        if reference == "note" {
-            surface_for_stop.steers.lock().unwrap().retain(|steer| !steer.queued_ids.iter().any(|id| id.as_str() == "q-drop-1"));
-        } else if reference == "stored" {
-            reads_hook.fetch_add(1, Ordering::SeqCst);
-        }
-    });
-    let partial = within(
-        "partial claim without second attachment read",
-        world.serve_with(
-            &surface,
-            json!({ "role": "user", "content": r#"tool read {"path":"a.txt"}"# }),
-            None,
-            Some("RULES"),
-            "default",
-            CancellationToken::new(),
-            Turns { calls: Some(tools.calls(&surface)), on_attachment_read: Some(hook), ..Turns::default() },
-        ),
-    )
-    .await;
-    let partial_text = completed_text(&partial);
-    assert!(partial_text.contains("surviving with image"), "{partial_text:?}");
-    assert!(partial_text.contains("images=1"), "{partial_text:?}");
-    assert!(!partial_text.contains("dropped first"), "{partial_text:?}");
-    assert!(!partial_text.contains("plover"), "{partial_text:?}");
-    assert_eq!(stored_reads.load(Ordering::SeqCst), 1, "surviving steer attachment must not be re-read after commit_steers");
-
-    // Case 2: Turn cancellation firing during `commit_steers` prevents sending the steered answer.
-    let stop = CancellationToken::new();
-    let surface = Surface::default();
-    surface.0.steers.lock().unwrap().push_back(SteerDelivery {
-        queued_ids: vec![QueuedId::from("q-cancel-post-commit")],
-        content: Content::Text("must not send after cancel".into()),
-        task_notification: false,
-    });
-    let stop_in_commit = stop.clone();
-    *surface.0.on_commit_steers.lock().unwrap() = Some(Arc::new(move || {
-        stop_in_commit.cancel();
-    }));
-    let interrupted = within(
-        "cancel racing commit_steers",
-        world.serve_with(
-            &surface,
-            json!({ "role": "user", "content": r#"tool read {"path":"b.txt"}"# }),
-            None,
-            Some("RULES"),
-            "default",
-            stop,
-            Turns { calls: Some(tools.calls(&surface)), ..Turns::default() },
-        ),
-    )
-    .await;
-    assert_eq!(interrupted, TurnEnd::Interrupted);
-    assert!(!surface.streamed().contains("must not send after cancel"), "cancelled turn must not deliver steered answer: {}", surface.streamed());
-    assert_eq!(surface.0.steers.lock().unwrap().len(), 1, "pre-dequeue cancel must leave steer queued");
 }
 
 /// When a shared server wedges (ignores `session/cancel`), recovery immediately unsets the abandoned `SESSION_KEY` header
@@ -7618,86 +7345,6 @@ async fn wedged_shared_server_unsets_abandoned_header_promptly_and_recovers_past
     assert!(text.contains("resumed=false"), "fresh session must open after retiring wedged server: {text:?}");
     let fresh_handle = world.agents.running(&thread()).expect("fresh session").connection.handle().clone();
     assert_ne!(fresh_handle, wedged_handle, "wedged shared server must be replaced with a fresh server process");
-}
-
-/// `deliver_answer` respects `mcp_call_deadline` — a tool that already handed off to background answers
-/// immediately without waiting on steers, and slow steer attachment reads on a fast tool are bounded by the remaining
-/// deadline before `commit_steers`, leaving queued steers untouched for the next boundary.
-#[tokio::test]
-async fn deliver_answer_respects_mcp_call_deadline_and_hands_off_immediately_with_slow_attachments() {
-    // Case 1: Slow tool hits `mcp_call_deadline` and hands off to background -> immediate delivery, steers untouched.
-    let (world, tools) = handing_in(World::build(&[], |preset, _| preset.quirks.mcp_call_deadline = Some(Duration::from_millis(800))));
-    let surface = Surface::default();
-    let gate = Arc::new(Notify::new());
-    surface.0.steers.lock().unwrap().push_back(SteerDelivery {
-        queued_ids: vec![QueuedId::from("q-bg-handoff")],
-        content: Content::Parts(vec![
-            ContentPart::Text("pending steer during background handoff".into(), None),
-            ContentPart::File {
-                source: BinarySource::AttachmentRef("slow".into()),
-                mime_type: "text/plain".into(),
-                filename: Some("slow.txt".into()),
-                text: None,
-            },
-        ]),
-        task_notification: false,
-    });
-    let handoff = within(
-        "background handoff with slow steer attachment",
-        world.serve_with(
-            &surface,
-            json!({ "role": "user", "content": format!(r#"tool {SLOW} {{"step":1}}"#) }),
-            None,
-            Some("RULES"),
-            "default",
-            CancellationToken::new(),
-            Turns { calls: Some(tools.calls(&surface)), hold_attachment: Some(gate.clone()), ..Turns::default() },
-        ),
-    )
-    .await;
-    let handoff_text = completed_text(&handoff);
-    assert!(handoff_text.contains("background task"), "tool should hand off to background: {handoff_text:?}");
-    assert!(!handoff_text.contains("pending steer during background handoff"), "{handoff_text:?}");
-    assert_eq!(surface.0.steer_peeks.load(Ordering::SeqCst), 0, "background handoff must skip peeking steers");
-    assert_eq!(surface.0.steer_commits.load(Ordering::SeqCst), 0, "background handoff must not commit steers");
-    assert_eq!(surface.0.steers.lock().unwrap().len(), 1, "queued steer must remain intact for the next boundary");
-    tools.release.add_permits(1);
-
-    // Case 2: Fast tool completes quickly, but steer attachment stalls past `due.answer` -> bounded before commit_steers.
-    let (world, tools) = handing_in(World::build(&[], |preset, _| preset.quirks.mcp_call_deadline = Some(Duration::from_millis(600))));
-    let surface = Surface::default();
-    let gate = Arc::new(Notify::new());
-    surface.0.steers.lock().unwrap().push_back(SteerDelivery {
-        queued_ids: vec![QueuedId::from("q-slow-attach")],
-        content: Content::Parts(vec![
-            ContentPart::Text("slow attachment steer".into(), None),
-            ContentPart::File {
-                source: BinarySource::AttachmentRef("slow".into()),
-                mime_type: "text/plain".into(),
-                filename: Some("slow.txt".into()),
-                text: None,
-            },
-        ]),
-        task_notification: false,
-    });
-    let fast_end = within(
-        "fast tool with stalled steer attachment bounded by mcp_call_deadline",
-        world.serve_with(
-            &surface,
-            json!({ "role": "user", "content": r#"tool read {"path":"a.txt"}"# }),
-            None,
-            Some("RULES"),
-            "default",
-            CancellationToken::new(),
-            Turns { calls: Some(tools.calls(&surface)), hold_attachment: Some(gate), ..Turns::default() },
-        ),
-    )
-    .await;
-    let fast_text = completed_text(&fast_end);
-    assert!(fast_text.contains(r#"read ran with {"path":"a.txt"}"#), "{fast_text:?}");
-    assert!(!fast_text.contains("slow attachment steer"), "timed-out steer must not be appended: {fast_text:?}");
-    assert_eq!(surface.0.steer_commits.load(Ordering::SeqCst), 0, "timed-out steer must not be committed");
-    assert_eq!(surface.0.steers.lock().unwrap().len(), 1, "timed-out steer must remain queued for the next boundary");
 }
 
 /// Repeated silent cancels on a shared server with a live sibling clean up abandoned prompt ids from
@@ -7812,39 +7459,6 @@ async fn replacement_shared_server_with_same_session_id_still_runs_handoff_and_r
         .rposition(|change| change.set.get(SESSION_KEY).and_then(|v| v.get("sessionId")).and_then(Value::as_str) == Some("sess-1"))
         .expect("replacement SESSION_KEY header must be restored even with identical sessionId and prompt digest");
     assert!(restore_pos > unset_pos, "restored header must follow abandoned unset: {header_events:?}");
-}
-
-/// A stalled `commit_steers` (actor/IO delay before dequeue) is bounded by `mcp_call_deadline`,
-/// sending the base tool answer on time and leaving the steer queued untouched.
-#[tokio::test]
-async fn stalled_commit_steers_is_bounded_by_mcp_call_deadline_and_leaves_steer_queued() {
-    let (world, tools) = handing_in(World::build(&[], |preset, _| preset.quirks.mcp_call_deadline = Some(Duration::from_millis(500))));
-    let surface = Surface::default();
-    surface.0.hold_commit_steers.store(true, Ordering::SeqCst);
-    surface.0.steers.lock().unwrap().push_back(SteerDelivery {
-        queued_ids: vec![QueuedId::from("q-stalled-commit")],
-        content: Content::Text("stalled commit must not delay tool answer".into()),
-        task_notification: false,
-    });
-
-    let end = within(
-        "fast tool with stalled commit_steers bounded by mcp_call_deadline",
-        world.serve_with(
-            &surface,
-            json!({ "role": "user", "content": r#"tool read {"path":"a.txt"}"# }),
-            None,
-            Some("RULES"),
-            "default",
-            CancellationToken::new(),
-            Turns { calls: Some(tools.calls(&surface)), ..Turns::default() },
-        ),
-    )
-    .await;
-    let text = completed_text(&end);
-    assert!(text.contains(r#"read ran with {"path":"a.txt"}"#), "{text:?}");
-    assert!(!text.contains("stalled commit must not delay tool answer"), "{text:?}");
-    assert_eq!(surface.0.steer_commits.load(Ordering::SeqCst), 1, "commit_steers was attempted and cancelled before dequeue");
-    assert_eq!(surface.0.steers.lock().unwrap().len(), 1, "stalled steer must stay queued for the next boundary");
 }
 
 /// When `session/new` opens a fresh handle with the same `sessionId` as the stored header,
@@ -8272,7 +7886,7 @@ async fn what_the_agent_writes_last_with_no_end_of_line_still_arrives() {
     let session = within("the open", world.agents.session(&thread(), &world.preset, world.cwd(), None, None)).await.expect("the agent starts");
     let mut lines = session.connection.stderr_lines();
     let end = run_on(&world, &session, &Surface::default(), "lastword").await;
-    assert!(matches!(&end, TurnEnd::Failed { message, code: Some(-32603), reported: true } if message == "out of words"), "{end:?}");
+    assert!(matches!(&end, TurnEnd::Failed { message, code: Some(-32603), reported: true, .. } if message == "out of words"), "{end:?}");
     let mut told = Vec::new();
     while let Some(line) = within("the end of stderr", lines.recv()).await {
         told.push(line);
@@ -8700,7 +8314,7 @@ async fn late_tool_call_update_after_close_reaches_transcript() {
 async fn rpc_error_data_classifies_failure_and_ask_once_passes_effort() {
     let world = World::new(&[]);
     let end = world.ask(&Surface::default(), "errdata", Turns::default()).await;
-    assert!(matches!(&end, TurnEnd::Failed { code: Some(-32002), message, reported: true } if message.contains("Session not found")), "{end:?}");
+    assert!(matches!(&end, TurnEnd::Failed { code: Some(-32002), message, reported: true, .. } if message.contains("Session not found")), "{end:?}");
 
     let tiered =
         World::build(&[("FAKE_AGENT_MODELS", r#"[{"modelId":"gem-low","name":"Gem (Low)"},{"modelId":"gem-high","name":"Gem (High)"}]"#)], |preset, _| {
@@ -8768,52 +8382,6 @@ async fn generate_image_recognized_on_update_and_late_result_emit_single_media_c
     );
 }
 
-/// Live User Bug #2 regression: when two Mixdog tool calls run concurrently (`slow` + `read`) and a mid-turn user
-/// steer is queued, the first completing call (`read`) MUST NOT commit or attach the steer while `slow` is still in
-/// flight (`self.running > 0`). Only once `slow` finishes (`self.running == 0`) is the steer committed once and
-/// attached to the final answer of the batch.
-#[tokio::test]
-async fn parallel_tool_batch_defers_mid_turn_steer_until_all_concurrent_calls_complete() {
-    let (world, tools) = handing(&[]);
-    let surface = Surface::default();
-    surface.0.steers.lock().unwrap().push_back(SteerDelivery {
-        queued_ids: vec![QueuedId::from("q-parallel-steer")],
-        content: Content::Text("wait for the whole batch".into()),
-        task_notification: false,
-    });
-
-    let calling = tools.prompt(&world, &surface, "concurrent slow read");
-    let drive = async {
-        // Wait until sibling `read` has completed and streamed its result WHILE `slow` is still blocked.
-        surface.until(|events| events.iter().any(|e| matches!(e, Event::Delta(t) if t.contains("second=read ran")))).await;
-        assert_eq!(surface.0.steer_commits.load(Ordering::SeqCst), 0, "mid-turn steer must NOT be committed while a sibling Mixdog call is still in flight");
-        assert_eq!(surface.0.steers.lock().unwrap().len(), 1, "steer must stay queued until batch finishes");
-        assert!(
-            !surface.streamed().contains("wait for the whole batch"),
-            "steer must NOT be attached to the earlier-finishing sibling answer: {}",
-            surface.streamed()
-        );
-        // Release `slow` so `self.running` reaches 0.
-        tools.release.add_permits(1);
-    };
-    let (end, ()) = within("parallel batch mid-turn steer", async { tokio::join!(calling, drive) }).await;
-    let text = completed_text(&end);
-    let (second_part, first_part) = text.split_once(" first=").expect("both second and first answers echoed");
-    assert!(second_part.contains("second=read ran"), "{second_part}");
-    assert!(
-        !second_part.contains("wait for the whole batch"),
-        "steer must be absent from EVERY content block of the earlier-finishing sibling answer: {second_part}"
-    );
-    assert!(first_part.contains("slow ended"), "{first_part}");
-    assert!(
-        first_part.contains("[User message received while you were working]\nwait for the whole batch"),
-        "steer must be attached to the final answer of the batch: {first_part}"
-    );
-    assert_eq!(surface.0.steer_commits.load(Ordering::SeqCst), 1, "steer committed exactly once when batch finished");
-    assert_eq!(*surface.0.committed_steers.lock().unwrap(), vec![QueuedId::from("q-parallel-steer")]);
-    assert!(surface.0.steers.lock().unwrap().is_empty());
-}
-
 /// `Reply::close` propagates terminal transcript write failures on normal AND cut-short (`max_tokens`,
 /// `max_turn_requests`, `refusal`) completions instead of reporting `TurnEnd::Completed` after dropping the final row.
 #[tokio::test]
@@ -8825,8 +8393,8 @@ async fn reply_close_terminal_write_error_fails_turn_instead_of_completing() {
 
         let end = world.ask(&surface, prompt, Turns::default()).await;
         assert!(
-            matches!(&end, TurnEnd::Failed { message, reported: false, .. } if message.contains("could not be saved")),
-            "terminal commit failure for `{prompt}` must fail the turn cleanly: {end:?}"
+            matches!(&end, TurnEnd::Failed { message, reported: false, notice: Some(n), .. } if message.contains("could not be saved") && n.code == "acp-save-failed"),
+            "terminal commit failure for `{prompt}` must fail the turn cleanly with acp-save-failed: {end:?}"
         );
     }
 }
@@ -9184,6 +8752,139 @@ async fn the_turn_after_a_summary_goes_on_in_the_session_opened_on_it() {
     }
 }
 
+/// Regression (3): when rebuilding Mixdog's system prompt fails after a compaction/summary is stored,
+/// the turn fails without opening a fresh session or sending any request under pre-compaction rules,
+/// matching an ordinary session (`mixdog-agent/tests/it/run_loop.rs`).
+#[tokio::test]
+async fn failed_prompt_rebuild_after_summary_fails_turn_without_sending_request() {
+    const SUMMARY: &str = "EARLIER_SUMMARY";
+    const ERR: &str = "the prompt could not be composed";
+    for case in ["before the turn", "mid-turn", "hand-over"] {
+        let (world, tools) = handing_in(World::official(&[("FAKE_AGENT_CONTINUE_TOOL", "read")]));
+        let surface = Surface::default();
+        let end = match case {
+            "before the turn" => {
+                let due = Some(mixdog_acp::runs::Due { used: 900, trigger: 800 });
+                let turns = Turns { summary: Some(Ok(SUMMARY)), due, rebuilt_error: Some(ERR), ..Turns::default() };
+                let input = json!({ "role": "user", "content": "whoami" });
+                within(case, world.serve_with(&surface, input, Some(held("sess-9")), Some("OLD_RULES"), "default", CancellationToken::new(), turns)).await
+            }
+            "mid-turn" => {
+                let turns = Turns {
+                    mid_turn_summary: Some(Ok(SUMMARY)),
+                    calls: Some(tools.calls(&surface)),
+                    auto_compact: true,
+                    rebuilt_error: Some(ERR),
+                    ..Turns::default()
+                };
+                world.ask(&surface, "midcompact 260687 1048576 read shell", turns).await
+            }
+            _ => world.ask(&surface, "whoami", Turns { summary: Some(Ok(SUMMARY)), rebuilt_error: Some(ERR), ..Turns::default() }).await,
+        };
+        assert!(
+            matches!(
+                &end,
+                TurnEnd::Failed { message, reported: false, notice: Some(n), .. }
+                    if message.contains(ERR)
+                        && n.code == "acp-prompt-rebuild-failed"
+                        && n.detail.as_deref() == Some(ERR)
+            ),
+            "{case}: turn must fail with coded acp-prompt-rebuild-failed notice, got {end:?}"
+        );
+        match case {
+            "before the turn" => {
+                assert_eq!(world.logged("session/new"), 0, "{case}: no fresh session opened under pre-compaction rules: {:?}", world.log());
+                assert_eq!(world.logged("session/prompt"), 0, "{case}: no request sent under pre-compaction rules: {:?}", world.log());
+                assert!(
+                    surface.events().iter().any(|e| matches!(e, Event::Compact(CompactStatus::Compacted))),
+                    "{case}: compaction record must still be emitted: {:?}",
+                    surface.events()
+                );
+            }
+            "mid-turn" => {
+                assert_eq!(world.logged("session/new"), 1, "{case}: no fresh session opened after mid-turn compaction: {:?}", world.log());
+                assert_eq!(world.logged("session/prompt"), 1, "{case}: no post-compaction request sent under pre-compaction rules: {:?}", world.log());
+                assert!(
+                    surface.events().iter().any(|e| matches!(e, Event::Compact(CompactStatus::Compacted))),
+                    "{case}: mid-turn compaction record must still be emitted: {:?}",
+                    surface.events()
+                );
+            }
+            _ => {
+                assert_eq!(world.logged("session/prompt"), 0, "{case}: no request sent under pre-compaction rules: {:?}", world.log());
+            }
+        }
+    }
+}
+
+/// Regression: after a failed reopen (stored session A unavailable, B opened, summary stored,
+/// prompt rebuild fails, B closed), the next turn must NEVER load A or skip the stored summary,
+/// even if A becomes loadable again or a stale header still names A alongside an undelivered summary.
+#[tokio::test]
+async fn failed_reopen_after_summary_never_reloads_old_session_or_skips_stored_summary() {
+    const SUMMARY: &str = "STORED_HANDOFF_SUMMARY";
+    const ERR: &str = "the prompt could not be composed";
+    let world = World::official(&[("FAKE_AGENT_REJECT_LOAD", "sess-A")]);
+    let surface = Surface::default();
+
+    // Turn 1: stored header names `sess-A`, reopen fails -> B opens -> hand_over stores summary ->
+    // prompt rebuild fails (`after_summary` returns Err) -> B closes and `SESSION_KEY` (`sess-A`) is unset.
+    let end1 = within(
+        "failed reopen + rebuild",
+        world.serve_with(
+            &surface,
+            json!({ "role": "user", "content": "turn 1" }),
+            Some(held("sess-A")),
+            Some("OLD_RULES"),
+            "default",
+            CancellationToken::new(),
+            Turns { summary: Some(Ok(SUMMARY)), rebuilt_error: Some(ERR), ..Turns::default() },
+        ),
+    )
+    .await;
+    assert!(
+        matches!(
+            &end1,
+            TurnEnd::Failed { message, reported: false, notice: Some(n), .. }
+                if message.contains(ERR) && n.code == "acp-prompt-rebuild-failed" && n.detail.as_deref() == Some(ERR)
+        ),
+        "{end1:?}"
+    );
+    assert!(
+        surface.headers().iter().any(|change| change.unset.iter().any(|k| k == SESSION_KEY)),
+        "failed after_summary must unset stale SESSION_KEY naming sess-A: {:?}",
+        surface.headers()
+    );
+    assert_eq!(world.logged("session/prompt"), 0, "failed rebuild must not send any prompt: {:?}", world.log());
+
+    // Turn 2: even if a stale header still carries `sess-A` alongside an undelivered stored summary
+    // (`has_undelivered_summary() == true`) on an agent that WOULD gladly load `sess-A`, `runs.rs`
+    // clears `SESSION_KEY` first and opens a fresh session carrying `STORED_HANDOFF_SUMMARY`!
+    let world2 = World::official(&[]);
+    let surface2 = Surface::default();
+    let end2 = within(
+        "next turn with undelivered summary",
+        world2.serve_with(
+            &surface2,
+            json!({ "role": "user", "content": "whoami" }),
+            Some(held("sess-A")),
+            Some("NEW_RULES"),
+            "default",
+            CancellationToken::new(),
+            Turns { summary: Some(Ok(SUMMARY)), undelivered_summary: true, ..Turns::default() },
+        ),
+    )
+    .await;
+    let text2 = completed_text(&end2);
+    assert!(text2.contains(SUMMARY), "next turn must never skip stored summary: {text2}");
+    assert_eq!(world2.logged("session/load"), 0, "next turn must never reload stale sess-A when summary is undelivered: {:?}", world2.log());
+    assert!(
+        surface2.headers().iter().any(|change| change.unset.iter().any(|k| k == SESSION_KEY)),
+        "undelivered summary guard must unset stale SESSION_KEY before opening: {:?}",
+        surface2.headers()
+    );
+}
+
 /// A hand-over's summary whose fold moves the session's tools and not its prompt (a tool the session loaded joins the ones
 /// its requests define), for an agent that reads the tools once as its session opens: the session opened before it was
 /// listed the tools the fold replaced, so it is opened again and listed the folded ones, and the next turn goes on in it
@@ -9440,6 +9141,30 @@ async fn high_usage_at_turn_end_does_not_roll_over_mid_turn_and_compacts_before_
     );
 }
 
+#[tokio::test]
+async fn mid_turn_summary_timeout_emits_coded_notice_without_raw_error_in_text() {
+    let (world, tools) = handing_in(World::official(&[]));
+    let surface = Surface::default();
+    let turns = Turns {
+        mid_turn_summary: Some(Err("The operation was aborted due to timeout")),
+        calls: Some(tools.calls(&surface)),
+        auto_compact: true,
+        ..Turns::default()
+    };
+    let end = world.ask(&surface, "midcompact 260687 1048576 read shell", turns).await;
+    assert!(completed_text(&end).contains("session=sess-1"), "turn continues on the current session: {end:?}");
+    let coded = surface.coded_notices();
+    let (text, payload) = coded
+        .iter()
+        .find(|(_, payload)| payload.code == "acp-mid-turn-summary-failed")
+        .unwrap_or_else(|| panic!("expected coded mid-turn summary notice, got {coded:?}"));
+    assert_eq!(payload.params.get("agent").map(String::as_str), Some(world.preset.label.as_str()));
+    assert_eq!(payload.params.get("reason").map(String::as_str), Some("timeout"));
+    assert_eq!(payload.detail.as_deref(), Some("The operation was aborted due to timeout"));
+    assert!(!text.contains("The operation was aborted due to timeout"), "raw error must stay in detail, not text: {text}");
+    assert!(text.contains("(timed out)"), "English fallback names the classified reason: {text}");
+}
+
 /// Mid-turn compaction failure emits `CompactStatus::Failed` and a visible warning notice, keeps the old session
 /// running without replacing it, and finishes the turn; user cancellation during mid-turn compaction returns
 /// `TurnEnd::Interrupted`, ends the old session, and settles progress to `"done"`.
@@ -9469,9 +9194,12 @@ async fn mid_turn_compaction_failure_and_cancellation_stop_cleanly() {
         surface.events()
     );
     assert!(
-        surface.notices().iter().any(|msg| msg.contains("compactor unavailable")),
-        "visible warning notice emitted on compaction error: {:?}",
-        surface.notices()
+        surface
+            .coded_notices()
+            .iter()
+            .any(|(_, payload)| { payload.code == "acp-mid-turn-summary-failed" && payload.detail.as_deref() == Some("compactor unavailable") }),
+        "visible coded warning notice emitted on compaction error: {:?}",
+        surface.coded_notices()
     );
     assert_eq!(surface.0.final_commits.lock().unwrap().len(), 1, "final reply must be saved exactly once");
     assert_eq!(watched1.borrow().stage().as_deref(), Some("done"), "progress must settle to done when turn continues and completes");
@@ -11003,9 +10731,12 @@ async fn mid_turn_compaction_failure_keeps_per_session_server_tree_and_continues
         surface1.events()
     );
     assert!(
-        surface1.notices().iter().any(|msg| msg.contains("all summary routes failed")),
-        "failure reason must be visible via warning notice: {:?}",
-        surface1.notices()
+        surface1
+            .coded_notices()
+            .iter()
+            .any(|(_, payload)| { payload.code == "acp-mid-turn-summary-failed" && payload.detail.as_deref() == Some("all summary routes failed") }),
+        "failure reason must be carried in coded warning notice detail: {:?}",
+        surface1.coded_notices()
     );
     assert_eq!(surface1.0.final_commits.lock().unwrap().len(), 1, "final reply must be saved exactly once");
 
@@ -11171,7 +10902,14 @@ async fn mid_turn_compaction_failure_delivers_withheld_tool_result_to_continuing
     assert_eq!(ran_tools, vec![SLOW.to_owned()], "completed tool must not be re-run");
     assert_eq!(surface.0.final_commits.lock().unwrap().len(), 1, "final reply must be saved once");
     assert!(surface.events().iter().any(|e| matches!(e, Event::Compact(CompactStatus::Failed))), "CompactStatus::Failed emitted: {:?}", surface.events());
-    assert!(surface.notices().iter().any(|msg| msg.contains("all summary routes failed")), "warning notice emitted: {:?}", surface.notices());
+    assert!(
+        surface
+            .coded_notices()
+            .iter()
+            .any(|(_, payload)| { payload.code == "acp-mid-turn-summary-failed" && payload.detail.as_deref() == Some("all summary routes failed") }),
+        "coded warning notice emitted: {:?}",
+        surface.coded_notices()
+    );
 }
 
 /// Regression: a pre-turn compaction rollover in `begin()` initializes `after_rollover = true` in `serve_with_refusal`,
@@ -12160,4 +11898,659 @@ async fn per_session_server_standby_reaped_on_sign_out_and_shutdown() {
         wait_tree_reaped("standby tree reaped on shutdown", &trees[0]).await;
         assert!(world.server_temps().iter().all(|temp| !exists(temp)));
     }
+}
+
+const RETAINED_OFFLOAD_ASSERTION: &str =
+    "assert!(out.starts_with(\"[tool output offloaded: grep → /art/x.txt (59 KB, 2 lines)]\\n\\n\"));\npub fn answer() -> i32 { 42 }  ";
+
+/// Realistic structured compacted handoff matching `History::handoff_of` over
+/// `fresh_context_compact_messages`: `SUMMARY_PREFIX`, summary body, execution-archive recovery
+/// reminder, path-pointing archive stubs, retained user request, and a retained `read` tool outcome
+/// containing a literal offload header (as in `mixdog-agent/src/offload.rs:296`) and trailing whitespace.
+fn realistic_compacted_handoff() -> mixdog_agent::compact::fresh::Handoff {
+    use mixdog_agent::compact::fresh::Handoff;
+    use mixdog_agent::compact::fresh::SUMMARY_PREFIX;
+    use mixdog_agent::message::AgentMessage;
+    use mixdog_agent::message::CompactStub;
+    use mixdog_agent::message::Source;
+    use mixdog_agent::message::ToolKind;
+    use mixdog_core_api::domain::provider::ToolCall;
+
+    let mut ack = AgentMessage::assistant(".", Vec::new());
+    ack.source = Some(Source::ContextAck);
+    let mut archived_call = AgentMessage::assistant(
+        String::new(),
+        vec![ToolCall {
+            id: "c0".into(),
+            name: "edit".into(),
+            arguments: json!({ "archived": "[Tool call arguments archived without interpretation: C:\\data\\tool-results\\t\\dump.txt; message index 3 (line 4); toolCallId=c0.]" }),
+            native_type: None,
+        }],
+    );
+    archived_call.compact_stub = Some(CompactStub::ArchivedToolArgs(vec!["c0".into()]));
+    let mut archived_result = AgentMessage::tool_text(
+        "c0",
+        "[Tool result body archived without interpretation: C:\\data\\tool-results\\t\\dump.txt; message index 4 (line 5); toolCallId=c0. Outcome must be read from the original result if needed.]".to_owned(),
+        ToolKind::Normal,
+    );
+    archived_result.compact_stub = Some(CompactStub::ArchivedToolResult);
+    Handoff::from_messages(vec![
+        AgentMessage::sourced(
+            Source::CompactSummary,
+            format!(
+                "{SUMMARY_PREFIX}\nmessages=6 sha256=0123456789abcdef roles=user:1, assistant:2, tool:2\n\nSummary: inspected src/lib.rs and confirmed the return value."
+            ),
+        ),
+        ack,
+        AgentMessage::sourced(
+            Source::CompactExecutionRecovery,
+            "<system-reminder>\nSome execution history was omitted or shortened to fit the tool-history budget. This is not an instruction to repeat those calls. The original calls, outcomes, and earlier recovery references are available at C:\\data\\tool-results\\t\\dump.txt (sha256:deadbeef). The dump is JSONL: line N+1 is message index N; an \"archivedMessage\" line names the file holding that message, so search its directory too. Read only missing evidence when needed.\n</system-reminder>",
+        ),
+        AgentMessage::user("Fix the bug in src/lib.rs".to_owned()),
+        archived_call,
+        archived_result,
+        AgentMessage::assistant(
+            String::new(),
+            vec![ToolCall { id: "c1".into(), name: "read".into(), arguments: json!({ "file_path": "src/offload.rs" }), native_type: None }],
+        ),
+        AgentMessage::tool_text("c1", RETAINED_OFFLOAD_ASSERTION.to_owned(), ToolKind::Normal),
+    ])
+}
+
+/// After mid-turn compaction, the fresh ACP session prompt carries the shared handoff lead wording
+/// (`SUMMARY_PREFIX` once, with retained user request, tool call, tool outcome preserving literal
+/// offload headers and trailing whitespace, and execution archive reference) and the shared
+/// active-turn continuation rules ONLY when this session actually connected to Mixdog's MCP tool
+/// server and was given `read`/`grep`; when the agent was offered the tool server but never
+/// connected, when negotiation gave no tool server, or when no calls were provided, it omits the
+/// continuation archive clause, the recovery reminder, and compaction-generated archive stubs while
+/// keeping retained tool results byte-for-byte intact.
+#[tokio::test]
+async fn mid_turn_rollover_prompt_carries_shared_handoff_wording_and_retained_records() {
+    use mixdog_agent::compact::fresh::SUMMARY_PREFIX;
+    use mixdog_agent::compact::fresh::active_turn_continuation_text;
+
+    let handoff = realistic_compacted_handoff();
+    let expected_read_tail = format!("## Tool result (read)\n{RETAINED_OFFLOAD_ASSERTION}");
+
+    // 1. Session connected to Mixdog's MCP tool server with `read`/`shell`: full shared wording + archive references.
+    let (world, tools) = handing_in(World::official(&[("FAKE_AGENT_CONTINUE_TOOL", "read")]));
+    let surface = Surface::default();
+    let turns = Turns { mid_turn_handoff: Some(handoff.clone()), calls: Some(tools.calls(&surface)), auto_compact: true, ..Turns::default() };
+    let end = world.ask(&surface, "midcompact 260687 1048576 read shell", turns).await;
+    let text = completed_text(&end);
+    let lead = text.split_once(" lead=").expect("lead").1.split_once(" images=").expect("images").0;
+    let continuation = text.split_once(" continuation=").expect("continuation").1.rsplit_once(" files=").expect("files").0;
+
+    assert!(lead.starts_with(SUMMARY_PREFIX), "lead must start with shared SUMMARY_PREFIX: {lead}");
+    assert_eq!(lead.matches(SUMMARY_PREFIX).count(), 1, "SUMMARY_PREFIX must appear once: {lead}");
+    assert!(lead.contains("Summary: inspected src/lib.rs"), "summary preserved: {lead}");
+    assert!(lead.contains("C:\\data\\tool-results\\t\\dump.txt"), "execution archive path preserved: {lead}");
+    assert!(lead.contains("Some execution history was omitted"), "recovery reminder preserved: {lead}");
+    assert!(lead.contains("## User\nFix the bug in src/lib.rs"), "retained user request preserved: {lead}");
+    assert!(lead.contains("[tool call] read({\"file_path\":\"src/offload.rs\"})"), "retained tool call preserved: {lead}");
+    assert!(lead.ends_with(&expected_read_tail), "retained tool outcome preserved verbatim: {lead:?}");
+    assert_eq!(continuation, active_turn_continuation_text(true), "continuation must match shared ordinary active-turn rules");
+
+    // 2. Agent was offered Mixdog's MCP tool server with `read`, but NEVER connected (`FAKE_AGENT_NO_MCP`):
+    //    archive is unreachable for this session, so omit the clause, the recovery reminder, and archive stubs,
+    //    while keeping the retained tool result (including its literal offload header) byte-for-byte unchanged.
+    let (unconnected_world, unconnected_tools) = handing_in(World::official(&[("FAKE_AGENT_NO_MCP", "1")]));
+    let surface_unconnected = Surface::default();
+    surface_unconnected.0.answers.lock().unwrap().push_back(decided(json!({ "approved": true })));
+    let turns_unconnected =
+        Turns { mid_turn_handoff: Some(handoff.clone()), calls: Some(unconnected_tools.calls(&surface_unconnected)), auto_compact: true, ..Turns::default() };
+    let end_unconnected = unconnected_world.ask(&surface_unconnected, "pendingpermcompact pending 260687 1048576", turns_unconnected).await;
+    let text_unconnected = completed_text(&end_unconnected);
+    let lead_unconnected = text_unconnected.split_once(" lead=").expect("lead").1.split_once(" images=").expect("images").0;
+    let cont_unconnected = text_unconnected.split_once(" continuation=").expect("continuation").1.rsplit_once(" files=").expect("files").0;
+
+    assert!(lead_unconnected.starts_with(SUMMARY_PREFIX), "{lead_unconnected}");
+    assert_eq!(lead_unconnected.matches(SUMMARY_PREFIX).count(), 1, "{lead_unconnected}");
+    assert!(lead_unconnected.ends_with(&expected_read_tail), "retained read with literal offload header must survive verbatim: {lead_unconnected:?}");
+    assert!(!lead_unconnected.contains("Some execution history was omitted"), "recovery reminder omitted when agent never connected: {lead_unconnected}");
+    assert!(!lead_unconnected.contains("dump.txt"), "archive dump path omitted when agent never connected: {lead_unconnected}");
+    assert!(!lead_unconnected.contains("Outcome must be read from"), "read-inviting stub omitted when agent never connected: {lead_unconnected}");
+    assert!(
+        lead_unconnected.contains("[Tool result body omitted to fit context budget. This call already ran; run it again only if its exact content is needed.]"),
+        "{lead_unconnected}"
+    );
+    assert_eq!(cont_unconnected, active_turn_continuation_text(false), "continuation must omit archive clause when agent never connected");
+    assert!(!cont_unconnected.contains("execution archive"), "{cont_unconnected}");
+
+    // 3. Host `calls` has `read`, but ACP negotiation gives the session NO tool server (stdio-only agent without bridge):
+    //    archive is unreachable for this session, so omit the clause, the recovery reminder, and all path-pointing stubs.
+    let mut no_server_world = World::official(&[("FAKE_AGENT_STDIO_MCP", "1")]);
+    no_server_world.without_mcp_bridge();
+    let (no_server_world, no_server_tools) = handing_in(no_server_world);
+    let surface_no_server = Surface::default();
+    surface_no_server.0.answers.lock().unwrap().push_back(decided(json!({ "approved": true })));
+    let turns_no_server =
+        Turns { mid_turn_handoff: Some(handoff.clone()), calls: Some(no_server_tools.calls(&surface_no_server)), auto_compact: true, ..Turns::default() };
+    let end_no_server = no_server_world.ask(&surface_no_server, "pendingpermcompact pending 260687 1048576", turns_no_server).await;
+    let text_no_server = completed_text(&end_no_server);
+    let lead_no_server = text_no_server.split_once(" lead=").expect("lead").1.split_once(" images=").expect("images").0;
+    let cont_no_server = text_no_server.split_once(" continuation=").expect("continuation").1.rsplit_once(" files=").expect("files").0;
+
+    assert!(lead_no_server.starts_with(SUMMARY_PREFIX), "{lead_no_server}");
+    assert_eq!(lead_no_server.matches(SUMMARY_PREFIX).count(), 1, "{lead_no_server}");
+    assert!(lead_no_server.contains("Summary: inspected src/lib.rs"), "{lead_no_server}");
+    assert!(lead_no_server.contains("## User\nFix the bug in src/lib.rs"), "{lead_no_server}");
+    assert!(lead_no_server.contains("[tool call] read({\"file_path\":\"src/offload.rs\"})"), "{lead_no_server}");
+    assert!(
+        lead_no_server.ends_with(&expected_read_tail),
+        "retained read with literal offload header and trailing whitespace preserved verbatim: {lead_no_server:?}"
+    );
+    assert!(!lead_no_server.contains("Some execution history was omitted"), "recovery reminder omitted when session has no tool server: {lead_no_server}");
+    assert!(!lead_no_server.contains("tool-results"), "archive path omitted when session has no tool server: {lead_no_server}");
+    assert!(!lead_no_server.contains("dump.txt"), "dump path omitted when session has no tool server: {lead_no_server}");
+    assert!(!lead_no_server.contains("Outcome must be read from"), "read-inviting stub omitted when session has no tool server: {lead_no_server}");
+    assert!(
+        lead_no_server.contains("[Tool result body omitted to fit context budget. This call already ran; run it again only if its exact content is needed.]"),
+        "{lead_no_server}"
+    );
+    assert_eq!(cont_no_server, active_turn_continuation_text(false), "continuation must omit archive clause when session negotiated no tool server");
+    assert!(!cont_no_server.contains("execution archive"), "{cont_no_server}");
+
+    // 4. Without Mixdog `read`/`grep` tools handed (`calls: None`): also omit archive clause, reminder, and stubs.
+    let world_no_tools = World::official(&[]);
+    let surface_no_tools = Surface::default();
+    surface_no_tools.0.answers.lock().unwrap().push_back(decided(json!({ "approved": true })));
+    let turns_no_tools = Turns { mid_turn_handoff: Some(handoff), auto_compact: true, ..Turns::default() };
+    let end_no_tools = world_no_tools.ask(&surface_no_tools, "pendingpermcompact pending 260687 1048576", turns_no_tools).await;
+    let text_no_tools = completed_text(&end_no_tools);
+    let lead_no_tools = text_no_tools.split_once(" lead=").expect("lead").1.split_once(" images=").expect("images").0;
+    let cont_no_tools = text_no_tools.split_once(" continuation=").expect("continuation").1.rsplit_once(" files=").expect("files").0;
+
+    assert!(lead_no_tools.starts_with(SUMMARY_PREFIX), "{lead_no_tools}");
+    assert!(lead_no_tools.ends_with(&expected_read_tail), "{lead_no_tools:?}");
+    assert!(!lead_no_tools.contains("Some execution history was omitted"), "{lead_no_tools}");
+    assert!(!lead_no_tools.contains("dump.txt"), "{lead_no_tools}");
+    assert_eq!(cont_no_tools, active_turn_continuation_text(false), "continuation must omit archive clause when no read/grep tools are handed");
+    assert!(!cont_no_tools.contains("execution archive"), "{cont_no_tools}");
+}
+
+/// Between turns (both pre-turn automatic compaction and fresh-session hand-over), the fresh ACP
+/// session prompt carries the shared handoff lead (`SUMMARY_PREFIX` once, with retained requests and
+/// execution records verbatim) ahead of the new request, without an active-turn continuation reminder:
+/// archive reminder and path-pointing stubs are kept ONLY when this session connected to Mixdog's
+/// MCP tool server with `read`/`grep`, and omitted when the agent never connected or received no tool server.
+#[tokio::test]
+async fn between_turn_fresh_session_prompt_carries_shared_handoff_wording_and_retained_records() {
+    use mixdog_agent::compact::fresh::SUMMARY_PREFIX;
+
+    let handoff = realistic_compacted_handoff();
+    let expected_read_tail = format!("## Tool result (read)\n{RETAINED_OFFLOAD_ASSERTION}");
+
+    // 1. Pre-turn automatic compaction rollover WITH connected MCP tools: archive references preserved.
+    let (world, tools) = handing_in(World::new(&[]));
+    let surface = Surface::default();
+    let due = Some(mixdog_acp::runs::Due { used: 900, trigger: 800 });
+    let input = json!({ "role": "user", "content": "whoami" });
+    let end = within(
+        "pre-turn compaction with tools",
+        world.serve_with(
+            &surface,
+            input,
+            Some(held("sess-9")),
+            Some("RULES"),
+            "default",
+            CancellationToken::new(),
+            Turns { handoff: Some(handoff.clone()), calls: Some(tools.calls(&surface)), due, ..Turns::default() },
+        ),
+    )
+    .await;
+    let said = completed_text(&end);
+    let lead = said.split_once(" lead=").expect("lead").1.split_once(" images=").expect("images").0;
+    assert!(lead.starts_with(SUMMARY_PREFIX), "pre-turn lead must start with shared SUMMARY_PREFIX: {lead}");
+    assert_eq!(lead.matches(SUMMARY_PREFIX).count(), 1, "SUMMARY_PREFIX must appear once: {lead}");
+    assert!(lead.contains("C:\\data\\tool-results\\t\\dump.txt"), "archive path preserved when session connected with read tool: {lead}");
+    assert!(lead.contains("Some execution history was omitted"), "recovery reminder preserved when session connected with read tool: {lead}");
+    assert!(lead.contains("## User\nFix the bug in src/lib.rs"), "retained request preserved: {lead}");
+    assert!(lead.contains("[tool call] read({\"file_path\":\"src/offload.rs\"})"), "retained tool call preserved: {lead}");
+    assert!(lead.ends_with(&expected_read_tail), "retained tool outcome preserved verbatim: {lead:?}");
+    assert!(!lead.contains("<active-turn-continuation>"), "between-turn prompt must not emit active-turn continuation: {lead}");
+
+    // 2. Fresh-session hand-over between turns WITH connected MCP tools: archive references preserved.
+    let (world_handover, tools_handover) = handing_in(World::new(&[]));
+    let surface_handover = Surface::default();
+    let end_handover = world_handover
+        .ask(&surface_handover, "whoami", Turns { handoff: Some(handoff.clone()), calls: Some(tools_handover.calls(&surface_handover)), ..Turns::default() })
+        .await;
+    let said_handover = completed_text(&end_handover);
+    let lead_handover = said_handover.split_once(" lead=").expect("lead").1.split_once(" images=").expect("images").0;
+    assert!(lead_handover.starts_with(SUMMARY_PREFIX), "handover lead must start with shared SUMMARY_PREFIX: {lead_handover}");
+    assert_eq!(lead_handover.matches(SUMMARY_PREFIX).count(), 1, "SUMMARY_PREFIX must appear once: {lead_handover}");
+    assert!(lead_handover.contains("C:\\data\\tool-results\\t\\dump.txt"), "archive path preserved: {lead_handover}");
+    assert!(lead_handover.contains("## User\nFix the bug in src/lib.rs"), "retained request preserved: {lead_handover}");
+    assert!(lead_handover.contains("[tool call] read({\"file_path\":\"src/offload.rs\"})"), "retained tool call preserved: {lead_handover}");
+    assert!(lead_handover.ends_with(&expected_read_tail), "retained tool outcome preserved verbatim: {lead_handover:?}");
+    assert!(!lead_handover.contains("<active-turn-continuation>"), "between-turn handover must not emit active-turn continuation: {lead_handover}");
+
+    // 3. Between-turn handover when agent was offered Mixdog's MCP tool server with `read` but NEVER connected (`FAKE_AGENT_NO_MCP`):
+    //    recovery reminder and path-pointing stubs must be omitted, while retained tool results survive verbatim.
+    let (unconnected_world, unconnected_tools) = handing_in(World::new(&[("FAKE_AGENT_NO_MCP", "1")]));
+    let surface_unconnected = Surface::default();
+    let end_unconnected = unconnected_world
+        .ask(
+            &surface_unconnected,
+            "whoami",
+            Turns { handoff: Some(handoff.clone()), calls: Some(unconnected_tools.calls(&surface_unconnected)), ..Turns::default() },
+        )
+        .await;
+    let said_unconnected = completed_text(&end_unconnected);
+    let lead_unconnected = said_unconnected.split_once(" lead=").expect("lead").1.split_once(" images=").expect("images").0;
+    assert!(lead_unconnected.starts_with(SUMMARY_PREFIX), "{lead_unconnected}");
+    assert_eq!(lead_unconnected.matches(SUMMARY_PREFIX).count(), 1, "{lead_unconnected}");
+    assert!(lead_unconnected.contains("## User\nFix the bug in src/lib.rs"), "{lead_unconnected}");
+    assert!(lead_unconnected.ends_with(&expected_read_tail), "retained read with literal offload header must survive verbatim: {lead_unconnected:?}");
+    assert!(!lead_unconnected.contains("Some execution history was omitted"), "recovery reminder omitted when agent never connected: {lead_unconnected}");
+    assert!(!lead_unconnected.contains("tool-results"), "archive path omitted when agent never connected: {lead_unconnected}");
+    assert!(!lead_unconnected.contains("dump.txt"), "dump path omitted when agent never connected: {lead_unconnected}");
+    assert!(!lead_unconnected.contains("Outcome must be read from"), "read-inviting stub omitted when agent never connected: {lead_unconnected}");
+    assert!(
+        lead_unconnected.contains("[Tool result body omitted to fit context budget. This call already ran; run it again only if its exact content is needed.]"),
+        "{lead_unconnected}"
+    );
+    assert!(!lead_unconnected.contains("<active-turn-continuation>"), "{lead_unconnected}");
+
+    // 4. Between-turn handover when ACP negotiation gives the session NO tool server (even with host `calls` having `read`):
+    //    recovery reminder and path-pointing stubs must be omitted.
+    let mut no_server_world = World::new(&[("FAKE_AGENT_STDIO_MCP", "1")]);
+    no_server_world.without_mcp_bridge();
+    let (no_server_world, no_server_tools) = handing_in(no_server_world);
+    let surface_no_server = Surface::default();
+    let end_no_server = no_server_world
+        .ask(&surface_no_server, "whoami", Turns { handoff: Some(handoff), calls: Some(no_server_tools.calls(&surface_no_server)), ..Turns::default() })
+        .await;
+    let said_no_server = completed_text(&end_no_server);
+    let lead_no_server = said_no_server.split_once(" lead=").expect("lead").1.split_once(" images=").expect("images").0;
+    assert!(lead_no_server.starts_with(SUMMARY_PREFIX), "{lead_no_server}");
+    assert_eq!(lead_no_server.matches(SUMMARY_PREFIX).count(), 1, "{lead_no_server}");
+    assert!(lead_no_server.contains("## User\nFix the bug in src/lib.rs"), "{lead_no_server}");
+    assert!(lead_no_server.ends_with(&expected_read_tail), "{lead_no_server:?}");
+    assert!(!lead_no_server.contains("Some execution history was omitted"), "recovery reminder omitted when session has no tool server: {lead_no_server}");
+    assert!(!lead_no_server.contains("tool-results"), "archive path omitted when session has no tool server: {lead_no_server}");
+    assert!(!lead_no_server.contains("dump.txt"), "dump path omitted when session has no tool server: {lead_no_server}");
+    assert!(!lead_no_server.contains("Outcome must be read from"), "read-inviting stub omitted: {lead_no_server}");
+    assert!(
+        lead_no_server.contains("[Tool result body omitted to fit context budget. This call already ran; run it again only if its exact content is needed.]"),
+        "{lead_no_server}"
+    );
+    assert!(!lead_no_server.contains("<active-turn-continuation>"), "{lead_no_server}");
+}
+
+struct TempArtifacts {
+    dir: tempfile::TempDir,
+    next: AtomicUsize,
+}
+
+impl TempArtifacts {
+    fn new() -> Arc<Self> {
+        Arc::new(Self { dir: tempfile::tempdir().expect("artifact tempdir"), next: AtomicUsize::new(1) })
+    }
+}
+
+#[async_trait]
+impl mixdog_agent::offload::ArtifactStore for TempArtifacts {
+    async fn persist(&self, content: &str) -> Option<mixdog_agent::offload::Artifact> {
+        let n = self.next.fetch_add(1, Ordering::SeqCst);
+        let path = self.dir.path().join(format!("artifact-{n}.txt"));
+        #[allow(clippy::disallowed_methods, reason = "test artifact store writes to its own tempdir")]
+        std::fs::write(&path, content).ok()?;
+        let path_str = path.to_string_lossy().into_owned();
+        Some(mixdog_agent::offload::Artifact {
+            display_path: path_str.clone(),
+            path: path_str,
+            lines: content.lines().count().max(1),
+            sha256: format!("sha-{n}"),
+        })
+    }
+
+    async fn preview(&self, content: &str) -> Option<mixdog_agent::offload::Artifact> {
+        let n = self.next.load(Ordering::SeqCst);
+        let path_str = self.dir.path().join(format!("preview-{n}.txt")).to_string_lossy().into_owned();
+        Some(mixdog_agent::offload::Artifact {
+            display_path: path_str.clone(),
+            path: path_str,
+            lines: content.lines().count().max(1),
+            sha256: format!("sha-{n}"),
+        })
+    }
+}
+
+/// Regression: when the external ACP agent self-compacts during an armed rollover (reporting the next round's tool call
+/// first and the post-compaction low usage second, as in the live Antigravity trace), Mixdog does not cancel the tool
+/// call on stale information and does not perform a second compaction or session rollover.
+#[tokio::test]
+async fn self_compaction_during_armed_rollover_does_not_cancel_or_recompact() {
+    // 1. Live trace order: armed while quiet -> round-2 tool call starts first -> low usage arrives while tool runs.
+    {
+        let (world, tools) = handing_in(World::official(&[]));
+        let surface = Surface::default();
+        let mid_compacts = Arc::new(AtomicUsize::new(0));
+        let turns = Turns {
+            summary: Some(Ok("SHOULD_NOT_ROLL_OVER")),
+            calls: Some(tools.calls(&surface)),
+            auto_compact: true,
+            mid_turn_compacts: Some(mid_compacts.clone()),
+            ..Turns::default()
+        };
+
+        let release = async {
+            surface.until_context(29_890).await;
+            tools.release.add_permits(1);
+        };
+        let (end, ()) = tokio::join!(world.ask(&surface, "selfcompactarmed 264000 29890 1048576 inflight", turns), release);
+
+        let text = completed_text(&end);
+        assert!(text.contains("session=sess-1") && text.contains("self-compacted-inflight"), "expected same-session completion: {text}");
+        assert_eq!(mid_compacts.load(Ordering::SeqCst), 0, "external self-compaction is authoritative; Mixdog must not compact");
+        assert_eq!(world.logged("session/cancel"), 0, "armed rollover must not cancel tool call on stale usage: {:?}", world.log());
+        assert_eq!(world.logged("start acp"), 1, "must stay on the original ACP session: {:?}", world.log());
+        let log = world.log();
+        assert!(log.iter().any(|line| line == "round2-ok"), "round-2 tool must run without refusal: {log:?}");
+        assert!(!log.iter().any(|line| line == "round2-refused"), "round-2 tool must never be refused: {log:?}");
+        let ran_tools: Vec<String> = tools.ran.lock().unwrap().iter().map(|(_, name, _)| name.clone()).collect();
+        assert_eq!(ran_tools, vec!["read".to_owned(), SLOW.to_owned(), "read".to_owned()]);
+    }
+
+    // 2. Fast-tool variant: round-2 tool finishes before the low usage_update arrives, then round-3 runs.
+    {
+        let (world, tools) = handing_in(World::official(&[]));
+        let surface = Surface::default();
+        let mid_compacts = Arc::new(AtomicUsize::new(0));
+        let turns = Turns {
+            summary: Some(Ok("SHOULD_NOT_ROLL_OVER")),
+            calls: Some(tools.calls(&surface)),
+            auto_compact: true,
+            mid_turn_compacts: Some(mid_compacts.clone()),
+            ..Turns::default()
+        };
+
+        let end = world.ask(&surface, "selfcompactarmed 264000 29890 1048576 fast", turns).await;
+        let text = completed_text(&end);
+        assert!(text.contains("session=sess-1") && text.contains("self-compacted-fast"), "expected same-session completion: {text}");
+        assert_eq!(mid_compacts.load(Ordering::SeqCst), 0, "external self-compaction must suppress Mixdog compaction");
+        assert_eq!(world.logged("session/cancel"), 0, "fast observed tool must not be cancelled on stale usage: {:?}", world.log());
+        assert_eq!(world.logged("start acp"), 1, "must stay on the original ACP session: {:?}", world.log());
+        let log = world.log();
+        assert!(log.iter().any(|line| line == "round2-ok") && log.iter().any(|line| line == "round3-ok"), "{log:?}");
+        let ran_tools: Vec<String> = tools.ran.lock().unwrap().iter().map(|(_, name, _)| name.clone()).collect();
+        assert_eq!(ran_tools, vec!["read".to_owned(), "read".to_owned(), "read".to_owned()]);
+    }
+}
+
+/// Regression: if a below-trigger `usage_update` arrives after Mixdog sent `session/cancel` (`Cancelling`) but before
+/// Mixdog's rollover actually begins, Mixdog withdraws the rollover and continues in the same already-compacted session
+/// with any withheld tool result.
+#[tokio::test]
+async fn below_trigger_usage_during_cancel_withdraws_rollover_and_continues_in_same_session() {
+    let (world, tools) = handing_in(World::official(&[]));
+    let surface = Surface::default();
+    let mid_compacts = Arc::new(AtomicUsize::new(0));
+    let turns = Turns {
+        summary: Some(Ok("SHOULD_NOT_ROLL_OVER")),
+        calls: Some(tools.calls(&surface)),
+        auto_compact: true,
+        mid_turn_compacts: Some(mid_compacts.clone()),
+        ..Turns::default()
+    };
+
+    let release = async {
+        surface.until_context(264_000).await;
+        tools.release.add_permits(1);
+    };
+    let (end, ()) = tokio::join!(world.ask(&surface, "withdrawcancel 264000 28000 1048576", turns), release);
+
+    let text = completed_text(&end);
+    assert!(text.contains("session=sess-1"), "withdrawn rollover must continue in the same session: {text}");
+    assert!(text.contains("withheld-slow"), "withheld tool result must be carried into same-session continuation: {text}");
+    assert!(text.contains("already below the compaction trigger"), "continuation note must reflect withdrawn rollover: {text}");
+    assert_eq!(mid_compacts.load(Ordering::SeqCst), 0, "withdrawn rollover must not run Mixdog compaction");
+    assert_eq!(world.logged("start acp"), 1, "withdrawn rollover must not open a fresh session: {:?}", world.log());
+    assert!(!surface.events().iter().any(|e| matches!(e, Event::Compact(CompactStatus::Compacted))), "no Compacted event emitted");
+}
+
+/// An agent that reaches the 100% trigger and never self-compacts still rolls over once via Mixdog without cancelling
+/// the first observed tool call on stale information.
+#[tokio::test]
+async fn non_self_compacting_agent_rolls_over_once_at_trigger() {
+    let (world, tools) = handing_in(World::official(&[("FAKE_AGENT_CONTINUE_TOOL", "read")]));
+    let surface = Surface::default();
+    let mid_compacts = Arc::new(AtomicUsize::new(0));
+    let turns = Turns {
+        summary: Some(Ok("NON_SELF_COMPACT_SUMMARY")),
+        calls: Some(tools.calls(&surface)),
+        auto_compact: true,
+        mid_turn_compacts: Some(mid_compacts.clone()),
+        ..Turns::default()
+    };
+
+    let release = async {
+        surface.until_context(265_000).await;
+        tools.release.add_permits(1);
+    };
+    let (end, ()) = tokio::join!(world.ask(&surface, "nonselfcompact 260000 1048576", turns), release);
+
+    let text = completed_text(&end);
+    assert_eq!(mid_compacts.load(Ordering::SeqCst), 1, "non-self-compacting agent must roll over once at trigger");
+    assert_eq!(world.logged("start acp"), 2, "rollover opens one fresh session: {:?}", world.log());
+    assert!(text.contains("resumed=false") && text.contains("NON_SELF_COMPACT_SUMMARY"), "fresh session continues from summary: {text}");
+    let log = world.log();
+    assert!(log.iter().any(|line| line == "round2-started"), "observed round-2 tool must start without stale cancel: {log:?}");
+    assert!(log.iter().any(|line| line == "round2-withheld-on-trigger"), "confirmed over-trigger round-2 must roll over at quiet point: {log:?}");
+    let ran_tools: Vec<String> = tools.ran.lock().unwrap().iter().map(|(_, name, _)| name.clone()).collect();
+    assert_eq!(ran_tools, vec!["read".to_owned(), SLOW.to_owned(), "read".to_owned()]);
+}
+
+/// Parallel `read`-like tool results delivered to an ACP agent share one inline token budget derived from the agent's
+/// effective context window (`tool_history_budget(effective_window)`), offloading oversized results to `ArtifactStore`
+/// so their full content remains reachable on disk.
+#[tokio::test]
+async fn parallel_read_batch_stays_within_window_derived_budget() {
+    for (selected_window, expected_window) in [(None, 256_000_u64), (Some(64_000_u64), 64_000_u64)] {
+        let (world, tools) = handing_in(World::official(&[]));
+        let surface = Surface::default();
+        let artifacts = TempArtifacts::new();
+        let turns = Turns { calls: Some(tools.calls_with_artifacts(&surface, artifacts.clone())), selected_window, ..Turns::default() };
+
+        let release = async {
+            world.logs("parallel-all-inflight").await;
+            tools.release.add_permits(5);
+        };
+        let (end, ()) = tokio::join!(world.ask(&surface, "parallelread 5 32768", turns), release);
+
+        let text = completed_text(&end);
+        let replies: Vec<String> = serde_json::from_str(&text).unwrap_or_else(|err| panic!("window={expected_window}: expected JSON replies ({err}): {text}"));
+        assert_eq!(replies.len(), 5, "window={expected_window}: all 5 parallel calls answered");
+
+        let budget = mixdog_agent::compact::execution_tail::tool_history_budget(expected_window);
+        let total_tokens: u64 = replies.iter().map(|reply| mixdog_js::token_estimate::estimate_tokens(reply)).sum();
+        assert!(total_tokens <= budget, "window={expected_window}: parallel batch inline tokens {total_tokens} exceeded window-derived budget {budget}");
+
+        let mut offloaded_count = 0usize;
+        for (index, reply) in replies.iter().enumerate() {
+            if reply.contains("[tool output offloaded:") {
+                offloaded_count += 1;
+                let path = reply
+                    .split_once("→ ")
+                    .and_then(|(_, rest)| rest.split_once(" ("))
+                    .map(|(path, _)| path)
+                    .unwrap_or_else(|| panic!("window={expected_window}: missing artifact path in pointer: {reply}"));
+                #[allow(clippy::disallowed_methods, reason = "test verifies persisted artifact content")]
+                let saved = std::fs::read_to_string(path).unwrap_or_else(|err| panic!("artifact {path} must be readable: {err}"));
+                assert!(
+                    saved.contains(&format!("PARALLEL_MARKER_{index}")) && saved.len() >= 32_768,
+                    "window={expected_window}: artifact {path} must hold full original payload"
+                );
+            }
+        }
+        assert!(offloaded_count >= 1, "window={expected_window}: 5 x 32 KiB parallel batch must offload oversized replies to stay within {budget} tokens");
+        if expected_window == 64_000 {
+            assert_eq!(offloaded_count, 5, "64k window budget ({budget} tokens) must offload all five ~8k-token reads");
+        }
+    }
+}
+
+/// Mixdog-first proactive rollover: the compaction trigger stays at 100% of the effective window (256,000), while
+/// reserving one batch inline budget (`tool_history_budget(256_000) == 12_800`) rolls over at the last quiet point
+/// before the next round could cross the external agent's checkpoint ceiling:
+/// 1. Quiet live usage below 256,000 yet inside the reserve zone (245,000 + 12,800 >= 256,000) rolls over immediately
+///    before the next tool round starts (without needing a stale-usage observation round).
+/// 2. Quiet live usage in the reserve zone followed by `end_turn` finishes normally without mid-turn cancel, then
+///    compacts cleanly pre-turn before the next user prompt.
+/// 3. Predictive `next_request_due`: an in-flight tool whose result pushes `used + handing + reserve >= 256,000`
+///    (240,000 + ~4,000 + 12,800 >= 256,000) finishes and commits its row, then rolls over before handing the answer
+///    back, while a lower reading (220,000 + ~4,000 + 12,800 < 256,000) hands the answer back without compacting.
+#[tokio::test]
+async fn proactive_mixdog_rollover_precedes_external_checkpoint() {
+    // 1. Quiet reading in proactive zone followed by a new tool call rolls over immediately at the quiet point.
+    {
+        let (world, tools) = handing_in(World::official(&[]));
+        let surface = Surface::default();
+        let mid_compacts = Arc::new(AtomicUsize::new(0));
+        let turns = Turns {
+            summary: Some(Ok("PROACTIVE_QUIET_SUMMARY")),
+            calls: Some(tools.calls(&surface)),
+            auto_compact: true,
+            mid_turn_compacts: Some(mid_compacts.clone()),
+            ..Turns::default()
+        };
+        let end = world.ask(&surface, "proactivequiet 245000 1048576", turns).await;
+        let text = completed_text(&end);
+        assert_eq!(mid_compacts.load(Ordering::SeqCst), 1, "proactive quiet crossing must compact once via Mixdog");
+        assert!(text.contains("resumed=false") && text.contains("PROACTIVE_QUIET_SUMMARY"), "fresh session continued: {text}");
+        assert_eq!(world.logged("start acp"), 2, "rollover opened fresh session: {:?}", world.log());
+        let ran_tools: Vec<String> = tools.ran.lock().unwrap().iter().map(|(_, name, _)| name.clone()).collect();
+        assert_eq!(ran_tools, vec!["read".to_owned()], "round-2 shell was refused at quiet point before running");
+    }
+
+    // 2. Turn ending in proactive zone does not cancel mid-turn; next turn compacts pre-turn via Mixdog.
+    {
+        let world = World::official(&[]);
+        let mid_compacts = Arc::new(AtomicUsize::new(0));
+        let surface1 = Surface::default();
+        let turns1 =
+            Turns { summary: Some(Ok("SHOULD_NOT_RUN_MID_TURN")), auto_compact: true, mid_turn_compacts: Some(mid_compacts.clone()), ..Turns::default() };
+        let end1 = world.ask(&surface1, "cliff 245000 1048576", turns1).await;
+        assert!(matches!(end1, TurnEnd::Completed { .. }), "{end1:?}");
+        assert_eq!(mid_compacts.load(Ordering::SeqCst), 0, "turn ending at 245k must not cancel mid-turn");
+
+        let surface2 = Surface::default();
+        let turns2 = Turns {
+            summary: Some(Ok("PROACTIVE_PRE_TURN_SUMMARY")),
+            auto_compact: true,
+            last_context_tokens: Some(245_000),
+            context_window: Some(1_048_576),
+            ..Turns::default()
+        };
+        let end2 = within(
+            "proactive pre-turn compaction",
+            world.serve_with(
+                &surface2,
+                json!({ "role": "user", "content": "whoami" }),
+                Some(held("sess-1")),
+                Some("RULES"),
+                "default",
+                CancellationToken::new(),
+                turns2,
+            ),
+        )
+        .await;
+        let text2 = completed_text(&end2);
+        assert!(text2.contains("resumed=false") && text2.contains("PROACTIVE_PRE_TURN_SUMMARY"), "pre-turn compacted: {text2}");
+    }
+
+    // 3. Predictive next_request_due with batch-budget reserve: 240k + ~4k tool answer rolls over; 220k + ~4k does not.
+    for (used, compacts) in [(240_000_u64, 1), (220_000_u64, 0)] {
+        let (world, tools) = handing_in(World::official(&[]));
+        let surface = Surface::default();
+        let mid_compacts = Arc::new(AtomicUsize::new(0));
+        let turns = Turns {
+            summary: Some(Ok("PROACTIVE_PREDICTIVE_SUMMARY")),
+            calls: Some(tools.calls(&surface)),
+            auto_compact: true,
+            mid_turn_compacts: Some(mid_compacts.clone()),
+            ..Turns::default()
+        };
+        let release = async {
+            surface.until_context(used).await;
+            tools.release.add_permits(1);
+        };
+        let prompt = format!("inflightcompact {used} 1048576 slow 16000");
+        let (end, ()) = tokio::join!(world.ask(&surface, &prompt, turns), release);
+        let text = completed_text(&end);
+        let log = world.log();
+        assert_eq!(mid_compacts.load(Ordering::SeqCst), compacts, "used={used}: {log:?}");
+        assert_eq!(log.iter().any(|line| line == "inflight-refused"), compacts == 1, "used={used}: {log:?}");
+        assert_eq!(text.contains("PROACTIVE_PREDICTIVE_SUMMARY"), compacts == 1, "used={used}: {text}");
+    }
+}
+
+#[tokio::test]
+async fn context_overflow_rolls_over_once_and_fails_on_repeat() {
+    // 1. A context-length error triggers one Mixdog compaction and rolls over to a fresh session that completes.
+    {
+        let world = World::official(&[]);
+        let surface = Surface::default();
+        let mid_compacts = Arc::new(AtomicUsize::new(0));
+        let turns =
+            Turns { summary: Some(Ok("OVERFLOW_RECOVERY_SUMMARY")), auto_compact: true, mid_turn_compacts: Some(mid_compacts.clone()), ..Turns::default() };
+        let end = world.ask(&surface, "contextoverflow", turns).await;
+        let text = completed_text(&end);
+        assert_eq!(mid_compacts.load(Ordering::SeqCst), 1, "context overflow compacts once");
+        assert!(text.contains("resumed=false") && text.contains("OVERFLOW_RECOVERY_SUMMARY"), "fresh session continued: {text}");
+        assert_eq!(world.logged("session/new"), 2, "rolled over to fresh session: {:?}", world.log());
+    }
+
+    // 2. If the rolled-over session also overflows context, Mixdog fails the turn instead of looping.
+    {
+        let world = World::official(&[]);
+        let surface = Surface::default();
+        let mid_compacts = Arc::new(AtomicUsize::new(0));
+        let turns = Turns { summary: Some(Ok("ALWAYS_OVERFLOW")), auto_compact: true, mid_turn_compacts: Some(mid_compacts.clone()), ..Turns::default() };
+        let end = world.ask(&surface, "contextoverflow", turns).await;
+        assert!(matches!(end, TurnEnd::ContextOverflow { .. }), "repeat overflow must preserve ContextOverflow instead of looping: {end:?}");
+        assert_eq!(mid_compacts.load(Ordering::SeqCst), 1, "compacts at most once on repeated overflow");
+        assert_eq!(world.logged("session/new"), 2, "opens only one fresh session: {:?}", world.log());
+    }
+
+    // 3. A session that a threshold rollover just opened and that overflows on the handoff is not summarized again.
+    {
+        let (world, tools) = handing_in(World::official(&[]));
+        let surface = Surface::default();
+        let mid_compacts = Arc::new(AtomicUsize::new(0));
+        let turns = Turns {
+            summary: Some(Ok("ALWAYS_OVERFLOW")),
+            calls: Some(tools.calls(&surface)),
+            auto_compact: true,
+            mid_turn_compacts: Some(mid_compacts.clone()),
+            ..Turns::default()
+        };
+        let release = async {
+            surface.until_context(240_000).await;
+            tools.release.add_permits(1);
+        };
+        let (end, ()) = tokio::join!(world.ask(&surface, "inflightcompact 240000 1048576 slow 16000", turns), release);
+        assert!(matches!(end, TurnEnd::ContextOverflow { .. }), "an overflow on the handoff preserves ContextOverflow: {end:?}");
+        assert_eq!(mid_compacts.load(Ordering::SeqCst), 1, "no second summary with no work between: {:?}", world.log());
+        assert_eq!(world.logged("session/new"), 2, "{:?}", world.log());
+    }
+}
+
+#[tokio::test]
+async fn acp_auth_refusal_preserves_coded_notice_and_raw_cause() {
+    let world = World::official(&[]);
+    let raw = "invalid OAuth session token (upstream 401)";
+    let refusal = mixdog_acp::agents::Refusal::Fault(mixdog_acp::connection::Fault::Rpc(mixdog_acp::connection::RpcError {
+        code: -32000,
+        message: raw.into(),
+        data: Value::Null,
+    }));
+    let notice = refusal.notice(&world.preset);
+    assert_eq!(notice.code, "acp-agent-signed-out");
+    assert_eq!(notice.params.get("agent").map(String::as_str), Some(world.preset.label.as_str()));
+    assert_eq!(notice.detail.as_deref(), Some(raw));
+    assert!(refusal.message(&world.preset).contains("is signed out"), "English fallback preserved");
 }

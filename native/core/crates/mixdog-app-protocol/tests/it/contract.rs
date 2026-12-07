@@ -170,8 +170,8 @@ fn target_of(list: InventoryList, name: &str) -> Option<&'static Target> {
     INVENTORY.iter().find(|(l, n, _)| *l == list && *n == name).map(|(_, _, t)| t)
 }
 
-/// DS-ALL-1: each of the 174 operations, 61 service methods, 190 phone
-/// methods and 309 session actions is mapped exactly once, to a target that
+/// DS-ALL-1: each of the 174 operations, 61 service methods, 193 phone
+/// methods and 314 session actions is mapped exactly once, to a target that
 /// exists in the generated tables.
 #[test]
 fn ds_all_1_every_inventory_name_is_mapped_once() {
@@ -179,8 +179,8 @@ fn ds_all_1_every_inventory_name_is_mapped_once() {
     let lists = [
         (InventoryList::Operations, "operations", 174),
         (InventoryList::Services, "services", 61),
-        (InventoryList::Remote, "remote", 190),
-        (InventoryList::Actions, "actions", 309),
+        (InventoryList::Remote, "remote", 193),
+        (InventoryList::Actions, "actions", 315),
     ];
     let methods: HashSet<&str> = CLIENT_METHODS.iter().map(|s| s.method).collect();
     let notifications: HashSet<&str> = SERVER_NOTIFICATIONS.iter().map(|s| s.method).collect();
@@ -658,7 +658,7 @@ fn open_requested_on_the_wire_per_kind() {
     for params in [
         json!({"kind": "browser", "sessionId": "s", "handoff": true, "tabId": "p1"}),
         json!({"kind": "terminal", "sessionId": "s", "terminalId": "x",
-               "tabs": [{"id": "x", "tab": 1, "cwd": null}, {"id": "y", "tab": 2}], "requestId": "r"}),
+               "tabs": [{"id": "x", "tab": 1, "shell": "pwsh", "cwd": null}, {"id": "y", "tab": 2}]}),
         json!({"kind": "visualize", "sessionId": "s", "openUrl": "https://a.test/", "openRequestId": "o"}),
     ] {
         let wire = json!({"method": "ui/openRequested", "params": params});
@@ -666,9 +666,9 @@ fn open_requested_on_the_wire_per_kind() {
     }
 }
 
-/// `ui/newTab/created` and `ui/terminalRun/claimed`, as they travel.
+/// `ui/newTab/created`, as it travels.
 #[test]
-fn new_tab_created_and_terminal_run_claimed_are_client_notifications() {
+fn new_tab_created_is_a_client_notification() {
     use mixdog_app_protocol::ClientNotification;
     let created = ClientNotification::from_jsonrpc(
         serde_json::from_value(json!({"jsonrpc": "2.0", "method": "ui/newTab/created",
@@ -676,12 +676,6 @@ fn new_tab_created_and_terminal_run_claimed_are_client_notifications() {
         .unwrap(),
     );
     assert!(created.is_ok());
-    let claimed = ClientNotification::from_jsonrpc(
-        serde_json::from_value(json!({"jsonrpc": "2.0", "method": "ui/terminalRun/claimed",
-            "params": {"requestId": "r"}}))
-        .unwrap(),
-    );
-    assert!(claimed.is_ok());
 }
 
 /// Node's route values `effort`, `provider`, `model`, `turnEffort` and `effortOptions` (`runtime-facade.mjs:62,93`) ride
@@ -744,8 +738,275 @@ fn an_initialize_reply_must_state_the_upload_window() {
     assert!(serde_json::from_value::<mixdog_app_protocol::limits::Limits>(limits).is_err());
 }
 
+#[test]
+fn thread_undo_wire_shapes_and_pending_undo_snapshot() {
+    use mixdog_app_protocol::common::Origin;
+    use mixdog_app_protocol::v2::thread::*;
+
+    for method in ["thread/undo/preview", "thread/undo", "thread/undo/abandon"] {
+        let spec = CLIENT_METHODS.iter().find(|s| s.method == method).expect("method registered");
+        for origin in [Origin::Local, Origin::Ssh, Origin::Relay] {
+            assert!(spec.allows(origin), "{method} must allow {origin:?}");
+        }
+    }
+
+    // Client may never supply paths, checkpoints, or cut ordinals.
+    for extra in ["paths", "checkpointId", "cutOrdinal"] {
+        let mut preview = json!({ "threadId": "t1", "position": "p1" });
+        preview.as_object_mut().unwrap().insert(extra.into(), json!("x"));
+        assert!(serde_json::from_value::<ThreadUndoPreviewParams>(preview).is_err(), "preview must reject {extra}");
+
+        let mut commit = json!({ "threadId": "t1", "position": "p1", "previewToken": "tok", "mode": "conversationOnly", "opId": "op1" });
+        commit.as_object_mut().unwrap().insert(extra.into(), json!("x"));
+        assert!(serde_json::from_value::<ThreadUndoParams>(commit).is_err(), "undo must reject {extra}");
+
+        let mut abandon = json!({ "threadId": "t1", "opId": "op1" });
+        abandon.as_object_mut().unwrap().insert(extra.into(), json!("x"));
+        assert!(serde_json::from_value::<ThreadUndoAbandonParams>(abandon).is_err(), "abandon must reject {extra}");
+    }
+
+    // Tokenless retry by opId alone decodes cleanly.
+    let retry_params: ThreadUndoParams = serde_json::from_value(json!({ "threadId": "t1", "opId": "op1" })).unwrap();
+    assert_eq!(retry_params.position, None);
+    assert_eq!(retry_params.preview_token, None);
+    assert_eq!(retry_params.mode, None);
+    assert!(!retry_params.force_all_modified);
+    assert!(retry_params.force_paths.is_empty());
+
+    let forced_params: ThreadUndoParams = serde_json::from_value(json!({
+        "threadId": "t1",
+        "position": "12",
+        "previewToken": "tok-abc",
+        "mode": "conversationAndFiles",
+        "opId": "op-force",
+        "forceAllModified": true,
+        "forcePaths": ["a.rs"]
+    }))
+    .unwrap();
+    assert!(forced_params.force_all_modified);
+    assert_eq!(forced_params.force_paths, vec!["a.rs".to_owned()]);
+
+    let abandon_params: ThreadUndoAbandonParams = serde_json::from_value(json!({ "threadId": "t1", "opId": "op1" })).unwrap();
+    assert_eq!(abandon_params.op_id.as_str(), "op1");
+
+    let preview_response = ThreadUndoPreviewResponse {
+        position: "12".into(),
+        preview_token: "tok-abc".into(),
+        removed_turns: 2,
+        removed_messages: 5,
+        discarded_queued_messages: UndoDiscardedQueuedMessages { count: 1, texts: vec!["follow-up queued after cut".into()] },
+        files: vec![
+            UndoTurnFile { path: "a.rs".into(), old_path: None, state: UndoFileState::Revertable, reason: None, force_restorable: false },
+            UndoTurnFile { path: "b.rs".into(), old_path: Some("old.rs".into()), state: UndoFileState::AlreadyReverted, reason: None, force_restorable: false },
+            UndoTurnFile {
+                path: "c.rs".into(),
+                old_path: None,
+                state: UndoFileState::NotRevertable,
+                reason: Some(UndoFileReason::UnsafeReplacement),
+                force_restorable: false,
+            },
+            UndoTurnFile {
+                path: "d.rs".into(),
+                old_path: None,
+                state: UndoFileState::NotRevertable,
+                reason: Some(UndoFileReason::ChangedByUser),
+                force_restorable: true,
+            },
+        ],
+        turns: vec![UndoTurnFiles {
+            turn_id: "turn-1".into(),
+            ordinal: Some(1),
+            label: Some("First turn".into()),
+            state: Some(UndoFileState::NotRevertable),
+            reason: Some(UndoFileReason::MissingFingerprint),
+            files: vec![
+                UndoTurnFile { path: "a.rs".into(), old_path: None, state: UndoFileState::Revertable, reason: None, force_restorable: false },
+                UndoTurnFile {
+                    path: "b.rs".into(),
+                    old_path: Some("old.rs".into()),
+                    state: UndoFileState::AlreadyReverted,
+                    reason: None,
+                    force_restorable: false,
+                },
+                UndoTurnFile {
+                    path: "c.rs".into(),
+                    old_path: None,
+                    state: UndoFileState::NotRevertable,
+                    reason: Some(UndoFileReason::UnsafeReplacement),
+                    force_restorable: false,
+                },
+                UndoTurnFile {
+                    path: "d.rs".into(),
+                    old_path: None,
+                    state: UndoFileState::NotRevertable,
+                    reason: Some(UndoFileReason::ChangedByUser),
+                    force_restorable: true,
+                },
+            ],
+        }],
+        stopped_work: UndoStoppedWork {
+            running_turn: Some(UndoStoppedWorkItem { id: "turn-2".into(), label: "Running".into() }),
+            agent_tasks: vec![UndoStoppedWorkItem { id: "agent-1".into(), label: "Explorer".into() }],
+            shell_jobs: vec![UndoStoppedWorkItem { id: "job-1".into(), label: "cargo check".into() }],
+        },
+        fixed_limitations: vec![UndoLimitation::ShellSideEffects, UndoLimitation::ExternalSideEffects],
+        not_covered_scopes: vec![UndoNotCoveredScope { scope: UndoNotCoveredScopeKind::CommandChanges, reason: UndoNotCoveredReason::SharedFolder }],
+        choices: vec![
+            UndoChoiceAvailability { mode: UndoMode::ConversationAndFiles, available: false, reasons: vec![UndoChoiceReason::SomeFilesNotRevertable] },
+            UndoChoiceAvailability { mode: UndoMode::ConversationOnly, available: true, reasons: Vec::new() },
+        ],
+    };
+    let preview_json = serde_json::to_value(&preview_response).unwrap();
+    assert_eq!(serde_json::from_value::<ThreadUndoPreviewResponse>(preview_json).unwrap(), preview_response);
+
+    for code in [
+        mixdog_app_protocol::error::UndoErrorCode::UndoPending,
+        mixdog_app_protocol::error::UndoErrorCode::UndoNotPending,
+        mixdog_app_protocol::error::UndoErrorCode::UndoAlreadyCut,
+        mixdog_app_protocol::error::UndoErrorCode::UndoCancelled,
+    ] {
+        let val = serde_json::to_value(code).unwrap();
+        assert_eq!(val.as_str(), Some(code.as_str()));
+        assert_eq!(serde_json::from_value::<mixdog_app_protocol::error::UndoErrorCode>(val).unwrap(), code);
+    }
+
+    for outcome in [
+        UndoOutcome::Committed,
+        UndoOutcome::Abandoned { reason: UndoAbandonReason::InterruptedBeforeApply, detail: None, paths: Vec::new(), refusals: Vec::new() },
+        UndoOutcome::Abandoned {
+            reason: UndoAbandonReason::UserAbandoned,
+            detail: Some("kept newer user edits".into()),
+            paths: vec!["edited.rs".into()],
+            refusals: vec![
+                UndoRefusal { reason: UndoFileReason::ChangedByUser, paths: vec!["edited.rs".into()], detail: Some("changed on disk".into()) },
+                UndoRefusal { reason: UndoFileReason::PatchMismatch, paths: vec!["bad.rs".into()], detail: Some("malformed patch".into()) },
+                UndoRefusal { reason: UndoFileReason::RootUnavailable, paths: Vec::new(), detail: Some("root missing".into()) },
+                UndoRefusal { reason: UndoFileReason::UnsupportedFilesystem, paths: Vec::new(), detail: Some("network share".into()) },
+                UndoRefusal { reason: UndoFileReason::ReviewStateUnknown, paths: vec!["unk.rs".into()], detail: Some("unknown state".into()) },
+            ],
+        },
+        UndoOutcome::Abandoned {
+            reason: UndoAbandonReason::UnsupportedFilesystem,
+            detail: Some("network share".into()),
+            paths: Vec::new(),
+            refusals: vec![UndoRefusal { reason: UndoFileReason::UnsupportedFilesystem, paths: Vec::new(), detail: Some("network share".into()) }],
+        },
+        UndoOutcome::NeedsAttention {
+            reason: UndoAttentionReason::UnsupportedFilesystem,
+            paths: Vec::new(),
+            refusals: vec![UndoRefusal { reason: UndoFileReason::UnsupportedFilesystem, paths: Vec::new(), detail: Some("overlayfs".into()) }],
+            job_ids: Vec::new(),
+            jobs: Vec::new(),
+            detail: Some("overlayfs".into()),
+        },
+        UndoOutcome::NeedsAttention {
+            reason: UndoAttentionReason::BackgroundWorkNotStopped,
+            paths: vec!["c.rs".into()],
+            refusals: vec![UndoRefusal {
+                reason: UndoFileReason::UnsafeReplacement,
+                paths: vec!["c.rs".into()],
+                detail: Some("atomic rename unsupported".into()),
+            }],
+            job_ids: vec!["job-1".into()],
+            jobs: vec![UndoAttentionJob { id: "job-1".into(), label: "cargo check".into(), kind: Some(UndoWorkKind::ShellJob) }],
+            detail: Some("locked".into()),
+        },
+        UndoOutcome::ScopeChanged,
+    ] {
+        let is_committed = matches!(outcome, UndoOutcome::Committed);
+        let receipt = ThreadUndoResponse {
+            outcome,
+            removed_turns: u32::from(is_committed),
+            removed_messages: if is_committed { 2 } else { 0 },
+            reverted_files: if is_committed { 3 } else { 0 },
+            cut_position: is_committed.then(|| UndoCutPosition { after_item_id: Some("item-1".into()), after_turn_id: Some("turn-1".into()) }),
+            restored_prompt: is_committed.then(|| UndoPromptOffer {
+                op_id: "op-1".into(),
+                device: "desktop".into(),
+                text: "retry this".into(),
+                pasted_texts: Default::default(),
+                pasted_images: Default::default(),
+                attachments: Vec::new(),
+                notice: None,
+            }),
+            unreverted_paths: if is_committed { vec!["left.rs".into()] } else { Vec::new() },
+            unreverted_refusals: if is_committed {
+                vec![UndoRefusal { reason: UndoFileReason::ChangedByUser, paths: vec!["left.rs".into()], detail: Some("changed on disk".into()) }]
+            } else {
+                Vec::new()
+            },
+            files_state_unknown: is_committed,
+            not_covered_scopes: if is_committed {
+                vec![UndoNotCoveredScope { scope: UndoNotCoveredScopeKind::CommandChanges, reason: UndoNotCoveredReason::SharedFolder }]
+            } else {
+                Vec::new()
+            },
+            forced_files: if is_committed {
+                vec![mixdog_app_protocol::v2::thread::UndoForcedFile { path: "hand.rs".into(), checkpoints: vec!["cp-1".into(), "cp-2".into()] }]
+            } else {
+                Vec::new()
+            },
+        };
+        let encoded = serde_json::to_value(&receipt).unwrap();
+        assert_eq!(serde_json::from_value::<ThreadUndoResponse>(encoded).unwrap(), receipt);
+    }
+
+    // Legacy committed response without `unrevertedPaths`, `unrevertedRefusals`, or `filesStateUnknown` decodes cleanly.
+    let legacy_committed = json!({
+        "outcome": { "kind": "committed" },
+        "removedTurns": 1,
+        "removedMessages": 2,
+        "revertedFiles": 1
+    });
+    let decoded_legacy: ThreadUndoResponse = serde_json::from_value(legacy_committed).unwrap();
+    assert!(decoded_legacy.unreverted_paths.is_empty());
+    assert!(decoded_legacy.unreverted_refusals.is_empty());
+    assert!(!decoded_legacy.files_state_unknown);
+
+    // Per-turn change card refusal/conflict domain error detail carries closed enum cause + optional path.
+    let review_err = mixdog_app_protocol::ErrorData::DomainError {
+        domain: "turnReview".into(),
+        code: Some(mixdog_app_protocol::error::TurnReviewErrorCode::ChangedAfterTurn.as_str().into()),
+        message: Some("undo failed; the worktree was not changed: patch does not apply".into()),
+        detail: Some(Box::new(mixdog_app_protocol::error::DomainErrorDetail::TurnReviewRefused {
+            cause: mixdog_app_protocol::error::TurnReviewErrorCode::ChangedAfterTurn,
+            path: Some("src/app.rs".into()),
+        })),
+    };
+    let encoded_err = serde_json::to_value(&review_err).unwrap();
+    assert_eq!(serde_json::from_value::<mixdog_app_protocol::ErrorData>(encoded_err).unwrap(), review_err);
+
+    // Closed undo ineligibility codes carry distinct enum reason on DomainErrorDetail::UndoIneligible.
+    let ineligible_err = mixdog_app_protocol::ErrorData::DomainError {
+        domain: "session".into(),
+        code: Some(mixdog_app_protocol::error::UndoIneligibleCode::MidTurnSteer.as_str().into()),
+        message: Some("Cannot undo to a mid-turn steer message.".into()),
+        detail: Some(Box::new(mixdog_app_protocol::error::DomainErrorDetail::UndoIneligible {
+            reason: mixdog_app_protocol::error::UndoIneligibleCode::MidTurnSteer,
+        })),
+    };
+    let encoded_ineligible = serde_json::to_value(&ineligible_err).unwrap();
+    assert_eq!(serde_json::from_value::<mixdog_app_protocol::ErrorData>(encoded_ineligible).unwrap(), ineligible_err);
+
+    for phase in
+        [PendingUndoPhase::Stopping, PendingUndoPhase::Prepared, PendingUndoPhase::Installing, PendingUndoPhase::Abandoning, PendingUndoPhase::NeedsAttention]
+    {
+        let pending = PendingUndoState {
+            op_id: "op-1".into(),
+            position: "12".into(),
+            mode: UndoMode::ConversationAndFiles,
+            phase,
+            started_at: Some(1_700_000_000_000),
+            receipt: None,
+        };
+        let note = json!({ "method": "thread/pendingUndo/updated", "params": { "threadId": "t1", "value": pending } });
+        let decoded = serde_json::from_value::<mixdog_app_protocol::ServerNotification>(note.clone()).unwrap();
+        assert_eq!(serde_json::to_value(decoded).unwrap(), note);
+    }
+}
+
 /// §14.1: the generated JSON Schema and TS equal the checked-in goldens.
-/// `MIXDOG_UPDATE_PROTOCOL_GOLDEN=1` rewrites them.
+/// Run `npm run protocol:codegen` from the repo root to rewrite them.
 #[test]
 fn schema_and_typescript_goldens_match() {
     let update = std::env::var_os("MIXDOG_UPDATE_PROTOCOL_GOLDEN").is_some();
@@ -762,5 +1023,5 @@ fn schema_and_typescript_goldens_match() {
             stale.push(path.display().to_string());
         }
     }
-    assert!(stale.is_empty(), "stale golden files (rerun with MIXDOG_UPDATE_PROTOCOL_GOLDEN=1): {stale:?}");
+    assert!(stale.is_empty(), "stale golden files (run `npm run protocol:codegen` from the repo root): {stale:?}");
 }

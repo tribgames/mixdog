@@ -40,6 +40,8 @@ pub trait StageHost {
     fn remove_file(&self, path: &Path) -> impl Future<Output = ()>;
     /// `rm(path, { recursive: true, force: true })`: a folder that cannot be removed is left.
     fn remove_dir_all(&self, path: &Path) -> impl Future<Output = ()>;
+    /// Synchronous best-effort removal used when a call's future is dropped before normal completion.
+    fn remove_dir_all_now(&self, path: &Path);
 
     /// `officeSessionForDocument(target)`.
     fn session_for_document(&self, target: &str) -> Option<SessionHandle>;
@@ -75,17 +77,32 @@ pub trait AuthorHost: StageHost {
     /// `Err` says the script runtime is not available.
     fn run_pptx_script(&self, script: &str, output: &Path, cwd: &Path) -> impl Future<Output = Result<Value, String>>;
     /// `runPptxHtmlAuthoring(html, output, { target, signal, prepare })`; `frame` is a PDF's designed pages (the sheet is the
-    /// canvas).
+    /// canvas). Each `run_*_html` writes the browser's page pictures into `pictures`, the call's own folder ([`author`]).
     fn run_pptx_html(
         &self,
         html: &str,
         output: &Path,
         target: &Path,
+        pictures: &Path,
         signal: Option<&CancellationToken>,
         frame: bool,
     ) -> impl Future<Output = Result<Value, RunError>>;
-    fn run_docx_html(&self, html: &str, output: &Path, target: &Path, signal: Option<&CancellationToken>) -> impl Future<Output = Result<Value, RunError>>;
-    fn run_xlsx_html(&self, html: &str, output: &Path, target: &Path, signal: Option<&CancellationToken>) -> impl Future<Output = Result<Value, RunError>>;
+    fn run_docx_html(
+        &self,
+        html: &str,
+        output: &Path,
+        target: &Path,
+        pictures: &Path,
+        signal: Option<&CancellationToken>,
+    ) -> impl Future<Output = Result<Value, RunError>>;
+    fn run_xlsx_html(
+        &self,
+        html: &str,
+        output: &Path,
+        target: &Path,
+        pictures: &Path,
+        signal: Option<&CancellationToken>,
+    ) -> impl Future<Output = Result<Value, RunError>>;
     /// `printHtmlPdf(html, output, { sourcePath, properties, frame, signal })`.
     fn print_pdf(
         &self,
@@ -106,8 +123,14 @@ pub trait AuthorHost: StageHost {
     /// `receiptForDelivery(receipt, session)`: the receipt as the result carries it, the session's memory of what it last sent
     /// updated.
     fn receipt_for_delivery(&self, handle: &SessionHandle, receipt: &Value) -> Value;
-    /// `writeHtmlComparisons(target, htmlShots, renderedImages)`.
-    fn write_html_comparisons(&self, target: &Path, html_shots: &Value, rendered_images: &[Value]) -> impl Future<Output = Result<Vec<Value>, String>>;
+    /// `writeHtmlComparisons(target, pictures, htmlShots, renderedImages)`.
+    fn write_html_comparisons(
+        &self,
+        target: &Path,
+        pictures: &Path,
+        html_shots: &Value,
+        rendered_images: &[Value],
+    ) -> impl Future<Output = Result<Vec<Value>, String>>;
     /// `measureHtmlDrift(htmlShots, htmlText, renderedImages)`.
     fn measure_html_drift(&self, html_shots: &Value, html_text: &Value, rendered_images: &[Value]) -> impl Future<Output = Result<Value, String>>;
     /// The bytes of a file (a page image).
@@ -210,10 +233,114 @@ impl Route {
     }
 }
 
+struct PictureFolderGuard<'a, H: StageHost> {
+    host: &'a H,
+    path: Option<std::path::PathBuf>,
+}
+
+impl<'a, H: StageHost> PictureFolderGuard<'a, H> {
+    fn new(host: &'a H, path: std::path::PathBuf) -> Self {
+        Self { host, path: Some(path) }
+    }
+
+    fn path(&self) -> &Path {
+        self.path.as_deref().expect("guard holds path until disarmed")
+    }
+
+    fn disarm(&mut self) {
+        self.path = None;
+    }
+}
+
+impl<H: StageHost> Drop for PictureFolderGuard<'_, H> {
+    fn drop(&mut self) {
+        if let Some(path) = self.path.take() {
+            self.host.remove_dir_all_now(&path);
+        }
+    }
+}
+
+/// Replaces any prior compare picture folders held by `handle` with `pictures` so the returned
+/// compare paths stay readable until the session is re-authored, closed, or shut down.
+pub(crate) async fn retain_session_pictures<H: StageHost>(host: &H, handle: &SessionHandle, pictures: &Path) {
+    let previous = {
+        let mut session = lock(handle);
+        let old = std::mem::take(&mut session.authored.picture_dirs);
+        session.authored.picture_dirs.push(pictures.to_path_buf());
+        old
+    };
+    for dir in previous {
+        if dir != pictures {
+            host.remove_dir_all(&dir).await;
+        }
+    }
+}
+
+fn pid_alive_or_unknown(pid: u32) -> bool {
+    if pid == 0 {
+        return true;
+    }
+    #[cfg(unix)]
+    {
+        // SAFETY: signal 0 only probes the process table.
+        let found = unsafe { libc::kill(pid as libc::pid_t, 0) };
+        found == 0 || std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
+    }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::{CloseHandle, ERROR_INVALID_PARAMETER, GetLastError};
+        use windows_sys::Win32::System::Threading::{GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+        const STILL_ACTIVE: u32 = 259;
+        // SAFETY: plain handle calls; handle is closed before returning.
+        unsafe {
+            let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if handle.is_null() {
+                return GetLastError() != ERROR_INVALID_PARAMETER;
+            }
+            let mut code = 0u32;
+            let known = GetExitCodeProcess(handle, &mut code) != 0;
+            CloseHandle(handle);
+            !known || code == STILL_ACTIVE
+        }
+    }
+}
+
+/// Removes leftover `mixdog-author-pictures-<pid>-*` folders in `parent` whose owning process has
+/// exited (crash recovery), while leaving folders owned by live processes untouched.
+pub fn sweep_stale_picture_dirs_in(parent: &Path) {
+    let Ok(entries) = mixdog_fsio::read_dir(&mixdog_fsio::Unlaned, parent) else { return };
+    let current_pid = std::process::id();
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        let Some(rest) = name.strip_prefix(CALL_PICTURES_PREFIX) else { continue };
+        let stale = match rest.split_once('-').and_then(|(pid, _)| pid.parse::<u32>().ok()) {
+            Some(pid) if pid == current_pid => false,
+            Some(pid) => !pid_alive_or_unknown(pid),
+            None => entry
+                .metadata(&mixdog_fsio::Unlaned)
+                .and_then(|meta| meta.modified())
+                .ok()
+                .and_then(|at| at.elapsed().ok())
+                .is_some_and(|age| age > std::time::Duration::from_secs(3600)),
+        };
+        if stale {
+            let _ = mixdog_fsio::remove_dir_all(&mixdog_fsio::Unlaned, &entry.path());
+        }
+    }
+}
+
+/// Runs the crash-recovery sweep on `std::env::temp_dir()` once per process.
+pub(crate) fn sweep_stale_picture_dirs_once() {
+    static SWEPT: std::sync::Once = std::sync::Once::new();
+    SWEPT.call_once(|| sweep_stale_picture_dirs_in(&std::env::temp_dir()));
+}
+
 /// The `author` action (`authorAction` of `core/office-sessionless-actions.mjs`): the write receipts of the document and the
 /// sidecars kept beside it, then the route its extension names. Answers Node's result object; its `_images` are what the tool
 /// layer attaches to the answer.
 pub async fn author<H: AuthorHost>(host: &H, args: &Value, call: &AuthorCall<'_>) -> Result<Value, AuthorError> {
+    sweep_stale_picture_dirs_once();
     let route = Route::of(args);
     // The authored document and the sidecars kept beside it; per-page images report themselves.
     for name in ["path", "output"] {
@@ -226,12 +353,33 @@ pub async fn author<H: AuthorHost>(host: &H, args: &Value, call: &AuthorCall<'_>
             host.note_write(Path::new(&path));
         }
     }
-    match route {
-        Route::Pdf => pdf::author_pdf(host, args, call).await,
-        Route::HtmlDocument => html_document::author_html_document(host, args, call).await,
-        Route::Pptx => pptx::author_pptx(host, args, call).await,
+    // The browser's page pictures and comparison sheets go to a PID-tagged temp folder, never the
+    // document's. When the authored result returns compare images for the review step, ownership
+    // transfers to the open session (removed on re-author, close, or shutdown; swept on next start
+    // after a crash). Every other exit or dropped future removes the folder immediately.
+    let prefix = format!("{CALL_PICTURES_PREFIX}{}-", std::process::id());
+    let pictures = host.make_directory(&std::env::temp_dir(), &prefix).await?;
+    let mut pictures_guard = PictureFolderGuard::new(host, pictures);
+    let outcome = match route {
+        Route::Pdf => pdf::author_pdf(host, args, call, pictures_guard.path()).await,
+        Route::HtmlDocument => html_document::author_html_document(host, args, call, pictures_guard.path()).await,
+        Route::Pptx => pptx::author_pptx(host, args, call, pictures_guard.path()).await,
+    };
+    let retained_by_session = outcome
+        .as_ref()
+        .ok()
+        .and_then(|value| value.get("output").and_then(Value::as_str))
+        .and_then(|target| host.session_for_document(target))
+        .is_some_and(|session| lock(&session).authored.picture_dirs.iter().any(|dir| dir == pictures_guard.path()));
+    if !retained_by_session {
+        host.remove_dir_all(pictures_guard.path()).await;
     }
+    pictures_guard.disarm();
+    outcome
 }
+
+/// The prefix of the temporary folder an `author` call keeps its page pictures in.
+const CALL_PICTURES_PREFIX: &str = "mixdog-author-pictures-";
 
 #[cfg(test)]
 mod tests {

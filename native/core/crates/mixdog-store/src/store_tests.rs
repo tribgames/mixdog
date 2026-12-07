@@ -1322,6 +1322,7 @@ fn every_interactive_query_is_index_backed() {
     }
     check("page", crate::sqlite::PAGE_SQL, false);
     check("page after", crate::sqlite::PAGE_AFTER_SQL, false);
+    check("user candidates after", crate::sqlite::USER_CANDIDATES_AFTER_SQL, false);
     check("boundaries", crate::sqlite::BOUNDARIES_SQL, false);
     check("boundaries newest first", crate::sqlite::BOUNDARIES_NEWEST_SQL, false);
     check("boundary named", crate::sqlite::BOUNDARY_NAMED_SQL, false);

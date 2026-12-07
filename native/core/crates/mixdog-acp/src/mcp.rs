@@ -303,53 +303,14 @@ pub async fn rendered(
     json!({ "content": content(handed, tool_name, images, attachments, artifacts).await, "isError": handed.failed })
 }
 
-/// Formats mid-turn user messages and task notifications into MCP content blocks so the running ACP agent
-/// receives them on its next model step, resolving `AttachmentRef` images, files, and offloaded long pastes
-/// through the same path as `runs::prompt_blocks` while capping inline paste expansion at `max_inline_text_bytes`.
-pub(crate) async fn steer_blocks(
-    steers: &[crate::surface::SteerDelivery],
-    capabilities: (bool, bool),
-    attachments: &dyn crate::runs::Attachments,
-    max_inline_text_bytes: Option<usize>,
-) -> (Vec<Value>, crate::runs::LeftOut, Vec<String>) {
-    let mut blocks = Vec::new();
-    let mut left_out = crate::runs::LeftOut::default();
-    let mut attached = Vec::new();
-    for steer in steers {
-        match &steer.content {
-            Content::Text(text) => {
-                let text = if steer.task_notification { text.to_string() } else { format!("[User message received while you were working]\n{text}") };
-                blocks.push(json!({ "type": "text", "text": text }));
-            }
-            Content::Parts(parts) => {
-                if !steer.task_notification {
-                    blocks.push(json!({ "type": "text", "text": "[User message received while you were working]" }));
-                }
-                let row = json!({ "content": parts.iter().map(mixdog_agent::message_row::part_row).collect::<Vec<_>>() });
-                let (mut resolved, left, mut paths) = match max_inline_text_bytes.filter(|b| *b > 0) {
-                    Some(limit) => crate::runs::prompt_blocks_with_text_limit(&row, capabilities, attachments, limit).await,
-                    None => crate::runs::prompt_blocks(&row, capabilities, attachments).await,
-                };
-                blocks.append(&mut resolved);
-                attached.append(&mut paths);
-                if left.images > 0 {
-                    blocks.push(json!({
-                        "type": "text",
-                        "text": format!("[{} image(s) of this message were not passed to the agent]", left.images),
-                    }));
-                    left_out.images += left.images;
-                }
-                for file in left.files {
-                    blocks.push(json!({
-                        "type": "text",
-                        "text": format!("[Attached file \"{file}\" was not passed to the agent]"),
-                    }));
-                    left_out.files.push(file);
-                }
-            }
-        }
+/// Formats the stable delivery identifier header carried on agent-facing prompt blocks so an at-least-once
+/// redelivery after a crash or recoverable journal failure is visible and harmless to the agent.
+pub(crate) fn delivery_tag(queued_ids: &[mixdog_core_api::ids::QueuedId]) -> Option<String> {
+    if queued_ids.is_empty() {
+        return None;
     }
-    (blocks, left_out, attached)
+    let ids = queued_ids.iter().map(|id| id.as_str()).collect::<Vec<_>>().join(",");
+    Some(format!("[delivery: {ids} — ignore if already received]"))
 }
 
 fn blocks_text(blocks: &[Value]) -> String {
@@ -387,7 +348,7 @@ pub async fn kept_result(
 pub fn kept(tool: &str, task: &str) -> String {
     format!(
         "background task\ntask_id: {task}\ntool: {tool}\nstatus: running\nThis call has not ended within the time the agent waits for a Mixdog \
-call: Mixdog goes on with it and keeps its result, which is delivered to you automatically when it ends. Do not make the call again. To \
+call: Mixdog goes on with it and keeps its result, which is delivered to you automatically when it ends. Do not make the call again, and do not cancel it for taking long: it may be waiting on the user (an approval, an answer). To \
 read the result sooner, use the Mixdog tool `task` with action `wait` and task_id `{task}`, only if no other work remains."
     )
 }
@@ -560,6 +521,27 @@ fn format_file_resource_pointer(uri: &str, text_len: usize, max_bytes: usize) ->
     utf8_floor(&full, max_bytes).to_owned()
 }
 
+fn offload_preview(text: &str, preview_budget: usize) -> Option<String> {
+    if preview_budget < 64 {
+        return None;
+    }
+    let head_budget = (preview_budget * 3) / 5;
+    let tail_budget = preview_budget - head_budget;
+    let mut head = utf8_floor(text, head_budget);
+    if let Some(cut) = head.rfind('\n')
+        && cut > (head_budget * 3) / 5
+    {
+        head = &head[..cut];
+    }
+    let mut tail = utf8_tail(text, tail_budget);
+    if let Some(cut) = tail.find('\n')
+        && cut < (tail_budget * 2) / 5
+    {
+        tail = &tail[cut + 1..];
+    }
+    Some(format!("{head}\n... [preview middle omitted] ...\n{tail}"))
+}
+
 fn format_acp_offload_pointer(artifact: &Artifact, label: &str, text: &str, max_bytes: usize) -> String {
     let size_kb = text.len().div_ceil(1024).max(1);
     let max_kb = (max_bytes / 1024).max(1);
@@ -570,22 +552,7 @@ fn format_acp_offload_pointer(artifact: &Artifact, label: &str, text: &str, max_
     );
     let sep_overhead = 64usize;
     let preview_budget = 512usize.min(max_bytes.saturating_sub(header.len() + footer.len() + sep_overhead));
-    if preview_budget >= 64 {
-        let head_budget = (preview_budget * 3) / 5;
-        let tail_budget = preview_budget - head_budget;
-        let mut head = utf8_floor(text, head_budget);
-        if let Some(cut) = head.rfind('\n')
-            && cut > (head_budget * 3) / 5
-        {
-            head = &head[..cut];
-        }
-        let mut tail = utf8_tail(text, tail_budget);
-        if let Some(cut) = tail.find('\n')
-            && cut < (tail_budget * 2) / 5
-        {
-            tail = &tail[cut + 1..];
-        }
-        let preview = format!("{head}\n... [preview middle omitted] ...\n{tail}");
+    if let Some(preview) = offload_preview(text, preview_budget) {
         let combined = format!("{header}\n\n{preview}\n{footer}");
         if combined.len() <= max_bytes {
             return combined;
@@ -763,68 +730,278 @@ fn truncate_blocks_range(blocks: &mut Vec<Value>, start: usize, end: usize, budg
 }
 
 /// Ensures the total inline text across `blocks` never exceeds `max_bytes` so the ACP server never silently truncates
-/// text (or trailing mid-turn user messages). Tool blocks (`0..protected_from`) are offloaded/trimmed before protected
-/// trailing blocks (`protected_from..`, e.g. mid-turn steers and advisories). Any result already within `max_bytes`
-/// (such as a page read back via `read` with `offset`/`limit`) passes untouched.
-async fn enforce_inline_text_budget(blocks: &mut Vec<Value>, tool_name: &str, protected_from: usize, max_bytes: usize, store: Option<&dyn ArtifactStore>) {
-    if total_inline_text_bytes(blocks) <= max_bytes {
-        return;
-    }
-    let mut protected_from = protected_from.min(blocks.len());
-
-    // Stage 1: offload individual large blocks (tool output first, then protected steers).
-    offload_large_blocks_in_range(blocks, 0..protected_from, tool_name, max_bytes, store).await;
+/// tool output. Any result already within `max_bytes` (such as a page read back via `read` with `offset`/`limit`)
+/// passes untouched.
+async fn enforce_inline_text_budget(blocks: &mut Vec<Value>, tool_name: &str, max_bytes: usize, store: Option<&dyn ArtifactStore>) {
     if total_inline_text_bytes(blocks) <= max_bytes {
         return;
     }
     let len = blocks.len();
-    offload_large_blocks_in_range(blocks, protected_from..len, "user-message", max_bytes, store).await;
+    offload_large_blocks_in_range(blocks, 0..len, tool_name, max_bytes, store).await;
     if total_inline_text_bytes(blocks) <= max_bytes {
         return;
     }
-
-    // Stage 2: consolidate many small blocks (< MIN_OFFLOADABLE_TEXT_BYTES each) into one artifact file.
     if let Some(store) = store {
-        protected_from = consolidate_text_range_to_artifact(blocks, 0, protected_from, tool_name, max_bytes, store).await;
-        if total_inline_text_bytes(blocks) <= max_bytes {
-            return;
-        }
         let len = blocks.len();
-        let _ = consolidate_text_range_to_artifact(blocks, protected_from, len, "user-message", max_bytes, store).await;
+        let _ = consolidate_text_range_to_artifact(blocks, 0, len, tool_name, max_bytes, store).await;
         if total_inline_text_bytes(blocks) <= max_bytes {
             return;
         }
     }
+    let len = blocks.len();
+    let _ = truncate_blocks_range(blocks, 0, len, max_bytes, tool_name, max_bytes);
+}
 
-    // Stage 3: guaranteed hard cap with an explicit truncation notice when no store is available or persist failed.
-    let tool_bytes = total_inline_text_bytes(&blocks[..protected_from]);
-    let steer_bytes = total_inline_text_bytes(&blocks[protected_from..]);
-    let cross_sep = usize::from(tool_bytes > 0 && steer_bytes > 0);
-    if tool_bytes > 0 {
-        let available_for_tool = max_bytes.saturating_sub(steer_bytes).saturating_sub(cross_sep);
-        let tool_budget = if available_for_tool < 256 && max_bytes >= 512 { 256 } else { available_for_tool };
-        protected_from = truncate_blocks_range(blocks, 0, protected_from, tool_budget, tool_name, max_bytes);
+fn fit_text_to_token_budget(text: &str, allow_tokens: u64, max_bytes: Option<usize>) -> String {
+    let within =
+        |candidate: &str| mixdog_js::token_estimate::estimate_tokens(candidate) <= allow_tokens && max_bytes.is_none_or(|limit| candidate.len() <= limit);
+    if within(text) {
+        return text.to_owned();
     }
-    if total_inline_text_bytes(blocks) > max_bytes {
-        let tool_bytes_after = total_inline_text_bytes(&blocks[..protected_from]);
-        let cross_sep = usize::from(tool_bytes_after > 0);
-        let steer_budget = max_bytes.saturating_sub(tool_bytes_after).saturating_sub(cross_sep);
-        let len = blocks.len();
-        let _ = truncate_blocks_range(blocks, protected_from, len, steer_budget, "user-message", max_bytes);
+    if allow_tokens == 0 || max_bytes == Some(0) {
+        return String::new();
+    }
+    let hi_bound = max_bytes.map_or(text.len(), |limit| text.len().min(limit));
+    let mut lo = 0usize;
+    let mut hi = hi_bound;
+    let mut best = 0usize;
+    while lo <= hi {
+        let mid = lo + (hi - lo) / 2;
+        let prefix = utf8_floor(text, mid);
+        if within(prefix) {
+            best = prefix.len();
+            if mid == hi_bound {
+                break;
+            }
+            lo = mid + 1;
+        } else {
+            if mid == 0 {
+                break;
+            }
+            hi = mid - 1;
+        }
+    }
+    text[..best].to_owned()
+}
+
+fn format_file_resource_token_pointer(uri: &str, text_len: usize, allow_tokens: u64, batch_tokens: u64, max_bytes: Option<usize>) -> String {
+    let size_kb = text_len.div_ceil(1024).max(1);
+    let full = format!(
+        "{OFFLOAD_PREFIX} attachment → {uri} ({size_kb} KB)]\n[full text is at {uri}; inline batch budget is {batch_tokens} tokens ({allow_tokens} tokens available for this call). Read smaller ranges with `read` using `offset` and `limit`, or search it with `grep`.]"
+    );
+    match max_bytes {
+        Some(limit) => utf8_floor(&full, limit).to_owned(),
+        None => full,
     }
 }
 
-/// Applies [`enforce_inline_text_budget`] to a finished MCP `tools/call` reply right before delivery (after any
-/// mid-turn user steers have been appended to `answer["content"]`).
-pub(crate) async fn enforce_answer_text_budget(
+fn truncate_blocks_to_token_budget(blocks: &mut Vec<Value>, allow_tokens: u64, batch_tokens: u64, label: &str, max_bytes: Option<usize>) {
+    let mut parts = Vec::new();
+    let mut first_slot = None;
+    for (offset, block) in blocks.iter().enumerate() {
+        if let Some(text) = block_inline_text(block) {
+            first_slot.get_or_insert(offset);
+            if let Some(uri) = resource_file_uri(block) {
+                parts.push(format!("[file: {uri}]\n{text}"));
+            } else {
+                parts.push(text.to_owned());
+            }
+        }
+    }
+    let Some(first_slot) = first_slot else { return };
+    let full_text = parts.join("\n");
+    let make_suffix = |omitted: usize| {
+        format!(
+            "\n\n[truncated: {omitted} bytes of `{label}` output omitted — exceeded inline batch budget ({batch_tokens} tokens, {allow_tokens} available) and could not be saved to an artifact file; re-run with a narrower range]"
+        )
+    };
+    let fits =
+        |candidate: &str| mixdog_js::token_estimate::estimate_tokens(candidate) <= allow_tokens && max_bytes.is_none_or(|limit| candidate.len() <= limit);
+    let empty_with_suffix = make_suffix(full_text.len());
+    let truncated_text = if fits(&empty_with_suffix) {
+        let hi_bound = max_bytes.map_or(full_text.len(), |limit| full_text.len().min(limit));
+        let mut lo = 0usize;
+        let mut hi = hi_bound;
+        let mut best = empty_with_suffix;
+        while lo <= hi {
+            let mid = lo + (hi - lo) / 2;
+            let prefix = utf8_floor(&full_text, mid);
+            let candidate = format!("{prefix}{}", make_suffix(full_text.len().saturating_sub(prefix.len())));
+            if fits(&candidate) {
+                best = candidate;
+                if mid == hi_bound {
+                    break;
+                }
+                lo = mid + 1;
+            } else {
+                if mid == 0 {
+                    break;
+                }
+                hi = mid - 1;
+            }
+        }
+        best
+    } else {
+        let short = format!("[truncated: `{label}` output exceeded {batch_tokens}-token batch budget and could not be saved; use narrower calls]");
+        fit_text_to_token_budget(&short, allow_tokens, max_bytes)
+    };
+
+    let mut replacement = Vec::with_capacity(blocks.len());
+    let mut inserted = false;
+    for (offset, block) in blocks.iter().enumerate() {
+        if block_inline_text(block).is_some() {
+            if offset == first_slot && !inserted {
+                if !truncated_text.is_empty() {
+                    replacement.push(json!({ "type": "text", "text": truncated_text }));
+                }
+                inserted = true;
+            }
+        } else {
+            replacement.push(block.clone());
+        }
+    }
+    *blocks = replacement;
+}
+
+fn format_acp_token_offload_pointer(artifact: &Artifact, label: &str, text: &str, allow_tokens: u64, batch_tokens: u64, max_bytes: Option<usize>) -> String {
+    let size_kb = text.len().div_ceil(1024).max(1);
+    let path = &artifact.display_path;
+    let header = format!("{OFFLOAD_PREFIX} {label} → {path} ({size_kb} KB, {} lines)]", artifact.lines);
+    let footer = format!(
+        "[full output saved at {path}; inline batch budget is {batch_tokens} tokens ({allow_tokens} tokens available for this call). Read smaller ranges with `read` using `offset` and `limit`, or search it with `grep`.]"
+    );
+    let compact = format!("{header}\n{footer}");
+    let preview_budget = 512usize.min(max_bytes.map_or(512, |limit| limit.saturating_sub(compact.len() + 64)));
+    if let Some(preview) = offload_preview(text, preview_budget) {
+        let combined = format!("{header}\n\n{preview}\n{footer}");
+        if mixdog_js::token_estimate::estimate_tokens(&combined) <= allow_tokens && max_bytes.is_none_or(|limit| combined.len() <= limit) {
+            return combined;
+        }
+    }
+    match max_bytes {
+        Some(limit) => utf8_floor(&compact, limit).to_owned(),
+        None => compact,
+    }
+}
+
+/// Shared inline token budget for one ACP tool-call batch, derived directly from the agent's effective context window.
+pub(crate) fn batch_inline_token_budget(effective_window: u64) -> u64 {
+    mixdog_agent::compact::execution_tail::tool_history_budget(effective_window)
+}
+
+/// Estimated tokens across all inline text blocks of an MCP answer.
+pub(crate) fn blocks_inline_tokens(blocks: &[Value]) -> u64 {
+    blocks.iter().filter_map(block_inline_text).map(mixdog_js::token_estimate::estimate_tokens).sum()
+}
+
+/// Enforces the window-derived shared batch token budget (and any per-reply transport byte ceiling) on a finished MCP
+/// `tools/call` reply right before delivery, offloading oversized text to `store` when available.
+pub(crate) async fn enforce_answer_token_budget(
     answer: &mut Value,
     tool_name: &str,
-    protected_from: usize,
-    max_bytes: usize,
+    allow_tokens: u64,
+    batch_tokens: u64,
+    max_bytes: Option<usize>,
     store: Option<&dyn ArtifactStore>,
 ) {
+    let Some(blocks) = answer.get_mut("content").and_then(Value::as_array_mut) else {
+        return;
+    };
+    if blocks_inline_tokens(blocks) > allow_tokens {
+        let mut candidates: Vec<(usize, u64)> = blocks
+            .iter()
+            .enumerate()
+            .filter_map(|(i, block)| {
+                let text = block_inline_text(block)?;
+                (!text.starts_with(OFFLOAD_PREFIX)).then(|| (i, mixdog_js::token_estimate::estimate_tokens(text)))
+            })
+            .collect();
+        candidates.sort_by_key(|&(_, tokens)| std::cmp::Reverse(tokens));
+        for (index, old_tokens) in candidates {
+            if blocks_inline_tokens(blocks) <= allow_tokens {
+                break;
+            }
+            if let Some(uri) = resource_file_uri(&blocks[index]).map(str::to_owned) {
+                let text_len = block_inline_text(&blocks[index]).map_or(0, str::len);
+                let pointer = format_file_resource_token_pointer(&uri, text_len, allow_tokens, batch_tokens, max_bytes);
+                if mixdog_js::token_estimate::estimate_tokens(&pointer) < old_tokens {
+                    blocks[index] = json!({ "type": "text", "text": pointer });
+                }
+                continue;
+            }
+            let Some(store) = store else { continue };
+            let Some(text) = block_inline_text(&blocks[index]).map(str::to_owned) else { continue };
+            if let Some(artifact) = store.persist(&text).await {
+                let pointer = format_acp_token_offload_pointer(&artifact, tool_name, &text, allow_tokens, batch_tokens, max_bytes);
+                if mixdog_js::token_estimate::estimate_tokens(&pointer) < old_tokens {
+                    blocks[index] = json!({ "type": "text", "text": pointer });
+                }
+            }
+        }
+        if blocks_inline_tokens(blocks) > allow_tokens
+            && let Some(store) = store
+        {
+            let mut parts = Vec::new();
+            let mut first_slot = None;
+            let mut text_block_count = 0usize;
+            let mut has_non_offloaded = false;
+            let mut old_tokens = 0u64;
+            for (offset, block) in blocks.iter().enumerate() {
+                if let Some(text) = block_inline_text(block) {
+                    first_slot.get_or_insert(offset);
+                    text_block_count += 1;
+                    old_tokens = old_tokens.saturating_add(mixdog_js::token_estimate::estimate_tokens(text));
+                    if !text.starts_with(OFFLOAD_PREFIX) {
+                        has_non_offloaded = true;
+                    }
+                    if let Some(uri) = resource_file_uri(block) {
+                        parts.push(format!("[file: {uri}]\n{text}"));
+                    } else {
+                        parts.push(text.to_owned());
+                    }
+                }
+            }
+            if let Some(first_slot) = first_slot
+                && (has_non_offloaded || text_block_count > 1)
+            {
+                let combined = parts.join("\n");
+                let persisted = store.persist(&combined).await;
+                if persisted.is_none() {
+                    truncate_blocks_to_token_budget(blocks, allow_tokens, batch_tokens, tool_name, max_bytes.filter(|b| *b > 0));
+                }
+                if let Some(artifact) = persisted {
+                    let pointer = format_acp_token_offload_pointer(&artifact, tool_name, &combined, allow_tokens, batch_tokens, max_bytes);
+                    if mixdog_js::token_estimate::estimate_tokens(&pointer) < old_tokens {
+                        let mut replacement = Vec::with_capacity(blocks.len());
+                        let mut inserted = false;
+                        for (offset, block) in blocks.iter().enumerate() {
+                            if block_inline_text(block).is_some() {
+                                if offset == first_slot && !inserted {
+                                    replacement.push(json!({ "type": "text", "text": pointer }));
+                                    inserted = true;
+                                }
+                            } else {
+                                replacement.push(block.clone());
+                            }
+                        }
+                        *blocks = replacement;
+                    }
+                }
+            }
+        }
+        if blocks_inline_tokens(blocks) > allow_tokens && store.is_none() {
+            truncate_blocks_to_token_budget(blocks, allow_tokens, batch_tokens, tool_name, max_bytes.filter(|b| *b > 0));
+        }
+    }
+    if let Some(max_bytes) = max_bytes.filter(|b| *b > 0) {
+        enforce_inline_text_budget(blocks, tool_name, max_bytes, store).await;
+    }
+}
+
+/// Applies [`enforce_inline_text_budget`] to a finished MCP `tools/call` reply right before delivery.
+pub(crate) async fn enforce_answer_text_budget(answer: &mut Value, tool_name: &str, max_bytes: usize, store: Option<&dyn ArtifactStore>) {
     if let Some(blocks) = answer.get_mut("content").and_then(Value::as_array_mut) {
-        enforce_inline_text_budget(blocks, tool_name, protected_from, max_bytes, store).await;
+        enforce_inline_text_budget(blocks, tool_name, max_bytes, store).await;
     }
 }
 
@@ -867,8 +1044,7 @@ async fn content(
     }
     content.extend(handed.follow_ups.iter().map(|text| json!({ "type": "text", "text": text })));
     if let Some(max_bytes) = images.max_inline_text_bytes.filter(|b| *b > 0) {
-        let len = content.len();
-        enforce_inline_text_budget(&mut content, tool_name, len, max_bytes, artifacts).await;
+        enforce_inline_text_budget(&mut content, tool_name, max_bytes, artifacts).await;
     }
     content
 }
@@ -951,6 +1127,7 @@ impl ToolServer {
         drop(mixdog_rt::spawn("acp.mcp", TaskClass::Work, async move {
             loop {
                 let stream = tokio::select! {
+                    biased;
                     () = stopped.cancelled() => return,
                     accepted = listener.accept() => match accepted {
                         Ok((stream, _)) => stream,
@@ -965,6 +1142,7 @@ impl ToolServer {
                     });
                     let connection = hyper::server::conn::http1::Builder::new().serve_connection(TokioIo::new(stream), service);
                     tokio::select! {
+                        biased;
                         () = stopped.cancelled() => {}
                         _ = connection => {}
                     }
@@ -1050,8 +1228,7 @@ impl Served {
                     }
                 }
                 ordered.sort_by_key(|(index, _)| *index);
-                let answers: Vec<Value> = ordered.into_iter().map(|(_, answer)| answer).collect();
-                if answers.is_empty() { plain(StatusCode::ACCEPTED) } else { answered(Value::Array(answers)) }
+                if ordered.is_empty() { plain(StatusCode::ACCEPTED) } else { answered(Value::Array(ordered.into_iter().map(|(_, answer)| answer).collect())) }
             }
             message => match self.message(&message).await {
                 Some(answer) => answered(answer),
@@ -1105,16 +1282,20 @@ impl Served {
                 let (answer, answered) = oneshot::channel();
                 // A session whose agent is gone answers nobody; the call's sender then drops.
                 let _ = self.asks.send(ToolAsk { name, arguments, received: tokio::time::Instant::now(), answer });
-                Ok(answered.await.unwrap_or_else(|_| result_text("The session's agent has ended.".to_owned(), true)))
+                match answered.await {
+                    Ok(value) => Ok(value),
+                    Err(_) => Ok(result_text("The session's agent has ended.".to_owned(), true)),
+                }
             }
             other => {
                 return Some(json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32601, "message": format!("{other} is not offered by this server") } }));
             }
         };
-        Some(match result {
+        let reply = match result {
             Ok(result) => json!({ "jsonrpc": "2.0", "id": id, "result": result }),
             Err(message) => json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32603, "message": message } }),
-        })
+        };
+        Some(reply)
     }
 }
 
@@ -1542,22 +1723,6 @@ mod tests {
         }
     }
 
-    struct StoredAttachments {
-        bytes: std::collections::HashMap<String, Vec<u8>>,
-        paths: std::collections::HashMap<String, String>,
-    }
-
-    #[async_trait]
-    impl crate::runs::Attachments for StoredAttachments {
-        async fn bytes(&self, reference: &str) -> Option<Vec<u8>> {
-            self.bytes.get(reference).cloned()
-        }
-
-        fn path(&self, reference: &str) -> Option<String> {
-            self.paths.get(reference).cloned()
-        }
-    }
-
     #[tokio::test]
     async fn large_inline_text_result_is_offloaded_to_artifact_file_below_agent_truncation_limit() {
         let store = MemoryArtifactStore(Mutex::default());
@@ -1638,52 +1803,5 @@ mod tests {
             let text = blocks[0]["text"].as_str().expect("truncated text");
             assert!(text.contains("[truncated:") && text.contains("could not be saved"), "must tell agent text was cut: {text}");
         }
-    }
-
-    #[tokio::test]
-    async fn delivered_answer_with_steers_and_offloaded_paste_stays_within_inline_limit() {
-        let limit = 44 * 1024;
-        let store = MemoryArtifactStore(Mutex::default());
-
-        // 1. A 35 KiB tool result + 15 KiB mid-turn user message totals 50 KiB: tool output offloads first so the user's message survives intact.
-        let tool_text = "T".repeat(35 * 1024);
-        let user_msg = format!("[User message received while you were working]\n{}", "U".repeat(15 * 1024));
-        let mut answer = json!({
-            "content": [
-                { "type": "text", "text": tool_text },
-                { "type": "text", "text": user_msg },
-            ],
-            "isError": false,
-        });
-        enforce_answer_text_budget(&mut answer, "read", 1, limit, Some(&store)).await;
-        let blocks = answer["content"].as_array().expect("content array");
-        assert!(total_inline_text_bytes(blocks) <= limit, "combined answer must fit under 44 KiB: {}", total_inline_text_bytes(blocks));
-        assert!(blocks[0]["text"].as_str().is_some_and(|t| t.starts_with(OFFLOAD_PREFIX)), "tool block should offload first: {:?}", blocks[0]);
-        assert_eq!(blocks[1]["text"].as_str(), Some(user_msg.as_str()), "mid-turn user message must survive intact");
-
-        // 2. An offloaded 80 KiB user paste in `steer_blocks` must not expand inline past `max_inline_text_bytes`.
-        let paste_ref = "f".repeat(64);
-        let paste_path = "C:/tmp/blobs/paste.txt".to_owned();
-        let attachments = StoredAttachments {
-            bytes: std::iter::once((paste_ref.clone(), vec![b'P'; 80 * 1024])).collect(),
-            paths: std::iter::once((paste_ref.clone(), paste_path.clone())).collect(),
-        };
-        let steer = crate::surface::SteerDelivery {
-            queued_ids: vec!["q1".into()],
-            content: Content::Parts(vec![ContentPart::File {
-                source: BinarySource::AttachmentRef(paste_ref),
-                mime_type: "text/plain".into(),
-                filename: Some("paste.txt".into()),
-                text: Some(mixdog_core_api::domain::provider::TextAttachment { kind: Some("paste".into()) }),
-            }]),
-            task_notification: false,
-        };
-        let (steer_out, _, attached) = steer_blocks(&[steer], (true, true), &attachments, Some(limit)).await;
-        assert!(total_inline_text_bytes(&steer_out) <= limit, "steer paste must not expand over 44 KiB: {}", total_inline_text_bytes(&steer_out));
-        assert!(
-            steer_out.iter().any(|b| b["type"] == "resource_link" && b["name"] == "paste.txt"),
-            "stored oversized paste should remain a resource_link: {steer_out:?}"
-        );
-        assert_eq!(attached, vec![paste_path]);
     }
 }

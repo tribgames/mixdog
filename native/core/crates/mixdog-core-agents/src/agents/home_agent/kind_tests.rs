@@ -34,8 +34,8 @@ impl AgentEvidence for Greeted {
     async fn home_greeted(&self, agent_id: &str) -> bool {
         self.0.get(agent_id).copied().unwrap_or(false)
     }
-    async fn home_chatted(&self, _: &str) -> bool {
-        false
+    async fn home_chatted(&self, _: &str) -> Result<bool, String> {
+        Ok(false)
     }
     async fn mixy_owns_routines(&self) -> Result<bool, String> {
         Ok(false)

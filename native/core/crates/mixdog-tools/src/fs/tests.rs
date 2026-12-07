@@ -304,7 +304,7 @@ async fn every_file_tool_refuses_a_share_before_any_stat() {
     let (_dir, root) = small_dir();
     let control = Arc::new(StatControl::record_locator_io());
     let files = Arc::new(StatFails(local_ctx_files(), &[], &[], control.clone()));
-    let ctx = context_seeded(&root, files, vec![("a.txt".to_owned(), b"a\n".to_vec())]).await;
+    let ctx = context_seeded_local(&root, files, vec![("a.txt".to_owned(), b"a\n".to_vec())]);
     control.stats.as_ref().unwrap().lock().unwrap().clear();
     control.reads.as_ref().unwrap().lock().unwrap().clear();
     let share = "//host/share";
@@ -351,7 +351,7 @@ async fn walked_and_joined_entries_are_judged_before_they_are_followed() {
     let (_dir, root) = small_dir();
     let control = Arc::new(StatControl::record_locator_io());
     let files = Arc::new(StatFails(local_ctx_files(), &[], &[], control.clone()));
-    let ctx = context_seeded(&root, files, vec![("a.txt".to_owned(), b"a\n".to_vec()), ("node_modules/x.txt".to_owned(), b"x\n".to_vec())]).await;
+    let ctx = context_seeded_local(&root, files, vec![("a.txt".to_owned(), b"a\n".to_vec()), ("node_modules/x.txt".to_owned(), b"x\n".to_vec())]);
     let (top, hidden) = (root.as_path().join("link"), root.as_path().join("node_modules").join("link"));
     std::os::unix::fs::symlink("//host/share", &top).unwrap();
     std::os::unix::fs::symlink("//host/share", &hidden).unwrap();
@@ -383,7 +383,7 @@ fn an_alternate_stream_below_the_root_is_refused_as_the_whole_spelling_was() {
 #[tokio::test]
 async fn a_blank_grep_scope_is_normalised_before_it_is_admitted() {
     let (_dir, root) = small_dir();
-    let ctx = context_over(&root, local_ctx_files()).await;
+    let ctx = context_over_local(&root, local_ctx_files());
     for blank in ["", "  "] {
         let (error, text) = text_of(GrepTool::new().call(&ctx, serde_json::json!({ "pattern": ".", "path": blank })).await);
         assert!(!error && !text.contains("must not be empty"), "{text}");
@@ -401,7 +401,7 @@ async fn a_files_grep_cut_by_the_byte_cap_stats_each_file_as_one_that_fits_does(
         let control = Arc::new(StatControl::record_locator_io());
         let service = Arc::new(StatFails(local_ctx_files(), &[], &[], control.clone()));
         let seeds = (0..files).map(|i| (format!("folder_named_at_length_{i:03}/file_named_at_length_{i:03}.txt"), b"needle\n".to_vec())).collect();
-        let ctx = context_seeded(&root, service, seeds).await;
+        let ctx = context_seeded_local(&root, service, seeds);
         control.stats.as_ref().unwrap().lock().unwrap().clear();
         let (_, text) = text_of(GrepTool::new().call(&ctx, serde_json::json!({ "pattern": "needle", "mode": "files" })).await);
         let mut counts = std::collections::BTreeMap::<std::path::PathBuf, usize>::new();
@@ -428,7 +428,7 @@ async fn a_write_through_a_link_to_a_share_is_refused_before_any_stat() {
     let (_dir, root) = small_dir();
     let control = Arc::new(StatControl::record_locator_io());
     let files = Arc::new(StatFails(local_ctx_files(), &[], &[], control.clone()));
-    let ctx = context_seeded(&root, files, vec![("a.txt".to_owned(), b"a\n".to_vec())]).await;
+    let ctx = context_seeded_local(&root, files, vec![("a.txt".to_owned(), b"a\n".to_vec())]);
     std::os::unix::fs::symlink("//host/share/x", root.as_path().join("link")).unwrap();
     control.stats.as_ref().unwrap().lock().unwrap().clear();
     let (_, text) = text_of(WriteTool::new().call(&ctx, serde_json::json!({ "file_path": "link", "contents": "x" })).await);
@@ -446,7 +446,7 @@ async fn a_patch_redirect_candidate_through_a_link_to_a_share_is_not_stat_ed() {
     let (_dir, root) = small_dir();
     let control = Arc::new(StatControl::record_locator_io());
     let files = Arc::new(StatFails(local_ctx_files(), &[], &[], control.clone()));
-    let ctx = context_seeded(&root, files, vec![("a.txt".to_owned(), b"a\n".to_vec())]).await;
+    let ctx = context_seeded_local(&root, files, vec![("a.txt".to_owned(), b"a\n".to_vec())]);
     std::os::unix::fs::symlink("//host/share", root.as_path().join("link")).unwrap();
     control.stats.as_ref().unwrap().lock().unwrap().clear();
     let patch = "*** Begin Patch\n*** Update File: gone/link/a.txt\n@@\n-a\n+b\n*** End Patch";
@@ -461,7 +461,7 @@ async fn a_patch_redirect_candidate_through_a_link_to_a_share_is_not_stat_ed() {
 async fn a_project_root_spelled_as_an_extended_length_path_is_not_refused() {
     let (_dir, plain) = small_dir();
     let root = AbsPath::new(format!("\\\\?\\{}", plain.as_path().display())).unwrap();
-    let ctx = context_seeded(&root, local_ctx_files(), vec![("src/a.txt".to_owned(), b"needle\n".to_vec())]).await;
+    let ctx = context_seeded_local(&root, local_ctx_files(), vec![("src/a.txt".to_owned(), b"needle\n".to_vec())]);
     for (name, text) in [
         ("read", text_of(ReadTool::new(None, None).call(&ctx, serde_json::json!({ "file_path": "src/a.txt" })).await).1),
         ("list", text_of(ListTool::new().call(&ctx, serde_json::json!({ "path": "." })).await).1),
@@ -882,13 +882,12 @@ async fn context_over(root: &AbsPath, files: Arc<dyn FileService>) -> ToolContex
     let seeds = seed().into_iter().map(|(rel, bytes)| (rel.to_owned(), bytes)).collect();
     context_seeded(root, files, seeds).await
 }
-pub(super) async fn context_seeded(root: &AbsPath, files: Arc<dyn FileService>, seeds: Vec<(String, Vec<u8>)>) -> ToolContext {
+fn context_over_local(root: &AbsPath, files: Arc<dyn FileService>) -> ToolContext {
+    let seeds = seed().into_iter().map(|(rel, bytes)| (rel.to_owned(), bytes)).collect();
+    context_seeded_local(root, files, seeds)
+}
+fn tool_context(root: &AbsPath, files: Arc<dyn FileService>) -> ToolContext {
     let tokens = mixdog_rt::testing::tokens();
-    for (rel, bytes) in seeds {
-        let path = AbsPath::new(root.as_path().join(rel)).unwrap();
-        files.create_dir(tokens.durability_io, AbsPath::new(path.as_path().parent().unwrap()).unwrap(), true).await.unwrap();
-        files.write(tokens.durability_io, WriteRequest { path, content: bytes, precondition: WritePrecondition::Unconditional }).await.unwrap();
-    }
     ToolContext {
         call_id: ToolCallId::from("c"),
         thread_id: ThreadId::from("t"),
@@ -906,6 +905,31 @@ pub(super) async fn context_seeded(root: &AbsPath, files: Arc<dyn FileService>, 
         options: Default::default(),
         review: None,
     }
+}
+pub(super) async fn context_seeded(root: &AbsPath, files: Arc<dyn FileService>, seeds: Vec<(String, Vec<u8>)>) -> ToolContext {
+    let tokens = mixdog_rt::testing::tokens();
+    for (rel, bytes) in seeds {
+        let path = AbsPath::new(root.as_path().join(rel)).unwrap();
+        files.create_dir(tokens.durability_io, AbsPath::new(path.as_path().parent().unwrap()).unwrap(), true).await.unwrap();
+        files.write(tokens.durability_io, WriteRequest { path, content: bytes, precondition: WritePrecondition::Unconditional }).await.unwrap();
+    }
+    tool_context(root, files)
+}
+pub(super) fn context_seeded_local(root: &AbsPath, files: Arc<dyn FileService>, seeds: Vec<(String, Vec<u8>)>) -> ToolContext {
+    use std::io::Write;
+    for (rel, bytes) in seeds {
+        let path = root.as_path().join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o644);
+        }
+        options.open(path).unwrap().write_all(&bytes).unwrap();
+    }
+    tool_context(root, files)
 }
 /// Node's answers in `fixtures/tools-fs-search/<scenario>.json` (`record-tools-fs-search.mjs`), replayed whole, in order,
 /// over the scenario's workspace on disk. As the recorder does, files are dated 2026-01-02T03:04:05Z unless the scenario
@@ -1205,7 +1229,7 @@ async fn read_records_a_snapshot_for_an_ooxml_file_and_none_for_a_pdf_as_node_do
     let dir = tempfile::tempdir().unwrap();
     let root = AbsPath::new(dir.path().join("ws")).unwrap();
     let seeds = vec![("mixed.pdf".to_owned(), b"%PDF-1.7 scripted".to_vec()), ("report.docx".to_owned(), b"PK[Content_Types].xml".to_vec())];
-    let ctx = context_seeded(&root, Arc::new(mixdog_workspace::localfs::LocalFileService::new()), seeds).await;
+    let ctx = context_seeded_local(&root, Arc::new(mixdog_workspace::localfs::LocalFileService::new()), seeds);
     let state = Arc::new(ReadState::new(None));
     let pdf = ReadTool::new(Some(Arc::new(ScriptedPdfHost) as Arc<dyn ExtPool>), None).with_state(Arc::clone(&state));
     let ooxml = ReadTool::new(Some(Arc::new(ScriptedOoxmlHost) as Arc<dyn ExtPool>), None).with_state(Arc::clone(&state));
@@ -1221,7 +1245,7 @@ async fn read_records_a_snapshot_for_an_ooxml_file_and_none_for_a_pdf_as_node_do
 async fn a_same_size_rewrite_with_the_old_modification_time_is_read_again_not_called_unchanged() {
     let dir = tempfile::tempdir().unwrap();
     let root = AbsPath::new(dir.path().join("ws")).unwrap();
-    let ctx = context_seeded(&root, Arc::new(mixdog_workspace::localfs::LocalFileService::new()), vec![("a.txt".to_owned(), b"one\n".to_vec())]).await;
+    let ctx = context_seeded_local(&root, Arc::new(mixdog_workspace::localfs::LocalFileService::new()), vec![("a.txt".to_owned(), b"one\n".to_vec())]);
     let state = Arc::new(ReadState::new(None));
     let read = ReadTool::new(None, None).with_state(Arc::clone(&state));
     let first = text_of(read.call(&ctx, serde_json::json!({ "file_path": "a.txt" })).await).1;
@@ -1838,7 +1862,7 @@ async fn an_image_without_a_resizer_keeps_the_inline_cap_and_a_failed_host_is_an
     let big = flat_png(2000, 1000, [200, 30, 90]);
     let small = flat_png(30, 20, [1, 2, 3]);
     let seeds = vec![("big.png".to_owned(), big.clone()), ("small.PNG".to_owned(), small.clone()), ("held.txt".to_owned(), small.clone())];
-    let ctx = context_seeded(&root, Arc::new(mixdog_workspace::localfs::LocalFileService::new()), seeds).await;
+    let ctx = context_seeded_local(&root, Arc::new(mixdog_workspace::localfs::LocalFileService::new()), seeds);
 
     let bare = ReadTool::new(None, None);
     let (is_error, refused) = text_of(bare.call(&ctx, serde_json::json!({ "file_path": "big.png" })).await);
@@ -2016,7 +2040,7 @@ async fn a_refused_literal_coordinate_tail_does_not_read_the_stripped_path() {
     let (_dir, root) = small_dir();
     let control = Arc::new(StatControl { reads: Some(std::sync::Mutex::default()), ..StatControl::default() });
     let files = Arc::new(StatFails(local_ctx_files(), &["tail.txt#L2"], &[], control.clone()));
-    let ctx = context_seeded(&root, files, vec![("tail.txt".to_owned(), b"first\nnot requested\n".to_vec())]).await;
+    let ctx = context_seeded_local(&root, files, vec![("tail.txt".to_owned(), b"first\nnot requested\n".to_vec())]);
     let read = ReadTool::new(None, None);
     let (error, text) = text_of(read.call(&ctx, serde_json::json!({ "file_path": "tail.txt#L2", "tail": 1 })).await);
     assert!(error && !text.contains("not requested"), "{text}");
@@ -2029,7 +2053,7 @@ async fn windows_colon_coordinates_read_only_the_guarded_base_file() {
     let (_dir, root) = small_dir();
     let control = Arc::new(StatControl { unprobeable_suffixes: &["rows.txt:2-3", "rows.txt:2:$DATA"], ..StatControl::default() });
     let files = Arc::new(StatFails(local_ctx_files(), &[], &[], control));
-    let ctx = context_seeded(&root, files, vec![("rows.txt".to_owned(), b"one\ntwo\nthree\nfour\n".to_vec())]).await;
+    let ctx = context_seeded_local(&root, files, vec![("rows.txt".to_owned(), b"one\ntwo\nthree\nfour\n".to_vec())]);
     let read = ReadTool::new(None, None);
     let rows = text_of(read.call(&ctx, serde_json::json!({ "file_path": "rows.txt:2-3" })).await).1;
     assert!(rows.contains("[lines 2-3]\ntwo\nthree") && !rows.contains("four"), "{rows}");
@@ -2043,7 +2067,7 @@ async fn a_failed_tail_read_reports_the_error_without_reading_the_head() {
     let control =
         Arc::new(StatControl { fail_first_read: std::sync::atomic::AtomicBool::new(true), reads: Some(std::sync::Mutex::default()), ..StatControl::default() });
     let files = Arc::new(StatFails(local_ctx_files(), &[], &[], control.clone()));
-    let ctx = context_seeded(&root, files, vec![("tail.txt".to_owned(), b"first\nmiddle\nlast\n".to_vec())]).await;
+    let ctx = context_seeded_local(&root, files, vec![("tail.txt".to_owned(), b"first\nmiddle\nlast\n".to_vec())]);
     let (error, text) = text_of(ReadTool::new(None, None).call(&ctx, serde_json::json!({ "file_path": "tail.txt", "tail": 1 })).await);
     assert!(error && !text.lines().any(|line| line == "first" || line == "last"), "{text}");
     assert!(!control.reads.as_ref().unwrap().lock().unwrap().iter().any(|p| p.as_path().ends_with("tail.txt")));
@@ -2054,7 +2078,7 @@ async fn whole_file_write_reads_previous_contents_only_for_review() {
     let (_dir, root) = small_dir();
     let control = Arc::new(StatControl { reads: Some(std::sync::Mutex::default()), ..StatControl::default() });
     let files = Arc::new(StatFails(local_ctx_files(), &[], &[], control.clone()));
-    let mut ctx = context_seeded(&root, files, vec![("a.txt".to_owned(), b"old\n".to_vec())]).await;
+    let mut ctx = context_seeded_local(&root, files, vec![("a.txt".to_owned(), b"old\n".to_vec())]);
     let write = WriteTool::new();
     let write_args = |contents| serde_json::json!({ "file_path": "a.txt", "contents": contents });
     let first = write.call(&ctx, write_args("first\n")).await.unwrap();
@@ -2079,7 +2103,7 @@ async fn a_write_over_a_file_it_could_not_read_is_never_recorded_as_an_addition(
     let control = Arc::new(StatControl { fail_first_read: std::sync::atomic::AtomicBool::new(true), ..StatControl::default() });
     let files = Arc::new(StatFails(local_ctx_files(), &[], &[], control));
     // `StatFails` fails the first read of a file named `tail.txt`: the seam the write tool's pre-image read goes through.
-    let mut ctx = context_seeded(&root, files, vec![("tail.txt".to_owned(), b"old\n".to_vec())]).await;
+    let mut ctx = context_seeded_local(&root, files, vec![("tail.txt".to_owned(), b"old\n".to_vec())]);
     let review = Arc::new(FakeReview::default());
     ctx.review = Some(review.clone());
     WriteTool::new().call(&ctx, serde_json::json!({ "file_path": "tail.txt", "contents": "new\n" })).await.unwrap();
@@ -2108,7 +2132,7 @@ async fn list_find_grep_and_apply_patch_refuse_a_share_before_touching_it() {
 async fn repeated_patch_excerpts_name_the_resolved_target_and_show_its_current_text() {
     let (_dir, root) = small_dir();
     let seeds = vec![("src/a.txt".to_owned(), b"one\n".to_vec()), ("b.txt".to_owned(), b"start\n".to_vec())];
-    let ctx = context_seeded(&root, local_ctx_files(), seeds).await;
+    let ctx = context_seeded_local(&root, local_ctx_files(), seeds);
     let patch = ApplyPatchTool::new();
     let first = "*** Begin Patch\n*** Update File: src/a.txt\n@@\n-one\n+two\n*** Update File: b.txt\n@@\n-start\n+ready\n*** End Patch\n";
     let first = patch.call(&ctx, serde_json::json!({ "patch": first })).await.unwrap();
@@ -2185,7 +2209,8 @@ async fn a_scan_of_the_filesystem_root_skips_the_kernel_trees() {
 /// Past 50 000 files a bounded glob still ranks and counts every match (Node's windowed pass
 /// reports its total over the whole scope) and find still scores every file (Node's native
 /// inventory has no entry cap); an unbounded glob keeps 50 000 and says the list is incomplete.
-#[tokio::test]
+/// On a paused clock, as `glob_bounded_mtime_and_natural_see_entries_past_accum_cap`.
+#[tokio::test(start_paused = true)]
 async fn glob_and_find_see_files_past_fifty_thousand_entries() {
     let root = AbsPath::new(std::env::temp_dir().join("mixdog-fs-cap").join("ws")).unwrap();
     let mut seeds: Vec<(String, Vec<u8>)> = (0..50_000).map(|i| (format!("f/{i:05}.txt"), Vec::new())).collect();
@@ -2259,7 +2284,7 @@ async fn a_named_find_that_skips_folders_it_keeps_nothing_under_lists_what_a_ful
     .map(|rel| (rel.to_string(), b"1\n".to_vec()))
     .collect();
     // One tree, walked with the guard and (through `Unpruned`) without it, so sizes and dates are the same files'.
-    let pruned = context_seeded(&real_root, Arc::new(mixdog_workspace::localfs::LocalFileService::new()), seeds).await;
+    let pruned = context_seeded_local(&real_root, Arc::new(mixdog_workspace::localfs::LocalFileService::new()), seeds);
     let unpruned = context_seeded(&real_root, Arc::new(Unpruned(local_ctx_files())), Vec::new()).await;
     let tool = ListTool::new();
     let pages = [
@@ -2311,7 +2336,7 @@ async fn sorted_list_and_find_do_not_certify_followed_symlink_metadata() {
     std::fs::write(&target, "external").unwrap();
     std::os::unix::fs::symlink(target, dir.join("link.txt")).unwrap();
     let root = AbsPath::new(dir).unwrap();
-    let ctx = context_over(&root, local_ctx_files()).await;
+    let ctx = context_over_local(&root, local_ctx_files());
     let tool = ListTool::new();
     for (args, safe) in [
         (serde_json::json!({"sort": "name"}), true),
@@ -2583,4 +2608,134 @@ async fn edit_missing_file_names_cause_and_create_hint_and_rejects_invalid_win32
         let err = EditTool::new().call(&ctx, bad).await.unwrap_err();
         assert!(err.message_for_model.contains("invalid filename characters"), "{}", err.message_for_model);
     }
+}
+
+#[tokio::test]
+async fn edit_syntax_feedback_reports_new_break_and_stays_silent_when_clean_preexisting_or_excluded() {
+    let (_dir, root, _review, mut ctx) = reviewed_workspace().await;
+    ctx.review = None;
+
+    let py_path = root.as_path().join("app.py");
+    std::fs::write(&py_path, "def outer():\n    a = 1\n    b = 2\n    c = 3\n    d = 4\n    return a + b + c + d\n").unwrap();
+
+    // Clean edit stays completely silent.
+    let (is_error, text) =
+        text_of(EditTool::new().call(&ctx, serde_json::json!({ "file_path": "app.py", "old_string": "b = 2", "new_string": "b = 20" })).await);
+    assert!(!is_error, "{text}");
+    assert!(!text.contains("Syntax error"), "{text}");
+    assert_eq!(text.lines().count(), 1, "{text}");
+
+    // Breaking line 6 appends one warning line at line >= 6 (never an outer error at line 1).
+    let (is_error, text) = text_of(
+        EditTool::new()
+            .call(&ctx, serde_json::json!({ "file_path": "app.py", "old_string": "return a + b + c + d", "new_string": "return (a + b + c + d" }))
+            .await,
+    );
+    assert!(!is_error, "{text}");
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.len(), 2, "{text}");
+    let reported: usize = lines[1].strip_prefix("Syntax error in app.py:").expect("single syntax warning line").parse().expect("line number");
+    assert!(reported >= 6, "reported line {reported} must be >= first changed line 6: {text}");
+
+    // Subsequent edit to a file that already had syntax errors stays silent.
+    let (is_error, text) =
+        text_of(EditTool::new().call(&ctx, serde_json::json!({ "file_path": "app.py", "old_string": "a = 1", "new_string": "a = 10" })).await);
+    assert!(!is_error, "{text}");
+    assert!(!text.contains("Syntax error"), "{text}");
+
+    // MISSING-node-only error (Go missing `)`) is reported on one line.
+    let go_path = root.as_path().join("main.go");
+    std::fs::write(&go_path, "package main\n\nfunc ok() {\n\treturn\n}\n").unwrap();
+    let (is_error, text) =
+        text_of(EditTool::new().call(&ctx, serde_json::json!({ "file_path": "main.go", "old_string": "func ok() {", "new_string": "func ok( {" })).await);
+    assert!(!is_error, "{text}");
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.len(), 2, "{text}");
+    assert_eq!(lines[1], "Syntax error in main.go:3", "{text}");
+
+    // Excluded languages stay silent (Rust 2024 `unsafe extern`, JSONC with comments/trailing commas).
+    std::fs::write(root.as_path().join("lib.rs"), "fn ok() {}\n").unwrap();
+    let (is_error, text) = text_of(
+        EditTool::new()
+            .call(&ctx, serde_json::json!({ "file_path": "lib.rs", "old_string": "fn ok() {}", "new_string": "unsafe extern \"C\" {\n    safe fn f();\n}" }))
+            .await,
+    );
+    assert!(!is_error, "{text}");
+    assert!(!text.contains("Syntax error"), "{text}");
+
+    std::fs::write(root.as_path().join("tsconfig.json"), "{}\n").unwrap();
+    let (is_error, text) = text_of(
+        EditTool::new()
+            .call(&ctx, serde_json::json!({ "file_path": "tsconfig.json", "old_string": "{}", "new_string": "{\n  // comment\n  \"a\": [1,],\n}" }))
+            .await,
+    );
+    assert!(!is_error, "{text}");
+    assert!(!text.contains("Syntax error"), "{text}");
+
+    // Creating a new broken file in an enabled language reports on one line.
+    let (is_error, text) =
+        text_of(EditTool::new().call(&ctx, serde_json::json!({ "file_path": "created.py", "old_string": "", "new_string": "def bad(:\n    pass\n" })).await);
+    assert!(!is_error, "{text}");
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.len(), 2, "{text}");
+    assert_eq!(lines[1], "Syntax error in created.py:1", "{text}");
+}
+
+#[tokio::test]
+async fn apply_patch_syntax_feedback_reports_new_break_and_skips_dry_run_and_preexisting() {
+    let (_dir, root, _review, mut ctx) = reviewed_workspace().await;
+    // Exercise syntax capture even when neither turn review nor read state is attached.
+    ctx.review = None;
+
+    std::fs::write(root.as_path().join("app.py"), "def ok():\n    x = 1\n    return x\n").unwrap();
+    std::fs::write(root.as_path().join("main.go"), "package main\n\nfunc ok() {\n\treturn\n}\n").unwrap();
+    std::fs::write(root.as_path().join("pre.py"), "def broken(:\n    return 1\n").unwrap();
+
+    // Clean patch produces unchanged output with no syntax line.
+    let clean_patch = "*** Begin Patch\n*** Update File: app.py\n@@\n def ok():\n-    x = 1\n+    x = 2\n     return x\n*** End Patch\n";
+    let (is_error, text) = text_of(ApplyPatchTool::new().call(&ctx, serde_json::json!({ "patch": clean_patch })).await);
+    assert!(!is_error, "{text}");
+    assert!(!text.contains("Syntax error"), "{text}");
+
+    // Dry-run broken patch produces no syntax warning.
+    let broken_v4a = "*** Begin Patch\n*** Update File: app.py\n@@\n     x = 2\n-    return x\n+    return (x\n*** End Patch\n";
+    let (is_error, text) = text_of(ApplyPatchTool::new().call(&ctx, serde_json::json!({ "patch": broken_v4a, "dry_run": true })).await);
+    assert!(!is_error, "{text}");
+    assert!(!text.contains("Syntax error"), "{text}");
+
+    // Real V4A patch that breaks line 3 reports a single trailing line at line >= 3.
+    let (is_error, text) = text_of(ApplyPatchTool::new().call(&ctx, serde_json::json!({ "patch": broken_v4a })).await);
+    assert!(!is_error, "{text}");
+    let last = text.lines().last().unwrap_or_default();
+    let reported: usize = last.strip_prefix("Syntax error in app.py:").expect("single syntax warning line").parse().expect("line number");
+    assert!(reported >= 3, "reported line {reported} must be >= 3: {text}");
+    assert_eq!(text.matches("Syntax error").count(), 1, "{text}");
+
+    // Unified diff patch that introduces a MISSING-node error in Go reports on one line.
+    let broken_unified = "--- a/main.go\n+++ b/main.go\n@@ -1,5 +1,5 @@\n package main\n \n-func ok() {\n+func ok( {\n \treturn\n }\n";
+    let (is_error, text) = text_of(ApplyPatchTool::new().call(&ctx, serde_json::json!({ "patch": broken_unified })).await);
+    assert!(!is_error, "{text}");
+    assert_eq!(text.lines().last(), Some("Syntax error in main.go:3"), "{text}");
+
+    // Pre-existing syntax error stays silent.
+    let pre_patch = "*** Begin Patch\n*** Update File: pre.py\n@@\n def broken(:\n-    return 1\n+    return 2\n*** End Patch\n";
+    let (is_error, text) = text_of(ApplyPatchTool::new().call(&ctx, serde_json::json!({ "patch": pre_patch })).await);
+    assert!(!is_error, "{text}");
+    assert!(!text.contains("Syntax error"), "{text}");
+
+    // Multi-file patch breaking two files collapses into one summary line.
+    std::fs::write(root.as_path().join("one.py"), "def a():\n    return 1\n").unwrap();
+    std::fs::write(root.as_path().join("two.go"), "package main\n\nfunc b() {}\n").unwrap();
+    let multi = concat!(
+        "*** Begin Patch\n",
+        "*** Update File: one.py\n@@\n def a():\n-    return 1\n+    return (1\n",
+        "*** Update File: two.go\n@@\n package main\n \n-func b() {}\n+func b( {}\n",
+        "*** End Patch\n",
+    );
+    let (is_error, text) = text_of(ApplyPatchTool::new().call(&ctx, serde_json::json!({ "patch": multi })).await);
+    assert!(!is_error, "{text}");
+    let last = text.lines().last().unwrap_or_default();
+    assert!(last.starts_with("Syntax errors in "), "{text}");
+    assert!(last.contains("one.py:") && last.contains("two.go:3"), "{text}");
+    assert_eq!(text.matches("Syntax error").count(), 1, "{text}");
 }

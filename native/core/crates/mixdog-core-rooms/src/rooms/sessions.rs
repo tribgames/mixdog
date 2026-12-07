@@ -28,7 +28,7 @@ pub trait AgentCatalog: Send + Sync {
     async fn agents(&self) -> Result<Vec<KnownAgent>, RoomError>;
     /// The route Mixy follows (her own, else Main's); `Null` when neither is set.
     async fn mixy_route(&self) -> Value;
-    async fn mixy_created(&self) -> bool;
+    async fn mixy_created(&self) -> Result<bool, RoomError>;
     /// Per-id definition presence from the files themselves.
     async fn presence(&self, agent_ids: &[String]) -> Result<HashMap<String, Presence>, RoomError>;
     /// The name a deleted (archived) agent left; empty when none.
@@ -103,7 +103,7 @@ impl<S: RoomStore + 'static> HomePorts for SessionHomePorts<S> {
         Ok(HomePlan { route: Value::Object(route), params: Value::Object(params) })
     }
 
-    async fn mixy_created(&self) -> bool {
+    async fn mixy_created(&self) -> Result<bool, RoomError> {
         self.catalog.mixy_created().await
     }
 
@@ -279,8 +279,8 @@ mod tests {
         async fn mixy_route(&self) -> Value {
             json!({ "provider": "anthropic", "model": "opus" })
         }
-        async fn mixy_created(&self) -> bool {
-            true
+        async fn mixy_created(&self) -> Result<bool, RoomError> {
+            Ok(true)
         }
         async fn presence(&self, _: &[String]) -> Result<HashMap<String, Presence>, RoomError> {
             Ok(HashMap::new())

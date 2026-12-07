@@ -705,15 +705,17 @@ impl mixdog_agent::env::Clock for AgentClock {
 }
 #[async_trait::async_trait]
 impl mixdog_tools::exec::TaskNotifier for LateBoardNotifier {
-    async fn finished(&self, owner: &mixdog_protocol::ThreadId, surface: &str, task_id: &str, status: &str, notification: String) {
-        if let Some(directory) = self.0.directory() {
-            mixdog_tools::exec::TaskNotifier::finished(&*directory, owner, surface, task_id, status, notification).await;
+    async fn finished(&self, owner: &mixdog_protocol::ThreadId, surface: &str, task_id: &str, status: &str, notification: String) -> bool {
+        match self.0.directory() {
+            Some(directory) => mixdog_tools::exec::TaskNotifier::finished(&*directory, owner, surface, task_id, status, notification).await,
+            None => false,
         }
     }
 
-    async fn finished_at_hop(&self, owner: &mixdog_protocol::ThreadId, surface: &str, task_id: &str, status: &str, notification: String, hop: u32) {
-        if let Some(directory) = self.0.directory() {
-            mixdog_tools::exec::TaskNotifier::finished_at_hop(&*directory, owner, surface, task_id, status, notification, hop).await;
+    async fn finished_at_hop(&self, owner: &mixdog_protocol::ThreadId, surface: &str, task_id: &str, status: &str, notification: String, hop: u32) -> bool {
+        match self.0.directory() {
+            Some(directory) => mixdog_tools::exec::TaskNotifier::finished_at_hop(&*directory, owner, surface, task_id, status, notification, hop).await,
+            None => false,
         }
     }
 }
@@ -838,7 +840,7 @@ mod tests {
     }
     #[async_trait]
     impl GmailVerifier for Quiet {
-        async fn verify(&self, _: &str, _: &str) -> Result<(), String> {
+        async fn verify(&self, _: &str, _: &str) -> Result<(), mixdog_mcp::mcp_error_codes::McpFailure> {
             Ok(())
         }
     }
@@ -883,8 +885,8 @@ mod tests {
         async fn home_greeted(&self, _: &str) -> bool {
             false
         }
-        async fn home_chatted(&self, _: &str) -> bool {
-            false
+        async fn home_chatted(&self, _: &str) -> Result<bool, String> {
+            Ok(false)
         }
         async fn mixy_owns_routines(&self) -> Result<bool, String> {
             Ok(false)

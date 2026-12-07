@@ -69,6 +69,8 @@ use super::patch_parse::strip_diff_prefix;
 use super::patch_redirect::redirect_sections;
 use super::patch_redirect::relative_inside;
 use super::patch_redirect::relocated_header;
+use super::patch_review::SyntaxCheckInput;
+use super::patch_review::check_patch_syntax;
 use super::patch_review::committed_patch;
 use super::patch_review::unit_committed;
 use super::patch_review::with_card_diff;
@@ -571,13 +573,22 @@ fn delete_only_keys(targets: &[(AbsPath, bool)]) -> HashSet<String> {
     targets.iter().filter(|(p, delete)| *delete && !others.contains(&skey(p))).map(|(p, _)| skey(p)).collect()
 }
 
-/// The pre-patch state the review sees of a sequence's targets; nothing when no one is reviewing or the run is dry.
+/// The pre-patch state the review and post-patch syntax check see of a sequence's targets; nothing on dry runs.
 #[allow(clippy::result_large_err, reason = "preserve the canonical ToolError/FsError payload and exact filesystem-tool error contract without API boxing")]
 async fn snapshot_units(ctx: &ToolContext, opts: &Options, paths: &[AbsPath], targets: &[(AbsPath, bool)]) -> R<Vec<Snapshot>> {
-    if opts.dry || (ctx.review.is_none() && opts.state.is_none()) {
+    if opts.dry {
         return Ok(Vec::new());
     }
-    Ok(capture(ctx, paths, &delete_only_keys(targets)).await?.unwrap_or_default())
+    let delete_only = delete_only_keys(targets);
+    if ctx.review.is_none() && opts.state.is_none() {
+        let syntax_paths: Vec<AbsPath> =
+            paths.iter().filter(|p| !delete_only.contains(&skey(p)) && mixdog_graph::syntax::is_supported_path(p.as_path())).cloned().collect();
+        if syntax_paths.is_empty() {
+            return Ok(Vec::new());
+        }
+        return Ok(capture(ctx, &syntax_paths, &HashSet::new()).await?.unwrap_or_default());
+    }
+    Ok(capture(ctx, paths, &delete_only).await?.unwrap_or_default())
 }
 
 fn skey(abs: &AbsPath) -> String {
@@ -691,7 +702,14 @@ fn incomplete(outcome: &str, errors: &[String]) -> String {
 /// A batch outcome: success commits the quarantine, failure rolls the batch back. `dry` runs
 /// change nothing and report as they are.
 #[allow(clippy::result_large_err, reason = "preserve the canonical ToolError/FsError payload and exact filesystem-tool error contract without API boxing")]
-async fn finish_batch(ctx: &ToolContext, tx: &mut Tx, outcome: R<String>, dry: bool, notices: &mut Notices) -> R<String> {
+async fn finish_batch(
+    ctx: &ToolContext,
+    tx: &mut Tx,
+    outcome: R<String>,
+    dry: bool,
+    notices: &mut Notices,
+    syntax_checks: &mut Vec<SyntaxCheckInput>,
+) -> R<String> {
     match outcome {
         Ok(text) => {
             let tail = notices.rejected_tail();
@@ -700,7 +718,7 @@ async fn finish_batch(ctx: &ToolContext, tx: &mut Tx, outcome: R<String>, dry: b
                 return Ok(text);
             }
             let paths: Vec<AbsPath> = tx.snapshots.iter().map(|s| s.path.clone()).collect();
-            committed_patch(ctx, tx.state.as_deref(), &tx.snapshots, &paths, &tx.renames, true).await;
+            syntax_checks.extend(committed_patch(ctx, tx.state.as_deref(), &tx.snapshots, &paths, &tx.renames, true).await);
             // The batch is published: removing its quarantine copies is cleanup the call's cancel does not stop.
             let leftovers = tx.quarantine.commit(&detached(ctx)).await?;
             Ok(if leftovers.is_empty() { text } else { format!("{text}\n{}", leftovers.join("\n")) })
@@ -1010,7 +1028,14 @@ fn into_text(r: R<String>) -> Result<String, ToolError> {
 // ---- routes ----
 
 #[allow(clippy::result_large_err, reason = "preserve the canonical ToolError/FsError payload and exact filesystem-tool error contract without API boxing")]
-async fn run_batch(ctx: &ToolContext, base: &AbsPath, sections: Vec<Section>, opts: &Options, coalesce_sections: bool) -> R<String> {
+async fn run_batch(
+    ctx: &ToolContext,
+    base: &AbsPath,
+    sections: Vec<Section>,
+    opts: &Options,
+    coalesce_sections: bool,
+    syntax_checks: &mut Vec<SyntaxCheckInput>,
+) -> R<String> {
     let (fuzzy, dry) = (opts.fuzzy, opts.dry);
     let mut notices = Notices::default();
     let sections = if coalesce_sections {
@@ -1057,15 +1082,22 @@ async fn run_batch(ctx: &ToolContext, base: &AbsPath, sections: Vec<Section>, op
     let rename_lines: Vec<String> = ops.iter().map(|op| rename_line(op, dry)).collect();
     if rename_only {
         let outcome = apply_ops(ctx, base, &ops, &[], opts, &mut tx).await.map(|_| format!("{}\n", rename_lines.join("\n")));
-        return finish_batch(ctx, &mut tx, outcome, dry, &mut notices).await;
+        return finish_batch(ctx, &mut tx, outcome, dry, &mut notices, syntax_checks).await;
     }
     let outcome = apply_ops(ctx, base, &ops, &entries, opts, &mut tx)
         .await
         .map(|text| if rename_lines.is_empty() { text } else { format!("{}\n{text}", rename_lines.join("\n")) });
-    finish_batch(ctx, &mut tx, outcome, dry, &mut notices).await
+    finish_batch(ctx, &mut tx, outcome, dry, &mut notices, syntax_checks).await
 }
 #[allow(clippy::result_large_err, reason = "preserve the canonical ToolError/FsError payload and exact filesystem-tool error contract without API boxing")]
-async fn run_sequence(ctx: &ToolContext, base: &AbsPath, sections: Vec<Section>, opts: &Options, mode: Sequence) -> R<(String, Vec<Section>)> {
+async fn run_sequence(
+    ctx: &ToolContext,
+    base: &AbsPath,
+    sections: Vec<Section>,
+    opts: &Options,
+    mode: Sequence,
+    syntax_checks: &mut Vec<SyntaxCheckInput>,
+) -> R<(String, Vec<Section>)> {
     let (fuzzy, dry) = (opts.fuzzy, opts.dry);
     let mut notices = Notices::default();
     let units = if mode.coalesce { coalesce(ctx, base, sections).await.map_err(prepare_failed)? } else { sections };
@@ -1146,7 +1178,10 @@ async fn run_sequence(ctx: &ToolContext, base: &AbsPath, sections: Vec<Section>,
     .await;
     // Units that committed are reviewed whichever way the run ends.
     if !mutated.is_empty() {
-        committed_patch(ctx, opts.state.as_deref(), &before, &mutated, &[], false).await;
+        let checks = committed_patch(ctx, opts.state.as_deref(), &before, &mutated, &[], false).await;
+        if !dry {
+            syntax_checks.extend(checks);
+        }
     }
     outcome?;
     let report = sequence_report(units.len(), &applied, &failures, &skipped, mode.continue_after_failure, dry);
@@ -1517,7 +1552,8 @@ impl Tool for ApplyPatchTool {
                 touched.push(admit_write(ctx, &base, dest).await?);
             }
         }
-        let _locked = lock_patch_targets(ctx, &touched).await?;
+        let mut syntax_checks = Vec::new();
+        let locked = lock_patch_targets(ctx, &touched).await?;
         let rename_only = sections.len() == 1 && sections[0].kind == Kind::Update && sections[0].move_path.is_some();
         let any_rename = sections.iter().any(|s| s.kind == Kind::Update && s.move_path.is_some());
         let mut keys = HashSet::new();
@@ -1528,17 +1564,22 @@ impl Tool for ApplyPatchTool {
         // sections per file; the explicit ordered mode does neither.
         let file_partial = coalesce_sections && !any_rename && keys.len() > 1;
         let sequence = (ordered || file_partial) && !rename_only;
-        let text = if sequence {
+        let mut text = if sequence {
             let mode = Sequence { continue_after_failure: file_partial && !ordered, coalesce: file_partial && !ordered };
-            match run_sequence(ctx, &base, sections, &opts, mode).await {
+            match run_sequence(ctx, &base, sections, &opts, mode, &mut syntax_checks).await {
                 Ok((text, units)) if !dry_run && coalesce_sections => self.append_excerpts(ctx, &base, &units, text).await,
                 result => into_text(result.map(|(text, _)| text))?,
             }
         } else {
-            into_text(run_batch(ctx, &base, sections, &opts, coalesce_sections).await)?
+            into_text(run_batch(ctx, &base, sections, &opts, coalesce_sections, &mut syntax_checks).await)?
         };
+        drop(locked);
         if is_error_text(&text) {
             return Err(fail(error_code(&text), text));
+        }
+        if !dry_run && let Some(warning) = check_patch_syntax(ctx, syntax_checks).await {
+            text.push('\n');
+            text.push_str(&warning);
         }
         Ok(with_card_diff(ctx, text_output(text)))
     }
@@ -1709,13 +1750,13 @@ async fn unified_entries(ctx: &ToolContext, base: &AbsPath, files: Vec<UFile>, f
 
 /// A unified patch as one batch: validated in full, written as one unit.
 #[allow(clippy::result_large_err, reason = "preserve the canonical ToolError/FsError payload and exact filesystem-tool error contract without API boxing")]
-async fn run_unified(ctx: &ToolContext, base: &AbsPath, files: Vec<UFile>, opts: &Options) -> R<String> {
+async fn run_unified(ctx: &ToolContext, base: &AbsPath, files: Vec<UFile>, opts: &Options, syntax_checks: &mut Vec<SyntaxCheckInput>) -> R<String> {
     let mut notices = Notices::default();
     let entries = unified_entries(ctx, base, files, opts.fuzzy).await?;
     let mut tx = if opts.dry { Tx::unit() } else { begin_tx(ctx, &entries, &[], base).await? };
     tx.state = opts.state.clone();
     let outcome = apply_ops(ctx, base, &[], &entries, opts, &mut tx).await;
-    finish_batch(ctx, &mut tx, outcome, opts.dry, &mut notices).await
+    finish_batch(ctx, &mut tx, outcome, opts.dry, &mut notices, syntax_checks).await
 }
 /// `canFallbackCountedUnified`'s error test: jsdiff refused the counts, not the shape.
 fn is_count_error(message: &str) -> bool {
@@ -1748,7 +1789,7 @@ const HEADERLESS: &str = "Error: apply_patch: a file section header could not be
 
 /// A unified patch in the explicit ordered mode: one unit per file, in listed order.
 #[allow(clippy::result_large_err, reason = "preserve the canonical ToolError/FsError payload and exact filesystem-tool error contract without API boxing")]
-async fn run_unified_sequence(ctx: &ToolContext, base: &AbsPath, files: Vec<UFile>, opts: &Options) -> R<String> {
+async fn run_unified_sequence(ctx: &ToolContext, base: &AbsPath, files: Vec<UFile>, opts: &Options, syntax_checks: &mut Vec<SyntaxCheckInput>) -> R<String> {
     let mut notices = Notices::default();
     let count = files.len();
     let mut applied: Vec<String> = Vec::new();
@@ -1800,7 +1841,10 @@ async fn run_unified_sequence(ctx: &ToolContext, base: &AbsPath, files: Vec<UFil
     }
     .await;
     if !mutated.is_empty() {
-        committed_patch(ctx, opts.state.as_deref(), &before, &mutated, &[], false).await;
+        let checks = committed_patch(ctx, opts.state.as_deref(), &before, &mutated, &[], false).await;
+        if !opts.dry {
+            syntax_checks.extend(checks);
+        }
     }
     outcome?;
     let report = sequence_report(count, &applied, &failures, &skipped, false, opts.dry);
@@ -1821,11 +1865,23 @@ impl ApplyPatchTool {
                 touched.push(resolve_path(base, strip_diff_prefix(name))?);
             }
         }
-        let _locked = lock_patch_targets(ctx, &touched).await?;
-        let outcome = if ordered { run_unified_sequence(ctx, base, files, opts).await } else { run_unified(ctx, base, files, opts).await };
-        let text = into_text(outcome)?;
+        let mut syntax_checks = Vec::new();
+        let locked = lock_patch_targets(ctx, &touched).await?;
+        let outcome = if ordered {
+            run_unified_sequence(ctx, base, files, opts, &mut syntax_checks).await
+        } else {
+            run_unified(ctx, base, files, opts, &mut syntax_checks).await
+        };
+        drop(locked);
+        let mut text = into_text(outcome)?;
         if is_error_text(&text) {
             return Err(fail(error_code(&text), text));
+        }
+        if !opts.dry
+            && let Some(warning) = check_patch_syntax(ctx, syntax_checks).await
+        {
+            text.push('\n');
+            text.push_str(&warning);
         }
         Ok(with_card_diff(ctx, text_output(text)))
     }

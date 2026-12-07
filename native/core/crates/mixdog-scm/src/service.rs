@@ -188,6 +188,19 @@ impl Drop for Opening {
 #[derive(Default)]
 pub struct GitWatchSink(OnceLock<Weak<ScmService>>);
 
+struct GitWatchRelease(Arc<ScmService>);
+
+#[async_trait]
+impl mixdog_workspace::release::FolderRelease for GitWatchRelease {
+    fn name(&self) -> &str {
+        "git watches"
+    }
+
+    async fn release_under(&self, root: &std::path::Path) -> Result<(), String> {
+        self.0.release_watches_under(root).await
+    }
+}
+
 impl ChangeSink for GitWatchSink {
     fn changed(&self, watch_id: &str, _paths: Vec<String>, kind: FolderChange) {
         let Some((_, key)) = watch_id.strip_prefix(FOLDER_WATCH_PREFIX).and_then(|rest| rest.split_once(':')) else {
@@ -267,9 +280,17 @@ fn invalid(error: serde_json::Error) -> CoreError {
     CoreError::InvalidParams { path: "params".into(), expected: error.to_string().into() }
 }
 
-/// A turn-review failure, with the message Node's error carried.
+/// A turn-review failure, with the message Node's error carried and closed cause code when present.
 fn review_error(error: ReviewError) -> CoreError {
-    CoreError::DomainError { domain: "turnReview".into(), code: None, message: Some(error.message.into()), detail: None }
+    match error.code {
+        Some(cause) => CoreError::DomainError {
+            domain: "turnReview".into(),
+            code: Some(cause.as_str().into()),
+            message: Some(error.message.into()),
+            detail: Some(Box::new(mixdog_protocol::DomainErrorDetail::TurnReviewRefused { cause, path: error.path })),
+        },
+        None => CoreError::DomainError { domain: "turnReview".into(), code: None, message: Some(error.message.into()), detail: None },
+    }
 }
 
 fn decode<T: DeserializeOwned>(req: &CoreRequest) -> Result<T, CoreError> {
@@ -529,13 +550,17 @@ impl ScmService {
 
     /// A recursive watch of the work tree, which also follows its git dirs outside it: Node's desktop `folderWatch` of the
     /// project (`createFolderWatchRegistry`). Not cancelled with the request.
-    async fn follow(&self, folder: &str, root: &std::path::Path) {
+    async fn follow(self: &Arc<Self>, folder: &str, root: &std::path::Path) {
         let Some(folders) = self.folders.get().cloned() else {
             return;
         };
-        let (id, path) = (folder.to_owned(), root.to_path_buf());
-        match on_lane(self.scm.lane, &CancellationToken::new(), move || folders.watch(&id, &path, true)).await {
-            Ok(Ok(())) => {}
+        let (this, id, path) = (Arc::clone(self), folder.to_owned(), root.to_path_buf());
+        match on_lane(self.scm.lane, &CancellationToken::new(), move || {
+            folders.watch_if(&id, &path, true, || this.opening.lock().expect("opening").contains_key(&id))
+        })
+        .await
+        {
+            Ok(Ok(_)) => {}
             Ok(Err(error)) => tracing::warn!(root = %root.display(), "the git watch cannot follow the work tree: {}", error.message),
             Err(error) => tracing::warn!(root = %root.display(), "the git watch cannot follow the work tree: {error}"),
         }
@@ -645,12 +670,18 @@ impl ScmService {
                 // The snapshot is the watch's first read (the scheduler's run on `resume`): evidence right after it waits out
                 // the gap too.
                 created.scanned(read, true);
-                let watch = self.watches.lock().expect("watches").entry(key).or_insert_with(|| created.clone()).listen(holder);
+                let (watch, seen) = {
+                    let opening_map = self.opening.lock().expect("opening");
+                    let Some((_, seen)) = opening_map.get(&created.folder) else {
+                        return Err(ScmFailure::refused("WATCH_CLOSED", "The git watch was closed before it started."));
+                    };
+                    let watch = self.watches.lock().expect("watches").entry(key).or_insert_with(|| created.clone()).listen(holder);
+                    (watch, *seen)
+                };
                 // A concurrent first watch of the same work tree that got in first already follows it: this one's OS watch ends
                 // with `opening`.
                 if Arc::ptr_eq(&watch, &created) {
                     opening.keep = true;
-                    let seen = self.opening.lock().expect("opening").get(&watch.folder).is_some_and(|(_, seen)| *seen);
                     if seen {
                         self.refresh_watch(Arc::clone(&watch), reference);
                     }
@@ -714,6 +745,74 @@ impl ScmService {
                     break;
                 }
             }
+        }
+    }
+
+    /// Folder-release hook for `git/watch` subscriptions under a removed project or worktree.
+    pub fn watch_release(self: &Arc<Self>) -> Arc<dyn mixdog_workspace::release::FolderRelease> {
+        Arc::new(GitWatchRelease(Arc::clone(self)))
+    }
+
+    /// Ends every `git/watch` at or under `root` and waits for the shared folder watcher to finish closing its OS handles.
+    pub async fn release_watches_under(self: &Arc<Self>, root: &std::path::Path) -> Result<(), String> {
+        let Some(folders) = self.folders.get().cloned() else {
+            return Ok(());
+        };
+        let (this, root) = (Arc::clone(self), root.to_path_buf());
+        match on_lane(self.scm.lane, &CancellationToken::new(), move || {
+            let resolved = mixdog_workspace::pathguard::resolved(&root);
+            let roots = if mixdog_workspace::pathguard::comparable(&resolved) == mixdog_workspace::pathguard::comparable(&root) {
+                vec![root]
+            } else {
+                vec![root, resolved]
+            };
+            let sub_ids: std::collections::HashSet<String> = folders.subs_under(&roots).into_iter().collect();
+            let matches_path = |candidate: &std::path::Path| {
+                roots.iter().any(|r| mixdog_workspace::pathguard::is_within(r, candidate)) || {
+                    let real = mixdog_workspace::pathguard::resolved(candidate);
+                    roots.iter().any(|r| mixdog_workspace::pathguard::is_within(r, &real))
+                }
+            };
+            let removed_opening: Vec<String> = {
+                let mut opening = this.opening.lock().expect("opening");
+                let ids: Vec<String> = opening
+                    .iter()
+                    .filter(|(id, (repo, _))| {
+                        sub_ids.contains(*id)
+                            || repo.work_tree.as_ref().is_some_and(|tree| matches_path(tree.as_path()))
+                            || matches_path(repo.common_dir.as_path())
+                    })
+                    .map(|(id, _)| id.clone())
+                    .collect();
+                for id in &ids {
+                    opening.remove(id);
+                }
+                ids
+            };
+            let removed_watches: Vec<Arc<GitWatch>> = {
+                let mut watches = this.watches.lock().expect("watches");
+                let keys: Vec<String> = watches
+                    .iter()
+                    .filter(|(_, w)| sub_ids.contains(&w.folder) || matches_path(&w.root) || matches_path(w.repo.common_dir.as_path()))
+                    .map(|(k, _)| k.clone())
+                    .collect();
+                keys.into_iter().filter_map(|k| watches.remove(&k)).collect()
+            };
+            for id in removed_opening {
+                folders.unwatch(&id);
+            }
+            for watch in removed_watches {
+                watch.holders.lock().expect("holders").clear();
+                watch.feed.close();
+                folders.unwatch(&watch.folder);
+            }
+            folders.settle()
+        })
+        .await
+        {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(error)) => Err(error.message),
+            Err(error) => Err(error.to_string()),
         }
     }
 
@@ -888,8 +987,16 @@ impl ScmService {
             }
             "git/commit" => json!(at!().commit(a!().text(1)).await?),
             "git/commitPaths" => json!(at!().commit_paths(a!().text(1), &a!().texts(2)).await?),
-            "git/amend" => json!(at!().amend(a!().text(1)).await?),
-            "git/undoLastCommit" => json!(in_place!().undo_last_commit().await?),
+            "git/amend" => {
+                let paths =
+                    a!().args[2].as_array().map(|items| items.iter().map(|item| item.as_str().expect("a checked string").to_owned()).collect::<Vec<_>>());
+                let expected_head = a!().args[3].as_str();
+                json!(at!().amend(a!().text(1), paths.as_deref(), expected_head).await?)
+            }
+            "git/undoLastCommit" => {
+                let expected_head = a!().args[1].as_str();
+                json!(in_place!().undo_last_commit(expected_head).await?)
+            }
             "git/push" => json!(at!().push().await?),
             "git/pull" => json!(at!().pull().await?),
             "git/fetch" => json!(in_place!().fetch().await?),

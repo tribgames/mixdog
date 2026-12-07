@@ -29,10 +29,11 @@ fn refresh_surface(directory: &Weak<SessionDirectory>, thread: &ThreadId) {
 pub fn sink(exclusions: Arc<SessionToolExclusions>, thread: ThreadId, observer: ObserverSlot, directory: Weak<SessionDirectory>) -> ToolExclusionSink {
     ToolExclusionSink(Arc::new(move |report| {
         let tool = ExcludedTool { name: report.name, pointer: report.pointer, reason: report.reason };
+        let payload = tool.notice_payload();
         if let Some(message) = exclusions.record(&thread, tool)
             && let Some(observer) = observer.get()
         {
-            observer.event(RunEvent::Stage(Stage::Notice { message, tone: Tone::Warn }));
+            observer.event(RunEvent::Stage(Stage::CodedNotice { message, tone: Tone::Warn, notice: payload }));
         }
         refresh_surface(&directory, &thread);
     }))

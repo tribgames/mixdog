@@ -20,7 +20,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::agent_variants::{VariantError, check_pool};
 use super::assemble::SessionTools;
-use super::tool_surface::{ROUTE_TOOL_ORDER, bind_edit_dialect, filter_model_edit_tool_names, fixed_surface_mode};
+use super::tool_surface::{ROUTE_TOOL_ORDER, bind_edit_dialect, filter_model_edit_tool_names, fixed_surface_mode, holds_edit_tool};
 
 type Tools = Vec<Arc<dyn Tool>>;
 
@@ -243,9 +243,10 @@ impl Tool for EditDialect {
     }
 }
 
-/// `tool` as `model`'s session holds it: itself, or its dialect-bound twin when a definition of it has the token.
-fn bound_to_model(tool: Arc<dyn Tool>, model: &str) -> Arc<dyn Tool> {
-    let rewrite = |spec: &ToolSpec| bind_edit_dialect(&spec.description, model).map(|description| ToolSpec { description, ..spec.clone() });
+/// `tool` as `model`'s session holds it: itself, or its dialect-bound twin when a definition of it has the token
+/// (`held`: the session holds that edit tool).
+fn bound_to_model(tool: Arc<dyn Tool>, model: &str, held: bool) -> Arc<dyn Tool> {
+    let rewrite = |spec: &ToolSpec| bind_edit_dialect(&spec.description, model, held).map(|description| ToolSpec { description, ..spec.clone() });
     let spec = rewrite(tool.spec());
     let agent = tool.agent_spec().and_then(rewrite);
     if spec.is_none() && agent.is_none() {
@@ -368,6 +369,7 @@ impl SessionToolBuilder {
         let bridge = if surface.bridge { named(&self.pool, &BRIDGE) } else { Vec::new() };
         let standalone: Tools = if surface.agent_owned { Vec::new() } else { internal_tools(&self.pool) };
         let fixed = fixed_surface_mode(header.get("deferredProviderMode"), header.get("toolExposureMode"));
+        let held_edit = holds_edit_tool(header, model);
         let tools: Tools = surface
             .active_tools
             .iter()
@@ -385,9 +387,9 @@ impl SessionToolBuilder {
                         cwd: cwd.clone(),
                     });
                     let retained: Arc<dyn Tool> = Arc::new(Retained { late, ..Retained::new(entry).with_handler(live) });
-                    return Some(if fixed { retained } else { bound_to_model(retained, model) });
+                    return Some(if fixed { retained } else { bound_to_model(retained, model, held_edit) });
                 }
-                live.map(|tool| bound_to_model(tool, model))
+                live.map(|tool| bound_to_model(tool, model, held_edit))
             })
             .collect();
         let builtins = tools.iter().map(name).filter(|n| is_builtin(n)).map(str::to_owned).collect();
@@ -679,9 +681,27 @@ mod tests {
     #[test]
     fn a_description_names_the_edit_dialect_the_model_can_call() {
         let shell: Arc<dyn Tool> = Arc::new(Stub(ToolSpec { description: "writes with edit/apply_patch".into(), ..spec_of("shell") }));
-        assert_eq!(bound_to_model(shell.clone(), "claude-opus-4-6").spec().description, "writes with edit");
-        assert_eq!(bound_to_model(shell, "gpt-5").spec().description, "writes with apply_patch");
+        assert_eq!(bound_to_model(shell.clone(), "claude-opus-4-6", true).spec().description, "writes with edit");
+        assert_eq!(bound_to_model(shell, "gpt-5", true).spec().description, "writes with apply_patch");
         let read = stub("read");
-        assert!(Arc::ptr_eq(&bound_to_model(read.clone(), "gpt-5"), &read), "a description without the token is left as it is");
+        assert!(Arc::ptr_eq(&bound_to_model(read.clone(), "gpt-5", true), &read), "a description without the token is left as it is");
+    }
+
+    /// A session without the edit tool (a `noFileEdits` agent's, a read-only one) is not told to author files with it: the
+    /// shell's clause naming it is left out, the rest of the sentence kept.
+    #[test]
+    fn a_session_without_the_edit_tool_reads_no_hint_naming_it() {
+        let description =
+            "Never use shell for work other tools cover: grep/rg/ag→grep; file authoring via sed/awk/echo >/tee/heredoc→edit/apply_patch; git→git.";
+        let shell: Arc<dyn Tool> = Arc::new(Stub(ToolSpec { description: description.into(), ..spec_of("shell") }));
+        assert_eq!(bound_to_model(shell.clone(), "gpt-5", false).spec().description, "Never use shell for work other tools cover: grep/rg/ag→grep; git→git.");
+        assert!(bound_to_model(shell, "claude-opus-4-6", true).spec().description.contains("heredoc→edit; git→git"));
+        let header = |value: Value| value.as_object().cloned().unwrap_or_default();
+        let held = header(json!({ "tools": [{ "name": "shell" }, { "name": "edit" }], "disallowedTools": [] }));
+        assert!(holds_edit_tool(&held, "claude-opus-4-6"));
+        assert!(!holds_edit_tool(&held, "gpt-5"), "the model calls apply_patch, which the session does not hold");
+        let denied = header(json!({ "tools": [{ "name": "shell" }, { "name": "edit" }], "disallowedTools": ["edit", "apply_patch", "write"] }));
+        assert!(!holds_edit_tool(&denied, "claude-opus-4-6"), "a held tool the session denies is not held");
+        assert!(holds_edit_tool(&header(json!({ "tools": [], "deferredToolCatalog": [{ "name": "apply_patch" }] })), "gpt-5"));
     }
 }

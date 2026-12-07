@@ -463,7 +463,7 @@ async fn the_status_is_the_sessions_route_and_project() {
     );
     assert_eq!(p.port.status(&thread("sess_b"), &cwd).await.project, "/desk");
     let c = p.port.status(&thread("sess_c"), &cwd).await;
-    assert_eq!((c.project.as_str(), c.title, c.provider, c.auto_effort, c.fast), (shown.as_str(), None, None, true, false));
+    assert_eq!((c.project.as_str(), c.title, c.provider, c.auto_effort, c.fast), (shown.as_str(), None, None, false, false));
 }
 
 /// `updateSessionAiTitle`: a title the model chose never overwrites the user's, locks against

@@ -9,7 +9,7 @@ use async_trait::async_trait;
 use serde_json::{Value, json};
 use tokio::time::Instant;
 
-use super::pipeline::VoicePipeline;
+use super::pipeline::{VoiceError, VoicePipeline};
 use crate::model_install::{Progress, ProgressSink};
 
 /// Which managed components an install must fetch.
@@ -139,10 +139,10 @@ impl VoiceSetup {
     }
 
     /// Reads the managed runtime state without installing or cleaning up anything.
-    pub async fn status(&self) -> Value {
-        let runtime = self.pipeline.runtime_for_display().await;
+    pub async fn status(&self) -> Result<Value, VoiceError> {
+        let runtime = self.pipeline.runtime().await?;
         let settings = self.pipeline.settings();
-        json!({
+        Ok(json!({
             "enabled": settings.enabled,
             "busy": self.busy.load(Ordering::SeqCst),
             "installed": runtime.installed,
@@ -153,7 +153,11 @@ impl VoiceSetup {
                 "model": runtime.model,
                 "ffmpeg": runtime.ffmpeg,
             },
-        })
+        }))
+    }
+
+    pub(super) fn is_enabled(&self) -> bool {
+        self.pipeline.settings().enabled
     }
 
     pub(super) fn off_generation(&self) -> u64 {
@@ -277,11 +281,11 @@ mod tests {
     async fn turning_on_installs_only_what_is_missing_then_persists() {
         let dir = tempfile::tempdir().unwrap();
         let (setup, store, installer) = setup(dir.path(), None);
-        assert_eq!(setup.status().await["installed"], false);
+        assert_eq!(setup.status().await.unwrap()["installed"], false);
         assert_eq!(setup.toggle(Some(true)).await, ToggleResult::Enabled(true));
         assert_eq!(*installer.seen.lock().unwrap(), vec![Missing { whisper: true, model: true, ffmpeg: true }]);
         assert_eq!(*store.0.lock().unwrap(), vec![true]);
-        assert_eq!(setup.status().await["components"], json!({"whisper": true, "model": true, "ffmpeg": true}));
+        assert_eq!(setup.status().await.unwrap()["components"], json!({"whisper": true, "model": true, "ffmpeg": true}));
     }
 
     #[tokio::test]
@@ -300,7 +304,7 @@ mod tests {
         ));
         let installer = Arc::new(Installer { dir: dir.path().to_owned(), seen: Mutex::default(), off_during: None });
         let setup = VoiceSetup::new(pipeline, Arc::new(Store(Mutex::default())), installer.clone());
-        assert_eq!(setup.status().await["installed"], true);
+        assert_eq!(setup.status().await.unwrap()["installed"], true);
         assert_eq!(setup.toggle(Some(true)).await, ToggleResult::Enabled(true));
         assert_eq!(*installer.seen.lock().unwrap(), vec![Missing { whisper: true, model: false, ffmpeg: false }]);
     }
@@ -314,7 +318,7 @@ mod tests {
         // The nested OFF runs inside the install; the ON write must then be skipped.
         assert_eq!(setup.toggle(Some(true)).await, ToggleResult::Enabled(false));
         assert_eq!(*store.0.lock().unwrap(), vec![false]);
-        assert_eq!(setup.status().await["busy"], false);
+        assert_eq!(setup.status().await.unwrap()["busy"], false);
     }
 
     #[tokio::test]
@@ -325,5 +329,89 @@ mod tests {
         assert!(matches!(setup.toggle(Some(true)).await, ToggleResult::Failed(_)));
         assert!(installer.seen.lock().unwrap().is_empty());
         assert!(store.0.lock().unwrap().is_empty());
+    }
+
+    fn status_service(dir: &std::path::Path, installed: bool) -> super::super::service::VoiceService {
+        use mixdog_core_api::ids::ThreadId;
+
+        struct NoHints;
+        impl super::super::service::ProgressHints for NoHints {
+            fn hint_for(&self, _: &ThreadId) -> Arc<dyn ProgressHint> {
+                struct Silent;
+                #[async_trait]
+                impl ProgressHint for Silent {
+                    fn show(&self, _: String, _: Option<u8>) {}
+                    async fn clear(&self) {}
+                }
+                Arc::new(Silent)
+            }
+        }
+
+        if installed {
+            install(dir);
+        }
+        let pipeline = Arc::new(VoicePipeline::new(
+            dir.to_owned(),
+            manifest(),
+            Arc::new(Fixed(json!({ "enabled": installed }))),
+            Arc::new(FakeEngine::default()),
+            Arc::new(FakeTools::default()),
+            mixdog_rt::testing::tokens().durability_io,
+        ));
+        let setup = Arc::new(VoiceSetup::new(
+            pipeline.clone(),
+            Arc::new(Store(Mutex::default())),
+            Arc::new(Installer { dir: dir.to_owned(), seen: Mutex::default(), off_during: None }),
+        ));
+        super::super::service::VoiceService::new(pipeline, setup, Arc::new(NoHints))
+    }
+
+    fn get_voice_status_request() -> mixdog_core_api::CoreRequest {
+        use mixdog_core_api::ids::{ConnectionId, Method};
+        use mixdog_core_api::{CallContext, CoreRequest};
+        use mixdog_protocol::Origin;
+        use tokio_util::sync::CancellationToken;
+
+        CoreRequest {
+            method: Method("voice/getVoiceStatus"),
+            params: json!({}),
+            op: None,
+            ctx: CallContext::connection(ConnectionId(1), Origin::Local, CancellationToken::new()),
+        }
+    }
+
+    /// Defect caught: distinguishing read errors from an absent runtime must keep `installed: false`
+    /// as a successful `voice/getVoiceStatus` reply when the runtime is genuinely missing on disk.
+    #[tokio::test]
+    async fn status_reports_not_installed_when_runtime_is_absent() {
+        use mixdog_core_api::{DomainService, Reply};
+
+        let dir = tempfile::tempdir().unwrap();
+        let service = status_service(dir.path(), false);
+        let Reply::Value(status) = service.call(get_voice_status_request()).await.unwrap() else {
+            panic!("expected value reply");
+        };
+        assert_eq!(status["installed"], false);
+        assert_eq!(status["components"], json!({"whisper": false, "model": false, "ffmpeg": false}));
+    }
+
+    /// Defect caught: `voice/getVoiceStatus` turned a runtime-read error into a successful
+    /// `installed: false` reply, making the desktop hide the mic and end a running dictation take.
+    #[tokio::test]
+    async fn status_errors_instead_of_reporting_uninstalled_when_runtime_read_fails() {
+        use mixdog_core_api::{CoreError, DomainService};
+
+        let dir = tempfile::tempdir().unwrap();
+        let service = status_service(dir.path(), true);
+        let _refused = mixdog_rt::testing::refuse_jobs_on_this_thread();
+        let err = service.call(get_voice_status_request()).await.unwrap_err();
+        match err {
+            CoreError::DomainError { domain, code, message, .. } => {
+                assert_eq!(&*domain, "voice");
+                assert_eq!(code, None);
+                assert!(message.as_deref().is_some_and(|m| m.contains("voice runtime state could not be read")), "{message:?}");
+            }
+            other => panic!("expected voice DomainError, got {other:?}"),
+        }
     }
 }

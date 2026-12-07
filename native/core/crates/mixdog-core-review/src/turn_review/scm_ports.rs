@@ -77,6 +77,7 @@ impl ReviewGit for ScmGit {
             input: (!input.is_empty()).then_some(input),
             max_output: Some(options.max_bytes.unwrap_or(COMMAND_MAX_BYTES)),
             index_file: options.index_file.clone(),
+            extra_env: options.extra_env.clone(),
             time_limit: Some(timeout),
             ..RunOptions::default()
         };
@@ -143,5 +144,37 @@ impl ReviewWorktrees for ScmWorktrees {
     #[cfg(any(test, feature = "test-support"))]
     async fn review_signal_settled(&self) {
         self.shadow.review_signal_settled().await;
+    }
+
+    async fn diff_trees_raw(&self, worktree: &str, baseline_tree: &str, current_tree: &str) -> Option<Vec<super::ports::ShadowDiffEntry>> {
+        self.shadow.diff_trees_raw(worktree, baseline_tree, current_tree).await
+    }
+
+    async fn read_shadow_blob_filtered(&self, worktree: &str, tree: &str, rel_path: &str, max_bytes: u64) -> Option<Vec<u8>> {
+        self.shadow.read_shadow_blob_filtered(worktree, tree, rel_path, max_bytes).await
+    }
+
+    async fn read_shadow_blob_raw(&self, worktree: &str, tree: &str, rel_path: &str, max_bytes: u64) -> Option<Vec<u8>> {
+        self.shadow.read_shadow_blob_raw(worktree, tree, rel_path, max_bytes).await
+    }
+
+    async fn dirty_and_untracked_paths(&self, worktree: &str) -> Option<super::ports::StartDirtyScan> {
+        self.shadow.dirty_and_untracked_paths(worktree).await
+    }
+
+    async fn check_paths_ignored_in_tree(
+        &self,
+        worktree: &str,
+        tree: &str,
+        tmp_base: &Path,
+        paths: &[String],
+        max_file_bytes: u64,
+        max_out_bytes: u64,
+    ) -> Option<std::collections::HashSet<String>> {
+        self.shadow.check_paths_ignored_in_tree(worktree, tree, tmp_base, paths, max_file_bytes, max_out_bytes).await
+    }
+
+    async fn raw_eol_changed_tracked_paths(&self, worktree: &str) -> Vec<String> {
+        self.shadow.raw_eol_changed_tracked_paths(worktree).await
     }
 }

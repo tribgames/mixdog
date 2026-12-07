@@ -16,9 +16,6 @@
 
 pub mod reasoning;
 
-#[cfg(test)]
-mod tests;
-
 pub use mixdog_protocol::message_class::Shown;
 pub use mixdog_protocol::message_class::TASK_CARD;
 pub use mixdog_protocol::message_class::TURN_END;

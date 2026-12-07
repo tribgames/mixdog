@@ -9,6 +9,7 @@ use std::sync::Arc;
 use crate::orch::util::JsStr;
 use async_trait::async_trait;
 use mixdog_core_api::domain::common::AbsPath;
+use mixdog_core_api::domain::tool::SurfaceKind;
 use mixdog_core_api::domain::tool::Tool;
 use mixdog_core_api::domain::tool::ToolContext;
 use mixdog_core_api::domain::tool::ToolOutcome;
@@ -17,6 +18,7 @@ use mixdog_js::JsRegex;
 use mixdog_protocol::JsonValue;
 use mixdog_protocol::ThreadId;
 use mixdog_protocol::ToolCallId;
+use mixdog_protocol::TurnId;
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
@@ -159,6 +161,16 @@ pub struct ContentView {
     pub content: String,
 }
 
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct IntegrateView {
+    pub worker_id: String,
+    pub tag: Option<String>,
+    pub session_id: Option<String>,
+    pub copy_removed: bool,
+    pub touched_paths: Vec<String>,
+    pub note: Option<String>,
+}
+
 #[derive(Clone, PartialEq, Debug)]
 #[allow(clippy::large_enum_variant, reason = "Keep the canonical agent reply variants and TaskView by value without a per-reply allocation solely for lint.")]
 pub enum AgentReply {
@@ -167,13 +179,16 @@ pub enum AgentReply {
     Queued(QueuedView),
     Closed(ClosedView),
     Content(ContentView),
+    Integrated(IntegrateView),
     Text(String),
     Json(Value),
 }
 
 pub struct AgentRequest<'a> {
     pub thread: &'a ThreadId,
+    pub turn: Option<&'a TurnId>,
     pub call: &'a ToolCallId,
+    pub parent_task_id: Option<&'a str>,
     /// The call's arguments without `attachments`, `attachmentParts` and `skillSelection`.
     pub args: Value,
     pub attachment_parts: Vec<Value>,
@@ -491,6 +506,32 @@ pub fn render_content(v: &ContentView) -> String {
     format!("{}\n{}", header.join(" "), strip_final_answer_wrapper(&v.content))
 }
 
+pub fn render_integrated(v: &IntegrateView) -> String {
+    let header = if v.touched_paths.is_empty() {
+        if v.copy_removed { "agent integrate: no changes (copy removed)" } else { "agent integrate: no changes (copy kept)" }
+    } else if v.copy_removed {
+        "agent integrate: applied unstaged (copy removed)"
+    } else {
+        "agent integrate: applied unstaged (copy kept)"
+    };
+    let mut lines = vec![header.to_owned()];
+    if let Some(tag) = v.tag.as_deref().filter(|s| !s.is_empty()) {
+        lines.push(format!("tag: {tag}"));
+    }
+    if let Some(sid) = v.session_id.as_deref().filter(|s| !s.is_empty()) {
+        lines.push(format!("sessionId: {sid}"));
+    }
+    if v.touched_paths.is_empty() {
+        lines.push("touchedPaths: (none)".to_owned());
+    } else {
+        lines.push(format!("touchedPaths ({}): {}", v.touched_paths.len(), v.touched_paths.join(", ")));
+    }
+    if let Some(note) = v.note.as_deref().filter(|s| !s.trim().is_empty()) {
+        lines.push(format!("note: {}", note.trim()));
+    }
+    lines.join("\n")
+}
+
 pub fn render(reply: &AgentReply, list_filter: &str) -> String {
     match reply {
         AgentReply::Roster { workers, jobs } => render_roster(workers, jobs, list_filter),
@@ -498,9 +539,30 @@ pub fn render(reply: &AgentReply, list_filter: &str) -> String {
         AgentReply::Queued(v) => render_queued(v),
         AgentReply::Closed(v) => render_closed(v),
         AgentReply::Content(v) => render_content(v),
+        AgentReply::Integrated(v) => render_integrated(v),
         AgentReply::Text(t) => t.clone(),
         AgentReply::Json(v) => pretty(v),
     }
+}
+
+/// Shared validation of isolation and integrate target arguments used by both the tool boundary
+/// and direct runtime dispatch.
+pub fn validate_isolation_args(kind: &str, args: &Value) -> Result<(), (&'static str, &'static str)> {
+    if let Some(iso) = args.get("isolation").filter(|v| !v.is_null()) {
+        if kind != "spawn" {
+            return Err(("isolation", "agent: isolation applies to spawn only"));
+        }
+        if iso.as_str() != Some("worktree") {
+            return Err(("isolation", "agent: isolation must be \"worktree\""));
+        }
+        if !clean(args.get("cwd")).is_empty() {
+            return Err(("isolation", "agent: isolation=\"worktree\" cannot be combined with cwd"));
+        }
+    }
+    if kind == "integrate" && clean(args.get("tag")).is_empty() && clean(args.get("sessionId")).is_empty() && clean(args.get("task_id")).is_empty() {
+        return Err(("tag", "agent integrate: tag, sessionId or task_id is required"));
+    }
+    Ok(())
 }
 
 /// Whether an `agent` call may change something: every type but the views `list`, `status` and `read`, which show the
@@ -531,11 +593,17 @@ impl Tool for AgentTool {
 
     async fn call(&self, ctx: &ToolContext, args: JsonValue) -> ToolOutcome {
         let kind = args.get("type").and_then(Value::as_str).unwrap_or_default();
-        if !matches!(kind, "spawn" | "send" | "list" | "close" | "cancel" | "status" | "read" | "cleanup") {
-            return Err(super::util::invalid("type", "agent: type must be spawn, send, list, close, cancel, status, read or cleanup"));
+        if !matches!(kind, "spawn" | "send" | "list" | "close" | "cancel" | "status" | "read" | "cleanup" | "integrate") {
+            return Err(super::util::invalid("type", "agent: type must be spawn, send, list, close, cancel, status, read, cleanup or integrate"));
+        }
+        if kind == "integrate" && ctx.surface != SurfaceKind::Lead {
+            return Err(refused("lead-only", "agent: integrate is Lead-only"));
         }
         if matches!(kind, "spawn" | "send") && self.facts.is_heartbeat(&ctx.thread_id).await {
             return Err(refused("heartbeat", format!("agent: {HEARTBEAT_NO_HANDOFF}")));
+        }
+        if let Err((field, message)) = validate_isolation_args(kind, &args) {
+            return Err(super::util::invalid(field, message));
         }
         // `attachmentParts`, `skillSelection`, and cross-session scope overrides are never the
         // model's to set: only resolved `attachments` reach the turn, skills come from its prompt,
@@ -557,11 +625,31 @@ impl Tool for AgentTool {
             Some(names) => self.sessions.resolve_attachments(&ctx.thread_id, names, &ctx.cwd, "agent").await?,
             None => Vec::new(),
         };
-        let request = AgentRequest { thread: &ctx.thread_id, call: &ctx.call_id, args: rest, attachment_parts, cwd: &ctx.cwd, cancel: &ctx.cancel };
-        let reply = tokio::select! {
-            biased;
-            _ = ctx.cancel.cancelled() => return Err(cancelled()),
-            r = self.port.execute(request) => r?,
+        let runs_to_completion = kind == "integrate" || (kind == "spawn" && args.get("isolation").and_then(Value::as_str) == Some("worktree"));
+        if runs_to_completion && ctx.cancel.is_cancelled() {
+            return Err(cancelled());
+        }
+        let request = AgentRequest {
+            thread: &ctx.thread_id,
+            turn: Some(&ctx.turn_id),
+            call: &ctx.call_id,
+            parent_task_id: ctx.options.parent_task_id.as_deref(),
+            args: rest,
+            attachment_parts,
+            cwd: &ctx.cwd,
+            cancel: &ctx.cancel,
+        };
+        // Once copy creation, destination apply, or copy removal has begun inside `execute`,
+        // cancellation takes effect only at safe phase boundaries inside the port so we never
+        // drop a half-written destination or stranded worktree mid-await.
+        let reply = if runs_to_completion {
+            self.port.execute(request).await?
+        } else {
+            tokio::select! {
+                biased;
+                _ = ctx.cancel.cancelled() => return Err(cancelled()),
+                r = self.port.execute(request) => r?,
+            }
         };
         text(render(&reply, &clean(args.get("tag"))))
     }
@@ -827,12 +915,47 @@ mod tests {
         let props = def["inputSchema"]["properties"].as_object().unwrap();
         let types = props["type"]["enum"].as_array().expect("type enum");
         assert!(types.iter().any(|v| v == "spawn") && types.iter().any(|v| v == "cancel"));
-        for key in ["sessionId", "force", "recover"] {
+        for key in ["sessionId", "force", "recover", "isolation"] {
             assert!(props.contains_key(key), "missing {key} in agent.json");
         }
+        assert!(types.iter().any(|v| v == "integrate"), "missing integrate in agent.json type enum");
         for forbidden in ["scope", "terminal", "term", "allTerminals"] {
-            assert!(!props.contains_key(forbidden), "cross-session {forbidden} should not be in agent.json");
+            assert!(!props.contains_key(forbidden), "{forbidden} should not be in agent.json");
         }
         assert_eq!(def["inputSchema"]["additionalProperties"], Value::Bool(false));
+    }
+
+    #[test]
+    fn render_integrated_reports_apply_state_and_paths() {
+        let ok = IntegrateView {
+            worker_id: "iso_1".into(),
+            tag: Some("w1".into()),
+            session_id: Some("s1".into()),
+            copy_removed: true,
+            touched_paths: vec!["src/a.rs".into(), "src/b.rs".into()],
+            note: None,
+        };
+        let rendered = render(&AgentReply::Integrated(ok), "");
+        assert!(rendered.contains("applied unstaged (copy removed)"), "{rendered}");
+        assert!(rendered.contains("tag: w1"), "{rendered}");
+        assert!(rendered.contains("touchedPaths (2): src/a.rs, src/b.rs"), "{rendered}");
+
+        let kept = IntegrateView {
+            worker_id: "iso_1b".into(),
+            tag: Some("w1".into()),
+            session_id: Some("s1".into()),
+            copy_removed: false,
+            touched_paths: vec!["src/a.rs".into()],
+            note: Some("kept copy: unrepresented work remains (ignored: .env.local)".into()),
+        };
+        let rendered_kept = render(&AgentReply::Integrated(kept), "");
+        assert!(rendered_kept.contains("applied unstaged (copy kept)"), "{rendered_kept}");
+        assert!(rendered_kept.contains("unrepresented work remains"), "{rendered_kept}");
+
+        let noop =
+            IntegrateView { worker_id: "iso_2".into(), tag: Some("w2".into()), session_id: None, copy_removed: true, touched_paths: Vec::new(), note: None };
+        let rendered_noop = render(&AgentReply::Integrated(noop), "");
+        assert!(rendered_noop.contains("no changes (copy removed)"), "{rendered_noop}");
+        assert!(rendered_noop.contains("touchedPaths: (none)"), "{rendered_noop}");
     }
 }

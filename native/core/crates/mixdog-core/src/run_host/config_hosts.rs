@@ -45,12 +45,20 @@ use serde_json::json;
 pub trait ThreadHeaders: Send + Sync {
     /// `Ok(None)`: no such thread. `Err`: the read never ran, which says nothing about the thread.
     async fn header(&self, thread: &ThreadId) -> Result<Option<Header>, CoreError>;
+    /// Persists a newly minted `scope` onto `thread`'s header when its `mcpScopeId` still matches `expected`.
+    async fn adopt_mcp_scope(&self, _thread: &ThreadId, _expected: Option<&str>, _scope: &str) -> Result<Option<String>, CoreError> {
+        Err(mixdog_core_base::support::failed("mcp", "this host cannot assign a new MCP scope to a thread"))
+    }
 }
 
 #[async_trait]
 impl ThreadHeaders for SessionDirectory {
     async fn header(&self, thread: &ThreadId) -> Result<Option<Header>, CoreError> {
         self.try_stored_header(thread).await
+    }
+
+    async fn adopt_mcp_scope(&self, thread: &ThreadId, expected: Option<&str>, scope: &str) -> Result<Option<String>, CoreError> {
+        SessionDirectory::adopt_mcp_scope(self, thread, expected, scope).await
     }
 }
 
@@ -131,11 +139,6 @@ impl CompactionHost for ConfigHosts {
             self.gauge.invalidate(thread);
         }
     }
-
-    /// The saved `autoClear` this call follows is what `compaction_follow::follow` watches: the save ticks the config's changes and
-    /// every loaded Lead thread's `providerCacheOpts` is re-derived there (as for any other writer of the section), so this
-    /// call has nothing of its own to do.
-    fn refresh_lead_cache_opts(&self, _thread: Option<&ThreadId>, _agent: &Doc) {}
 }
 
 /// The row the provider catalog lists for a model, or `None` when it lists none

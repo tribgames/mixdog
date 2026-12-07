@@ -1600,6 +1600,55 @@ fn a_pin_on_the_agents_own_model_keeps_the_agents_effort_unless_the_model_does_n
 }
 
 #[test]
+fn a_pin_on_manual_thinking_claude_keeps_explicit_effort_and_honors_provider_effort() {
+    let config = json!({
+        "providers": {
+            "xai": { "reasoningEffort": "low" }
+        },
+        "presets": [{ "id": "mine", "provider": "openai", "model": "gpt-x" }]
+    });
+    let own = json!({ "provider": "anthropic", "model": "claude-sonnet-4-5", "effort": "low" });
+    let manual_defaults = json!({ "effort": null, "fast": false, "efforts": [] });
+
+    // Direct pin onto manual-thinking Sonnet 4.5 with explicit `low` keeps `low`.
+    let spawn_direct = mixdog_agent::agent_tool::flow::preset::resolve_agent_spawn_preset(
+        config.as_object().unwrap(),
+        &json!({ "agent": "worker", "provider": "anthropic", "model": "claude-sonnet-4-5", "effort": "low", "modelDefaults": manual_defaults }),
+        &[json!({ "provider": "openai", "model": "gpt-5", "effort": "medium" })],
+    )
+    .unwrap();
+    assert_eq!(spawn_direct.preset["effort"], "low");
+
+    // Pin matching the agent's own manual-thinking Sonnet 4.5 route keeps `low` even when `efforts` is empty.
+    let spawn_own = mixdog_agent::agent_tool::flow::preset::resolve_agent_spawn_preset(
+        config.as_object().unwrap(),
+        &json!({ "agent": "worker", "provider": "anthropic", "model": "claude-sonnet-4-5", "modelDefaults": manual_defaults }),
+        &[own],
+    )
+    .unwrap();
+    assert_eq!(spawn_own.preset["effort"], "low");
+
+    // Fallback defaults honor providers.<id>.reasoningEffort instead of forcing high on effort-capable models.
+    let xai_fallback = json!({ "effort": "high", "effortFromFallback": true, "fast": false, "efforts": ["low", "high"] });
+    let spawn_xai = mixdog_agent::agent_tool::flow::preset::resolve_agent_spawn_preset(
+        config.as_object().unwrap(),
+        &json!({ "agent": "worker", "provider": "xai", "model": "grok-4.3", "modelDefaults": xai_fallback }),
+        &[json!({ "provider": "openai", "model": "gpt-5", "effort": "medium" })],
+    )
+    .unwrap();
+    assert_eq!(spawn_xai.preset["effort"], "low");
+
+    // A model whose core resolver returns None (e.g. grok-4 rejects reasoning_effort) must omit effort instead of falling back to high.
+    let spawn_xai_no_effort = mixdog_agent::agent_tool::flow::preset::resolve_agent_spawn_preset(
+        config.as_object().unwrap(),
+        &json!({ "agent": "worker", "provider": "xai", "model": "grok-4", "modelDefaults": xai_fallback }),
+        &[json!({ "provider": "openai", "model": "gpt-5", "effort": "medium" })],
+    )
+    .unwrap();
+    assert!(spawn_xai_no_effort.preset.get("effort").is_none());
+}
+
+#[test]
 fn a_pin_keeps_the_presets_name_when_one_is_given_and_half_a_pin_is_no_pin() {
     let (name, preset) = pinned(json!({ "provider": "anthropic", "model": "opus", "preset": "mine" })).unwrap();
     assert_eq!((name, &preset["id"]), (json!("mine"), &json!("__direct__")));
@@ -2086,4 +2135,70 @@ async fn a_smaller_drop_of_the_cache_read_and_a_provider_that_is_not_anthropic_t
     assert!(cache_reads("anthropic", 5_000).await.is_empty());
     assert!(cache_reads("anthropic", 8_000).await.is_empty());
     assert!(cache_reads("openai", 1_000).await.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn aborted_batch_returns_at_once_while_in_flight_tools_tracks_open_write() {
+    struct HeldWriteTool {
+        spec: ToolSpec,
+        started: Arc<tokio::sync::Notify>,
+        release: Arc<tokio::sync::Notify>,
+    }
+
+    #[async_trait]
+    impl Tool for HeldWriteTool {
+        fn spec(&self) -> &ToolSpec {
+            &self.spec
+        }
+
+        async fn call(&self, _ctx: &ToolContext, _args: JsonValue) -> ToolOutcome {
+            self.started.notify_one();
+            self.release.notified().await;
+            Ok(ToolOutput { parts: vec![ToolPart::Text("written".into())], ..ToolOutput::default() })
+        }
+    }
+
+    let started = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let mut spec = Echo::tool().spec().clone();
+    spec.name = "write".into();
+    let tool: Arc<dyn Tool> = Arc::new(HeldWriteTool { spec, started: started.clone(), release: release.clone() });
+
+    let h = Harness::new(vec![turn(vec![call("c-write", "write", json!({})), done(StopReason::ToolUse)]), turn(vec![text("done"), done(StopReason::EndTurn)])]);
+    let signal = mixdog_agent::cancel::Cancel::from_token(&h.cancel);
+    let mut cfg = config();
+    cfg.signal = Some(signal.clone());
+    let run = Run::new(
+        h.run_env(),
+        h.cancel.clone(),
+        h.provider.clone(),
+        ToolSet::new(vec![tool]),
+        h.tool_env(),
+        cfg,
+        vec![AgentMessage::user("go")],
+        RunCarry::default(),
+    );
+    let run_task = tokio::spawn(run.run());
+
+    tokio::time::timeout(Duration::from_secs(5), started.notified()).await.expect("write tool started");
+    signal.abort("user-cancel");
+
+    let failure = tokio::time::timeout(Duration::from_secs(5), run_task)
+        .await
+        .expect("aborted batch must return at once without waiting for tools that ignore cancel")
+        .expect("run task joined")
+        .expect_err("run aborted");
+    assert!(matches!(failure.error, AgentError::Aborted), "got {:?}", failure.error);
+
+    let in_flight = signal.in_flight_tools();
+    assert!(!in_flight.is_empty(), "open tool write must stay tracked after batch aborts");
+    assert_eq!(in_flight.active(), vec![mixdog_agent::cancel::InFlightTool { call_id: "c-write".into(), tool_name: "write".into() }]);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), in_flight.settled()).await.is_err(),
+        "settled() must remain pending while the detached tool write is open"
+    );
+
+    release.notify_waiters();
+    tokio::time::timeout(Duration::from_secs(5), in_flight.settled()).await.expect("settled() wakes as soon as the open tool write ends");
+    assert!(in_flight.is_empty());
 }

@@ -358,11 +358,30 @@ mod tests {
         let f = Fixture::new();
         let store = f.store();
         let kept = store.describe(&[text(&f.files[0])], true, &[]).await.unwrap();
-        // A folder where the file is published: the rename fails.
-        std::fs::remove_file(&f.store_path).unwrap();
-        std::fs::create_dir(&f.store_path).unwrap();
+        // Make the rename fail without triggering Windows' sharing-violation retry loop: a read-only
+        // target is refused immediately on Windows (`is_read_only_file`), and a directory on Unix (`EISDIR`).
+        #[cfg(windows)]
+        {
+            let mut perms = std::fs::metadata(&f.store_path).unwrap().permissions();
+            perms.set_readonly(true);
+            std::fs::set_permissions(&f.store_path, perms).unwrap();
+        }
+        #[cfg(not(windows))]
+        {
+            std::fs::remove_file(&f.store_path).unwrap();
+            std::fs::create_dir(&f.store_path).unwrap();
+        }
         let lost = store.describe(&[text(&f.files[1])], true, &[]).await;
         assert!(lost.is_err());
+        #[cfg(windows)]
+        {
+            let mut perms = std::fs::metadata(&f.store_path).unwrap().permissions();
+            perms.set_readonly(false);
+            std::fs::set_permissions(&f.store_path, perms).unwrap();
+            // Nothing on disk to reload from: the kept grant must come from memory.
+            std::fs::remove_file(&f.store_path).unwrap();
+        }
+        #[cfg(not(windows))]
         std::fs::remove_dir(&f.store_path).unwrap();
         let third = f.many(1);
         let rows = store.describe(&[text(&third[0])], true, &[]).await.unwrap();

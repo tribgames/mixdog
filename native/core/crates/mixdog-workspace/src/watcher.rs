@@ -617,10 +617,25 @@ impl FolderWatcher {
         self.watch_windowed(id, path, recursive, BATCH_WINDOW_MS)
     }
 
+    /// Attaches `id` to `path` only if `allow` returns `true` under the watcher lock, preventing a watch from opening after its
+    /// owner slot was already released concurrently.
+    pub fn watch_if(&self, id: &str, path: &Path, recursive: bool, allow: impl FnOnce() -> bool) -> WsResult<bool> {
+        let mut state = self.lock();
+        if !allow() {
+            return Ok(false);
+        }
+        Self::attach(&mut state, id, path, recursive, BATCH_WINDOW_MS)?;
+        Ok(true)
+    }
+
     /// [`Self::watch`] with this watch's own batch window: its events are pushed `window_ms` after the first of a burst. The window is
     /// the watch's alone; every other watch keeps its own, and consumers of one OS watch share the events, not the timing.
     pub fn watch_windowed(&self, id: &str, path: &Path, recursive: bool, window_ms: u64) -> WsResult<()> {
         let mut state = self.lock();
+        Self::attach(&mut state, id, path, recursive, window_ms)
+    }
+
+    fn attach(state: &mut State, id: &str, path: &Path, recursive: bool, window_ms: u64) -> WsResult<()> {
         if state.subs.contains_key(id) {
             return Err(WsError::invalid("Watch id is already in use."));
         }
@@ -645,6 +660,26 @@ impl FolderWatcher {
         for git in sub.git_dirs.iter().filter(|g| !is_within(&sub.path, g)) {
             state.remove_os(git, true);
         }
+    }
+
+    /// Subscriber ids whose watched path, resolved OS path, backend handle path, or attached git dirs lie at or under any root in `roots`.
+    pub fn subs_under(&self, roots: &[PathBuf]) -> Vec<String> {
+        let state = self.lock();
+        let within = |path: &Path| roots.iter().any(|root| is_within(root, path));
+        let path_under = |path: &Path| {
+            within(path)
+                || state
+                    .os
+                    .get(&comparable(path))
+                    .is_some_and(|entry| within(&entry.path) || within(&entry.real) || entry.given.as_ref().is_some_and(|(given, _)| within(given)))
+        };
+        state.subs.iter().filter(|(_, sub)| std::iter::once(&sub.path).chain(&sub.git_dirs).any(|path| path_under(path))).map(|(id, _)| id.clone()).collect()
+    }
+
+    /// Waits for the OS backend to finish closing every handle unwatched before this call.
+    pub fn settle(&self) -> WsResult<()> {
+        let mut state = self.lock();
+        state.watcher.as_mut().map_or(Ok(()), Backend::settle)
     }
 
     /// The current root revision under uninterrupted recursive coverage, shared

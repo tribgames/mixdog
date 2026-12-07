@@ -1,0 +1,24 @@
+{
+  "postControlName": "\\b(?:submit|send|post|publish|tweet|reply|comment)\\b",
+  "commitControlLabel": "\\b(?:place\\s+(?:your\\s+|my\\s+)?order\\b|submit\\s+(?:your\\s+|my\\s+)?(?:order|payment)\\b(?!\\s+(?!(?:now|for|and|of)\\b)[a-z])|complete\\s+(?:your\\s+|my\\s+)?(?:order|purchase|payment)\\b(?!\\s+(?!(?:now|for|and|of)\\b)[a-z])|confirm\\s+(?:(?:your\\s+|my\\s+)?(?:order|payment|purchase)\\b(?!\\s+(?!(?:now|for|and|of)\\b)[a-z])|(?:and|&)\\s+pay\\b)|subscribe\\s+(?:and|&)\\s+pay\\b|check\\s*out\\s+(?:and|&)\\s+pay\\b|pay\\s+(?:and|&)\\s+(?:confirm|complete|submit|order|place)\\b|(?:authori[sz]e|make|send)\\s+(?:your\\s+|my\\s+)?payment\\b(?!\\s+(?!(?:now|for|and|of)\\b)[a-z])|pay\\s+(?:now\\b|(?:(?:[a-z]{1,2}\\s*)?[$€£¥₩₹]|(?:aed|afn|amd|ang|aoa|ars|aud|awg|azn|bam|bbd|bdt|bgn|bhd|bif|bmd|bnd|bob|brl|bsd|btn|bwp|byn|bzd|cad|cdf|chf|clp|cny|cop|crc|cup|cve|czk|djf|dkk|dop|dzd|egp|ern|etb|eur|fjd|fkp|gbp|gel|ghs|gip|gmd|gnf|gtq|gyd|hkd|hnl|htg|huf|idr|ils|inr|iqd|irr|isk|jmd|jod|jpy|kes|kgs|khr|kmf|kpw|krw|kwd|kyd|kzt|lak|lbp|lkr|lrd|lsl|lyd|mad|mdl|mga|mkd|mmk|mnt|mop|mru|mur|mvr|mwk|mxn|myr|mzn|nad|ngn|nio|nok|npr|nzd|omr|pab|pen|pgk|php|pkr|pln|pyg|qar|ron|rsd|rub|rwf|sar|sbd|scr|sdg|sek|sgd|shp|sle|sos|srd|ssp|stn|syp|szl|thb|tjs|tmt|tnd|ttd|twd|tzs|uah|ugx|usd|uyu|uzs|ves|vnd|vuv|wst|xaf|xcd|xof|xpf|yer|zar|zmw|zwg)\\b)\\s*\\d|(?:all|top|try)\\s+\\d[\\d,]*\\.\\d{2}\\b|\\d[\\d.,]*\\b(?!\\s+(?!now\\b)[a-z])|\\d[\\d.,]*\\s*(?:[$€£¥₩₹원]|(?:aed|afn|all|amd|ang|aoa|ars|aud|awg|azn|bam|bbd|bdt|bgn|bhd|bif|bmd|bnd|bob|brl|bsd|btn|bwp|byn|bzd|cad|cdf|chf|clp|cny|cop|crc|cup|cve|czk|djf|dkk|dop|dzd|egp|ern|etb|eur|fjd|fkp|gbp|gel|ghs|gip|gmd|gnf|gtq|gyd|hkd|hnl|htg|huf|idr|ils|inr|iqd|irr|isk|jmd|jod|jpy|kes|kgs|khr|kmf|kpw|krw|kwd|kyd|kzt|lak|lbp|lkr|lrd|lsl|lyd|mad|mdl|mga|mkd|mmk|mnt|mop|mru|mur|mvr|mwk|mxn|myr|mzn|nad|ngn|nio|nok|npr|nzd|omr|pab|pen|pgk|php|pkr|pln|pyg|qar|ron|rsd|rub|rwf|sar|sbd|scr|sdg|sek|sgd|shp|sle|sos|srd|ssp|stn|syp|szl|thb|tjs|tmt|tnd|top|try|ttd|twd|tzs|uah|ugx|usd|uyu|uzs|ves|vnd|vuv|wst|xaf|xcd|xof|xpf|yer|zar|zmw|zwg)\\b)))|결제\\s*하기|주문\\s*하기|(?:바로|지금)\\s*결제|(?:\\d[\\d.,]*\\s*(?:원|[$€£¥₩₹])|[$€£¥₩₹]\\s*\\d[\\d.,]*)\\s*결제|zahlungspflichtig\\s+bestellen|kostenpflichtig\\s+bestellen|jetzt\\s+bezahlen|realizar\\s+(?:el\\s+)?pedido|confirmar\\s+(?:el\\s+|la\\s+)?(?:pedido|pago|compra)|pagar\\s+ahora|pagar\\s+agora|payer\\s+maintenant|confirmer\\s+(?:la\\s+|ma\\s+)?commande|注文を確定|購入を確定|提交订单|提交訂單|立即支付|立即付款|确认支付|確認支付",
+  "cardPagePayLabel": "^(?:pay(?:\\s+(?:with|by|for|order|invoice|total|balance|bill)\\b.*)?|purchase|donate(?:\\s+now)?|결제)$|\\b(?:pay\\s+with\\s+(?:card|credit|debit)|donate\\s+(?:now\\b|(?:(?:[a-z]{1,2}\\s*)?[$€£¥₩₹]|(?:usd|eur|gbp|jpy|krw|cad|aud|chf|cny|inr|hkd|sgd|nzd)\\b)\\s*\\d|\\d[\\d,]*\\.\\d{2}\\b|\\d[\\d.,]*\\s*(?:[$€£¥₩₹원]|(?:usd|eur|gbp|jpy|krw|cad|aud|chf|cny|inr|hkd|sgd|nzd)\\b)))",
+  "checkoutEntryLabel": "^(?:(?:proceed|go|continue)\\s+to\\s+)?check\\s*out\\b|^(?:buy(?:\\s+it)?\\s+now|add\\s+to\\s+(?:cart|bag)|view\\s+(?:cart|bag)|cart)\\b|장바구니|주문서\\s*(?:작성|이동)|결제하러\\s*가기",
+  "sensitiveFieldName": "(?:password|passwd|pwd|passcode|secret|token|api[-_\\s]?key|private[-_\\s]?key|cvv|cvc|csc|card[-_\\s]?num|credit[-_\\s]?card|cc[-_\\s]?num|\\bpin\\b|otp|2fa|mfa|totp|verification[-_\\s]?code|auth[-_\\s]?code|one[-_\\s]?time|security[-_\\s]?code|ssn|비밀번호|패스워드|보안코드|인증번호|확인[-_\\s]?코드|카드번호)",
+  "cardNumberValue": "(?:^|\\D)(?:\\d[ -]?){13,19}(?:\\D|$)",
+  "selectorValueAttr": "\\[\\s*value\\s*(?:[*^$~|]?=)\\s*(?:\"[^\"]*\"|'[^']*'|[^\\]]+)\\s*\\]",
+  "lowRiskStepActions": ["scroll", "hover", "read", "wait"],
+  "paymentProcessorFrameHosts": [
+    "js.stripe.com",
+    "checkout.stripe.com",
+    "js.braintreegateway.com",
+    "assets.braintreegateway.com",
+    "checkoutshopper-live.adyen.com",
+    "checkoutshopper-live-us.adyen.com",
+    "checkoutshopper-live-au.adyen.com",
+    "checkoutshopper-live-apse.adyen.com",
+    "checkoutshopper-live-in.adyen.com",
+    "checkoutshopper-test.adyen.com",
+    "www.paypal.com",
+    "www.sandbox.paypal.com"
+  ]
+}

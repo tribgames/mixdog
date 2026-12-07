@@ -99,6 +99,9 @@ const OVERRIDES: &[&str] = &[
     "clear",
     "compact",
     "rewindToItem",
+    "previewUndo",
+    "undoToPoint",
+    "abandonUndo",
     "renameSessionTitle",
     "deleteSession",
     "deleteSessionIfIdle",
@@ -200,6 +203,18 @@ fn override_of(action: &str, args: &[Value], ctx: &RouteContext<'_>) -> Option<R
             let restore = object(args.get(1)).get("restoreFiles").filter(|v| !v.is_null()).cloned().unwrap_or(Value::Bool(true));
             request("thread/rewind", defined(vec![("threadId", thread), ("itemId", arg(args, 0)), ("restoreFiles", Some(restore))]))
         }
+        "previewUndo" => request("thread/undo/preview", defined(vec![("threadId", thread), ("position", arg(args, 0))])),
+        "undoToPoint" => request(
+            "thread/undo",
+            defined(vec![
+                ("threadId", thread),
+                ("position", arg(args, 0)),
+                ("previewToken", arg(args, 1)),
+                ("mode", arg(args, 2)),
+                ("opId", args.get(3).filter(|v| !v.is_null()).cloned()),
+            ]),
+        ),
+        "abandonUndo" => request("thread/undo/abandon", defined(vec![("threadId", thread), ("opId", arg(args, 0))])),
         "renameSessionTitle" => request("thread/name/set", defined(vec![("threadId", arg(args, 0)), ("title", arg(args, 1))])),
         "deleteSession" => request("thread/delete", defined(vec![("threadId", arg(args, 0))])),
         "deleteSessionIfIdle" => request("thread/delete", defined(vec![("threadId", arg(args, 0)), ("ifIdle", arg(args, 1))])),
@@ -295,6 +310,18 @@ mod tests {
     fn overrides_shape_their_params() {
         let r = resolve_action("rewindToItem", &[json!("i1"), Value::Null], &BOUND).unwrap();
         assert_eq!((r.method.as_str(), r.params), ("thread/rewind", json!({ "threadId": "t1", "itemId": "i1", "restoreFiles": true })));
+        let r = resolve_action("previewUndo", &[json!("pos-1")], &BOUND).unwrap();
+        assert_eq!((r.method.as_str(), r.params), ("thread/undo/preview", json!({ "threadId": "t1", "position": "pos-1" })));
+        let r = resolve_action("undoToPoint", &[json!("pos-1"), json!("tok-1"), json!("conversationOnly")], &BOUND).unwrap();
+        assert_eq!(
+            (r.method.as_str(), r.params),
+            ("thread/undo", json!({ "threadId": "t1", "position": "pos-1", "previewToken": "tok-1", "mode": "conversationOnly" }))
+        );
+        let r = resolve_action("undoToPoint", &[json!("pos-1"), json!("tok-1"), json!("conversationAndFiles"), json!("op-1")], &BOUND).unwrap();
+        assert_eq!(
+            (r.method.as_str(), r.params),
+            ("thread/undo", json!({ "threadId": "t1", "position": "pos-1", "previewToken": "tok-1", "mode": "conversationAndFiles", "opId": "op-1" }))
+        );
         let r = resolve_action("goalControl", &[json!({ "action": "clear" })], &BOUND).unwrap();
         assert_eq!((r.method.as_str(), r.params), ("thread/goal/clear", json!({ "threadId": "t1" })));
         let r = resolve_action("goalControl", &[json!({ "x": 1 })], &BOUND).unwrap();

@@ -23,9 +23,10 @@ fn convert_route_with_fallbacks(route: &mut Map<String, Value>, legacy_switch_on
     }
 }
 
-/// One-time load conversion for all stored routes in `agent` (`modelSettings`, `presets`, `agents`,
-/// `workflowRoutes`, `maintenance`): resolves missing `effortAuto` once from legacy `autoEffort`
-/// and the legacy feature switch, writes `effortAuto`, and drops legacy `autoEffort`.
+/// Load normalization for stored routes in `agent` (`modelSettings`, `presets`, `agents`,
+/// `workflowRoutes`, `maintenance`): converts legacy `autoEffort` to `effortAuto` and drops
+/// `autoEffort`, while leaving routes without either flag unflagged so they keep following the
+/// master switch.
 pub(super) fn convert_stored_routes(agent: &mut Doc) {
     let legacy_switch_on = config_default_auto_effort(agent);
     if let Some(settings) = agent.get_mut("modelSettings").and_then(Value::as_object_mut) {
@@ -62,6 +63,7 @@ pub(super) fn convert_stored_routes(agent: &mut Doc) {
 
 /// The document a read or a save settles on.
 pub(super) fn canonicalize(mut next: Doc) -> Doc {
+    let pre_v3 = super::separation::needs_separation(&next);
     let had_agent = next.get("agent").is_some_and(Value::is_object);
     let mut agent = next.get("agent").and_then(Value::as_object).cloned().unwrap_or_default();
 
@@ -108,7 +110,9 @@ pub(super) fn canonicalize(mut next: Doc) -> Doc {
     next.shift_remove("search");
     next.shift_remove("capabilities");
     if had_agent || !agent.is_empty() {
-        convert_stored_routes(&mut agent);
+        if !pre_v3 {
+            convert_stored_routes(&mut agent);
+        }
         next.insert("agent".into(), Value::Object(agent));
     }
     next

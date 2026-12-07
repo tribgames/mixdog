@@ -121,7 +121,7 @@ async fn call_wire(provider: &dyn mixdog_core_api::domain::provider::ProviderAda
 }
 
 fn title_options(provider_name: &str, model: &str, wire: Option<&str>, session_id: &str) -> RequestOptions {
-    let cache = call_cache_opts(provider_name, model, wire, Some(TITLE_AGENT), &json!({}));
+    let cache = call_cache_opts(provider_name, model, wire, Some(TITLE_AGENT));
     let scope = cache.as_ref().and_then(|c| c.get("promptCacheScope")).and_then(Value::as_str).map(str::to_owned);
     let strategy = cache.as_ref().and_then(|c| c.get("cacheStrategy")).cloned();
     RequestOptions {
@@ -186,6 +186,7 @@ impl TitleModel for TitleCompletion {
         let call = OneShotCall {
             model,
             max_output_tokens: Some(MAX_OUTPUT_TOKENS),
+            max_output_tokens_at_most: None,
             fast,
             // A background call: an overloaded provider is not retried.
             shape: CallShape {

@@ -10,6 +10,7 @@ use mixdog_core_api::domain::fs::DirEntry;
 use mixdog_core_api::domain::fs::FsError;
 use mixdog_core_api::domain::fs::FsErrorKind;
 use mixdog_core_api::domain::fs::SearchMatch;
+use mixdog_core_api::domain::fs::WalkEntry;
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::sync::mpsc::UnboundedSender;
 
@@ -46,6 +47,15 @@ pub(crate) trait Yield: Sized + Send + 'static {
 }
 
 impl Yield for DirEntry {
+    fn of(found: Found) -> Option<Self> {
+        match found {
+            Found::Entry(WalkEntry { path, kind, .. }) => Some(DirEntry { path, kind }),
+            Found::Match(_) => None,
+        }
+    }
+}
+
+impl Yield for WalkEntry {
     fn of(found: Found) -> Option<Self> {
         match found {
             Found::Entry(entry) => Some(entry),

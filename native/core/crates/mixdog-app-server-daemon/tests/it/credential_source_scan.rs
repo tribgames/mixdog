@@ -169,6 +169,7 @@ const ALLOWED: &[(&str, &str, &str)] = &[
     ("mixdog-ai/src/providers/anthropic/codec.rs", "MIXDOG_ANTHROPIC_MESSAGE_THREADS", "the message-threads switch"),
     ("mixdog-ai/src/providers/anthropic/threads.rs", "MIXDOG_QUIET_PROVIDER_LOG", "the switch that silences the provider's stderr line"),
     ("mixdog-ai/src/providers/anthropic/catalog_caps.rs", "MIXDOG_ANTHROPIC_ALWAYS_ENABLE_EFFORT", "a feature flag"),
+    ("mixdog-ai/src/catalog/service.rs", "MIXDOG_ANTHROPIC_ALWAYS_ENABLE_EFFORT", "the same feature flag, read for a route's effort row"),
     // The Gemini wire's process settings: the cache tuning variables (`semantic_idle_ms` and the cache policy) and the
     // Antigravity function-calling mode, none a credential.
     (

@@ -297,6 +297,25 @@ fn turn_end_status(status: &str) -> Option<TurnEndStatus> {
     }
 }
 
+/// Normalise display-name `quota.model` once where a turn end is read so core (compaction gate,
+/// settlement) and clients read the canonical model id from the same item.
+fn normalize_quota_model(quota: Option<&mut serde_json::Map<String, Value>>, meta: &ItemMeta) {
+    let Some(quota) = quota else {
+        return;
+    };
+    let Some(model_id) = meta.model_id.as_deref().filter(|id| !id.is_empty()) else {
+        return;
+    };
+    let quota_provider = quota.get("provider").and_then(Value::as_str).unwrap_or_default();
+    if !quota_provider.is_empty() && meta.provider.as_deref().is_some_and(|provider| !provider.is_empty() && provider != quota_provider) {
+        return;
+    }
+    let raw_model = quota.get("model").and_then(Value::as_str).unwrap_or_default();
+    if raw_model.is_empty() || meta.model.as_deref() == Some(raw_model) {
+        quota.insert("model".into(), Value::String(model_id.to_owned()));
+    }
+}
+
 /// `None` for a turn end the typed variant cannot state exactly (another status, a fractional
 /// elapsed time): the caller keeps the row whole as a status row.
 fn turn_end_item(row: &Row, ctx: &Ctx<'_>) -> Option<ThreadItem> {
@@ -312,9 +331,11 @@ fn turn_end_item(row: &Row, ctx: &Ctx<'_>) -> Option<ThreadItem> {
     let detail = take_str(&mut row, "detail");
     let error_details = take_str(&mut row, "errorDetails");
     let error_kind = take_as::<serde_json::Map<String, Value>>(&mut row, "errorKind");
-    let quota = take_as::<serde_json::Map<String, Value>>(&mut row, "quota");
+    let mut quota = take_as::<serde_json::Map<String, Value>>(&mut row, "quota");
     let skipped_fallbacks = take_as::<Vec<mixdog_protocol::SkippedFallback>>(&mut row, "skippedFallbacks").filter(|list| !list.is_empty());
+    let changes = take_as::<mixdog_protocol::TurnEndChanges>(&mut row, "changes").filter(|changes| !changes.files.is_empty());
     let meta = meta_of(&mut row, ctx);
+    normalize_quota_model(quota.as_mut(), &meta);
     Some(ThreadItem::TurnEnd {
         id: item_id(&id),
         status,
@@ -327,6 +348,7 @@ fn turn_end_item(row: &Row, ctx: &Ctx<'_>) -> Option<ThreadItem> {
         error_kind,
         quota,
         skipped_fallbacks,
+        changes,
         meta: finish(meta, row),
     })
 }
@@ -792,5 +814,40 @@ mod tests {
         };
         let meta = run.tool_meta.as_ref().expect("the owner meta rides the run");
         assert_eq!((meta.code.as_str(), meta.owner_session_id.as_deref()), ("visualize_owner", Some("sess_lead1x")));
+    }
+
+    #[test]
+    fn turn_end_normalizes_display_name_quota_model_once_for_core_and_clients() {
+        let ctx = Ctx { turn: Some("t1"), message: None, counts_prompt: false, source: None };
+        let display_named = json!({
+            "kind": "turndone",
+            "id": "e1",
+            "status": "failed",
+            "elapsedMs": 120,
+            "provider": "anthropic-oauth",
+            "modelId": "claude-opus-5-5",
+            "model": "Claude Opus 5.5",
+            "quota": { "provider": "anthropic-oauth", "model": "Claude Opus 5.5", "resetAt": null },
+        });
+        let ThreadItem::TurnEnd { quota, .. } = item_of(display_named.as_object().unwrap().clone(), &ctx) else {
+            panic!("expected ThreadItem::TurnEnd");
+        };
+        assert_eq!(quota.as_ref().and_then(|q| q.get("model")), Some(&json!("claude-opus-5-5")));
+
+        // A fallback stop naming another provider keeps that provider's own quota.model untouched.
+        let other_provider = json!({
+            "kind": "turndone",
+            "id": "e2",
+            "status": "failed",
+            "elapsedMs": 120,
+            "provider": "anthropic-oauth",
+            "modelId": "claude-opus-5-5",
+            "model": "Claude Opus 5.5",
+            "quota": { "provider": "openai-oauth", "model": "GPT-5.4", "resetAt": null },
+        });
+        let ThreadItem::TurnEnd { quota, .. } = item_of(other_provider.as_object().unwrap().clone(), &ctx) else {
+            panic!("expected ThreadItem::TurnEnd");
+        };
+        assert_eq!(quota.as_ref().and_then(|q| q.get("model")), Some(&json!("GPT-5.4")));
     }
 }

@@ -884,6 +884,11 @@ impl McpServer {
         self.attempts.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// Whether a connect attempt runs now, whoever asked for it (a scheduled start, a reconnect, a call's recovery).
+    pub fn attempt_running(&self) -> bool {
+        self.attempts().running.is_some()
+    }
+
     /// The completion of the hub's latest scheduled start: it ends with the outcome of the connect that answers it,
     /// published before it ends.
     pub fn scheduled_start(&self) -> Option<CancellationToken> {

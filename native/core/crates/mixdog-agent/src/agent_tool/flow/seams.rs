@@ -88,6 +88,8 @@ pub struct TurnHooks {
     pub on_submitted: Option<Arc<SubmittedCallback>>,
     /// Set for a job's turn only: told each stage the turn enters before the session started it.
     pub on_stage: Option<Arc<StageCallback>>,
+    /// Parent agent task id executing this worker turn, propagated to descendant tool calls.
+    pub parent_task_id: Option<String>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

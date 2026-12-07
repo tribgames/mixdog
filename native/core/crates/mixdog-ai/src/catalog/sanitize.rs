@@ -132,7 +132,7 @@ static GEMINI_TIER: LazyLock<Regex> = LazyLock::new(|| rx(r"(?:^|/)gemini-[0-9]+
 /// What follows the tier's name in such an id: a preview marker with its own suffix, or trailing numbers.
 static GEMINI_TIER_SUFFIX: LazyLock<Regex> = LazyLock::new(|| rx(r"-(?:preview|exp|experimental)(?:-.*)?$|(?:-[0-9]+)+$"));
 
-const HOSTED: [&str; 16] = [
+const HOSTED: [&str; 17] = [
     "openai",
     "openai-oauth",
     "openai-ws",
@@ -144,6 +144,7 @@ const HOSTED: [&str; 16] = [
     "xai",
     "grok-oauth",
     "deepseek",
+    "stepfun",
     "groq",
     "mistral",
     "opencode-go",

@@ -230,8 +230,6 @@ pub(crate) struct Outbox {
     reserve: Usage,
     /// The unit records pushed now join ([`Self::begin_unit`]), and whether it is retained on a failed write.
     unit: Option<(u64, bool)>,
-    /// A drained prompt's dequeue and the start record it shows with ([`Self::pair`]): `None` while the start is not accepted yet.
-    paired: Option<(u64, Option<u64>)>,
     /// Every durable record numbered as it is accepted ([`Self::push`]) and reported once: written when the store acked it
     /// ([`Self::acked`]), failed when it left uncommitted ([`Self::note_failed`], or the outbox dropped with it still open).
     /// The replay barrier reads these without the actor ([`super::SessionDirectory::durability_settled`]).
@@ -248,7 +246,6 @@ impl Outbox {
             normal: Usage::default(),
             reserve: Usage::default(),
             unit: None,
-            paired: None,
             #[cfg(any(test, feature = "test-support"))]
             marks: Arc::new(mixdog_rt::WriteMarks::new("the thread's records")),
         }
@@ -263,50 +260,22 @@ impl Outbox {
         self.unit = None;
     }
 
-    /// The entry `id` (a drained prompt's dequeue) is shown with its turn's start, not before: it waits until [`Self::pair_with`]
-    /// names the start record and that record is shown or acked, or until [`Self::unpair_pending`]. Only its showing waits (the
-    /// projected queue changed at its accept); everything accepted after it is shown after it, as always.
-    pub fn pair(&mut self, id: u64) {
-        self.paired = Some((id, None));
-    }
-
-    /// The waiting dequeue's start record is `start`.
-    pub fn pair_with(&mut self, start: u64) {
-        if let Some((_, partner @ None)) = &mut self.paired {
-            *partner = Some(start);
+    /// The next entry [`Self::pop_ready`] gives is an acked dequeue belonging to a multi-record unit that also writes an
+    /// item (a drained prompt's or wake's start unit, or an atomic steer commit): releasing it waits for the line to drain
+    /// so the item's unit follows `thread/queue/changed` before any other frame.
+    pub fn dequeue_unit_next(&self) -> bool {
+        let acked = |entry: &Entry| matches!(entry.durable, Some(Durable { stage: Stage::Acked(_), .. }));
+        let next = match self.entries.front() {
+            Some(front) if acked(front) => Some(front),
+            _ => self.entries.iter().find(|entry| !entry.held).filter(|entry| acked(entry)),
+        };
+        let Some(entry) = next else { return false };
+        let Some(durable) = entry.durable.as_ref() else { return false };
+        if !matches!(&*durable.record, Record::Queue(queue) if queue.action == QueueAction::Dequeue) {
+            return false;
         }
-    }
-
-    /// The waiting dequeue's start is not coming (refused, or deferred behind other work): it is shown on its own.
-    pub fn unpair_pending(&mut self) {
-        if matches!(self.paired, Some((_, None))) {
-            self.paired = None;
-        }
-    }
-
-    /// The waiting dequeue is the next entry to show: its start no longer holds it, and nothing before it is left to show.
-    pub fn paired_next(&self) -> bool {
-        let Some((id, Some(_))) = self.paired else { return false };
-        !self.paired_waits(id) && self.entries.iter().take_while(|entry| entry.id != id).all(|entry| entry.held)
-    }
-
-    /// Entry `id` went out: a pairing of it is over.
-    fn unpaired(&mut self, id: u64) {
-        if self.paired.is_some_and(|(paired, _)| paired == id) {
-            self.paired = None;
-        }
-    }
-
-    /// Entry `id` waits for its paired start: not accepted yet, or still neither showable nor acked. A start that is gone (its
-    /// unit failed) holds nothing.
-    fn paired_waits(&self, id: u64) -> bool {
-        match self.paired {
-            Some((paired, None)) => paired == id,
-            Some((paired, Some(start))) if paired == id => self
-                .index(start)
-                .is_some_and(|index| !matches!(self.entries[index].durable, Some(Durable { stage: Stage::Acked(_), .. })) && !self.showable(index)),
-            _ => false,
-        }
+        let unit = durable.unit;
+        self.entries.iter().any(|other| other.durable.as_ref().is_some_and(|d| d.unit == unit && matches!(&*d.record, Record::Item(_))))
     }
 
     /// An outbox numbering its durable records on `marks`: the thread's [`super::control::ControlCell::record_marks`].
@@ -684,17 +653,12 @@ impl Outbox {
     /// encoded) and no failure would withdraw it or its unit ([`withdrawn_on_failure`]).
     pub fn pop_ready(&mut self) -> Option<Ready> {
         let front = self.entries.front()?;
-        if let Some(Durable { stage: Stage::Acked(ordinal), .. }) = &front.durable
-            && !self.paired_waits(front.id)
-        {
+        if let Some(Durable { stage: Stage::Acked(ordinal), .. }) = &front.durable {
             let ordinal = Some(*ordinal);
             let entry = self.entries.pop_front()?;
-            self.unpaired(entry.id);
             return Some(if entry.held || entry.shown { Ready::Settle(entry, ordinal) } else { Ready::Release(entry, ordinal) });
         }
-        if let Some(index) = self.entries.iter().position(|entry| !entry.held)
-            && !self.paired_waits(self.entries[index].id)
-        {
+        if let Some(index) = self.entries.iter().position(|entry| !entry.held) {
             let settles = match &self.entries[index].durable {
                 None => Some(None),
                 Some(Durable { stage: Stage::Acked(ordinal), .. }) => Some(Some(*ordinal)),
@@ -702,16 +666,13 @@ impl Outbox {
             };
             if let Some(ordinal) = settles {
                 let entry = self.entries.remove(index)?;
-                self.unpaired(entry.id);
                 return Some(if entry.shown { Ready::Settle(entry, ordinal) } else { Ready::Release(entry, ordinal) });
             }
         }
         let index = self.entries.iter().position(|entry| !entry.held && !entry.shown)?;
-        if !self.showable(index) || self.paired_waits(self.entries[index].id) {
+        if !self.showable(index) {
             return None;
         }
-        let id = self.entries[index].id;
-        self.unpaired(id);
         let entry = &mut self.entries[index];
         entry.shown = true;
         Some(Ready::Show(Entry {
@@ -761,7 +722,6 @@ impl Outbox {
 
     /// A barrier failed: every unreleased entry fails with it (RL §6.1).
     pub fn fail_all(&mut self) -> Vec<Entry> {
-        self.paired = None;
         self.normal = Usage::default();
         self.reserve = Usage::default();
         self.entries.drain(..).collect()

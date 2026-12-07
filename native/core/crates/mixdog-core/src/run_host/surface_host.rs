@@ -251,6 +251,8 @@ pub struct LeadSurfaceHost {
     sources: SurfaceSources,
     /// The agent definition of the pool's `git` and `task` (`Tool::agent_spec`), for agent-owned threads.
     agent_defs: HashMap<String, Value>,
+    /// The pool's file-writing tools, which an agent's `noFileEdits` opens and closes at a turn start as a setting does.
+    file_write: Vec<String>,
     /// Thread id to the key its surface was last brought to. In this process only, as Node's is: a thread
     /// first seen here (resumed) is checked once.
     applied: std::sync::Mutex<HashMap<String, Applied>>,
@@ -392,10 +394,12 @@ impl LeadSurfaceHost {
     pub fn new(sources: SurfaceSources) -> Result<Self, VariantError> {
         check_pool(&sources.pool)?;
         let agent_defs = agent_definitions(&sources.pool);
+        let file_write = mixdog_tools::policy::surface::file_write_tool_names(&sources.pool);
         Ok(Self {
             mode: normalize_tool_mode(&sources.mode),
             sources,
             agent_defs,
+            file_write,
             applied: std::sync::Mutex::default(),
             mcp_state: std::sync::Mutex::default(),
             creating: std::sync::Mutex::default(),
@@ -461,9 +465,9 @@ impl LeadSurfaceHost {
         let route = s.routes.route(&ThreadId::from(PRE_SESSION));
         let (provider, model) = (clean(route.get("provider")), clean(route.get("model")));
         let spec = tool_spec_for_mode(self.mode);
-        // The serving runtime's own scope (`getMcpScopeId()`, `tool-surface.mjs:100,109,142`): the runtime
-        // scope the daemon connected at boot. No session takes it; each is created with a scope of its own.
-        let runtime_scope = s.scopes.open_runtime(&s.cwd).await.map_err(|error| format!("mcp scope of the runtime: {error}"))?;
+        // The serving runtime's own scope (`getMcpScopeId()`, `tool-surface.mjs:100,109,142`): started
+        // without waiting for its first connect so slow servers never stall pre-session preview.
+        let runtime_scope = s.scopes.start_runtime(&s.cwd).map_err(|error| format!("mcp scope of the runtime: {error}"))?;
         // `previewSessionTools(toolSpecForMode(mode), [], ..)`: no skills, not an agent's session.
         let resolved = resolve(
             &s.pool,
@@ -577,8 +581,12 @@ impl LeadSurfaceHost {
         map.shift_remove("messages");
         // `stageToolAvailability` last, on the session as rebuilt: a gate that moved meanwhile.
         let feature_denied = s.feature_denied.denied(Some(header)).await?;
-        let candidates = if missing_definitions(map, &feature_denied).is_empty() { Vec::new() } else { self.definition_candidates(thread, header).await? };
-        stage_tool_availability(map, &feature_denied, &candidates, s.clock.now_ms());
+        let candidates = if missing_definitions(map, &feature_denied, &self.file_write).is_empty() {
+            Vec::new()
+        } else {
+            self.definition_candidates(thread, header).await?
+        };
+        stage_tool_availability(map, &feature_denied, &self.file_write, &candidates, s.clock.now_ms());
         Ok((header_diff(header, map), Some(key)))
     }
 
@@ -808,12 +816,12 @@ impl LeadSurfaceHost {
             let mut moved = None;
             if tools {
                 let feature_denied = s.feature_denied.denied(Some(&header)).await.map_err(|message| failed("tools", message))?;
-                let candidates = if missing_definitions(&next, &feature_denied).is_empty() {
+                let candidates = if missing_definitions(&next, &feature_denied, &self.file_write).is_empty() {
                     Vec::new()
                 } else {
                     self.definition_candidates(thread, &header).await.map_err(|message| failed("tools", message))?
                 };
-                moved = stage_tool_availability(&mut next, &feature_denied, &candidates, s.clock.now_ms());
+                moved = stage_tool_availability(&mut next, &feature_denied, &self.file_write, &candidates, s.clock.now_ms());
             }
             let change = header_diff(&header, &next);
             if change.set.is_empty() && change.unset.is_empty() {
@@ -848,7 +856,8 @@ impl SurfaceHost for LeadSurfaceHost {
         if has_conversation_messages(&messages) {
             return Ok(());
         }
-        self.settle_empty(thread).await
+        self.settle_empty(thread).await?;
+        self.refresh_empty_mcp_surface(thread).await
     }
 }
 
@@ -968,6 +977,46 @@ impl TurnSettings for LeadSurfaceHost {
 }
 
 impl LeadSurfaceHost {
+    /// Folds the live MCP servers of a thread whose first turn has not folded yet into its boot catalog and
+    /// manifest in place, so repeated status reads reflect servers as they become ready. The first turn's fold
+    /// clears `deferredInitialRefreshPending` in the same write that lands what it sends, and this write is
+    /// conditional on the mark still standing: a manifest already sent is never rewritten.
+    async fn refresh_empty_mcp_surface(&self, thread: &ThreadId) -> Result<(), CoreError> {
+        let s = &self.sources;
+        loop {
+            let header = s.threads.header(thread).await.map_err(|error| port(thread, error))?;
+            if !truthy(header.get("deferredInitialRefreshPending")) {
+                return Ok(());
+            }
+            // Read before the live tools so a connect that settles in between never looks settled on an earlier read.
+            let connecting = header_scope(&header).is_some_and(|scope| !s.scopes.first_connect_settled(scope));
+            let cwd = header.get("cwd").and_then(Value::as_str).map_or_else(|| s.cwd.clone(), PathBuf::from);
+            let live: Vec<Value> = s.mcp.tools(header_scope(&header), &cwd).iter().map(tool_doc).collect();
+            if connecting {
+                let connected: HashSet<String> = live.iter().map(tool_name).collect();
+                if super::mcp_fold::connected_before(&header).iter().any(|held| !connected.contains(held)) {
+                    return Ok(());
+                }
+            }
+            let (next, changed) = self
+                .over_system_blocks(&header, |surface, session| surface.refresh_initial_mcp_surface(session, &live))
+                .map_err(|message| failed("tools", message))?;
+            if !changed {
+                return Ok(());
+            }
+            let change = header_diff(&header, &next);
+            if change.set.is_empty() && change.unset.is_empty() {
+                return Ok(());
+            }
+            let mut expect: Map<String, Value> =
+                change.set.keys().chain(change.unset.iter()).map(|key| (key.clone(), header.get(key).cloned().unwrap_or(Value::Null))).collect();
+            expect.insert("deferredInitialRefreshPending".to_owned(), header.get("deferredInitialRefreshPending").cloned().unwrap_or(Value::Null));
+            if s.threads.patch_header_if(thread, expect, change.set, change.unset).await.map_err(|error| port(thread, error))?.is_none() {
+                return Ok(());
+            }
+        }
+    }
+
     async fn fold_mcp_surface(&self, thread: &ThreadId) -> Result<Header, CoreError> {
         self.fold(thread, true).await
     }
@@ -1204,6 +1253,7 @@ impl EmptyToolSurface for LeadSurfaceHost {
             return Ok(false);
         }
         self.settle_empty(thread).await.map_err(described)?;
+        self.refresh_empty_mcp_surface(thread).await.map_err(described)?;
         Ok(true)
     }
 }
@@ -1226,7 +1276,7 @@ impl NewThreadTools for LeadSurfaceHost {
 
     async fn seed_control(&self, thread: &ThreadId, header: &Header) -> Result<Header, String> {
         let s = &self.sources;
-        let scope = s.scopes.open_runtime(&s.cwd).await.map_err(|error| format!("mcp scope of the runtime: {error}"))?;
+        let scope = s.scopes.start_runtime(&s.cwd).map_err(|error| format!("mcp scope of the runtime: {error}"))?;
         let mut scoped = header.clone();
         scoped.insert("mcpScopeId".to_owned(), json!(scope));
         self.seed_scoped(thread, &scoped, Some(scope.as_str())).await

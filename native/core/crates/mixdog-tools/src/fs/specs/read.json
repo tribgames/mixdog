@@ -9,7 +9,7 @@
     "openWorldHint": false,
     "compressible": false
   },
-  "description": "Read file windows/images; tail:N for end. One call per stage: {file_path,offset,limit} per site, never whole large files. ~50 KB budget shared across batch entries. Never re-read in-context content. Missing paths reported, never substituted (NFC/NFD matched). Dirs: list. Binaries: bounded hex (offset=bytes). No line numbers; `[lines a-b]` marks ranges. Never count rows: copy line numbers from grep/code_graph/git diff or cite path+symbol.",
+  "description": "Read file windows/images (never whole large files); tail:N for end. ~50 KB budget shared across batch entries. Missing paths reported, never substituted (NFC/NFD matched). Dirs: list. Binaries: bounded hex (offset=bytes). No line numbers; `[lines a-b]` marks ranges. Never count rows: copy line numbers from grep/code_graph/git diff or cite path+symbol.",
   "inputSchema": {
     "type": "object",
     "properties": {

@@ -973,12 +973,12 @@ impl Shared {
             let was_enabled = allow_all_actions_enabled(&next);
             let fresh = next.is_empty();
             change(&mut next)?;
-            // `writeAll`: a save writes the canonical document, whatever the edit put back.
-            let mut next = canonical::canonicalize(next);
             // A file created by this code is born separated: the first write into an empty config stamps the current version.
             if fresh && !next.contains_key(separation::DEFAULTS_VERSION_KEY) {
-                next.insert(separation::DEFAULTS_VERSION_KEY.into(), Value::from(2));
+                next.insert(separation::DEFAULTS_VERSION_KEY.into(), Value::from(separation::DEFAULTS_VERSION_INT));
             }
+            // `writeAll`: a save writes the canonical document, whatever the edit put back.
+            let next = canonical::canonicalize(next);
             require_allow_all_actions_confirmation(was_enabled, &next, confirmed)?;
             // Node writes (and snapshots) even when the edit changed nothing.
             self.guard.write(lane, &next, "post-config-write")?;

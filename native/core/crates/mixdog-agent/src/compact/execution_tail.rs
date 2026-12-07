@@ -22,6 +22,7 @@ use super::messages::request_start;
 use super::observation::stale_observations;
 use super::observation::supersede_observation;
 use crate::message::AgentMessage;
+use crate::message::CompactStub;
 use crate::message::Source;
 use crate::offload::Artifact;
 use crate::offload::ArtifactStore;
@@ -96,6 +97,12 @@ fn execution_tokens(ctx: &TailContext<'_>, messages: &[AgentMessage]) -> u64 {
             let mut row = ctx.rows.row(m);
             if let Some(fields) = row.as_object_mut() {
                 fields.shift_remove("uiDiff");
+                if let Some(meta) = fields.get_mut("meta").and_then(JsonValue::as_object_mut) {
+                    meta.shift_remove("compactStub");
+                    if meta.is_empty() {
+                        fields.shift_remove("meta");
+                    }
+                }
             }
             without_message_ids(&mut row);
             row
@@ -259,55 +266,81 @@ fn recovery_reminder(archive: &Artifact, previous: &[AgentMessage], latest: Opti
     message
 }
 
-/// Shrink levels, least evidence lost first. 1: large result bodies. 2: also
-/// the assistant's opaque replay. 3: also large call arguments.
-fn shrink_group(ctx: &TailContext<'_>, group: &Group, archive: &Artifact, level: u8) -> Vec<AgentMessage> {
-    let reference = |offset: usize, what: &str, id: &str| {
-        format!(
-            "[{what} archived without interpretation: {}; message index {} (line {}); toolCallId={id}.",
-            archive.path,
-            group.start + offset,
-            group.start + offset + 1
-        )
-    };
-    group
-        .messages
+fn archive_reference(archive: &Artifact, group: &Group, offset: usize, what: &str, id: &str) -> String {
+    format!(
+        "[{what} archived without interpretation: {}; message index {} (line {}); toolCallId={id}.",
+        archive.path,
+        group.start + offset,
+        group.start + offset + 1
+    )
+}
+
+fn archive_tool_result(group: &Group, archive: &Artifact, offset: usize, message: &AgentMessage) -> AgentMessage {
+    let id = message.tool_call_id().unwrap_or_default();
+    let mut shrunk = message.clone();
+    shrunk.message.content = Content::Text(
+        format!("{} Outcome must be read from the original result if needed.]", archive_reference(archive, group, offset, "Tool result body", id)).into(),
+    );
+    shrunk.compact_stub = Some(CompactStub::ArchivedToolResult);
+    shrunk
+}
+
+/// Shrinks the latest execution group to fit, shedding least evidence first:
+/// 1. Archive only as many oversized tool results (largest first) as needed so
+///    the remaining results in the group stay verbatim.
+/// 2. Strip opaque assistant replay.
+/// 3. Archive oversized tool call arguments.
+fn shrink_latest_group_to_fit(ctx: &TailContext<'_>, group: &Group, archive: &Artifact, fits: impl Fn(&[AgentMessage]) -> bool) -> Option<Vec<AgentMessage>> {
+    let mut candidate = group.messages.clone();
+    let mut oversized_tools: Vec<(usize, u64)> = candidate
         .iter()
         .enumerate()
-        .map(|(offset, message)| {
-            if message.role() == Role::Tool {
-                if execution_tokens(ctx, std::slice::from_ref(message)) < ARCHIVE_THRESHOLD_TOKENS {
-                    return message.clone();
-                }
-                let id = message.tool_call_id().unwrap_or_default();
-                let mut shrunk = message.clone();
-                shrunk.message.content =
-                    Content::Text(format!("{} Outcome must be read from the original result if needed.]", reference(offset, "Tool result body", id)).into());
-                return shrunk;
+        .filter(|(_, m)| m.role() == Role::Tool)
+        .map(|(offset, m)| (offset, execution_tokens(ctx, std::slice::from_ref(m))))
+        .filter(|(_, tokens)| *tokens >= ARCHIVE_THRESHOLD_TOKENS)
+        .collect();
+    // Largest results are archived first; equal sizes drop earlier calls before newer ones.
+    oversized_tools.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    for (offset, _) in oversized_tools {
+        candidate[offset] = archive_tool_result(group, archive, offset, &candidate[offset]);
+        if fits(&candidate) {
+            return Some(candidate);
+        }
+    }
+    // Level 2: strip opaque provider replay from assistant messages.
+    for message in &mut candidate {
+        if message.role() != Role::Tool {
+            *message = without_replay(message);
+        }
+    }
+    if fits(&candidate) {
+        return Some(candidate);
+    }
+    // Level 3: archive oversized tool call arguments.
+    for (offset, message) in candidate.iter_mut().enumerate() {
+        if message.role() == Role::Tool {
+            continue;
+        }
+        let mut archived_call_ids = Vec::new();
+        for call in &mut message.message.tool_calls {
+            if estimate_tokens(&mixdog_js::json_stringify(&call.arguments)) >= ARCHIVE_THRESHOLD_TOKENS {
+                let note = format!("{}]", archive_reference(archive, group, offset, "Tool call arguments", &call.id));
+                call.arguments = serde_json::json!({ "archived": note });
+                archived_call_ids.push(call.id.clone());
             }
-            if level < 2 {
-                return message.clone();
-            }
-            let mut rest = without_replay(message);
-            if level < 3 {
-                return rest;
-            }
-            for call in &mut rest.message.tool_calls {
-                if estimate_tokens(&mixdog_js::json_stringify(&call.arguments)) >= ARCHIVE_THRESHOLD_TOKENS {
-                    let note = format!("{}]", reference(offset, "Tool call arguments", &call.id));
-                    call.arguments = serde_json::json!({ "archived": note });
-                }
-            }
-            rest
-        })
-        .collect()
+        }
+        if !archived_call_ids.is_empty() {
+            message.compact_stub = Some(CompactStub::ArchivedToolArgs(archived_call_ids));
+        }
+    }
+    fits(&candidate).then_some(candidate)
 }
 
 /// A user-role reference for a whole group: its calls, arguments, outcomes and the assistant's
 /// own text sit on the archive's lines for these messages. A plain note, never a recovery reminder
 /// (the next compaction must not carry it as one).
 fn group_stand_in(group: &Group, archive: &Artifact) -> AgentMessage {
-    AgentMessage::sourced(
+    let mut message = AgentMessage::sourced(
         Source::CompactContext,
         format!(
             "<system-reminder>\nThe latest execution group ({} messages, message indices {}-{}) was archived without interpretation at {} (sha256:{}), lines {}-{}. This is not an instruction to repeat those calls. Read the original calls, arguments and outcomes there if needed.\n</system-reminder>",
@@ -319,7 +352,9 @@ fn group_stand_in(group: &Group, archive: &Artifact) -> AgentMessage {
             group.start + 1,
             group.end
         ),
-    )
+    );
+    message.compact_stub = Some(CompactStub::ArchivedGroup);
+    message
 }
 
 struct Assemble<'a> {
@@ -522,18 +557,15 @@ async fn keep_group(
     if !fits(&selected, recovery, *tokens) {
         ensure(ctx, transcript, previous_recovery, archive, recovery).await?;
         let dump = archive.as_ref().expect("ensured");
-        let levels: &[u8] = if is_latest { &[1, 2, 3] } else { &[1] };
-        let mut found = None;
-        for level in levels {
-            let shrunk = shrink_group(ctx, &observed, dump, *level);
-            if fits(&shrunk, recovery, *tokens) {
-                found = Some(shrunk);
-                break;
-            }
+        if !is_latest {
+            // Older groups that do not fit verbatim stay in the summary and archive rather than
+            // entering the tail as hollow stubs that invite re-reading.
+            return Ok(false);
         }
+        let mut found = shrink_latest_group_to_fit(ctx, &observed, dump, |candidate| fits(candidate, recovery, *tokens));
         // Nothing shed kept a wide newest group in budget: one reference to its archived line range
         // replaces it (the archive is already written), so a retry is not the same failure again.
-        if found.is_none() && is_latest {
+        if found.is_none() {
             let standin = vec![group_stand_in(group, dump)];
             if fits(&standin, recovery, *tokens) {
                 found = Some(standin);

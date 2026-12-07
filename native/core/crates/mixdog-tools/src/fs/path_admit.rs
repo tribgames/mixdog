@@ -78,7 +78,7 @@ pub(crate) fn judge(roots: &[String], p: &str, access: Access) -> Option<&'stati
         None => guard(p),
         // What lies below the root is a relative path: `a:stream` there is a stream of `a`, never the drive `a:`.
         Some(added) if added.is_empty() => None,
-        Some(added) => guard(&format!(".\\{added}")).or_else(|| guard(p).filter(|_| read_paths::is_blocked_device_path(p))),
+        Some(added) => guard(&format!(".\\{added}")).or_else(|| read_paths::is_blocked_device_path(p).then(|| guard(p)).flatten()),
     }
 }
 

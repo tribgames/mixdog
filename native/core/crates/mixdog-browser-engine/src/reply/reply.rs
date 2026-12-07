@@ -11,9 +11,9 @@ use std::collections::HashSet;
 use std::fmt;
 
 use bytes::Bytes;
-use mixdog_app_protocol::v2::browser_engine::BrowserSnapshotPayload;
-use mixdog_app_protocol::v2::browser_engine::DownloadItem;
-use mixdog_app_protocol::v2::browser_engine::PageFacts;
+use mixdog_app_protocol_host::v2::browser_engine::BrowserSnapshotPayload;
+use mixdog_app_protocol_host::v2::browser_engine::DownloadItem;
+use mixdog_app_protocol_host::v2::browser_engine::PageFacts;
 use mixdog_browser_policy::timing::CommandTiming;
 use serde_json::Value;
 
@@ -427,7 +427,7 @@ mod tests {
     use std::path::PathBuf;
 
     use async_trait::async_trait;
-    use mixdog_app_protocol::v2::browser_engine::BrowserSnapshotElement;
+    use mixdog_app_protocol_host::v2::browser_engine::BrowserSnapshotElement;
     use serde_json::json;
 
     use super::*;

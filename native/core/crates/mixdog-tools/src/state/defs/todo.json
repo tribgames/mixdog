@@ -1,7 +1,7 @@
 {
   "name": "todo",
   "title": "Todo",
-  "description": "Session step list (Lead and agents keep their own). Batch with work calls, not alone. set replaces plan; init refuses over unfinished work. Supply items or phases. advance closes active and starts next pending. done closes active (or listed) and may start another. drop drops one or several. append adds to named/last phase. set/init/view show full list; other ops show change + next step.",
+  "description": "Session step list (Lead and agents keep their own). set replaces plan; init refuses over unfinished work. Supply items or phases. advance closes active and starts next pending. done closes active (or listed) and may start another. drop drops one or several. append adds to named/last phase. set/init/view show full list; other ops show change + next step.",
   "annotations": {
     "title": "Todo",
     "readOnlyHint": false,

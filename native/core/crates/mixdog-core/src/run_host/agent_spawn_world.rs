@@ -210,14 +210,49 @@ async fn build_child_header(
     })
     .await?;
     header.insert("visibility".into(), json!("agent-only"));
-    super::session_cache_opts::stamp_cache_opts(&mut header, &config.get("autoClear").cloned().unwrap_or(Value::Null));
+    super::session_cache_opts::stamp_cache_opts(&mut header);
     let tag = nonempty(text(spec.get("agentTag"))).or_else(|| nonempty(tag.to_owned()));
     header.insert("agentTag".into(), tag.map_or(Value::Null, Value::String));
     header.insert("clientHostPid".into(), spec.get("clientHostPid").filter(|pid| pid.as_u64().is_some_and(|p| p > 0)).cloned().unwrap_or(Value::Null));
     // The scope of the runtime that spawns it (`spawn-plan.mjs:108`, `rt.mcpScopeId`): the child shares
     // its creator's servers, and the creator's close releases them.
-    let creator_scope = directory.stored_header(&ThreadId::from(parent)).await.and_then(|creator| creator.get("mcpScopeId").cloned());
+    let creator = directory.stored_header(&ThreadId::from(parent)).await;
+    let creator_scope = creator.as_ref().and_then(|creator| creator.get("mcpScopeId").cloned());
     header.insert("mcpScopeId".into(), creator_scope.filter(Value::is_string).unwrap_or(Value::Null));
+    // A sub-agent spawned by an isolated worker must remain confined to the parent's copy and
+    // build folder without inheriting `isolatedWorkerId` (the parent owns the copy lifecycle)
+    // and may never request a separate isolated checkout.
+    if let Some(parent_header) = creator.as_ref()
+        && let Some(parent_root) = nonempty(text(parent_header.get("isolatedWorktreeRoot")))
+    {
+        let requested_worker_id = nonempty(text(spec.get("isolatedWorkerId")));
+        let requested_root = nonempty(text(spec.get("isolatedWorktreeRoot")));
+        let parent_lex = mixdog_workspace::pathguard::lexical(std::path::Path::new(&parent_root));
+        let requests_separate_root = requested_root.as_deref().is_some_and(|r| mixdog_workspace::pathguard::lexical(std::path::Path::new(r)) != parent_lex);
+        if requested_worker_id.is_some() || requests_separate_root {
+            return Err(format!(
+                "agent spawn: cannot create or bind a separate isolated checkout inside an already-isolated worker rooted at \"{parent_root}\"; omit isolation to run confined to the parent copy"
+            ));
+        }
+        header.insert("isolatedWorktreeRoot".into(), json!(parent_root));
+        if let Some(parent_build) = nonempty(text(parent_header.get("isolatedBuildDir"))) {
+            header.insert("isolatedBuildDir".into(), json!(parent_build));
+        }
+        let confined = nonempty(text(header.get("cwd"))).is_some_and(|cwd| {
+            let cwd_lex = mixdog_workspace::pathguard::lexical(std::path::Path::new(&cwd));
+            mixdog_workspace::pathguard::is_within(&parent_lex, &cwd_lex)
+        });
+        if !confined {
+            let fallback_cwd = nonempty(text(parent_header.get("cwd"))).unwrap_or(parent_root);
+            header.insert("cwd".into(), json!(fallback_cwd));
+        }
+    } else {
+        for key in ["isolatedWorkerId", "isolatedWorktreeRoot", "isolatedBuildDir"] {
+            if let Some(value) = nonempty(text(spec.get(key))) {
+                header.insert(key.into(), json!(value));
+            }
+        }
+    }
     if let Some(mode) = nonempty(text(spec.get("permissionMode"))) {
         header.insert("permissionMode".into(), json!(mode));
     }
@@ -350,7 +385,7 @@ impl SpawnWorld for DirectorySpawnWorld {
             self.sessions.close_session(id.as_str(), "parent cancelled during agent creation", CloseOptions { tombstone: false, owner_close: false }).await;
             return Err(cancelled);
         }
-        let cwd = nonempty(text(spec.get("cwd")));
+        let cwd = nonempty(text(header.get("cwd"))).or_else(|| nonempty(text(spec.get("cwd"))));
         let mut session = header;
         session.insert("id".into(), json!(id.as_str()));
         session.insert("status".into(), json!("idle"));
@@ -500,5 +535,135 @@ mod tests {
             json!(200_000),
             "catalog-only primary default window must be resolved via RouteWindows when spec.context is empty"
         );
+    }
+
+    #[tokio::test]
+    async fn subagent_of_isolated_worker_inherits_confinement_and_build_dir() {
+        let rig = mixdog_core_session::session::testing::Rig::new();
+        let directory = SessionDirectory::new(rig.deps());
+        let providers = ProviderRegistry::new(Arc::new(StubProviderHost));
+        let stored = json!({ "anthropic": { "enabled": true } }).as_object().unwrap().clone();
+        providers.init_providers(&stored).await.unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let tokens = mixdog_rt::testing::tokens();
+        let lanes = mixdog_core_config::config::ConfigLanes { read: tokens.interactive_io, write: tokens.durability_io };
+        let (config, _) =
+            Config::open(dir.path().join("mixdog-config.json"), Arc::new(mixdog_core_api::mock::MockStatePublisher::default()), lanes).await.unwrap();
+
+        let copy_root = dir.path().join("iso-copy");
+        let copy_sub = copy_root.join("pkg");
+        let build_dir = dir.path().join("iso-build");
+        let lead_dir = dir.path().join("lead-checkout");
+        let copy_root_str = copy_root.to_string_lossy().into_owned();
+        let copy_sub_str = copy_sub.to_string_lossy().into_owned();
+        let build_dir_str = build_dir.to_string_lossy().into_owned();
+        let lead_dir_str = lead_dir.to_string_lossy().into_owned();
+
+        // Persist an isolated parent worker session in the directory.
+        let parent_header = json!({
+            "agent": "worker",
+            "owner": "agent",
+            "provider": "anthropic",
+            "model": "sonnet-4",
+            "cwd": copy_sub_str,
+            "isolatedWorkerId": "iso_parent",
+            "isolatedWorktreeRoot": copy_root_str,
+            "isolatedBuildDir": build_dir_str,
+        })
+        .as_object()
+        .unwrap()
+        .clone();
+        let parent_id = directory.create_agent_session(parent_header, json!({})).await.unwrap();
+
+        // Spawn a sub-agent whose spec tries to escape cwd to Lead's checkout.
+        let sub_spec = json!({
+            "agent": "worker",
+            "cwd": lead_dir_str,
+            "preset": { "provider": "anthropic", "model": "sonnet-4" }
+        })
+        .as_object()
+        .unwrap()
+        .clone();
+        let sub_header =
+            build_child_header(&config, &providers, None, &CatalogPrimaryWindows, &directory, &NoRuns, &sub_spec, parent_id.as_str(), "lead-1", "sub-1")
+                .await
+                .expect("sub-agent header should build");
+        assert_eq!(sub_header.get("isolatedWorktreeRoot").and_then(Value::as_str), Some(copy_root_str.as_str()));
+        assert_eq!(sub_header.get("isolatedBuildDir").and_then(Value::as_str), Some(build_dir_str.as_str()));
+        assert!(sub_header.get("isolatedWorkerId").is_none(), "sub-agent must not claim parent's isolatedWorkerId");
+        assert_eq!(sub_header.get("cwd").and_then(Value::as_str), Some(copy_sub_str.as_str()), "escaping cwd must be confined to parent's copy");
+
+        // Transitive grandchild spawned by that sub-agent inherits the same copy confinement and build dir.
+        let sub_id = directory.create_agent_session(sub_header, json!({})).await.unwrap();
+        let grand_spec = json!({
+            "agent": "worker",
+            "cwd": copy_root.join("other").to_string_lossy().into_owned(),
+            "preset": { "provider": "anthropic", "model": "sonnet-4" }
+        })
+        .as_object()
+        .unwrap()
+        .clone();
+        let grand_header =
+            build_child_header(&config, &providers, None, &CatalogPrimaryWindows, &directory, &NoRuns, &grand_spec, sub_id.as_str(), "lead-1", "grand-1")
+                .await
+                .expect("grandchild header should build");
+        assert_eq!(grand_header.get("isolatedWorktreeRoot").and_then(Value::as_str), Some(copy_root_str.as_str()));
+        assert_eq!(grand_header.get("isolatedBuildDir").and_then(Value::as_str), Some(build_dir_str.as_str()));
+        assert!(grand_header.get("isolatedWorkerId").is_none());
+        assert_eq!(
+            grand_header.get("cwd").and_then(Value::as_str),
+            Some(copy_root.join("other").to_string_lossy().as_ref()),
+            "subdir inside copy stays allowed"
+        );
+
+        // A child of an isolated worker requesting its own isolated checkout (either via
+        // `isolatedWorkerId` or a different `isolatedWorktreeRoot`) must be refused.
+        let nested_worker_spec = json!({
+            "agent": "worker",
+            "cwd": lead_dir_str,
+            "isolatedWorkerId": "iso_nested",
+            "preset": { "provider": "anthropic", "model": "sonnet-4" }
+        })
+        .as_object()
+        .unwrap()
+        .clone();
+        let nested_err = build_child_header(
+            &config,
+            &providers,
+            None,
+            &CatalogPrimaryWindows,
+            &directory,
+            &NoRuns,
+            &nested_worker_spec,
+            parent_id.as_str(),
+            "lead-1",
+            "nested-1",
+        )
+        .await
+        .unwrap_err();
+        assert!(nested_err.contains("separate isolated checkout"), "nested isolatedWorkerId must be refused: {nested_err}");
+
+        let other_root_spec = json!({
+            "agent": "worker",
+            "cwd": lead_dir_str,
+            "isolatedWorktreeRoot": lead_dir_str,
+            "preset": { "provider": "anthropic", "model": "sonnet-4" }
+        })
+        .as_object()
+        .unwrap()
+        .clone();
+        let other_root_err =
+            build_child_header(&config, &providers, None, &CatalogPrimaryWindows, &directory, &NoRuns, &other_root_spec, sub_id.as_str(), "lead-1", "nested-2")
+                .await
+                .unwrap_err();
+        assert!(other_root_err.contains("separate isolated checkout"), "differing isolatedWorktreeRoot must be refused: {other_root_err}");
+
+        // Non-isolated parent produces a child with no isolation headers (unchanged).
+        let plain_header = build_child_header(&config, &providers, None, &CatalogPrimaryWindows, &directory, &NoRuns, &sub_spec, "lead-1", "lead-1", "plain-1")
+            .await
+            .expect("non-isolated child header should build");
+        assert!(plain_header.get("isolatedWorktreeRoot").is_none());
+        assert!(plain_header.get("isolatedBuildDir").is_none());
+        assert_eq!(plain_header.get("cwd").and_then(Value::as_str), Some(lead_dir_str.as_str()));
     }
 }

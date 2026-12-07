@@ -42,6 +42,7 @@ const FETCH_TIMEOUT: Duration = Duration::from_millis(6_500);
 /// `JsonMemoryCache`'s default: the file is not read again inside a second.
 const MEMO_MS: i64 = 1_000;
 const OPENAI_USAGE_SESSION_KEY_ACCOUNT: &str = "agent.openai.usageSessionKey";
+const STEPFUN_DEFAULT_BASE_URL: &str = "https://api.stepfun.ai/step_plan/v1";
 
 /// A failed lookup: what Node's `fetchJson` throws (`status`, `body`) or a transport error.
 #[derive(Clone, Debug)]
@@ -73,6 +74,7 @@ pub struct ApiUsageService {
     data_dir: PathBuf,
     now: Arc<dyn Fn() -> i64 + Send + Sync>,
     memo: Mutex<Option<(i64, Value)>>,
+    stepfun_base_url: Arc<dyn Fn() -> Option<String> + Send + Sync>,
 }
 
 fn cache_key(provider: &str) -> String {
@@ -207,7 +209,19 @@ impl ApiUsageService {
         data_dir: PathBuf,
         now: Arc<dyn Fn() -> i64 + Send + Sync>,
     ) -> Self {
-        Self { http, keys, vault, env, io, data_dir, now, memo: Mutex::new(None) }
+        Self { http, keys, vault, env, io, data_dir, now, memo: Mutex::new(None), stepfun_base_url: Arc::new(|| None) }
+    }
+
+    pub fn with_stepfun_base_url(mut self, read: Arc<dyn Fn() -> Option<String> + Send + Sync>) -> Self {
+        self.stepfun_base_url = read;
+        self
+    }
+
+    fn stepfun_base_url(&self) -> String {
+        (self.stepfun_base_url)()
+            .map(|url| mixdog_js::js_trim(&url).to_owned())
+            .filter(|url| !url.is_empty())
+            .unwrap_or_else(|| STEPFUN_DEFAULT_BASE_URL.to_owned())
     }
 
     fn now(&self) -> i64 {
@@ -279,6 +293,7 @@ impl ApiUsageService {
     async fn credential_digest(&self, id: &str) -> String {
         let parts: Vec<Option<String>> = match id {
             "deepseek" | "gemini" => vec![self.agent_key(id).await],
+            "stepfun" => vec![self.agent_key(id).await, Some(self.stepfun_base_url())],
             "openai" => vec![self.agent_key(id).await, self.usage_session_key().await],
             "anthropic" => vec![
                 self.env_text("ANTHROPIC_ADMIN_API_KEY"),
@@ -690,6 +705,74 @@ impl ApiUsageService {
         })
     }
 
+    // StepFun
+
+    fn parse_stepfun_plan(&self, data: &Value) -> Option<Value> {
+        if data.get("schema_version").and_then(Value::as_u64) != Some(1)
+            || data.pointer("/plan/state").and_then(Value::as_str) != Some("known")
+            || data.pointer("/plan/family").and_then(Value::as_str) != Some("token")
+        {
+            return None;
+        }
+        let quota = data.get("quota")?;
+        if quota.get("state").and_then(Value::as_str) != Some("known") {
+            return None;
+        }
+        let allowed = quota.get("allowed").and_then(Value::as_bool);
+        let epoch_ms = |value: Option<&Value>| value.and_then(Value::as_i64).filter(|ms| *ms > 0);
+        let pct = |value: Option<&Value>| value.and_then(Value::as_f64).filter(|p| p.is_finite() && (0.0..=100.0).contains(p));
+        let buckets = quota.get("credit_buckets").and_then(Value::as_array)?;
+        let mut windows = Vec::with_capacity(buckets.len());
+        for bucket in buckets {
+            let bucket_type = bucket.get("type").and_then(Value::as_str).map(mixdog_js::js_trim).filter(|s| !s.is_empty())?;
+            let label = if bucket_type.eq_ignore_ascii_case("subscription") { "PLAN".to_owned() } else { bucket_type.replace(['_', '-'], " ").to_uppercase() };
+            let used_pct = match bucket.get("used_percent").filter(|v| !v.is_null()) {
+                Some(value) => pct(Some(value))?,
+                None => {
+                    let total = num(bucket.get("total").filter(|v| v.is_number() || v.is_string()), None).filter(|v| *v >= 0.0)?;
+                    let remaining = num(bucket.get("remaining").filter(|v| v.is_number() || v.is_string()), None).filter(|v| *v >= 0.0 && *v <= total)?;
+                    if total > 0.0 { (1.0 - remaining / total) * 100.0 } else { (allowed == Some(false)).then_some(100.0)? }
+                }
+            };
+            let mut out = Map::new();
+            out.insert("label".into(), label.into());
+            out.insert("source".into(), "stepfun-plan-usage".into());
+            out.insert("usedPct".into(), jn(used_pct));
+            if let Some(expires_at) = epoch_ms(bucket.get("expires_at_ms")) {
+                out.insert("expiresAt".into(), expires_at.into());
+            }
+            if let Some(reset_at) = epoch_ms(bucket.get("resets_at_ms")) {
+                out.insert("resetAt".into(), reset_at.into());
+            }
+            windows.push(Value::Object(out));
+        }
+        if windows.is_empty() {
+            return None;
+        }
+        let mut fields = vec![
+            ("provider", "stepfun".into()),
+            ("source", "stepfun-plan-usage".into()),
+            ("quotaWindows", Value::Array(windows)),
+            ("cachedAt", self.now().into()),
+        ];
+        if let Some(allowed) = allowed {
+            fields.push(("quotaAllowed", Value::Bool(allowed)));
+        }
+        Some(object(fields))
+    }
+
+    async fn stepfun(&self) -> Lookup {
+        let Some(key) = self.agent_key("stepfun").await else { return Ok(None) };
+        let base_url = self.stepfun_base_url();
+        let trimmed = base_url.strip_suffix('/').unwrap_or(&base_url);
+        // Step Plan answers its usage on both regions' plan routes; `/v1/accounts` omits a currency unit.
+        if !["https://api.stepfun.ai/step_plan/v1", "https://api.stepfun.com/step_plan/v1"].contains(&trimmed) {
+            return Ok(Some(self.unavailable_message("stepfun", "StepFun usage is read for Step Plan routes only (…/step_plan/v1)")));
+        }
+        let data = self.fetch_json(&format!("{trimmed}/usage"), auth_headers(&key, accept())).await?;
+        Ok(Some(self.parse_stepfun_plan(&data).unwrap_or_else(|| self.unavailable_message("stepfun", "StepFun returned an unsupported usage response"))))
+    }
+
     // the entry point
 
     /// `fetchApiUsageSnapshot`.
@@ -701,6 +784,7 @@ impl ApiUsageService {
         let digest = self.credential_digest(&id).await;
         let looked_up = match id.as_str() {
             "deepseek" => self.deepseek().await,
+            "stepfun" => self.stepfun().await,
             "openai" => self.openai().await,
             "anthropic" => self.anthropic().await,
             "gemini" => self.gemini().await,

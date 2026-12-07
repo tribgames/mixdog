@@ -8,7 +8,7 @@ publish.workspace = true
 workspace = true
 
 [features]
-kill-points = []
+kill-points = ["mixdog-rt/test-support"]
 count-jobs = []
 # The clock, hold points and open-file count a replay of the download recording drives a spawned core with (`replay_controls.rs`). Never in an
 # ordinary build: the replay builds `mixdogd` with `--features mixdog-workspace/replay-controls`.
@@ -82,3 +82,4 @@ mixdog-core-base = { workspace = true, features = ["test-support"] }
 mixdog-image-egress = { workspace = true, features = ["test-support"] }
 mixdog-imaging = { workspace = true, features = ["test-support"] }
 mixdog-secrets = { workspace = true, features = ["count-work", "test-support"] }
+fancy-regex = { workspace = true, features = ["probe"] }

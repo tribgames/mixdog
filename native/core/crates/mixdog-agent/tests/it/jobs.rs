@@ -46,10 +46,11 @@ struct Notices {
 
 #[async_trait]
 impl TaskNotifier for Notices {
-    async fn finished(&self, owner: &ThreadId, surface: &str, _task_id: &str, _status: &str, notification: String) {
+    async fn finished(&self, owner: &ThreadId, surface: &str, _task_id: &str, _status: &str, notification: String) -> bool {
         assert_eq!(surface, "agent");
         self.sent.lock().unwrap().push((owner.as_str().to_owned(), notification));
         self.arrived.notify_waiters();
+        true
     }
 }
 
@@ -305,4 +306,339 @@ async fn a_routine_run_keeps_no_lost_result_once_it_is_over() {
     let board = &rig.shared.board;
     board.cleanup_jobs(&Scope::default(), true);
     assert!(board.result_delivered("sess_w1", "worker-1", "routine_exec_1", &Scope::default()));
+}
+
+struct ControlledNotices(tokio::sync::mpsc::UnboundedSender<(String, tokio::sync::oneshot::Sender<bool>)>);
+
+#[async_trait]
+impl TaskNotifier for ControlledNotices {
+    async fn finished(&self, _: &ThreadId, _: &str, task_id: &str, _: &str, _: String) -> bool {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let _ = self.0.send((task_id.to_owned(), tx));
+        rx.await.unwrap_or(false)
+    }
+}
+
+fn change_counter() -> (Arc<std::sync::atomic::AtomicUsize>, Arc<tokio::sync::Notify>, Arc<dyn Fn(&str) + Send + Sync>) {
+    let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let notify = Arc::new(tokio::sync::Notify::new());
+    let listener: Arc<dyn Fn(&str) + Send + Sync> = {
+        let count = count.clone();
+        let notify = notify.clone();
+        Arc::new(move |_| {
+            count.fetch_add(1, Ordering::SeqCst);
+            notify.notify_waiters();
+        })
+    };
+    (count, notify, listener)
+}
+
+async fn wait_change_past(count: &std::sync::atomic::AtomicUsize, notify: &tokio::sync::Notify, before: usize) {
+    mixdog_rt::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let woken = notify.notified();
+            tokio::pin!(woken);
+            woken.as_mut().enable();
+            if count.load(Ordering::SeqCst) > before {
+                return;
+            }
+            woken.await;
+        }
+    })
+    .await
+    .expect("on_change did not fire");
+}
+
+#[tokio::test]
+async fn agent_without_notify_session_or_notifier_is_undeliverable() {
+    backend();
+    let clock = Arc::new(TestClock(AtomicI64::new(1_000)));
+
+    // 1. No notifier on the board.
+    let no_notifier = JobBoard::new(clock.clone(), None, None);
+    no_notifier
+        .register(NewJob {
+            task_id: Some("t_no_notifier".into()),
+            operation: "spawn".into(),
+            owner: JobOwner { caller_session_id: Some("lead".into()), ..JobOwner::default() },
+            meta: JobMeta { session_id: Some("s_no_notifier".into()), tag: Some("w1".into()), ..JobMeta::default() },
+            ..NewJob::default()
+        })
+        .unwrap();
+    no_notifier.complete("t_no_notifier", Completion { result: Some(TaskResult::Content("done".into())), ..Completion::new("completed") });
+    assert!(!no_notifier.session_delivered("s_no_notifier", Some("t_no_notifier")));
+    assert!(no_notifier.session_undeliverable("s_no_notifier", Some("t_no_notifier")));
+
+    // Acknowledging flips from undeliverable to delivered.
+    no_notifier.acknowledge("t_no_notifier");
+    assert!(no_notifier.session_delivered("s_no_notifier", Some("t_no_notifier")));
+    assert!(!no_notifier.session_undeliverable("s_no_notifier", Some("t_no_notifier")));
+
+    // 2. Real notifier, but job has no notify session.
+    let notices = Arc::new(Notices::default());
+    let no_session = JobBoard::new(clock, Some(notices), None);
+    no_session
+        .register(NewJob {
+            task_id: Some("t_no_session".into()),
+            operation: "spawn".into(),
+            owner: JobOwner::default(),
+            meta: JobMeta { session_id: Some("s_no_session".into()), tag: Some("w2".into()), ..JobMeta::default() },
+            ..NewJob::default()
+        })
+        .unwrap();
+    no_session.complete("t_no_session", Completion { result: Some(TaskResult::Content("done".into())), ..Completion::new("completed") });
+    assert!(!no_session.session_delivered("s_no_session", Some("t_no_session")));
+    assert!(no_session.session_undeliverable("s_no_session", Some("t_no_session")));
+}
+
+#[tokio::test]
+async fn agent_declined_handoff_with_no_retry_is_undeliverable() {
+    backend();
+    let clock = Arc::new(TestClock(AtomicI64::new(1_000)));
+    let (changes, notify, listener) = change_counter();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let board = JobBoard::new(clock, Some(Arc::new(ControlledNotices(tx))), Some(listener));
+
+    board
+        .register(NewJob {
+            task_id: Some("t_decline".into()),
+            operation: "spawn".into(),
+            owner: JobOwner { caller_session_id: Some("lead".into()), ..JobOwner::default() },
+            meta: JobMeta { session_id: Some("s_decline".into()), tag: Some("w".into()), ..JobMeta::default() },
+            ..NewJob::default()
+        })
+        .unwrap();
+    board.complete("t_decline", Completion { result: Some(TaskResult::Content("done".into())), ..Completion::new("completed") });
+
+    let (tid, reply) = mixdog_rt::time::timeout(std::time::Duration::from_secs(5), rx.recv()).await.expect("handoff reaches notifier").unwrap();
+    assert_eq!(tid, "t_decline");
+    assert!(!board.session_delivered("s_decline", Some("t_decline")));
+    assert!(!board.session_undeliverable("s_decline", Some("t_decline")), "in-flight hand-off must not be flagged undeliverable");
+
+    let before = changes.load(Ordering::SeqCst);
+    reply.send(false).unwrap();
+    wait_change_past(&changes, &notify, before).await;
+    assert!(!board.session_delivered("s_decline", Some("t_decline")));
+    assert!(board.session_undeliverable("s_decline", Some("t_decline")));
+}
+
+#[tokio::test]
+async fn agent_declined_cancel_report_while_delivering_is_undeliverable() {
+    backend();
+    let clock = Arc::new(TestClock(AtomicI64::new(1_000)));
+    let (changes, notify, listener) = change_counter();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let board = JobBoard::new(clock, Some(Arc::new(ControlledNotices(tx))), Some(listener));
+
+    board
+        .register(NewJob {
+            task_id: Some("t_cancel".into()),
+            operation: "spawn".into(),
+            owner: JobOwner { caller_session_id: Some("lead".into()), ..JobOwner::default() },
+            meta: JobMeta { session_id: Some("s_cancel".into()), tag: Some("w".into()), ..JobMeta::default() },
+            notify_on_cancel: true,
+            ..NewJob::default()
+        })
+        .unwrap();
+    board.cancel("t_cancel", "stopped", CancelNotice::Default);
+    assert!(!board.session_delivered("s_cancel", Some("t_cancel")));
+    assert!(!board.session_undeliverable("s_cancel", Some("t_cancel")), "cancel inside grace must not be flagged");
+
+    board.settle_cancelled("t_cancel", Some(TaskResult::Content("partial".into())));
+    let (tid, reply) = mixdog_rt::time::timeout(std::time::Duration::from_secs(5), rx.recv()).await.expect("cancel report reaches notifier").unwrap();
+    assert_eq!(tid, "t_cancel");
+    assert!(!board.session_delivered("s_cancel", Some("t_cancel")));
+    assert!(!board.session_undeliverable("s_cancel", Some("t_cancel")), "cancel report in Delivering must not be flagged");
+
+    let before = changes.load(Ordering::SeqCst);
+    reply.send(false).unwrap();
+    wait_change_past(&changes, &notify, before).await;
+    assert!(!board.session_delivered("s_cancel", Some("t_cancel")));
+    assert!(board.session_undeliverable("s_cancel", Some("t_cancel")));
+}
+
+#[test]
+fn agent_missing_board_record_is_undeliverable() {
+    let (board, clock, scope) = lead_board();
+    // Fresh board after a core restart has no record for a stored finished row.
+    assert!(!board.session_delivered("s_restarted", Some("t_old")));
+    assert!(board.session_undeliverable("s_restarted", Some("t_old")));
+
+    // A record that was delivered before TTL eviction stays delivered, never undeliverable.
+    lead_job(&board, "t_delivered", "w", Some("s_delivered"));
+    board.complete("t_delivered", Completion { result: Some(TaskResult::Content("ok".into())), ..Completion::new("completed") });
+    board.acknowledge("t_delivered");
+    expire(&clock);
+    board.cleanup_jobs(&scope, false);
+    assert!(board.session_delivered("s_delivered", Some("t_delivered")));
+    assert!(!board.session_undeliverable("s_delivered", Some("t_delivered")));
+}
+
+#[tokio::test]
+async fn agent_pending_delivery_and_cancel_grace_are_not_undeliverable() {
+    backend();
+    let clock = Arc::new(TestClock(AtomicI64::new(1_000)));
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let board = JobBoard::new(clock, Some(Arc::new(ControlledNotices(tx))), None);
+
+    board
+        .register(NewJob {
+            task_id: Some("t_pending".into()),
+            operation: "spawn".into(),
+            owner: JobOwner { caller_session_id: Some("lead".into()), ..JobOwner::default() },
+            meta: JobMeta { session_id: Some("s_pending".into()), tag: Some("w1".into()), ..JobMeta::default() },
+            ..NewJob::default()
+        })
+        .unwrap();
+    board.complete("t_pending", Completion { result: Some(TaskResult::Content("answer".into())), ..Completion::new("completed") });
+    let (tid, reply) = mixdog_rt::time::timeout(std::time::Duration::from_secs(5), rx.recv()).await.expect("pending delivery reaches notifier").unwrap();
+    assert_eq!(tid, "t_pending");
+    assert!(!board.session_delivered("s_pending", Some("t_pending")));
+    assert!(!board.session_undeliverable("s_pending", Some("t_pending")));
+
+    board
+        .register(NewJob {
+            task_id: Some("t_grace".into()),
+            operation: "spawn".into(),
+            owner: JobOwner { caller_session_id: Some("lead".into()), ..JobOwner::default() },
+            meta: JobMeta { session_id: Some("s_grace".into()), tag: Some("w2".into()), ..JobMeta::default() },
+            notify_on_cancel: true,
+            ..NewJob::default()
+        })
+        .unwrap();
+    board.cancel("t_grace", "stopped", CancelNotice::Default);
+    assert!(!board.session_delivered("s_grace", Some("t_grace")));
+    assert!(!board.session_undeliverable("s_grace", Some("t_grace")));
+
+    let _ = reply.send(true);
+    board.cancel("t_grace", "cleanup", CancelNotice::Never);
+}
+
+#[tokio::test]
+async fn agent_declined_handoff_retryable_by_reconcile_waits_until_run_ends() {
+    backend();
+    let clock = Arc::new(TestClock(AtomicI64::new(1_000)));
+    let (changes, notify, listener) = change_counter();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let board = JobBoard::new(clock.clone(), Some(Arc::new(ControlledNotices(tx))), Some(listener));
+
+    // 1. Declined while run is still active -> NOT undeliverable yet; reconcile retries and succeeds.
+    let (release_tx1, release_rx1) = tokio::sync::oneshot::channel::<()>();
+    let board1 = board.clone();
+    board
+        .start(
+            NewJob {
+                task_id: Some("t_retry_ok".into()),
+                operation: "spawn".into(),
+                owner: JobOwner { caller_session_id: Some("lead".into()), ..JobOwner::default() },
+                meta: JobMeta { session_id: Some("s_retry_ok".into()), tag: Some("w1".into()), ..JobMeta::default() },
+                ..NewJob::default()
+            },
+            move |id| async move {
+                board1.reconcile(&id, Completion { result: Some(TaskResult::Content("answer".into())), ..Completion::new("completed") });
+                let _ = release_rx1.await;
+                board1.reconcile(&id, Completion { result: Some(TaskResult::Content("answer".into())), ..Completion::new("completed") });
+                Ok(Some(TaskResult::Content("answer".into())))
+            },
+        )
+        .unwrap();
+
+    let (tid, reply1) = mixdog_rt::time::timeout(std::time::Duration::from_secs(5), rx.recv()).await.expect("first handoff").unwrap();
+    assert_eq!(tid, "t_retry_ok");
+    reply1.send(false).unwrap();
+    mixdog_rt::time::timeout(std::time::Duration::from_secs(5), async {
+        while board.get("t_retry_ok", &Scope::default()).is_some_and(|job| job.notified) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("first decline clears notified");
+    assert!(!board.session_delivered("s_retry_ok", Some("t_retry_ok")));
+    assert!(!board.session_undeliverable("s_retry_ok", Some("t_retry_ok")), "declined hand-off still retryable by reconcile must not be undeliverable");
+
+    let _ = release_tx1.send(());
+    let (tid, reply2) = mixdog_rt::time::timeout(std::time::Duration::from_secs(5), rx.recv()).await.expect("reconcile retry").unwrap();
+    assert_eq!(tid, "t_retry_ok");
+    let before = changes.load(Ordering::SeqCst);
+    reply2.send(true).unwrap();
+    wait_change_past(&changes, &notify, before).await;
+    assert!(board.session_delivered("s_retry_ok", Some("t_retry_ok")));
+    assert!(!board.session_undeliverable("s_retry_ok", Some("t_retry_ok")));
+
+    // 2. Declined while run is active, then run ends with no further reconcile -> flips to undeliverable.
+    let (release_tx2, release_rx2) = tokio::sync::oneshot::channel::<()>();
+    let board2 = board.clone();
+    board
+        .start(
+            NewJob {
+                task_id: Some("t_retry_exhausted".into()),
+                operation: "spawn".into(),
+                owner: JobOwner { caller_session_id: Some("lead".into()), ..JobOwner::default() },
+                meta: JobMeta { session_id: Some("s_retry_exhausted".into()), tag: Some("w2".into()), ..JobMeta::default() },
+                ..NewJob::default()
+            },
+            move |id| async move {
+                board2.reconcile(&id, Completion { error: Some("boom".into()), ..Completion::new("failed") });
+                let _ = release_rx2.await;
+                Err("boom".into())
+            },
+        )
+        .unwrap();
+
+    let (tid, reply3) = mixdog_rt::time::timeout(std::time::Duration::from_secs(5), rx.recv()).await.expect("failed job handoff").unwrap();
+    assert_eq!(tid, "t_retry_exhausted");
+    reply3.send(false).unwrap();
+    mixdog_rt::time::timeout(std::time::Duration::from_secs(5), async {
+        while board.get("t_retry_exhausted", &Scope::default()).is_some_and(|job| job.notified) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("decline clears notified");
+    assert!(!board.session_undeliverable("s_retry_exhausted", Some("t_retry_exhausted")), "still not undeliverable while run is active");
+
+    let before = changes.load(Ordering::SeqCst);
+    let _ = release_tx2.send(());
+    wait_change_past(&changes, &notify, before).await;
+    assert!(!board.session_delivered("s_retry_exhausted", Some("t_retry_exhausted")));
+    assert!(board.session_undeliverable("s_retry_exhausted", Some("t_retry_exhausted")));
+}
+
+#[tokio::test]
+async fn failed_agent_without_result_is_delivered_once_notice_lands() {
+    backend();
+    let clock = Arc::new(TestClock(AtomicI64::new(1_000)));
+    let (changes, notify, listener) = change_counter();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let board = JobBoard::new(clock.clone(), Some(Arc::new(ControlledNotices(tx))), Some(listener));
+
+    board
+        .start(
+            NewJob {
+                task_id: Some("t_fail_nobody".into()),
+                operation: "spawn".into(),
+                owner: JobOwner { caller_session_id: Some("lead".into()), ..JobOwner::default() },
+                meta: JobMeta { session_id: Some("s_fail_nobody".into()), tag: Some("w".into()), ..JobMeta::default() },
+                ..NewJob::default()
+            },
+            |_| async { Err("boom".into()) },
+        )
+        .unwrap();
+
+    let (tid, reply) = mixdog_rt::time::timeout(std::time::Duration::from_secs(5), rx.recv()).await.expect("failure notice reaches notifier").unwrap();
+    assert_eq!(tid, "t_fail_nobody");
+    assert!(!board.session_delivered("s_fail_nobody", Some("t_fail_nobody")));
+    assert!(!board.session_undeliverable("s_fail_nobody", Some("t_fail_nobody")));
+
+    let before = changes.load(Ordering::SeqCst);
+    reply.send(true).unwrap();
+    wait_change_past(&changes, &notify, before).await;
+    assert!(board.session_delivered("s_fail_nobody", Some("t_fail_nobody")));
+    assert!(!board.session_undeliverable("s_fail_nobody", Some("t_fail_nobody")));
+
+    // Eviction after delivery keeps the session delivered, never undeliverable.
+    expire(&clock);
+    board.cleanup_jobs(&Scope::default(), false);
+    assert!(board.session_delivered("s_fail_nobody", Some("t_fail_nobody")));
+    assert!(!board.session_undeliverable("s_fail_nobody", Some("t_fail_nobody")));
 }

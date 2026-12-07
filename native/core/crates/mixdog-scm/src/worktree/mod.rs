@@ -9,6 +9,7 @@ pub mod disk;
 pub mod errors;
 pub mod housekeeping;
 pub mod include;
+pub mod isolated;
 pub mod listing;
 pub mod maintenance;
 pub mod manager;

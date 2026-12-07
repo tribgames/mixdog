@@ -36,3 +36,4 @@ mixdog-imaging = { workspace = true, features = ["test-support"] }
 mixdog-js = { workspace = true, features = ["prefilter-probe"] }
 mixdog-rt = { workspace = true, features = ["test-support", "virtual-clock"] }
 mixdog-secrets = { workspace = true, features = ["count-work", "test-support"] }
+fancy-regex = { workspace = true, features = ["probe"] }

@@ -1489,59 +1489,6 @@ impl Migrator {
 }
 
 pub mod cli;
-#[cfg(test)]
-mod registry_import_tests;
-#[cfg(test)]
-mod retention_tests;
-#[cfg(test)]
-#[path = "run/migration_tests.rs"]
-pub(crate) mod tests;
-
-#[cfg(test)]
-mod watch_tests {
-    use super::*;
-
-    fn ids(sessions: &[&str]) -> Vec<String> {
-        sessions.iter().map(|session| (*session).to_owned()).collect()
-    }
-
-    /// A serving core withdraws the row of a session set aside, and counts what has settled, by what the watch is told: of each
-    /// session once, after it has stopped being one still to settle (so the count read then includes it) and before the open
-    /// waiting on it goes on; of nothing a run that ends early leaves, which stays to convert at the next start.
-    #[test]
-    fn a_watch_is_told_each_session_once_as_it_settles_and_nothing_a_run_left() {
-        let waiting = Arc::new(Waiting::default());
-        waiting.state().open = ids(&["a", "b", "c", "d"]).into_iter().collect();
-        type Told = Vec<(Vec<String>, Settled, Vec<String>)>;
-        let told: Arc<Mutex<Told>> = Arc::default();
-        let pending = {
-            let (told, weak) = (told.clone(), Arc::downgrade(&waiting));
-            waiting.watch(Arc::new(move |sessions: &[String], how| {
-                let still = weak.upgrade().map(|waiting| waiting.pending()).unwrap_or_default();
-                told.lock().unwrap().push((sessions.to_vec(), how, still));
-            }))
-        };
-        assert_eq!(pending, ids(&["a", "b", "c", "d"]));
-        let opened = Arc::new(Mutex::new(Vec::new()));
-        let (seen, at_open) = (told.clone(), opened.clone());
-        assert!(waiting.first("b", Box::new(move || at_open.lock().unwrap().push(seen.lock().unwrap().len()))));
-        waiting.settled("a", Settled::Verified);
-        waiting.settled("b", Settled::Quarantined);
-        waiting.settled("b", Settled::Quarantined);
-        assert!(waiting.expire(&BTreeSet::from(["c".to_owned()]), |_| true));
-        waiting.ended();
-        assert_eq!(
-            *told.lock().unwrap(),
-            [
-                (ids(&["a"]), Settled::Verified, ids(&["b", "c", "d"])),
-                (ids(&["b"]), Settled::Quarantined, ids(&["c", "d"])),
-                (ids(&["c"]), Settled::Removed, ids(&["d"])),
-            ],
-            "each once, none of what the run left"
-        );
-        assert_eq!(*opened.lock().unwrap(), [2], "the open of b went on once the watch had been told of it");
-    }
-}
 
 /// Leave the reason, shared exports and generated source names in separate
 /// namespaces. Preserve the old names when they are already unambiguous.

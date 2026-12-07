@@ -2,9 +2,9 @@
 
 use std::sync::Arc;
 
-use mixdog_app_protocol::v2::browser_engine::HostBrowserEventsParams;
-use mixdog_app_protocol::v2::browser_engine::HostBrowserPageFactsParams;
-use mixdog_app_protocol::v2::browser_engine::HostBrowserUserInputParams;
+use mixdog_app_protocol_host::v2::browser_engine::HostBrowserEventsParams;
+use mixdog_app_protocol_host::v2::browser_engine::HostBrowserPageFactsParams;
+use mixdog_app_protocol_host::v2::browser_engine::HostBrowserUserInputParams;
 
 use super::mirror::Mirror;
 use crate::port::EngineSink;
@@ -45,8 +45,8 @@ mod tests {
     use super::*;
     use crate::fake::page_facts;
     use crate::queue::key::QueueKey;
-    use mixdog_app_protocol::v2::browser_engine::BrowserUserInputReason;
-    use mixdog_app_protocol::v2::browser_engine::PageFacts;
+    use mixdog_app_protocol_host::v2::browser_engine::BrowserUserInputReason;
+    use mixdog_app_protocol_host::v2::browser_engine::PageFacts;
     use serde_json::json;
 
     fn facts(page: &str, seq: u64) -> PageFacts {

@@ -16,7 +16,7 @@ use crate::result_kind::ResultKind;
 use crate::result_kind::classify_result_kind;
 
 pub const OFFLOAD_PREFIX: &str = "[tool output offloaded:";
-const DEFAULT_THRESHOLD: usize = 50_000;
+pub(crate) const DEFAULT_THRESHOLD: usize = 50_000;
 const GREP_THRESHOLD: usize = 20_000;
 const SHELL_SESSION_THRESHOLD: usize = 30_000;
 const MESSAGE_MAX: usize = 200_000;

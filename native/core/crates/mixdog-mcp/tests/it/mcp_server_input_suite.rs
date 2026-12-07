@@ -3,6 +3,7 @@
 
 use std::path::Path;
 
+use mixdog_mcp::mcp_error_codes::McpErrorCode;
 use mixdog_mcp::mcp_server_input::merge_mcp_server_config;
 use mixdog_mcp::mcp_server_input::merged_server_input;
 use mixdog_mcp::mcp_server_input::normalize_mcp_server_input;
@@ -10,7 +11,7 @@ use serde_json::Value;
 use serde_json::json;
 
 fn normalize(input: Value) -> Result<(String, Value), String> {
-    normalize_mcp_server_input(&input, Path::new("/work"), Path::new("/home/user"))
+    normalize_mcp_server_input(&input, Path::new("/work"), Path::new("/home/user")).map_err(|e| e.message)
 }
 
 #[test]
@@ -91,4 +92,13 @@ fn a_partial_edit_keeps_the_stored_credentials_until_the_transport_itself_change
     // A command on a server that was a URL one is a new transport: nothing of the old one is carried over.
     let switched = merged_server_input(&json!({"command": "run"}), &existing, "srv");
     assert_eq!(switched, json!({"command": "run", "name": "srv"}));
+}
+
+#[test]
+fn url_validation_failures_carry_typed_mcp_error_codes() {
+    let run = |input: Value| normalize_mcp_server_input(&input, Path::new("/work"), Path::new("/home/user")).unwrap_err();
+    assert_eq!(run(json!({"name": "s", "url": "https://u:p@example.com/mcp"})).code, Some(McpErrorCode::UrlCredentials));
+    assert_eq!(run(json!({"name": "s", "url": "http://example.com/mcp"})).code, Some(McpErrorCode::InsecureUrl));
+    assert_eq!(run(json!({"name": "s", "url": "ws://example.com/live"})).code, Some(McpErrorCode::InsecureWebSocketUrl));
+    assert_eq!(run(json!({"name": "s", "url": "not a url"})).code, Some(McpErrorCode::InvalidUrl));
 }

@@ -504,7 +504,14 @@ impl AcpSearchBackend for AgentWebSearch {
         let session = registered.session.clone();
 
         if request.model != DEFAULT_MODEL {
-            let model = crate::tiers::agent_model(&session.models(), &preset.quirks.effort_tiers, &request.model, request.effort.as_deref());
+            let provider_effort = self.agents.provider_effort(&preset.provider);
+            let model = crate::tiers::agent_model_for(
+                &session.models(),
+                &preset.quirks.effort_tiers,
+                &request.model,
+                request.effort.as_deref(),
+                provider_effort.as_deref(),
+            );
             let selected = tokio::select! {
                 biased;
                 () = cancel.cancelled() => {
@@ -549,14 +556,15 @@ impl AcpSearchBackend for AgentWebSearch {
                 mapped
             }
             TurnEnd::Interrupted => Err(AcpSearchError::cancelled("This operation was aborted").with_usage(usage, excludes_cache)),
-            TurnEnd::CompactNeeded { .. } => {
+            TurnEnd::CompactNeeded { .. } | TurnEnd::CompactionWithdrawn { .. } => {
                 Err(AcpSearchError::failed("ACP web search unexpectedly requested mid-turn compaction").with_usage(usage, excludes_cache))
             }
+            TurnEnd::ContextOverflow { message, .. } => Err(AcpSearchError::failed(message).with_usage(usage, excludes_cache)),
             TurnEnd::Refused { message } => {
                 self.agents.refused(preset, &message).await;
                 Err(AcpSearchError::refusal(message).with_usage(usage, excludes_cache))
             }
-            TurnEnd::Failed { message, code, reported } => {
+            TurnEnd::Failed { message, code, reported, notice } => {
                 if code == Some(AUTH_REQUIRED) {
                     self.agents.signed_out(preset, message.clone()).await;
                     return Err(AcpSearchError::sign_in(message).with_usage(usage, excludes_cache));
@@ -570,7 +578,7 @@ impl AcpSearchBackend for AgentWebSearch {
                     }
                 }
                 map_turn_outcome(
-                    TurnEnd::Failed { message, code, reported },
+                    TurnEnd::Failed { message, code, reported, notice },
                     &request.provider,
                     served_model,
                     outcome.citations,
@@ -759,7 +767,7 @@ async fn run_search_turn(session: &Arc<AgentSession>, quirks: &Quirks, request: 
             let fault = session.closed();
             guard.teardown().await;
             return SearchTurnOutcome {
-                end: TurnEnd::Failed { message: fault.to_string(), code: fault_code(&fault), reported: false },
+                end: TurnEnd::Failed { message: fault.to_string(), code: fault_code(&fault), reported: false, notice: None },
                 calls: Vec::new(),
                 citations: Vec::new(),
                 usage: None,
@@ -771,7 +779,7 @@ async fn run_search_turn(session: &Arc<AgentSession>, quirks: &Quirks, request: 
             Err(fault) => {
                 guard.teardown().await;
                 return SearchTurnOutcome {
-                    end: TurnEnd::Failed { message: fault.to_string(), code: fault_code(&fault), reported: false },
+                    end: TurnEnd::Failed { message: fault.to_string(), code: fault_code(&fault), reported: false, notice: None },
                     calls: Vec::new(),
                     citations: Vec::new(),
                     usage: None,
@@ -798,14 +806,14 @@ async fn run_search_turn(session: &Arc<AgentSession>, quirks: &Quirks, request: 
                 }
                 () = session.gone().cancelled() => {
                     let fault = session.closed();
-                    break Err(TurnEnd::Failed { message: fault.to_string(), code: fault_code(&fault), reported: false });
+                    break Err(TurnEnd::Failed { message: fault.to_string(), code: fault_code(&fault), reported: false, notice: None });
                 }
                 item = stream.recv() => item,
             }
         };
         let Some(incoming) = next else {
             let fault = session.closed();
-            break Err(TurnEnd::Failed { message: fault.to_string(), code: fault_code(&fault), reported: false });
+            break Err(TurnEnd::Failed { message: fault.to_string(), code: fault_code(&fault), reported: false, notice: None });
         };
 
         match incoming {
@@ -823,19 +831,19 @@ async fn run_search_turn(session: &Arc<AgentSession>, quirks: &Quirks, request: 
                 if session.gone().is_cancelled() {
                     guard.state_mut().queue.push_front(Incoming::Request { id, method, params });
                     let fault = session.closed();
-                    break Err(TurnEnd::Failed { message: fault.to_string(), code: fault_code(&fault), reported: false });
+                    break Err(TurnEnd::Failed { message: fault.to_string(), code: fault_code(&fault), reported: false, notice: None });
                 }
                 // Granted or refused, the answer goes in behind what was written to the agent before it, cancelled where
                 // it still waits there when the search is stopped; an input that takes nothing any more fails the search.
                 if !session.answer_permission(id, answer, cancel) {
                     let fault = session.closed();
-                    break Err(TurnEnd::Failed { message: fault.to_string(), code: fault_code(&fault), reported: false });
+                    break Err(TurnEnd::Failed { message: fault.to_string(), code: fault_code(&fault), reported: false, notice: None });
                 }
             }
             Incoming::Request { id, method, .. } => {
                 if !session.answer(id, Err(not_offered(&method))) {
                     let fault = session.closed();
-                    break Err(TurnEnd::Failed { message: fault.to_string(), code: fault_code(&fault), reported: false });
+                    break Err(TurnEnd::Failed { message: fault.to_string(), code: fault_code(&fault), reported: false, notice: None });
                 }
             }
             Incoming::Tool(ask) => {
@@ -1534,7 +1542,7 @@ fn classify_reported_failure(quirks: &Quirks, message: String, data: Option<Stri
         return TurnEnd::Refused { message: full };
     }
     let code = if signed_out { Some(AUTH_REQUIRED) } else { code };
-    TurnEnd::Failed { message: full, code, reported: true }
+    TurnEnd::Failed { message: full, code, reported: true, notice: None }
 }
 
 #[allow(clippy::result_large_err)]
@@ -1569,9 +1577,10 @@ pub(crate) fn map_turn_outcome(
             Ok(AcpSearchReply { answer: text, model, citations, calls, usage, input_excludes_cache })
         }
         TurnEnd::Interrupted => Err(AcpSearchError::cancelled("This operation was aborted").with_usage(usage, input_excludes_cache)),
-        TurnEnd::CompactNeeded { .. } => {
+        TurnEnd::CompactNeeded { .. } | TurnEnd::CompactionWithdrawn { .. } => {
             Err(AcpSearchError::failed("ACP web search unexpectedly requested mid-turn compaction").with_usage(usage, input_excludes_cache))
         }
+        TurnEnd::ContextOverflow { message, .. } => Err(AcpSearchError::failed(message).with_usage(usage, input_excludes_cache)),
         TurnEnd::Refused { message } => Err(AcpSearchError::refusal(message).with_usage(usage, input_excludes_cache)),
         TurnEnd::Failed { message, code, .. } => {
             if code == Some(AUTH_REQUIRED) {
@@ -2297,7 +2306,7 @@ also (https://en.wikipedia.org/wiki/Actor_model_(computing)).";
 
         // AUTH_REQUIRED -> SignIn.
         let err = map_turn_outcome(
-            TurnEnd::Failed { message: "Authentication required".into(), code: Some(AUTH_REQUIRED), reported: true },
+            TurnEnd::Failed { message: "Authentication required".into(), code: Some(AUTH_REQUIRED), reported: true, notice: None },
             "acp-antigravity",
             None,
             Vec::new(),
@@ -2310,7 +2319,7 @@ also (https://en.wikipedia.org/wiki/Actor_model_(computing)).";
 
         // Rate limit / RESOURCE_EXHAUSTED -> Capacity.
         let err = map_turn_outcome(
-            TurnEnd::Failed { message: "RESOURCE_EXHAUSTED: quota exceeded".into(), code: Some(429), reported: true },
+            TurnEnd::Failed { message: "RESOURCE_EXHAUSTED: quota exceeded".into(), code: Some(429), reported: true, notice: None },
             "acp-antigravity",
             None,
             Vec::new(),
@@ -2582,6 +2591,7 @@ also (https://en.wikipedia.org/wiki/Actor_model_(computing)).";
             fit: crate::mcp::in_process_fit(),
             probe_cwd: cwd.clone(),
             data_dir: cwd.clone(),
+            temp_dir: cwd.join("tmp"),
             definitions: cwd,
             refusals: Arc::new(DummyRefusals),
             registry: None,

@@ -228,8 +228,15 @@ fn trace(proof: &impl WriteProof, args: &Value, started: Instant) {
         let _ = file.write_all(line.as_bytes());
     }
 }
+impl<P: Platform> Drop for Engine<P> {
+    fn drop(&mut self) {
+        self.registry.clear_all_picture_dirs();
+    }
+}
+
 impl<P: Platform> Engine<P> {
     pub fn new(platform: P) -> Arc<Self> {
+        crate::author::sweep_stale_picture_dirs_once();
         Arc::new(Self { platform, registry: Registry::new(), reviews: ReviewSnapshots::new(), deliveries: Mutex::default(), pins: Mutex::default() })
     }
 
@@ -281,6 +288,7 @@ impl<P: Platform> Engine<P> {
     /// `closeOfficeSessions`: every session host of the Office transport gets its cleanup, and this returns once each has gone or
     /// its grace lapsed.
     pub async fn shutdown(&self) {
+        self.registry.clear_all_picture_dirs();
         self.platform.office().shutdown().await;
     }
 

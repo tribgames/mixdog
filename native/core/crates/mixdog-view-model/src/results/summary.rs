@@ -42,6 +42,7 @@ use crate::tool_primitives::title_word;
 use crate::tool_primitives::truncate_single_line;
 use crate::tool_primitives::truncate_tool_text;
 use crate::tool_primitives::truthy;
+use crate::tool_status::tool_result_terminal_status;
 
 /// The catalog lookup: `(key, original, params) -> text`.
 pub type Translate<'a> = &'a dyn Fn(&str, &str, &Value) -> String;
@@ -77,7 +78,7 @@ const COUNT_NOUNS: [&str; 17] = [
     "callers",
     "callees",
 ];
-const STATUS_WORDS: [&str; 8] = ["Completed", "Failed", "Cancelled", "Finished", "Running", "Queued", "Pending", "Timed out"];
+const STATUS_WORDS: [&str; 9] = ["Completed", "Failed", "Cancelled", "Finished", "Running", "Queued", "Pending", "Timed out", "Interrupted"];
 
 /// `TOOL_RESULT_UI_KEYS`: the catalog keys of the UI text this module authors, never tool output or interpolated identifiers.
 pub fn tool_result_ui_keys() -> Vec<String> {
@@ -237,6 +238,7 @@ fn localize_status(raw: &str, translate: Translate<'_>) -> String {
         // Node's `/^(?:failed?|error|killed)$/`: "faile" or "failed", never "fail".
         "failed" | "faile" | "error" | "killed" => "Failed",
         "cancelled" | "canceled" | "cancel" => "Cancelled",
+        "outcome_unknown" => "Interrupted",
         "timeout" | "timed_out" => "Timed out",
         "queued" => "Queued",
         "running" => "Running",
@@ -937,6 +939,9 @@ pub fn summarize_tool_result_translated(name: &str, args: &Value, result_text: &
         }
         return summarize_tool_result_translated(name, args, &notification.result, false, translate);
     }
+    if tool_result_terminal_status(result_text) == "outcome-unknown" {
+        return Some(localize_status("outcome-unknown", translate));
+    }
     if is_error {
         // An error surfaces the extracted cause, so the collapsed card answers "why" without expanding.
         return Some(extract_error_cause(result_text)).filter(|cause| !cause.is_empty());
@@ -1060,6 +1065,14 @@ mod tests {
         assert_eq!(summary("apply_patch", json!({}), "--- a\n+++ b\n+x\n+y\n-z"), Some("+2 -1".into()));
         assert_eq!(summary("shell", json!({}), ""), Some("(No Output)".into()));
         assert_eq!(summary("shell", json!({}), "[status: done]\n[exit code: 0]"), Some("Completed · Exit 0".into()));
+        assert_eq!(
+            summary("shell", json!({}), "[status: outcome-unknown]\nNo result was saved before the restart. Changes may already have taken effect."),
+            Some("Interrupted".into())
+        );
+        assert_eq!(
+            summarize_tool_result("read", &json!({ "path": "a.txt" }), "[status: outcome-unknown]\nNo result was saved before the restart.", true),
+            Some("Interrupted".into())
+        );
         assert_eq!(summary("shell", json!({}), "hello\nworld"), Some("hello".into()));
         assert_eq!(summary("bash", json!({}), "background task\nstatus: running\n\n[stdout]\nthe output"), Some("the output".into()));
     }

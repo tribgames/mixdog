@@ -18,23 +18,90 @@ use super::single_flight::SingleFlight;
 use super::wav::{ONSET_SILENCE_SECONDS, prepend_wav_silence};
 use crate::lane::on_lane;
 
-/// A user-facing failure message (for example "voice runtime not installed …").
+/// Closed set of voice failure codes reported to clients.
+/// Clients map these codes to localized one-line notices; `VoiceError::detail` is diagnostic text only.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VoiceErrorCode {
+    TimedOut,
+    RecordingTooLong,
+    RecordingTooLarge,
+    ConversionFailed,
+    RuntimeNotInstalled,
+    Disabled,
+    Cancelled,
+    TranscriptionFailed,
+}
+
+impl VoiceErrorCode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::TimedOut => "VOICE_TRANSCRIPTION_TIMED_OUT",
+            Self::RecordingTooLong => "VOICE_RECORDING_TOO_LONG",
+            Self::RecordingTooLarge => "VOICE_RECORDING_TOO_LARGE",
+            Self::ConversionFailed => "VOICE_CONVERSION_FAILED",
+            Self::RuntimeNotInstalled => "VOICE_RUNTIME_NOT_INSTALLED",
+            Self::Disabled => "VOICE_DISABLED",
+            Self::Cancelled => "VOICE_CANCELLED",
+            Self::TranscriptionFailed => "VOICE_TRANSCRIPTION_FAILED",
+        }
+    }
+}
+
+/// A coded voice failure with diagnostic detail text.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct VoiceError(pub String);
+pub struct VoiceError {
+    pub code: VoiceErrorCode,
+    pub detail: String,
+}
+
+pub(crate) const VOICE_RECORDING_TOO_LARGE: &str = "Recording is too large to transcribe.";
+pub(crate) const VOICE_RECORDING_TOO_LONG: &str = "Recording is too long to transcribe.";
+
+impl VoiceError {
+    pub fn new(code: VoiceErrorCode, detail: impl Into<String>) -> Self {
+        Self { code, detail: detail.into() }
+    }
+
+    pub fn timed_out(detail: impl Into<String>) -> Self {
+        Self::new(VoiceErrorCode::TimedOut, detail)
+    }
+
+    pub fn recording_too_long(detail: impl Into<String>) -> Self {
+        Self::new(VoiceErrorCode::RecordingTooLong, detail)
+    }
+
+    pub fn recording_too_large(detail: impl Into<String>) -> Self {
+        Self::new(VoiceErrorCode::RecordingTooLarge, detail)
+    }
+
+    pub fn conversion_failed(detail: impl Into<String>) -> Self {
+        Self::new(VoiceErrorCode::ConversionFailed, detail)
+    }
+
+    pub fn runtime_not_installed(detail: impl Into<String>) -> Self {
+        Self::new(VoiceErrorCode::RuntimeNotInstalled, detail)
+    }
+
+    pub fn disabled(detail: impl Into<String>) -> Self {
+        Self::new(VoiceErrorCode::Disabled, detail)
+    }
+
+    pub fn cancelled(detail: impl Into<String>) -> Self {
+        Self::new(VoiceErrorCode::Cancelled, detail)
+    }
+
+    pub fn transcription_failed(detail: impl Into<String>) -> Self {
+        Self::new(VoiceErrorCode::TranscriptionFailed, detail)
+    }
+}
 
 impl std::fmt::Display for VoiceError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
+        f.write_str(&self.detail)
     }
 }
 
 impl std::error::Error for VoiceError {}
-
-impl From<String> for VoiceError {
-    fn from(message: String) -> Self {
-        Self(message)
-    }
-}
 
 /// The `voice` section of the config.
 #[derive(Clone, Debug, PartialEq)]
@@ -79,23 +146,77 @@ pub struct ServerContract {
     pub model_path: PathBuf,
     pub thread_count: usize,
     pub host: String,
+    pub backend: Option<String>,
+}
+
+/// Real-work liveness pulse channel: producers call [`Liveness::pulse`] only when
+/// concrete work progresses (stage completion, child process output, response bytes).
+#[derive(Clone)]
+pub struct Liveness(Arc<tokio::sync::watch::Sender<u64>>);
+
+impl Liveness {
+    pub fn new() -> (Self, tokio::sync::watch::Receiver<u64>) {
+        let (tx, rx) = tokio::sync::watch::channel(0u64);
+        (Self(Arc::new(tx)), rx)
+    }
+
+    pub fn noop() -> Self {
+        Self::new().0
+    }
+
+    pub fn pulse(&self) {
+        self.0.send_modify(|n| *n = n.wrapping_add(1));
+    }
 }
 
 /// Process-level audio helpers.
 #[async_trait]
 pub trait AudioTools: Send + Sync {
-    async fn convert_to_wav(&self, ffmpeg: &Path, audio: &Path, wav: &Path, sample_rate: u32, channels: u32, threads: usize) -> Result<(), VoiceError>;
+    async fn convert_to_wav(
+        &self,
+        ffmpeg: &Path,
+        audio: &Path,
+        wav: &Path,
+        sample_rate: u32,
+        channels: u32,
+        threads: usize,
+        cancel: &CancellationToken,
+    ) -> Result<(), VoiceError>;
+
+    /// Like [`AudioTools::convert_to_wav`], pulsing `liveness` on real child progress output.
+    #[allow(clippy::too_many_arguments)]
+    async fn convert_to_wav_with_liveness(
+        &self,
+        ffmpeg: &Path,
+        audio: &Path,
+        wav: &Path,
+        sample_rate: u32,
+        channels: u32,
+        threads: usize,
+        cancel: &CancellationToken,
+        _liveness: &Liveness,
+    ) -> Result<(), VoiceError> {
+        self.convert_to_wav(ffmpeg, audio, wav, sample_rate, channels, threads, cancel).await
+    }
 
     /// Container duration; `None` when it cannot be measured, so a gate never rejects a file it
     /// could not measure.
-    async fn probe_duration_sec(&self, audio: &Path) -> Option<f64>;
+    async fn probe_duration_sec(&self, audio: &Path, cancel: &CancellationToken) -> Option<f64>;
 }
 
 #[async_trait]
 pub trait WhisperEngine: Send + Sync {
     /// Resolves when a server matching `contract` is bound and has loaded its model.
     async fn ensure_ready(&self, contract: &ServerContract) -> Result<(), VoiceError>;
+    /// Like [`WhisperEngine::ensure_ready`], pulsing `liveness` on real startup output.
+    async fn ensure_ready_with_liveness(&self, contract: &ServerContract, _liveness: &Liveness) -> Result<(), VoiceError> {
+        self.ensure_ready(contract).await
+    }
     async fn transcribe(&self, wav: &Path, language: Option<&str>, prompt: Option<&str>) -> Result<String, VoiceError>;
+    /// Like [`WhisperEngine::transcribe`], pulsing `liveness` on real inference progress output.
+    async fn transcribe_with_liveness(&self, wav: &Path, language: Option<&str>, prompt: Option<&str>, _liveness: &Liveness) -> Result<String, VoiceError> {
+        self.transcribe(wav, language, prompt).await
+    }
 }
 
 /// Live `voice` config section.
@@ -204,9 +325,9 @@ fn file_exists(path: &Path) -> bool {
 /// Prepends the onset silence to the converted WAV in place.
 #[allow(clippy::disallowed_methods, reason = "runs as a durability-lane job")]
 fn pad_wav(wav: &Path) -> Result<(), VoiceError> {
-    let bytes = std::fs::read(wav).map_err(|e| VoiceError(e.to_string()))?;
-    let padded = prepend_wav_silence(&bytes, ONSET_SILENCE_SECONDS).map_err(|e| VoiceError(format!("{e}: {}", wav.display())))?;
-    std::fs::write(wav, padded).map_err(|e| VoiceError(e.to_string()))
+    let bytes = std::fs::read(wav).map_err(|e| VoiceError::conversion_failed(e.to_string()))?;
+    let padded = prepend_wav_silence(&bytes, ONSET_SILENCE_SECONDS).map_err(|e| VoiceError::conversion_failed(format!("{e}: {}", wav.display())))?;
+    std::fs::write(wav, padded).map_err(|e| VoiceError::conversion_failed(e.to_string()))
 }
 
 impl VoicePipeline {
@@ -248,7 +369,7 @@ impl VoicePipeline {
         cancel: &CancellationToken,
     ) -> Result<Option<String>, VoiceError> {
         self.bind_session(session_id, attachment_id);
-        self.transcribe_inner(audio, Some(attachment_id), Some(session_id), None, cancel).await
+        self.transcribe_inner(audio, Some(attachment_id), Some(session_id), None, false, cancel, &Liveness::noop()).await
     }
 
     fn evict_cached<'a>(&self, ids: impl IntoIterator<Item = &'a str> + Clone) {
@@ -328,13 +449,7 @@ impl VoicePipeline {
         let (dir, manifest) = (self.data_dir.clone(), self.manifest.clone());
         on_lane(self.lane, move || resolve_voice_runtime(&dir, &manifest))
             .await
-            .map_err(|e| VoiceError(format!("the voice runtime state could not be read: {e}")))
-    }
-
-    /// For a status display only: a read that never ran shows an absent runtime, and the next
-    /// poll reads it again. Nothing that installs or transcribes may use this.
-    pub async fn runtime_for_display(&self) -> VoiceRuntime {
-        self.runtime().await.unwrap_or_else(|_| VoiceRuntime::absent(&self.manifest))
+            .map_err(|e| VoiceError::transcription_failed(format!("the voice runtime state could not be read: {e}")))
     }
 
     /// [`voice_runtime_info`] for `runtime`, read on the lane.
@@ -351,7 +466,7 @@ impl VoicePipeline {
                 .filter(|(present, _)| !present)
                 .map(|(_, name)| name)
                 .collect();
-            return Err(VoiceError(format!(
+            return Err(VoiceError::runtime_not_installed(format!(
                 "voice runtime not installed (missing: {}) — open the setup wizard and click \"Install voice\"",
                 missing.join(" + ")
             )));
@@ -361,6 +476,7 @@ impl VoicePipeline {
             model_path: runtime.model_path.clone().expect("installed implies model"),
             thread_count: settings.whisper_threads(),
             host: "127.0.0.1".to_owned(),
+            backend: runtime.backend.clone(),
         };
         Ok((runtime, contract))
     }
@@ -378,12 +494,11 @@ impl VoicePipeline {
     }
 
     /// `Ok(None)` is a skipped file (over a gate) or a legitimately empty transcript; every real
-    /// failure is an error so the caller can retry and mark the failure. Node accepts any audio and
-    /// bounds nothing by time, so the wait ends only by the caller's `cancel`: callers of the same
-    /// attachment share one run, and the run (and its whisper request) is cancelled when the last
-    /// of them has left.
+    /// failure is an error so the caller can retry and mark the failure. Callers of the same
+    /// attachment share one run, and the run (including conversion and inference) is cancelled only
+    /// when the last waiter leaves.
     pub async fn transcribe(self: &Arc<Self>, audio: &Path, attachment_id: Option<&str>, cancel: &CancellationToken) -> Result<Option<String>, VoiceError> {
-        self.transcribe_inner(audio, attachment_id, None, None, cancel).await
+        self.transcribe_inner(audio, attachment_id, None, None, false, cancel, &Liveness::noop()).await
     }
 
     /// Transcribes `audio` with an optional Whisper `initial_prompt` vocabulary hint.
@@ -394,56 +509,86 @@ impl VoicePipeline {
         prompt: Option<&str>,
         cancel: &CancellationToken,
     ) -> Result<Option<String>, VoiceError> {
-        self.transcribe_inner(audio, attachment_id, None, prompt, cancel).await
+        self.transcribe_with_prompt_and_liveness(audio, attachment_id, prompt, cancel, &Liveness::noop()).await
     }
 
+    /// Transcribes `audio` with an optional prompt hint and real-work [`Liveness`] pulses.
+    pub async fn transcribe_with_prompt_and_liveness(
+        self: &Arc<Self>,
+        audio: &Path,
+        attachment_id: Option<&str>,
+        prompt: Option<&str>,
+        cancel: &CancellationToken,
+        liveness: &Liveness,
+    ) -> Result<Option<String>, VoiceError> {
+        self.transcribe_inner(audio, attachment_id, None, prompt, true, cancel, liveness).await
+    }
+
+    #[allow(clippy::too_many_arguments)]
     async fn transcribe_inner(
         self: &Arc<Self>,
         audio: &Path,
         attachment_id: Option<&str>,
         session_id: Option<&str>,
         prompt: Option<&str>,
+        reject_over_limit: bool,
         cancel: &CancellationToken,
+        liveness: &Liveness,
     ) -> Result<Option<String>, VoiceError> {
-        match Scope::new().cancel(cancel).run(self.transcribe_gated(audio, attachment_id, session_id, prompt)).await {
+        match Scope::new()
+            .cancel(cancel)
+            .run(self.transcribe_gated(audio, attachment_id, session_id, prompt, reject_over_limit, cancel.clone(), liveness.clone()))
+            .await
+        {
             Scoped::Done(result) => result,
-            Scoped::Cancelled | Scoped::DeadlineExceeded => Err(VoiceError("transcribe: cancelled".into())),
+            Scoped::Cancelled | Scoped::DeadlineExceeded => Err(VoiceError::cancelled("transcribe: cancelled")),
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn transcribe_gated(
         self: &Arc<Self>,
         audio: &Path,
         attachment_id: Option<&str>,
         session_id: Option<&str>,
         prompt: Option<&str>,
+        reject_over_limit: bool,
+        cancel: CancellationToken,
+        liveness: Liveness,
     ) -> Result<Option<String>, VoiceError> {
+        if let Some(id) = attachment_id
+            && let Some(text) = self.transcripts.lock().unwrap().get(id).cloned()
+        {
+            return Ok(Some(text));
+        }
         let run_guard = attachment_id.map(|id| RunGuard::begin(self, id));
         let settings = self.settings();
         let max_bytes = settings.max_file_size_mb * 1024.0 * 1024.0;
         if max_bytes > 0.0 {
             let path = audio.to_owned();
             // A size check that never ran must not wave an over-limit file through.
-            let size = on_lane(self.lane, move || file_size(&path)).await.map_err(|e| VoiceError(format!("the audio file size could not be checked: {e}")))?;
+            let size = on_lane(self.lane, move || file_size(&path))
+                .await
+                .map_err(|e| VoiceError::transcription_failed(format!("the audio file size could not be checked: {e}")))?;
             if size.is_some_and(|size| size as f64 > max_bytes) {
-                return Ok(None);
+                return if reject_over_limit { Err(VoiceError::recording_too_large(VOICE_RECORDING_TOO_LARGE)) } else { Ok(None) };
             }
         }
         if settings.max_duration_sec > 0.0
-            && let Some(duration) = self.tools.probe_duration_sec(audio).await
+            && let Some(duration) = self.tools.probe_duration_sec(audio, &cancel).await
             && duration > settings.max_duration_sec
         {
-            return Ok(None);
+            return if reject_over_limit { Err(VoiceError::recording_too_long(VOICE_RECORDING_TOO_LONG)) } else { Ok(None) };
         }
         let prompt = prompt.map(str::to_owned);
         let Some((id, run_guard)) = attachment_id.zip(run_guard) else {
-            return Arc::clone(self).transcribe_uncached(audio.to_owned(), None, None, prompt).await;
+            return Arc::clone(self).transcribe_uncached(audio.to_owned(), None, None, prompt, liveness).await;
         };
         if let Some(text) = self.transcripts.lock().unwrap().get(id).cloned() {
             return Ok(Some(text));
         }
         let (this, audio, session) = (Arc::clone(self), audio.to_owned(), session_id.map(str::to_owned));
-        self.transcribing.run(id, move || this.transcribe_uncached(audio, Some(run_guard), session, prompt)).await
+        self.transcribing.run_cancellable(id, move |_flight_cancel| this.transcribe_uncached(audio, Some(run_guard), session, prompt, liveness)).await
     }
 
     async fn transcribe_uncached(
@@ -452,14 +597,15 @@ impl VoicePipeline {
         run: Option<RunGuard>,
         session_id: Option<String>,
         prompt: Option<String>,
+        liveness: Liveness,
     ) -> Result<Option<String>, VoiceError> {
         let session_id = session_id.as_deref();
         let settings = self.settings();
         let (runtime, contract) = self.contract(&settings).await?;
         let language = self.language(&settings);
-        let wav = self.ensure_wav(&audio, run.as_ref(), session_id, &runtime, &settings).await?;
-        self.engine.ensure_ready(&contract).await?;
-        let text = self.engine.transcribe(&wav, Some(&language), prompt.as_deref()).await?;
+        let wav = self.ensure_wav(&audio, run.as_ref(), session_id, &runtime, &settings, &liveness).await?;
+        self.engine.ensure_ready_with_liveness(&contract, &liveness).await?;
+        let text = self.engine.transcribe_with_liveness(&wav, Some(&language), prompt.as_deref(), &liveness).await?;
         let text = clean_transcript(&text);
         if text.is_empty() {
             return Ok(None);
@@ -480,6 +626,7 @@ impl VoicePipeline {
         session_id: Option<&str>,
         runtime: &VoiceRuntime,
         settings: &VoiceSettings,
+        liveness: &Liveness,
     ) -> Result<PathBuf, VoiceError> {
         let attachment_id = run.map(|r| r.attachment_id.as_str());
         if let Some(id) = attachment_id {
@@ -496,13 +643,13 @@ impl VoicePipeline {
         let key = attachment_id.map_or_else(|| wav.to_string_lossy().into_owned(), str::to_owned);
         let ffmpeg = runtime.ffmpeg_path.clone().expect("installed implies ffmpeg");
         let threads = settings.whisper_threads();
-        let (tools, lane, audio, converted) = (Arc::clone(&self.tools), self.lane, audio.to_owned(), wav.clone());
+        let (tools, lane, audio, converted, liveness) = (Arc::clone(&self.tools), self.lane, audio.to_owned(), wav.clone(), liveness.clone());
         let (sample_rate, channels) = (settings.sample_rate, settings.channels);
         self.converting
-            .run(&key, move || async move {
-                tools.convert_to_wav(&ffmpeg, &audio, &converted, sample_rate, channels, threads).await?;
+            .run_cancellable(&key, move |convert_cancel| async move {
+                tools.convert_to_wav_with_liveness(&ffmpeg, &audio, &converted, sample_rate, channels, threads, &convert_cancel, &liveness).await?;
                 let padded = converted.clone();
-                on_lane(lane, move || pad_wav(&padded)).await.map_err(|e| VoiceError(e.to_string()))?
+                on_lane(lane, move || pad_wav(&padded)).await.map_err(|e| VoiceError::conversion_failed(e.to_string()))?
             })
             .await?;
         if let Some(run) = run {
@@ -520,11 +667,11 @@ impl VoicePipeline {
         let settings = self.settings();
         let contract = match self.contract(&settings).await {
             Ok((_, contract)) => contract,
-            Err(VoiceError(reason)) => return json!({"ready": false, "reason": reason}),
+            Err(err) => return json!({"ready": false, "code": err.code.as_str(), "reason": err.detail}),
         };
         match self.engine.ensure_ready(&contract).await {
             Ok(()) => json!({"ready": true}),
-            Err(VoiceError(reason)) => json!({"ready": false, "reason": reason}),
+            Err(err) => json!({"ready": false, "code": err.code.as_str(), "reason": err.detail}),
         }
     }
 }
@@ -546,12 +693,13 @@ pub(crate) mod tests {
     #[derive(Default)]
     pub struct FakeTools {
         pub converts: AtomicUsize,
+        pub probes: AtomicUsize,
         pub duration: Option<f64>,
     }
 
     #[async_trait]
     impl AudioTools for FakeTools {
-        async fn convert_to_wav(&self, _: &Path, _: &Path, wav: &Path, rate: u32, _: u32, _: usize) -> Result<(), VoiceError> {
+        async fn convert_to_wav(&self, _: &Path, _: &Path, wav: &Path, rate: u32, _: u32, _: usize, _: &CancellationToken) -> Result<(), VoiceError> {
             self.converts.fetch_add(1, Ordering::SeqCst);
             let mut w = b"RIFF\0\0\0\0WAVEfmt ".to_vec();
             w.extend(16u32.to_le_bytes());
@@ -565,7 +713,8 @@ pub(crate) mod tests {
             std::fs::write(wav, w).unwrap();
             Ok(())
         }
-        async fn probe_duration_sec(&self, _: &Path) -> Option<f64> {
+        async fn probe_duration_sec(&self, _: &Path, _: &CancellationToken) -> Option<f64> {
+            self.probes.fetch_add(1, Ordering::SeqCst);
             self.duration
         }
     }
@@ -642,9 +791,11 @@ pub(crate) mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (p, _, engine) = pipeline(dir.path(), json!({}), FakeTools::default(), FakeEngine::default());
         let err = p.transcribe(&dir.path().join("a.ogg"), None, &CancellationToken::new()).await.unwrap_err();
-        assert!(err.0.starts_with("voice runtime not installed (missing: binary + model + ffmpeg)"));
+        assert_eq!(err.code, VoiceErrorCode::RuntimeNotInstalled);
+        assert!(err.detail.starts_with("voice runtime not installed (missing: binary + model + ffmpeg)"));
         let prepared = p.prepare_transcription().await;
         assert_eq!(prepared["ready"], false);
+        assert_eq!(prepared["code"], VoiceErrorCode::RuntimeNotInstalled.as_str());
         assert_eq!(engine.ready.load(Ordering::SeqCst), 0);
     }
 
@@ -715,10 +866,152 @@ pub(crate) mod tests {
             tokio::task::yield_now().await;
         }
         first.cancel();
-        assert_eq!(leader.await.unwrap().unwrap_err(), VoiceError("transcribe: cancelled".into()));
+        let cancelled = leader.await.unwrap().unwrap_err();
+        assert_eq!(cancelled.code, VoiceErrorCode::Cancelled);
+        assert_eq!(cancelled.detail, "transcribe: cancelled");
         engine.gate.notify_one();
         assert_eq!(follower.await.unwrap().unwrap().as_deref(), Some("after"));
         assert_eq!(engine.runs.load(Ordering::SeqCst), 1);
+    }
+
+    /// Defect caught: leader's cancel token was captured into the shared attachment transcription,
+    /// killing ffmpeg during conversion for waiting followers instead of ending only when the last caller leaves.
+    #[tokio::test]
+    async fn cancelling_leader_during_conversion_keeps_shared_tool_alive_until_last_caller_leaves() {
+        use std::sync::atomic::AtomicBool;
+
+        struct CancellableTools {
+            entered: Arc<tokio::sync::Notify>,
+            release: Arc<tokio::sync::Notify>,
+            cancelled_seen: Arc<AtomicBool>,
+            cancelled_notify: Arc<tokio::sync::Notify>,
+            converts: AtomicUsize,
+        }
+
+        #[async_trait]
+        impl AudioTools for CancellableTools {
+            async fn convert_to_wav(&self, _: &Path, _: &Path, wav: &Path, rate: u32, _: u32, _: usize, _: &CancellationToken) -> Result<(), VoiceError> {
+                // The shared run ends its tool by dropping it: what the test observes is the conversion ending unfinished.
+                struct Left(Arc<AtomicBool>, Arc<tokio::sync::Notify>, bool);
+                impl Drop for Left {
+                    fn drop(&mut self) {
+                        if !self.2 {
+                            self.0.store(true, Ordering::SeqCst);
+                            self.1.notify_one();
+                        }
+                    }
+                }
+                let mut left = Left(self.cancelled_seen.clone(), self.cancelled_notify.clone(), false);
+                self.converts.fetch_add(1, Ordering::SeqCst);
+                self.entered.notify_one();
+                self.release.notified().await;
+                left.2 = true;
+                let mut w = b"RIFF\0\0\0\0WAVEfmt ".to_vec();
+                w.extend(16u32.to_le_bytes());
+                w.extend([1, 0, 1, 0]);
+                w.extend(rate.to_le_bytes());
+                w.extend((rate * 2).to_le_bytes());
+                w.extend([2, 0, 16, 0]);
+                w.extend(b"data");
+                w.extend(2u32.to_le_bytes());
+                w.extend([9, 0]);
+                std::fs::write(wav, w).unwrap();
+                Ok(())
+            }
+
+            async fn probe_duration_sec(&self, _: &Path, _: &CancellationToken) -> Option<f64> {
+                None
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        install(dir.path());
+        let audio = dir.path().join("shared.ogg");
+        std::fs::write(&audio, b"audio").unwrap();
+
+        // 1. Leader cancels during conversion while follower waits -> tool is NOT cancelled, follower succeeds.
+        let tools = Arc::new(CancellableTools {
+            entered: Arc::default(),
+            release: Arc::default(),
+            cancelled_seen: Arc::new(AtomicBool::new(false)),
+            cancelled_notify: Arc::default(),
+            converts: AtomicUsize::new(0),
+        });
+        let engine = Arc::new(FakeEngine { text: "shared ok".into(), ..Default::default() });
+        let p = Arc::new(VoicePipeline::new(
+            dir.path().to_owned(),
+            manifest(),
+            Arc::new(Fixed(json!({}))),
+            engine.clone(),
+            tools.clone(),
+            mixdog_rt::testing::tokens().durability_io,
+        ));
+        let (lead_cancel, follow_cancel) = (CancellationToken::new(), CancellationToken::new());
+        let leader = tokio::spawn({
+            let (p, audio, cancel) = (p.clone(), audio.clone(), lead_cancel.clone());
+            async move { p.transcribe(&audio, Some("att-conv"), &cancel).await }
+        });
+        tools.entered.notified().await;
+        let follower = tokio::spawn({
+            let (p, audio, cancel) = (p.clone(), audio.clone(), follow_cancel.clone());
+            async move { p.transcribe(&audio, Some("att-conv"), &cancel).await }
+        });
+        while p.transcribing.waiters("att-conv") < 2 {
+            tokio::task::yield_now().await;
+        }
+        lead_cancel.cancel();
+        assert_eq!(leader.await.unwrap().unwrap_err().code, VoiceErrorCode::Cancelled);
+        assert!(!tools.cancelled_seen.load(Ordering::SeqCst), "cancelling one caller must not cancel shared conversion");
+        tools.release.notify_one();
+        assert_eq!(follower.await.unwrap().unwrap().as_deref(), Some("shared ok"));
+        assert_eq!(tools.converts.load(Ordering::SeqCst), 1);
+
+        // 2. When the last caller also cancels during conversion, the shared tool's cancel token fires.
+        let audio2 = dir.path().join("shared2.ogg");
+        std::fs::write(&audio2, b"audio").unwrap();
+        let (c1, c2) = (CancellationToken::new(), CancellationToken::new());
+        let first = tokio::spawn({
+            let (p, audio, cancel) = (p.clone(), audio2.clone(), c1.clone());
+            async move { p.transcribe(&audio, Some("att-conv-2"), &cancel).await }
+        });
+        tools.entered.notified().await;
+        let second = tokio::spawn({
+            let (p, audio, cancel) = (p.clone(), audio2.clone(), c2.clone());
+            async move { p.transcribe(&audio, Some("att-conv-2"), &cancel).await }
+        });
+        while p.transcribing.waiters("att-conv-2") < 2 {
+            tokio::task::yield_now().await;
+        }
+        c1.cancel();
+        assert_eq!(first.await.unwrap().unwrap_err().code, VoiceErrorCode::Cancelled);
+        assert!(!tools.cancelled_seen.load(Ordering::SeqCst));
+        c2.cancel();
+        assert_eq!(second.await.unwrap().unwrap_err().code, VoiceErrorCode::Cancelled);
+        tools.cancelled_notify.notified().await;
+        assert!(tools.cancelled_seen.load(Ordering::SeqCst), "shared conversion must cancel once the last caller leaves");
+    }
+
+    /// Defect caught: `ffprobe` was spawned unconditionally even when `maxDurationSec` was disabled (0 / unset).
+    #[tokio::test]
+    async fn duration_probe_is_skipped_when_max_duration_limit_is_off() {
+        let dir = tempfile::tempdir().unwrap();
+        install(dir.path());
+        let audio = dir.path().join("clip.ogg");
+        std::fs::write(&audio, b"audio").unwrap();
+
+        let (p_off, tools_off, _) =
+            pipeline(dir.path(), json!({}), FakeTools { duration: Some(5.0), ..Default::default() }, FakeEngine { text: "ok".into(), ..Default::default() });
+        assert_eq!(p_off.transcribe(&audio, None, &CancellationToken::new()).await.unwrap().as_deref(), Some("ok"));
+        assert_eq!(tools_off.probes.load(Ordering::SeqCst), 0, "ffprobe must not run when maxDurationSec is off");
+
+        let (p_on, tools_on, _) = pipeline(
+            dir.path(),
+            json!({"transcription": {"maxDurationSec": 10}}),
+            FakeTools { duration: Some(5.0), ..Default::default() },
+            FakeEngine { text: "ok".into(), ..Default::default() },
+        );
+        assert_eq!(p_on.transcribe(&audio, None, &CancellationToken::new()).await.unwrap().as_deref(), Some("ok"));
+        assert_eq!(tools_on.probes.load(Ordering::SeqCst), 1, "ffprobe must run when maxDurationSec > 0");
     }
 
     #[tokio::test]
@@ -740,6 +1033,32 @@ pub(crate) mod tests {
         let (p, _, engine) = pipeline(dir.path(), json!({}), FakeTools::default(), FakeEngine { text: "  ".into(), ..Default::default() });
         assert_eq!(p.transcribe(&audio, Some("e"), &CancellationToken::new()).await.unwrap(), None);
         assert_eq!(engine.runs.load(Ordering::SeqCst), 1);
+    }
+
+    /// Defect caught: dictation over `maxFileSizeMB`/`maxDurationSec` returned `Ok(None)` and read as "No speech was detected".
+    #[tokio::test]
+    async fn dictation_rejects_over_limit_takes_with_explicit_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        install(dir.path());
+        let audio = dir.path().join("big.ogg");
+        std::fs::write(&audio, vec![0u8; 2 * 1024 * 1024]).unwrap();
+
+        let (p, _, engine) = pipeline(dir.path(), json!({"transcription": {"maxFileSizeMB": 1}}), FakeTools::default(), FakeEngine::default());
+        let err = p.transcribe_with_prompt(&audio, None, None, &CancellationToken::new()).await.unwrap_err();
+        assert_eq!(err.code, VoiceErrorCode::RecordingTooLarge);
+        assert_eq!(err.detail, VOICE_RECORDING_TOO_LARGE);
+        assert_eq!(engine.runs.load(Ordering::SeqCst), 0);
+
+        let (p, _, engine) = pipeline(
+            dir.path(),
+            json!({"transcription": {"maxDurationSec": 10}}),
+            FakeTools { duration: Some(11.0), ..Default::default() },
+            FakeEngine::default(),
+        );
+        let err = p.transcribe_with_prompt(&audio, None, None, &CancellationToken::new()).await.unwrap_err();
+        assert_eq!(err.code, VoiceErrorCode::RecordingTooLong);
+        assert_eq!(err.detail, VOICE_RECORDING_TOO_LONG);
+        assert_eq!(engine.runs.load(Ordering::SeqCst), 0);
     }
 
     #[tokio::test]
@@ -781,7 +1100,7 @@ pub(crate) mod tests {
         }
         #[async_trait]
         impl AudioTools for GatedTools {
-            async fn convert_to_wav(&self, _: &Path, _: &Path, wav: &Path, rate: u32, _: u32, _: usize) -> Result<(), VoiceError> {
+            async fn convert_to_wav(&self, _: &Path, _: &Path, wav: &Path, rate: u32, _: u32, _: usize, _: &CancellationToken) -> Result<(), VoiceError> {
                 if self.gate_convert {
                     self.entered.notify_one();
                     self.release.notified().await;
@@ -798,7 +1117,7 @@ pub(crate) mod tests {
                 std::fs::write(wav, w).unwrap();
                 Ok(())
             }
-            async fn probe_duration_sec(&self, _: &Path) -> Option<f64> {
+            async fn probe_duration_sec(&self, _: &Path, _: &CancellationToken) -> Option<f64> {
                 None
             }
         }

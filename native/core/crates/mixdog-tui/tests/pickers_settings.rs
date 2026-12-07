@@ -830,13 +830,13 @@ fn auto_clear_rows_follow_the_current_setting_arrows_write_advanced_lists_provid
     host.open_picker_by(Opener::AutoClear, json!({"returnTo": "settings"}));
     assert_eq!(host.title(), Some("Auto-clear"));
     assert_eq!(host.row("toggle").meta, "On");
-    assert_eq!(host.row("toggle").description, format!("Clear idle sessions after {} (openai default) \u{b7} lead cache TTL 5m.", fd(1_800_000.0)));
+    assert_eq!(host.row("toggle").description, format!("Clear idle sessions after {} (openai default).", fd(1_800_000.0)));
 
     host.left("toggle");
     assert_eq!(host.calls("setAutoClear"), vec![json!([{"enabled": false}])]);
     assert_eq!(host.last_notice(), ("autoclear off".to_owned(), "info".to_owned()));
     assert_eq!(host.row("toggle").meta, "Off");
-    assert_eq!(host.panel().expect("a panel").description, "Clear idle context after never \u{b7} lead cache TTL 1h.");
+    assert_eq!(host.panel().expect("a panel").description, "Clear idle context after never.");
 
     host.select("advanced");
     assert_eq!(host.title(), Some("Auto-clear \u{b7} Advanced"));

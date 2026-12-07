@@ -21,6 +21,7 @@ use super::ports::Appended;
 use super::ports::BlockingFs;
 use super::ports::BlockingJob;
 use super::ports::CurrentFile;
+use super::ports::CurrentSymlink;
 use super::ports::CurrentText;
 use super::ports::FileStamp;
 use super::ports::LinkStat;
@@ -118,7 +119,8 @@ fn real_path(path: &Path) -> std::io::Result<PathBuf> {
 
 fn inside_directory(parent: &str, child: &str) -> bool {
     let rel = nodepath::relative_host(parent, child);
-    rel.is_empty() || (!nodepath::is_absolute_host(&rel) && nodepath::split_segments(&rel)[0] != "..")
+    let norm = super::patch::normalize_sep(&rel);
+    rel.is_empty() || (!nodepath::is_absolute_host(&rel) && norm.split('/').next() != Some(".."))
 }
 
 pub(super) fn is_outside_path(path: &str) -> bool {
@@ -340,6 +342,84 @@ fn fs_current_text(root: &str, path: &str) -> CurrentText {
     }
 }
 
+fn read_symlink_target_bytes(path: &Path) -> Option<Vec<u8>> {
+    let dest = std::fs::read_link(path).ok()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        Some(dest.as_os_str().as_bytes().to_vec())
+    }
+    #[cfg(windows)]
+    {
+        dest.to_str().map(|s| s.replace('\\', "/").into_bytes())
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        dest.to_str().map(|s| s.as_bytes().to_vec())
+    }
+}
+
+fn fs_current_symlink(root: &str, path: &str) -> CurrentSymlink {
+    if is_outside_path(path) {
+        return CurrentSymlink::Unsafe;
+    }
+    let Ok(real_root) = real_path(Path::new(root)) else {
+        return CurrentSymlink::Unsafe;
+    };
+    let rel = super::patch::normalize_sep(path);
+    let parts: Vec<&str> = rel.split('/').filter(|s| !s.is_empty()).collect();
+    if parts.is_empty() {
+        return CurrentSymlink::Unsafe;
+    }
+    let mut cur = PathBuf::from(root);
+    for &part in parts.iter().take(parts.len().saturating_sub(1)) {
+        cur.push(part);
+        match std::fs::symlink_metadata(&cur) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() || !meta.is_dir() {
+                    return CurrentSymlink::Unsafe;
+                }
+                #[cfg(windows)]
+                {
+                    use std::os::windows::fs::MetadataExt;
+                    if meta.file_attributes() & 0x0400 != 0 {
+                        return CurrentSymlink::Unsafe;
+                    }
+                }
+            }
+            Err(e) if missing(&e) => return CurrentSymlink::Absent,
+            Err(_) => return CurrentSymlink::Unsafe,
+        }
+    }
+    if parts.len() > 1 {
+        let Ok(real_parent) = real_path(&cur) else {
+            return CurrentSymlink::Unsafe;
+        };
+        if !inside_directory(&real_root.display().to_string(), &real_parent.display().to_string()) {
+            return CurrentSymlink::Unsafe;
+        }
+    }
+    cur.push(parts[parts.len() - 1]);
+    let meta = match std::fs::symlink_metadata(&cur) {
+        Ok(meta) => meta,
+        Err(e) if missing(&e) => return CurrentSymlink::Absent,
+        Err(_) => return CurrentSymlink::Unsafe,
+    };
+    if meta.file_type().is_symlink() {
+        return match read_symlink_target_bytes(&cur) {
+            Some(target) => CurrentSymlink::Present { target },
+            None => CurrentSymlink::Unsafe,
+        };
+    }
+    if meta.is_file() {
+        return match bounded_read(&cur, mixdog_core_api::turn_review::PATCH_EDIT_MAX_BYTES as u64) {
+            Ok(Some(target)) => CurrentSymlink::Present { target },
+            _ => CurrentSymlink::Unsafe,
+        };
+    }
+    CurrentSymlink::Unsafe
+}
+
 #[async_trait]
 impl ReviewDisk for LaneDisk {
     async fn read(&self, path: &Path) -> std::io::Result<Option<Vec<u8>>> {
@@ -469,6 +549,11 @@ impl ReviewDisk for LaneDisk {
         })
         .await
         .unwrap_or(CurrentFile::Unsafe)
+    }
+
+    async fn current_symlink(&self, root: &str, path: &str) -> CurrentSymlink {
+        let (root, path) = (root.to_owned(), path.to_owned());
+        self.interactive(move |_| fs_current_symlink(&root, &path)).await.unwrap_or(CurrentSymlink::Unsafe)
     }
 
     async fn read_bounded(&self, file: &Path, max_bytes: u64) -> Option<Vec<u8>> {

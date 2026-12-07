@@ -143,10 +143,13 @@ const CAPABILITIES: &[(&str, &str, &[&str])] = &[
     ("instructions/saveInstructionFile", "saveInstructionFile", &["input"]),
     ("instructions/setInstructionFiles", "setInstructionFiles", &["mode"]),
     ("localProvider/cancelLocalProviderInstallation", "cancelLocalProviderInstallation", &["jobId"]),
+    ("localProvider/checkLocalProviderRuntimeUpdate", "checkLocalProviderRuntimeUpdate", &[]),
     ("localProvider/deleteLocalProviderModel", "deleteLocalProviderModel", &["confirmationToken"]),
     ("localProvider/discardLocalProviderInstallation", "discardLocalProviderInstallation", &["phase"]),
     ("localProvider/getLocalProviderModelDetails", "getLocalProviderModelDetails", &["modelId"]),
     ("localProvider/installLocalProviderModel", "installLocalProviderModel", &["modelId"]),
+    ("localProvider/installLocalProviderRuntimeUpdate", "installLocalProviderRuntimeUpdate", &[]),
+    ("localProvider/revertLocalProviderRuntime", "revertLocalProviderRuntime", &[]),
     ("localProvider/setLocalProviderContext", "setLocalProviderContext", &["modelId", "tokens"]),
     ("localProvider/setLocalProviderIdleTtl", "setLocalProviderIdleTtl", &["seconds"]),
     ("localProvider/startLocalProviderInstallation", "startLocalProviderInstallation", &["phase"]),
@@ -252,6 +255,9 @@ const CAPABILITIES: &[(&str, &str, &[&str])] = &[
     ("thread/setToolMode", "setToolMode", &["mode"]),
     ("thread/setWorkflow", "setWorkflow", &["workflowId"]),
     ("thread/stageAttachmentOriginal", "stageAttachmentOriginal", &["input"]),
+    ("thread/undo", "undoToPoint", &[]),
+    ("thread/undo/abandon", "abandonUndo", &["opId"]),
+    ("thread/undo/preview", "previewUndo", &["position"]),
     ("tidy/getTidyEngineStatus", "getTidyEngineStatus", &[]),
     ("tidy/getTidyInstallStatus", "getTidyInstallStatus", &[]),
     ("tools/toolsStatus", "toolsStatus", &[]),
@@ -286,6 +292,10 @@ const SKILLS_STATUS_OPTION_KEYS: &[&str] = &["projectPath", "cwd", "scoped"];
 const STARTER_GUIDE_KEYS: &[&str] = &["closed", "welcomed", "visited"];
 /// `STARTER_GUIDE_STEPS` of `ipc-validation.ts` (the runtime schema `starter-guide-state.mjs`).
 const STARTER_GUIDE_STEPS: &[&str] = &["provider", "project", "workflow", "extensions", "remote"];
+const UNDO_PREVIEW_KEYS: &[&str] = &["threadId", "position"];
+const UNDO_COMMIT_KEYS: &[&str] = &["threadId", "position", "previewToken", "mode", "opId", "forceAllModified", "forcePaths"];
+const UNDO_ABANDON_KEYS: &[&str] = &["threadId", "opId"];
+const UNDO_MODES: &[&str] = &["conversationAndFiles", "conversationOnly"];
 
 fn refuse(path: &str, expected: &str) -> Option<Result<(), ErrorData>> {
     Some(Err(ErrorData::InvalidParams { path: path.to_owned(), expected: expected.to_owned() }))
@@ -343,6 +353,21 @@ pub fn check(method: &str, given: Option<&Value>) -> Option<Result<(), ErrorData
         "saveStarterGuideState" => {
             if let Err(expected) = starter_guide_state(params.get("state")) {
                 return refuse("/state", expected);
+            }
+        }
+        "previewUndo" => {
+            if let Err((path, expected)) = undo_preview_params(params) {
+                return refuse(&path, &expected);
+            }
+        }
+        "undoToPoint" => {
+            if let Err((path, expected)) = undo_commit_params(params) {
+                return refuse(&path, &expected);
+            }
+        }
+        "abandonUndo" => {
+            if let Err((path, expected)) = undo_abandon_params(params) {
+                return refuse(&path, &expected);
             }
         }
         _ => {}
@@ -545,6 +570,67 @@ fn skills_status_options(value: Option<&Value>, thread: Option<&Value>) -> Resul
     Ok(())
 }
 
+/// `thread/undo/preview` (`previewUndo`): client names only the target occurrence (`position`).
+fn undo_preview_params(params: &Map<String, Value>) -> Result<(), (String, String)> {
+    if let Some(extra) = params.keys().find(|key| !UNDO_PREVIEW_KEYS.contains(&key.as_str())) {
+        return Err((format!("/{extra}"), "undo preview params contain an unsupported field.".to_owned()));
+    }
+    required_string(params.get("position"), "position", 512).map_err(|expected| ("/position".to_owned(), expected))?;
+    Ok(())
+}
+
+/// `thread/undo` (`undoToPoint`): a fresh undo names `position`, `previewToken`, `mode` and `opId`;
+/// a tokenless retry or replay of an existing operation identifies it by `opId` alone (optional `position`/`mode`).
+fn undo_commit_params(params: &Map<String, Value>) -> Result<(), (String, String)> {
+    if let Some(extra) = params.keys().find(|key| !UNDO_COMMIT_KEYS.contains(&key.as_str())) {
+        return Err((format!("/{extra}"), "undo params contain an unsupported field.".to_owned()));
+    }
+    if params.get("forceAllModified").is_some_and(|v| !v.is_boolean()) {
+        return Err(("/forceAllModified".to_owned(), "forceAllModified must be a boolean.".to_owned()));
+    }
+    if let Some(paths) = params.get("forcePaths") {
+        let Some(paths) = paths.as_array() else {
+            return Err(("/forcePaths".to_owned(), "forcePaths must be a list of file paths.".to_owned()));
+        };
+        for (index, path) in paths.iter().enumerate() {
+            required_string(Some(path), "forcePaths", 4096).map_err(|expected| (format!("/forcePaths/{index}"), expected))?;
+        }
+    }
+    let has_token = params.get("previewToken").is_some_and(|v| !v.is_null());
+    if has_token {
+        required_string(params.get("position"), "position", 512).map_err(|expected| ("/position".to_owned(), expected))?;
+        required_string(params.get("previewToken"), "previewToken", 512).map_err(|expected| ("/previewToken".to_owned(), expected))?;
+        let mode = required_string(params.get("mode"), "mode", 64).map_err(|expected| ("/mode".to_owned(), expected))?;
+        if !UNDO_MODES.contains(&mode) {
+            return Err(("/mode".to_owned(), "mode must be conversationAndFiles or conversationOnly.".to_owned()));
+        }
+        if let Some(op_id) = params.get("opId") {
+            required_string(Some(op_id), "opId", 256).map_err(|expected| ("/opId".to_owned(), expected))?;
+        }
+        return Ok(());
+    }
+    required_string(params.get("opId"), "opId", 256).map_err(|expected| ("/opId".to_owned(), expected))?;
+    if let Some(pos) = params.get("position").filter(|v| !v.is_null()) {
+        required_string(Some(pos), "position", 512).map_err(|expected| ("/position".to_owned(), expected))?;
+    }
+    if let Some(mode_val) = params.get("mode").filter(|v| !v.is_null()) {
+        let mode = required_string(Some(mode_val), "mode", 64).map_err(|expected| ("/mode".to_owned(), expected))?;
+        if !UNDO_MODES.contains(&mode) {
+            return Err(("/mode".to_owned(), "mode must be conversationAndFiles or conversationOnly.".to_owned()));
+        }
+    }
+    Ok(())
+}
+
+/// `thread/undo/abandon` (`abandonUndo`): client names only `threadId` and `opId`.
+fn undo_abandon_params(params: &Map<String, Value>) -> Result<(), (String, String)> {
+    if let Some(extra) = params.keys().find(|key| !UNDO_ABANDON_KEYS.contains(&key.as_str())) {
+        return Err((format!("/{extra}"), "undo abandon params contain an unsupported field.".to_owned()));
+    }
+    required_string(params.get("opId"), "opId", 256).map_err(|expected| ("/opId".to_owned(), expected))?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use serde::Deserialize;
@@ -706,6 +792,84 @@ mod tests {
         assert_eq!(
             run("thread/rewind", &params(serde_json::json!({ "threadId": "t1" }))),
             refused("/itemId", "capability rewindToItem received an invalid number of arguments.")
+        );
+    }
+
+    #[test]
+    fn validate_capability_undo_params() {
+        let refused = |path: &str, expected: &str| Err(ErrorData::InvalidParams { path: path.to_owned(), expected: expected.to_owned() });
+        assert_eq!(run("thread/undo/preview", &serde_json::json!({ "threadId": "t1", "position": "pos-1" })), Ok(()));
+        assert_eq!(run("thread/undo/preview", &serde_json::json!({ "threadId": "t1" })), refused("/position", "position must be a string."));
+        assert_eq!(
+            run("thread/undo/preview", &serde_json::json!({ "threadId": "t1", "position": "pos-1", "paths": ["a.txt"] })),
+            refused("/paths", "undo preview params contain an unsupported field.")
+        );
+        assert_eq!(
+            run(
+                "thread/undo",
+                &serde_json::json!({
+                    "threadId": "t1",
+                    "position": "pos-1",
+                    "previewToken": "tok-1",
+                    "mode": "conversationAndFiles",
+                    "opId": "op-1"
+                })
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            run(
+                "thread/undo",
+                &serde_json::json!({
+                    "threadId": "t1",
+                    "position": "pos-1",
+                    "previewToken": "tok-1",
+                    "mode": "conversationOnly",
+                    "opId": "op-2"
+                })
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            run(
+                "thread/undo",
+                &serde_json::json!({
+                    "threadId": "t1",
+                    "position": "pos-1",
+                    "previewToken": "tok-1",
+                    "mode": "invalidMode",
+                    "opId": "op-3"
+                })
+            ),
+            refused("/mode", "mode must be conversationAndFiles or conversationOnly.")
+        );
+        assert_eq!(
+            run(
+                "thread/undo",
+                &serde_json::json!({
+                    "threadId": "t1",
+                    "position": "pos-1",
+                    "previewToken": "tok-1",
+                    "mode": "conversationOnly",
+                    "opId": "op-4",
+                    "checkpointId": "cp-1"
+                })
+            ),
+            refused("/checkpointId", "undo params contain an unsupported field.")
+        );
+        // Tokenless retry by opId alone, or with position/mode omitted or provided.
+        assert_eq!(run("thread/undo", &serde_json::json!({ "threadId": "t1", "opId": "op-retry" })), Ok(()));
+        assert_eq!(
+            run("thread/undo", &serde_json::json!({ "threadId": "t1", "position": "pos-1", "mode": "conversationAndFiles", "opId": "op-retry" })),
+            Ok(())
+        );
+        assert_eq!(run("thread/undo", &serde_json::json!({ "threadId": "t1" })), refused("/opId", "opId must be a string."));
+        // Explicit abandon.
+        assert_eq!(run("thread/undo/abandon", &serde_json::json!({ "threadId": "t1", "opId": "op-1" })), Ok(()));
+        assert_eq!(run("thread/undo/abandon", &serde_json::json!({ "threadId": "t1" })), refused("/opId", "opId must be a string."));
+        assert_eq!(
+            run("thread/undo/abandon", &serde_json::json!({ "threadId": "t1", "opId": "op-1", "paths": ["a.txt"] })),
+            refused("/paths", "undo abandon params contain an unsupported field.")
         );
     }
 

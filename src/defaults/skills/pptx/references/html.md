@@ -14,7 +14,7 @@ Rule strength as in `direction.md`.
 **Hard rule — the brief is an HTML comment**: `<!-- BRIEF` … `-->` before the first slide, one `key: value` per line with the keys of `brief-critique.md` §1 (`subject/audience/action`, `directions`, `style`, `facts`, `sources`, `slide plan`, plus `images` and `image style` below); a continuation line is indented. The plan gate and the facts gate read it exactly as they read a script's `//` lines. → runtime `plan_gate`, `facts_gate`
 **Hard rule — pictures are local**: `<img src>` is a file beside the deck (the path resolves from the deck's folder) or a `data:` URI; a web URL is refused.
 Speaker notes: `<aside class="notes">…</aside>` inside the slide.
-Artifacts beside the deck: `<deck>.pptx.mixdog-source.html` (the source as laid out), `.mixdog-html-page-N.png` (the browser's pages), and after `render` `.mixdog-compare-page-N.png` (HTML left, PPTX right) in `render.compare`.
+Artifacts beside the deck: `<deck>.pptx.mixdog-source.html` (the source as laid out), and after `render` `.mixdog-compare-page-N.png` (HTML left, PPTX right) in `render.compare`. The browser's own page pictures exist only in a temporary folder for the call and are gone when it returns: read the HTML side in the compare pairs.
 
 ## 3. What converts
 

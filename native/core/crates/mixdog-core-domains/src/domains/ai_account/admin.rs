@@ -44,7 +44,7 @@ use mixdog_core_base::support::on_lane;
 use mixdog_core_config::config::Config;
 
 /// `API_PROVIDERS` ids, in setup order.
-const API_PROVIDER_IDS: [&str; 7] = ["openrouter", "openai", "anthropic", "gemini", "vertex-ai", "deepseek", "xai"];
+const API_PROVIDER_IDS: [&str; 8] = ["openrouter", "openai", "anthropic", "gemini", "vertex-ai", "deepseek", "xai", "stepfun"];
 const OPENAI_USAGE_SESSION_KEY_ACCOUNT: &str = "agent.openai.usageSessionKey";
 const VERTEX_ADC_MODE: &str = "adc";
 const VERTEX_API_KEY_MODE: &str = "api-key";

@@ -369,6 +369,22 @@ impl CatalogService {
         self.rosters.load().effort_rejections()
     }
 
+    /// Stored rejection record for one `(provider, model)` route, if any.
+    pub fn effort_rejection(&self, provider: &str, model: &str) -> Option<crate::effort::RejectionEntry> {
+        self.effort_rejections().remove(&crate::effort::rejection_key(provider, model))
+    }
+
+    /// Authoritative Anthropic effort metadata row for `model`, built from `CatalogCaps`.
+    pub fn anthropic_route_effort_row(self: &Arc<Self>, model: &str) -> serde_json::Value {
+        self.anthropic_caps().route_effort_row(model)
+    }
+
+    /// The Anthropic capability reader over this catalog and the process's effort flag.
+    pub fn anthropic_caps(self: &Arc<Self>) -> crate::providers::anthropic::catalog_caps::CatalogCaps {
+        let flag = std::env::var("MIXDOG_ANTHROPIC_ALWAYS_ENABLE_EFFORT").ok();
+        crate::providers::anthropic::catalog_caps::CatalogCaps::with_flag(self.clone(), flag.as_deref())
+    }
+
     /// `getModelsDevProviderModelsSync(provider)` (`model-catalog.mjs:438`): the resident
     /// models.dev rows of one provider; `None` while the catalog is cold.
     pub fn models_dev_models(&self, provider: &str) -> Option<serde_json::Map<String, serde_json::Value>> {

@@ -399,7 +399,6 @@ impl mixdog_agent::compact::settings_service::CompactionHost for Quiet {
     }
     fn adopt_session_compaction(&self, _: Option<&ThreadId>, _: &serde_json::Map<String, Value>) {}
     fn invalidate_context_status(&self, _: Option<&ThreadId>) {}
-    fn refresh_lead_cache_opts(&self, _: Option<&ThreadId>, _: &serde_json::Map<String, Value>) {}
 }
 
 #[async_trait]
@@ -553,6 +552,7 @@ fn every_method_of_the_domains_built_here_has_a_real_service() {
                         dreamina: None,
                         voice_progress: quiet.clone(),
                         voice_prompt: None,
+                        voice_notifier: None,
                         voice_installer: quiet.clone(),
                     },
                     user_activity: UserActivity::new(

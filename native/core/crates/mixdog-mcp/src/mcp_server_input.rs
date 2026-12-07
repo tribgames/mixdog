@@ -14,6 +14,8 @@ use serde_json::json;
 
 use crate::config::ConfigError;
 use crate::config::normalize_url;
+use crate::mcp_error_codes::McpErrorCode;
+use crate::mcp_error_codes::McpFailure;
 use crate::plugin_admin::clean;
 use crate::plugin_admin::truthy;
 
@@ -133,9 +135,9 @@ fn string_array(value: &Value) -> Vec<Value> {
     value.as_array().map(|list| list.iter().map(clean).filter(|s| !s.is_empty()).map(Value::String).collect()).unwrap_or_default()
 }
 
-fn positive_number(value: &Value, label: &str) -> Result<f64, String> {
+fn positive_number(value: &Value, label: &str) -> Result<f64, McpFailure> {
     let n = to_number(value);
-    if n.is_finite() && n > 0.0 { Ok(n) } else { Err(format!("{label} must be a positive number")) }
+    if n.is_finite() && n > 0.0 { Ok(n) } else { Err(McpFailure::coded(McpErrorCode::InvalidTimeout, format!("{label} must be a positive number"))) }
 }
 
 use mixdog_js::json_number as number_value;
@@ -145,7 +147,7 @@ fn present(value: &Value) -> bool {
 }
 
 /// Per-server timeouts under the keys the client config reads.
-fn timeout_fields(input: &Value) -> Result<Map<String, Value>, String> {
+fn timeout_fields(input: &Value) -> Result<Map<String, Value>, McpFailure> {
     let mut out = Map::new();
     let startup_sec = {
         let a = field(input, "startupTimeoutSec");
@@ -182,18 +184,20 @@ fn resolve(base: &Path, path: &str) -> PathBuf {
     out
 }
 
-fn url_message(error: ConfigError, kind: &str) -> String {
-    match error {
+fn url_failure(error: ConfigError, kind: &str) -> McpFailure {
+    let code = McpErrorCode::from_config_error(&error);
+    let message = match error {
         ConfigError::InvalidUrl => format!("MCP {kind} URL is invalid"),
         other => other.to_string(),
-    }
+    };
+    McpFailure { code, message }
 }
 
 /// The server's name and its stored config.
-pub fn normalize_mcp_server_input(input: &Value, current_cwd: &Path, home: &Path) -> Result<(String, Value), String> {
+pub fn normalize_mcp_server_input(input: &Value, current_cwd: &Path, home: &Path) -> Result<(String, Value), McpFailure> {
     let name = server_slug(field(input, "name"));
     if name.is_empty() {
-        return Err("MCP server name is required".to_owned());
+        return Err(McpFailure::coded(McpErrorCode::NameRequired, "MCP server name is required"));
     }
     let url = clean(field(input, "url"));
     let mut config = if url.is_empty() { command_transport(input, current_cwd, home)? } else { url_transport(input, &url)? };
@@ -208,7 +212,7 @@ fn server_slug(name: &Value) -> String {
     EDGE_DASHES.replace_all_with(&dashed, |_| String::new())
 }
 
-fn url_transport(input: &Value, url: &str) -> Result<Map<String, Value>, String> {
+fn url_transport(input: &Value, url: &str) -> Result<Map<String, Value>, McpFailure> {
     static WS_URL: std::sync::LazyLock<JsRegex> = std::sync::LazyLock::new(|| JsRegex::new_static(r"^wss?://", "i"));
     let mut config = Map::new();
     let kind = match clean(field(input, "type")).to_lowercase().as_str() {
@@ -218,7 +222,7 @@ fn url_transport(input: &Value, url: &str) -> Result<Map<String, Value>, String>
         _ if WS_URL.is_match(url) => "ws",
         _ => "http",
     };
-    let normalized = normalize_url(url, kind == "ws").map_err(|e| url_message(e, kind))?.to_string();
+    let normalized = normalize_url(url, kind == "ws").map_err(|e| url_failure(e, kind))?.to_string();
     let secure = if normalized == format!("{url}/") { url.to_owned() } else { normalized };
     config.insert("type".to_owned(), json!(kind));
     config.insert("url".to_owned(), json!(secure));
@@ -239,10 +243,10 @@ fn url_transport(input: &Value, url: &str) -> Result<Map<String, Value>, String>
     Ok(config)
 }
 
-fn command_transport(input: &Value, current_cwd: &Path, home: &Path) -> Result<Map<String, Value>, String> {
+fn command_transport(input: &Value, current_cwd: &Path, home: &Path) -> Result<Map<String, Value>, McpFailure> {
     let command = clean(field(input, "command"));
     if command.is_empty() {
-        return Err("MCP server command or URL is required".to_owned());
+        return Err(McpFailure::coded(McpErrorCode::CommandOrUrlRequired, "MCP server command or URL is required"));
     }
     let args: Vec<Value> = match field(input, "args") {
         Value::Array(list) => list.iter().map(value_to_string).filter(|s| !s.is_empty()).map(Value::String).collect(),

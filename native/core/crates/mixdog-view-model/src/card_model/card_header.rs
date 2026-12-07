@@ -75,7 +75,7 @@ fn header_label(base: &CardBase, surface: &CardSurface, display: &DisplayedResul
         &base.args,
         &HeaderOptions {
             pending: base.header_pending,
-            failed: !base.pending && base.failed_count > 0.0 && base.failed_count >= base.group_count,
+            failed: status.call_failed && base.failed_count > 0.0 && base.failed_count >= base.group_count,
             ..HeaderOptions::default()
         },
     )

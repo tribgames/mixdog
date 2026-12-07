@@ -22,7 +22,7 @@ use super::tool_exposure::{
     LoadToolDef, TOOL_EXPOSURE_BRIDGE, TOOL_EXPOSURE_NATIVE, bridge_surface_outdated, session_tool_exposure, tool_exposure_mode_for_provider,
 };
 use super::tool_migration::mark_tool_surface_migrated;
-use super::tool_surface::{ApplyOptions, SurfaceHost, ToolSurface, clean, filter_model_edit_tool_names, filter_model_edit_tools};
+use super::tool_surface::{ApplyOptions, SurfaceHost, ToolSurface, clean, filter_model_edit_tool_names, filter_model_edit_tools, holds_edit_tool};
 use mixdog_core_run::run_host::session_context_meta::ContextMeta;
 use mixdog_core_run::run_host::session_context_meta::session_context_meta;
 
@@ -212,9 +212,10 @@ pub fn route_surface_change(
 }
 
 fn filter_model_edit_surface(session: &mut Value, model: &str) {
+    let held = session.as_object().is_some_and(|session| holds_edit_tool(session, model));
     for key in ["deferredToolCatalog", "deferredLateToolCatalog"] {
         if let Some(items) = session.get(key).and_then(Value::as_array) {
-            session[key] = Value::Array(filter_model_edit_tools(items, model));
+            session[key] = Value::Array(filter_model_edit_tools(items, model, held));
         }
     }
     for key in ["deferredSelectedTools", "deferredCallableTools", "deferredDefaultTools", "deferredDiscoveredTools"] {
@@ -376,8 +377,6 @@ pub struct AiRouteFacts {
     /// agent's and it reported one: the catalog knows no agent, so the route's window starts from it rather than from a
     /// guess, and another model of the agent has its own.
     pub agent_window: AgentWindow,
-    /// The config's `autoClear` section, read at each call: Node loads it per `buildSessionProviderCacheOpts`, so a settings change reaches the next route change.
-    pub auto_clear: Arc<dyn Fn() -> Value + Send + Sync>,
     pub surface_host: Arc<dyn SurfaceHost>,
     pub clock: Arc<dyn Clock>,
     /// `_prepareResumeTools` for the header's new route (`resume_tools::ResumeTools`).
@@ -398,30 +397,42 @@ async fn scope_taken(scopes: &dyn McpScopes, scope: &str, thread: &str, header: 
     if super::compaction_world::is_agent_owner(header) { scopes.open(scope, thread, &cwd).await.is_ok() } else { scopes.start(scope, thread, &cwd).is_ok() }
 }
 
+struct MintedScopeGuard<'a> {
+    scopes: &'a dyn McpScopes,
+    scope: Option<String>,
+}
+
+impl Drop for MintedScopeGuard<'_> {
+    fn drop(&mut self) {
+        if let Some(scope) = self.scope.take() {
+            self.scopes.release_scope(&scope);
+        }
+    }
+}
+
 /// The header a resumed thread is prepared from, with its MCP scope taken: the scope it names, else
 /// a new one (`resumeSession` gives the session the runtime's scope, `session-lifecycle.mjs:646`),
-/// which is also returned so that the change writes it. A closed session holds no scope: Node does
-/// not resume it (`session-lifecycle.mjs:640`).
-async fn scoped_header(scopes: &dyn McpScopes, thread: &str, header: &Header) -> (Header, Option<String>) {
+/// which is also returned behind a drop guard so cancelling before adoption releases it. A closed
+/// session holds no scope: Node does not resume it (`session-lifecycle.mjs:640`).
+async fn scoped_header<'a>(scopes: &'a dyn McpScopes, thread: &str, header: &Header) -> (Header, MintedScopeGuard<'a>) {
     if header.get("closed") == Some(&Value::Bool(true)) {
-        return (header.clone(), None);
+        return (header.clone(), MintedScopeGuard { scopes, scope: None });
     }
     // A scope that was released (its owner closed, a worker's Lead among them) is not the thread's
     // any more: it takes a new one, as a resume takes the runtime's current scope.
     let (scope, minted) = match header_scope(header) {
-        Some(scope) if scope_taken(scopes, scope, thread, header).await => (scope.to_owned(), false),
+        Some(scope) if scope_taken(scopes, scope, thread, header).await => (scope.to_owned(), MintedScopeGuard { scopes, scope: None }),
         _ => {
             let scope = uuid::Uuid::new_v4().to_string();
             if !scope_taken(scopes, &scope, thread, header).await {
-                // The thread itself was released: it holds no scope.
-                return (header.clone(), None);
+                return (header.clone(), MintedScopeGuard { scopes, scope: None });
             }
-            (scope, true)
+            (scope.clone(), MintedScopeGuard { scopes, scope: Some(scope) })
         }
     };
     let mut scoped = header.clone();
-    scoped.insert("mcpScopeId".to_owned(), Value::String(scope.clone()));
-    (scoped, minted.then_some(scope))
+    scoped.insert("mcpScopeId".to_owned(), Value::String(scope));
+    (scoped, minted)
 }
 
 impl AiRouteFacts {
@@ -455,7 +466,7 @@ impl RouteFacts for AiRouteFacts {
     }
 
     fn cache_opts(&self, _provider: &str, _session_id: &str, agent: Option<&str>, header: &Header) -> Option<Value> {
-        route_cache_opts(header, agent, &(self.auto_clear)())
+        route_cache_opts(header, agent)
     }
 
     async fn surface_lookup(&self, header: &Header, previous: &Route) -> SurfaceLookup {
@@ -483,7 +494,7 @@ impl RouteFacts for AiRouteFacts {
 #[async_trait::async_trait]
 impl mixdog_core_session::session::ResumedTools for AiRouteFacts {
     async fn refreshed(&self, thread: &mixdog_core_api::ids::ThreadId, header: &Header) -> Option<HeaderChange> {
-        let (scoped, minted) = scoped_header(self.scopes.as_ref(), thread.as_str(), header).await;
+        let (scoped, mut minted_guard) = scoped_header(self.scopes.as_ref(), thread.as_str(), header).await;
         let surface = ToolSurface { host: self.surface_host.as_ref(), clock: self.clock.as_ref() };
         let agent = header.get("agent").and_then(Value::as_str);
         let restored = match self.prepare_tools.prepare(&resume_header(&scoped)).await {
@@ -502,16 +513,20 @@ impl mixdog_core_session::session::ResumedTools for AiRouteFacts {
                     remove_disabled_skill_loader(&mut session);
                 }
                 let fallback = header_diff(header, session.as_object().expect("session object"));
-                if minted.is_none() && fallback.set.is_empty() && fallback.unset.is_empty() {
+                if minted_guard.scope.is_none() && fallback.set.is_empty() && fallback.unset.is_empty() {
                     return None;
                 }
                 fallback
             }
         };
-        if let Some(scope) = minted {
+        if let Some(scope) = minted_guard.scope.take() {
             change.set.insert("mcpScopeId".to_owned(), Value::String(scope));
         }
         Some(change)
+    }
+
+    fn discard_scope(&self, scope: &str) {
+        self.scopes.release_scope(scope);
     }
 }
 
@@ -553,7 +568,7 @@ mod tests {
             Ok(())
         }
         fn release(&self, _: &str) {}
-        async fn open_runtime(&self, _: &std::path::Path) -> Result<String, mixdog_mcp::hub::ScopeReleased> {
+        fn start_runtime(&self, _: &std::path::Path) -> Result<String, mixdog_mcp::hub::ScopeReleased> {
             Ok(String::new())
         }
     }
@@ -565,8 +580,55 @@ mod tests {
         use futures::FutureExt;
         let header = |owner: &str| json!({ "owner": owner, "mcpScopeId": "held", "cwd": "/w" }).as_object().unwrap().clone();
         let (scoped, minted) = scoped_header(&Connecting, "t", &header("user")).now_or_never().expect("the resume does not wait for the connect");
-        assert_eq!((scoped["mcpScopeId"].as_str(), minted), (Some("held"), None));
+        assert_eq!((scoped["mcpScopeId"].as_str(), minted.scope.as_deref()), (Some("held"), None));
         assert!(scoped_header(&Connecting, "t", &header("agent")).now_or_never().is_none(), "an agent's resume waits for the connect");
+    }
+
+    /// Dropping a minted scope guard before adoption (e.g. cancelling `refreshed` while tool
+    /// preparation awaits) must release the freshly started scope instead of leaking it.
+    #[test]
+    fn dropping_minted_scope_guard_for_agent_releases_minted_scope() {
+        use std::sync::Mutex;
+
+        struct TrackingMintScopes {
+            retired: String,
+            live: Mutex<Vec<String>>,
+            released: Mutex<Vec<String>>,
+        }
+
+        #[async_trait::async_trait]
+        impl McpScopes for TrackingMintScopes {
+            async fn open(&self, scope: &str, owner: &str, cwd: &std::path::Path) -> Result<(), mixdog_mcp::hub::ScopeReleased> {
+                self.start(scope, owner, cwd)
+            }
+            fn start(&self, scope: &str, _owner: &str, _cwd: &std::path::Path) -> Result<(), mixdog_mcp::hub::ScopeReleased> {
+                if scope == self.retired {
+                    return Err(mixdog_mcp::hub::ScopeReleased);
+                }
+                self.live.lock().unwrap().push(scope.to_owned());
+                Ok(())
+            }
+            fn release(&self, _owner: &str) {}
+            fn release_scope(&self, scope: &str) {
+                self.live.lock().unwrap().retain(|s| s != scope);
+                self.released.lock().unwrap().push(scope.to_owned());
+            }
+            fn start_runtime(&self, _cwd: &std::path::Path) -> Result<String, mixdog_mcp::hub::ScopeReleased> {
+                Ok(String::new())
+            }
+        }
+
+        let scopes = TrackingMintScopes { retired: "retired-agent-scope".to_owned(), live: Mutex::new(Vec::new()), released: Mutex::new(Vec::new()) };
+        let header = json!({ "owner": "agent", "mcpScopeId": "retired-agent-scope", "cwd": "/w" }).as_object().unwrap().clone();
+        {
+            use futures::FutureExt;
+            let (scoped, minted) = scoped_header(&scopes, "t-agent", &header).now_or_never().expect("the scope opens at once");
+            assert!(minted.scope.is_some());
+            assert_eq!(scoped["mcpScopeId"].as_str(), minted.scope.as_deref());
+            assert_eq!(scopes.live.lock().unwrap().len(), 1, "fresh scope started");
+        }
+        assert!(scopes.live.lock().unwrap().is_empty(), "dropping guard must release the minted scope");
+        assert_eq!(scopes.released.lock().unwrap().len(), 1);
     }
 
     #[test]

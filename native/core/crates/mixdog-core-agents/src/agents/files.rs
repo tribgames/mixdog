@@ -55,7 +55,12 @@ pub struct AgentDefinition {
     pub kind: Option<String>,
     pub body: String,
     pub persona: String,
+    /// `agent.json` `noFileEdits: true`: its sessions get no file-editing tools.
+    pub no_file_edits: bool,
 }
+
+/// The `agent.json` key of [`AgentDefinition::no_file_edits`].
+pub(super) const NO_FILE_EDITS_KEY: &str = "noFileEdits";
 
 /// A definition whose kind may still wait for the home-thread evidence.
 pub(super) struct Loaded {
@@ -300,6 +305,7 @@ impl Folders {
             let (kind, unmarked) =
                 if dir == self.shipped_dir(&agent_id) { (explicit, false) } else { self.kind_of(lane, &agent_id, explicit, &manifest, &body) };
             let persona = read_text_safe(&dir.join("PERSONA.md"));
+            let no_file_edits = manifest.get(NO_FILE_EDITS_KEY) == Some(&Value::Bool(true));
             return Some(Loaded {
                 definition: AgentDefinition {
                     id: agent_id.clone(),
@@ -310,6 +316,7 @@ impl Folders {
                     kind,
                     body,
                     persona,
+                    no_file_edits,
                 },
                 unmarked,
             });

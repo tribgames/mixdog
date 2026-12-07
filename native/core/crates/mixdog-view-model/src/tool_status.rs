@@ -11,6 +11,7 @@ use mixdog_js::js_trim;
 use mixdog_js::js_trim_start;
 
 static CANCEL_QUALIFIED: LazyLock<JsRegex> = LazyLock::new(|| JsRegex::new_static(r"^cancel[-_ ](?:unconfirmed|pending)$", ""));
+static OUTCOME_UNKNOWN: LazyLock<JsRegex> = LazyLock::new(|| JsRegex::new_static(r"^outcome[-_ ]unknown$", ""));
 static OFFLOADED_HEAD: LazyLock<JsRegex> = LazyLock::new(|| JsRegex::new_static(r"^\[tool output offloaded:", "i"));
 static USER_CONTROL_CANCELLATION: LazyLock<JsRegex> = LazyLock::new(|| {
     JsRegex::new_static(r"^(?:Error:\s*)?(?:Browser command interrupted by local user input\.|computer_session_aborted:|computer_user_control_active:)", "i")
@@ -26,7 +27,7 @@ static BARE_INTERRUPT: LazyLock<JsRegex> =
     LazyLock::new(|| JsRegex::new_static(r"^(?:interrupted by (?:user|process restart)|tool execution aborted|\[tool execution was interrupted\])$", "i"));
 static USER_DECLINED: LazyLock<JsRegex> = LazyLock::new(|| JsRegex::new_static(r"^the user doesn't want to proceed with this tool use\b", "i"));
 
-/// `normalizeToolTerminalStatus`: `running`, `completed`, `failed`, `cancelled` or `denied`; empty for any other text.
+/// `normalizeToolTerminalStatus`: `running`, `completed`, `failed`, `cancelled`, `denied` or `outcome-unknown`; empty for any other text.
 pub fn normalize_tool_terminal_status(value: &str) -> &'static str {
     let raw = js_to_lowercase(js_trim(value));
     match raw.as_str() {
@@ -35,6 +36,7 @@ pub fn normalize_tool_terminal_status(value: &str) -> &'static str {
         "failed" | "fail" | "error" | "errored" | "timeout" | "timed_out" | "killed" => "failed",
         "cancelled" | "canceled" | "cancel" | "cancelling" | "canceling" => "cancelled",
         _ if CANCEL_QUALIFIED.is_match(&raw) => "cancelled",
+        _ if OUTCOME_UNKNOWN.is_match(&raw) => "outcome-unknown",
         "denied" | "deny" | "refused" | "rejected" => "denied",
         _ => "",
     }
@@ -127,6 +129,9 @@ mod tests {
         assert_eq!(normalize_tool_terminal_status("timed_out"), "failed");
         assert_eq!(normalize_tool_terminal_status("cancel-unconfirmed"), "cancelled");
         assert_eq!(normalize_tool_terminal_status("Cancel pending"), "cancelled");
+        assert_eq!(normalize_tool_terminal_status("outcome-unknown"), "outcome-unknown");
+        assert_eq!(normalize_tool_terminal_status("Outcome_Unknown"), "outcome-unknown");
+        assert_eq!(normalize_tool_terminal_status("outcome unknown"), "outcome-unknown");
         assert_eq!(normalize_tool_terminal_status("rejected"), "denied");
         assert_eq!(normalize_tool_terminal_status("weird"), "");
         assert_eq!(normalize_tool_terminal_status(""), "");
@@ -153,5 +158,17 @@ mod tests {
         assert!(has_benign_exit_outcome("out\n[outcome: no-match]\n"));
         assert!(!has_benign_exit_outcome("[outcome: failed]"));
         assert_eq!(leading_result_block("a\nb\n\nc"), "a\nb");
+    }
+
+    #[test]
+    fn outcome_unknown_envelope_is_not_cancelled() {
+        assert_eq!(
+            tool_result_terminal_status("[status: outcome-unknown]\nNo result was saved before the restart. Changes may already have taken effect."),
+            "outcome-unknown"
+        );
+        assert_eq!(tool_result_terminal_status("[status: outcome-unknown]\nother body"), "outcome-unknown");
+        assert_eq!(tool_result_terminal_status("[status: cancel-unconfirmed]\nThe task is still stopping."), "cancelled");
+        assert_eq!(tool_result_terminal_status("Cancelled"), "cancelled");
+        assert_eq!(tool_result_terminal_status("Interrupted by process restart"), "cancelled");
     }
 }

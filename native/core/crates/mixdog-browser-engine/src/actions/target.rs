@@ -7,14 +7,14 @@ use std::fmt;
 use std::time::Instant;
 
 use async_trait::async_trait;
-use mixdog_app_protocol::v2::browser_engine::BrowserHitGuard;
-use mixdog_app_protocol::v2::browser_engine::BrowserInputTiming;
-use mixdog_app_protocol::v2::browser_engine::BrowserSnapshotMode;
-use mixdog_app_protocol::v2::browser_engine::HostBrowserPageEvalParams;
-use mixdog_app_protocol::v2::browser_engine::HostBrowserSnapshotParams;
-use mixdog_app_protocol::v2::browser_engine::HostBrowserSnapshotResult;
-use mixdog_app_protocol::v2::browser_engine::PageFacts;
-use mixdog_app_protocol::v2::browser_engine::Precondition;
+use mixdog_app_protocol_host::v2::browser_engine::BrowserHitGuard;
+use mixdog_app_protocol_host::v2::browser_engine::BrowserInputTiming;
+use mixdog_app_protocol_host::v2::browser_engine::BrowserSnapshotMode;
+use mixdog_app_protocol_host::v2::browser_engine::HostBrowserPageEvalParams;
+use mixdog_app_protocol_host::v2::browser_engine::HostBrowserSnapshotParams;
+use mixdog_app_protocol_host::v2::browser_engine::HostBrowserSnapshotResult;
+use mixdog_app_protocol_host::v2::browser_engine::PageFacts;
+use mixdog_app_protocol_host::v2::browser_engine::Precondition;
 use mixdog_browser_policy::timing::Phase;
 use mixdog_js::to_number_of;
 use mixdog_js::value_to_string;
@@ -522,7 +522,7 @@ pub(crate) mod testing {
 
 #[cfg(test)]
 mod tests {
-    use mixdog_app_protocol::v2::browser_engine::BrowserSnapshotElement;
+    use mixdog_app_protocol_host::v2::browser_engine::BrowserSnapshotElement;
     use serde_json::json;
 
     use super::testing::Rig;

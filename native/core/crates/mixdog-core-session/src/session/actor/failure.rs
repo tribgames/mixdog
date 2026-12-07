@@ -230,8 +230,16 @@ impl SessionActor {
             return true;
         }
         let Some(directory) = self.ch.directory.upgrade() else { return false };
-        if !directory.reopen(&self.id, &self.cell) {
+        let Some(rearmed) = directory.reopen(&self.id, &self.cell) else {
             return false;
+        };
+        if let Some(gate) = rearmed {
+            self.resumed_tools = Some(gate);
+            // A start already past the handle's wait (its facts being read, deferred, queued) has no later use to
+            // promote the gate for it.
+            if self.pending_work.is_some() || self.deferred_start.is_some() || self.pending_retry.is_some() || self.queue_holds_work() {
+                self.promote_resumed_tools();
+            }
         }
         tracing::warn!("session {}: its close failed on a write; it stays open with its unwritten records held", self.id.as_str());
         self.deleting = false;

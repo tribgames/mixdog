@@ -9,7 +9,7 @@
     "openWorldHint": false,
     "compressible": true
   },
-  "description": "Wildcard file lookup under a known dir; dirs excluded. No prior list. Unknown base: find first.",
+  "description": "Wildcard file lookup under a known dir; dirs excluded. No prior list.",
   "inputSchema": {
     "type": "object",
     "properties": {

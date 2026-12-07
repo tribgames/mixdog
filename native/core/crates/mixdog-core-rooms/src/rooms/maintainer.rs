@@ -199,6 +199,7 @@ impl RouteMaintainer {
         let call = SummaryCall {
             model: route.model.clone(),
             max_output_tokens: Some(MAX_OUTPUT_TOKENS),
+            max_output_tokens_at_most: None,
             fast: route.fast,
             shape: CallShape::room_supervisor(route.effort.as_deref()),
         };

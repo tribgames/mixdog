@@ -216,7 +216,7 @@ impl CompatModelInfo {
 
     /// Fills what this row does not state from `seed` (catalog data the
     /// provider's listing lacks).
-    fn fill_from(&mut self, seed: &SeedModel) {
+    pub(super) fn fill_from(&mut self, seed: &SeedModel) {
         if self.mode.is_none() {
             self.mode = seed.mode.map(str::to_owned);
         }

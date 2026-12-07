@@ -50,6 +50,8 @@ pub struct QuotaProof {
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reset_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit_scope: Option<mixdog_core_api::domain::provider::QuotaLimitScope>,
 }
 
 /// `error.timeoutPhase` of a provider timeout (`provider-timeout-phase.mjs`).
@@ -203,6 +205,8 @@ pub struct ProviderFacts {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quota_exhausted: Option<QuotaProof>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quota_limit_scope: Option<mixdog_core_api::domain::provider::QuotaLimitScope>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout: Option<TimeoutFacts>,
     /// `error.transport`: what ended the link or stream.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -284,6 +288,7 @@ pub fn provider_turn_error(error: &ProviderError, provider: &str, data: Value) -
         retry_after_ms: descriptor.retry_after_ms,
         reset_at: descriptor.reset_at,
         quota_exhausted: None,
+        quota_limit_scope: error.quota_limit_scope.clone(),
         timeout: error.timeout_phase.map(|phase| TimeoutFacts {
             phase: match phase {
                 StreamTimeoutPhase::Headers => TimeoutKind::Headers,
@@ -330,11 +335,208 @@ pub fn auth_turn_error(message: String, provider: &str, data: Value) -> TurnErro
 
 /// The `TurnError` of a turn on `provider` that failed while the account's quota shows the window of `model` exhausted:
 /// the pool's quota proof, so the record is the quota stop with `reset_at`, epoch milliseconds.
-pub fn quota_turn_error(message: String, provider: &str, model: &str, reset_at: Option<u64>, data: Value) -> TurnError {
-    let proof = QuotaProof { provider: Some(provider.to_owned()), model: Some(model.to_owned()), reset_at };
+pub fn quota_turn_error(
+    message: String,
+    provider: &str,
+    model: &str,
+    reset_at: Option<u64>,
+    limit_scope: Option<mixdog_core_api::domain::provider::QuotaLimitScope>,
+    data: Value,
+) -> TurnError {
+    let proof = QuotaProof { provider: Some(provider.to_owned()), model: Some(model.to_owned()), reset_at, limit_scope };
     let facts = ProviderFacts { quota_exhausted: Some(proof), ..ProviderFacts::default() };
     let detail = ProviderErrorDetail { provider: provider.to_owned(), status: None, kind: "quota_exhausted".to_owned(), delivery: None };
     TurnError { message, data: facts.into_data(data), provider_error: Some(detail) }
+}
+
+/// Classifies a raw internal/provider failure message into a stable reason code for localized notices
+/// (`timeout`, `aborted`, or an `ErrorKind` snake_case name, else `unknown`).
+pub fn classify_notice_reason(raw: &str) -> &'static str {
+    let text = raw.trim();
+    if text.is_empty() {
+        return "unknown";
+    }
+    if is_timeout_wording(text) {
+        return "timeout";
+    }
+    if is_aborted_wording(text) {
+        return "aborted";
+    }
+    match classify_acp_error_kind(text) {
+        Some((kind, _, _)) => kind,
+        None => "unknown",
+    }
+}
+
+/// Short English fallback phrase for a classified notice reason (`classify_notice_reason`), for TUI/legacy clients.
+pub fn notice_reason_english(reason: &str) -> Option<&'static str> {
+    match reason {
+        "timeout" => Some("timed out"),
+        "aborted" => Some("cancelled"),
+        "auth" => Some("sign-in expired"),
+        "rate_limited" => Some("rate-limited"),
+        "quota_exhausted" => Some("usage limit reached"),
+        "billing" => Some("out of credits"),
+        "entitlement" => Some("not included in the plan"),
+        "permission" => Some("access denied"),
+        "overloaded" => Some("provider busy"),
+        "context_overflow" => Some("context too long"),
+        "request_too_large" => Some("request too large"),
+        "policy" => Some("blocked by safety policy"),
+        "transient" => Some("connection or server error"),
+        _ => None,
+    }
+}
+
+/// Builds a `TurnError` for an external-agent (ACP) turn failure, populating `provider_error` and
+/// `ProviderFacts` whenever the error message matches a known failure class so the UI shows the same
+/// localized headline as a provider session (with the raw message kept for "Show details").
+pub fn classified_turn_error(message: String, provider: &str, data: Value) -> TurnError {
+    if is_timeout_wording(&message) {
+        let facts = ProviderFacts { code: Some("ETIMEDOUT".to_owned()), ..ProviderFacts::default() };
+        let detail = ProviderErrorDetail { provider: provider.to_owned(), status: None, kind: "transient".to_owned(), delivery: None };
+        return TurnError { message, data: facts.into_data(data), provider_error: Some(detail) };
+    }
+    let Some((kind, status, transport_code)) = classify_acp_error_kind(&message) else {
+        return TurnError { message, data, provider_error: None };
+    };
+    let data = if let Some(code) = transport_code {
+        let fault = match code {
+            "ECONNRESET" => Some(FaultFacts::Reset),
+            "ECONNREFUSED" => Some(FaultFacts::Connect { os_code: None }),
+            "ERR_TLS_HANDSHAKE" => Some(FaultFacts::Tls),
+            _ => None,
+        };
+        ProviderFacts { code: Some(code.to_owned()), fault, ..ProviderFacts::default() }.into_data(data)
+    } else {
+        data
+    };
+    let detail = ProviderErrorDetail { provider: provider.to_owned(), status, kind: kind.to_owned(), delivery: None };
+    TurnError { message, data, provider_error: Some(detail) }
+}
+
+/// Structured localization payload carried on a turn failure (`TurnError.data["failureNotice"]`),
+/// forwarded into `errorKind.failureNotice` so the renderer localizes known failures by code while
+/// keeping any raw cause in `errorDetails`.
+pub const FAILURE_NOTICE_KEY: &str = "failureNotice";
+
+/// Attaches a structured [`mixdog_agent::env::NoticePayload`] onto a `TurnError`'s `data` object.
+pub fn attach_failure_notice(data: &mut Value, notice: &mixdog_agent::env::NoticePayload) {
+    let mut payload = json!({
+        "code": notice.code,
+        "params": notice.params,
+    });
+    if let Some(detail) = &notice.detail {
+        payload["detail"] = json!(detail);
+    }
+    if !data.is_object() {
+        *data = json!({});
+    }
+    if let Some(obj) = data.as_object_mut() {
+        obj.insert(FAILURE_NOTICE_KEY.to_owned(), payload);
+    }
+}
+
+/// Builds a `TurnError` for an ACP context-overflow failure with `kind: "context_overflow"`.
+pub fn context_overflow_turn_error(message: String, provider: &str, data: Value) -> TurnError {
+    let detail = ProviderErrorDetail { provider: provider.to_owned(), status: None, kind: "context_overflow".to_owned(), delivery: None };
+    TurnError { message, data, provider_error: Some(detail) }
+}
+
+static TIMEOUT_RE: LazyLock<JsRegex> = LazyLock::new(|| {
+    JsRegex::new_static(
+        r"\b(?:timed?\s*out|timeout|deadline[_ ]exceeded|ETIMEDOUT|ESOCKETTIMEDOUT|UND_ERR_(?:CONNECT|HEADERS|BODY)_TIMEOUT|ERR_SOCKET_CONNECTION_TIMEOUT|no (?:first )?response in|no progress in)\b",
+        "i",
+    )
+});
+static ABORTED_RE: LazyLock<JsRegex> = LazyLock::new(|| JsRegex::new_static(r"\b(?:aborted|cancelled|canceled|AbortError)\b", "i"));
+static AUTH_RE: LazyLock<JsRegex> = LazyLock::new(|| {
+    JsRegex::new_static(
+        r"\b(?:unauthenticated|unauthorized|invalid_grant|reauth required|sign[- ]?in expired|sign in again|authentication[_ ]failed|authentication_error|invalid_api_key|api_key_(?:invalid|expired)|access_token_expired|auth_expired|token (?:has )?expired|refresh token (?:expired|revoked|not available)|(?:invalid|expired)\s+(?:api[ _-]?key|access token|credentials?)|(?:HTTP|API|status)\s+401)\b",
+        "i",
+    )
+});
+static RATE_LIMIT_RE: LazyLock<JsRegex> = LazyLock::new(|| {
+    JsRegex::new_static(r"\b(?:rate[_ -]?limit(?:ed|_exceeded|_error)?|too[_ ]many[_ ]requests|resource_exhausted|(?:HTTP|API|status)\s+429)\b", "i")
+});
+static OVERLOADED_RE: LazyLock<JsRegex> =
+    LazyLock::new(|| JsRegex::new_static(r"\b(?:overloaded(?:_error)?|at capacity|server is busy|model_capacity_exhausted|(?:HTTP|API|status)\s+529)\b", "i"));
+static ENTITLEMENT_RE: LazyLock<JsRegex> = LazyLock::new(|| JsRegex::new_static(r"\b(?:usage_not_included|not included in (?:your|this) plan)\b", "i"));
+static PERMISSION_RE: LazyLock<JsRegex> =
+    LazyLock::new(|| JsRegex::new_static(r"\b(?:permission[_ ]denied|access denied|forbidden|(?:HTTP|API|status)\s+403)\b", "i"));
+static POLICY_RE: LazyLock<JsRegex> = LazyLock::new(|| JsRegex::new_static(r"\b(?:safety policy|content[_ ]filter|policy[_ ]violation)\b", "i"));
+static TLS_RE: LazyLock<JsRegex> = LazyLock::new(|| {
+    JsRegex::new_static(r"\b(?:ERR_TLS_|UNABLE_TO_VERIFY|SELF_SIGNED_CERT|CERT_HAS_EXPIRED|certificate (?:verify|check) failed|TLS handshake)\b", "i")
+});
+static UNREACHABLE_RE: LazyLock<JsRegex> = LazyLock::new(|| {
+    JsRegex::new_static(
+        r"\b(?:ECONNREFUSED|ENOTFOUND|EAI_AGAIN|ENETUNREACH|EHOSTUNREACH|ENETDOWN|UND_ERR_CONNECT|connection refused|getaddrinfo|dns lookup failed|host (?:not found|unreachable)|network unreachable)\b",
+        "i",
+    )
+});
+static NETWORK_LOST_RE: LazyLock<JsRegex> = LazyLock::new(|| {
+    JsRegex::new_static(
+        r"\b(?:ECONNRESET|EPIPE|ECONNABORTED|ENETRESET|UND_ERR_SOCKET|ERR_STREAM_PREMATURE_CLOSE|socket hang up|connection (?:was )?(?:reset|lost|closed)|network error|fetch failed|failed to fetch|other side closed|premature close|broken pipe)\b",
+        "i",
+    )
+});
+static UNAVAILABLE_5XX_RE: LazyLock<JsRegex> = LazyLock::new(|| {
+    JsRegex::new_static(r"\b(?:service[_ ]unavailable|bad gateway|gateway timeout|internal server error|(?:HTTP|API|status)\s+50[234])\b", "i")
+});
+
+fn is_timeout_wording(text: &str) -> bool {
+    TIMEOUT_RE.is_match(text)
+}
+
+fn is_aborted_wording(text: &str) -> bool {
+    ABORTED_RE.is_match(text)
+}
+
+/// Classifies a free-text ACP/runtime error into `(kind, optional_http_status, optional_transport_code)`.
+fn classify_acp_error_kind(text: &str) -> Option<(&'static str, Option<u16>, Option<&'static str>)> {
+    use mixdog_core_api::domain::provider::ErrorKind;
+    match mixdog_ai::retry::classify::wording_kind(ErrorKind::Unknown, text) {
+        ErrorKind::ContextOverflow => return Some(("context_overflow", None, None)),
+        ErrorKind::RequestTooLarge => return Some(("request_too_large", Some(413), None)),
+        _ => {}
+    }
+    if AUTH_RE.is_match(text) {
+        return Some(("auth", Some(401), None));
+    }
+    if LEGACY_BILLING.is_match(text) {
+        return Some(("billing", Some(402), None));
+    }
+    if LEGACY_QUOTA.is_match(text) {
+        return Some(("quota_exhausted", None, None));
+    }
+    if OVERLOADED_RE.is_match(text) {
+        return Some(("overloaded", Some(529), None));
+    }
+    if RATE_LIMIT_RE.is_match(text) {
+        return Some(("rate_limited", Some(429), None));
+    }
+    if ENTITLEMENT_RE.is_match(text) {
+        return Some(("entitlement", None, None));
+    }
+    if PERMISSION_RE.is_match(text) {
+        return Some(("permission", Some(403), None));
+    }
+    if POLICY_RE.is_match(text) {
+        return Some(("policy", None, None));
+    }
+    if TLS_RE.is_match(text) {
+        return Some(("transient", None, Some("ERR_TLS_HANDSHAKE")));
+    }
+    if UNREACHABLE_RE.is_match(text) {
+        return Some(("transient", None, Some("ECONNREFUSED")));
+    }
+    if NETWORK_LOST_RE.is_match(text) {
+        return Some(("transient", None, Some("ECONNRESET")));
+    }
+    if UNAVAILABLE_5XX_RE.is_match(text) {
+        return Some(("transient", Some(503), None));
+    }
+    None
 }
 
 /// `toolErrorDisplay`'s no-prefix cases (`tool-result-text.mjs:121-128`).
@@ -366,14 +568,22 @@ fn legacy_quota_kind(message: &str) -> Option<&'static str> {
     }
 }
 
-/// The quota stop of a failure: the pool's proof names its provider, model and reset; the route and the error's own reset fill what it leaves out.
-fn quota_record(proof: Option<&QuotaProof>, reset_at: Option<u64>, route: &Route<'_>) -> Value {
+/// The quota stop of a failure: the pool's proof names its provider, model, reset and limit scope; the route and the error's own reset fill what it leaves out.
+fn quota_record(
+    proof: Option<&QuotaProof>,
+    reset_at: Option<u64>,
+    limit_scope: Option<&mixdog_core_api::domain::provider::QuotaLimitScope>,
+    route: &Route<'_>,
+) -> Value {
     let named = |own: Option<&String>, route: &str| own.filter(|name| !name.is_empty()).map_or_else(|| route.to_owned(), Clone::clone);
-    json!({
-        "provider": named(proof.and_then(|p| p.provider.as_ref()), route.provider),
-        "model": named(proof.and_then(|p| p.model.as_ref()), route.model),
-        "resetAt": proof.and_then(|p| p.reset_at).or(reset_at),
-    })
+    let mut obj = Map::new();
+    obj.insert("provider".into(), json!(named(proof.and_then(|p| p.provider.as_ref()), route.provider)));
+    obj.insert("model".into(), json!(named(proof.and_then(|p| p.model.as_ref()), route.model)));
+    obj.insert("resetAt".into(), json!(proof.and_then(|p| p.reset_at).or(reset_at)));
+    if let Some(scope) = proof.and_then(|p| p.limit_scope.as_ref()).or(limit_scope) {
+        obj.insert("scope".into(), serde_json::to_value(scope).expect("quota limit scope serializes"));
+    }
+    Value::Object(obj)
 }
 
 fn timeout_phase(phase: TimeoutKind) -> TimeoutPhase {
@@ -425,13 +635,16 @@ pub(crate) fn failure_record(error: &TurnError, route: &Route<'_>) -> Result<Map
     if let Some(refusal) = error.data.get(IMAGE_REFUSAL_KEY) {
         error_kind[IMAGE_REFUSAL_KEY] = refusal.clone();
     }
+    if let Some(notice) = error.data.get(FAILURE_NOTICE_KEY) {
+        error_kind[FAILURE_NOTICE_KEY] = notice.clone();
+    }
     out.insert("errorKind".into(), error_kind);
     if let Some(skipped) = error.data.get(SKIPPED_FALLBACKS_KEY).filter(|v| v.as_array().is_some_and(|a| !a.is_empty())) {
         out.insert(SKIPPED_FALLBACKS_KEY.into(), skipped.clone());
     }
-    // `turnFailureRecord`: a quota stop is the pool's proof, or an exhausted quota with the reset the provider named.
-    if proof.is_some() || (kind == "quota_exhausted" && reset_at.is_some()) {
-        out.insert("quota".into(), quota_record(proof, reset_at, route));
+    // `turnFailureRecord`: a quota stop is the pool's proof, or an exhausted quota with the reset or limit scope the provider named.
+    if proof.is_some() || (kind == "quota_exhausted" && (reset_at.is_some() || facts.quota_limit_scope.is_some())) {
+        out.insert("quota".into(), quota_record(proof, reset_at, facts.quota_limit_scope.as_ref(), route));
     }
     let descriptor =
         (provider.is_some() || proof.is_some()).then(|| Descriptor { kind: kind.to_owned(), code: code.clone(), status, retry_after_ms, reset_at });
@@ -458,7 +671,14 @@ pub(crate) fn failure_record(error: &TurnError, route: &Route<'_>) -> Result<Map
     let shown = if SPECIAL.is_match(&text) || ERROR_COLON.is_match(&text) { text } else { format!("Error: {text}") };
     let detail = STRIP.replace_all_with(&shown, |_| String::new());
     // A failure with no message of its own has the derived sentence as its details, not its name.
-    let details = if error.message.is_empty() { safe_error_details(&detail) } else { safe_error_details(error_text(error)) };
+    // When a structured failureNotice carries a raw underlying cause (e.g. an ACP AUTH_REQUIRED RPC error),
+    // preserve that raw cause in `errorDetails` instead of replacing it with the stock English fallback.
+    let raw_detail = error.data.get(FAILURE_NOTICE_KEY).and_then(|notice| notice.get("detail")).and_then(Value::as_str).filter(|text| !text.trim().is_empty());
+    let details = match raw_detail {
+        Some(raw) => safe_error_details(raw),
+        None if error.message.is_empty() => safe_error_details(&detail),
+        None => safe_error_details(error_text(error)),
+    };
     out.insert("detail".into(), json!(detail));
     out.insert("errorDetails".into(), json!(details));
     Ok(out)
@@ -540,7 +760,7 @@ pub(crate) fn log_failure(tag: &str, session: &str, turn: &str, error: &TurnErro
 /// (`transcriptMeta`): its `attemptId`, `at`, `completionVerb`, `checkpointId` and route fields.
 pub(crate) struct Facts<'a> {
     pub raw: &'a Value,
-    /// `askStartedAt`: when the run began, the start when `raw` has no `at`.
+    /// When the turn actually began (`RunSlot.started_at`); elapsed duration counts from here.
     pub started_at: i64,
     pub now: i64,
     pub attempt_id: String,
@@ -563,9 +783,14 @@ impl Facts<'_> {
         self.text("completionVerb").unwrap_or("Thought")
     }
 
-    /// When the turn began: `raw.at`, else `askStartedAt`.
+    /// The message's stored `at` timestamp (`raw.at`), else the turn's `started_at`.
     pub(crate) fn started(&self) -> i64 {
         self.raw.get("at").and_then(Value::as_f64).filter(|at| *at != 0.0 && at.is_finite()).map_or(self.started_at, |at| at as i64)
+    }
+
+    /// Elapsed turn duration in milliseconds, counted from the turn's real start (`started_at`).
+    pub(crate) fn elapsed_ms(&self) -> i64 {
+        (self.now - self.started_at).max(0)
     }
 }
 
@@ -573,13 +798,12 @@ impl Facts<'_> {
 /// `turnFailureRecord` of the same error.
 pub(crate) fn failed_completion(record: &Map<String, Value>, facts: &Facts<'_>) -> Value {
     let text = |key: &str| facts.text(key);
-    let started = facts.started();
     let mut done = Map::new();
     done.insert("status".into(), json!("failed"));
     done.insert("attemptId".into(), json!(facts.attempt()));
-    done.insert("at".into(), json!(started));
+    done.insert("at".into(), json!(facts.started()));
     done.insert("verb".into(), json!(facts.verb()));
-    done.insert("elapsedMs".into(), json!((facts.now - started).max(0)));
+    done.insert("elapsedMs".into(), json!(facts.elapsed_ms()));
     if let Some(checkpoint) = text("checkpointId") {
         done.insert("checkpointId".into(), json!(checkpoint));
     }
@@ -630,13 +854,13 @@ mod tests {
         );
         assert_eq!(failure_record(&signed_out, &route).unwrap()["errorKind"]["kind"], failure_record(&provider_auth, &route).unwrap()["errorKind"]["kind"]);
 
-        let limited = quota_turn_error("usage limit".into(), "acp-antigravity", "gemini-3-pro", Some(1_900_000_000_000), json!({ "reason": "acpAgent" }));
+        let limited = quota_turn_error("usage limit".into(), "acp-antigravity", "gemini-3-pro", Some(1_900_000_000_000), None, json!({ "reason": "acpAgent" }));
         let record = failure_record(&limited, &route).unwrap();
         assert_eq!(record["errorKind"]["kind"], json!("quota_exhausted"));
         assert_eq!(record["errorKind"]["resetAt"], json!(1_900_000_000_000_u64));
         assert_eq!(record["quota"], json!({ "provider": "acp-antigravity", "model": "gemini-3-pro", "resetAt": 1_900_000_000_000_u64 }));
         assert_eq!(limited.data["reason"], "acpAgent", "the failure's own fields stay");
-        let unscheduled = failure_record(&quota_turn_error("usage limit".into(), "acp-antigravity", "gemini-3-pro", None, Value::Null), &route).unwrap();
+        let unscheduled = failure_record(&quota_turn_error("usage limit".into(), "acp-antigravity", "gemini-3-pro", None, None, Value::Null), &route).unwrap();
         assert_eq!(unscheduled["errorKind"]["kind"], json!("quota_exhausted"));
         assert_eq!(unscheduled["errorKind"]["resetAt"], Value::Null);
         assert_eq!(unscheduled["quota"], json!({ "provider": "acp-antigravity", "model": "gemini-3-pro", "resetAt": null }));
@@ -848,7 +1072,7 @@ mod tests {
         assert_eq!(
             failed_completion(&failure_record(&error, &facts.route).unwrap(), &facts),
             json!({
-                "status": "failed", "attemptId": "a1", "at": 100, "verb": "Thought", "elapsedMs": 60, "checkpointId": "c1",
+                "status": "failed", "attemptId": "a1", "at": 100, "verb": "Thought", "elapsedMs": 155, "checkpointId": "c1",
                 "modelId": "m", "provider": "p", "detail": "boom", "errorDetails": "boom",
                 "errorKind": { "kind": "unknown", "code": "", "status": 0, "retryAfterMs": null, "resetAt": null, "providerName": "p" },
             })
@@ -856,5 +1080,65 @@ mod tests {
         let bare = Facts { raw: &Value::Null, started_at: 5, now: 4, attempt_id: "fresh".into(), route: Route { provider: "p", model: "m" } };
         let done = failed_completion(&failure_record(&error, &bare.route).unwrap(), &bare);
         assert_eq!((done["attemptId"].clone(), done["at"].clone(), done["elapsedMs"].clone()), (json!("fresh"), json!(5), json!(0)));
+    }
+
+    #[test]
+    fn failed_completion_counts_elapsed_from_turn_start_while_keeping_message_at() {
+        let error = TurnError { message: "boom".into(), data: json!({}), provider_error: None };
+        let raw = json!({ "attemptId": "a2", "at": 1_000, "provider": "p", "modelId": "m" });
+        let facts = Facts { raw: &raw, started_at: 151_000, now: 154_000, attempt_id: "fresh".into(), route: Route { provider: "p", model: "m" } };
+        let done = failed_completion(&failure_record(&error, &facts.route).unwrap(), &facts);
+        assert_eq!(done["at"], json!(1_000));
+        assert_eq!(done["elapsedMs"], json!(3_000));
+    }
+
+    #[test]
+    fn quota_record_carries_the_limit_scope_from_provider_and_pool_errors() {
+        use mixdog_core_api::domain::provider::ErrorKind;
+        use mixdog_core_api::domain::provider::QuotaLimitScope;
+
+        let route = Route { provider: "anthropic-oauth", model: "claude-opus-4-6" };
+        let mut model_scoped = ProviderError::new(ErrorKind::QuotaExhausted, DeliveryState::NotSent);
+        model_scoped.quota_limit_scope = Some(QuotaLimitScope::Model { models: vec!["opus".into()], except: Vec::new() });
+        let record = failure_record(&provider_turn_error(&model_scoped, "anthropic-oauth", Value::Null), &route).unwrap();
+        assert_eq!(
+            record["quota"],
+            json!({
+                "provider": "anthropic-oauth",
+                "model": "claude-opus-4-6",
+                "resetAt": null,
+                "scope": { "kind": "model", "models": ["opus"] },
+            })
+        );
+
+        let account_scoped =
+            quota_turn_error("usage limit".into(), "anthropic-oauth", "claude-opus-4-6", Some(1_900_000_000_000), Some(QuotaLimitScope::Account), Value::Null);
+        let record = failure_record(&account_scoped, &route).unwrap();
+        assert_eq!(
+            record["quota"],
+            json!({
+                "provider": "anthropic-oauth",
+                "model": "claude-opus-4-6",
+                "resetAt": 1_900_000_000_000_u64,
+                "scope": { "kind": "account" },
+            })
+        );
+    }
+
+    #[test]
+    fn failure_notice_preserves_code_in_error_kind_and_raw_detail_in_error_details() {
+        let mut data = json!({ "reason": "acpAgent", "code": -32000 });
+        let payload =
+            mixdog_agent::env::NoticePayload::new("acp-agent-signed-out").param("agent", "Antigravity").detail("RPC -32000: OAuth refresh token expired");
+        attach_failure_notice(&mut data, &payload);
+        let error = auth_turn_error("Antigravity is signed out. Sign in to it in Settings.".into(), "acp-antigravity", data);
+        let route = Route { provider: "acp-antigravity", model: "default" };
+        let record = failure_record(&error, &route).expect("failure record");
+
+        assert_eq!(record["errorKind"]["kind"], json!("auth"));
+        assert_eq!(record["errorKind"]["failureNotice"]["code"], json!("acp-agent-signed-out"));
+        assert_eq!(record["errorKind"]["failureNotice"]["params"], json!({ "agent": "Antigravity" }));
+        assert_eq!(record["errorKind"]["failureNotice"]["detail"], json!("RPC -32000: OAuth refresh token expired"));
+        assert_eq!(record["errorDetails"], json!("RPC -32000: OAuth refresh token expired"));
     }
 }

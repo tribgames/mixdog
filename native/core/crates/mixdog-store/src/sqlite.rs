@@ -3400,6 +3400,17 @@ pub struct KeptCopy {
     pub idx: u32,
 }
 
+/// One live visible `Form::Message` row that may be a `user` message (`facets` names `user` or is
+/// absent), carrying only the frame locations needed to read its body.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UserCandidateRow {
+    pub session: String,
+    pub ordinal: u64,
+    pub pos: FramePos,
+    pub frame_len: u64,
+    pub amends: Vec<(FramePos, u64)>,
+}
+
 /// A `thread_ops` row: the op and the frame that carries it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ThreadOp {
@@ -4441,6 +4452,19 @@ impl SqliteStore {
         limit: usize,
     ) -> Result<(Vec<HistoryRow>, Option<AfterCursor>), DbError> {
         self.with_of(&levels(lineage), |c| counted(c, lineage, |c| page_after_on(c, lineage, cut, cursor, limit)))
+    }
+
+    /// Visible `Form::Message` rows of `lineage` from `cursor` on (oldest first) whose `facets`
+    /// name `"user"` or are absent, stopping at `limit` rows without compaction or switch lookups.
+    pub fn user_candidates_after_on_lane(
+        &self,
+        _lane: &InLane<InteractiveIo>,
+        lineage: &[LineageLevel],
+        cut: Option<u64>,
+        cursor: Option<AfterCursor>,
+        limit: usize,
+    ) -> Result<(Vec<UserCandidateRow>, Option<AfterCursor>), DbError> {
+        self.with_of(&levels(lineage), |c| counted(c, lineage, |c| user_candidates_after_on(c, lineage, cut, cursor, limit)))
     }
 
     /// One page of occurrences, newest first: the rows of [`Self::history_page_on_lane`] and, with `boundaries`, the
@@ -6089,6 +6113,62 @@ fn page_after_on(
     Ok((items_of(units), next))
 }
 
+fn user_candidates_after_on(
+    c: &Connection,
+    lineage: &[LineageLevel],
+    cut: Option<u64>,
+    cursor: Option<AfterCursor>,
+    limit: usize,
+) -> Result<(Vec<UserCandidateRow>, Option<AfterCursor>), DbError> {
+    let rev = history_rev_on(c, lineage)?;
+    let mut cur = match cursor {
+        Some(c) if c.history_rev != rev => return Err(DbError::CursorStale),
+        Some(c) => c,
+        None => AfterCursor { history_rev: rev, level: lineage.len() - 1, from: 0 },
+    };
+    let mut out = Vec::new();
+    let mut left = true;
+    while left && out.len() < limit {
+        let level = &lineage[cur.level];
+        let (before, floor) = level_bounds(lineage, cut, cur.level, u64::MAX);
+        let want = (limit - out.len()) as i64;
+        let bound = amend_bound(lineage, cut, cur.level);
+        let mut stmt = c.prepare_cached(USER_CANDIDATES_AFTER_SQL)?;
+        let mut rows = stmt.query(params![level.session, clamp_i64(before), floor, want, clamp_i64(cur.from), bound])?;
+        let mut got = 0i64;
+        while let Some(r) = rows.next()? {
+            got += 1;
+            #[cfg(any(test, feature = "test-support"))]
+            crate::read_count::add(&lineage[0].session, 1);
+            let ordinal = r.get::<_, i64>(0)? as u64;
+            let pos = FramePos { ordinal, file_no: r.get(1)?, offset: r.get::<_, i64>(2)? as u64 };
+            let frame_len = r.get::<_, i64>(3)? as u64;
+            let has_amend: bool = r.get(4)?;
+            let mut amends = Vec::new();
+            if has_amend {
+                let mut astmt = c.prepare_cached(ROW_AMENDS_SQL)?;
+                let mut arows = astmt.query(params![level.session, clamp_i64(ordinal), bound])?;
+                while let Some(a) = arows.next()? {
+                    amends.push((
+                        FramePos { ordinal: a.get::<_, i64>(0)? as u64, file_no: a.get(1)?, offset: a.get::<_, i64>(2)? as u64 },
+                        a.get::<_, i64>(3)? as u64,
+                    ));
+                }
+            }
+            cur.from = ordinal + 1;
+            out.push(UserCandidateRow { session: level.session.clone(), ordinal, pos, frame_len, amends });
+        }
+        drop(rows);
+        if got < want {
+            match cur.level.checked_sub(1) {
+                Some(newer) => (cur.level, cur.from) = (newer, 0),
+                None => left = false,
+            }
+        }
+    }
+    Ok((out, left.then_some(cur)))
+}
+
 /// [`unit_page_on`] from the other end: the occurrences from `cursor` on, oldest first, under the same limits.
 fn unit_page_after_on(
     c: &Connection,
@@ -6211,6 +6291,18 @@ pub(crate) const PAGE_AFTER_SQL: &str = "SELECT h.ordinal, h.iid, h.turn, h.form
        AND x.target_ordinal = h.ordinal AND x.ordinal < ?6 AND (x.superseded_rev IS NULL OR x.superseded_rev >= ?6))
      WHERE h.session = ?1 AND h.ordinal < ?2 AND h.ordinal >= ?5 AND h.visible = 1
        AND (h.superseded_rev IS NULL OR h.superseded_rev >= ?3)
+     ORDER BY h.ordinal ASC LIMIT ?4";
+
+/// Visible `Form::Message` rows from `?5` on that may be `user` messages (`facets` names `user` or
+/// is absent), oldest first, with whether any live amend exists.
+pub(crate) const USER_CANDIDATES_AFTER_SQL: &str = "SELECT h.ordinal, h.file_no, h.frame_offset, h.frame_len,
+       EXISTS(SELECT 1 FROM amends x WHERE x.session = h.session AND x.target_ordinal = h.ordinal
+         AND x.ordinal < ?6 AND (x.superseded_rev IS NULL OR x.superseded_rev >= ?6))
+     FROM history h
+     WHERE h.session = ?1 AND h.ordinal < ?2 AND h.ordinal >= ?5 AND h.visible = 1
+       AND (h.superseded_rev IS NULL OR h.superseded_rev >= ?3)
+       AND h.form = 0
+       AND (h.facets IS NULL OR json_extract(h.facets, '$.role') = 'user')
      ORDER BY h.ordinal ASC LIMIT ?4";
 
 pub(crate) const PROJECTED_SQL: &str = "SELECT projected_ordinal, projected_file_no, projected_offset FROM sessions WHERE id = ?1";

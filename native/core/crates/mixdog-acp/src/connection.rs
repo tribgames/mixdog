@@ -426,6 +426,40 @@ pub(crate) enum Written {
 /// Told the outcome of a line once it went in, or could not.
 type Waiter = oneshot::Sender<Result<(), ProcessError>>;
 
+/// Ownership handle for an armed steer/prompt write on [`Connection`].
+/// Owned by the stdin writer (`put_inner` / `write_behind`): proven pre-exposure failures settle
+/// `NotSent`, post-exposure write errors or aborts settle `PossiblySent` (held), and a completed
+/// stdin write marks `exposed` and returns the still-armed permit to the caller so `Flushed` is
+/// settled only once the agent acknowledges or emits an update for the prompt.
+pub(crate) struct PromptWritePermit {
+    pub(crate) armed: mixdog_core_session::session::run::ArmedSteerPermit,
+    pub(crate) written_tx: Option<oneshot::Sender<mixdog_core_session::session::run::ArmedSteerPermit>>,
+}
+
+impl PromptWritePermit {
+    fn hand_back_written(mut self) {
+        self.armed.mark_exposed();
+        if let Some(tx) = self.written_tx.take() {
+            // If the caller already left before receiving the permit, dropping `armed` (now exposed)
+            // settles `PossiblySent` automatically via `ArmedSteerPermit::drop`.
+            let _ = tx.send(self.armed);
+        } else {
+            self.armed.finish_detached(mixdog_core_session::session::run::DeliveryOutcome::PossiblySent);
+        }
+    }
+
+    fn settle_not_sent(mut self) {
+        let _ = self.written_tx.take();
+        self.armed.finish_detached(mixdog_core_session::session::run::DeliveryOutcome::NotSent);
+    }
+
+    fn settle_possibly_sent(mut self) {
+        let _ = self.written_tx.take();
+        self.armed.mark_exposed();
+        self.armed.finish_detached(mixdog_core_session::session::run::DeliveryOutcome::PossiblySent);
+    }
+}
+
 /// A write to the agent's input under way, which the input had not ended when it was given.
 type Writing = std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), ProcessError>> + Send>>;
 
@@ -436,6 +470,8 @@ struct Line {
     waiter: Option<Waiter>,
     /// The line written in its place where the token fired before its turn.
     instead: Option<(CancellationToken, Vec<u8>)>,
+    /// Optional terminal-steer writer ownership carried until the line is written or aborted.
+    permit: Option<PromptWritePermit>,
 }
 
 /// What this client writes to the agent's input, in the order it writes it.
@@ -454,17 +490,62 @@ fn line_of(message: &Value) -> Vec<u8> {
     line
 }
 
-/// Writes the lines of `outbox` that wait their turn, each once the one before it went in whole, until none waits;
-/// `first`, with its waiter, goes before them.
-async fn write_behind(processes: Arc<dyn ProcessManager>, handle: ProcessHandle, outbox: Arc<Mutex<Outbox>>, first: Option<(Writing, Option<Waiter>)>) {
-    if let Some((writing, waiter)) = first {
-        let written = writing.await;
-        if let Some(waiter) = waiter {
-            let _ = waiter.send(written);
+async fn finish_write<F>(processes: &Arc<dyn ProcessManager>, handle: &ProcessHandle, writing: F, waiter: Option<Waiter>, permit: Option<PromptWritePermit>)
+where
+    F: std::future::Future<Output = Result<(), ProcessError>>,
+{
+    match permit {
+        Some(permit) => {
+            let aborted = permit.armed.aborted();
+            let outcome = tokio::select! {
+                biased;
+                written = writing => Some(written),
+                () = aborted => None,
+            };
+            match outcome {
+                Some(Ok(())) => {
+                    permit.hand_back_written();
+                    if let Some(waiter) = waiter {
+                        let _ = waiter.send(Ok(()));
+                    }
+                }
+                Some(Err(err)) => {
+                    permit.settle_possibly_sent();
+                    if let Some(waiter) = waiter {
+                        let _ = waiter.send(Err(err));
+                    }
+                }
+                None => {
+                    let _ = processes.kill(handle);
+                    permit.settle_possibly_sent();
+                    if let Some(waiter) = waiter {
+                        let _ = waiter.send(Err(ProcessError::StdinClosed));
+                    }
+                }
+            }
+        }
+        None => {
+            let written = writing.await;
+            if let Some(waiter) = waiter {
+                let _ = waiter.send(written);
+            }
         }
     }
+}
+
+/// Writes the lines of `outbox` that wait their turn, each once the one before it went in whole, until none waits;
+/// `first`, with its waiter, goes before them.
+async fn write_behind(
+    processes: Arc<dyn ProcessManager>,
+    handle: ProcessHandle,
+    outbox: Arc<Mutex<Outbox>>,
+    first: Option<(Writing, Option<Waiter>, Option<PromptWritePermit>)>,
+) {
+    if let Some((writing, waiter, permit)) = first {
+        finish_write(&processes, &handle, writing, waiter, permit).await;
+    }
     loop {
-        let Line { bytes, waiter, instead } = {
+        let Line { bytes, waiter, instead, permit } = {
             let mut outbox = lock(&outbox);
             match outbox.behind.pop_front() {
                 Some(line) => line,
@@ -474,17 +555,20 @@ async fn write_behind(processes: Arc<dyn ProcessManager>, handle: ProcessHandle,
                 }
             }
         };
-        if waiter.as_ref().is_some_and(oneshot::Sender::is_closed) {
+        if waiter.as_ref().is_some_and(oneshot::Sender::is_closed) || permit.as_ref().is_some_and(|p| p.armed.is_aborted()) {
+            if let Some(permit) = permit {
+                permit.settle_not_sent();
+            }
             continue;
         }
         let bytes = match instead {
             Some((stop, instead)) if stop.is_cancelled() => instead,
             _ => bytes,
         };
-        let written = processes.write_stdin_whole(&handle, bytes).await;
-        if let Some(waiter) = waiter {
-            let _ = waiter.send(written);
+        if let Some(permit) = permit.as_ref() {
+            permit.armed.mark_exposed();
         }
+        finish_write(&processes, &handle, processes.write_stdin_whole(&handle, bytes), waiter, permit).await;
     }
 }
 
@@ -619,11 +703,24 @@ impl Connection {
     /// process is ended by its exit only. The line goes in after every line written before it ([`Self::put`]); a caller
     /// that leaves while it waits its turn behind them has it never written.
     async fn write(&self, message: Value) -> Result<(), Fault> {
+        self.write_inner(message, None).await
+    }
+
+    async fn write_inner(&self, message: Value, permit: Option<PromptWritePermit>) -> Result<(), Fault> {
         if self.root_exited.is_cancelled() {
+            if let Some(permit) = permit {
+                permit.settle_not_sent();
+            }
             return Err(self.closed());
         }
+        if permit.as_ref().is_some_and(|p| p.armed.is_aborted()) {
+            if let Some(permit) = permit {
+                permit.settle_not_sent();
+            }
+            return Err(Fault::Input("prompt write aborted before exposure".to_owned()));
+        }
         let (waiter, written) = oneshot::channel();
-        match self.put(line_of(&message), Some(waiter), None) {
+        match self.put_inner(line_of(&message), Some(waiter), None, permit) {
             Ok(Written::Behind) => tokio::select! {
                 biased;
                 () = self.root_exited.cancelled() => Err(self.closed()),
@@ -647,9 +744,19 @@ impl Connection {
     /// `Err` where the input takes nothing any more. `write_stdin` is the manager's non-blocking write, so one poll ends
     /// an attempt that does not stay under way.
     fn put(&self, bytes: Vec<u8>, waiter: Option<Waiter>, instead: Option<(CancellationToken, Vec<u8>)>) -> Result<Written, ProcessError> {
+        self.put_inner(bytes, waiter, instead, None)
+    }
+
+    fn put_inner(
+        &self,
+        bytes: Vec<u8>,
+        waiter: Option<Waiter>,
+        instead: Option<(CancellationToken, Vec<u8>)>,
+        mut permit: Option<PromptWritePermit>,
+    ) -> Result<Written, ProcessError> {
         let mut outbox = lock(&self.outbox);
         if outbox.writing {
-            outbox.behind.push_back(Line { bytes, waiter, instead });
+            outbox.behind.push_back(Line { bytes, waiter, instead, permit });
             return Ok(Written::Behind);
         }
         let (bytes, instead) = match instead {
@@ -659,13 +766,28 @@ impl Connection {
         let (processes, handle, attempt) = (self.processes.clone(), self.handle.clone(), bytes.clone());
         let mut now: Writing = Box::pin(async move { processes.write_stdin(&handle, attempt).await });
         let first = match now.as_mut().poll(&mut std::task::Context::from_waker(std::task::Waker::noop())) {
-            std::task::Poll::Ready(Ok(())) => return Ok(Written::Taken),
+            std::task::Poll::Ready(Ok(())) => {
+                if let Some(permit) = permit.take() {
+                    permit.hand_back_written();
+                }
+                return Ok(Written::Taken);
+            }
             std::task::Poll::Ready(Err(ProcessError::Overloaded { .. })) => {
-                outbox.behind.push_back(Line { bytes, waiter, instead });
+                outbox.behind.push_back(Line { bytes, waiter, instead, permit });
                 None
             }
-            std::task::Poll::Ready(Err(error)) => return Err(error),
-            std::task::Poll::Pending => Some((now, waiter)),
+            std::task::Poll::Ready(Err(error)) => {
+                if let Some(permit) = permit.take() {
+                    permit.settle_not_sent();
+                }
+                return Err(error);
+            }
+            std::task::Poll::Pending => {
+                if let Some(p) = permit.as_ref() {
+                    p.armed.mark_exposed();
+                }
+                Some((now, waiter, permit))
+            }
         };
         outbox.writing = true;
         drop(outbox);
@@ -770,6 +892,69 @@ impl Connection {
         self.write(json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params })).await?;
         guard.armed = false;
         Ok(())
+    }
+
+    /// [`Connection::send_as`] transferring steer-write ownership to the stdin writer and returning
+    /// the exposed [`ArmedSteerPermit`] once the line is written to stdin (still unsettled until
+    /// agent acknowledgement or update).
+    pub(crate) async fn send_as_with_permit(
+        &self,
+        id: u64,
+        method: &str,
+        params: Value,
+        armed: mixdog_core_session::session::run::ArmedSteerPermit,
+    ) -> Result<mixdog_core_session::session::run::ArmedSteerPermit, Fault> {
+        lock(&self.requests).sent.insert(id);
+        let mut guard = SendGuard { connection: self, id, armed: true };
+        let (written_tx, written_rx) = oneshot::channel();
+        let permit = PromptWritePermit { armed, written_tx: Some(written_tx) };
+        self.write_inner(json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }), Some(permit)).await?;
+        guard.armed = false;
+        written_rx.await.map_err(|_| self.closed())
+    }
+
+    /// Sends a JSON-RPC request under `id` with an armed steer permit and awaits the agent's
+    /// response. Pre-exposure write failures settle `NotSent` and return `Err((fault, None))`.
+    /// Once written, the exposed permit is returned alongside the RPC result (including explicit
+    /// `Fault::Rpc` refusals) or dropped as `PossiblySent` on transport loss / abort.
+    pub(crate) async fn request_with_permit(
+        &self,
+        id: u64,
+        method: &str,
+        params: Value,
+        armed: mixdog_core_session::session::run::ArmedSteerPermit,
+    ) -> Result<(Result<Value, Fault>, mixdog_core_session::session::run::ArmedSteerPermit), Fault> {
+        let (tx, rx) = oneshot::channel();
+        {
+            let mut requests = lock(&self.requests);
+            if self.root_exited.is_cancelled() {
+                armed.finish_detached(mixdog_core_session::session::run::DeliveryOutcome::NotSent);
+                return Err(self.closed());
+            }
+            requests.waiting.insert(id, tx);
+        }
+        let mut guard = RequestGuard { connection: self, id, answer: Some(rx), hands_on: false };
+        let (written_tx, written_rx) = oneshot::channel();
+        let permit = PromptWritePermit { armed, written_tx: Some(written_tx) };
+        if let Err(fault) = self.write_inner(json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }), Some(permit)).await {
+            guard.answer = None;
+            lock(&self.requests).waiting.remove(&id);
+            return Err(fault);
+        }
+        let Ok(armed) = written_rx.await else {
+            guard.answer = None;
+            lock(&self.requests).waiting.remove(&id);
+            return Err(self.closed());
+        };
+        let answer = guard.answer.as_mut().expect("held until the answer is taken");
+        let aborted = armed.aborted();
+        let result = tokio::select! {
+            biased;
+            res = answer => res.unwrap_or_else(|_| Err(self.closed())),
+            () = aborted => Err(Fault::Input("steer request aborted after exposure".to_owned())),
+        };
+        guard.answer = None;
+        Ok((result, armed))
     }
 
     /// Removes an abandoned prompt id from `sent` and records it as abandoned atomically under one lock so

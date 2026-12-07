@@ -1364,21 +1364,19 @@ impl ReadTool {
             Ok(root) => root,
             Err(text) => return Err(fail(ToolErrorCode::Failed { reason: text.clone() }, text)),
         };
-        let (mut files, complete, inventory_capped, _, _) = glob_files(ctx, &root, &[pattern], false, None, true).await?;
+        let (files, total, complete, inventory_capped, _, _) = glob_files(ctx, &root, &[pattern], false, None, GLOB_SURVEY_FILES).await?;
         let partial = !complete || inventory_capped;
         if files.is_empty() {
             return Ok(partial.then(|| Survey::Many { results: Vec::new(), capped: false, partial }));
         }
-        files.sort_by(|a, b| b.1.unwrap_or(0).cmp(&a.1.unwrap_or(0)).then_with(|| a.0.cmp(&b.0)));
-        let capped = files.len() > GLOB_SURVEY_FILES;
-        files.truncate(GLOB_SURVEY_FILES);
+        let capped = total > GLOB_SURVEY_FILES;
         let limit = match be.limit {
             Some(l) if l.is_finite() && l > 0.0 => l.trunc().min(GLOB_SURVEY_LINES as f64),
             _ => GLOB_SURVEY_LINES as f64,
         };
         let mut entries: Vec<BEntry> = files
             .into_iter()
-            .map(|(p, _)| BEntry {
+            .map(|p| BEntry {
                 path: fwd(p.as_path()),
                 mode: be.mode.clone(),
                 n: be.n.clone(),

@@ -78,6 +78,8 @@ fn facts_of(session: &Value) -> SessionFacts {
             owner_session_id: text(session, "ownerSessionId").unwrap_or_default(),
             client_host_pid: session.get("clientHostPid").and_then(Value::as_u64),
         },
+        isolated_worktree_root: text(session, "isolatedWorktreeRoot"),
+        isolated_worker_id: text(session, "isolatedWorkerId"),
     }
 }
 
@@ -270,6 +272,9 @@ fn send_start_context(notify: &SpawnContext) -> StartContext {
         client_host_pid: notify.client_host_pid,
         hop: (notify.hop > 0).then(|| serde_json::json!(notify.hop)),
         tool_call_id: notify.tool_call_id.clone(),
+        turn_id: notify.turn_id.clone(),
+        parent_task_id: notify.parent_task_id.clone(),
+        owns_worker_session: false,
     }
 }
 
@@ -325,6 +330,12 @@ impl SendFlowImpl {
             session.insert("id".into(), prepared.session.id.clone().into());
             session.insert("agent".into(), prepared.session.agent.clone().into());
             session.insert("cwd".into(), prepared.session.cwd.clone().into());
+            if let Some(root) = &prepared.session.isolated_worktree_root {
+                session.insert("isolatedWorktreeRoot".into(), root.clone().into());
+            }
+            if let Some(worker_id) = &prepared.session.isolated_worker_id {
+                session.insert("isolatedWorkerId".into(), worker_id.clone().into());
+            }
             Value::Object(session)
         })
     }
@@ -488,10 +499,60 @@ impl SendFlowImpl {
         let busy = self.world.is_busy(&id).await;
         // Queued work runs as the worker's own later turn (or steers into the running one): the
         // owner follows it from that turn's start and receives its result if it runs as a later turn.
+        let mut admitted_queued_task_id: Option<String> = None;
         let queued_watch = if busy {
             self.turns.observe(&id);
             let caller = Some(notify.caller_id()).filter(|c| !c.is_empty());
             let owner = Some(notify.owner_id()).filter(|c| !c.is_empty()).or_else(|| caller.clone());
+            let origin_thread = caller.clone().or_else(|| owner.clone());
+            if let (Some(prov), Some(origin)) = (self.starter.provenance(), origin_thread.as_deref()) {
+                let suffix = notify
+                    .tool_call_id
+                    .as_deref()
+                    .map(clean_str)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| mixdog_ai::registry::accounting::random_uuid().replace('-', ""));
+                let queued_task_id = format!("queued-send-{suffix}");
+                let turn_id = notify.turn_id.as_deref().map(clean_str).filter(|s| !s.is_empty());
+                let parent_task_id = notify
+                    .parent_task_id
+                    .as_deref()
+                    .map(clean_str)
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| turn_id.as_deref().and_then(|t| prov.parent_task_for_turn(origin, t)));
+                let agent_label = text(&session, "agent")
+                    .or_else(|| {
+                        let normalized = normalize_agent_name(&clean(prepared.args.get("agent")));
+                        (!normalized.is_empty()).then_some(normalized)
+                    })
+                    .or_else(|| tag.clone().filter(|t| !t.is_empty()));
+                let record = mixdog_core_api::work_provenance::LaunchProvenance {
+                    task_id: queued_task_id.clone(),
+                    kind: mixdog_core_api::work_provenance::WorkKind::AgentTask,
+                    origin_thread: origin.to_owned(),
+                    turn_id,
+                    tool_call_id: notify.tool_call_id.clone(),
+                    parent_task_id,
+                    operation: Some("queued-send".to_owned()),
+                    label: agent_label,
+                    worker_session_id: Some(id.clone()),
+                    worker_turn_id: None,
+                    queued_id: None,
+                    owns_worker_session: false,
+                    promoted: false,
+                    has_survivors: false,
+                    host_pid: std::process::id(),
+                    runtime_id: prov.runtime_id().to_owned(),
+                    state: mixdog_core_api::work_provenance::WorkState::Admitted,
+                    admitted_at_ms: std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX)),
+                    settled_at_ms: None,
+                    completion_qid: None,
+                };
+                prov.admit(record).await.map_err(|error| error.to_string())?;
+                admitted_queued_task_id = Some(queued_task_id);
+            }
             let agent = text(&session, "agent").unwrap_or_else(|| normalize_agent_name(&clean(prepared.args.get("agent"))));
             let tag_str = tag.as_deref().unwrap_or_default();
             Some(self.turns.watch_queued(
@@ -504,6 +565,7 @@ impl SendFlowImpl {
                     identity: send_identity(&session, &id, tag_str),
                     canonical: self.world.canonical_surface(),
                     agent,
+                    queued_task_id: admitted_queued_task_id.clone(),
                 },
             ))
         } else {
@@ -526,6 +588,11 @@ impl SendFlowImpl {
             && busy
             && let Some(queued) = self.world.enqueue_turn(&session, &prompt, &attachments, context).await?
         {
+            if let (Some(prov), Some(qt), Some(qid)) =
+                (self.starter.provenance(), admitted_queued_task_id.as_deref(), queued.get("queuedId").and_then(Value::as_str))
+            {
+                prov.set_queued_id(qt, qid).await;
+            }
             if let Some(watch) = queued_watch {
                 watch.commit();
             }
@@ -541,7 +608,11 @@ impl SendFlowImpl {
             }
         }
         drop(queued_watch);
-        let job = self.start_send_job(prepared, &session, tag, notify, options.reused, options.resumed, None, TurnKind::Send, None)?;
+        if let (Some(prov), Some(qt)) = (self.starter.provenance(), admitted_queued_task_id.as_deref()) {
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
+            prov.mark_settled(qt, mixdog_core_api::work_provenance::WorkState::Cancelled, now).await;
+        }
+        let job = self.start_send_job(prepared, &session, tag, notify, options.reused, options.resumed, None, TurnKind::Send, None).await?;
         let mut card = self.views.card(job.task_id(), &Scope::default(), false).await.ok_or_else(|| "agent job did not start".to_owned())?;
         card.view.reused = options.reused || card.view.reused;
         card.view.resumed = options.resumed || card.view.resumed;
@@ -551,7 +622,7 @@ impl SendFlowImpl {
     /// The background send job that runs one turn of `kind` on the worker `prepared` names; `held` lives as long as the job's
     /// work, or until the job ends without it.
     #[allow(clippy::too_many_arguments, reason = "One job start, its pieces as both dispatches have them")]
-    fn start_send_job(
+    async fn start_send_job(
         self: &Arc<Self>,
         prepared: &Prepared,
         session: &Value,
@@ -565,12 +636,14 @@ impl SendFlowImpl {
     ) -> Result<Arc<JobHandle>, String> {
         let meta = send_job_meta(session, &prepared.session_id, tag, reused, resumed, continues_task_id);
         let (flow, prepared) = (self.clone(), prepared.clone());
-        self.starter.start_job("send", meta, send_start_context(notify), move |job, owner_context| async move {
-            let _held = held;
-            let plan = TurnPlan { kind, ..flow.turn_plan(&prepared).await };
-            let value: WorkerResult = flow.runner.run(plan, Some(owner_context), Some(job)).await?;
-            Ok(Some(value))
-        })
+        self.starter
+            .start_job_admitted("send", meta, send_start_context(notify), move |job, owner_context| async move {
+                let _held = held;
+                let plan = TurnPlan { kind, ..flow.turn_plan(&prepared).await };
+                let value: WorkerResult = flow.runner.run(plan, Some(owner_context), Some(job)).await?;
+                Ok(Some(value))
+            })
+            .await
     }
 
     /// What `runSend` runs: a follow-up turn on the existing worker.
@@ -594,6 +667,7 @@ impl SendFlowImpl {
             cwd: text(&session, "cwd").unwrap_or_else(|| self.default_cwd.clone()),
             skill_selection: None,
             canonical: self.world.canonical_surface(),
+            isolated: text(&session, "isolatedWorktreeRoot").is_some() || text(&session, "isolatedWorkerId").is_some(),
         }
     }
 
@@ -624,7 +698,7 @@ impl SendFlowImpl {
         let session = self.settle_route(&prepared, session).await?;
         let tag = self.registry.tag_for_session(&prepared.session_id).await;
         let continues_task_id = self.starter.board().latest_failed_for_session(&prepared.session_id);
-        self.start_send_job(&prepared, &session, tag, &notify, false, false, continues_task_id, TurnKind::Wake, Some(handoff)).map(drop)
+        self.start_send_job(&prepared, &session, tag, &notify, false, false, continues_task_id, TurnKind::Wake, Some(handoff)).await.map(drop)
     }
 }
 
@@ -661,7 +735,7 @@ mod auto_effort_match_tests {
         assert!(!route_field_matches("effortAuto", &explicit_true, &absent, &off));
         assert!(route_field_matches("effortAuto", &explicit_false, &absent, &off));
         assert!(route_field_matches("effortAuto", &explicit_false, &legacy_true, &off), "legacy autoEffort: true resolves to false when switch is off");
-        assert!(route_field_matches("effortAuto", &explicit_true, &absent, &on));
+        assert!(route_field_matches("effortAuto", &explicit_true, &absent, &on), "absent effortAuto follows switch when switch is on");
         assert!(route_field_matches("effortAuto", &explicit_true, &legacy_true, &on), "legacy autoEffort: true resolves to true when switch is on");
         assert!(!route_field_matches("effortAuto", &explicit_false, &absent, &on));
     }

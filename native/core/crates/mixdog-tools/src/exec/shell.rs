@@ -20,6 +20,7 @@ use mixdog_core_api::domain::process::ProcessExit;
 use mixdog_core_api::domain::process::ProcessManager;
 use mixdog_core_api::domain::process::ProcessOwner;
 use mixdog_core_api::domain::process::SpawnRequest;
+use mixdog_core_api::domain::tool::ProgressSink;
 use mixdog_core_api::domain::tool::Tool;
 use mixdog_core_api::domain::tool::ToolContext;
 use mixdog_core_api::domain::tool::ToolError;
@@ -724,10 +725,27 @@ async fn completed(
     };
     // The shell is gone but the runner saw live processes in its tree: they become a tracked task
     // so the caller leaves with a task_id that reads, completes on its own and cancels the set.
-    let survivor_warning = runtime.track_survivors(job).map_or_else(String::new, |(tracked, survivors)| {
-        let heading = if survivors.reachable { SURVIVING_DESCENDANTS_WARNING } else { SURVIVING_DESCENDANTS_UNREACHABLE_WARNING };
-        format!("{heading}\n{}", tracked.render(true, None))
-    });
+    let survivor_warning = match runtime.track_survivors(job) {
+        Some((tracked, survivors)) => {
+            let mut fenced = false;
+            if let Some(prov) = runtime.provenance()
+                && let Some(survivor_prov) = tracked.provenance()
+            {
+                fenced = matches!(prov.admit(survivor_prov).await, Err(mixdog_core_api::work_provenance::AdmitError::Fenced { .. }));
+            }
+            runtime.watch_survivors(&tracked);
+            if fenced {
+                runtime.cancel_fenced_survivors(&tracked).await;
+            }
+            if fenced {
+                String::new()
+            } else {
+                let heading = if survivors.reachable { SURVIVING_DESCENDANTS_WARNING } else { SURVIVING_DESCENDANTS_UNREACHABLE_WARNING };
+                format!("{heading}\n{}", tracked.render(true, None))
+            }
+        }
+        None => String::new(),
+    };
     let warning_block = [survivor_warning.as_str(), rewrite_note].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n");
     let exit = job.exit();
     let mut output = match compaction {
@@ -1329,14 +1347,14 @@ async fn cancel_foreground(runtime: &Arc<ExecRuntime>, ctx: &ToolContext, job: &
     // A kill of a process that just exited is not an error.
     let _ = ctx.processes.kill(&job.handle);
     if mixdog_rt::time::timeout(runtime.kill_verify(), job.settled()).await.is_ok() {
-        runtime.release(&job.id);
+        runtime.release(job);
         return;
     }
     runtime.hold_unconfirmed(job);
     let (runtime, job) = (runtime.clone(), job.clone());
     mixdog_rt::spawn("shell-unconfirmed-exit", mixdog_rt::TaskClass::Work, async move {
         job.settled().await;
-        runtime.release(&job.id);
+        runtime.release(&job);
     });
 }
 /// The command a call runs, as the guards, policy, rewrites and hoisting leave it.
@@ -1490,6 +1508,56 @@ fn feed_script(
     failure
 }
 
+fn admit_error_outcome(error: mixdog_core_api::work_provenance::AdmitError) -> ToolError {
+    match error {
+        mixdog_core_api::work_provenance::AdmitError::Fenced { .. } => failed(ToolErrorCode::Cancelled, tool_failure("command cancelled")),
+        mixdog_core_api::work_provenance::AdmitError::PersistenceFailed { reason } => {
+            failed(ToolErrorCode::Unavailable { capability: "shell".into(), reason: reason.clone() }, tool_failure(&reason))
+        }
+    }
+}
+
+fn shell_provenance_label(command: &str) -> Option<String> {
+    let first = command.lines().map(str::trim).find(|line| !line.is_empty())?;
+    Some(first.to_owned())
+}
+
+fn build_shell_provenance(
+    prov_store: Option<&dyn mixdog_core_api::work_provenance::WorkProvenance>,
+    ctx: &ToolContext,
+    task_id: &str,
+    operation: &str,
+    command: &str,
+    promoted: bool,
+    state: mixdog_core_api::work_provenance::WorkState,
+    admitted_at_ms: u64,
+) -> mixdog_core_api::work_provenance::LaunchProvenance {
+    let parent_task_id =
+        ctx.options.parent_task_id.clone().or_else(|| prov_store.and_then(|p| p.parent_task_for_turn(ctx.thread_id.as_str(), ctx.turn_id.as_str())));
+    mixdog_core_api::work_provenance::LaunchProvenance {
+        task_id: task_id.to_owned(),
+        kind: mixdog_core_api::work_provenance::WorkKind::ShellJob,
+        origin_thread: ctx.thread_id.as_str().to_owned(),
+        turn_id: Some(ctx.turn_id.as_str().to_owned()),
+        tool_call_id: Some(ctx.call_id.as_str().to_owned()),
+        parent_task_id,
+        operation: Some(operation.to_owned()),
+        label: shell_provenance_label(command),
+        worker_session_id: None,
+        worker_turn_id: None,
+        queued_id: None,
+        owns_worker_session: false,
+        promoted,
+        has_survivors: false,
+        host_pid: std::process::id(),
+        runtime_id: prov_store.map(|p| p.runtime_id().to_owned()).unwrap_or_default(),
+        state,
+        admitted_at_ms,
+        settled_at_ms: None,
+        completion_qid: None,
+    }
+}
+
 impl ShellTool {
     #[allow(clippy::result_large_err, reason = "Preserve the canonical structured ToolError and ToolOutcome contract without per-error boxing.")]
     pub(super) async fn run(&self, ctx: &ToolContext, args: JsonValue, posix: bool, env: &(dyn Fn(&str) -> Option<String> + Sync)) -> ToolOutcome {
@@ -1501,6 +1569,13 @@ impl ShellTool {
         let background_enabled = self.background_enabled;
         let PreparedCommand { command, analysis_command, rewrite_note, guard_note, hoist_path, hard_cap, cwd, shell_program } =
             self.prepare_command(ctx, &args, posix).await?;
+
+        if ctx.cancel.is_cancelled() {
+            if let Some(path) = hoist_path {
+                runtime.remove_unused(path).await;
+            }
+            return Err(failed(ToolErrorCode::Cancelled, tool_failure("command cancelled")));
+        }
         let (time_limit, background_limit) = run_limits_ms(&args, hard_cap, env);
         let hold = hold_ms(&args, time_limit, background_enabled, env);
         let at_hold_end = hold_end(args.background == Some(true), time_limit, hold, env);
@@ -1519,6 +1594,14 @@ impl ShellTool {
             _ => runtime.config.skill_launcher_dir.clone(),
         };
         let task_id = format!("task-{}", ctx.call_id);
+        if let Some(prov) = runtime.provenance()
+            && let Err(error) = prov.check_admission(ctx.thread_id.as_str(), Some(ctx.turn_id.as_str()), ctx.options.parent_task_id.as_deref())
+        {
+            if let Some(path) = hoist_path {
+                runtime.remove_unused(path).await;
+            }
+            return Err(admit_error_outcome(error));
+        }
 
         let admission = runtime.admission();
         let lease = match acquire_shell_slot(&admission, ctx.thread_id.as_str(), &ctx.cancel, slot_wait, slot_answer_by).await {
@@ -1550,6 +1633,27 @@ impl ShellTool {
                         ),
                     ));
                 }
+                let queued_prov = if let Some(prov) = runtime.provenance() {
+                    let rec = build_shell_provenance(
+                        Some(prov.as_ref()),
+                        ctx,
+                        &task_id,
+                        "shell-queued",
+                        &command,
+                        false,
+                        mixdog_core_api::work_provenance::WorkState::Admitted,
+                        runtime.now_ms(),
+                    );
+                    if let Err(error) = prov.admit(rec.clone()).await {
+                        if let Some(path) = hoist_path {
+                            runtime.remove_unused(path).await;
+                        }
+                        return Err(admit_error_outcome(error));
+                    }
+                    Some(rec)
+                } else {
+                    None
+                };
                 let (job, queued_cancel, logs) = runtime.start_queued(
                     task_id.clone(),
                     command.clone(),
@@ -1559,6 +1663,9 @@ impl ShellTool {
                     ctx.review.clone(),
                     ctx.options.notify.clone(),
                 );
+                if let Some(queued_prov) = queued_prov {
+                    job.set_provenance(queued_prov);
+                }
                 drop(mixdog_rt::spawn(
                     "shell-queued",
                     mixdog_rt::TaskClass::Work,
@@ -1637,6 +1744,44 @@ impl ShellTool {
         };
         let hand_off = super::standby::hand_off_prelude(&request.env, &request.cwd.as_path().to_string_lossy());
         let start_limit = Some(spawn_limit(time_limit, background_limit, ctx.options.answer_by));
+        let prov_store = runtime.provenance();
+        let pre_admitted_prov = if let Some(prov) = prov_store.as_deref() {
+            if args.background == Some(true) {
+                let rec = build_shell_provenance(
+                    Some(prov),
+                    ctx,
+                    &task_id,
+                    "shell-bg",
+                    &command,
+                    false,
+                    mixdog_core_api::work_provenance::WorkState::Admitted,
+                    runtime.now_ms(),
+                );
+                if let Err(error) = prov.admit(rec.clone()).await {
+                    for path in hoist_path.iter().chain(tee_path.iter()) {
+                        runtime.remove_unused(path.clone()).await;
+                    }
+                    return Err(admit_error_outcome(error));
+                }
+                Some(rec)
+            } else {
+                let parent_task_id = ctx
+                    .options
+                    .parent_task_id
+                    .as_deref()
+                    .map(str::to_owned)
+                    .or_else(|| prov.parent_task_for_turn(ctx.thread_id.as_str(), ctx.turn_id.as_str()));
+                if let Err(error) = prov.check_admission(ctx.thread_id.as_str(), Some(ctx.turn_id.as_str()), parent_task_id.as_deref()) {
+                    for path in hoist_path.iter().chain(tee_path.iter()) {
+                        runtime.remove_unused(path.clone()).await;
+                    }
+                    return Err(admit_error_outcome(error));
+                }
+                None
+            }
+        } else {
+            None
+        };
         let started = runtime
             .start(
                 &ctx.processes,
@@ -1653,8 +1798,29 @@ impl ShellTool {
             )
             .await;
         let job = match started {
-            Ok(job) => job,
+            Ok(job) => {
+                if let Some(shell_prov) = pre_admitted_prov {
+                    job.set_provenance(shell_prov);
+                } else if let Some(prov) = prov_store.as_deref() {
+                    job.set_provenance(build_shell_provenance(
+                        Some(prov),
+                        ctx,
+                        &job.id,
+                        "shell",
+                        &command,
+                        false,
+                        mixdog_core_api::work_provenance::WorkState::Admitted,
+                        job.started_ms,
+                    ));
+                }
+                job
+            }
             Err(error) => {
+                if args.background == Some(true)
+                    && let Some(prov) = runtime.provenance()
+                {
+                    prov.mark_settled(&format!("task-{}", ctx.call_id), mixdog_core_api::work_provenance::WorkState::Failed, runtime.now_ms()).await;
+                }
                 for path in hoist_path.iter().chain(tee_path.iter()) {
                     runtime.remove_unused(path.clone()).await;
                 }
@@ -1673,6 +1839,7 @@ impl ShellTool {
         };
         let mut write_failed = std::pin::pin!(write_failed);
         ctx.progress.progress(ToolProgress::ProcessStarted(job.handle.clone()));
+        let _live_tail = start_live_tail(&job, ctx.progress.clone());
         // The hoisted file goes when the command has settled (a promoted or killed tree may still
         // be running from it until then).
         if let Some(path) = hoist_path {
@@ -1708,7 +1875,7 @@ impl ShellTool {
                 error = &mut write_failed => {
                     let _ = mixdog_rt::time::timeout(runtime.kill_verify(), job.settled()).await;
                     drop(lease);
-                    runtime.release(&job.id);
+                    runtime.release(&job);
                     if ended_by_run_limit(&job) {
                         return completed(runtime, ctx, &job, &command, &analysis_command, tee_path.as_deref(), &rewrite_note, time_limit).await;
                     }
@@ -1719,7 +1886,7 @@ impl ShellTool {
                 }
                 () = job.settled() => {
                     drop(lease);
-                    runtime.release(&job.id);
+                    runtime.release(&job);
                     return completed(runtime, ctx, &job, &command, &analysis_command, tee_path.as_deref(), &rewrite_note, time_limit).await;
                 }
                 // Ahead of the two promotions below: a cancelled call that is also due for the background is killed, never left
@@ -1745,7 +1912,7 @@ impl ShellTool {
                 error = &mut write_failed => {
                     let _ = mixdog_rt::time::timeout(runtime.kill_verify(), job.settled()).await;
                     drop(lease);
-                    runtime.release(&job.id);
+                    runtime.release(&job);
                     if !ended_by_run_limit(&job) {
                         if let Some(tee) = tee_path.clone() {
                             runtime.remove_when_settled(&job, tee).await;
@@ -1755,7 +1922,7 @@ impl ShellTool {
                 }
                 () = job.settled() => {
                     drop(lease);
-                    runtime.release(&job.id);
+                    runtime.release(&job);
                 }
                 () = ctx.cancel.cancelled() => {
                     cancel_foreground(runtime, ctx, &job).await;
@@ -1765,6 +1932,27 @@ impl ShellTool {
             return completed(runtime, ctx, &job, &command, &analysis_command, tee_path.as_deref(), &rewrite_note, time_limit).await;
         }
         let promoted = runtime.now_ms();
+        if let Some(prov) = runtime.provenance() {
+            let mut promoted_prov = job.provenance().unwrap_or_else(|| {
+                build_shell_provenance(
+                    Some(prov.as_ref()),
+                    ctx,
+                    &job.id,
+                    "shell",
+                    &command,
+                    true,
+                    mixdog_core_api::work_provenance::WorkState::Running,
+                    promoted,
+                )
+            });
+            promoted_prov.promoted = true;
+            promoted_prov.state = mixdog_core_api::work_provenance::WorkState::Running;
+            if prov.admit_or_promote_shell(promoted_prov).await.is_err() {
+                cancel_foreground(runtime, ctx, &job).await;
+                drop(lease);
+                return completed(runtime, ctx, &job, &command, &analysis_command, tee_path.as_deref(), &rewrite_note, time_limit).await;
+            }
+        }
         if job.detach(promoted) {
             // Promoting to the background releases the foreground shell slot immediately so running
             // background jobs never count toward the concurrency limit.
@@ -1785,8 +1973,54 @@ impl ShellTool {
             backgrounded(&job, &command, &guard_note, &background_message(reason, runtime.now_ms().saturating_sub(job.started_ms)))
         } else {
             drop(lease);
-            runtime.release(&job.id);
+            runtime.release(&job);
             completed(runtime, ctx, &job, &command, &analysis_command, tee_path.as_deref(), &rewrite_note, time_limit).await
         }
     }
+}
+
+struct LiveTailGuard(CancellationToken);
+
+impl Drop for LiveTailGuard {
+    fn drop(&mut self) {
+        self.0.cancel();
+    }
+}
+
+fn start_live_tail(job: &Arc<Job>, progress: Arc<dyn ProgressSink>) -> LiveTailGuard {
+    const LIVE_TAIL_LINES: usize = 5;
+    const LIVE_TAIL_BYTES: usize = 4000;
+    const LIVE_TAIL_THROTTLE: Duration = Duration::from_millis(super::jobs::VIEWER_OUTPUT_PACE_MS);
+
+    let stop = CancellationToken::new();
+    let cancel = stop.clone();
+    let job = job.clone();
+    mixdog_rt::spawn("shell-live-tail", mixdog_rt::TaskClass::Work, async move {
+        let mut updates = job.output_updates();
+        let mut last = String::new();
+        loop {
+            let tail = job.viewer_tail_lines(LIVE_TAIL_LINES, LIVE_TAIL_BYTES);
+            if !tail.is_empty() && tail != last {
+                last = tail;
+                progress.progress(ToolProgress::Output(last.as_bytes().to_vec()));
+                tokio::select! {
+                    biased;
+                    () = cancel.cancelled() => return,
+                    () = job.settled() => return,
+                    () = mixdog_rt::time::sleep(LIVE_TAIL_THROTTLE) => continue,
+                }
+            }
+            tokio::select! {
+                biased;
+                () = cancel.cancelled() => return,
+                () = job.settled() => return,
+                res = updates.changed() => {
+                    if res.is_err() {
+                        return;
+                    }
+                }
+            }
+        }
+    });
+    LiveTailGuard(stop)
 }

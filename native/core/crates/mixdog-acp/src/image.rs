@@ -841,12 +841,15 @@ impl AgentImageGen {
                 }
             }
             TurnEnd::Interrupted => Err(AcpImageError::cancelled("canceled").with_usage(usage)),
-            TurnEnd::CompactNeeded { .. } => Err(AcpImageError::failed("Antigravity image generation unexpectedly requested compaction.").with_usage(usage)),
+            TurnEnd::CompactNeeded { .. } | TurnEnd::CompactionWithdrawn { .. } => {
+                Err(AcpImageError::failed("Antigravity image generation unexpectedly requested compaction.").with_usage(usage))
+            }
+            TurnEnd::ContextOverflow { message, .. } => Err(AcpImageError::failed(message).with_usage(usage)),
             TurnEnd::Refused { message } => {
                 self.agents.refused(preset, &message).await;
                 Err(AcpImageError::refusal(message).with_usage(usage))
             }
-            TurnEnd::Failed { message, code, reported } => {
+            TurnEnd::Failed { message, code, reported, .. } => {
                 if code == Some(AUTH_REQUIRED) {
                     self.agents.signed_out(preset, message.clone()).await;
                     return Err(AcpImageError::sign_in(format!("{} is signed out. Sign in to it in Settings → Providers.", preset.label)).with_usage(usage));
@@ -1234,13 +1237,13 @@ async fn run_image_turn(
         () = session.gone().cancelled() => {
             let fault = session.closed();
             guard.teardown().await;
-            return ImageTurnOutcome::empty(TurnEnd::Failed { message: fault.to_string(), code: fault_code(&fault), reported: false }, None);
+            return ImageTurnOutcome::empty(TurnEnd::Failed { message: fault.to_string(), code: fault_code(&fault), reported: false, notice: None }, None);
         }
         sent = session.prompt(prompt_blocks) => match sent {
             Ok(id) => id,
             Err(fault) => {
                 guard.teardown().await;
-                return ImageTurnOutcome::empty(TurnEnd::Failed { message: fault.to_string(), code: fault_code(&fault), reported: false }, None);
+                return ImageTurnOutcome::empty(TurnEnd::Failed { message: fault.to_string(), code: fault_code(&fault), reported: false, notice: None }, None);
             }
         },
     };
@@ -1262,14 +1265,14 @@ async fn run_image_turn(
                 }
                 () = session.gone().cancelled() => {
                     let fault = session.closed();
-                    break Err(TurnEnd::Failed { message: fault.to_string(), code: fault_code(&fault), reported: false });
+                    break Err(TurnEnd::Failed { message: fault.to_string(), code: fault_code(&fault), reported: false, notice: None });
                 }
                 item = stream.recv() => item,
             }
         };
         let Some(incoming) = next else {
             let fault = session.closed();
-            break Err(TurnEnd::Failed { message: fault.to_string(), code: fault_code(&fault), reported: false });
+            break Err(TurnEnd::Failed { message: fault.to_string(), code: fault_code(&fault), reported: false, notice: None });
         };
 
         match incoming {
@@ -1287,19 +1290,19 @@ async fn run_image_turn(
                 if session.gone().is_cancelled() {
                     guard.state_mut().queue.push_front(Incoming::Request { id, method, params });
                     let fault = session.closed();
-                    break Err(TurnEnd::Failed { message: fault.to_string(), code: fault_code(&fault), reported: false });
+                    break Err(TurnEnd::Failed { message: fault.to_string(), code: fault_code(&fault), reported: false, notice: None });
                 }
                 // Granted or refused, the answer goes in behind what was written to the agent before it, cancelled where
                 // it still waits there when the run is stopped; an input that takes nothing any more fails the image.
                 if !session.answer_permission(id, answer, cancel) {
                     let fault = session.closed();
-                    break Err(TurnEnd::Failed { message: fault.to_string(), code: fault_code(&fault), reported: false });
+                    break Err(TurnEnd::Failed { message: fault.to_string(), code: fault_code(&fault), reported: false, notice: None });
                 }
             }
             Incoming::Request { id, method, .. } => {
                 if !session.answer(id, Err(not_offered(&method))) {
                     let fault = session.closed();
-                    break Err(TurnEnd::Failed { message: fault.to_string(), code: fault_code(&fault), reported: false });
+                    break Err(TurnEnd::Failed { message: fault.to_string(), code: fault_code(&fault), reported: false, notice: None });
                 }
             }
             Incoming::Tool(ask) => {
@@ -1638,7 +1641,7 @@ fn classify_reported_failure(quirks: &Quirks, message: String, data: Option<Stri
         return TurnEnd::Refused { message: full };
     }
     let code = if signed_out { Some(AUTH_REQUIRED) } else { code };
-    TurnEnd::Failed { message: full, code, reported: true }
+    TurnEnd::Failed { message: full, code, reported: true, notice: None }
 }
 
 fn is_capacity_failure(message: &str, code: Option<i64>) -> bool {

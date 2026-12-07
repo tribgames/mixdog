@@ -175,8 +175,9 @@ async fn lifecycle(data: &std::path::Path, id: &str) -> Option<mixdog_rt::ChainG
 pub trait AgentEvidence: Send + Sync {
     /// The agent's home thread holds the creation greeting (`homeThreadEvidence(..).greeted`).
     async fn home_greeted(&self, agent_id: &str) -> bool;
-    /// The user wrote in the agent's home thread (`homeThreadEvidence(..).chatted`).
-    async fn home_chatted(&self, agent_id: &str) -> bool;
+    /// The user wrote in the agent's home thread (`homeThreadEvidence(..).chatted`); an error
+    /// when the thread cannot be read.
+    async fn home_chatted(&self, agent_id: &str) -> Result<bool, String>;
     /// The provider and model the agent's home thread runs on (`threadRoute`), when it names both.
     async fn home_thread_route(&self, _agent_id: &str) -> Option<Value> {
         None
@@ -299,6 +300,7 @@ impl AgentDefinitions {
         put("route", own.clone().or_else(|| self.main()).unwrap_or(Value::Null));
         put("routeConfigured", json!(own.is_some()));
         put("kind", json!(definition.kind));
+        put("noFileEdits", json!(definition.no_file_edits));
         put("disabled", json!(self.routes.is_disabled(&id)));
         put("avatar", facts.avatar);
         put("persona", json!(facts.persona));
@@ -313,7 +315,7 @@ impl AgentDefinitions {
 
     /// `saveAgentDefinition(payload, options)`: creates or edits one agent. The payload takes
     /// `id`, `name`, `description`, `body`, `kind` (only when creating: `bot` or `agent`),
-    /// `persona`, `avatar`, `connectors`, `expectedRevision` and `route`.
+    /// `persona`, `avatar`, `connectors`, `noFileEdits`, `expectedRevision` and `route`.
     pub async fn save_with(&self, payload: &Map<String, Value>, options: SaveOptions) -> Result<Value, AgentsError> {
         let writes = self.writes()?;
         if !mixdog_core_config::workflow::ids::truthy(payload.get("body"))
@@ -582,7 +584,7 @@ impl AgentDefinitions {
                 facts.routes.insert(id.clone(), route);
             }
         }
-        facts.mixy_chatted = evidence.home_chatted(MIXY_AGENT_ID).await;
+        facts.mixy_chatted = evidence.home_chatted(MIXY_AGENT_ID).await.unwrap_or(false);
         facts.mixy_thread_route = evidence.home_thread_route(MIXY_AGENT_ID).await;
         facts.lead_route = self.main();
         Ok(facts)
@@ -793,28 +795,66 @@ impl AgentDefinitions {
         Ok(self.mixy_route().await?.or_else(|| self.main()).unwrap_or(Value::Null))
     }
 
+    pub(crate) async fn lead_manifest(&self) -> Result<(Option<bool>, String, Value), AgentsError> {
+        self.job(|folders, lane| {
+            let manifest = files::manifest_of(&folders.identity_dir(lane));
+            let legacy = files::manifest_of(&folders.data.join("agents").join(MIXY_AGENT_ID));
+            let created = manifest.get("created").and_then(Value::as_bool).or_else(|| legacy.get("created").and_then(Value::as_bool));
+            (
+                created,
+                mixdog_core_config::workflow::ids::one_line(manifest.get("name")),
+                manifest.get("avatar").and_then(avatar::normalize_agent_avatar).unwrap_or(Value::Null),
+            )
+        })
+        .await
+    }
+
+    /// Mixy's stored `created` flag from her manifest alone, without reading home chat or route.
+    pub async fn lead_created(&self) -> Result<Option<bool>, AgentsError> {
+        Ok(self.lead_manifest().await?.0)
+    }
+
+    /// Mixy's stored name from her manifest alone, without reading home chat or route.
+    pub async fn lead_name(&self) -> Result<String, AgentsError> {
+        Ok(self.lead_manifest().await?.1)
+    }
+
     /// `getLeadStatus`.
     pub async fn lead_status(&self) -> Result<LeadStatus, AgentsError> {
-        let (created, name, avatar) = self
-            .job(|folders, lane| {
-                let manifest = files::manifest_of(&folders.identity_dir(lane));
-                let legacy = files::manifest_of(&folders.data.join("agents").join(MIXY_AGENT_ID));
-                let created = manifest.get("created").and_then(Value::as_bool).or_else(|| legacy.get("created").and_then(Value::as_bool));
-                (
-                    created,
-                    mixdog_core_config::workflow::ids::one_line(manifest.get("name")),
-                    manifest.get("avatar").and_then(avatar::normalize_agent_avatar).unwrap_or(Value::Null),
-                )
-            })
-            .await?;
-        Ok(LeadStatus { created, name, avatar, home_chatted: self.evidence.home_chatted(MIXY_AGENT_ID).await, route: self.mixy_route().await? })
+        let (created, name, avatar) = self.lead_manifest().await?;
+        let home_chatted = if created == Some(false) || !mixdog_js::js_trim(&name).is_empty() {
+            false
+        } else {
+            self.evidence.home_chatted(MIXY_AGENT_ID).await.unwrap_or(false)
+        };
+        Ok(LeadStatus { created, name, avatar, home_chatted, route: self.mixy_route().await? })
+    }
+
+    /// Whether Mixy exists and whether a user chat in her home thread was needed and found.
+    /// `created: false` and a saved name decide alone; then her home chat, then her routines.
+    /// Unknown only when what could be read does not prove her.
+    pub(crate) async fn resolve_mixy_exists(&self, created: Option<bool>, name: &str) -> Result<(bool, bool), AgentsError> {
+        if created == Some(false) {
+            return Ok((false, false));
+        }
+        if !mixdog_js::js_trim(name).is_empty() {
+            return Ok((true, false));
+        }
+        match self.evidence.home_chatted(MIXY_AGENT_ID).await {
+            Ok(true) => Ok((true, true)),
+            Ok(false) => Ok((self.evidence.mixy_owns_routines().await.map_err(AgentsError::Evidence)?, false)),
+            Err(chat_error) => match self.evidence.mixy_owns_routines().await {
+                Ok(true) => Ok((true, false)),
+                Ok(false) | Err(_) => Err(AgentsError::Evidence(chat_error)),
+            },
+        }
     }
 
     /// Whether Mixy exists (`mixyExists`, the one rule): `created: false` is no; a name or a
-    /// message the user wrote in her thread is yes; otherwise a routine she owns.
+    /// routine she owns or a message the user wrote in her thread is yes.
     pub async fn mixy_exists(&self) -> Result<bool, AgentsError> {
-        let status = self.lead_status().await?;
-        self.mixy_exists_of(status.created, &status.name, status.home_chatted).await
+        let (created, name, _) = self.lead_manifest().await?;
+        Ok(self.resolve_mixy_exists(created, &name).await?.0)
     }
 
     /// [`Self::mixy_exists`] over a status already read (`created`, `name`, `homeChatted`).
@@ -871,9 +911,9 @@ impl AgentCatalog for AgentDefinitions {
         self.mixy_home_route().await.unwrap_or(Value::Null)
     }
 
-    /// Whether Mixy exists; an unreadable status answers no.
-    async fn mixy_created(&self) -> bool {
-        self.mixy_exists().await.unwrap_or(false)
+    /// Whether Mixy exists; an unreadable status returns a port error instead of `false`.
+    async fn mixy_created(&self) -> Result<bool, RoomError> {
+        self.mixy_exists().await.map_err(port)
     }
 
     async fn presence(&self, agent_ids: &[String]) -> Result<HashMap<String, Presence>, RoomError> {

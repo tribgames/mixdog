@@ -88,12 +88,116 @@ impl Abort {
     }
 }
 
+/// One tool call spawned by a turn that has not yet returned.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InFlightTool {
+    pub call_id: String,
+    pub tool_name: String,
+}
+
+/// Tracks every spawned tool call of one turn until its task actually ends (even after the batch
+/// detaches cancelled calls so an ordinary Stop returns immediately).
+#[derive(Clone, Default)]
+pub struct InFlightTools {
+    inner: Arc<InFlightToolsInner>,
+}
+
+#[derive(Default)]
+struct InFlightToolsInner {
+    state: Mutex<InFlightToolsState>,
+    notify: tokio::sync::Notify,
+    parents: Vec<InFlightTools>,
+}
+
+#[derive(Default)]
+struct InFlightToolsState {
+    next_id: u64,
+    active: Vec<(u64, InFlightTool)>,
+}
+
+/// Guard held by a spawned tool call task; drops when the call ends and wakes [`InFlightTools::settled`].
+pub struct InFlightToolGuard {
+    inner: Arc<InFlightToolsInner>,
+    token: u64,
+    _parents: Vec<InFlightToolGuard>,
+}
+
+impl Drop for InFlightToolGuard {
+    fn drop(&mut self) {
+        let empty = {
+            let mut state = self.inner.state.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(pos) = state.active.iter().position(|(id, _)| *id == self.token) {
+                state.active.swap_remove(pos);
+            }
+            state.active.is_empty()
+        };
+        if empty {
+            self.inner.notify.notify_waiters();
+        }
+    }
+}
+
+impl InFlightTools {
+    /// Creates a tracker whose active tool calls also mirror into `parents`.
+    pub fn with_parents(parents: impl IntoIterator<Item = InFlightTools>) -> Self {
+        let parents: Vec<InFlightTools> = parents.into_iter().collect();
+        if parents.is_empty() {
+            return Self::default();
+        }
+        Self { inner: Arc::new(InFlightToolsInner { state: Mutex::default(), notify: tokio::sync::Notify::new(), parents }) }
+    }
+
+    /// Registers one in-flight tool call until the returned guard is dropped.
+    pub fn track(&self, call_id: impl Into<String>, tool_name: impl Into<String>) -> InFlightToolGuard {
+        let call_id = call_id.into();
+        let tool_name = tool_name.into();
+        let parents: Vec<InFlightToolGuard> = self.inner.parents.iter().map(|parent| parent.track(call_id.clone(), tool_name.clone())).collect();
+        let mut state = self.inner.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let token = state.next_id;
+        state.next_id = state.next_id.wrapping_add(1);
+        state.active.push((token, InFlightTool { call_id, tool_name }));
+        InFlightToolGuard { inner: Arc::clone(&self.inner), token, _parents: parents }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.inner.state.lock().unwrap_or_else(PoisonError::into_inner).active.is_empty()
+    }
+
+    /// Snapshot of currently in-flight tool calls, deduplicated by `call_id`.
+    pub fn active(&self) -> Vec<InFlightTool> {
+        let state = self.inner.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut seen = std::collections::HashSet::new();
+        let mut out = Vec::new();
+        for (_, tool) in &state.active {
+            if seen.insert(tool.call_id.as_str()) {
+                out.push(tool.clone());
+            }
+        }
+        out
+    }
+
+    /// Resolves once every tracked tool call has ended. Cancel-safe.
+    pub async fn settled(&self) {
+        loop {
+            let notified = self.inner.notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if self.is_empty() {
+                return;
+            }
+            notified.await;
+        }
+    }
+}
+
 #[derive(Clone, Default)]
 pub struct Cancel {
     token: CancellationToken,
     reason: Arc<Mutex<Option<String>>>,
     /// The close reason of the first abort.
     close: Arc<Mutex<Option<AbortReason>>>,
+    /// Spawned tool calls of the turn sharing this signal that have not yet finished.
+    tools: InFlightTools,
     /// A linked signal's hold on the relay from its sources ([`Cancel::linked`]): the relay ends once every handle of the
     /// signal is gone, so a token taken from it ([`Cancel::token`]) hears its sources only while one is held.
     _relay: Option<Arc<DropGuard>>,
@@ -107,7 +211,22 @@ impl Cancel {
     /// A run's own token as a signal. It carries no reason of its own, so a wait it ends reads
     /// as a bare `abort()` ([`ABORTED`]).
     pub fn from_token(token: &CancellationToken) -> Self {
-        Self { token: token.clone(), reason: Arc::default(), close: Arc::default(), _relay: None }
+        Self::from_token_with_parent_tools(token, std::iter::empty())
+    }
+
+    /// Like [`Self::from_token`], mirroring every tool call tracked on this signal into `parents`.
+    pub fn from_token_with_parent_tools(token: &CancellationToken, parents: impl IntoIterator<Item = InFlightTools>) -> Self {
+        Self { token: token.clone(), reason: Arc::default(), close: Arc::default(), tools: InFlightTools::with_parents(parents), _relay: None }
+    }
+
+    /// Tracker of spawned tool calls belonging to the turn that owns this signal.
+    pub fn in_flight_tools(&self) -> &InFlightTools {
+        &self.tools
+    }
+
+    /// Registers one spawned tool call on this turn's tracker until the guard drops.
+    pub fn track_tool_call(&self, call_id: impl Into<String>, tool_name: impl Into<String>) -> InFlightToolGuard {
+        self.tools.track(call_id, tool_name)
     }
 
     /// `controller.abort(reason)` of a source that is not a session close (an agent job's cancel, the watchdog,
@@ -160,7 +279,13 @@ impl Cancel {
     /// `composeAgentDispatchAbortSignal`: aborts with the reason of the first source to abort
     /// (the first already-aborted one in declaration order). Needs a running runtime.
     pub fn linked(sources: &[Cancel]) -> Self {
-        let linked = Self::new();
+        let linked = Self {
+            token: CancellationToken::new(),
+            reason: Arc::default(),
+            close: Arc::default(),
+            tools: InFlightTools::with_parents(sources.iter().map(|s| s.in_flight_tools().clone())),
+            _relay: None,
+        };
         if let Some(done) = sources.iter().find(|s| s.is_aborted()) {
             linked.abort_with(&Abort::of_signal(done));
             return linked;

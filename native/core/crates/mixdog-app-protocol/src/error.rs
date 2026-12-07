@@ -25,6 +25,10 @@ pub const OVERLOADED: i64 = -32001;
 
 pub use mixdog_protocol::DomainErrorDetail;
 pub use mixdog_protocol::DrainReason;
+pub use mixdog_protocol::LocalRuntimeUpdateErrorCode;
+pub use mixdog_protocol::TurnReviewErrorCode;
+pub use mixdog_protocol::UndoErrorCode;
+pub use mixdog_protocol::UndoIneligibleCode;
 
 /// `{"reason": …, …typed fields}`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

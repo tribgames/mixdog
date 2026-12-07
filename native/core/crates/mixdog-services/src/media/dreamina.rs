@@ -322,7 +322,7 @@ fn first_output(error: &str, stderr: &str, stdout: &str) -> String {
 }
 
 pub(super) fn format_install_error(code: i32, error: &str, stderr: &str, stdout: &str) -> String {
-    bound_message(format!("The Dreamina update did not finish (exit {code}): {}", first_output(error, stderr, stdout)))
+    bound_message(format!("The Dreamina CLI installer did not finish (exit {code}): {}", first_output(error, stderr, stdout)))
 }
 
 #[async_trait]
@@ -1748,8 +1748,8 @@ impl Dreamina {
         view
     }
 
-    /// `{ connected?, creditLimit?, update?, signOut? }`: connects (signing in first when the CLI holds no
-    /// sign-in), disconnects, sets the most credits one generation may spend, installs the known CLI
+    /// `{ connected?, creditLimit?, update?, signOut? }`: connects (installing the CLI first when the computer has
+    /// none, and signing in when the CLI holds no sign-in), disconnects, sets the most credits one generation may spend, installs the known CLI
     /// update when one was announced, or signs the CLI out, which ends the connection; signing out and
     /// connecting together signs another account in. Answers the new status.
     pub async fn set(self: &Arc<Self>, input: &Value) -> Result<Value, String> {
@@ -1778,7 +1778,14 @@ impl Dreamina {
 
     async fn connect(self: &Arc<Self>) -> Result<(), String> {
         if !self.cli.installed().await {
-            return Err(NOT_INSTALLED.to_owned());
+            // A computer without the CLI gets the global edition's from its official installer; Jimeng's is the
+            // user's own install, which an update then keeps.
+            let (terminal, command) = UPDATE_COMMANDS[0];
+            self.cli.install(terminal, command).await?;
+            self.forget_models();
+            if !self.cli.installed().await {
+                return Err(NOT_INSTALLED.to_owned());
+            }
         }
         let auth = self.call(&["auth", "status"]).await;
         if !auth.ok() {

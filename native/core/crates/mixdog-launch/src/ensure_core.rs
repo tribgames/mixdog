@@ -406,6 +406,65 @@ mod tests {
         let error = wait_for_core(&host, Duration::from_millis(60), FAST).await.unwrap_err();
         assert_eq!(error.to_string(), "core is not ready: the core is draining");
     }
+    #[tokio::test]
+    async fn attaching_to_another_cores_winner_leaves_a_losing_contender_capture_unready_and_droppable() {
+        struct ContenderHost {
+            reads: Mutex<Vec<Option<CoreView>>>,
+            captures: tempfile::TempDir,
+            launched: Mutex<Option<SpawnCapture>>,
+            pid: u32,
+        }
+        impl CoreHost for ContenderHost {
+            fn read_discovery(&self) -> Result<Option<CoreView>, DiscoveryError> {
+                let mut reads = self.reads.lock().unwrap();
+                Ok(if reads.len() > 1 { reads.remove(0) } else { reads[0].clone() })
+            }
+            fn runs(&self, _pid: u32) -> bool {
+                true
+            }
+            fn launch(&self) -> Result<SpawnCapture, EnsureError> {
+                let mut options = CaptureOptions::new("core");
+                options.dir = Some(self.captures.path().to_path_buf());
+                options.prune = false;
+                let capture = SpawnCapture::begin(options);
+                capture.track(Some(self.pid), true, None);
+                *self.launched.lock().unwrap() = Some(capture.clone());
+                Ok(capture)
+            }
+        }
+
+        // Contender pid 10 loses the claim to winner pid 20, which serves before pid 10 exits.
+        let loser = ContenderHost {
+            reads: Mutex::new(vec![None, Some(view(20, "serving", true, None))]),
+            captures: tempfile::tempdir().unwrap(),
+            launched: Mutex::new(None),
+            pid: 10,
+        };
+        let found = wait_for_core(&loser, Duration::from_secs(5), FAST).await.unwrap();
+        assert_eq!(found.discovery.pid, 20);
+        let capture = loser.launched.lock().unwrap().clone().expect("contender launched");
+        assert!(!capture.snapshot().ready, "loser capture must not be marked ready by another pid");
+        let record_path = capture.record_path().expect("sidecar path");
+        let capture_path = capture.capture_path().expect("stderr path");
+        assert!(record_path.exists());
+        capture.note_exit(Some(0), None);
+        assert!(!record_path.exists() && !capture_path.exists(), "clean loser exit must drop its capture");
+
+        // When our own child pid 30 is the winner, its capture is marked ready and kept on clean exit.
+        let winner = ContenderHost {
+            reads: Mutex::new(vec![None, Some(view(30, "serving", true, None))]),
+            captures: tempfile::tempdir().unwrap(),
+            launched: Mutex::new(None),
+            pid: 30,
+        };
+        let found = wait_for_core(&winner, Duration::from_secs(5), FAST).await.unwrap();
+        assert_eq!(found.discovery.pid, 30);
+        let capture = winner.launched.lock().unwrap().clone().expect("winner launched");
+        assert!(capture.snapshot().ready, "winner capture must be marked ready");
+        let record_path = capture.record_path().expect("sidecar path");
+        capture.note_exit(Some(0), None);
+        assert!(record_path.exists(), "a served core keeps its capture on exit");
+    }
 }
 
 impl std::error::Error for EnsureError {}
@@ -491,7 +550,9 @@ pub async fn wait_for_core(host: &dyn CoreHost, ready_timeout: Duration, poll: D
             last = None;
         }
         if let Some(view) = last.as_ref().filter(|view| view.discovery.core.state == "serving" && view.discovery.core.rpc.is_some()) {
-            if let Some(capture) = &capture {
+            if let Some(capture) = &capture
+                && capture.snapshot().pid == Some(view.discovery.pid)
+            {
                 capture.note_ready();
             }
             return Ok(view.clone());

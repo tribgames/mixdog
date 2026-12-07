@@ -21,8 +21,8 @@ impl AgentEvidence for Facts {
     async fn home_greeted(&self, _: &str) -> bool {
         false
     }
-    async fn home_chatted(&self, _: &str) -> bool {
-        self.chatted
+    async fn home_chatted(&self, _: &str) -> Result<bool, String> {
+        Ok(self.chatted)
     }
     async fn mixy_owns_routines(&self) -> Result<bool, String> {
         self.owns.clone()

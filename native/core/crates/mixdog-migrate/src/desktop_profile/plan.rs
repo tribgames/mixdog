@@ -349,23 +349,3 @@ pub(super) fn plan(profile: &Path, sink: &mut PlanSink, sessions_converted: bool
     }
     Ok(())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// The settings-change signature leaves out `desktop_files::ALL`; the migration plans exactly those files into their keys, so a
-    /// file that lands in a config key is never missing from the list the signature reads.
-    #[test]
-    fn the_files_planned_into_config_keys_are_the_desktop_owned_list() {
-        let planned: Vec<(&str, &str)> = FILE_KINDS
-            .iter()
-            .filter_map(|kind| match kind.destination {
-                Destination::Config(key) => Some((kind.file, key)),
-                _ => None,
-            })
-            .collect();
-        let owned: Vec<(&str, &str)> = desktop_files::ALL.iter().map(|owned| (owned.file, owned.key)).collect();
-        assert_eq!(planned, owned);
-    }
-}

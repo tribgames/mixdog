@@ -157,9 +157,10 @@ struct SlowOwner {
 }
 #[async_trait]
 impl TaskNotifier for SlowOwner {
-    async fn finished(&self, _owner: &ThreadId, _surface: &str, _task_id: &str, _status: &str, _notification: String) {
+    async fn finished(&self, _owner: &ThreadId, _surface: &str, _task_id: &str, _status: &str, _notification: String) -> bool {
         self.arrived.notify_one();
         self.take.notified().await;
+        true
     }
 }
 
@@ -188,8 +189,9 @@ async fn a_pruned_job_is_still_held_for_its_owner_while_its_completion_is_on_its
 struct Owner(Mutex<Vec<String>>);
 #[async_trait]
 impl TaskNotifier for Owner {
-    async fn finished(&self, _owner: &ThreadId, _surface: &str, _task_id: &str, _status: &str, notification: String) {
+    async fn finished(&self, _owner: &ThreadId, _surface: &str, _task_id: &str, _status: &str, notification: String) -> bool {
         lock(&self.0).push(notification);
+        true
     }
 }
 
@@ -590,7 +592,11 @@ async fn spawned(scenario: Value, host: Value, args: Value, respawned: bool) -> 
     backend();
     let rig = rig(&scenario, Some(&host));
     let context = lead();
-    let job = rig.spawn.start_deferred_spawn_job(&args, "/work", &context, &context, SpawnOptions { respawned }).await.expect("the job starts");
+    let job = rig
+        .spawn
+        .start_deferred_spawn_job(&args, "/work", &context, &context, SpawnOptions { respawned, ..SpawnOptions::default() })
+        .await
+        .expect("the job starts");
     settle().await;
     settle().await;
     let row = rig.shared.board.get(job.task_id(), &Scope::default()).unwrap();
@@ -1644,6 +1650,7 @@ async fn queued_followup_running_as_its_own_later_turn_notifies_owner() {
             identity: identity.clone(),
             canonical: true,
             agent: "worker".into(),
+            queued_task_id: None,
         },
     );
     watch.commit();
@@ -1689,6 +1696,7 @@ async fn queued_followup_running_as_its_own_later_turn_notifies_owner() {
             identity,
             canonical: true,
             agent: "worker".into(),
+            queued_task_id: None,
         },
     );
     watch2.commit();

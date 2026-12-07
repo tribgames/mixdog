@@ -177,7 +177,8 @@ pub fn apply_max_tokens(dialect: &ChatDialect, request: &ModelRequest, body: &mu
     if dialect.output_limit == OutputLimit::MaxTokens
         && let Some(n) = request.options.max_output_tokens_override.filter(|n| *n > 0).or_else(|| request.options.model_max_output_tokens.filter(|n| *n > 0))
     {
-        body.insert("max_tokens".into(), n.into());
+        let limit = request.options.max_output_tokens_at_most.filter(|b| *b > 0).map_or(n, |bound| n.min(bound));
+        body.insert("max_tokens".into(), limit.into());
     }
 }
 
@@ -188,7 +189,10 @@ fn apply_completion_limit(dialect: &ChatDialect, request: &ModelRequest, info: O
         OutputLimit::MaxCompletionTokens { default, cap } => {
             let wanted = requested.unwrap_or(default).min(cap);
             let ceiling = info.and_then(|i| i.output_tokens).or(request.options.model_max_output_tokens).filter(|n| *n > 0);
-            let limit = ceiling.map_or(wanted, |c| wanted.min(c));
+            let mut limit = ceiling.map_or(wanted, |c| wanted.min(c));
+            if let Some(bound) = request.options.max_output_tokens_at_most.filter(|b| *b > 0) {
+                limit = limit.min(bound);
+            }
             body.insert("max_completion_tokens".into(), limit.into());
         }
     }

@@ -177,6 +177,10 @@ fn agent_stop(reason: &str) -> mixdog_core_api::domain::provider::StopReason {
 
 #[async_trait]
 impl SummaryHost for ProcessSummaryHost {
+    fn session_id(&self) -> Option<&str> {
+        self.attributed.then(|| self.thread.as_str())
+    }
+
     fn session(&self) -> SessionRoute {
         self.session.clone()
     }

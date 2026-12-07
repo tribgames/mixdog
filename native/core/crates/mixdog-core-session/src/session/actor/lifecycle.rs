@@ -18,6 +18,11 @@ impl SessionActor {
             let _ = closed.send(Err("missing"));
             return;
         }
+        // A pending undo locks the thread against both idle and explicit deletes.
+        if self.pending_undo_blocking() {
+            let _ = closed.send(Err("undo-pending"));
+            return;
+        }
         // A favorite marked while the idle delete awaited: the header is reread here, not the one judged earlier, and as
         // accepted: a favorite whose save is still owed is the user's all the same.
         if idle && super::super::delete::sidebar_flag(&self.projected.header, "favoriteAt") {
@@ -30,6 +35,8 @@ impl SessionActor {
         if idle {
             let refusal = if self.turn_pending() {
                 Some("turn-waiting")
+            } else if self.pending_undo_blocking() {
+                Some("undo-pending")
             } else if self.turn_held() {
                 Some("busy")
             } else if self.queue_holds_work() {
@@ -72,6 +79,7 @@ impl SessionActor {
             None => self.cell.close(),
         }
         self.deleting = true;
+        self.flush_settling_retries();
         if let Some(titles) = &self.deps.titles {
             titles.session_disposed(self.id.as_str());
         }
@@ -198,7 +206,14 @@ impl SessionActor {
     /// Work that ends by itself is still under way: a delete, a turn's settle, a start, a Goal check, the run, a Project move
     /// being carried out.
     pub(super) fn finishing(&self) -> bool {
-        self.deleting || self.settling || self.starting || self.goal_checking || self.run.is_some() || self.carrying()
+        self.deleting
+            || self.settling
+            || self.quota.settling > 0
+            || !self.settling_retries.is_empty()
+            || self.starting
+            || self.goal_checking
+            || self.run.is_some()
+            || self.carrying()
     }
 
     /// Answers the closes that wait ([`Ctl::Closed`]): the session has left memory, or it stays loaded.
@@ -215,10 +230,13 @@ impl SessionActor {
         !(self.deleting
             || self.carrying()
             || self.settling
+            || self.quota.settling > 0
+            || !self.settling_retries.is_empty()
             || self.starting
             || self.goal_checking
             || self.cell.attached() != 0
             || self.run.is_some()
+            || !self.sending_steers.is_empty()
             || self.queue_holds_work()
             || !self.projected.approvals.is_empty())
     }
@@ -331,9 +349,11 @@ impl SessionActor {
             (self.goal_checking, "goal-checking"),
             (self.cell.attached() != 0, "attached"),
             (self.run.is_some(), "run"),
+            (!self.sending_steers.is_empty(), "sending-steers"),
             (self.queue_holds_work(), "queued"),
             (!self.projected.approvals.is_empty(), "approvals"),
             (self.turn_busy(), "turn-busy"),
+            (self.pending_undo_blocking(), "pending-undo"),
             (self.goal_scheduled, "goal-scheduled"),
             (self.compactions > 0, "compacting"),
             (self.compaction_held(), "compaction-held"),

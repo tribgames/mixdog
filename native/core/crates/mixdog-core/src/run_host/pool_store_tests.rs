@@ -298,3 +298,271 @@ async fn a_row_rewritten_through_the_threads_header_is_listed_as_rewritten_right
         .expect("thread/header/patch");
     assert_eq!(listed(&world).await[0]["tag"], "renamed");
 }
+
+#[tokio::test]
+async fn agent_pool_child_row_tracks_delivery_across_early_preview_and_rerun() {
+    use std::sync::atomic::AtomicI64;
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::atomic::Ordering;
+
+    use async_trait::async_trait;
+    use mixdog_agent::agent_tool::board::CancelNotice;
+    use mixdog_agent::agent_tool::board::Completion;
+    use mixdog_agent::agent_tool::board::JobBoard;
+    use mixdog_agent::agent_tool::board::JobMeta;
+    use mixdog_agent::agent_tool::board::JobOwner;
+    use mixdog_agent::agent_tool::board::NewJob;
+    use mixdog_agent::agent_tool::flow::early::EarlyNotice;
+    use mixdog_agent::agent_tool::flow::notify::NotifyContext;
+    use mixdog_agent::agent_tool::flow::reconcile::JobHandle;
+    use mixdog_agent::agent_tool::flow::result::WorkerResult;
+    use mixdog_agent::agent_tool::flow::seams::OwnerNotify;
+    use mixdog_core_agents::agents::PoolStore;
+    use mixdog_core_agents::agents::SettleFix;
+    use mixdog_tools::exec::TaskNotifier;
+    use mixdog_tools::orch::agent::TaskResult;
+
+    struct StepClock(AtomicI64);
+    impl mixdog_agent::env::Clock for StepClock {
+        fn now_ms(&self) -> i64 {
+            self.0.load(Ordering::SeqCst)
+        }
+    }
+    struct AcceptPreview;
+    impl OwnerNotify for AcceptPreview {
+        fn notify(&self, _: &str, _: &str, _: &Value) -> bool {
+            true
+        }
+    }
+    struct ControlledNotifier(tokio::sync::mpsc::UnboundedSender<(String, tokio::sync::oneshot::Sender<bool>)>);
+    #[async_trait]
+    impl TaskNotifier for ControlledNotifier {
+        async fn finished(&self, _: &ThreadId, _: &str, task_id: &str, _: &str, _: String) -> bool {
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            let _ = self.0.send((task_id.to_owned(), tx));
+            rx.await.unwrap_or(false)
+        }
+    }
+    struct SingleRowStore(std::sync::Mutex<Value>);
+    #[async_trait]
+    impl PoolStore for SingleRowStore {
+        async fn agent_index(&self) -> Option<Value> {
+            Some(json!({ "workers": [self.0.lock().unwrap().clone()] }))
+        }
+        async fn lead_index(&self) -> Option<Value> {
+            None
+        }
+        async fn headers(&self, ids: &[String]) -> Vec<Option<Map<String, Value>>> {
+            ids.iter().map(|_| None).collect()
+        }
+        async fn settle_identities(&self, fixes: &[SettleFix]) -> Vec<Value> {
+            fixes.iter().map(|fix| fix.candidate.clone()).collect()
+        }
+    }
+    struct BoardLive {
+        running: std::sync::Mutex<HashSet<String>>,
+        board: JobBoard,
+    }
+    impl PoolLive for BoardLive {
+        fn now(&self) -> f64 {
+            NOW as f64
+        }
+        fn running(&self) -> HashSet<String> {
+            self.running.lock().unwrap().clone()
+        }
+        fn awaiting_shell(&self) -> HashSet<String> {
+            HashSet::new()
+        }
+        fn live_session(&self, _: &str) -> Option<Arc<Map<String, Value>>> {
+            None
+        }
+        fn runtime_entry(&self, _: &str) -> Option<RuntimeEntry> {
+            None
+        }
+        fn ledger_tokens(&self, _: &[(String, Vec<String>)]) -> HashMap<String, String> {
+            HashMap::new()
+        }
+        fn stall_warn_ms(&self, _: Option<&str>) -> f64 {
+            90_000.0
+        }
+        fn delivered(&self, session_id: &str, task_id: Option<&str>) -> bool {
+            self.board.session_delivered(session_id, task_id)
+        }
+    }
+
+    let _tokens = mixdog_rt::testing::tokens();
+    let clock = Arc::new(StepClock(AtomicI64::new(NOW - 5_000)));
+    let changes = Arc::new(AtomicUsize::new(0));
+    let changed_notify = Arc::new(tokio::sync::Notify::new());
+    let on_change = {
+        let changes = changes.clone();
+        let changed_notify = changed_notify.clone();
+        Arc::new(move |_: &str| {
+            changes.fetch_add(1, Ordering::SeqCst);
+            changed_notify.notify_waiters();
+        })
+    };
+    let (delivery_tx, mut delivery_rx) = tokio::sync::mpsc::unbounded_channel();
+    let board = JobBoard::new(clock.clone(), Some(Arc::new(ControlledNotifier(delivery_tx))), Some(on_change));
+    let store = Arc::new(SingleRowStore(std::sync::Mutex::new(json!({
+        "sessionId": "sess_w1",
+        "tag": "w1",
+        "agent": "worker",
+        "ownerSessionId": "lead",
+        "status": "running",
+        "startedAt": NOW - 5_000,
+        "updatedAt": NOW - 1_000,
+        "taskId": "t1",
+    }))));
+    let live = Arc::new(BoardLive { running: std::sync::Mutex::new(HashSet::from(["sess_w1".to_owned()])), board: board.clone() });
+    let pool = AgentPool::new(store.clone(), live.clone());
+    let is_delivered = |rows: &[Value]| rows[0].get("delivered").and_then(Value::as_bool).unwrap_or(false);
+    let set_row = |status: &str, task_id: &str, running: bool| {
+        let mut row = store.0.lock().unwrap();
+        row["status"] = json!(status);
+        row["taskId"] = json!(task_id);
+        row["finishedAt"] = if running { Value::Null } else { json!(NOW - 1_000) };
+        let mut set = live.running.lock().unwrap();
+        set.clear();
+        if running {
+            set.insert("sess_w1".to_owned());
+        }
+    };
+    let wait_change = |before: usize| {
+        let changes = changes.clone();
+        let changed_notify = changed_notify.clone();
+        async move {
+            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                loop {
+                    let notified = changed_notify.notified();
+                    tokio::pin!(notified);
+                    notified.as_mut().enable();
+                    if changes.load(Ordering::SeqCst) > before {
+                        return;
+                    }
+                    notified.await;
+                }
+            })
+            .await
+            .expect("on_change wakes pool publisher");
+        }
+    };
+
+    board
+        .register(NewJob {
+            task_id: Some("t1".into()),
+            operation: "spawn".into(),
+            owner: JobOwner { caller_session_id: Some("lead".into()), ..JobOwner::default() },
+            meta: JobMeta { session_id: Some("sess_w1".into()), tag: Some("w1".into()), ..JobMeta::default() },
+            ..NewJob::default()
+        })
+        .unwrap();
+
+    // Header-only early preview card is not delivery.
+    let early = EarlyNotice::new(Arc::new(AcceptPreview), clock.clone());
+    let handle = JobHandle::new(board.clone(), "t1".into(), "spawn".into(), None);
+    assert!(early.notify(
+        &handle,
+        &WorkerResult { value: json!({ "content": "answer" }), error: None },
+        &NotifyContext { caller_session_id: Some("lead".into()), ..NotifyContext::default() },
+    ));
+    assert!(!is_delivered(&pool.list().await.unwrap()), "running + early preview is undelivered");
+
+    // Completing with notify queues delivery, but row stays undelivered until the notifier actually takes it.
+    board.complete("t1", Completion { notify: true, result: Some(TaskResult::Content("answer".into())), ..Completion::new("completed") });
+    set_row("completed", "t1", false);
+    let (tid, reply) = tokio::time::timeout(std::time::Duration::from_secs(5), delivery_rx.recv()).await.expect("notifier receives t1").unwrap();
+    assert_eq!(tid, "t1");
+    assert!(!is_delivered(&pool.list().await.unwrap()), "queued delivery before arrival is undelivered");
+
+    // Refused delivery clears notified and keeps the row undelivered.
+    reply.send(false).unwrap();
+    let scope = mixdog_agent::agent_tool::scope::Scope::default();
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while board.get("t1", &scope).is_some_and(|job| job.notified) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("refused delivery clears notified");
+    assert!(!is_delivered(&pool.list().await.unwrap()), "refused delivery stays undelivered");
+
+    // Retry via reconcile: still undelivered at hand-off, flips to delivered and wakes on_change on arrival.
+    board.reconcile("t1", Completion::new("completed"));
+    let (tid, reply) = tokio::time::timeout(std::time::Duration::from_secs(5), delivery_rx.recv()).await.expect("reconcile retries t1").unwrap();
+    assert_eq!(tid, "t1");
+    assert!(!is_delivered(&pool.list().await.unwrap()), "reconcile hand-off before arrival is undelivered");
+    let before_accept = changes.load(Ordering::SeqCst);
+    reply.send(true).unwrap();
+    wait_change(before_accept).await;
+    assert!(is_delivered(&pool.list().await.unwrap()), "accepted delivery is delivered");
+
+    // Re-running the same agent resets delivered to false until the new run delivers or is acknowledged.
+    clock.0.fetch_add(1_000, Ordering::SeqCst);
+    board
+        .register(NewJob {
+            task_id: Some("t2".into()),
+            operation: "send".into(),
+            owner: JobOwner { caller_session_id: Some("lead".into()), ..JobOwner::default() },
+            meta: JobMeta { session_id: Some("sess_w1".into()), tag: Some("w1".into()), ..JobMeta::default() },
+            ..NewJob::default()
+        })
+        .unwrap();
+    set_row("running", "t2", true);
+    assert!(!is_delivered(&pool.list().await.unwrap()), "re-run while running is undelivered");
+
+    board.complete("t2", Completion { notify: false, result: Some(TaskResult::Content("second".into())), ..Completion::new("completed") });
+    set_row("completed", "t2", false);
+    assert!(!is_delivered(&pool.list().await.unwrap()), "re-run finished before delivery is undelivered");
+
+    let before_ack = changes.load(Ordering::SeqCst);
+    board.acknowledge("t2");
+    assert!(changes.load(Ordering::SeqCst) > before_ack, "acknowledge wakes pool publisher");
+    assert!(is_delivered(&pool.list().await.unwrap()), "acknowledged re-run is delivered");
+
+    // Cancelled run with pending partial notice is undelivered until its notice actually arrives.
+    clock.0.fetch_add(1_000, Ordering::SeqCst);
+    board
+        .register(NewJob {
+            task_id: Some("t3".into()),
+            operation: "send".into(),
+            owner: JobOwner { caller_session_id: Some("lead".into()), ..JobOwner::default() },
+            meta: JobMeta { session_id: Some("sess_w1".into()), tag: Some("w1".into()), ..JobMeta::default() },
+            notify_on_cancel: true,
+            ..NewJob::default()
+        })
+        .unwrap();
+    board.cancel("t3", "stopped", CancelNotice::Default);
+    set_row("cancelled", "t3", false);
+    assert!(!is_delivered(&pool.list().await.unwrap()), "pending cancel is undelivered before partial notice");
+
+    board.settle_cancelled("t3", Some(TaskResult::Content("partial".into())));
+    let (tid, reply) = tokio::time::timeout(std::time::Duration::from_secs(5), delivery_rx.recv()).await.expect("cancel notice reaches notifier").unwrap();
+    assert_eq!(tid, "t3");
+    assert!(!is_delivered(&pool.list().await.unwrap()), "cancel notice hand-off before arrival is undelivered");
+    let before_cancel_accept = changes.load(Ordering::SeqCst);
+    reply.send(true).unwrap();
+    wait_change(before_cancel_accept).await;
+    assert!(is_delivered(&pool.list().await.unwrap()), "cancel notice arrival flips to delivered");
+
+    // PartialOnly cancel stays undelivered while pending, and flips delivered when resolved silent with no partial output.
+    clock.0.fetch_add(1_000, Ordering::SeqCst);
+    board
+        .register(NewJob {
+            task_id: Some("t4".into()),
+            operation: "send".into(),
+            owner: JobOwner { caller_session_id: Some("lead".into()), ..JobOwner::default() },
+            meta: JobMeta { session_id: Some("sess_w1".into()), tag: Some("w1".into()), ..JobMeta::default() },
+            notify_on_cancel: true,
+            ..NewJob::default()
+        })
+        .unwrap();
+    board.cancel("t4", "stopped", CancelNotice::PartialOnly);
+    set_row("cancelled", "t4", false);
+    assert!(!is_delivered(&pool.list().await.unwrap()), "pending partial-only cancel is undelivered");
+
+    let before_silent = changes.load(Ordering::SeqCst);
+    board.settle_cancelled("t4", None);
+    assert!(changes.load(Ordering::SeqCst) > before_silent, "silent cancel wakes pool publisher");
+    assert!(is_delivered(&pool.list().await.unwrap()), "silent cancel with no partial output is delivered");
+}

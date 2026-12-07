@@ -3,6 +3,7 @@
 use mixdog_js::js_to_lowercase;
 use mixdog_js::number_to_string;
 
+use super::terminal_status::normalize_terminal_status;
 use super::terminal_status::shell_result_status;
 use crate::tool_primitives::pluralize;
 
@@ -22,11 +23,14 @@ pub struct ShellStatusInput<'a> {
     pub result: &'a str,
 }
 
-/// `shellDisplayStatus`: `running`, `cancelled`, `failed`, `exit` (the command ran but exited non-zero) or `completed`.
+/// `shellDisplayStatus`: `running`, `outcome-unknown`, `cancelled`, `failed`, `exit` (the command ran but exited non-zero) or `completed`.
 pub fn shell_display_status(input: &ShellStatusInput) -> &'static str {
     let status = shell_result_status(input.result);
     if input.pending || matches!(status.as_str(), "running" | "pending" | "queued") {
         return "running";
+    }
+    if normalize_terminal_status(&status) == "outcome-unknown" {
+        return "outcome-unknown";
     }
     if status.starts_with("cancel") {
         return "cancelled";
@@ -63,6 +67,10 @@ pub fn shell_header(status: &str, count: f64, verifying: bool) -> String {
     if status == "running" {
         return format!("Running {object}");
     }
+    // No result survived the restart: the command was started, and whether it ran to its end is not known.
+    if status == "outcome-unknown" {
+        return format!("Started {object}");
+    }
     format!("Ran {object}")
 }
 
@@ -78,6 +86,7 @@ mod tests {
         assert_eq!(shell_header("completed", 2.0, true), "Verified 2 commands");
         assert_eq!(shell_header("running", 1.0, false), "Running 1 command");
         assert_eq!(shell_header("exit", 0.0, true), "Ran 1 command");
+        assert_eq!(shell_header("outcome-unknown", 1.0, false), "Started 1 command");
     }
 
     #[test]
@@ -85,6 +94,10 @@ mod tests {
         let status = |input: ShellStatusInput| shell_display_status(&input);
         assert_eq!(status(ShellStatusInput { pending: true, ..Default::default() }), "running");
         assert_eq!(status(ShellStatusInput { result: "status: cancelled", ..Default::default() }), "cancelled");
+        assert_eq!(
+            status(ShellStatusInput { result: "[status: outcome-unknown]\nNo result.", is_error: true, failed_count: 1.0, ..Default::default() }),
+            "outcome-unknown"
+        );
         assert_eq!(status(ShellStatusInput { result: "status: failed", ..Default::default() }), "failed");
         assert_eq!(status(ShellStatusInput { failed_count: 1.0, exit_failed_count: 1.0, ..Default::default() }), "exit");
         assert_eq!(status(ShellStatusInput { failed_count: 2.0, exit_failed_count: 1.0, ..Default::default() }), "failed");

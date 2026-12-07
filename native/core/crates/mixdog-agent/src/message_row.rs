@@ -17,7 +17,7 @@
 use std::sync::Arc;
 
 use crate::effort::EffortSnapshot;
-use crate::message::{AgentMessage, Source, StoredRow, ToolKind, ToolTiming};
+use crate::message::{AgentMessage, CompactStub, Source, StoredRow, ToolKind, ToolTiming};
 use mixdog_core_api::domain::provider::{
     BinarySource, CacheTier, Content, ContentPart, ImageSource, ProviderReplay, Role, ScopedCacheSource, StopReason, TextAttachment, ToolCall,
 };
@@ -354,6 +354,34 @@ fn typed_of(stored: &StoredRow) -> Result<AgentMessage, String> {
     typed_fields(row, held)
 }
 
+fn compact_stub_of(value: &Value) -> Option<CompactStub> {
+    let kind = value.get("kind").and_then(Value::as_str)?;
+    match kind {
+        "archived-group" => Some(CompactStub::ArchivedGroup),
+        "archived-tool-result" => Some(CompactStub::ArchivedToolResult),
+        "archived-tool-args" => {
+            let ids = value.get("callIds").and_then(Value::as_array)?.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect();
+            Some(CompactStub::ArchivedToolArgs(ids))
+        }
+        "superseded-observation" => {
+            let without_archive = value.get("withoutArchive").and_then(Value::as_str)?.to_owned();
+            Some(CompactStub::SupersededObservation { without_archive })
+        }
+        _ => None,
+    }
+}
+
+fn compact_stub_value(stub: &CompactStub) -> Value {
+    match stub {
+        CompactStub::ArchivedGroup => json!({ "kind": "archived-group" }),
+        CompactStub::ArchivedToolResult => json!({ "kind": "archived-tool-result" }),
+        CompactStub::ArchivedToolArgs(ids) => json!({ "kind": "archived-tool-args", "callIds": ids }),
+        CompactStub::SupersededObservation { without_archive } => {
+            json!({ "kind": "superseded-observation", "withoutArchive": without_archive })
+        }
+    }
+}
+
 /// The message of `row`, its content `held` when the row's own is held as that text.
 fn typed_fields(row: &Map<String, Value>, held: Option<&mixdog_protocol::SharedText>) -> Result<AgentMessage, String> {
     let text = |key: &str| row.get(key).and_then(Value::as_str);
@@ -408,6 +436,7 @@ fn typed_fields(row: &Map<String, Value>, held: Option<&mixdog_protocol::SharedT
             message.originals_missing = meta.pointer("/transcript/originalImagesMissing").and_then(Value::as_u64).map_or(0, |n| n as u32);
             message.typed = meta.get("transcript").and_then(|transcript| transcript.get(TYPED)) == Some(&Value::Bool(true));
             message.effort = meta.get("effortConfiguration").and_then(EffortSnapshot::from_value);
+            message.compact_stub = meta.get("compactStub").and_then(compact_stub_of);
         }
         _ => {}
     }
@@ -523,6 +552,9 @@ fn meta_row(m: &AgentMessage, base: Option<&Value>, was: Option<&AgentMessage>) 
     }
     if changed(&|w| w.effort == m.effort) {
         set_or_remove(&mut meta, "effortConfiguration", m.effort.as_ref().map(EffortSnapshot::to_value));
+    }
+    if changed(&|w| w.compact_stub == m.compact_stub) {
+        set_or_remove(&mut meta, "compactStub", m.compact_stub.as_ref().map(compact_stub_value));
     }
     // A bare `hook` / `skill` source with nothing else is the string form.
     if base.is_none_or(Value::is_string) && meta.len() == 1 && matches!(m.source, Some(Source::Hook | Source::Skill)) {

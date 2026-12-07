@@ -34,20 +34,16 @@ pub fn anthropic_family_model(family: &str) -> String {
 
 /// `withDefaultPresets(stored)`: the stored presets, then the shipped ones whose id none of them has.
 pub fn with_default_presets(stored: Option<&Value>) -> Vec<Value> {
-    with_default_presets_for(stored, true)
-}
-
-pub fn with_default_presets_for(stored: Option<&Value>, legacy_switch_on: bool) -> Vec<Value> {
     let mut list: Vec<Value> = stored.and_then(Value::as_array).cloned().unwrap_or_default();
     let key = |preset: &Value| first_text(preset, &["id", "name"]);
     let present: Vec<String> = list.iter().map(key).collect();
-    list.extend(default_presets_for(legacy_switch_on).into_iter().filter(|shipped| !present.contains(&key(shipped))));
+    list.extend(default_presets().into_iter().filter(|shipped| !present.contains(&key(shipped))));
     list
 }
 
-/// `DEFAULT_PRESETS`: shipped agent presets take the creation default from the legacy switch.
-pub fn default_presets_for(legacy_switch_on: bool) -> Vec<Value> {
-    let effort_auto = EffortAuto::default_for_new(legacy_switch_on).as_bool();
+/// `DEFAULT_PRESETS`: shipped agent presets start at their manual effort level.
+pub fn default_presets() -> Vec<Value> {
+    let effort_auto = EffortAuto::default_for_new().as_bool();
     let preset = |id: &str, name: &str, family: &str, effort: Option<&str>| {
         let mut preset = json!({
             "id": id,

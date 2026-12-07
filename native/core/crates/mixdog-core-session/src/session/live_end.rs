@@ -324,6 +324,7 @@ pub(crate) fn live_end_row(
     status: &str,
     final_assistant: Option<&str>,
     record: &Map<String, Value>,
+    changes: Option<&mixdog_protocol::TurnEndChanges>,
     id: &str,
 ) -> Map<String, Value> {
     let mut row = Map::new();
@@ -332,7 +333,7 @@ pub(crate) fn live_end_row(
     if let Some(checkpoint) = facts.text("checkpointId") {
         row.insert("checkpointId".into(), json!(checkpoint));
     }
-    row.insert("elapsedMs".into(), json!((facts.now - facts.started()).max(0)));
+    row.insert("elapsedMs".into(), json!(facts.elapsed_ms()));
     row.insert("status".into(), json!(status));
     if let Some(reply) = final_assistant {
         row.insert("finalAssistantId".into(), json!(reply));
@@ -363,6 +364,11 @@ pub(crate) fn live_end_row(
         if let Some(value) = record.get(key) {
             row.insert(key.into(), value.clone());
         }
+    }
+    if let Some(changes) = changes.filter(|changes| !changes.files.is_empty())
+        && let Ok(value) = serde_json::to_value(changes)
+    {
+        row.insert("changes".into(), value);
     }
     row
 }
@@ -514,6 +520,20 @@ mod tests {
         assert_eq!((counts.final_output_tokens(), counts.thinking_ms), (2, 30));
         counts.usage(5);
         assert_eq!(counts.final_output_tokens(), 5);
+    }
+
+    #[test]
+    fn live_end_row_counts_elapsed_from_turn_start_not_message_send_time() {
+        use super::super::failure_record::Route;
+        let raw = json!({ "attemptId": "a1", "at": 1_000, "completionVerb": "Thought", "messageId": "m1" });
+        let facts = Facts { raw: &raw, started_at: 151_000, now: 154_000, attempt_id: "fresh".into(), route: Route { provider: "p", model: "m" } };
+        let row = live_end_row(&LiveCounts::default(), &facts, &Map::new(), "done", Some("reply-1"), &Map::new(), None, "end-1");
+        assert_eq!(row.get("elapsedMs"), Some(&json!(3_000)));
+        assert_eq!(row.get("at"), Some(&json!(154_000)));
+
+        let clamped = Facts { raw: &raw, started_at: 155_000, now: 154_000, attempt_id: "fresh".into(), route: Route { provider: "p", model: "m" } };
+        let row = live_end_row(&LiveCounts::default(), &clamped, &Map::new(), "done", Some("reply-1"), &Map::new(), None, "end-2");
+        assert_eq!(row.get("elapsedMs"), Some(&json!(0)));
     }
 }
 

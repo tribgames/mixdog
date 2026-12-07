@@ -304,46 +304,51 @@ async fn a_start_stopped_before_it_lands_tells_its_row_with_its_turn_then_the_en
     assert_eq!(snapshot(&handle, "stop"), (true, false), "the stopped turn's row stays, the session idle after its end");
 }
 
-/// A drained prompt whose start is refused (the write of its row and start fails): the dequeue the start would have carried
-/// shows on its own, nothing of the start is told, and the session goes on: a later turn starts and lands.
+/// A drained prompt whose start is refused (the write of its atomic dequeue + row + start unit fails): the entire
+/// unit rolls back so the dequeue is not persisted, the prompt stays durably queued, nothing of the start is told,
+/// and the session goes on without losing the prompt.
 #[tokio::test(start_paused = true)]
-async fn a_drained_prompt_whose_start_is_refused_leaves_the_queue_on_its_own() {
+async fn a_drained_prompt_whose_start_is_refused_stays_queued_and_runs_later() {
+    use mixdog_store::schema::record::{QueueAction, Record};
     let rig = Rig::new();
     let (_directory, handle, hold) = drain_ready(&rig).await;
-    let second = |record: &mixdog_store::schema::record::Record| {
-        matches!(record, mixdog_store::schema::record::Record::Item(item)
+    let second = |record: &Record| {
+        matches!(record, Record::Item(item)
             if matches!(&item.body, mixdog_store::schema::blob::Slot::Inline(body) if body["content"] == "second"))
     };
     *crate::session::testing::lock(&rig.store.fail_when) = Some((Box::new(second), false));
     hold.send_replace(StartHold::Open);
     eventually_on!(&[&handle.cell.stepped], || (settled(&handle)
-        && crate::session::testing::lock(&rig.store.fail_when).is_none()
-        && !queued_in_snapshot(&handle, "second"))
+        && !handle.cell.busy.load(SeqCst)
+        && crate::session::testing::lock(&rig.store.fail_when).is_none())
     .then_some(()))
     .await;
     caught_up(&handle).await;
     assert!(!told_row(&rig, &handle, "second"), "the refused start's row is never told");
     assert_eq!(snapshot(&handle, "second"), (false, false));
     assert_eq!(rig.feeds.frames(handle.id.as_str()).iter().filter(|(_, method, _)| method == "turn/started").count(), 1, "only the first turn started");
+    assert!(queued_in_snapshot(&handle, "second"), "the refused start rolls back its dequeue so the prompt stays queued");
     assert!(
-        !queues(
-            &rig.feeds.frames(handle.id.as_str()).iter().rev().find(|(_, method, _)| method == "thread/queue/changed").expect("the dequeue is told").2["queued"],
-            "second"
-        ),
-        "the client's queue let the prompt go"
+        !rig.store.records(&handle.id).iter().any(|(_, r)| matches!(r, Record::Queue(q) if q.action == QueueAction::Dequeue)),
+        "no dequeue record landed on disk when the start unit failed"
     );
 
     assert_eq!(turn(&handle, "third", "op-3").await["kind"], "started", "a later turn starts");
-    eventually_on!(&[&handle.cell.stepped], || (settled(&handle) && completed(&rig, &handle).len() == 2).then_some(())).await;
+    eventually_on!(&[&handle.cell.stepped], || (settled(&handle) && completed(&rig, &handle).len() == 3).then_some(())).await;
+    assert!(!queued_in_snapshot(&handle, "second"), "second drained and ran after third completed");
+    assert_eq!(snapshot(&handle, "second"), (true, false));
     assert_eq!(snapshot(&handle, "third"), (true, false));
+    assert_eq!(idle_with_row(&rig, &handle, "second"), Vec::<String>::new());
     assert_eq!(idle_with_row(&rig, &handle, "third"), Vec::<String>::new());
+    assert_eq!(in_neither(&rig, &handle, "second"), Vec::<String>::new());
 }
 
-/// A drained prompt whose start is deferred behind the idle auto-clear's compaction: the dequeue shows on its own while the
-/// compaction runs (whatever it writes meanwhile is not held behind it), and the turn starts once the compaction ended, its row
-/// with its running turn.
+/// A drained prompt whose start is deferred behind the idle auto-clear's compaction: it stays durably queued while
+/// the compaction runs (so a crash during compaction never loses it, and compaction writes are not blocked behind it),
+/// and its dequeue, input row, and turn start land atomically once the compaction ends.
 #[tokio::test(start_paused = true)]
-async fn a_drained_prompt_deferred_behind_the_idle_clear_leaves_the_queue_on_its_own() {
+async fn a_drained_prompt_deferred_behind_the_idle_clear_stays_queued_until_start() {
+    use mixdog_store::schema::record::{QueueAction, Record};
     let rig = Rig::new();
     let (_directory, handle, hold) = drain_ready(&rig).await;
     // Armed only now: with a zero window the first turn's own start would be cleared too, and that compaction, held and
@@ -359,17 +364,24 @@ async fn a_drained_prompt_deferred_behind_the_idle_clear_leaves_the_queue_on_its
         crate::session::testing::lock(&rig.compaction.calls).iter().any(|call| call.starts_with("compact auto_clear")).then_some(())
     })
     .await;
-    eventually_on!(&[&handle.cell.stepped], || (handle.cell.unacked.load(SeqCst) == 0 && !queued_in_snapshot(&handle, "second")).then_some(())).await;
+    eventually_on!(&[&handle.cell.stepped], || (handle.cell.unacked.load(SeqCst) == 0).then_some(())).await;
     caught_up(&handle).await;
     assert!(idle(&handle), "the turn waits for the compaction");
     assert!(!told_row(&rig, &handle, "second"));
-    assert_eq!(snapshot(&handle, "second"), (false, false), "the dequeue showed on its own; nothing of the turn yet");
+    assert_eq!(snapshot(&handle, "second"), (false, false), "nothing of the turn yet while compacting");
+    assert!(queued_in_snapshot(&handle, "second"), "the prompt stays queued during compaction so a crash cannot lose it");
+    assert!(
+        !rig.store.records(&handle.id).iter().any(|(_, r)| matches!(r, Record::Queue(q) if q.action == QueueAction::Dequeue)),
+        "no dequeue record lands on disk before the turn starts"
+    );
 
     *crate::session::testing::lock(&rig.compaction.hold) = None;
     compaction.notify_one();
     eventually_on!(&[&handle.cell.stepped], || (settled(&handle) && completed(&rig, &handle).len() == 2).then_some(())).await;
+    assert!(!queued_in_snapshot(&handle, "second"));
     assert_eq!(snapshot(&handle, "second"), (true, false));
     assert_eq!(idle_with_row(&rig, &handle, "second"), Vec::<String>::new());
+    assert_eq!(in_neither(&rig, &handle, "second"), Vec::<String>::new());
 }
 
 #[tokio::test(start_paused = true)]
@@ -396,13 +408,161 @@ async fn controls_during_a_drained_starts_read_are_handled_and_shown_in_order() 
     eventually_on!(&[&handle.cell.stepped], || (settled(&handle) && completed(&rig, &handle).len() == 3).then_some(())).await;
     let row = nth(&rig, &handle, 0, |method, params| method.starts_with("item/") && is_row(params, "second"));
     let start = nth(&rig, &handle, 1, |method, _| method == "turn/started");
-    let queued_third = nth(&rig, &handle, 0, |method, params| method == "thread/queue/changed" && queues(&params["queued"], "third"));
+    let queued_third =
+        nth(&rig, &handle, 0, |method, params| method == "thread/queue/changed" && queues(&params["queued"], "second") && queues(&params["queued"], "third"));
     let dequeued =
-        nth(&rig, &handle, 0, |method, params| method == "thread/queue/changed" && !queues(&params["queued"], "second") && !queues(&params["queued"], "third"));
-    assert!(dequeued < queued_third && queued_third < row && row < start, "dequeue {dequeued}, the new prompt {queued_third}, row {row}, start {start}");
+        nth(&rig, &handle, 0, |method, params| method == "thread/queue/changed" && !queues(&params["queued"], "second") && queues(&params["queued"], "third"));
+    assert!(queued_third < dequeued && dequeued < row && row < start, "the new prompt {queued_third}, dequeue {dequeued}, row {row}, start {start}");
     let feed = rig.feeds.frames(handle.id.as_str());
     assert!(feed[dequeued..start].iter().all(|(_, method, _)| method != "thread/frame"), "one publication: {:?}", &feed[dequeued..=start]);
     assert_eq!(in_neither(&rig, &handle, "second"), Vec::<String>::new());
     assert_eq!(idle_with_row(&rig, &handle, "second"), Vec::<String>::new());
     assert_eq!(snapshot(&handle, "third"), (true, false), "the new prompt ran next");
+}
+
+/// Regression test closing the queued-start loss window:
+/// (1) A crash while a drained prompt is reading facts (before its start unit commits) leaves it durably queued on disk,
+///     and recovery runs it once without loss.
+/// (2) On a healthy drain, `Queue(Dequeue)`, `Item(user)`, and `Run(Started)` commit in one single atomic store batch.
+/// (3) A crash immediately after that batch commits recovers the started turn once and never re-runs the prompt from the queue.
+#[tokio::test(start_paused = true)]
+async fn a_drained_prompt_commits_dequeue_and_start_atomically_and_recovers_without_loss_or_duplicate() {
+    use mixdog_core_api::call::CallContext;
+    use mixdog_store::schema::blob::Slot;
+    use mixdog_store::schema::record::{QueueAction, Record, RunPhase};
+
+    // Case 1: Crash before the drained prompt's start commits -> still queued on disk, runs once on recovery.
+    {
+        let rig = Rig::new();
+        let (directory, handle, hold) = drain_ready(&rig).await;
+        let io = hold_full(LaneKind::InteractiveIo);
+        hold.send_replace(StartHold::Open);
+        io.met_by_a_submit().await;
+        caught_up(&handle).await;
+
+        let on_disk = rig.store.records(&handle.id);
+        assert!(
+            !on_disk.iter().any(|(_, r)| matches!(r, Record::Queue(q) if q.action == QueueAction::Dequeue)),
+            "dequeue must not be persisted before the turn's start commits"
+        );
+        let thread_id = handle.id.clone();
+        drop(io);
+        drop(directory);
+
+        let replay = Rig::new();
+        let ran: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
+        let ran_seen = ran.clone();
+        replay.set_script(Arc::new(move |run| {
+            let ran_seen = ran_seen.clone();
+            Box::pin(async move {
+                run.port.input_durable().await.expect("input durable");
+                crate::session::testing::lock(&ran_seen).push(prompt_of(&run.input));
+                RunOutcome::Completed(Default::default())
+            })
+        }));
+        for (_, record) in on_disk {
+            replay.store.append_record(&thread_id, record);
+        }
+        let restarted = SessionDirectory::new(replay.deps());
+        let reopened = restarted.open_handle(&thread_id, &CallContext::internal("test")).await.expect("reopen");
+        eventually_on!(&[&reopened.cell.stepped], || reopened.recovered().then_some(())).await;
+        assert!(queued_in_snapshot(&reopened, "second"), "prompt survived the crash in the queue");
+        assert_eq!(snapshot(&reopened, "second"), (false, false));
+
+        reopened.cell.deliver(crate::session::control::Ctl::Resumed);
+        eventually_on!(&[&reopened.cell.stepped], || (settled(&reopened) && !queued_in_snapshot(&reopened, "second")).then_some(())).await;
+        assert_eq!(*crate::session::testing::lock(&ran), vec!["second".to_owned()], "recovered prompt runs exactly once");
+        assert_eq!(snapshot(&reopened, "second"), (true, false));
+        restarted.shutdown().await;
+    }
+
+    // Case 2 & 3: Dequeue + user item + Run(Started) land in one single store batch; crash after commit causes no duplicate run.
+    {
+        let rig = Rig::new();
+        let gate1 = Arc::new(tokio::sync::Notify::new());
+        let gate2 = Arc::new(tokio::sync::Notify::new());
+        let started_prompts: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
+        let (g1, g2, sp) = (gate1.clone(), gate2.clone(), started_prompts.clone());
+        rig.set_script(Arc::new(move |run| {
+            let (g1, g2, sp) = (g1.clone(), g2.clone(), sp.clone());
+            Box::pin(async move {
+                if run.port.input_durable().await.is_err() {
+                    return RunOutcome::Interrupted;
+                }
+                let text = prompt_of(&run.input);
+                crate::session::testing::lock(&sp).push(text.clone());
+                match text.as_str() {
+                    "first" => g1.notified().await,
+                    "second" => g2.notified().await,
+                    _ => {}
+                }
+                RunOutcome::Completed(Default::default())
+            })
+        }));
+        let (hold, start_hold) = tokio::sync::watch::channel(StartHold::Open);
+        let mut deps = rig.deps_parts(rig.store.clone());
+        deps.start_hold = start_hold;
+        let directory = SessionDirectory::new(Arc::new(deps));
+        let handle = start_thread(&directory).await;
+        assert_eq!(turn(&handle, "first", "op-1").await["kind"], "started");
+        assert_eq!(turn(&handle, "second", "op-2").await["kind"], "queued");
+        hold.send_replace(StartHold::Held);
+        gate1.notify_one();
+        eventually_on!(&[&handle.cell.stepped], || (settled(&handle) && completed(&rig, &handle).len() == 1).then_some(())).await;
+
+        let batches_before = rig.store.batches_of(&handle.id).len();
+        let records_before = rig.store.records(&handle.id).len();
+        hold.send_replace(StartHold::Open);
+        eventually_on!(&[&handle.cell.stepped], || (crate::session::testing::lock(&started_prompts).len() == 2).then_some(())).await;
+
+        let new_batches = rig.store.batches_of(&handle.id)[batches_before..].to_vec();
+        let new_records = rig.store.records(&handle.id)[records_before..].to_vec();
+        let mut offset = 0;
+        let mut start_batch = None;
+        for len in &new_batches {
+            let slice = &new_records[offset..offset + *len];
+            offset += *len;
+            if slice.iter().any(|(_, r)| matches!(r, Record::Run(run) if run.phase == RunPhase::Started)) {
+                start_batch = Some(slice);
+                break;
+            }
+        }
+        let batch = start_batch.expect("start batch committed");
+        let has_dequeue = batch.iter().any(|(_, r)| matches!(r, Record::Queue(q) if q.action == QueueAction::Dequeue));
+        let has_item = batch.iter().any(|(_, r)| matches!(r, Record::Item(item) if matches!(&item.body, Slot::Inline(body) if body["content"] == "second")));
+        let has_started = batch.iter().any(|(_, r)| matches!(r, Record::Run(run) if run.phase == RunPhase::Started));
+        assert!(has_dequeue && has_item && has_started, "dequeue, user row, and Run(Started) must commit in one atomic batch: {batch:?}");
+
+        // Crash while `second`'s turn is in flight: reopen on a snapshot of the log.
+        let on_disk = rig.store.records(&handle.id);
+        let thread_id = handle.id.clone();
+        gate2.notify_one();
+        drop(directory);
+
+        let replay = Rig::new();
+        let reopened_runs: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
+        let rr = reopened_runs.clone();
+        replay.set_script(Arc::new(move |run| {
+            let rr = rr.clone();
+            Box::pin(async move {
+                crate::session::testing::lock(&rr).push(prompt_of(&run.input));
+                RunOutcome::Completed(Default::default())
+            })
+        }));
+        for (_, record) in on_disk {
+            replay.store.append_record(&thread_id, record);
+        }
+        let restarted = SessionDirectory::new(replay.deps());
+        let reopened = restarted.open_handle(&thread_id, &CallContext::internal("test")).await.expect("reopen");
+        eventually_on!(&[&reopened.cell.stepped], || reopened.recovered().then_some(())).await;
+        assert!(reopened.cell.queue.load().is_empty(), "atomically dequeued prompt must not reappear in queue on recovery");
+        assert!(snapshot(&reopened, "second").0, "started turn's prompt row is in the transcript");
+
+        let passes = reopened.cell.drain_passes.load(SeqCst);
+        reopened.cell.deliver(crate::session::control::Ctl::Resumed);
+        eventually_on!(&[&reopened.cell.stepped], || (settled(&reopened) && reopened.cell.drain_passes.load(SeqCst) >= passes).then_some(())).await;
+        caught_up(&reopened).await;
+        assert!(crate::session::testing::lock(&reopened_runs).is_empty(), "no duplicate run of `second` after crash recovery");
+        restarted.shutdown().await;
+    }
 }

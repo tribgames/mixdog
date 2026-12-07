@@ -6,9 +6,9 @@ use std::sync::Arc;
 use std::task::Poll;
 use std::time::Duration;
 
-use mixdog_app_protocol::v2::browser_engine::HostBrowserPageDomQuietParams;
-use mixdog_app_protocol::v2::browser_engine::HostBrowserPageRenderCheckpointParams;
-use mixdog_app_protocol::v2::browser_engine::PageFacts;
+use mixdog_app_protocol_host::v2::browser_engine::HostBrowserPageDomQuietParams;
+use mixdog_app_protocol_host::v2::browser_engine::HostBrowserPageRenderCheckpointParams;
+use mixdog_app_protocol_host::v2::browser_engine::PageFacts;
 use mixdog_rt::CancelView;
 use mixdog_rt::CancellationToken;
 use mixdog_rt::time;

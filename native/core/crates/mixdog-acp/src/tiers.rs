@@ -13,9 +13,6 @@ pub struct Listed {
     pub name: String,
     /// `(effort, the agent's model id)`, lowest effort first; empty for a model the agent lists once.
     pub efforts: Vec<(String, String)>,
-    /// The effort a route that names none runs at: the tier the agent itself is on where that is one of this model's,
-    /// else the first tier the agent listed.
-    pub default_effort: Option<String>,
 }
 
 /// `model` read as `(tier, the model's own id, the model's own name)`: its id ends in `-<tier>`. The name loses a
@@ -43,18 +40,14 @@ fn grouped(models: &Models, tiers: &[String]) -> Vec<Listed> {
         // An id the agent also lists bare is that model's own, not a tier of it.
         let read = tiered(model, tiers).filter(|(_, id, _)| !models.available.iter().any(|other| other.id == *id));
         let Some((tier, id, name)) = read else {
-            rows.push(Listed { id: model.id.clone(), name: model.name.clone(), efforts: Vec::new(), default_effort: None });
+            rows.push(Listed { id: model.id.clone(), name: model.name.clone(), efforts: Vec::new() });
             continue;
         };
-        let on_it = models.current.as_deref() == Some(model.id.as_str());
         match rows.iter_mut().find(|row| row.id == id && !row.efforts.is_empty()) {
             Some(row) => {
                 row.efforts.push((tier.to_owned(), model.id.clone()));
-                if on_it {
-                    row.default_effort = Some(tier.to_owned());
-                }
             }
-            None => rows.push(Listed { id, name, efforts: vec![(tier.to_owned(), model.id.clone())], default_effort: Some(tier.to_owned()) }),
+            None => rows.push(Listed { id, name, efforts: vec![(tier.to_owned(), model.id.clone())] }),
         }
     }
     let rank = |tier: &str| tiers.iter().position(|known| known == tier);
@@ -68,7 +61,6 @@ fn grouped(models: &Models, tiers: &[String]) -> Vec<Listed> {
 fn without_lone_tier(mut row: Listed) -> Listed {
     if row.efforts.len() == 1 {
         row.efforts.clear();
-        row.default_effort = None;
     }
     row
 }
@@ -98,15 +90,38 @@ pub fn find(models: &Models, quirks: &Quirks, model: &str) -> Option<Listed> {
         .map(without_lone_tier)
 }
 
+/// The tier name embedded in `model` when `model` is one of `listed`'s tiered agent ids (e.g. `"low"` for `"gemini-4-neon-low"`).
+pub fn saved_tier<'a>(listed: &'a Listed, model: &str) -> Option<&'a str> {
+    listed.efforts.iter().find(|(_, id)| id == model).map(|(tier, _)| tier.as_str())
+}
+
 /// The agent's model id a route on `model` at `effort` runs: the listed model's tier of that effort. A route that
 /// names no effort the model has runs the tier its `model` is, where it was saved under the agent's own id of one,
-/// else the model's default. A model the agent lists once, or not at all, is asked for as named.
+/// else `provider_effort`, else the core default (`high`, clamped to the nearest tier the model offers). A model the
+/// agent lists once, or not at all, is asked for as named.
 pub fn agent_model(models: &Models, tiers: &[String], model: &str, effort: Option<&str>) -> String {
+    agent_model_for(models, tiers, model, effort, None)
+}
+
+/// Like [`agent_model`], also consulting provider-level `providers.<id>.reasoningEffort` when
+/// neither an explicit route effort nor an embedded saved tier applies.
+pub fn agent_model_for(models: &Models, tiers: &[String], model: &str, effort: Option<&str>, provider_effort: Option<&str>) -> String {
     let rows = grouped(models, tiers);
     let Some(row) = rows.iter().find(|row| row.id == model || row.efforts.iter().any(|(_, id)| id == model)) else { return model.to_owned() };
     let of = |effort: &str| row.efforts.iter().find(|(tier, _)| tier == effort).map(|(_, id)| id.clone());
-    let saved_tier = || row.efforts.iter().any(|(_, id)| id == model).then(|| model.to_owned());
-    effort.and_then(of).or_else(saved_tier).or_else(|| row.default_effort.as_deref().and_then(of)).unwrap_or_else(|| model.to_owned())
+    let offered: Vec<&str> = row.efforts.iter().map(|(tier, _)| tier.as_str()).collect();
+    let explicit = effort.and_then(|level| of(level).map(|_| level));
+    let meta = serde_json::json!({ "id": row.id, "reasoningLevels": offered });
+    let resolved = mixdog_ai::effort::resolve_route_effort(&mixdog_ai::effort::EffortResolveInput {
+        provider: "acp",
+        model,
+        route_effort: explicit,
+        saved_tier: saved_tier(row, model),
+        provider_effort,
+        model_meta: Some(&meta),
+        ..mixdog_ai::effort::EffortResolveInput::default()
+    });
+    resolved.as_deref().and_then(of).unwrap_or_else(|| model.to_owned())
 }
 
 #[cfg(test)]
@@ -151,22 +166,18 @@ mod tests {
     #[test]
     fn a_model_listed_at_several_tiers_is_one_model_whose_tiers_are_its_efforts() {
         let rows = listed(&agy(), &tiers());
-        let read: Vec<(&str, &str, Vec<&str>, Option<&str>)> = rows
-            .iter()
-            .map(|row| (row.id.as_str(), row.name.as_str(), row.efforts.iter().map(|(tier, _)| tier.as_str()).collect(), row.default_effort.as_deref()))
-            .collect();
+        let read: Vec<(&str, &str, Vec<&str>)> =
+            rows.iter().map(|row| (row.id.as_str(), row.name.as_str(), row.efforts.iter().map(|(tier, _)| tier.as_str()).collect())).collect();
         assert_eq!(
             read,
             [
-                // The agent is on this model's High.
-                ("gemini-4-neon", "Gemini 4 Neon", vec!["low", "medium", "high", "xhigh"], Some("high")),
+                ("gemini-4-neon", "Gemini 4 Neon", vec!["low", "medium", "high", "xhigh"]),
                 // No tier in the id: listed as the agent lists them, a parenthesis in the name left alone.
-                ("gemini-pro-orchestrator-neon", "Orchestrator (Neon)", vec![], None),
-                ("gemini-pro-orchestrator", "Orchestrator (Carbon)", vec![], None),
-                // The first tier the agent listed.
-                ("claude-opus-5-5", "Claude Opus 5.5", vec!["low", "medium", "high"], Some("low")),
+                ("gemini-pro-orchestrator-neon", "Orchestrator (Neon)", vec![]),
+                ("gemini-pro-orchestrator", "Orchestrator (Carbon)", vec![]),
+                ("claude-opus-5-5", "Claude Opus 5.5", vec!["low", "medium", "high"]),
                 // One tier only: nothing to choose.
-                ("gpt-oss-120b", "GPT-OSS 120B", vec![], None),
+                ("gpt-oss-120b", "GPT-OSS 120B", vec![]),
             ]
         );
     }
@@ -192,9 +203,10 @@ mod tests {
         let (agy, tiers) = (agy(), tiers());
         assert_eq!(agent_model(&agy, &tiers, "gemini-4-neon", Some("xhigh")), "gemini-4-neon-xhigh");
         assert_eq!(agent_model(&agy, &tiers, "claude-opus-5-5", Some("medium")), "claude-opus-5-5-medium");
-        // No effort, or one the model has no tier of: the model's default.
+        // No effort, or one the model has no tier of: the core default (high, clamped).
         assert_eq!(agent_model(&agy, &tiers, "gemini-4-neon", None), "gemini-4-neon-high");
-        assert_eq!(agent_model(&agy, &tiers, "claude-opus-5-5", Some("xhigh")), "claude-opus-5-5-low");
+        assert_eq!(agent_model(&agy, &tiers, "claude-opus-5-5", None), "claude-opus-5-5-high");
+        assert_eq!(agent_model(&agy, &tiers, "claude-opus-5-5", Some("xhigh")), "claude-opus-5-5-high");
         // A route saved under the agent's own id of one tier is that model at that tier, until it names an effort.
         assert_eq!(agent_model(&agy, &tiers, "claude-opus-5-5-high", None), "claude-opus-5-5-high");
         assert_eq!(agent_model(&agy, &tiers, "claude-opus-5-5-high", Some("low")), "claude-opus-5-5-low");
@@ -203,6 +215,26 @@ mod tests {
         assert_eq!(agent_model(&agy, &tiers, "gemini-pro-orchestrator", Some("high")), "gemini-pro-orchestrator");
         // A model the agent does not list is asked for as named; the agent answers for it.
         assert_eq!(agent_model(&agy, &tiers, "gone", Some("high")), "gone");
+    }
+
+    #[test]
+    fn agent_model_for_uses_provider_effort_when_route_effort_and_saved_tier_are_absent() {
+        let (agy, tiers) = (agy(), tiers());
+        assert_eq!(
+            agent_model_for(&agy, &tiers, "gemini-4-neon", None, Some("low")),
+            "gemini-4-neon-low",
+            "bare tiered model without header effort must honor provider reasoningEffort"
+        );
+        assert_eq!(
+            agent_model_for(&agy, &tiers, "gemini-4-neon", Some("xhigh"), Some("low")),
+            "gemini-4-neon-xhigh",
+            "explicit route effort outranks provider effort"
+        );
+        assert_eq!(
+            agent_model_for(&agy, &tiers, "claude-opus-5-5-medium", None, Some("low")),
+            "claude-opus-5-5-medium",
+            "embedded saved tier outranks provider effort"
+        );
     }
 
     #[test]
@@ -268,7 +300,6 @@ mod tests {
             read(&cli),
             [("claude-opus-5-5", vec!["low", "medium", "high"]), ("claude-sonnet-5-5", vec!["low", "medium", "high"]), ("gpt-oss-120b", vec![])]
         );
-        assert_eq!(official[0].default_effort.as_deref(), Some("high"));
         assert_eq!(cli[2].name, "GPT-OSS 120B");
     }
 
@@ -280,7 +311,7 @@ mod tests {
         assert_eq!(sent("gemini-4-neon", Some("low")), "gemini-4-neon-low");
         assert_eq!(sent("gemini-4-neon", Some("xhigh")), "gemini-4-neon-xhigh");
         assert_eq!(sent("gemini-4-carbon", Some("medium")), "gemini-4-carbon-medium");
-        assert_eq!(sent("gemini-4-carbon", Some("xhigh")), "gemini-4-carbon-medium");
+        assert_eq!(sent("gemini-4-carbon", Some("xhigh")), "gemini-4-carbon-high");
         // Routes saved earlier: a tiered id, and a bare id of the lone-tier model, with or without an effort.
         assert_eq!(sent("gemini-4-hydrogen-low", None), "gemini-4-hydrogen-low");
         assert_eq!(sent("gpt-oss-120b", Some("high")), "gpt-oss-120b-medium");
@@ -303,5 +334,14 @@ mod tests {
         let models = Models::of(&agy_answer());
         assert_eq!(find(&models, &quirks("antigravity-cli"), "gpt-oss-120b-medium").map(|row| row.id), Some("gpt-oss-120b".to_owned()));
         assert_eq!(find(&models, &quirks("antigravity"), "gemini-4-neon-xhigh").map(|row| row.id), Some("gemini-4-neon".to_owned()));
+    }
+
+    #[test]
+    fn legacy_tier_pinned_route_keeps_saved_tier_when_no_explicit_effort() {
+        let (agy, tiers) = (agy(), tiers());
+        let found = find(&agy, &quirks("antigravity"), "gemini-4-neon-low").expect("tiered row");
+        assert_eq!(saved_tier(&found, "gemini-4-neon-low"), Some("low"));
+        assert_eq!(agent_model(&agy, &tiers, "gemini-4-neon-low", None), "gemini-4-neon-low");
+        assert_eq!(agent_model(&agy, &tiers, "gemini-4-neon-low", Some("high")), "gemini-4-neon-high");
     }
 }

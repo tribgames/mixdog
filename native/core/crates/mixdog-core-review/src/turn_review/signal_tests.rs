@@ -312,8 +312,7 @@ async fn an_edit_inside_a_turn_of_a_git_workspace_calls_the_review_listeners_and
     let dir = tempfile::tempdir().unwrap();
     // The path a person names: the canonical one without Windows' verbatim prefix, which the write guard reads as a share.
     let workspace = std::path::PathBuf::from(dir.path().canonicalize().unwrap().to_string_lossy().trim_start_matches(r"\\?\")).join("ws");
-    std::fs::create_dir_all(&workspace).unwrap();
-    assert!(std::process::Command::new("git").args(["init", "-q"]).current_dir(&workspace).status().unwrap().success());
+    super::tests::copy_tree(&super::tests::plain_empty_git_repo_template().join("repo"), &workspace);
     std::fs::write(workspace.join("a.txt"), "one\ntwo\n").unwrap();
     let world = world(&dir.path().join("data"));
     let feed: Arc<dyn ScopedFeed> = world.app.clone();
@@ -345,8 +344,7 @@ async fn a_completed_turns_change_is_listed_undone_and_applied_again() {
     let dir = tempfile::tempdir().unwrap();
     // The path a person names: the canonical one without Windows' verbatim prefix, which the write guard reads as a share.
     let workspace = std::path::PathBuf::from(dir.path().canonicalize().unwrap().to_string_lossy().trim_start_matches(r"\\?\")).join("ws");
-    std::fs::create_dir_all(&workspace).unwrap();
-    assert!(std::process::Command::new("git").args(["init", "-q"]).current_dir(&workspace).status().unwrap().success());
+    super::tests::copy_tree(&super::tests::plain_empty_git_repo_template().join("repo"), &workspace);
     let file = workspace.join("a.txt");
     std::fs::write(&file, "one\ntwo\n").unwrap();
     let world = world(&dir.path().join("data"));

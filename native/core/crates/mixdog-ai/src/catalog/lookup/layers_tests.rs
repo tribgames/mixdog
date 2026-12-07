@@ -156,8 +156,22 @@ fn antigravity_and_gemini_4_context_windows_are_capped_accurately() {
     }
     let oss = lookup.lookup("gpt-oss-120b-medium", "acp-antigravity-cli", None).expect("known gpt-oss cap");
     assert_eq!(oss["contextWindow"], json!(128_000));
-    assert_eq!(super::guess_context_window("gemini-4-neon", "gemini"), Some(256_000));
+    assert_eq!(super::guess_context_window("gemini-4-neon", "antigravity-oauth"), Some(256_000));
     assert_eq!(super::guess_context_window("gpt-oss-120b-medium", "acp-antigravity-cli"), Some(128_000));
+}
+
+/// The Gemini API serves the window its own model list reports: Antigravity's cap is not that provider's.
+#[test]
+fn the_gemini_api_keeps_the_context_window_its_model_list_reports() {
+    let tables = Tables::new(json!({}), json!({}), Vec::new());
+    let lookup = tables.lookup();
+    for model in ["gemini-4-carbon", "gemini-4-neon", "gemini-4-argon"] {
+        let listed = json!({ "id": model, "provider": "gemini", "contextWindow": 1_048_576, "maxContextWindow": 1_048_576 });
+        let enriched = enrich_model(&lookup, &listed);
+        assert_eq!(enriched["contextWindow"], json!(1_048_576), "{model}");
+        assert_eq!(enriched["maxContextWindow"], json!(1_048_576), "{model}");
+    }
+    assert_eq!(super::guess_context_window("gemini-4-carbon", "gemini"), None);
 }
 
 #[test]
@@ -174,9 +188,9 @@ fn capability_only_override_keeps_litellm_rates_and_capped_limits() {
     });
     let tables = Tables::new(litellm, json!({}), Vec::new());
     let lookup = tables.lookup();
-    for provider in ["gemini", "antigravity-oauth", "acp-antigravity"] {
+    for (provider, window) in [("gemini", 1_048_576), ("antigravity-oauth", 256_000), ("acp-antigravity", 256_000)] {
         let meta = lookup.lookup("gemini-4-neon", provider, None).expect("priced neon");
-        assert_eq!(meta["contextWindow"], json!(256_000), "{provider}");
+        assert_eq!(meta["contextWindow"], json!(window), "{provider}");
         assert!(close(&meta["inputCostPerM"], 3.0), "{provider}: {meta:?}");
         assert!(close(&meta["outputCostPerM"], 15.0), "{provider}: {meta:?}");
         assert!(close(&meta["cacheReadCostPerM"], 0.3), "{provider}: {meta:?}");

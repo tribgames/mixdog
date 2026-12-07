@@ -396,6 +396,7 @@ impl SourceCache {
         // Even an all-three-byte UTF-8 prefix this long can't fit the largest context budget. A giant line
         // remains oversized without storing its remainder; a line that can be delivered is never clipped.
         let line_cap = super::common::grep_max_bytes().max(512).saturating_add(1).saturating_mul(3);
+        let roots = super::path_admit::roots_of(ctx.cwd.as_path());
         for (path, mut windows) in files {
             if ctx.cancel.is_cancelled() {
                 return Err(super::common::cancelled());
@@ -405,18 +406,69 @@ impl SourceCache {
             }
             merge_windows(&mut windows);
             let entry = self.0.entry(path.clone()).or_insert_with(|| Some(Source::default()));
-            if let Some(source) = entry
-                && !source
-                    .fill(&windows, line_cap, |offset, max_len| {
-                        Box::pin(async move {
-                            if !super::common::followable(ctx, path).await {
-                                return Ok(None);
+            let Some(source) = entry else { continue };
+            if source.missing(&windows).is_empty() {
+                continue;
+            }
+            if !super::common::followable(ctx, path).await {
+                *entry = None;
+                continue;
+            }
+            // Open without following a leaf link first so a swap after `followable` cannot redirect the open;
+            // only follow a leaf link that `followable` already admitted, then verify the handle's OS-reported
+            // path against `path_admit` before reading any chunk from that handle.
+            let opened = match guarded(ctx, "grep", ctx.files.open_read_versioned(ctx.io.interactive, path.clone(), false)).await? {
+                Ok(reader) => Ok(reader),
+                Err(err) if matches!(err.kind, mixdog_core_api::domain::fs::FsErrorKind::PermissionDenied) => {
+                    guarded(ctx, "grep", ctx.files.open_read_versioned(ctx.io.interactive, path.clone(), true)).await?
+                }
+                Err(err) => Err(err),
+            };
+            let ok = match opened {
+                Ok(Some(reader)) => {
+                    let handle_ok = match reader.opened_path() {
+                        Some(opened) => {
+                            let opened_str = opened.to_string_lossy();
+                            if super::path_admit::string_refusal(&roots, &opened_str, super::path_admit::Access::Read).is_none() {
+                                true
+                            } else {
+                                let base = ctx.cwd.as_path().to_path_buf();
+                                let opened_owned = opened_str.into_owned();
+                                super::common::on_interactive(ctx, move || {
+                                    let real_roots = super::path_admit::lane_roots(&base);
+                                    super::path_admit::string_refusal(&real_roots, &opened_owned, super::path_admit::Access::Read).is_none()
+                                })
+                                .await?
                             }
-                            Ok(guarded(ctx, "grep", ctx.files.read_versioned(ctx.io.interactive, path.clone(), offset, max_len)).await?.ok())
+                        }
+                        None => false,
+                    };
+                    if !handle_ok {
+                        false
+                    } else {
+                        let reader = reader.as_ref();
+                        source
+                            .fill(&windows, line_cap, |offset, max_len| {
+                                Box::pin(async move { Ok(guarded(ctx, "grep", reader.read_chunk(ctx.io.interactive, offset, max_len)).await?.ok()) })
+                            })
+                            .await?
+                    }
+                }
+                Ok(None) => {
+                    source
+                        .fill(&windows, line_cap, |offset, max_len| {
+                            Box::pin(async move {
+                                if !super::common::followable(ctx, path).await {
+                                    return Ok(None);
+                                }
+                                Ok(guarded(ctx, "grep", ctx.files.read_versioned(ctx.io.interactive, path.clone(), offset, max_len)).await?.ok())
+                            })
                         })
-                    })
-                    .await?
-            {
+                        .await?
+                }
+                Err(_) => false,
+            };
+            if !ok {
                 *entry = None;
             }
         }
@@ -675,6 +727,11 @@ impl Source {
 }
 
 #[cfg(test)]
+pub(super) fn thread_alloc_count() -> usize {
+    tests::alloc_count::count()
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use mixdog_core_api::domain::fs::EntryKind;
@@ -757,19 +814,28 @@ mod tests {
         assert_eq!(*requests.lock().unwrap(), [0, bytes.len() as u64 - b"after\nlater\n".len() as u64]);
     }
 
-    mod alloc_count {
+    pub(super) mod alloc_count {
         use std::alloc::{GlobalAlloc, Layout, System};
         use std::cell::Cell;
 
-        thread_local! { static BYTES: Cell<usize> = const { Cell::new(0) }; }
+        thread_local! {
+            static BYTES: Cell<usize> = const { Cell::new(0) };
+            static ALLOCS: Cell<usize> = const { Cell::new(0) };
+        }
 
         fn add(bytes: usize) {
             let _ = BYTES.try_with(|b| b.set(b.get() + bytes));
+            let _ = ALLOCS.try_with(|c| c.set(c.get() + 1));
         }
 
         /// Bytes this thread has allocated so far, a grown block counted at its new size.
-        pub(super) fn allocated() -> usize {
+        pub(in super::super) fn allocated() -> usize {
             BYTES.with(Cell::get)
+        }
+
+        /// Count of allocations/reallocations on this thread so far.
+        pub(in super::super) fn count() -> usize {
+            ALLOCS.with(Cell::get)
         }
 
         struct Counting;

@@ -635,7 +635,7 @@ pub fn build_chat_request(request: &ModelRequest, params: &ChatParams<'_>) -> Re
     let prompt = all[..start].iter().map(|m| plain_text(&m.content)).filter(|t| !t.trim().is_empty()).collect::<Vec<_>>().join("\n\n");
     let history = paired_transcript(wire_tool_call_ids(all[start..].to_vec(), params.provider, params.model));
     let vision = params.row.is_some_and(|r| r.supports_vision);
-    let max_tokens = request
+    let base_max_tokens = request
         .options
         .max_output_tokens_override
         .or(request.options.model_max_output_tokens)
@@ -643,6 +643,7 @@ pub fn build_chat_request(request: &ModelRequest, params: &ChatParams<'_>) -> Re
         .filter(|n| *n > 0)
         .or(params.row.map(|r| r.max_output_tokens).filter(|n| *n > 0))
         .unwrap_or(DEFAULT_MAX_OUTPUT_TOKENS);
+    let max_tokens = request.options.max_output_tokens_at_most.map(u64::from).filter(|n| *n > 0).map_or(base_max_tokens, |bound| base_max_tokens.min(bound));
     Ok(ChatRequest {
         metadata: params.metadata.clone(),
         prompt,

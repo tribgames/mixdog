@@ -385,6 +385,13 @@ pub struct SearchCandidate {
     pub tool_type: Option<String>,
 }
 
+/// Effort-resolution lookups supplied by runtime hosts when resolving web-search candidates.
+pub struct WebSearchEffortFacts<'a> {
+    pub model_meta: &'a dyn Fn(&str, &str) -> Option<Value>,
+    pub provider_effort: &'a dyn Fn(&str) -> Option<String>,
+    pub effort_rejection: &'a dyn Fn(&str, &str) -> Option<crate::effort::RejectionEntry>,
+}
+
 /// `nativeWebSearchRoutes`: the configured chain resolved to candidates,
 /// deduplicated by provider plus model. `catalog_row_for(provider, model)` is the
 /// catalog's row for a bare id.
@@ -393,9 +400,23 @@ pub fn native_web_search_routes(
     main: Option<&MainRoute>,
     catalog_row_for: &dyn Fn(&str, &str) -> Option<Value>,
 ) -> Result<Vec<SearchCandidate>, String> {
+    let no_provider_effort = |_: &str| None;
+    let no_rejection = |_: &str, _: &str| None;
+    let facts = WebSearchEffortFacts { model_meta: catalog_row_for, provider_effort: &no_provider_effort, effort_rejection: &no_rejection };
+    native_web_search_routes_with(web_search_route, main, catalog_row_for, &facts)
+}
+
+/// Like [`native_web_search_routes`], resolving each candidate's effort once through the core
+/// effort resolver using full runtime facts (model metadata, provider effort, and rejections).
+pub fn native_web_search_routes_with(
+    web_search_route: &Value,
+    main: Option<&MainRoute>,
+    catalog_row_for: &dyn Fn(&str, &str) -> Option<Value>,
+    effort_facts: &WebSearchEffortFacts<'_>,
+) -> Result<Vec<SearchCandidate>, String> {
     let mut out: Vec<SearchCandidate> = Vec::new();
     for selected in route_chain(web_search_route)? {
-        let Some(mut candidate) = resolve_candidate(&selected, main, catalog_row_for) else { continue };
+        let Some(mut candidate) = resolve_candidate(&selected, main, catalog_row_for, effort_facts) else { continue };
         candidate.provider = canonical_route_provider(&candidate.provider);
         if out.iter().any(|c| c.provider == candidate.provider && c.model == candidate.model) {
             continue;
@@ -405,7 +426,12 @@ pub fn native_web_search_routes(
     Ok(out)
 }
 
-fn resolve_candidate(route: &Value, main: Option<&MainRoute>, catalog_row_for: &dyn Fn(&str, &str) -> Option<Value>) -> Option<SearchCandidate> {
+fn resolve_candidate(
+    route: &Value,
+    main: Option<&MainRoute>,
+    catalog_row_for: &dyn Fn(&str, &str) -> Option<Value>,
+    effort_facts: &WebSearchEffortFacts<'_>,
+) -> Option<SearchCandidate> {
     let tool_type = Some(clean(route.get("toolType"))).filter(|t| !t.is_empty());
     if is_default_web_search_route(route) {
         let main = main.filter(|m| !m.provider.is_empty() && !m.model.is_empty())?;
@@ -415,14 +441,40 @@ fn resolve_candidate(route: &Value, main: Option<&MainRoute>, catalog_row_for: &
         if !web_search_capable_for(&main.provider, &main.model, main.catalog_row.as_ref(), catalog.as_ref()) {
             return None;
         }
+        let provider = normalize_web_search_provider_id(&main.provider);
+        let canonical_provider = canonical_route_provider(&provider);
+        let model_parameters = if main.model_parameters.is_object() { main.model_parameters.clone() } else { Value::Object(Map::new()) };
+        let host_meta = (effort_facts.model_meta)(&canonical_provider, &main.model);
+        let effort_meta = main
+            .catalog_row
+            .as_ref()
+            .filter(|row| crate::effort::meta_declares_effort_fields(row))
+            .or_else(|| host_meta.as_ref().filter(|row| crate::effort::meta_declares_effort_fields(row)))
+            .or_else(|| catalog.as_ref().filter(|row| crate::effort::meta_declares_effort_fields(row)))
+            .or_else(|| main.catalog_row.as_ref().filter(|row| crate::service::admin_route::model_meta_looks_resolved(Some(row))))
+            .or_else(|| host_meta.as_ref().filter(|row| crate::service::admin_route::model_meta_looks_resolved(Some(row))))
+            .or(catalog.as_ref());
+        let provider_effort = (effort_facts.provider_effort)(&canonical_provider);
+        let rejected = (effort_facts.effort_rejection)(&canonical_provider, &main.model);
+        let effort = crate::effort::resolve_route_effort(&crate::effort::EffortResolveInput {
+            provider: &canonical_provider,
+            model: &main.model,
+            route_effort: main.effort.as_deref(),
+            provider_effort: provider_effort.as_deref(),
+            model_meta: effort_meta,
+            rejected: rejected.as_ref(),
+            fast: main.fast,
+            model_parameters: Some(&model_parameters),
+            ..crate::effort::EffortResolveInput::default()
+        });
         return Some(SearchCandidate {
             key: format!("default\n{}\n{}", main.provider, main.model),
-            provider: normalize_web_search_provider_id(&main.provider),
+            provider,
             model: main.model.clone(),
             source: "default-web-search-route",
-            effort: main.effort.clone(),
+            effort,
             fast: main.fast,
-            model_parameters: if main.model_parameters.is_object() { main.model_parameters.clone() } else { Value::Object(Map::new()) },
+            model_parameters,
             tool_type,
         });
     }
@@ -430,17 +482,33 @@ fn resolve_candidate(route: &Value, main: Option<&MainRoute>, catalog_row_for: &
     if !is_web_search_capable_provider(&provider) {
         return None;
     }
+    let canonical_provider = canonical_route_provider(&provider);
     let model = route.get("model").map(|m| clean(Some(m))).unwrap_or_default();
-    Some(SearchCandidate {
-        key: format!("{provider}\n{model}"),
-        provider,
-        model,
-        source: "web-search-route",
-        effort: Some(clean(route.get("effort"))).filter(|e| !e.is_empty()),
-        fast: route.get("fast") == Some(&Value::Bool(true)),
-        model_parameters: route.get("modelParameters").filter(|p| p.is_object()).cloned().unwrap_or_else(|| Value::Object(Map::new())),
-        tool_type,
-    })
+    let fast = route.get("fast") == Some(&Value::Bool(true));
+    let model_parameters = route.get("modelParameters").filter(|p| p.is_object()).cloned().unwrap_or_else(|| Value::Object(Map::new()));
+    let host_meta = (effort_facts.model_meta)(&canonical_provider, &model);
+    let catalog = catalog_row_for(&canonical_provider, &model);
+    let effort_meta = host_meta
+        .as_ref()
+        .filter(|row| crate::effort::meta_declares_effort_fields(row))
+        .or_else(|| catalog.as_ref().filter(|row| crate::effort::meta_declares_effort_fields(row)))
+        .or_else(|| host_meta.as_ref().filter(|row| crate::service::admin_route::model_meta_looks_resolved(Some(row))))
+        .or(catalog.as_ref());
+    let provider_effort = (effort_facts.provider_effort)(&canonical_provider);
+    let rejected = (effort_facts.effort_rejection)(&canonical_provider, &model);
+    let route_effort = Some(clean(route.get("effort"))).filter(|e| !e.is_empty());
+    let effort = crate::effort::resolve_route_effort(&crate::effort::EffortResolveInput {
+        provider: &canonical_provider,
+        model: &model,
+        route_effort: route_effort.as_deref(),
+        provider_effort: provider_effort.as_deref(),
+        model_meta: effort_meta,
+        rejected: rejected.as_ref(),
+        fast,
+        model_parameters: Some(&model_parameters),
+        ..crate::effort::EffortResolveInput::default()
+    });
+    Some(SearchCandidate { key: format!("{provider}\n{model}"), provider, model, source: "web-search-route", effort, fast, model_parameters, tool_type })
 }
 
 /// One fallback `(provider, model)` candidate the host supplies when the

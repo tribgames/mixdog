@@ -109,7 +109,10 @@ pub(crate) async fn prepare(adapter: &dyn ProviderAdapter, request: Arc<ModelReq
         let request = draft.request();
         let model = &request.model;
         let notice = format!("{new_prompt_images} image(s) of this message were not sent to {model}: {model} takes no images.");
-        request.options.send_identity.raise_notice_once(notice, true);
+        let payload = mixdog_core_api::domain::provider::NoticePayload::new("provider-images-not-sent")
+            .param("count", new_prompt_images.to_string())
+            .param("model", model);
+        request.options.send_identity.raise_coded_notice_once(notice, true, payload);
     }
     Ok(Arc::new(prepared.wire_request()))
 }
@@ -153,6 +156,9 @@ impl ProviderAdapter for EgressGuard {
     }
     async fn quota_eligibility(&self, model: &str) -> Option<bool> {
         self.inner.quota_eligibility(model).await
+    }
+    async fn quota_exhaustion_info(&self, model: &str) -> Option<mixdog_core_api::domain::provider::QuotaExhaustionInfo> {
+        self.inner.quota_exhaustion_info(model).await
     }
     fn codec(&self) -> &dyn WireCodec {
         self.inner.codec()

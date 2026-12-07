@@ -2,5 +2,6 @@
   "id": "advisor",
   "name": "Advisor",
   "description": "The head for very hard work: choosing a structure or design, a change that is hard to undo or spans many scopes, a cause still unknown after analysis, fixes that keep opening new defects, or on the user's request. Not for locating or routine analysis; never for final verification.",
-  "entry": "AGENT.md"
+  "entry": "AGENT.md",
+  "noFileEdits": true
 }

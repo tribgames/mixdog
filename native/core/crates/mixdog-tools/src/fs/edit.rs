@@ -8,6 +8,7 @@ use mixdog_core_api::domain::fs::FsErrorKind;
 use mixdog_core_api::domain::fs::ReadRange;
 use mixdog_core_api::domain::fs::WritePrecondition;
 use mixdog_core_api::domain::fs::WriteRequest;
+use mixdog_core_api::domain::tool::EditSyntaxCheck;
 use mixdog_core_api::domain::tool::Tool;
 use mixdog_core_api::domain::tool::ToolContext;
 use mixdog_core_api::domain::tool::ToolError;
@@ -25,6 +26,8 @@ use super::edit_plan::dialect;
 use super::edit_plan::same_strings_error;
 use super::os_error::read_message;
 use super::os_error::write_message;
+use super::patch_review::append_syntax_warning;
+use super::patch_review::check_edit_syntax;
 use super::patch_review::committed_edit;
 use super::patch_review::note_edit;
 use super::read_state::FileVersion;
@@ -124,11 +127,13 @@ impl Tool for EditTool {
         let shown = display_path(abs.as_path(), &ctx.cwd);
         let full = abs.as_path().display().to_string();
 
-        let _locked = lock_edit_target(ctx, &abs).await?;
+        let locked = lock_edit_target(ctx, &abs).await?;
         let stat = match guarded(ctx, "edit", ctx.files.stat(ctx.io.interactive, abs.clone())).await? {
             Ok(stat) => stat,
             Err(e) if e.kind == FsErrorKind::NotFound && old.is_empty() => {
-                return create(ctx, self.state.as_deref(), &abs, &shown, &full, new).await;
+                let out = create(ctx, self.state.as_deref(), &abs, &shown, &full, new).await?;
+                drop(locked);
+                return Ok(finish_edit_syntax(ctx, abs, shown, None, new.to_owned(), out).await);
             }
             Err(e) if e.kind == FsErrorKind::NotFound => return Err(missing_file(&full)),
             Err(e) => return Err(unreadable(&full, &read_message(&e, abs.as_path()))),
@@ -170,8 +175,10 @@ impl Tool for EditTool {
             }
             let after = encode_text(new, codec);
             let observed = Observed { stat, bytes, pre };
-            return commit_replacement(ctx, self.state.as_deref(), &abs, &full, observed, after, text_output(format!("Updated {shown} (filled empty file)")))
-                .await;
+            let out = commit_replacement(ctx, self.state.as_deref(), &abs, &full, observed, after, text_output(format!("Updated {shown} (filled empty file)")))
+                .await?;
+            drop(locked);
+            return Ok(finish_edit_syntax(ctx, abs, shown, Some(std::sync::Arc::new(content)), new.to_owned(), out).await);
         }
         if old == new {
             return Err(same_strings_error(Some(&shown), &content, old));
@@ -191,10 +198,38 @@ impl Tool for EditTool {
         let observed = Observed { stat, bytes, pre };
         let note = if dialect_typographic || applied_typographic { " (matched after typographic normalization)" } else { "" };
         let text = format!("Updated {shown} ({applied} replacement{}){note}", if applied == 1 { "" } else { "s" });
+        let before_arc = std::sync::Arc::new(content);
         let mut output = text_output(text);
-        output.edit_before = Some(std::sync::Arc::new(content));
-        commit_replacement(ctx, self.state.as_deref(), &abs, &full, observed, after, output).await
+        output.edit_before = Some(std::sync::Arc::clone(&before_arc));
+        let out = commit_replacement(ctx, self.state.as_deref(), &abs, &full, observed, after, output).await?;
+        drop(locked);
+        Ok(finish_edit_syntax(ctx, abs, shown, Some(before_arc), next, out).await)
     }
+}
+
+/// Runs or defers the post-edit syntax check after the edit lock has been dropped.
+async fn finish_edit_syntax(
+    ctx: &ToolContext,
+    path: AbsPath,
+    shown: String,
+    before: Option<std::sync::Arc<String>>,
+    after: String,
+    mut output: ToolOutput,
+) -> ToolOutput {
+    if ctx.options.defer_edit_syntax_check {
+        if output.edit_before.is_none() {
+            output.edit_before = Some(before.unwrap_or_else(|| std::sync::Arc::new(String::new())));
+        }
+        if mixdog_graph::syntax::is_supported_path(path.as_path()) && after.len() <= mixdog_graph::syntax::MAX_SYNTAX_CHECK_BYTES {
+            output.edit_syntax = Some(EditSyntaxCheck { path, shown, after: std::sync::Arc::new(after) });
+        }
+        return output;
+    }
+    let before_str = before.map(|arc| (*arc).clone());
+    if let Some(warning) = check_edit_syntax(ctx, path, shown, before_str, after).await {
+        append_syntax_warning(&mut output, &warning);
+    }
+    output
 }
 
 struct Observed {
@@ -214,11 +249,12 @@ async fn commit_replacement(
     output: ToolOutput,
 ) -> ToolOutcome {
     let Observed { stat, bytes, pre } = observed;
+    let before_mode = if ctx.review.is_some() { super::patch_review::file_mode(ctx, abs).await } else { None };
     write_checked(ctx, abs, full, after.clone(), WritePrecondition::FileEquals { stat, bytes: bytes.clone() }).await?;
     if let Some(state) = state {
         note_edit(ctx, state, abs, pre, &after).await;
     }
-    Ok(committed_edit(ctx, abs, ReviewContent::bytes(bytes), after, output).await)
+    Ok(committed_edit(ctx, abs, ReviewContent::bytes(bytes), before_mode, after, Vec::new(), output).await)
 }
 
 fn missing_file(full: &str) -> ToolError {
@@ -248,6 +284,7 @@ async fn write_checked(ctx: &ToolContext, abs: &AbsPath, full: &str, content: Ve
 
 #[allow(clippy::result_large_err, reason = "preserve the canonical ToolError/FsError payload and exact filesystem-tool error contract without API boxing")]
 async fn create(ctx: &ToolContext, state: Option<&ReadState>, abs: &AbsPath, shown: &str, full: &str, new: &str) -> ToolOutcome {
+    let created_dirs = if ctx.review.is_some() { super::patch_review::missing_ancestor_dirs(ctx, abs).await } else { Vec::new() };
     if let Some(parent) = abs.as_path().parent().and_then(|p| AbsPath::new(p.to_path_buf())) {
         // Node `createEditTarget`: a parent that cannot be made is surfaced by the write.
         let _ = guarded(ctx, "edit", ctx.files.create_dir(ctx.io.durability, parent, true)).await?;
@@ -256,7 +293,16 @@ async fn create(ctx: &ToolContext, state: Option<&ReadState>, abs: &AbsPath, sho
     if let Some(state) = state {
         note_edit(ctx, state, abs, None, new.as_bytes()).await;
     }
-    Ok(committed_edit(ctx, abs, ReviewContent::Absent, new.as_bytes().to_vec(), text_output(format!("Created {shown} ({} bytes)", new.len()))).await)
+    Ok(committed_edit(
+        ctx,
+        abs,
+        ReviewContent::Absent,
+        None,
+        new.as_bytes().to_vec(),
+        created_dirs,
+        text_output(format!("Created {shown} ({} bytes)", new.len())),
+    )
+    .await)
 }
 
 /// The tool names of other agent CLIs that [`WriteTool`] answers to (`WRITE_NAMES`).
@@ -356,6 +402,8 @@ impl Tool for WriteTool {
         } else {
             ReviewContent::Absent
         };
+        let before_mode = if ctx.review.is_some() && existed { super::patch_review::file_mode(ctx, &abs).await } else { None };
+        let created_dirs = if ctx.review.is_some() && !existed { super::patch_review::missing_ancestor_dirs(ctx, &abs).await } else { Vec::new() };
         if let Some(parent) = abs.as_path().parent().and_then(|p| AbsPath::new(p.to_path_buf())) {
             let _ = guarded(ctx, "write", ctx.files.create_dir(ctx.io.durability, parent, true)).await?;
         }
@@ -370,7 +418,7 @@ impl Tool for WriteTool {
             note_edit(ctx, state, &abs, pre, contents.as_bytes()).await;
         }
         let text = format!("{} {full} ({} bytes)", if existed { "Updated" } else { "Created" }, contents.len());
-        Ok(committed_edit(ctx, &abs, before, contents.as_bytes().to_vec(), text_output(text)).await)
+        Ok(committed_edit(ctx, &abs, before, before_mode, contents.as_bytes().to_vec(), created_dirs, text_output(text)).await)
     }
 }
 

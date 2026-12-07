@@ -65,9 +65,17 @@ pub(super) fn is_windows_device_path(p: &str) -> bool {
     }
     let base = p.rfind(['\\', '/']).map_or(p, |i| &p[i + 1..]);
     let cut = base.find(['.', ':']).unwrap_or(base.len());
-    let stem: String = base[..cut].chars().filter(|c| !ignored_invisible(*c)).collect();
+    if cut < base.len() {
+        return false;
+    }
+    let raw = &base[..cut];
+    if raw.is_ascii() {
+        let stem = raw.trim_end_matches(['.', ' ']);
+        return WIN_RESERVED_BASENAMES.iter().any(|name| name.eq_ignore_ascii_case(stem));
+    }
+    let stem: String = raw.chars().filter(|c| !ignored_invisible(*c)).collect();
     let stem = stem.trim_end_matches(['.', ' ']).to_uppercase();
-    WIN_RESERVED_BASENAMES.contains(&stem.as_str()) && cut >= base.len()
+    WIN_RESERVED_BASENAMES.contains(&stem.as_str())
 }
 
 /// A component ending in a dot or space, or holding a colon after the drive: Win32 resolves a
@@ -79,6 +87,9 @@ pub(super) fn has_unsafe_win32_component(p: &str) -> bool {
     let bytes = p.as_bytes();
     let rest = if bytes.len() >= 2 && bytes[1] == b':' && bytes[0].is_ascii_alphabetic() { &p[2..] } else { p };
     rest.split(['\\', '/']).filter(|part| !part.is_empty()).any(|raw| {
+        if raw.is_ascii() {
+            return raw != "." && raw != ".." && (raw.ends_with(['.', ' ']) || raw.contains(':'));
+        }
         let part: String = raw.chars().filter(|c| !ignored_invisible(*c)).collect();
         if part.is_empty() || part == "." || part == ".." {
             return false;
@@ -273,7 +284,12 @@ pub(super) fn redact(raw: &str, cwd: Option<&str>) -> String {
     let fwd = raw.replace('\\', "/");
     let under = |root: &str, path: &str| -> Option<String> {
         let (r, p) = if cfg!(windows) { (root.to_lowercase(), path.to_lowercase()) } else { (root.to_owned(), path.to_owned()) };
-        if p == r { Some(String::new()) } else { p.strip_prefix(&format!("{r}/")).map(|_| path[root.len()..].to_owned()) }
+        if p == r {
+            Some(String::new())
+        } else {
+            // Lowercasing can change a character's byte length, so the cut is taken only where it lands on the separator.
+            p.strip_prefix(&format!("{r}/")).and_then(|_| path.get(root.len()..)).filter(|rest| rest.starts_with('/')).map(str::to_owned)
+        }
     };
     // `relative(cwd, fwd)` resolves both paths first (`path.resolve`): a path that climbs out of `cwd` is not cwd-relative.
     let resolved = resolve_segments(&fwd);
@@ -311,4 +327,21 @@ pub(crate) fn normalize_error_message(msg: &str, cwd: Option<&str>) -> String {
             (None, None) => c[0].to_owned(),
         })
         .into_owned()
+}
+
+#[cfg(test)]
+mod redact_tests {
+    use super::redact;
+
+    #[test]
+    fn a_path_that_matches_the_folder_only_after_lowercasing_to_another_length_is_left_as_written() {
+        // U+212A (Kelvin sign) lowercases to `k`: three bytes become one.
+        let path = "C:/a/\u{212A}가/x.rs";
+        assert_eq!(redact(path, Some("C:/a/K가")), path);
+    }
+
+    #[test]
+    fn a_path_under_the_working_folder_is_shown_relative_to_it() {
+        assert_eq!(redact("C:/a/가/x.rs", Some("C:/a/가")), "x.rs");
+    }
 }

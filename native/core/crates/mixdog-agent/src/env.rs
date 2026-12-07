@@ -66,7 +66,7 @@ impl DrainStage {
     }
 }
 
-/// Queue priority ceiling of a drain (`next` normally, `later` after a Sleep).
+/// Queue priority ceiling of a drain.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Priority {
     Next,
@@ -146,6 +146,8 @@ impl Tone {
     }
 }
 
+pub use mixdog_core_api::domain::provider::NoticePayload;
+
 #[derive(Clone, PartialEq, Debug)]
 pub enum Stage {
     Connecting,
@@ -172,6 +174,12 @@ pub enum Stage {
     Notice {
         message: String,
         tone: Tone,
+    },
+    /// A display-only transcript notice with a structured localization code beside its English fallback text.
+    CodedNotice {
+        message: String,
+        tone: Tone,
+        notice: NoticePayload,
     },
     /// The provider's account pool moves on to the next account (`onStageChange('reconnecting', { message })`).
     AccountSwitching {
@@ -824,6 +832,8 @@ pub struct RouteSwitch {
     pub model: String,
     /// The muted transcript line announcing the hop.
     pub notice: String,
+    /// Structured localization metadata for `notice`, when present.
+    pub notice_payload: Option<NoticePayload>,
     pub request: RouteSwitchRequest,
     /// The new route's effort projection inputs and consuming adapter, if it
     /// takes mid-conversation updates.
@@ -902,6 +912,8 @@ pub struct RouteOutside {
     pub header: serde_json::Map<String, JsonValue>,
     /// The muted transcript line announcing the hop.
     pub notice: String,
+    /// Structured localization metadata for `notice`, when present.
+    pub notice_payload: Option<NoticePayload>,
 }
 
 /// The error to surface and, after a hop, what the chain tried.
@@ -1078,9 +1090,9 @@ pub enum StopVerdict {
     Proceed,
     /// A hook blocked the stop with this reason: the turn goes on with it as a note to the model.
     Continue(String),
-    /// A block that is not honoured (no reason, or a session nobody is attending); the text is the
-    /// warning shown.
-    Ignored(String),
+    /// A block that is not honoured (no reason, or a session nobody is attending); carries the English fallback and its
+    /// structured localization payload.
+    Ignored { message: String, notice: NoticePayload },
 }
 
 /// A cached tool result that still describes the world (the tool layer owns
@@ -1400,7 +1412,11 @@ impl PolicyGate {
             Err(error) => GateDecision::Deny(error.message_for_model),
             Ok((authorized, connector_account)) => {
                 if authorized.allow_not_saved {
-                    self.approvals.observer.event(RunEvent::Stage(Stage::Notice { message: ALLOW_NOT_SAVED_NOTICE.to_owned(), tone: Tone::Warn }));
+                    self.approvals.observer.event(RunEvent::Stage(Stage::CodedNotice {
+                        message: ALLOW_NOT_SAVED_NOTICE.to_owned(),
+                        tone: Tone::Warn,
+                        notice: NoticePayload::new("allow-not-saved"),
+                    }));
                 }
                 let args = authorized.args;
                 if authorized.name == call.name && args == call.args && connector_account.is_none() {
@@ -1457,7 +1473,11 @@ impl ToolGate for PolicyGate {
     fn pre_dispatch_deny(&self, call: &GateCall) -> Option<String> {
         // Judged under the schema name, as `preDispatchDenyForSession` does.
         let schema = call.schema_name.as_deref().unwrap_or(&call.name);
-        self.surface_for(schema).refusal_for_call(&call.name, call.schema_name.as_deref(), &call.args).map(|error| error.message_for_model)
+        let surface = self.surface_for(schema);
+        let resolved = self.tools.resolve(surface.mcp_scope.as_deref(), &call.name);
+        surface
+            .refusal_for_tool(&call.name, call.schema_name.as_deref(), &call.args, resolved.as_ref().map(|tool| tool.spec()))
+            .map(|error| error.message_for_model)
     }
 
     fn deferred_call_denial(&self, call: &GateCall) -> Option<String> {

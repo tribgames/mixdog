@@ -138,6 +138,29 @@ fn hop_reason(kind: ErrorKind) -> &'static str {
     }
 }
 
+/// Machine-readable reason token for the `route-switched` notice code.
+fn hop_reason_token(kind: ErrorKind) -> &'static str {
+    match kind {
+        ErrorKind::QuotaExhausted => "quota_exhausted",
+        ErrorKind::Entitlement => "entitlement",
+        ErrorKind::Billing => "billing",
+        ErrorKind::RateLimited => "rate_limited",
+        ErrorKind::Auth => "auth",
+        ErrorKind::Permission => "permission",
+        ErrorKind::InvalidRequest => "invalid_request",
+        ErrorKind::ContextOverflow => "context_overflow",
+        _ => "unavailable",
+    }
+}
+
+fn route_switched_payload(from: &str, to: &str, reason: &str) -> mixdog_agent::env::NoticePayload {
+    mixdog_agent::env::NoticePayload::new("route-switched").param("from", from).param("to", to).param("reason", reason)
+}
+
+fn route_recovered_payload(from: &str, to: &str) -> mixdog_agent::env::NoticePayload {
+    mixdog_agent::env::NoticePayload::new("route-recovered").param("from", from).param("to", to)
+}
+
 /// What the account and quota owner knows of whether a route can be sent on right now. The hop never derives it: it is that
 /// owner's evidence (accounts, credentials, quota readings, the destination's availability), asked per route.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -217,7 +240,7 @@ fn provider_uses_auth(config: &Obj, provider: &str) -> bool {
     if OAUTH_PROVIDER_NAMES.contains(&lower.as_str()) || lower == "opencode-go" {
         return true;
     }
-    if matches!(lower.as_str(), "openai" | "anthropic" | "gemini" | "google" | "deepseek" | "xai" | "openrouter" | "cursor-api" | "vertex-ai") {
+    if matches!(lower.as_str(), "openai" | "anthropic" | "gemini" | "google" | "deepseek" | "xai" | "openrouter" | "stepfun" | "cursor-api" | "vertex-ai") {
         return true;
     }
     if lower.starts_with("custom-") {
@@ -258,7 +281,7 @@ pub fn is_known_auth_provider(config: &Obj, provider: &str) -> bool {
 pub enum PreflightReason {
     Unavailable { refusal: String },
     Unauthenticated { refusal: String },
-    QuotaExhausted { refusal: String },
+    QuotaExhausted { refusal: String, reset_at: Option<u64>, scope: Option<mixdog_core_api::domain::provider::QuotaLimitScope> },
 }
 
 /// Where pre-flight route selection landed.
@@ -355,6 +378,11 @@ pub trait HopHost: Send + Sync {
     async fn route_eligibility(&self, route: &Value) -> RouteEligibility {
         let _ = route;
         RouteEligibility::Unknown
+    }
+
+    async fn route_quota_exhaustion_info(&self, route: &Value) -> Option<mixdog_core_api::domain::provider::QuotaExhaustionInfo> {
+        let _ = route;
+        None
     }
 
     /// Pre-flight readiness of `route` across auth, availability, and quota.
@@ -1113,12 +1141,16 @@ impl RouteHop {
         };
         let (from, to) = self.pair_labels(&session, next);
         let notice = notice_text(&from, &to, error.kind);
+        let mut payload = route_switched_payload(&from, &to, hop_reason_token(error.kind));
+        if !error.message.trim().is_empty() {
+            payload = payload.detail(error.message.trim());
+        }
         let mut failures = standing;
         failures.push(failed);
         let write = HopWrite { chain: chain.clone(), primary, index: index + 1, failures, checkpoint_route_changed: has_checkpoint(&session) };
         let kind = kind_name(error.kind);
         let decided = match runner {
-            Runner::Loop(provider) => match self.seat(next, provider, write, notice.clone()).await {
+            Runner::Loop(provider) => match self.seat(next, provider, write, notice.clone(), Some(payload)).await {
                 Ok(switch) => {
                     self.book_usage(&session, last_usage.cloned());
                     self.failed_here.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(session.clone());
@@ -1127,7 +1159,7 @@ impl RouteHop {
                 }
                 Err(err) => Err(self.rollback_if_diverged(&session, err).await),
             },
-            Runner::Agent => match self.outside(next, write, notice.clone()).await {
+            Runner::Agent => match self.outside(next, write, notice.clone(), Some(payload)).await {
                 Ok(outside) => {
                     self.book_usage(&session, last_usage.cloned());
                     self.failed_here.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(session.clone());
@@ -1144,7 +1176,13 @@ impl RouteHop {
     /// Writes the session onto `next`, a route an agent outside the loop serves, with `write` in one update: the turn goes
     /// on on that agent, on the header written. Only an explicit user window cap on `next` is written as
     /// `selectedContextWindow`; never a catalog guess, which would clamp the window the agent reports.
-    async fn outside(&self, next: &Value, write: HopWrite, notice: String) -> Result<RouteOutside, String> {
+    async fn outside(
+        &self,
+        next: &Value,
+        write: HopWrite,
+        notice: String,
+        notice_payload: Option<mixdog_agent::env::NoticePayload>,
+    ) -> Result<RouteOutside, String> {
         let selected = next
             .get("selectedContextWindow")
             .or_else(|| next.get("contextTokens"))
@@ -1154,7 +1192,7 @@ impl RouteHop {
         let Some(updated) = self.host.apply_hop(route_fields(next, selected), write).await? else {
             return Err("agent session closed during model fallback".to_owned());
         };
-        Ok(RouteOutside { header: updated.as_object().cloned().unwrap_or_default(), notice })
+        Ok(RouteOutside { header: updated.as_object().cloned().unwrap_or_default(), notice, notice_payload })
     }
 
     async fn skipped_fallback(&self, route: &Value, refusal: Option<String>) -> mixdog_protocol::SkippedFallback {
@@ -1184,6 +1222,18 @@ impl RouteHop {
     ///    returns the selected runner (`SwitchLoop` / `SwitchOutside`) or a terminal `Failed` decision without sending to
     ///    a known-unusable or known-exhausted route.
     pub async fn preflight(&self, agent_refusal: Option<&str>, outside_serves: bool, outside_signed_out: bool) -> Result<PreflightDecision, String> {
+        self.preflight_caused(agent_refusal, None, outside_serves, outside_signed_out).await
+    }
+
+    /// [`Self::preflight`] with the raw cause behind `agent_refusal`, where the agent has one: a switch away from the
+    /// route shows that as its detail instead of the refusal's stock sentence.
+    pub async fn preflight_caused(
+        &self,
+        agent_refusal: Option<&str>,
+        agent_cause: Option<&str>,
+        outside_serves: bool,
+        outside_signed_out: bool,
+    ) -> Result<PreflightDecision, String> {
         let Some(session) = self.host.session() else {
             return Err("agent session closed".to_owned());
         };
@@ -1231,7 +1281,11 @@ impl RouteHop {
                     };
                     match eligibility {
                         RouteEligibility::Exhausted => {
-                            PreflightReason::QuotaExhausted { refusal: "No applicable account has quota for this model.".to_owned() }
+                            let Ok(info) = self.run_cancellable(self.host.route_quota_exhaustion_info(&session)).await else {
+                                return Ok(PreflightDecision::Cancelled);
+                            };
+                            let (reset_at, scope) = info.map_or((None, None), |info| (info.reset_at, info.limit_scope));
+                            PreflightReason::QuotaExhausted { refusal: "No applicable account has quota for this model.".to_owned(), reset_at, scope }
                         }
                         RouteEligibility::Eligible | RouteEligibility::Unknown => {
                             return Ok(match self.reconsider_inner(None, true).await? {
@@ -1256,7 +1310,7 @@ impl RouteHop {
             }
         };
 
-        Ok(match self.preflight_select_detailed(failure_reason.clone(), true).await? {
+        Ok(match self.preflight_select_detailed(failure_reason.clone(), agent_cause, true).await? {
             PreflightSelectOutcome::Landed(PreflightLanding::Loop(adapter)) => PreflightDecision::SwitchLoop(adapter),
             PreflightSelectOutcome::Landed(PreflightLanding::Outside(outside)) => PreflightDecision::SwitchOutside(outside),
             PreflightSelectOutcome::Cancelled => PreflightDecision::Cancelled,
@@ -1267,13 +1321,13 @@ impl RouteHop {
     /// Pre-flight route selection before sending: when the current route is unauthenticated, unavailable, or quota-exhausted,
     /// selects the first ready route in configured order across both HTTP providers and ACP agents.
     pub async fn preflight_select(&self, reason: PreflightReason) -> Result<Option<PreflightLanding>, String> {
-        Ok(match self.preflight_select_detailed(reason, true).await? {
+        Ok(match self.preflight_select_detailed(reason, None, true).await? {
             PreflightSelectOutcome::Landed(landing) => Some(landing),
             PreflightSelectOutcome::None(_) | PreflightSelectOutcome::Cancelled => None,
         })
     }
 
-    async fn preflight_select_detailed(&self, reason: PreflightReason, allow_outside: bool) -> Result<PreflightSelectOutcome, String> {
+    async fn preflight_select_detailed(&self, reason: PreflightReason, cause: Option<&str>, allow_outside: bool) -> Result<PreflightSelectOutcome, String> {
         let Some(session) = self.host.session().filter(has_agent) else { return Ok(PreflightSelectOutcome::None(Vec::new())) };
         let config = self.host.config();
         let Ok(live) = self.run_cancellable(live_route_fallbacks(&session, &config, self.host.bots())).await else {
@@ -1336,7 +1390,7 @@ impl RouteHop {
         let (failure_kind, refusal, notice_kind) = match reason {
             PreflightReason::Unavailable { refusal } => (PROVIDER_UNAVAILABLE, refusal, ErrorKind::Transient),
             PreflightReason::Unauthenticated { refusal } => (kind_name(ErrorKind::Auth), refusal, ErrorKind::Auth),
-            PreflightReason::QuotaExhausted { refusal } => ("quota_exhausted", refusal, ErrorKind::QuotaExhausted),
+            PreflightReason::QuotaExhausted { refusal, .. } => ("quota_exhausted", refusal, ErrorKind::QuotaExhausted),
         };
         // The route left is the reason of this diversion: its entry is the newest, and the one it lands on leaves the list
         // unless it is the primary, as on any reconsidered route.
@@ -1361,11 +1415,18 @@ impl RouteHop {
             checkpoint_route_changed: has_checkpoint(&session),
         };
         let (from, to) = self.pair_labels(&session, next);
-        let notice =
-            if notice_kind == ErrorKind::Auth { format!("{from} sign-in required — switched to {to}.") } else { notice_text(&from, &to, notice_kind) };
+        let (notice, mut payload) = if notice_kind == ErrorKind::Auth {
+            (format!("{from} sign-in required — switched to {to}."), route_switched_payload(&from, &to, "auth_required"))
+        } else {
+            (notice_text(&from, &to, notice_kind), route_switched_payload(&from, &to, hop_reason_token(notice_kind)))
+        };
+        let detail = cause.map_or(refusal.trim(), str::trim);
+        if !detail.is_empty() {
+            payload = payload.detail(detail);
+        }
         let outcome = match runner {
             Runner::Loop(provider) => {
-                let switch = match self.seat(next, provider, write, notice.clone()).await {
+                let switch = match self.seat(next, provider, write, notice.clone(), Some(payload)).await {
                     Ok(switch) => switch,
                     Err(err) => return Err(self.rollback_if_diverged(&session, err).await),
                 };
@@ -1377,7 +1438,7 @@ impl RouteHop {
                 PreflightLanding::Loop(provider)
             }
             Runner::Agent => {
-                let outside = match self.outside(next, write, notice.clone()).await {
+                let outside = match self.outside(next, write, notice.clone(), Some(payload)).await {
                     Ok(outside) => outside,
                     Err(err) => return Err(self.rollback_if_diverged(&session, err).await),
                 };
@@ -1402,7 +1463,7 @@ impl RouteHop {
     /// landing provider; `Ok(None)` when no other route is available (the refusal stands); `Err` is the hop's own failure,
     /// which may come after the session was written.
     pub async fn unavailable(&self, refusal: &str) -> Result<Option<Arc<dyn ProviderAdapter>>, String> {
-        match self.preflight_select_detailed(PreflightReason::Unavailable { refusal: refusal.to_owned() }, false).await? {
+        match self.preflight_select_detailed(PreflightReason::Unavailable { refusal: refusal.to_owned() }, None, false).await? {
             PreflightSelectOutcome::Landed(PreflightLanding::Loop(provider)) => Ok(Some(provider)),
             PreflightSelectOutcome::Landed(PreflightLanding::Outside(_)) | PreflightSelectOutcome::None(_) | PreflightSelectOutcome::Cancelled => Ok(None),
         }
@@ -1467,7 +1528,14 @@ impl RouteHop {
     }
 
     /// Writes the session onto `next` with `write` in one update, and the switch the run seats from what was written.
-    async fn seat(&self, next: &Value, provider: Arc<dyn ProviderAdapter>, write: HopWrite, notice: String) -> Result<RouteSwitch, String> {
+    async fn seat(
+        &self,
+        next: &Value,
+        provider: Arc<dyn ProviderAdapter>,
+        write: HopWrite,
+        notice: String,
+        notice_payload: Option<mixdog_agent::env::NoticePayload>,
+    ) -> Result<RouteSwitch, String> {
         let window = self.host.raw_context_window(&text(next.get("provider")), &text(next.get("model")), next);
         let Some(updated) = self.host.apply_hop(route_fields(next, window), write).await? else {
             return Err("agent session closed during model fallback".to_owned());
@@ -1477,7 +1545,7 @@ impl RouteHop {
             (Some(build), Some(fields)) => build(fields),
             _ => RouteSwitchRequest::default(),
         };
-        Ok(RouteSwitch { provider, model: text(updated.get("model")), notice, request, effort, text_only })
+        Ok(RouteSwitch { provider, model: text(updated.get("model")), notice, notice_payload, request, effort, text_only })
     }
 
     /// If a failed hop left the host's live session advertising an uncommitted route or fallback history (for hosts
@@ -1680,10 +1748,10 @@ impl RouteHop {
         let Some((index, runner)) = target else { return Ok(ReconsiderOutcome::None) };
         let next = &order[index];
         let (from, to) = self.pair_labels(&session, next);
-        let notice = if index < current {
-            format!("{to} is available again — switched back from {from}.")
+        let (notice, payload) = if index < current {
+            (format!("{to} is available again — switched back from {from}."), route_recovered_payload(&from, &to))
         } else {
-            notice_text(&from, &to, ErrorKind::QuotaExhausted)
+            (notice_text(&from, &to, ErrorKind::QuotaExhausted), route_switched_payload(&from, &to, hop_reason_token(ErrorKind::QuotaExhausted)))
         };
         // The routes the session still has behind it are the history of what failed: the one it now stands on proved
         // itself, so it leaves the list unless it is the primary, whose entry is what marks the diversion.
@@ -1710,7 +1778,7 @@ impl RouteHop {
         let (phase, kind) = if index < current { ("recovery", "recovered") } else { ("fallback", "quota_exhausted") };
         match runner {
             Runner::Loop(provider) => {
-                let switch = match self.seat(next, provider, write, notice.clone()).await {
+                let switch = match self.seat(next, provider, write, notice.clone(), Some(payload)).await {
                     Ok(switch) => switch,
                     // The switch is optional: the run stays on the route it is on, and the session is written back onto it.
                     Err(failure) => return self.put_back(&session, next, failure).await.map(|()| ReconsiderOutcome::None),
@@ -1729,7 +1797,7 @@ impl RouteHop {
                 Ok(ReconsiderOutcome::Landed(PreflightLanding::Loop(adapter)))
             }
             Runner::Agent => {
-                let outside = match self.outside(next, write, notice.clone()).await {
+                let outside = match self.outside(next, write, notice.clone(), Some(payload)).await {
                     Ok(outside) => outside,
                     Err(failure) => return self.put_back(&session, next, failure).await.map(|()| ReconsiderOutcome::None),
                 };
@@ -1831,6 +1899,7 @@ mod reconsider_tests {
         session: Mutex<Value>,
         config: Obj,
         evidence: HashMap<&'static str, RouteEligibility>,
+        exhaustion_info: HashMap<&'static str, mixdog_core_api::domain::provider::QuotaExhaustionInfo>,
         windows: HashMap<&'static str, u64>,
         fingerprints: Mutex<HashMap<&'static str, String>>,
         clock_ms: std::sync::atomic::AtomicU64,
@@ -1856,6 +1925,9 @@ mod reconsider_tests {
     impl HopHost for Host {
         async fn route_eligibility(&self, route: &Value) -> RouteEligibility {
             self.evidence.get(text(route.get("model")).as_str()).copied().unwrap_or(RouteEligibility::Unknown)
+        }
+        async fn route_quota_exhaustion_info(&self, route: &Value) -> Option<mixdog_core_api::domain::provider::QuotaExhaustionInfo> {
+            self.exhaustion_info.get(text(route.get("model")).as_str()).cloned()
         }
         fn session(&self) -> Option<Value> {
             Some(self.session.lock().unwrap().clone())
@@ -1965,6 +2037,7 @@ mod reconsider_tests {
             session: Mutex::new(session),
             config: config(),
             evidence: HashMap::new(),
+            exhaustion_info: HashMap::new(),
             windows: HashMap::new(),
             fingerprints: Mutex::default(),
             clock_ms: std::sync::atomic::AtomicU64::new(1_000_000),
@@ -2470,8 +2543,11 @@ mod reconsider_tests {
         let sink = events.clone();
         let route = RouteHop::new(Arc::new(host)).with_on_route_switch(move |ev| sink.lock().unwrap().push(ev));
         assert_eq!(route.current_readiness().await, Some(RouteReadiness::Exhausted));
-        let landing =
-            route.preflight_select(PreflightReason::QuotaExhausted { refusal: "quota exhausted".into() }).await.unwrap().expect("should land on secondary");
+        let landing = route
+            .preflight_select(PreflightReason::QuotaExhausted { refusal: "quota exhausted".into(), reset_at: None, scope: None })
+            .await
+            .unwrap()
+            .expect("should land on secondary");
         assert!(matches!(landing, PreflightLanding::Loop(_)));
         let recorded = events.lock().unwrap();
         assert_eq!(recorded.len(), 1);
@@ -2512,6 +2588,26 @@ mod reconsider_tests {
         assert_eq!(failure.provider, "anthropic-oauth");
         assert_eq!(failure.skipped.len(), 2);
         assert!(host.writes.lock().unwrap().is_empty(), "must not mutate session when no fallback is ready");
+    }
+
+    #[tokio::test]
+    async fn preflight_carries_known_reset_time_and_scope_when_exhausted() {
+        use mixdog_core_api::domain::provider::QuotaExhaustionInfo;
+        use mixdog_core_api::domain::provider::QuotaLimitScope;
+
+        let mut host = stub(fresh(), &["openai-oauth", "google"], &[]);
+        host.evidence = HashMap::from([("fable", Exhausted)]);
+        host.exhaustion_info =
+            HashMap::from([("fable", QuotaExhaustionInfo { reset_at: Some(1_900_000_000_000), limit_scope: Some(QuotaLimitScope::Account) })]);
+        let (route, _) = hop_over(host);
+        let PreflightDecision::Failed(failure) = route.preflight(None, false, false).await.unwrap() else {
+            panic!("exhausted primary with no ready fallback must fail cleanly");
+        };
+        assert!(
+            matches!(failure.reason, PreflightReason::QuotaExhausted { reset_at: Some(1_900_000_000_000), scope: Some(QuotaLimitScope::Account), .. }),
+            "unexpected preflight reason: {:?}",
+            failure.reason
+        );
     }
 
     #[tokio::test]
@@ -3739,6 +3835,16 @@ mod reconsider_tests {
             "overflowed primary A must remain recorded in failures"
         );
         assert!(writes[0].1.failures.iter().any(|f| f["provider"] == "google" && f["kind"] == "quota_exhausted"), "exhausted C must be recorded in failures");
+    }
+
+    #[tokio::test]
+    async fn a_route_switch_carries_the_refusal_it_left_for_as_the_notices_detail() {
+        let refusal = "Provider \"anthropic-oauth\" not available";
+        let (route, _) = hop(fresh(), &[]);
+        assert!(route.unavailable(refusal).await.expect("the hop runs").is_some());
+        let switch = route.reconsider(None).await.unwrap().expect("the run seats the written switch");
+        let payload = switch.notice_payload.expect("the switch is coded");
+        assert_eq!((payload.code.as_str(), payload.detail.as_deref()), ("route-switched", Some(refusal)));
     }
 }
 

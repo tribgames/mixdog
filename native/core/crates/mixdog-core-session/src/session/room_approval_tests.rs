@@ -158,7 +158,7 @@ async fn a_room_reads_and_answers_the_members_approval() {
     eventually_on!(&[&handle.cell.stepped], || directory.member_approval(&handle.id).is_none().then_some(())).await;
 }
 
-/// Regression: browser approvals carry their own PC-only `params.request` card, never attach a synthetic
+/// Regression: browser approvals carry their own `params.request` card, never attach a synthetic
 /// tool-approval `params.card`, and never overwrite `tool_approval_result` when resolved.
 #[tokio::test(start_paused = true)]
 async fn a_browser_approval_publishes_no_tool_card() {
@@ -319,4 +319,104 @@ fn an_untitled_external_agent_approval_keeps_its_metadata_and_empty_reason() {
         &rid,
         &json!({ "approved": true, "remember": "always" }),
     ));
+}
+
+#[test]
+fn browser_secret_and_takeover_cards_forward_safe_page_metadata_and_snapshot() {
+    let favicon = "data:image/png;base64,iVBORw0KGgo=";
+    let snapshot = json!({
+        "dataUrl": "data:image/jpeg;base64,/9j/4AAQ",
+        "width": 640,
+        "height": 360,
+        "targetBox": { "x": 100, "y": 80, "width": 200, "height": 40 }
+    });
+
+    let secret = normalize_tool_approval_request(
+        json!({
+            "kind": "secret",
+            "secret": {
+                "requestId": "req_1",
+                "surface": "browser",
+                "target": "shop",
+                "field": "password",
+                "origin": "https://auth.example.com/login",
+                "form": "login",
+                "pageTitle": "  Sign in  ",
+                "favicon": favicon,
+                "snapshot": snapshot
+            }
+        })
+        .as_object()
+        .unwrap(),
+        "1",
+        0,
+    );
+    assert_eq!(secret["secret"]["pageTitle"], json!("Sign in"));
+    assert_eq!(secret["secret"]["favicon"], json!(favicon));
+    assert_eq!(secret["secret"]["snapshot"], snapshot);
+
+    let takeover = normalize_tool_approval_request(
+        json!({
+            "kind": "takeover",
+            "takeover": {
+                "surface": "browser",
+                "instructions": "Complete check",
+                "url": "https://shop.example.com/verify",
+                "pageTitle": "Verify",
+                "favicon": favicon,
+                "snapshot": snapshot
+            }
+        })
+        .as_object()
+        .unwrap(),
+        "2",
+        0,
+    );
+    assert_eq!(takeover["takeover"]["url"], json!("https://shop.example.com/verify"));
+    assert_eq!(takeover["takeover"]["pageTitle"], json!("Verify"));
+    assert_eq!(takeover["takeover"]["favicon"], json!(favicon));
+    assert_eq!(takeover["takeover"]["snapshot"], snapshot);
+
+    // Unsafe URLs and computer-surface page card fields are dropped.
+    let unsafe_takeover = normalize_tool_approval_request(
+        json!({
+            "kind": "takeover",
+            "takeover": {
+                "surface": "browser",
+                "instructions": "Check",
+                "url": "javascript:alert(1)",
+                "favicon": "https://evil.test/x.png",
+                "snapshot": { "dataUrl": "https://evil.test/s.jpg", "width": 640, "height": 360 }
+            }
+        })
+        .as_object()
+        .unwrap(),
+        "3",
+        0,
+    );
+    assert!(unsafe_takeover["takeover"].get("url").is_none());
+    assert!(unsafe_takeover["takeover"].get("favicon").is_none());
+    assert!(unsafe_takeover["takeover"].get("snapshot").is_none());
+
+    let computer_secret = normalize_tool_approval_request(
+        json!({
+            "kind": "secret",
+            "secret": {
+                "requestId": "req_2",
+                "surface": "computer",
+                "target": "app",
+                "field": "pin",
+                "pageTitle": "Ignored",
+                "favicon": favicon,
+                "snapshot": snapshot
+            }
+        })
+        .as_object()
+        .unwrap(),
+        "4",
+        0,
+    );
+    assert!(computer_secret["secret"].get("pageTitle").is_none());
+    assert!(computer_secret["secret"].get("favicon").is_none());
+    assert!(computer_secret["secret"].get("snapshot").is_none());
 }

@@ -15,6 +15,7 @@ use mixdog_ai::accounts::policy;
 use mixdog_core_api::domain::common::AbsPath;
 use mixdog_core_api::domain::process::ProcessManager;
 use mixdog_core_session::session::failure_record::auth_turn_error;
+use mixdog_core_session::session::failure_record::classified_turn_error;
 use mixdog_core_session::session::failure_record::quota_turn_error;
 use mixdog_protocol::ThreadId;
 use mixdog_protocol::TurnError;
@@ -165,6 +166,71 @@ impl Refusal {
     pub fn signed_out(&self) -> bool {
         matches!(self, Self::NotReady(Readiness::SignedOut { .. })) || matches!(self, Self::Fault(Fault::Rpc(error)) if error.code == AUTH_REQUIRED)
     }
+
+    /// Raw underlying error cause, when the refusal came from a process, RPC, or readiness error rather
+    /// than a stock local condition. Preserved even when [`Self::message`] emits a stock fallback sentence.
+    pub fn raw_detail(&self) -> Option<String> {
+        match self {
+            Self::Fault(Fault::Rpc(error)) => {
+                let detail = error.data_text();
+                let raw = match detail {
+                    Some(d) if !d.is_empty() && !error.message.contains(&d) => format!("{}: {d}", error.message),
+                    _ => error.message.clone(),
+                };
+                (!raw.trim().is_empty()).then_some(raw)
+            }
+            Self::Fault(fault) => Some(fault.to_string()),
+            Self::NotReady(Readiness::SignedOut { message, .. } | Readiness::Failed { message, .. } | Readiness::Waiting { message })
+                if !message.trim().is_empty() =>
+            {
+                Some(message.clone())
+            }
+            _ => None,
+        }
+    }
+
+    /// Structured localization payload for this refusal, carrying its code, parameters, and any raw cause.
+    pub fn notice(&self, preset: &AgentPreset) -> mixdog_agent::env::NoticePayload {
+        use mixdog_agent::env::NoticePayload;
+        let label = preset.label.as_str();
+        let raw = self.raw_detail();
+        let payload = match self {
+            Self::Off => NoticePayload::new("acp-agent-off"),
+            Self::NotReady(Readiness::NotInstalled) => {
+                NoticePayload::new("acp-agent-not-installed").param("agent", label).param("command", preset.command.as_str())
+            }
+            Self::NotReady(Readiness::VersionTooOld { version }) => NoticePayload::new("acp-agent-version-too-old")
+                .param("agent", label)
+                .param("version", version.as_str())
+                .param("minVersion", preset.minimum_version.to_string()),
+            Self::NotReady(Readiness::SignedOut { .. }) => NoticePayload::new("acp-agent-signed-out").param("agent", label),
+            Self::NotReady(Readiness::VersionUnknown) => NoticePayload::new("acp-agent-version-unknown").param("agent", label),
+            Self::NotReady(Readiness::Unsupported) => {
+                NoticePayload::new("acp-agent-unsupported").param("agent", label).param("provider", preset.provider.as_str())
+            }
+            Self::NotReady(Readiness::Failed { .. }) => NoticePayload::new("acp-agent-start-failed").param("agent", label),
+            Self::NotReady(Readiness::Waiting { .. }) => NoticePayload::new("acp-agent-waiting").param("agent", label),
+            Self::NotReady(Readiness::Ready { .. }) => NoticePayload::new("acp-agent-no-models").param("agent", label),
+            Self::Closed => NoticePayload::new("acp-session-closed-starting").param("agent", label),
+            Self::NotReady(Readiness::Checking) => NoticePayload::new("acp-agent-checking").param("agent", label),
+            Self::Fault(Fault::Rpc(error)) if error.code == AUTH_REQUIRED => NoticePayload::new("acp-agent-signed-out").param("agent", label),
+            Self::Fault(_) => NoticePayload::new("acp-agent-fault").param("agent", label),
+        };
+        match raw {
+            Some(detail) => payload.detail(detail),
+            None => payload,
+        }
+    }
+
+    /// Converts this refusal into a typed [`crate::turn::TurnEnd::Failed`] keeping both the auth code and raw cause.
+    pub(crate) fn into_turn_end(&self, preset: &AgentPreset) -> crate::turn::TurnEnd {
+        crate::turn::TurnEnd::Failed {
+            message: self.message(preset),
+            code: self.signed_out().then_some(AUTH_REQUIRED),
+            reported: false,
+            notice: Some(self.notice(preset)),
+        }
+    }
 }
 
 /// The windows of an agent's quota report (the CLI's `command.data`, or the gateway's own summary), each with the
@@ -198,13 +264,18 @@ pub fn report_windows(report: &Value) -> Vec<Value> {
     mixdog_ai::service::usage_antigravity::quota_windows(&json!({ "groups": groups }))
 }
 
-/// Where a quota report that shows `model`'s window exhausted at `now_ms` says it resets: `Some(None)` when it names no
-/// time, `None` when the window has room (or the report says nothing of it).
-fn exhausted_until(report: &Value, model: &str, now_ms: i64) -> Option<Option<u64>> {
+/// Where a quota report that shows `model`'s window exhausted at `now_ms` says it resets (and what
+/// the exhausting limit covers): `Some((None, _))` when it names no time, `None` when the window has
+/// room (or the report says nothing of it).
+fn exhausted_until(report: &Value, model: &str, now_ms: i64) -> Option<(Option<u64>, Option<mixdog_core_api::domain::provider::QuotaLimitScope>)> {
     let windows = report_windows(report).into_iter().filter_map(|window| serde_json::from_value::<Window>(window).ok()).collect();
     let account = Account { usage: Some(Usage { windows, checked_at: now_ms }), ..Account::new("default") };
-    policy::account_exhausted(&account, now_ms, model, false)
-        .then(|| policy::accounts_reset_at(std::slice::from_ref(&account), now_ms, model, false).and_then(|at| u64::try_from(at).ok()))
+    policy::account_exhausted(&account, now_ms, model, false).then(|| {
+        let slice = std::slice::from_ref(&account);
+        let reset_at = policy::accounts_reset_at(slice, now_ms, model, false).and_then(|at| u64::try_from(at).ok());
+        let scope = policy::accounts_limit_scope(slice, now_ms, model, false);
+        (reset_at, scope)
+    })
 }
 
 /// What a failure the agent itself reported for the prompt is checked against: the account's quota, read now.
@@ -233,12 +304,12 @@ impl Agents {
             let check = check?;
             let on = if check.model == DEFAULT_MODEL { check.current? } else { check.model };
             let report = self.usage_until(preset, check.stop).await?.ok()?;
-            exhausted_until(&report, on, check.now_ms).map(|reset_at| (check.model, reset_at))
+            exhausted_until(&report, on, check.now_ms).map(|(reset_at, scope)| (check.model, reset_at, scope))
         }
         .await;
         match stopped {
-            Some((model, reset_at)) => quota_turn_error(message, &preset.provider, model, reset_at, data),
-            None => TurnError { message, data, provider_error: None },
+            Some((model, reset_at, scope)) => quota_turn_error(message, &preset.provider, model, reset_at, scope, data),
+            None => classified_turn_error(message, &preset.provider, data),
         }
     }
 }
@@ -279,6 +350,9 @@ pub struct AgentsParts {
     /// The feature's own folder: the builds of the registry's agents Mixdog installs (`bin/<preset id>/`) and the homes
     /// it keeps for them (`homes/<preset id>/`).
     pub data_dir: std::path::PathBuf,
+    /// Root for per-start temporary unpack folders (`pid-<daemon pid>-<n>`), kept under the runtime root / OS temp
+    /// rather than `data_dir` so self-extracting servers do not unpack onto a slow data drive.
+    pub temp_dir: std::path::PathBuf,
     /// The process environment, for the folders a preset's installer puts its CLI in.
     pub env: Arc<EnvRead>,
     /// The program an agent that takes no HTTP MCP server runs as the stdio end of its session's tool server
@@ -292,6 +366,8 @@ pub struct AgentsParts {
 pub type EnvRead = dyn Fn(&str) -> Option<String> + Send + Sync;
 /// Starts the turn of a reply an agent began on its own.
 type Wake = dyn Fn(&ThreadId) + Send + Sync;
+/// Reads a provider's configured default reasoning effort (`providers.<id>.reasoningEffort`).
+pub type ProviderEffort = dyn Fn(&str) -> Option<String> + Send + Sync;
 
 pub struct Agents {
     pub(crate) parts: AgentsParts,
@@ -361,6 +437,8 @@ pub struct Agents {
     pub(crate) quota_unread: Mutex<std::sync::Weak<crate::shared::SharedServer>>,
     /// Starts the turn of a reply the agent began on its own; bound once the sessions exist.
     wake: OnceLock<Arc<Wake>>,
+    /// Reads `providers.<id>.reasoningEffort` from config; unbound returns `None`.
+    provider_effort: OnceLock<Arc<ProviderEffort>>,
     /// The sessions' tools, handed to every agent started once they are bound; unbound, an agent is handed none.
     tools: OnceLock<Arc<dyn crate::mcp::SessionTools>>,
     cancel_close_grace_ms: AtomicU64,
@@ -464,9 +542,21 @@ impl Agents {
             quota: Mutex::default(),
             quota_unread: Mutex::default(),
             wake: OnceLock::new(),
+            provider_effort: OnceLock::new(),
             tools: OnceLock::new(),
             cancel_close_grace_ms: AtomicU64::new(CANCEL_CLOSE_GRACE.as_millis() as u64),
         })
+    }
+
+    /// Binds the reader for `providers.<id>.reasoningEffort` so ACP turns and picker rows honor
+    /// provider-level effort configuration.
+    pub fn bind_provider_effort(&self, reader: Arc<ProviderEffort>) {
+        let _ = self.provider_effort.set(reader);
+    }
+
+    /// Provider-level configured reasoning effort (`providers.<id>.reasoningEffort`), if any.
+    pub fn provider_effort(&self, provider: &str) -> Option<String> {
+        self.provider_effort.get().and_then(|reader| reader(provider))
     }
 
     fn cancel_close_grace(&self) -> Duration {
@@ -760,7 +850,6 @@ impl Agents {
         if !listed.efforts.is_empty() {
             row["supportsReasoning"] = Value::Bool(true);
             row["reasoningLevels"] = listed.efforts.iter().map(|(effort, _)| Value::String(effort.clone())).collect();
-            row["defaultEffort"] = listed.default_effort.clone().map_or(Value::Null, Value::String);
             let items = mixdog_ai::effort::effort_items_for(&preset.provider, &row, None, None);
             row["effortOptions"] = items.into_iter().map(|item| json!({ "value": item.value, "label": item.label, "description": item.description })).collect();
             row["notApplicable"] = NOT_APPLICABLE.iter().filter(|control| **control != "effort").map(|control| Value::String((*control).to_owned())).collect();
@@ -797,7 +886,17 @@ impl Agents {
             Some(Readiness::Ready { models, .. }) => crate::tiers::find(models, &preset.quirks, model),
             _ => None,
         };
-        self.with_window(preset, model, listed.map_or_else(|| Self::plain_row(preset, model, &preset.label), |listed| Self::listed_row(preset, &listed)))
+        let row = listed.map_or_else(
+            || Self::plain_row(preset, model, &preset.label),
+            |listed| {
+                let mut row = Self::listed_row(preset, &listed);
+                if let Some(tier) = crate::tiers::saved_tier(&listed, model) {
+                    row["savedTier"] = Value::String(tier.to_owned());
+                }
+                row
+            },
+        );
+        self.with_window(preset, model, row)
     }
 
     /// Whether a route on `preset` can be chosen now.
@@ -810,6 +909,12 @@ impl Agents {
             Some(other) => Err(Refusal::NotReady(other)),
             None => Err(Refusal::NotReady(Readiness::Checking)),
         }
+    }
+
+    /// [`Self::selectable`] once the check of `preset` has answered: what a route waiting for it is refused with.
+    pub async fn checked(self: &Arc<Self>, preset: &AgentPreset) -> Result<(), Refusal> {
+        self.ensure_checked(preset).await?;
+        self.selectable(preset)
     }
 
     /// Whether `preset_id` is currently enabled, not stopping, unrefused, `Ready`, and not installing or updating.
@@ -861,17 +966,32 @@ impl Agents {
     /// comes before every other refusal: a turn on such a route fails with it whatever state the preset's agent is in,
     /// and never hops to a fallback provider.
     pub fn refuses_model(&self, preset: &AgentPreset, model: &str) -> Option<String> {
+        self.refuses_model_notice(preset, model).map(|(text, _)| text)
+    }
+
+    /// Structured version of [`Self::refuses_model`] carrying both the English fallback and its localized notice payload.
+    pub fn refuses_model_notice(&self, preset: &AgentPreset, model: &str) -> Option<(String, mixdog_agent::env::NoticePayload)> {
         let runs = |preset: &AgentPreset| if model == DEFAULT_MODEL { preset.quirks.runs_default } else { preset.quirks.model_scope.admits(model) };
         if runs(preset) {
             return None;
         }
-        let what = if model == DEFAULT_MODEL { "its agent's default model".to_owned() } else { format!("the model \"{model}\"") };
+        let is_default = model == DEFAULT_MODEL;
+        let what = if is_default { "its agent's default model".to_owned() } else { format!("the model \"{model}\"") };
         let runner = self.parts.presets.iter().find(|other| other.id != preset.id && runs(other));
         let refused = format!("{} ({}) does not run {what}.", preset.label, preset.provider);
-        Some(match runner {
+        let text = match runner {
             Some(runner) => format!("{refused} Choose it under {} ({}).", runner.label, runner.provider),
             None => refused,
-        })
+        };
+        let mut payload =
+            mixdog_agent::env::NoticePayload::new("acp-model-unsupported").param("agent", preset.label.as_str()).param("provider", preset.provider.as_str());
+        if !is_default {
+            payload = payload.param("model", model);
+        }
+        if let Some(runner) = runner {
+            payload = payload.param("runnerAgent", runner.label.as_str()).param("runnerProvider", runner.provider.as_str());
+        }
+        Some((text, payload))
     }
 
     /// The agent of `thread`, started when the thread has none in `cwd` (and reopened from `stored`).
@@ -885,9 +1005,9 @@ impl Agents {
     ) -> Result<Arc<AgentSession>, Refusal> {
         // A session reopened on its preset's shared server keeps the server running until the new one is on it.
         let _held = self.hold_shared(thread, preset);
-        match self.resolve_running(thread, preset, &cwd, stored, rules.as_deref()).await? {
+        match Box::pin(self.resolve_running(thread, preset, &cwd, stored, rules.as_deref())).await? {
             ExistingSession::Reuse(running, _use) => Ok(running),
-            ExistingSession::Open { stored, .. } => self.open_session(thread, preset, cwd, stored, rules).await.map(|(session, _use)| session),
+            ExistingSession::Open { stored, .. } => Box::pin(self.open_session(thread, preset, cwd, stored, rules)).await.map(|(session, _use)| session),
         }
     }
 
@@ -1545,7 +1665,8 @@ mod tests {
     #[test]
     fn a_failure_is_a_quota_stop_only_when_the_routes_window_is_exhausted() {
         let now = 1_700_000_000_000;
-        assert_eq!(exhausted_until(&report(0.0, 1.0), "gemini-3-pro", now), Some(Some(1_893_474_000_000)));
+        let gemini_scope = mixdog_core_api::domain::provider::QuotaLimitScope::Model { models: vec!["gemini".into()], except: Vec::new() };
+        assert_eq!(exhausted_until(&report(0.0, 1.0), "gemini-3-pro", now), Some((Some(1_893_474_000_000), Some(gemini_scope))));
         assert_eq!(exhausted_until(&report(0.0, 1.0), "claude-sonnet-4", now), None, "another window's exhaustion is not the route's");
         assert_eq!(exhausted_until(&report(0.5, 0.0), "gemini-3-pro", now), None, "a window with room stays what it is");
     }
@@ -1565,6 +1686,7 @@ mod tests {
         let summary = json!({ "groups": [{ "buckets": [
             { "bucketId": "gemini-5h", "window": "5h", "remainingFraction": 0.0, "resetTime": "2030-01-01T05:00:00Z" },
         ] }] });
-        assert_eq!(exhausted_until(&summary, "gemini-3-pro", now), Some(Some(1_893_474_000_000)));
+        let gemini_scope = mixdog_core_api::domain::provider::QuotaLimitScope::Model { models: vec!["gemini".into()], except: Vec::new() };
+        assert_eq!(exhausted_until(&summary, "gemini-3-pro", now), Some((Some(1_893_474_000_000), Some(gemini_scope))));
     }
 }

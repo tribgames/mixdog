@@ -182,6 +182,7 @@ pub(crate) fn classify_response(response: &ErrorResponse) -> ProviderError {
             .map(|claim| claim.trim().to_ascii_lowercase())
             .filter(|claim| !claim.is_empty())
             .map(String::into_boxed_str);
+        err.quota_limit_scope = err.quota_limit.as_deref().and_then(crate::accounts::policy::claim_limit_scope);
     }
     err.should_retry = match header(&response.headers, "x-should-retry").map(str::trim) {
         Some("true") => Some(true),

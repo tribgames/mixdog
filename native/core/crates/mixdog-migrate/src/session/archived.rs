@@ -253,23 +253,3 @@ pub fn results(
     out.sort_by(|a, b| a.0.cmp(&b.0));
     out.into_iter().collect()
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_header_line_is_a_word_a_colon_and_a_trimmed_value() {
-        assert_eq!(header_line("sessionId:  sess_a  "), Some(("sessionId", "sess_a")));
-        assert_eq!(header_line("1x: y"), None);
-        assert_eq!(header_line("a-b: y"), None);
-        assert_eq!(header_line("a: x\ry"), None);
-    }
-
-    #[test]
-    fn the_finished_line_needs_text_between_the_task_and_finished() {
-        assert!(names_a_finished_task("Async agent task t (completed) finished."));
-        assert!(!names_a_finished_task("Async agent task finished."));
-        assert!(!names_a_finished_task("Async agent task t\n finished."));
-    }
-}

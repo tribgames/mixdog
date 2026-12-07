@@ -136,6 +136,9 @@ pub(super) fn refuses_remote_allow(origin: Origin, shown: Option<&ApprovalReques
         return false;
     }
     let Some(shown) = shown.filter(|shown| shown.id.0.to_string() == request.0) else { return false };
+    if shown.ask.kind == ApprovalKind::Browser {
+        return false;
+    }
     let card = tool_approval(shown);
     let Some(card_obj) = record(Some(&card)) else { return false };
     if card_obj.get("kind").and_then(Value::as_str) == Some("approval") && card_obj.get("lastingOnly") == Some(&Value::Bool(true)) {

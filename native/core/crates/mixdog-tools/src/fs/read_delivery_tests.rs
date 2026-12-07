@@ -5,7 +5,7 @@ use super::*;
 
 async fn workspace(seeds: Vec<(&str, Vec<u8>)>) -> (tempfile::TempDir, ToolContext) {
     let (dir, root) = small_dir();
-    let ctx = context_seeded(&root, local_ctx_files(), seeds.into_iter().map(|(name, bytes)| (name.to_owned(), bytes)).collect()).await;
+    let ctx = context_seeded_local(&root, local_ctx_files(), seeds.into_iter().map(|(name, bytes)| (name.to_owned(), bytes)).collect());
     (dir, ctx)
 }
 
@@ -533,7 +533,7 @@ async fn different_case_and_absolute_spellings_of_one_path_merge_on_windows() {
     for i in 1..=9 {
         seeds.push((format!("f{i}.txt"), format!("v{i}\n").into_bytes()));
     }
-    let ctx = context_seeded(&root, files, seeds).await;
+    let ctx = context_seeded_local(&root, files, seeds);
     let abs_fwd = root.as_path().join("sub").join("item.txt").to_string_lossy().replace('\\', "/");
     let alt_case: String = abs_fwd
         .chars()

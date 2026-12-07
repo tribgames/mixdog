@@ -7,6 +7,7 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::collections::HashSet;
+use std::collections::VecDeque;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -37,6 +38,7 @@ use mixdog_rt::MaintenanceIo;
 use mixdog_rt::PtyIo;
 use mixdog_rt::SpawnIo;
 use mixdog_rt::TaskClass;
+use mixdog_spawn::tasks::TaskIncarnation;
 use mixdog_spawn::tasks::TaskOutcome;
 use mixdog_spawn::tasks::TaskRegistry as SpawnTasks;
 use mixdog_spawn::tasks::TaskSpec;
@@ -88,8 +90,36 @@ pub const OUTPUT_DISK_CAP: u64 = 100 * 1024 * 1024;
 /// An unseen range up to this size is read whole; a longer one only at its two ends.
 const FULL_READ_BYTES: usize = 64 * 1024;
 const EDGE_READ_BYTES: usize = 16 * 1024;
+/// Visible UTF-8 bytes kept in memory for the live job output viewer; older head lines drop on line boundaries.
+const VIEWER_MEMORY_CAP: usize = 512 * 1024;
+const VIEWER_COMPACT_SLACK: usize = 64 * 1024;
+/// Maximum long-poll wait for a background job output read.
+pub const VIEWER_MAX_WAIT_MS: u32 = 5_000;
+/// Minimum interval between paced output viewer deliveries for a running job (same 80 ms cadence as the live tail).
+pub const VIEWER_OUTPUT_PACE_MS: u64 = 80;
 /// How long a finished job stays readable.
 const RETENTION_MS: u64 = mixdog_spawn::tasks::FINISHED_RETENTION_MS;
+
+/// One slice of a job's visible combined output (`thread/backgroundTerminals/output`).
+/// `offset` and `next_offset` share one monotonic stream coordinate space (UTF-8 bytes of the
+/// job's visible output stream).
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct JobOutputChunk {
+    pub found: bool,
+    pub running: bool,
+    pub status: String,
+    pub exit_code: Option<i32>,
+    pub text: String,
+    pub offset: u64,
+    pub next_offset: u64,
+    pub truncated: bool,
+}
+
+impl JobOutputChunk {
+    pub fn not_found() -> Self {
+        Self { found: false, running: false, status: String::new(), exit_code: None, text: String::new(), offset: 0, next_offset: 0, truncated: false }
+    }
+}
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -98,14 +128,32 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 /// Pushed to the owner when a detached job finishes. Awaited in the completing job's task, so a
 /// slow consumer pushes back on the job instead of queueing behind it. `surface` is the
 /// completion's execution surface (`"shell"`, `"agent"`, `"tool"`), given by the caller.
+/// Returns `true` when the owner's conversation accepted the completion, `false` when refused or
+/// only handed off to an asynchronous queue.
 #[async_trait::async_trait]
 pub trait TaskNotifier: Send + Sync {
-    async fn finished(&self, owner: &ThreadId, surface: &str, task_id: &str, status: &str, notification: String);
+    async fn finished(&self, owner: &ThreadId, surface: &str, task_id: &str, status: &str, notification: String) -> bool;
+
+    /// [`Self::finished`] for a tracked job row with `incarnation`: an asynchronous notifier keeps
+    /// `incarnation` so its delayed delivery acknowledgement binds only to that job and never to a
+    /// same-id successor. Default delegates to [`Self::finished`].
+    async fn finished_tracked(
+        &self,
+        owner: &ThreadId,
+        surface: &str,
+        task_id: &str,
+        incarnation: Option<TaskIncarnation>,
+        status: &str,
+        notification: String,
+    ) -> bool {
+        let _ = incarnation;
+        self.finished(owner, surface, task_id, status, notification).await
+    }
 
     /// [`Self::finished`] for a job the turn at bot-chain `hop` started: the completion returns at that hop
     /// (`toolCompletionMeta`, `ctx.hop`). A notifier that keeps none ignores it.
-    async fn finished_at_hop(&self, owner: &ThreadId, surface: &str, task_id: &str, status: &str, notification: String, _hop: u32) {
-        self.finished(owner, surface, task_id, status, notification).await;
+    async fn finished_at_hop(&self, owner: &ThreadId, surface: &str, task_id: &str, status: &str, notification: String, _hop: u32) -> bool {
+        self.finished(owner, surface, task_id, status, notification).await
     }
 }
 
@@ -623,6 +671,134 @@ fn recover_stream_from_log(lane: &mixdog_rt::InLane<InteractiveIo>, path: &Path,
     stream
 }
 
+struct RecoveredViewerLog {
+    viewer: ViewerLog,
+    bytes_read: u64,
+}
+
+fn read_log_tail(
+    lane: &mixdog_rt::InLane<InteractiveIo>,
+    path: &Path,
+    budget: usize,
+    oem: Option<Label>,
+    cancel: &CancellationToken,
+) -> Option<(Vec<u8>, u64, u64)> {
+    use std::io::Read;
+    use std::io::Seek;
+    use std::io::SeekFrom;
+
+    let Ok(mut file) = mixdog_fsio::File::open(lane, path) else {
+        return Some((Vec::new(), 0, 0));
+    };
+    let file_len = file.metadata(lane).map_or(0, |m| m.len());
+    if file_len == 0 {
+        return Some((Vec::new(), 0, 0));
+    }
+    if budget == 0 {
+        return Some((Vec::new(), file_len, 0));
+    }
+    let to_read = file_len.min(budget as u64) as usize;
+    let start = file_len - to_read as u64;
+    if start > 0 && file.seek(SeekFrom::Start(start)).is_err() {
+        return Some((Vec::new(), file_len, 0));
+    }
+    let mut raw = Vec::with_capacity(to_read);
+    let mut chunk = [0u8; 64 * 1024];
+    let mut bytes_read = 0u64;
+    while raw.len() < to_read {
+        if cancel.is_cancelled() {
+            return None;
+        }
+        let want = (to_read - raw.len()).min(chunk.len());
+        match file.read(&mut chunk[..want]) {
+            Ok(0) => break,
+            Ok(n) => {
+                raw.extend_from_slice(&chunk[..n]);
+                bytes_read += n as u64;
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        }
+    }
+    let mut skipped = start;
+    if start > 0 && !raw.is_empty() {
+        // Seeking into the middle of a log can cut a line, ANSI sequence, or multibyte character.
+        // Drop through the first newline when another line follows (0x0A is never a multibyte trail byte).
+        let mut drop_len = 0usize;
+        if let Some(nl) = raw.iter().position(|&b| b == b'\n')
+            && nl + 1 < raw.len()
+        {
+            drop_len = nl + 1;
+        }
+        if drop_len == 0 && oem.is_none() {
+            while drop_len < 3 && drop_len < raw.len() && (raw[drop_len] & 0xc0) == 0x80 {
+                drop_len += 1;
+            }
+        }
+        if drop_len > 0 {
+            raw.drain(..drop_len);
+            skipped += drop_len as u64;
+        }
+    }
+    Some((raw, skipped, bytes_read))
+}
+
+fn recover_viewer_from_logs(
+    lane: &mixdog_rt::InLane<InteractiveIo>,
+    paths: &[PathBuf; 2],
+    oem: Option<Label>,
+    cancel: &CancellationToken,
+) -> Option<RecoveredViewerLog> {
+    let stdout_len = mixdog_fsio::metadata(lane, &paths[0]).map_or(0, |m| m.len());
+    let stderr_len = mixdog_fsio::metadata(lane, &paths[1]).map_or(0, |m| m.len());
+
+    if stdout_len.saturating_add(stderr_len) <= VIEWER_MEMORY_CAP as u64 {
+        let mut viewer = ViewerLog::new_recovered(oem);
+        let mut bytes_read = 0u64;
+        for (index, path) in paths.iter().enumerate() {
+            let (raw, _, read) = read_log_tail(lane, path, VIEWER_MEMORY_CAP, oem, cancel)?;
+            bytes_read += read;
+            viewer.push(index, &raw);
+        }
+        viewer.finish();
+        return Some(RecoveredViewerLog { viewer, bytes_read });
+    }
+
+    // stderr comes last in the recovered view, so read its bounded tail first and read only the
+    // stdout tail that can still fit in the remaining cap.
+    let (stderr_raw, stderr_skipped, stderr_read) = read_log_tail(lane, &paths[1], VIEWER_MEMORY_CAP, oem, cancel)?;
+    let mut bytes_read = stderr_read;
+    let mut stderr_viewer = ViewerLog::new_recovered(oem);
+    stderr_viewer.push(1, &stderr_raw);
+    stderr_viewer.finish();
+    drop(stderr_raw);
+
+    let stdout_room = VIEWER_MEMORY_CAP.saturating_sub(stderr_viewer.live().len());
+    let (stdout_raw, stdout_skipped, stdout_read) =
+        if stdout_room > 0 && stdout_len > 0 { read_log_tail(lane, &paths[0], stdout_room, oem, cancel)? } else { (Vec::new(), stdout_len, 0) };
+    bytes_read += stdout_read;
+
+    let mut viewer = ViewerLog::new_recovered(oem);
+    if !stdout_raw.is_empty() {
+        viewer.push(0, &stdout_raw);
+        let tail = viewer.decoders[0].end();
+        viewer.append_visible(0, &tail);
+        viewer.ansi[0] = String::new();
+        viewer.pending_cr[0] = false;
+    }
+    if !stderr_viewer.live().is_empty() {
+        viewer.append_folded_str(stderr_viewer.live());
+    }
+    viewer.finish();
+
+    let skipped = stdout_skipped.saturating_add(stderr_skipped).saturating_add(stderr_viewer.stream_base);
+    if skipped > 0 {
+        viewer.stream_base = viewer.stream_base.saturating_add(skipped);
+        viewer.stream_end = viewer.stream_end.saturating_add(skipped);
+    }
+    Some(RecoveredViewerLog { viewer, bytes_read })
+}
+
 impl Stream {
     /// Extends the encoding window with `bytes`, about to be appended.
     fn extend_window(&mut self, bytes: &[u8]) {
@@ -732,9 +908,320 @@ impl ForegroundStream<'_> {
     }
 }
 
+/// Visible combined output buffer for the island viewer and live shell call tail.
+/// `buf` holds the terminal-folded view (a lone `\r` rewrites the current line in place);
+/// while running, `deltas` holds the monotonic incremental stream (`\r` emitted on line rewrites)
+/// for caught-up readers. Once finished, `deltas` is dropped so retention keeps one bounded copy.
+/// `stream_base`, `delta_base`, `last_rewrite_end`, and `stream_end` all use one monotonic
+/// coordinate space (UTF-8 byte offsets of the incremental viewer stream).
+struct ViewerLog {
+    decoders: [ShellStreamDecoder; 2],
+    ansi: [String; 2],
+    pending_cr: [bool; 2],
+    buf: String,
+    dead: usize,
+    folded_base: u64,
+    stream_base: u64,
+    stream_end: u64,
+    rewrites: VecDeque<(u64, u64)>,
+    last_rewrite_end: u64,
+    deltas: String,
+    delta_dead: usize,
+    delta_base: u64,
+    finished: bool,
+    recovered: bool,
+}
+
+impl ViewerLog {
+    fn new(oem: Option<Label>) -> Self {
+        Self {
+            decoders: [ShellStreamDecoder::new(oem, None), ShellStreamDecoder::new(oem, None)],
+            ansi: [String::new(), String::new()],
+            pending_cr: [false, false],
+            buf: String::new(),
+            dead: 0,
+            folded_base: 0,
+            stream_base: 0,
+            stream_end: 0,
+            rewrites: VecDeque::new(),
+            last_rewrite_end: 0,
+            deltas: String::new(),
+            delta_dead: 0,
+            delta_base: 0,
+            finished: false,
+            recovered: false,
+        }
+    }
+
+    fn new_recovered(oem: Option<Label>) -> Self {
+        Self { recovered: true, ..Self::new(oem) }
+    }
+
+    fn live(&self) -> &str {
+        &self.buf[self.dead..]
+    }
+
+    fn delta_live(&self) -> &str {
+        &self.deltas[self.delta_dead..]
+    }
+
+    #[cfg(test)]
+    fn end(&self) -> u64 {
+        self.stream_end
+    }
+
+    #[cfg(test)]
+    fn retained_bytes(&self) -> usize {
+        self.buf.capacity()
+            + self.deltas.capacity()
+            + self.ansi[0].capacity()
+            + self.ansi[1].capacity()
+            + self.rewrites.capacity() * std::mem::size_of::<(u64, u64)>()
+    }
+
+    fn push_char(&mut self, c: char) {
+        self.buf.push(c);
+        self.stream_end += c.len_utf8() as u64;
+        if !self.recovered && !self.finished {
+            self.deltas.push(c);
+        }
+    }
+
+    fn rewrite_current_line(&mut self) {
+        let keep_len = self.live().rfind('\n').map_or(0, |idx| idx + 1);
+        let erased = self.live().len() - keep_len;
+        self.buf.truncate(self.dead + keep_len);
+        self.stream_end += 1;
+        self.last_rewrite_end = self.stream_end;
+        let line_folded_pos = self.folded_base + keep_len as u64;
+        let extra = erased as u64 + 1;
+        if let Some(last) = self.rewrites.back_mut()
+            && last.0 == line_folded_pos
+        {
+            last.1 += extra;
+        } else {
+            self.rewrites.push_back((line_folded_pos, extra));
+        }
+        if !self.recovered && !self.finished {
+            self.deltas.push('\r');
+        }
+    }
+
+    fn append_folded_str(&mut self, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        self.buf.push_str(text);
+        self.stream_end += text.len() as u64;
+        self.trim_head(VIEWER_MEMORY_CAP, VIEWER_COMPACT_SLACK);
+    }
+
+    fn append_visible(&mut self, index: usize, decoded: &str) {
+        if decoded.is_empty() {
+            return;
+        }
+        let value = if self.ansi[index].is_empty() { Cow::Borrowed(decoded) } else { Cow::Owned(format!("{}{decoded}", self.ansi[index])) };
+        self.ansi[index].clear();
+        let clean = match pending_ansi_start(&value) {
+            None => strip_ansi(&value),
+            Some(at) => {
+                self.ansi[index] = pending_ansi_introducer(&value[at..]).to_owned();
+                strip_ansi(&value[..at])
+            }
+        };
+        if clean.is_empty() {
+            return;
+        }
+        for c in clean.chars() {
+            if c == '\r' {
+                self.pending_cr[index] = true;
+                continue;
+            }
+            if self.pending_cr[index] {
+                self.pending_cr[index] = false;
+                if c == '\n' {
+                    self.push_char('\n');
+                    continue;
+                }
+                self.rewrite_current_line();
+            }
+            self.push_char(c);
+        }
+        self.trim_head(VIEWER_MEMORY_CAP, VIEWER_COMPACT_SLACK);
+    }
+
+    fn push(&mut self, index: usize, bytes: &[u8]) {
+        if bytes.is_empty() {
+            return;
+        }
+        let decoded = self.decoders[index].write(bytes);
+        self.append_visible(index, &decoded);
+    }
+
+    fn finish(&mut self) {
+        for index in 0..2 {
+            let tail = self.decoders[index].end();
+            self.append_visible(index, &tail);
+            self.ansi[index] = String::new();
+            self.pending_cr[index] = false;
+        }
+        self.trim_head(VIEWER_MEMORY_CAP, 0);
+        self.deltas = String::new();
+        self.delta_dead = 0;
+        self.delta_base = self.stream_end;
+        self.rewrites = VecDeque::new();
+        self.buf.shrink_to_fit();
+        self.finished = true;
+    }
+
+    fn clone_finished(&self, oem: Option<Label>) -> Self {
+        let live = self.live();
+        let mut buf = String::with_capacity(live.len());
+        buf.push_str(live);
+        let mut copy = Self {
+            decoders: [ShellStreamDecoder::new(oem, None), ShellStreamDecoder::new(oem, None)],
+            ansi: [String::new(), String::new()],
+            pending_cr: [false, false],
+            buf,
+            dead: 0,
+            folded_base: self.folded_base,
+            stream_base: self.stream_base,
+            stream_end: self.stream_end,
+            rewrites: VecDeque::new(),
+            last_rewrite_end: self.last_rewrite_end,
+            deltas: String::new(),
+            delta_dead: 0,
+            delta_base: self.stream_end,
+            finished: true,
+            recovered: self.recovered,
+        };
+        copy.trim_head(VIEWER_MEMORY_CAP, 0);
+        copy.buf.shrink_to_fit();
+        copy
+    }
+
+    fn trim_head(&mut self, keep: usize, slack: usize) {
+        let live_len = self.buf.len() - self.dead;
+        if live_len > keep {
+            let mut drop_len = live_len - keep;
+            let live = &self.buf[self.dead..];
+            while drop_len < live.len() && !live.is_char_boundary(drop_len) {
+                drop_len += 1;
+            }
+            if let Some(nl) = live[drop_len..].find('\n') {
+                let next = drop_len + nl + 1;
+                if next < live.len() {
+                    drop_len = next;
+                }
+            }
+            self.dead += drop_len;
+            self.folded_base += drop_len as u64;
+            self.stream_base += drop_len as u64;
+            while let Some(&(pos, extra)) = self.rewrites.front() {
+                if pos < self.folded_base {
+                    self.rewrites.pop_front();
+                    self.stream_base += extra;
+                } else {
+                    break;
+                }
+            }
+        }
+        if self.dead > slack {
+            self.buf.drain(..self.dead);
+            self.dead = 0;
+        }
+        if !self.recovered && !self.finished {
+            let delta_len = self.deltas.len() - self.delta_dead;
+            if delta_len > keep {
+                let mut drop_len = delta_len - keep;
+                let live = &self.deltas[self.delta_dead..];
+                while drop_len < live.len() && !live.is_char_boundary(drop_len) {
+                    drop_len += 1;
+                }
+                self.delta_dead += drop_len;
+                self.delta_base += drop_len as u64;
+            }
+            if self.delta_dead > slack {
+                self.deltas.drain(..self.delta_dead);
+                self.delta_dead = 0;
+            }
+        }
+    }
+
+    fn read_from(&self, requested: u64) -> (String, u64, u64, bool) {
+        let end = self.stream_end;
+        if self.recovered {
+            // Rebuilt logs place all stdout before all stderr, so a resuming reader's live offset
+            // no longer applies and must reset to the recovered snapshot.
+            let truncated = requested > 0 || self.stream_base > 0;
+            return (self.live().to_owned(), self.stream_base, end, truncated);
+        }
+        if requested == 0 {
+            return (self.live().to_owned(), self.stream_base, end, self.stream_base > 0);
+        }
+        if requested >= end {
+            return (String::new(), end, end, false);
+        }
+        if self.finished {
+            let live = self.live();
+            let tail_start = self.last_rewrite_end.max(end.saturating_sub(live.len() as u64));
+            if requested < tail_start {
+                return (live.to_owned(), self.stream_base, end, true);
+            }
+            let mut rel = live.len() - (end - requested) as usize;
+            while rel < live.len() && !live.is_char_boundary(rel) {
+                rel += 1;
+            }
+            let aligned_start = end - (live.len() - rel) as u64;
+            return (live[rel..].to_owned(), aligned_start, end, false);
+        }
+        if requested < self.delta_base {
+            return (self.live().to_owned(), self.stream_base, end, true);
+        }
+        let delta = self.delta_live();
+        let mut rel = (requested - self.delta_base) as usize;
+        while rel < delta.len() && !delta.is_char_boundary(rel) {
+            rel += 1;
+        }
+        let aligned_start = self.delta_base + rel as u64;
+        (delta[rel..].to_owned(), aligned_start, end, false)
+    }
+
+    fn tail_lines(&self, max_lines: usize, max_bytes: usize) -> String {
+        if max_lines == 0 || max_bytes == 0 {
+            return String::new();
+        }
+        let live = self.live().trim_end_matches('\n');
+        if live.is_empty() {
+            return String::new();
+        }
+        let mut start = 0usize;
+        let mut seen = 0usize;
+        for (idx, b) in live.as_bytes().iter().enumerate().rev() {
+            if *b == b'\n' {
+                seen += 1;
+                if seen == max_lines {
+                    start = idx + 1;
+                    break;
+                }
+            }
+        }
+        let mut slice = &live[start..];
+        if slice.len() > max_bytes {
+            let mut cut = slice.len() - max_bytes;
+            while cut < slice.len() && !slice.is_char_boundary(cut) {
+                cut += 1;
+            }
+            slice = &slice[cut..];
+        }
+        slice.to_owned()
+    }
+}
+
 struct JobState {
     stdout: Stream,
     stderr: Stream,
+    viewer: ViewerLog,
     exit: Option<ProcessExit>,
     finished: bool,
     finished_ms: Option<u64>,
@@ -744,6 +1231,9 @@ struct JobState {
     /// The unseen output at completion, returned once by the next read.
     completion_output: Option<String>,
     acknowledged: bool,
+    notice_sent: bool,
+    /// No completion notice is pending and none will ever be sent.
+    undeliverable: bool,
     /// A survivors task ended by `task cancel` (its registry state; the processes may still run, see `confirmed`).
     cancelled: bool,
     /// A survivors task whose observer returned its result (`run` resolved): only a natural end has one.
@@ -764,6 +1254,15 @@ struct JobState {
     has_logs: bool,
     /// Stdin write error recorded before killing the child so detached jobs fail instead of reading as cancelled.
     input_failure: Option<String>,
+    /// Monotonic time of the last non-empty viewer output delivery, used to pace running reads.
+    last_viewer_emit: Option<tokio::time::Instant>,
+    /// Launch provenance carried through promotion, survivors, and completion delivery.
+    provenance: Option<mixdog_core_api::work_provenance::LaunchProvenance>,
+    /// Set while a finished detached job is handing off to tracked survivors so viewer reads do
+    /// not observe a transient non-running state during completion delivery.
+    continuing_survivors: bool,
+    /// Tracked survivors job that replaced this finished job under the same task id.
+    survivor_successor: Option<Arc<Job>>,
 }
 
 impl JobState {
@@ -771,6 +1270,7 @@ impl JobState {
         Self {
             stdout: Stream::new(oem),
             stderr: Stream::new(oem),
+            viewer: ViewerLog::new(oem),
             exit: None,
             finished: false,
             finished_ms: None,
@@ -778,6 +1278,8 @@ impl JobState {
             detached: false,
             completion_output: None,
             acknowledged: false,
+            notice_sent: false,
+            undeliverable: false,
             cancelled: false,
             survivor_result: false,
             confirmed: false,
@@ -788,6 +1290,10 @@ impl JobState {
             terminal_override: None,
             has_logs: true,
             input_failure: None,
+            last_viewer_emit: None,
+            provenance: None,
+            continuing_survivors: false,
+            survivor_successor: None,
         }
     }
 
@@ -801,6 +1307,7 @@ impl JobState {
     fn take_output(&mut self, index: usize, bytes: &[u8], now_ms: u64, cap: u64) -> bool {
         let target = if index == 1 { &mut self.stderr } else { &mut self.stdout };
         target.push(bytes);
+        self.viewer.push(index, bytes);
         self.last_output_ms = Some(now_ms);
         let over = !self.output_capped && self.stdout.end() + self.stderr.end() > cap;
         self.output_capped |= over;
@@ -838,8 +1345,12 @@ pub struct Job {
     /// A job a runtime that is gone ran, read back from its ownership record (`recovered: true`): how the record says
     /// it ended.
     recovered: Option<ExitFacts>,
+    /// Incarnation of this job's row in `TaskRegistry` (`None` for recovered or unregistered jobs).
+    pub(super) incarnation: Option<TaskIncarnation>,
     state: Mutex<JobState>,
     settled: watch::Sender<bool>,
+    output_changed: watch::Sender<u64>,
+    delivered_changed: Option<watch::Sender<u64>>,
 }
 
 /// `shellCompletionInstruction` (`taskCompletionSummary` of the shell surface): the completion's
@@ -1115,6 +1626,12 @@ impl KeptJob {
         ExitFacts::of_record(&self.record)
     }
 
+    /// True only when the runtime that finished this job checked for surviving descendants
+    /// and confirmed the whole process tree was gone.
+    pub(crate) fn process_tree_gone(&self) -> bool {
+        self.record.get("processTreeGone").and_then(serde_json::Value::as_bool) == Some(true)
+    }
+
     /// A background job's record that says the job runs: neither ended nor marked finished.
     fn left_running(&self) -> bool {
         self.background() && self.end().is_none() && self.record.get("state").and_then(serde_json::Value::as_str) == Some("running")
@@ -1166,6 +1683,22 @@ impl std::ops::DerefMut for JobTable {
     }
 }
 
+struct RecoveredViewer {
+    owner: ThreadId,
+    status: String,
+    exit_code: Option<i32>,
+    viewer: ViewerLog,
+    finished_ms: Option<u64>,
+    finished_at: Option<tokio::time::Instant>,
+}
+
+impl RecoveredViewer {
+    fn is_retention_elapsed(&self, now_wall: u64, now_mono: tokio::time::Instant) -> bool {
+        self.finished_at.is_some_and(|at| now_mono.saturating_duration_since(at) >= Duration::from_millis(RETENTION_MS))
+            || self.finished_ms.is_some_and(|f| now_wall.saturating_sub(f) >= RETENTION_MS)
+    }
+}
+
 /// The jobs of one runtime.
 pub struct ExecRuntime {
     pub(crate) config: ExecConfig,
@@ -1173,6 +1706,10 @@ pub struct ExecRuntime {
     /// The skill launchers' directory and contents, made once.
     pub(crate) launchers: spill::KeptLaunchers,
     jobs: Mutex<JobTable>,
+    /// Post-restart recovered viewer tails cached per task id until retention expires.
+    recovered_viewers: Mutex<HashMap<String, RecoveredViewer>>,
+    #[cfg(test)]
+    recovered_log_bytes_read: std::sync::atomic::AtomicU64,
     /// Owner thread -> the shells a timeout reap stopped, until the owner's handoff reports them
     /// or its next turn starts (`stoppedJobs`, `turn-reap.mjs`).
     reaped: Mutex<HashMap<String, Vec<String>>>,
@@ -1194,6 +1731,8 @@ pub struct ExecRuntime {
     admission: Mutex<Arc<dyn ShellAdmission>>,
     weak: std::sync::Weak<Self>,
     expiry_wake: Arc<tokio::sync::Notify>,
+    delivered_changed: watch::Sender<u64>,
+    provenance: Mutex<Option<Arc<dyn mixdog_core_api::work_provenance::WorkProvenance>>>,
 }
 
 impl Drop for ExecRuntime {
@@ -1225,7 +1764,9 @@ async fn collect(
         match event {
             ProcessEvent::Output { stream, bytes, .. } => {
                 let index = usize::from(stream == OutputStream::Stderr);
-                if job.state().take_output(index, &bytes, runtime.now_ms(), OUTPUT_DISK_CAP) {
+                let over = job.state().take_output(index, &bytes, runtime.now_ms(), OUTPUT_DISK_CAP);
+                job.notify_output_changed();
+                if over {
                     let _ = processes.kill(&job.handle);
                 }
                 logs.push(index, bytes).await;
@@ -1243,8 +1784,8 @@ async fn collect(
 async fn finish_job(job: &Arc<Job>, exit: Option<ProcessExit>, runtime: &Arc<ExecRuntime>, logs: spill::LogWriter) {
     let _closed = logs.close(spill::LOG_STALL).await;
     let end = exit.as_ref().map_or_else(|| ExitFacts::failed(None), |e| job.facts_of(&job.state(), e));
-    logs.mark_finished(spill::LOG_STALL, end.record(runtime.now_ms())).await;
     let now = runtime.now_ms();
+    let has_live_survivors = runtime.config.survivors.as_ref().is_some_and(|w| w.survivors(&job.handle).is_some());
     // Mark finished, advance cursors, and store `completion_output` under one lock so no concurrent `task read` or
     // `task wait` can observe `!Running` before `completion_output` is stored.
     let (outcome, completion) = {
@@ -1252,6 +1793,7 @@ async fn finish_job(job: &Arc<Job>, exit: Option<ProcessExit>, runtime: &Arc<Exe
         state.exit = exit;
         state.stdout.finish_ws();
         state.stderr.finish_ws();
+        state.viewer.finish();
         state.finished = true;
         state.finished_ms = Some(now);
         state.finished_at = Some(tokio::time::Instant::now());
@@ -1267,6 +1809,9 @@ async fn finish_job(job: &Arc<Job>, exit: Option<ProcessExit>, runtime: &Arc<Exe
             exit_code: f.exit_code,
         });
         let completion = if state.detached {
+            if outcome.status != SpawnStatus::Cancelled && has_live_survivors {
+                state.continuing_survivors = true;
+            }
             let output = job.read_output_locked(&mut state, ReadOptions { terminal: true, ..ReadOptions::default() });
             state.completion_output = Some(output.clone());
             // The job stays readable for `RETENTION_MS`, its whole output in its logs: memory keeps only the tail a read
@@ -1279,13 +1824,66 @@ async fn finish_job(job: &Arc<Job>, exit: Option<ProcessExit>, runtime: &Arc<Exe
         };
         (outcome, completion)
     };
-    runtime.finish_row(&job.id, outcome);
+    runtime.finish_row(job, outcome);
+    let mut tracked_survivors = false;
+    let mut record_written = false;
     if let Some((status, output)) = completion {
         // A background task's end is a boundary for the review of its folder (`completeBackgroundTask`).
         super::settle::note_command_settled(job.review.as_ref(), &job.cwd);
-        job.report_finished(runtime.config.notifier.as_deref(), status, job.notification(&output)).await;
-        runtime.arm_expiry();
+        let prov = runtime.provenance();
+        job.report_finished(runtime.config.notifier.as_deref(), prov.as_deref(), status, job.notification(&output)).await;
+        if outcome.status != SpawnStatus::Cancelled && has_live_survivors {
+            // Write the terminal record with `processTreeGone: false` BEFORE spawning the
+            // survivor watcher so `finish_survivors` patching `processTreeGone: true` is strictly ordered after it.
+            let mut end_record = end.record(now);
+            end_record.insert("processTreeGone".into(), serde_json::Value::Bool(false));
+            logs.mark_finished(spill::LOG_STALL, end_record).await;
+            record_written = true;
+            if let Some((tracked, _survivors)) = runtime.track_survivors(job) {
+                tracked_survivors = true;
+                let fenced = match prov {
+                    Some(prov) => {
+                        matches!(prov.mark_shell_survivors(&tracked.id).await, Err(mixdog_core_api::work_provenance::AdmitError::Fenced { .. }))
+                    }
+                    None => false,
+                };
+                runtime.watch_survivors(&tracked);
+                if fenced {
+                    runtime.cancel_fenced_survivors(&tracked).await;
+                }
+            } else {
+                job.state().continuing_survivors = false;
+                runtime.arm_expiry();
+            }
+        } else {
+            job.state().continuing_survivors = false;
+            runtime.arm_expiry();
+        }
     }
+    let survivors_still_live = !tracked_survivors && runtime.config.survivors.as_ref().is_some_and(|w| w.survivors(&job.handle).is_some());
+    // Write the terminal ownership record only after the survivor check, marking `processTreeGone`
+    // true strictly when a survivor observer confirmed no descendants remain.
+    if !tracked_survivors {
+        let process_tree_gone = runtime.config.survivors.is_some() && !survivors_still_live;
+        if !record_written || process_tree_gone {
+            let mut end_record = end.record(now);
+            end_record.insert("processTreeGone".into(), serde_json::Value::Bool(process_tree_gone));
+            logs.mark_finished(spill::LOG_STALL, end_record).await;
+        }
+    }
+    if !tracked_survivors
+        && !survivors_still_live
+        && let Some(prov) = runtime.provenance()
+    {
+        let state_val = match outcome.status {
+            SpawnStatus::Completed => mixdog_core_api::work_provenance::WorkState::Completed,
+            SpawnStatus::Failed => mixdog_core_api::work_provenance::WorkState::Failed,
+            SpawnStatus::Cancelled => mixdog_core_api::work_provenance::WorkState::Cancelled,
+            SpawnStatus::Running => mixdog_core_api::work_provenance::WorkState::Completed,
+        };
+        prov.mark_settled(&job.id, state_val, now).await;
+    }
+    job.notify_output_changed();
     job.settled.send_replace(true);
 }
 
@@ -1549,8 +2147,11 @@ mod tests {
             survivors: false,
             notify: None,
             recovered: None,
+            incarnation: None,
             state: Mutex::new(state),
             settled,
+            output_changed: watch::channel(0).0,
+            delivered_changed: Some(runtime.delivered_changed.clone()),
         });
         let _ = runtime.config.tasks.start(TaskSpec {
             task_id: job.id.clone(),
@@ -1651,8 +2252,11 @@ mod tests {
                 survivors: false,
                 notify: None,
                 recovered: None,
+                incarnation: None,
                 state: Mutex::new(state),
                 settled,
+                output_changed: watch::channel(0).0,
+                delivered_changed: Some(runtime.delivered_changed.clone()),
             })
         };
 
@@ -1854,8 +2458,11 @@ mod tests {
             survivors: false,
             notify: None,
             recovered: None,
+            incarnation: None,
             state: Mutex::new(live_state),
             settled,
+            output_changed: watch::channel(0).0,
+            delivered_changed: None,
         };
 
         let recovered_read = recovered.read_output(ReadOptions { terminal: true, ..ReadOptions::default() });
@@ -1951,6 +2558,1598 @@ mod tests {
             .unwrap();
         assert!(stream.base > 0);
         assert!(ForegroundStream { stream: &stream, log: &cp932_text_log }.has_non_whitespace());
+    }
+
+    #[test]
+    fn viewer_log_strips_ansi_folds_cr_trims_head_and_reads_tail_lines() {
+        let mut viewer = ViewerLog::new(None);
+        // Split an ANSI SGR sequence and a CRLF across chunk boundaries; lone CR rewrites current line.
+        viewer.push(0, b"\x1b[3");
+        viewer.push(0, b"2mready\x1b[0m\r");
+        viewer.push(0, b"\nprogress 10%\rprogress 20%\r");
+        let mid_end = viewer.end();
+        assert_eq!(viewer.read_from(0), ("ready\nprogress 20%".to_owned(), 0, mid_end, false));
+
+        // Next chunk replaces the active line across a chunk boundary, then finishes it.
+        viewer.push(0, b"progress 30%\n");
+        let (delta, delta_off, after_end, truncated) = viewer.read_from(mid_end);
+        assert!(!truncated);
+        assert_eq!(delta_off, mid_end);
+        assert_eq!(delta, "\rprogress 30%\n");
+        assert_eq!(viewer.read_from(0), ("ready\nprogress 30%\n".to_owned(), 0, after_end, false));
+
+        viewer.push(1, b"warn\n");
+        assert_eq!(viewer.tail_lines(5, 4_000), "ready\nprogress 30%\nwarn");
+
+        // Append enough lines to exercise head trimming and offset truncation.
+        for i in 0..10 {
+            viewer.push(0, format!("line-{i}\n").as_bytes());
+        }
+        assert_eq!(viewer.tail_lines(5, 4_000), "line-5\nline-6\nline-7\nline-8\nline-9");
+        assert_eq!(viewer.tail_lines(5, 13), "line-8\nline-9");
+
+        viewer.trim_head(24, 0);
+        assert!(viewer.stream_base > 0);
+        let (text, offset, next, truncated) = viewer.read_from(0);
+        assert!(truncated, "reading before trimmed base must flag truncation");
+        assert_eq!(offset, viewer.stream_base);
+        assert_eq!(next, viewer.end());
+        assert_eq!(next - offset, text.len() as u64);
+        assert!(text.ends_with("line-9\n"));
+        viewer.finish();
+    }
+
+    #[test]
+    fn finished_viewer_holds_one_bounded_copy_within_viewer_cap() {
+        let mut viewer = ViewerLog::new(None);
+        let line = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcde\n";
+        for _ in 0..(2 * VIEWER_MEMORY_CAP / line.len() + 16) {
+            viewer.push(0, line.as_bytes());
+        }
+        viewer.push(0, b"step 10%");
+        let before_rewrite = viewer.end();
+        viewer.push(0, b"\rstep 100%\n");
+        let before_final = viewer.end();
+        viewer.push(0, b"tail-after-rewrite\n");
+        let live_after_cr = viewer.read_from(before_final - 10);
+        viewer.finish();
+
+        assert_eq!(viewer.deltas.capacity(), 0, "finished job must drop delta stream");
+        assert!(viewer.live().len() <= VIEWER_MEMORY_CAP, "folded buffer must stay within cap");
+        assert!(
+            viewer.retained_bytes() <= VIEWER_MEMORY_CAP,
+            "finished viewer must hold one bounded copy (retained={} > cap={})",
+            viewer.retained_bytes(),
+            VIEWER_MEMORY_CAP
+        );
+
+        let end = viewer.end();
+        let (snap, snap_off, snap_next, snap_trunc) = viewer.read_from(0);
+        assert!(snap_trunc);
+        assert!(snap_off > 0 && snap_next == end);
+        assert!(snap.ends_with("step 100%\ntail-after-rewrite\n"));
+
+        // Caught-up reader after the last CR rewrite still gets its exact incremental tail,
+        // matching what a live reader at the same offset would have received (including right after `\r`).
+        assert_eq!(viewer.read_from(before_final), ("tail-after-rewrite\n".to_owned(), before_final, end, false));
+        assert_eq!(viewer.read_from(before_final - 10), live_after_cr);
+        assert_eq!(live_after_cr, ("step 100%\ntail-after-rewrite\n".to_owned(), before_final - 10, end, false));
+        // Reader stopped before the last CR rewrite resets to the folded snapshot.
+        let (reset, reset_off, reset_next, reset_trunc) = viewer.read_from(before_rewrite);
+        assert!(reset_trunc);
+        assert_eq!((reset_off, reset_next), (snap_off, end));
+        assert_eq!(reset, snap);
+        // Reader already at end gets an empty reply.
+        assert_eq!(viewer.read_from(end), (String::new(), end, end, false));
+    }
+
+    #[test]
+    fn viewer_offset_and_next_offset_share_one_stream_coordinate() {
+        let mut viewer = ViewerLog::new(None);
+        // 45 delta bytes fold to 19 buffer bytes (`ready\nprogress 30%\n`).
+        viewer.push(0, b"ready\nprogress 10%\rprogress 20%\rprogress 30%\n");
+        for i in 0..10 {
+            viewer.push(0, format!("line-{i}\n").as_bytes());
+        }
+        // Trim past the rewritten line so only plain lines remain (`line-7\nline-8\nline-9\n`, 21 bytes).
+        viewer.trim_head(24, 0);
+        let (text, offset, next, truncated) = viewer.read_from(0);
+        assert!(truncated);
+        assert_eq!(text, "line-7\nline-8\nline-9\n");
+        assert_eq!(next - offset, text.len() as u64, "snapshot offset and nextOffset must use the same stream coordinate");
+        // Behind-window reset uses the exact same coordinate pair.
+        assert_eq!(viewer.read_from(1), (text.clone(), offset, next, true));
+        // Reading incrementally from the snapshot's own `offset` returns the same bytes without truncation.
+        assert_eq!(viewer.read_from(offset), (text, offset, next, false));
+
+        // When a plain head line is trimmed while a rewritten line stays, offset still tracks stream bytes.
+        let mut kept_rewrite = ViewerLog::new(None);
+        kept_rewrite.push(0, b"head\np1\rp2\n");
+        kept_rewrite.trim_head(4, 0);
+        let (text, offset, next, truncated) = kept_rewrite.read_from(0);
+        assert!(truncated);
+        assert_eq!(text, "p2\n");
+        assert_eq!(offset, 5, "dropped 'head\\n' is 5 stream bytes");
+        assert_eq!(next, 11, "'head\\np1\\rp2\\n' is 11 stream bytes");
+        assert!(offset + text.len() as u64 <= next);
+    }
+
+    #[tokio::test]
+    async fn recovered_output_reads_only_tail_once_and_caches_view() {
+        use mixdog_rt::LaneToken;
+        use std::sync::atomic::Ordering;
+
+        struct NoopPublisher;
+        impl mixdog_spawn::tasks::TaskPublisher for NoopPublisher {
+            fn thread_updated(&self, _: &str, _: &mixdog_spawn::tasks::ShellJobsState) {}
+            fn host_updated(&self, _: &mixdog_spawn::tasks::HostShellJobs) {}
+            fn schedule_expiry(&self, _: u64) {}
+        }
+        struct NoopSyntax;
+        #[async_trait::async_trait]
+        impl crate::exec::hoist::ScriptSyntax for NoopSyntax {
+            async fn compiles_as_commonjs(&self, _: &ThreadId, _: &str) -> Result<bool, mixdog_core_api::domain::ext::ExtError> {
+                Ok(false)
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let tokens = mixdog_rt::testing::tokens();
+        let cancel = CancellationToken::new();
+        let runtime = ExecRuntime::new(ExecConfig {
+            tasks: Arc::new(SpawnTasks::new(Arc::new(NoopPublisher), || 1_700_000_000_000)),
+            lanes: IoLanes {
+                interactive: tokens.interactive_io,
+                durability: tokens.durability_io,
+                maintenance: tokens.maintenance_io,
+                spawn: tokens.spawn_io,
+                pty: tokens.pty_io,
+            },
+            spill_dir: dir.path().to_path_buf(),
+            data_dir: None,
+            skill_launcher_dir: None,
+            notifier: None,
+            survivors: None,
+            wake: WakeHub::new(),
+            policy: Arc::new(crate::policy::exec::NodeCommandPolicy),
+            elevation: Arc::new(OsPromptElevation),
+            oem: None,
+            skill_runtime: None,
+            shell: Arc::new(FixedShell("/bin/sh".into())),
+            script_syntax: Arc::new(NoopSyntax),
+            windows: false,
+            powershell: false,
+            warm_standby: false,
+            now_ms: Arc::new(|| 1_700_000_000_000),
+        });
+
+        let id = "task-tail-rec";
+        let [stdout_log, stderr_log] = spill::log_paths(dir.path(), id);
+        let big_line = "stdout-filler-0123456789abcdef0123456789abcdef0123456789abcdef\n";
+        let err_line = "stderr-filler-0123456789abcdef0123456789abcdef0123456789abcdef\n";
+        let mut stdout_bytes = big_line.repeat(4 * VIEWER_MEMORY_CAP / big_line.len()).into_bytes();
+        stdout_bytes.extend_from_slice(b"stdout-end\n");
+        let mut stderr_bytes = err_line.repeat(4 * VIEWER_MEMORY_CAP / err_line.len()).into_bytes();
+        stderr_bytes.extend_from_slice(b"stderr-end\n");
+        tokens
+            .durability_io
+            .submit(&cancel, {
+                let p1 = stdout_log.clone();
+                let p2 = stderr_log.clone();
+                let b1 = stdout_bytes.clone();
+                let b2 = stderr_bytes.clone();
+                move |lane| {
+                    mixdog_fsio::write(lane, &p1, &b1).unwrap();
+                    mixdog_fsio::write(lane, &p2, &b2).unwrap();
+                }
+            })
+            .unwrap()
+            .await
+            .unwrap();
+        let mut record = serde_json::Map::new();
+        record.insert("ownerSessionId".into(), serde_json::json!("t-tail"));
+        record.insert("background".into(), serde_json::json!(true));
+        record.insert("command".into(), serde_json::json!("big-job"));
+        record.insert("cwd".into(), serde_json::json!("/work"));
+        record.insert("state".into(), serde_json::json!("finished"));
+        record.insert("status".into(), serde_json::json!("completed"));
+        record.insert("exitCode".into(), serde_json::json!(0));
+        record.insert("startedAtMs".into(), serde_json::json!(1_699_999_990_000u64));
+        record.insert("finishedAtMs".into(), serde_json::json!(1_700_000_000_000u64));
+        assert!(spill::write_record(tokens.durability_io, &cancel, dir.path(), id, record).await);
+
+        let owner = ThreadId::from("t-tail");
+        let first = runtime.output(&owner, id, 0, 0, &cancel).await;
+        let read_after_first = runtime.recovered_log_bytes_read.load(Ordering::Relaxed);
+        assert!(first.found && !first.running);
+        assert!(first.truncated);
+        assert!(first.text.len() <= VIEWER_MEMORY_CAP);
+        assert!(first.text.ends_with("stderr-end\n"));
+        assert!(first.offset > 0 && first.next_offset - first.offset == first.text.len() as u64);
+        assert!(
+            read_after_first > 0 && read_after_first <= 2 * VIEWER_MEMORY_CAP as u64,
+            "recovery must read only the returnable tail (read {read_after_first} bytes for {} total log bytes)",
+            stdout_bytes.len() + stderr_bytes.len()
+        );
+
+        // Remove the on-disk logs and read again: later requests must be served from the cached view.
+        tokens
+            .durability_io
+            .submit(&cancel, {
+                let p1 = stdout_log.clone();
+                let p2 = stderr_log.clone();
+                move |lane| {
+                    let _ = mixdog_fsio::remove_file(lane, &p1);
+                    let _ = mixdog_fsio::remove_file(lane, &p2);
+                }
+            })
+            .unwrap()
+            .await
+            .unwrap();
+        let second = runtime.output(&owner, id, 0, 0, &cancel).await;
+        assert_eq!(second, first);
+        assert_eq!(runtime.recovered_log_bytes_read.load(Ordering::Relaxed), read_after_first, "later output requests must not re-read log files");
+    }
+
+    #[tokio::test]
+    async fn recovered_output_resets_resuming_reader_instead_of_splicing() {
+        use mixdog_rt::LaneToken;
+
+        struct NoopPublisher;
+        impl mixdog_spawn::tasks::TaskPublisher for NoopPublisher {
+            fn thread_updated(&self, _: &str, _: &mixdog_spawn::tasks::ShellJobsState) {}
+            fn host_updated(&self, _: &mixdog_spawn::tasks::HostShellJobs) {}
+            fn schedule_expiry(&self, _: u64) {}
+        }
+        struct NoopSyntax;
+        #[async_trait::async_trait]
+        impl crate::exec::hoist::ScriptSyntax for NoopSyntax {
+            async fn compiles_as_commonjs(&self, _: &ThreadId, _: &str) -> Result<bool, mixdog_core_api::domain::ext::ExtError> {
+                Ok(false)
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let tokens = mixdog_rt::testing::tokens();
+        let cancel = CancellationToken::new();
+        let runtime = ExecRuntime::new(ExecConfig {
+            tasks: Arc::new(SpawnTasks::new(Arc::new(NoopPublisher), || 1_700_000_000_000)),
+            lanes: IoLanes {
+                interactive: tokens.interactive_io,
+                durability: tokens.durability_io,
+                maintenance: tokens.maintenance_io,
+                spawn: tokens.spawn_io,
+                pty: tokens.pty_io,
+            },
+            spill_dir: dir.path().to_path_buf(),
+            data_dir: None,
+            skill_launcher_dir: None,
+            notifier: None,
+            survivors: None,
+            wake: WakeHub::new(),
+            policy: Arc::new(crate::policy::exec::NodeCommandPolicy),
+            elevation: Arc::new(OsPromptElevation),
+            oem: None,
+            skill_runtime: None,
+            shell: Arc::new(FixedShell("/bin/sh".into())),
+            script_syntax: Arc::new(NoopSyntax),
+            windows: false,
+            powershell: false,
+            warm_standby: false,
+            now_ms: Arc::new(|| 1_700_000_000_000),
+        });
+
+        let id = "task-resume-rec";
+        let [stdout_log, stderr_log] = spill::log_paths(dir.path(), id);
+        tokens
+            .durability_io
+            .submit(&cancel, {
+                let p1 = stdout_log.clone();
+                let p2 = stderr_log.clone();
+                move |lane| {
+                    mixdog_fsio::write(lane, &p1, b"out-1\nout-2\n").unwrap();
+                    mixdog_fsio::write(lane, &p2, b"err-1\n").unwrap();
+                }
+            })
+            .unwrap()
+            .await
+            .unwrap();
+        let mut record = serde_json::Map::new();
+        record.insert("ownerSessionId".into(), serde_json::json!("t-res"));
+        record.insert("background".into(), serde_json::json!(true));
+        record.insert("command".into(), serde_json::json!("interleaved"));
+        record.insert("cwd".into(), serde_json::json!("/work"));
+        record.insert("state".into(), serde_json::json!("finished"));
+        record.insert("status".into(), serde_json::json!("completed"));
+        record.insert("exitCode".into(), serde_json::json!(0));
+        record.insert("startedAtMs".into(), serde_json::json!(1_699_999_990_000u64));
+        record.insert("finishedAtMs".into(), serde_json::json!(1_700_000_000_000u64));
+        assert!(spill::write_record(tokens.durability_io, &cancel, dir.path(), id, record).await);
+
+        let owner = ThreadId::from("t-res");
+        let fresh = runtime.output(&owner, id, 0, 0, &cancel).await;
+        assert!(fresh.found && !fresh.running);
+        assert!(!fresh.truncated);
+        assert_eq!(fresh.text, "out-1\nout-2\nerr-1\n");
+        assert_eq!((fresh.offset, fresh.next_offset), (0, 18));
+
+        // A viewer resuming from a pre-restart live offset (where stdout/stderr interleaved)
+        // must be told to reset (`truncated: true`) with the full recovered view, never spliced.
+        for old_offset in [6u64, 12, 18, 500] {
+            let resumed = runtime.output(&owner, id, old_offset, 0, &cancel).await;
+            assert!(resumed.found && !resumed.running);
+            assert!(resumed.truncated, "offset {old_offset} must trigger truncated/reset on recovered view");
+            assert_eq!(resumed.text, "out-1\nout-2\nerr-1\n", "offset {old_offset} must not splice");
+            assert_eq!((resumed.offset, resumed.next_offset), (0, 18));
+        }
+    }
+
+    #[tokio::test]
+    async fn recovered_job_does_not_eagerly_build_viewer_log_and_output_reads_logs_lazily() {
+        use mixdog_rt::LaneToken;
+
+        struct NoopPublisher;
+        impl mixdog_spawn::tasks::TaskPublisher for NoopPublisher {
+            fn thread_updated(&self, _: &str, _: &mixdog_spawn::tasks::ShellJobsState) {}
+            fn host_updated(&self, _: &mixdog_spawn::tasks::HostShellJobs) {}
+            fn schedule_expiry(&self, _: u64) {}
+        }
+        struct NoopSyntax;
+        #[async_trait::async_trait]
+        impl crate::exec::hoist::ScriptSyntax for NoopSyntax {
+            async fn compiles_as_commonjs(&self, _: &ThreadId, _: &str) -> Result<bool, mixdog_core_api::domain::ext::ExtError> {
+                Ok(false)
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let tokens = mixdog_rt::testing::tokens();
+        let cancel = CancellationToken::new();
+        let runtime = ExecRuntime::new(ExecConfig {
+            tasks: Arc::new(SpawnTasks::new(Arc::new(NoopPublisher), || 1_700_000_000_000)),
+            lanes: IoLanes {
+                interactive: tokens.interactive_io,
+                durability: tokens.durability_io,
+                maintenance: tokens.maintenance_io,
+                spawn: tokens.spawn_io,
+                pty: tokens.pty_io,
+            },
+            spill_dir: dir.path().to_path_buf(),
+            data_dir: None,
+            skill_launcher_dir: None,
+            notifier: None,
+            survivors: None,
+            wake: WakeHub::new(),
+            policy: Arc::new(crate::policy::exec::NodeCommandPolicy),
+            elevation: Arc::new(OsPromptElevation),
+            oem: None,
+            skill_runtime: None,
+            shell: Arc::new(FixedShell("/bin/sh".into())),
+            script_syntax: Arc::new(NoopSyntax),
+            windows: false,
+            powershell: false,
+            warm_standby: false,
+            now_ms: Arc::new(|| 1_700_000_000_000),
+        });
+
+        let id = "task-lazy-rec";
+        let [stdout_log, stderr_log] = spill::log_paths(dir.path(), id);
+        let stdout_bytes = b"compiling 10%\rcompiling 100%\ndone\n".to_vec();
+        let stderr_bytes = b"warning\n".to_vec();
+        tokens
+            .durability_io
+            .submit(&cancel, {
+                let p1 = stdout_log.clone();
+                let p2 = stderr_log.clone();
+                let b1 = stdout_bytes.clone();
+                let b2 = stderr_bytes.clone();
+                move |lane| {
+                    mixdog_fsio::write(lane, &p1, &b1).unwrap();
+                    mixdog_fsio::write(lane, &p2, &b2).unwrap();
+                }
+            })
+            .unwrap()
+            .await
+            .unwrap();
+        let mut record = serde_json::Map::new();
+        record.insert("ownerSessionId".into(), serde_json::json!("t-lazy"));
+        record.insert("background".into(), serde_json::json!(true));
+        record.insert("command".into(), serde_json::json!("cargo build"));
+        record.insert("cwd".into(), serde_json::json!("/work"));
+        record.insert("state".into(), serde_json::json!("finished"));
+        record.insert("status".into(), serde_json::json!("failed"));
+        record.insert("exitCode".into(), serde_json::json!(2));
+        record.insert("startedAtMs".into(), serde_json::json!(1_699_999_990_000u64));
+        record.insert("finishedAtMs".into(), serde_json::json!(1_700_000_000_000u64));
+        assert!(spill::write_record(tokens.durability_io, &cancel, dir.path(), id, record.clone()).await);
+
+        let kept = KeptJob { id: id.to_owned(), record };
+        let end = kept.end().expect("kept record has exit facts");
+        let recovered = runtime.recovered_job(&kept, end, &cancel).await;
+        assert!(recovered.state().viewer.live().is_empty(), "recovered_job must not eagerly decode viewer logs");
+
+        let chunk = runtime.output(&ThreadId::from("t-lazy"), id, 0, 0, &cancel).await;
+        assert!(chunk.found && !chunk.running);
+        assert_eq!(chunk.status, "failed");
+        assert_eq!(chunk.exit_code, Some(2));
+        assert_eq!(chunk.text, "compiling 100%\ndone\nwarning\n");
+    }
+
+    #[tokio::test]
+    async fn recovered_output_budgets_stdout_from_folded_stderr() {
+        use mixdog_rt::LaneToken;
+        use std::sync::atomic::Ordering;
+
+        struct NoopPublisher;
+        impl mixdog_spawn::tasks::TaskPublisher for NoopPublisher {
+            fn thread_updated(&self, _: &str, _: &mixdog_spawn::tasks::ShellJobsState) {}
+            fn host_updated(&self, _: &mixdog_spawn::tasks::HostShellJobs) {}
+            fn schedule_expiry(&self, _: u64) {}
+        }
+        struct NoopSyntax;
+        #[async_trait::async_trait]
+        impl crate::exec::hoist::ScriptSyntax for NoopSyntax {
+            async fn compiles_as_commonjs(&self, _: &ThreadId, _: &str) -> Result<bool, mixdog_core_api::domain::ext::ExtError> {
+                Ok(false)
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let tokens = mixdog_rt::testing::tokens();
+        let cancel = CancellationToken::new();
+        let runtime = ExecRuntime::new(ExecConfig {
+            tasks: Arc::new(SpawnTasks::new(Arc::new(NoopPublisher), || 1_700_000_000_000)),
+            lanes: IoLanes {
+                interactive: tokens.interactive_io,
+                durability: tokens.durability_io,
+                maintenance: tokens.maintenance_io,
+                spawn: tokens.spawn_io,
+                pty: tokens.pty_io,
+            },
+            spill_dir: dir.path().to_path_buf(),
+            data_dir: None,
+            skill_launcher_dir: None,
+            notifier: None,
+            survivors: None,
+            wake: WakeHub::new(),
+            policy: Arc::new(crate::policy::exec::NodeCommandPolicy),
+            elevation: Arc::new(OsPromptElevation),
+            oem: None,
+            skill_runtime: None,
+            shell: Arc::new(FixedShell("/bin/sh".into())),
+            script_syntax: Arc::new(NoopSyntax),
+            windows: false,
+            powershell: false,
+            warm_standby: false,
+            now_ms: Arc::new(|| 1_700_000_000_000),
+        });
+
+        let id = "task-stderr-fold-budget";
+        let [stdout_log, stderr_log] = spill::log_paths(dir.path(), id);
+        let stdout_bytes = b"stdout-line-1\nstdout-important\n".to_vec();
+        let cr_frame = "downloading 0123456789abcdef0123456789abcdef\r";
+        let mut stderr_bytes = cr_frame.repeat(2 * VIEWER_MEMORY_CAP / cr_frame.len() + 16).into_bytes();
+        stderr_bytes.extend_from_slice(b"stderr-final\n");
+        tokens
+            .durability_io
+            .submit(&cancel, {
+                let p1 = stdout_log.clone();
+                let p2 = stderr_log.clone();
+                let b1 = stdout_bytes.clone();
+                let b2 = stderr_bytes.clone();
+                move |lane| {
+                    mixdog_fsio::write(lane, &p1, &b1).unwrap();
+                    mixdog_fsio::write(lane, &p2, &b2).unwrap();
+                }
+            })
+            .unwrap()
+            .await
+            .unwrap();
+        let mut record = serde_json::Map::new();
+        record.insert("ownerSessionId".into(), serde_json::json!("t-fold"));
+        record.insert("background".into(), serde_json::json!(true));
+        record.insert("command".into(), serde_json::json!("download"));
+        record.insert("cwd".into(), serde_json::json!("/work"));
+        record.insert("state".into(), serde_json::json!("finished"));
+        record.insert("status".into(), serde_json::json!("completed"));
+        record.insert("exitCode".into(), serde_json::json!(0));
+        record.insert("startedAtMs".into(), serde_json::json!(1_699_999_990_000u64));
+        record.insert("finishedAtMs".into(), serde_json::json!(1_700_000_000_000u64));
+        assert!(spill::write_record(tokens.durability_io, &cancel, dir.path(), id, record).await);
+
+        let chunk = runtime.output(&ThreadId::from("t-fold"), id, 0, 0, &cancel).await;
+        let bytes_read = runtime.recovered_log_bytes_read.load(Ordering::Relaxed);
+        assert!(chunk.found && !chunk.running);
+        assert!(chunk.truncated, "truncated stderr must still report truncation");
+        assert_eq!(chunk.text, "stdout-line-1\nstdout-important\nstderr-final\n");
+        assert!(chunk.text.len() <= VIEWER_MEMORY_CAP);
+        assert!(chunk.offset > 0 && chunk.offset + chunk.text.len() as u64 <= chunk.next_offset);
+        assert!(
+            bytes_read <= VIEWER_MEMORY_CAP as u64 + stdout_bytes.len() as u64,
+            "recovery must stay bounded to the tail read plus remaining stdout budget (read {bytes_read} bytes)"
+        );
+    }
+
+    #[test]
+    fn cancel_survivors_intent_and_hold_unconfirmed_do_not_hold_job_state_across_task_publish() {
+        use std::sync::OnceLock;
+        use std::sync::atomic::AtomicBool;
+
+        struct ProbePublisher {
+            runtime: Arc<OnceLock<Arc<ExecRuntime>>>,
+            target_id: Arc<Mutex<Option<String>>>,
+            blocked: Arc<AtomicBool>,
+        }
+        impl mixdog_spawn::tasks::TaskPublisher for ProbePublisher {
+            fn thread_updated(&self, _: &str, _: &mixdog_spawn::tasks::ShellJobsState) {
+                let Some(runtime) = self.runtime.get().cloned() else { return };
+                let Some(id) = self.target_id.lock().unwrap().clone() else { return };
+                let (done_tx, done_rx) = std::sync::mpsc::channel();
+                let handle = std::thread::spawn(move || {
+                    let _ = runtime.is_delivered(&id);
+                    let _ = done_tx.send(());
+                });
+                if done_rx.recv_timeout(Duration::from_secs(2)).is_err() {
+                    self.blocked.store(true, std::sync::atomic::Ordering::SeqCst);
+                    // Let the caller return and drop any held Job.state so the probe thread cannot hang the test process.
+                    std::mem::drop(handle);
+                    return;
+                }
+                handle.join().unwrap();
+            }
+            fn host_updated(&self, _: &mixdog_spawn::tasks::HostShellJobs) {}
+            fn schedule_expiry(&self, _: u64) {}
+        }
+        struct NoopSyntax;
+        #[async_trait::async_trait]
+        impl crate::exec::hoist::ScriptSyntax for NoopSyntax {
+            async fn compiles_as_commonjs(&self, _: &ThreadId, _: &str) -> Result<bool, mixdog_core_api::domain::ext::ExtError> {
+                Ok(false)
+            }
+        }
+        struct FixedShell(String);
+        impl super::super::ShellSource for FixedShell {
+            fn configured(&self) -> String {
+                self.0.clone()
+            }
+            fn kept_default(&self) -> Option<String> {
+                Some(self.0.clone())
+            }
+            fn resolve_default(&self) -> String {
+                self.0.clone()
+            }
+            fn keep_default(&self, _: &str, _: String) {}
+        }
+
+        let tokens = mixdog_rt::testing::tokens();
+        let dir = tempfile::tempdir().unwrap();
+        let runtime_cell: Arc<OnceLock<Arc<ExecRuntime>>> = Arc::new(OnceLock::new());
+        let target_id: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+        let blocked = Arc::new(AtomicBool::new(false));
+        let publisher = Arc::new(ProbePublisher { runtime: runtime_cell.clone(), target_id: target_id.clone(), blocked: blocked.clone() });
+        let tasks = Arc::new(mixdog_spawn::tasks::TaskRegistry::new(publisher, || 10_000));
+        let runtime = ExecRuntime::new(ExecConfig {
+            tasks,
+            lanes: IoLanes {
+                interactive: tokens.interactive_io,
+                durability: tokens.durability_io,
+                maintenance: tokens.maintenance_io,
+                spawn: tokens.spawn_io,
+                pty: tokens.pty_io,
+            },
+            spill_dir: dir.path().to_path_buf(),
+            data_dir: None,
+            skill_launcher_dir: None,
+            notifier: None,
+            survivors: None,
+            wake: WakeHub::new(),
+            policy: Arc::new(crate::policy::exec::NodeCommandPolicy),
+            elevation: Arc::new(OsPromptElevation),
+            oem: None,
+            skill_runtime: None,
+            shell: Arc::new(FixedShell("/bin/sh".into())),
+            script_syntax: Arc::new(NoopSyntax),
+            windows: false,
+            powershell: false,
+            warm_standby: false,
+            now_ms: Arc::new(|| 10_000),
+        });
+        let _ = runtime_cell.set(runtime.clone());
+
+        let make_job = |id: &str, survivors: bool| {
+            let incarnation = runtime
+                .config
+                .tasks
+                .start_tracked(TaskSpec {
+                    task_id: id.into(),
+                    surface: "shell".into(),
+                    op: "shell".into(),
+                    command: "echo hi".into(),
+                    cwd: dir.path().to_string_lossy().into_owned(),
+                    owner: Some("t1".into()),
+                    foreground: false,
+                    process: None,
+                    started_at_ms: 10_000,
+                })
+                .ok();
+            let (settled, _) = watch::channel(false);
+            let mut state = JobState::new(None);
+            state.detached = true;
+            let job = Arc::new(Job {
+                id: id.into(),
+                command: "echo hi".into(),
+                cwd: dir.path().to_string_lossy().into_owned(),
+                owner: ThreadId::from("t1"),
+                handle: ProcessHandle(id.into()),
+                pid: 0,
+                started_ms: 10_000,
+                time_limit_ms: 0,
+                review: None,
+                stdout_log: dir.path().join(format!("{id}.stdout.log")),
+                stderr_log: dir.path().join(format!("{id}.stderr.log")),
+                logs: None,
+                wait_hits: AtomicU32::new(0),
+                survivors,
+                notify: None,
+                recovered: None,
+                incarnation,
+                state: Mutex::new(state),
+                settled,
+                output_changed: watch::channel(0).0,
+                delivered_changed: Some(runtime.delivered_changed.clone()),
+            });
+            lock(&runtime.jobs).insert(job.id.clone(), job.clone());
+            job
+        };
+
+        let surv = make_job("surv-1", true);
+        *target_id.lock().unwrap() = Some(surv.id.clone());
+        assert!(runtime.cancel_survivors_intent(&surv));
+        assert!(!blocked.load(std::sync::atomic::Ordering::SeqCst), "cancel_survivors_intent must not hold Job.state across TaskRegistry publish");
+        let surv_row = runtime.config.tasks.get(&surv.id).unwrap();
+        assert_eq!(surv_row.status, SpawnStatus::Cancelled);
+        assert!(surv_row.termination_unconfirmed);
+
+        let fg = make_job("fg-1", false);
+        *target_id.lock().unwrap() = Some(fg.id.clone());
+        runtime.hold_unconfirmed(&fg);
+        assert!(!blocked.load(std::sync::atomic::Ordering::SeqCst), "hold_unconfirmed must not hold Job.state across TaskRegistry publish");
+        assert!(runtime.config.tasks.get(&fg.id).unwrap().termination_unconfirmed);
+
+        // Once confirmation finishes a row, a racing hold/cancel must never re-arm termination_unconfirmed.
+        *target_id.lock().unwrap() = None;
+        runtime.finish_row(&fg, TaskOutcome { status: SpawnStatus::Completed, exit_code: Some(0) });
+        let fg_incarnation = fg.incarnation.unwrap();
+        let _ = runtime.config.tasks.hold_if_running(&fg.id, fg_incarnation);
+        let _ = runtime.config.tasks.finish_unconfirmed(&fg.id, fg_incarnation, TaskOutcome { status: SpawnStatus::Cancelled, exit_code: None });
+        let final_row = runtime.config.tasks.get(&fg.id).unwrap();
+        assert_eq!(final_row.status, SpawnStatus::Completed);
+        assert!(!final_row.termination_unconfirmed);
+    }
+
+    #[tokio::test]
+    async fn delayed_hold_and_finish_from_old_job_do_not_touch_same_id_survivor_successor() {
+        struct NoopPublisher;
+        impl mixdog_spawn::tasks::TaskPublisher for NoopPublisher {
+            fn thread_updated(&self, _: &str, _: &mixdog_spawn::tasks::ShellJobsState) {}
+            fn host_updated(&self, _: &mixdog_spawn::tasks::HostShellJobs) {}
+            fn schedule_expiry(&self, _: u64) {}
+        }
+        struct NoopSyntax;
+        #[async_trait::async_trait]
+        impl crate::exec::hoist::ScriptSyntax for NoopSyntax {
+            async fn compiles_as_commonjs(&self, _: &ThreadId, _: &str) -> Result<bool, mixdog_core_api::domain::ext::ExtError> {
+                Ok(false)
+            }
+        }
+        struct FixedShell(String);
+        impl super::super::ShellSource for FixedShell {
+            fn configured(&self) -> String {
+                self.0.clone()
+            }
+            fn kept_default(&self) -> Option<String> {
+                Some(self.0.clone())
+            }
+            fn resolve_default(&self) -> String {
+                self.0.clone()
+            }
+            fn keep_default(&self, _: &str, _: String) {}
+        }
+        struct HeldSurvivors(watch::Sender<bool>);
+        #[async_trait::async_trait]
+        impl SurvivorWatch for HeldSurvivors {
+            fn survivors(&self, _: &ProcessHandle) -> Option<Survivors> {
+                Some(Survivors { reachable: true })
+            }
+            async fn wait_gone(&self, _: &ProcessHandle, abort: &CancellationToken) -> bool {
+                let mut rx = self.0.subscribe();
+                tokio::select! {
+                    res = rx.wait_for(|&gone| gone) => res.is_ok(),
+                    () = abort.cancelled() => false,
+                }
+            }
+            async fn kill(&self, _: &ProcessHandle) -> bool {
+                self.0.send_replace(true);
+                true
+            }
+        }
+
+        let tokens = mixdog_rt::testing::tokens();
+        let dir = tempfile::tempdir().unwrap();
+        let (gone_tx, _) = watch::channel(false);
+        let survivors = Arc::new(HeldSurvivors(gone_tx));
+        let tasks = Arc::new(mixdog_spawn::tasks::TaskRegistry::new(Arc::new(NoopPublisher), || 10_000));
+        let runtime = ExecRuntime::new(ExecConfig {
+            tasks,
+            lanes: IoLanes {
+                interactive: tokens.interactive_io,
+                durability: tokens.durability_io,
+                maintenance: tokens.maintenance_io,
+                spawn: tokens.spawn_io,
+                pty: tokens.pty_io,
+            },
+            spill_dir: dir.path().to_path_buf(),
+            data_dir: None,
+            skill_launcher_dir: None,
+            notifier: None,
+            survivors: Some(survivors.clone()),
+            wake: WakeHub::new(),
+            policy: Arc::new(crate::policy::exec::NodeCommandPolicy),
+            elevation: Arc::new(OsPromptElevation),
+            oem: None,
+            skill_runtime: None,
+            shell: Arc::new(FixedShell("/bin/sh".into())),
+            script_syntax: Arc::new(NoopSyntax),
+            windows: false,
+            powershell: false,
+            warm_standby: false,
+            now_ms: Arc::new(|| 10_000),
+        });
+
+        let id = "same-id-survivor";
+        let orig_incarnation = runtime
+            .config
+            .tasks
+            .start_tracked(TaskSpec {
+                task_id: id.into(),
+                surface: "shell".into(),
+                op: "shell".into(),
+                command: "echo hi".into(),
+                cwd: dir.path().to_string_lossy().into_owned(),
+                owner: Some("t1".into()),
+                foreground: true,
+                process: None,
+                started_at_ms: 10_000,
+            })
+            .unwrap();
+        let (settled, _) = watch::channel(false);
+        let orig = Arc::new(Job {
+            id: id.into(),
+            command: "echo hi".into(),
+            cwd: dir.path().to_string_lossy().into_owned(),
+            owner: ThreadId::from("t1"),
+            handle: ProcessHandle(id.into()),
+            pid: 0,
+            started_ms: 10_000,
+            time_limit_ms: 0,
+            review: None,
+            stdout_log: dir.path().join(format!("{id}.stdout.log")),
+            stderr_log: dir.path().join(format!("{id}.stderr.log")),
+            logs: None,
+            wait_hits: AtomicU32::new(0),
+            survivors: false,
+            notify: None,
+            recovered: None,
+            incarnation: Some(orig_incarnation),
+            state: Mutex::new(JobState::new(None)),
+            settled,
+            output_changed: watch::channel(0).0,
+            delivered_changed: Some(runtime.delivered_changed.clone()),
+        });
+        lock(&runtime.jobs).insert(orig.id.clone(), orig.clone());
+
+        let mut successor = None;
+        runtime.hold_unconfirmed_after(&orig, || {
+            // Between orig's `!state.finished` check and `hold_if_running`, orig finishes and
+            // `track_survivors` replaces the same-id registry row with a running survivor job.
+            orig.state().finished = true;
+            runtime.finish_row(&orig, TaskOutcome { status: SpawnStatus::Completed, exit_code: Some(0) });
+            let (tracked, _) = runtime.track_survivors(&orig).expect("survivor successor registered");
+            assert_ne!(tracked.incarnation, orig.incarnation);
+            let row = runtime.config.tasks.get(id).unwrap();
+            assert_eq!(row.status, SpawnStatus::Running);
+            assert!(!row.termination_unconfirmed);
+            successor = Some(tracked);
+        });
+        let tracked = successor.expect("successor created while hold paused");
+
+        // Resumed hold from the old job must not touch the running survivor successor.
+        let row = runtime.config.tasks.get(id).unwrap();
+        assert_eq!(row.status, SpawnStatus::Running);
+        assert!(!row.termination_unconfirmed, "delayed hold from old job must not mark survivor successor unconfirmed");
+
+        // Delayed finish_confirmed and finish_unconfirmed from the old incarnation must also ignore the successor.
+        runtime.finish_row(&orig, TaskOutcome { status: SpawnStatus::Failed, exit_code: Some(1) });
+        let _ = runtime.config.tasks.finish_unconfirmed(id, orig_incarnation, TaskOutcome { status: SpawnStatus::Cancelled, exit_code: None });
+        let row = runtime.config.tasks.get(id).unwrap();
+        assert_eq!(row.status, SpawnStatus::Running);
+        assert!(!row.termination_unconfirmed);
+
+        // The successor's own incarnation still transitions normally.
+        runtime.watch_survivors(&tracked);
+        survivors.0.send_replace(true);
+        tracked.settled().await;
+        let final_row = runtime.config.tasks.get(id).unwrap();
+        assert_eq!(final_row.status, SpawnStatus::Completed);
+        assert!(!final_row.termination_unconfirmed);
+    }
+
+    #[tokio::test]
+    async fn survivor_cancel_in_install_to_replace_gap_settles_row_and_stays_purgeable() {
+        use std::sync::atomic::AtomicU64;
+        use std::sync::atomic::Ordering;
+
+        struct NoopPublisher;
+        impl mixdog_spawn::tasks::TaskPublisher for NoopPublisher {
+            fn thread_updated(&self, _: &str, _: &mixdog_spawn::tasks::ShellJobsState) {}
+            fn host_updated(&self, _: &mixdog_spawn::tasks::HostShellJobs) {}
+            fn schedule_expiry(&self, _: u64) {}
+        }
+        struct NoopSyntax;
+        #[async_trait::async_trait]
+        impl crate::exec::hoist::ScriptSyntax for NoopSyntax {
+            async fn compiles_as_commonjs(&self, _: &ThreadId, _: &str) -> Result<bool, mixdog_core_api::domain::ext::ExtError> {
+                Ok(false)
+            }
+        }
+        struct FixedShell(String);
+        impl super::super::ShellSource for FixedShell {
+            fn configured(&self) -> String {
+                self.0.clone()
+            }
+            fn kept_default(&self) -> Option<String> {
+                Some(self.0.clone())
+            }
+            fn resolve_default(&self) -> String {
+                self.0.clone()
+            }
+            fn keep_default(&self, _: &str, _: String) {}
+        }
+        struct ControlledSurvivors {
+            gone: watch::Sender<bool>,
+            kill_confirms: bool,
+        }
+        #[async_trait::async_trait]
+        impl SurvivorWatch for ControlledSurvivors {
+            fn survivors(&self, _: &ProcessHandle) -> Option<Survivors> {
+                Some(Survivors { reachable: true })
+            }
+            async fn wait_gone(&self, _: &ProcessHandle, abort: &CancellationToken) -> bool {
+                let mut rx = self.gone.subscribe();
+                tokio::select! {
+                    res = rx.wait_for(|&gone| gone) => res.is_ok(),
+                    () = abort.cancelled() => false,
+                }
+            }
+            async fn kill(&self, _: &ProcessHandle) -> bool {
+                if self.kill_confirms {
+                    self.gone.send_replace(true);
+                    true
+                } else {
+                    false
+                }
+            }
+        }
+
+        let setup = |id: &str, kill_confirms: bool| {
+            let tokens = mixdog_rt::testing::tokens();
+            let dir = tempfile::tempdir().unwrap();
+            let clock = Arc::new(AtomicU64::new(10_000));
+            let (gone_tx, _) = watch::channel(false);
+            let survivors = Arc::new(ControlledSurvivors { gone: gone_tx.clone(), kill_confirms });
+            let task_clock = clock.clone();
+            let tasks = Arc::new(mixdog_spawn::tasks::TaskRegistry::new(Arc::new(NoopPublisher), move || task_clock.load(Ordering::SeqCst)));
+            let rt_clock = clock.clone();
+            let runtime = ExecRuntime::new(ExecConfig {
+                tasks,
+                lanes: IoLanes {
+                    interactive: tokens.interactive_io,
+                    durability: tokens.durability_io,
+                    maintenance: tokens.maintenance_io,
+                    spawn: tokens.spawn_io,
+                    pty: tokens.pty_io,
+                },
+                spill_dir: dir.path().to_path_buf(),
+                data_dir: None,
+                skill_launcher_dir: None,
+                notifier: None,
+                survivors: Some(survivors.clone()),
+                wake: WakeHub::new(),
+                policy: Arc::new(crate::policy::exec::NodeCommandPolicy),
+                elevation: Arc::new(OsPromptElevation),
+                oem: None,
+                skill_runtime: None,
+                shell: Arc::new(FixedShell("/bin/sh".into())),
+                script_syntax: Arc::new(NoopSyntax),
+                windows: false,
+                powershell: false,
+                warm_standby: false,
+                now_ms: Arc::new(move || rt_clock.load(Ordering::SeqCst)),
+            });
+            let orig_incarnation = runtime
+                .config
+                .tasks
+                .start_tracked(TaskSpec {
+                    task_id: id.into(),
+                    surface: "shell".into(),
+                    op: "shell".into(),
+                    command: "echo hi".into(),
+                    cwd: dir.path().to_string_lossy().into_owned(),
+                    owner: Some("t1".into()),
+                    foreground: false,
+                    process: None,
+                    started_at_ms: 10_000,
+                })
+                .unwrap();
+            let (settled, _) = watch::channel(true);
+            let mut state = JobState::new(None);
+            state.detached = true;
+            state.finished = true;
+            let orig = Arc::new(Job {
+                id: id.into(),
+                command: "echo hi".into(),
+                cwd: dir.path().to_string_lossy().into_owned(),
+                owner: ThreadId::from("t1"),
+                handle: ProcessHandle(id.into()),
+                pid: 0,
+                started_ms: 10_000,
+                time_limit_ms: 0,
+                review: None,
+                stdout_log: dir.path().join(format!("{id}.stdout.log")),
+                stderr_log: dir.path().join(format!("{id}.stderr.log")),
+                logs: None,
+                wait_hits: AtomicU32::new(0),
+                survivors: false,
+                notify: None,
+                recovered: None,
+                incarnation: Some(orig_incarnation),
+                state: Mutex::new(state),
+                settled,
+                output_changed: watch::channel(0).0,
+                delivered_changed: Some(runtime.delivered_changed.clone()),
+            });
+            lock(&runtime.jobs).insert(orig.id.clone(), orig.clone());
+            runtime.finish_row(&orig, TaskOutcome { status: SpawnStatus::Completed, exit_code: Some(0) });
+            (dir, clock, gone_tx, survivors, runtime, orig)
+        };
+
+        // 1. Confirmed kill lands between installing the successor in `ExecRuntime.jobs` and `replace_tracked`:
+        // `finish_survivors` sets `confirmed = true` while its registry call is a no-op; `settle_row` must still
+        // move the newly published row to `Cancelled` (not held) so it is never stuck `Running` and can be purged.
+        {
+            let id = "gap-cancel-confirmed";
+            let (_dir, clock, _gone_tx, survivors, runtime, orig) = setup(id, true);
+            let (installed_tx, installed_rx) = tokio::sync::oneshot::channel();
+            let (resume_tx, resume_rx) = tokio::sync::oneshot::channel();
+            let runtime_bg = runtime.clone();
+            let orig_bg = orig.clone();
+            let join = tokio::task::spawn_blocking(move || {
+                runtime_bg.track_survivors_after_install(&orig_bg, || {
+                    let _ = installed_tx.send(());
+                    let _ = resume_rx.blocking_recv();
+                })
+            });
+
+            installed_rx.await.unwrap();
+            let found = runtime.get(&ThreadId::from("t1"), id).expect("successor installed before replace_tracked");
+            assert!(found.survivors);
+            assert!(runtime.cancel_survivors_intent(&found));
+            assert!(survivors.kill(&found.handle).await);
+            runtime.finish_survivors(&found).await;
+            assert!(found.is_settled());
+
+            resume_tx.send(()).unwrap();
+            let (tracked, _) = join.await.unwrap().expect("survivors tracked");
+            assert!(Arc::ptr_eq(&found, &tracked));
+            // Let the `shell-survivors` watcher run its early-return path too.
+            runtime.watch_survivors(&tracked);
+            tokio::task::yield_now().await;
+
+            let row = runtime.config.tasks.get(id).expect("row present before retention expiry");
+            assert_eq!(row.status, SpawnStatus::Cancelled);
+            assert!(!row.termination_unconfirmed, "confirmed cancel in gap must not leave row held");
+
+            let expired_wall = 10_000 + RETENTION_MS + 1;
+            clock.store(expired_wall, Ordering::SeqCst);
+            runtime.purge_expired(expired_wall, tokio::time::Instant::now());
+            assert!(runtime.config.tasks.get(id).is_none(), "settled confirmed row must be purgeable");
+            assert!(runtime.get(&ThreadId::from("t1"), id).is_none(), "settled confirmed job must be purgeable");
+        }
+
+        // 2. Unconfirmed cancel intent lands in the same gap: `settle_row` must publish `Cancelled` with the hold
+        // intact (never `Running`), keep it unpurged while unconfirmed, and allow purging once exit confirms.
+        {
+            let id = "gap-cancel-unconfirmed";
+            let (_dir, clock, gone_tx, _survivors, runtime, orig) = setup(id, false);
+            let (installed_tx, installed_rx) = tokio::sync::oneshot::channel();
+            let (resume_tx, resume_rx) = tokio::sync::oneshot::channel();
+            let runtime_bg = runtime.clone();
+            let orig_bg = orig.clone();
+            let join = tokio::task::spawn_blocking(move || {
+                runtime_bg.track_survivors_after_install(&orig_bg, || {
+                    let _ = installed_tx.send(());
+                    let _ = resume_rx.blocking_recv();
+                })
+            });
+
+            installed_rx.await.unwrap();
+            let found = runtime.get(&ThreadId::from("t1"), id).expect("successor installed before replace_tracked");
+            assert!(found.survivors);
+            assert!(runtime.cancel_survivors_intent(&found));
+
+            resume_tx.send(()).unwrap();
+            let (tracked, _) = join.await.unwrap().expect("survivors tracked");
+            assert!(Arc::ptr_eq(&found, &tracked));
+
+            let row = runtime.config.tasks.get(id).expect("row present");
+            assert_eq!(row.status, SpawnStatus::Cancelled);
+            assert!(row.termination_unconfirmed, "unconfirmed cancel in gap must keep hold on row");
+
+            let expired_wall = 10_000 + RETENTION_MS + 1;
+            clock.store(expired_wall, Ordering::SeqCst);
+            runtime.purge_expired(expired_wall, tokio::time::Instant::now());
+            let held_row = runtime.config.tasks.get(id).expect("unconfirmed row must not purge while held");
+            assert_eq!(held_row.status, SpawnStatus::Cancelled);
+            assert!(held_row.termination_unconfirmed);
+
+            runtime.watch_survivors(&tracked);
+            gone_tx.send_replace(true);
+            tracked.settled().await;
+            // Retention ran out while the row was held, so the confirmed end's own expiry may already have dropped it.
+            if let Some(confirmed_row) = runtime.config.tasks.get(id) {
+                assert_eq!(confirmed_row.status, SpawnStatus::Cancelled);
+                assert!(!confirmed_row.termination_unconfirmed);
+            }
+
+            runtime.purge_expired(expired_wall, tokio::time::Instant::now());
+            assert!(runtime.config.tasks.get(id).is_none(), "row must be purgeable once exit confirms");
+            assert!(runtime.get(&ThreadId::from("t1"), id).is_none(), "job must be purgeable once exit confirms");
+        }
+    }
+
+    #[test]
+    fn purge_expired_and_arm_expiry_do_not_hold_jobs_lock_while_locking_job_state() {
+        use std::sync::atomic::AtomicBool;
+        use std::sync::atomic::Ordering;
+
+        struct NoopPublisher;
+        impl mixdog_spawn::tasks::TaskPublisher for NoopPublisher {
+            fn thread_updated(&self, _: &str, _: &mixdog_spawn::tasks::ShellJobsState) {}
+            fn host_updated(&self, _: &mixdog_spawn::tasks::HostShellJobs) {}
+            fn schedule_expiry(&self, _: u64) {}
+        }
+        struct NoopSyntax;
+        #[async_trait::async_trait]
+        impl crate::exec::hoist::ScriptSyntax for NoopSyntax {
+            async fn compiles_as_commonjs(&self, _: &ThreadId, _: &str) -> Result<bool, mixdog_core_api::domain::ext::ExtError> {
+                Ok(false)
+            }
+        }
+        struct FixedShell(String);
+        impl super::super::ShellSource for FixedShell {
+            fn configured(&self) -> String {
+                self.0.clone()
+            }
+            fn kept_default(&self) -> Option<String> {
+                Some(self.0.clone())
+            }
+            fn resolve_default(&self) -> String {
+                self.0.clone()
+            }
+            fn keep_default(&self, _: &str, _: String) {}
+        }
+
+        let tokens = mixdog_rt::testing::tokens();
+        let dir = tempfile::tempdir().unwrap();
+        let tasks = Arc::new(mixdog_spawn::tasks::TaskRegistry::new(Arc::new(NoopPublisher), || 10_000));
+        let runtime = ExecRuntime::new(ExecConfig {
+            tasks,
+            lanes: IoLanes {
+                interactive: tokens.interactive_io,
+                durability: tokens.durability_io,
+                maintenance: tokens.maintenance_io,
+                spawn: tokens.spawn_io,
+                pty: tokens.pty_io,
+            },
+            spill_dir: dir.path().to_path_buf(),
+            data_dir: None,
+            skill_launcher_dir: None,
+            notifier: None,
+            survivors: None,
+            wake: WakeHub::new(),
+            policy: Arc::new(crate::policy::exec::NodeCommandPolicy),
+            elevation: Arc::new(OsPromptElevation),
+            oem: None,
+            skill_runtime: None,
+            shell: Arc::new(FixedShell("/bin/sh".into())),
+            script_syntax: Arc::new(NoopSyntax),
+            windows: false,
+            powershell: false,
+            warm_standby: false,
+            now_ms: Arc::new(|| 10_000),
+        });
+
+        let make_job = |id: &str, finished: bool| {
+            let (settled, _) = watch::channel(finished);
+            let mut state = JobState::new(None);
+            state.detached = true;
+            state.promoted_ms = Some(10_000);
+            state.finished = finished;
+            if finished {
+                state.finished_ms = Some(10_000);
+                state.finished_at = Some(tokio::time::Instant::now());
+            }
+            Arc::new(Job {
+                id: id.into(),
+                command: "echo hi".into(),
+                cwd: dir.path().to_string_lossy().into_owned(),
+                owner: ThreadId::from("t1"),
+                handle: ProcessHandle(id.into()),
+                pid: 0,
+                started_ms: 10_000,
+                time_limit_ms: 0,
+                review: None,
+                stdout_log: dir.path().join(format!("{id}.stdout.log")),
+                stderr_log: dir.path().join(format!("{id}.stderr.log")),
+                logs: None,
+                wait_hits: AtomicU32::new(0),
+                survivors: false,
+                notify: None,
+                recovered: None,
+                incarnation: None,
+                state: Mutex::new(state),
+                settled,
+                output_changed: watch::channel(0).0,
+                delivered_changed: Some(runtime.delivered_changed.clone()),
+            })
+        };
+
+        let j1 = make_job("j1", true);
+        let j2 = make_job("j2", false);
+        {
+            let mut table = lock(&runtime.jobs);
+            table.insert(j1.id.clone(), j1.clone());
+            table.insert(j2.id.clone(), j2.clone());
+        }
+
+        // 1. Both `purge_expired` and `arm_expiry`'s scan (`collect_finished_for_expiry`) must have released
+        // `ExecRuntime.jobs` before taking each job's `state` mutex.
+        let saw_purge = AtomicBool::new(false);
+        runtime.purge_expired_with_hooks(
+            10_000,
+            tokio::time::Instant::now(),
+            |_| {
+                saw_purge.store(true, Ordering::SeqCst);
+                assert!(runtime.jobs.try_lock().is_ok(), "purge_expired must not hold ExecRuntime.jobs while locking Job.state");
+            },
+            || {},
+        );
+        assert!(saw_purge.load(Ordering::SeqCst));
+
+        let saw_arm = AtomicBool::new(false);
+        let finished = runtime.collect_finished_for_expiry(|_| {
+            saw_arm.store(true, Ordering::SeqCst);
+            assert!(runtime.jobs.try_lock().is_ok(), "arm_expiry scan must not hold ExecRuntime.jobs while locking Job.state");
+        });
+        assert!(saw_arm.load(Ordering::SeqCst));
+        assert_eq!(finished.len(), 1);
+        assert_eq!(finished[0].0, "j1");
+
+        // 2. Holding `j1.state()` while `purge_expired` runs on another thread must not block concurrent lookups on `ExecRuntime.jobs`.
+        let held_state = j1.state();
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let rt_bg = runtime.clone();
+        let worker = std::thread::spawn(move || {
+            rt_bg.purge_expired_with_hooks(
+                10_000,
+                tokio::time::Instant::now(),
+                |job| {
+                    if job.id == "j1" {
+                        let _ = entered_tx.send(());
+                    }
+                },
+                || {},
+            );
+            let _ = done_tx.send(());
+        });
+        entered_rx.recv_timeout(Duration::from_secs(2)).expect("purge_expired reached j1.state()");
+        let rt_probe = runtime.clone();
+        let (probe_tx, probe_rx) = std::sync::mpsc::channel();
+        let probe = std::thread::spawn(move || {
+            let found = rt_probe.get_by_id("j2");
+            let _ = probe_tx.send(found.is_some());
+        });
+        let found_j2 = probe_rx.recv_timeout(Duration::from_secs(2)).expect("ExecRuntime.jobs lookup must not block while purge_expired waits on Job.state");
+        assert!(found_j2);
+        probe.join().unwrap();
+        drop(held_state);
+        done_rx.recv_timeout(Duration::from_secs(2)).expect("purge_expired completed after Job.state release");
+        worker.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn delayed_release_purge_and_shell_control_release_do_not_drop_same_id_survivor_successor() {
+        use std::sync::atomic::AtomicU64;
+        use std::sync::atomic::Ordering;
+
+        struct NoopPublisher;
+        impl mixdog_spawn::tasks::TaskPublisher for NoopPublisher {
+            fn thread_updated(&self, _: &str, _: &mixdog_spawn::tasks::ShellJobsState) {}
+            fn host_updated(&self, _: &mixdog_spawn::tasks::HostShellJobs) {}
+            fn schedule_expiry(&self, _: u64) {}
+        }
+        struct NoopSyntax;
+        #[async_trait::async_trait]
+        impl crate::exec::hoist::ScriptSyntax for NoopSyntax {
+            async fn compiles_as_commonjs(&self, _: &ThreadId, _: &str) -> Result<bool, mixdog_core_api::domain::ext::ExtError> {
+                Ok(false)
+            }
+        }
+        struct FixedShell(String);
+        impl super::super::ShellSource for FixedShell {
+            fn configured(&self) -> String {
+                self.0.clone()
+            }
+            fn kept_default(&self) -> Option<String> {
+                Some(self.0.clone())
+            }
+            fn resolve_default(&self) -> String {
+                self.0.clone()
+            }
+            fn keep_default(&self, _: &str, _: String) {}
+        }
+        struct HeldSurvivors(watch::Sender<bool>);
+        #[async_trait::async_trait]
+        impl SurvivorWatch for HeldSurvivors {
+            fn survivors(&self, _: &ProcessHandle) -> Option<Survivors> {
+                Some(Survivors { reachable: true })
+            }
+            async fn wait_gone(&self, _: &ProcessHandle, abort: &CancellationToken) -> bool {
+                let mut rx = self.0.subscribe();
+                tokio::select! {
+                    res = rx.wait_for(|&gone| gone) => res.is_ok(),
+                    () = abort.cancelled() => false,
+                }
+            }
+            async fn kill(&self, _: &ProcessHandle) -> bool {
+                self.0.send_replace(true);
+                true
+            }
+        }
+        struct NoopProcesses;
+        #[async_trait::async_trait]
+        impl ProcessManager for NoopProcesses {
+            async fn spawn(&self, _: SpawnRequest) -> Result<mixdog_core_api::domain::process::SpawnedProcess, ProcessError> {
+                Err(ProcessError::UnknownHandle)
+            }
+            fn subscribe(&self, _: &ProcessHandle, _: Option<u64>) -> Result<Box<dyn EventSource<ProcessEvent>>, ProcessError> {
+                Err(ProcessError::UnknownHandle)
+            }
+            fn subscribe_holding(&self, _: &ProcessHandle, _: Option<u64>) -> Result<Box<dyn EventSource<ProcessEvent>>, ProcessError> {
+                Err(ProcessError::UnknownHandle)
+            }
+            async fn write_stdin(&self, _: &ProcessHandle, _: Vec<u8>) -> Result<(), ProcessError> {
+                Ok(())
+            }
+            fn close_stdin(&self, _: &ProcessHandle) -> Result<(), ProcessError> {
+                Ok(())
+            }
+            fn resize_pty(&self, _: &ProcessHandle, _: mixdog_core_api::domain::process::PtySize) -> Result<(), ProcessError> {
+                Ok(())
+            }
+            fn kill(&self, _: &ProcessHandle) -> Result<(), ProcessError> {
+                Ok(())
+            }
+            fn list(&self) -> Vec<mixdog_core_api::domain::process::ProcessInfo> {
+                Vec::new()
+            }
+        }
+
+        let tokens = mixdog_rt::testing::tokens();
+        let dir = tempfile::tempdir().unwrap();
+        let clock = Arc::new(AtomicU64::new(10_000));
+        let (gone_tx, _) = watch::channel(false);
+        let survivors = Arc::new(HeldSurvivors(gone_tx.clone()));
+        let task_clock = clock.clone();
+        let tasks = Arc::new(mixdog_spawn::tasks::TaskRegistry::new(Arc::new(NoopPublisher), move || task_clock.load(Ordering::SeqCst)));
+        let rt_clock = clock.clone();
+        let runtime = ExecRuntime::new(ExecConfig {
+            tasks,
+            lanes: IoLanes {
+                interactive: tokens.interactive_io,
+                durability: tokens.durability_io,
+                maintenance: tokens.maintenance_io,
+                spawn: tokens.spawn_io,
+                pty: tokens.pty_io,
+            },
+            spill_dir: dir.path().to_path_buf(),
+            data_dir: None,
+            skill_launcher_dir: None,
+            notifier: None,
+            survivors: Some(survivors.clone()),
+            wake: WakeHub::new(),
+            policy: Arc::new(crate::policy::exec::NodeCommandPolicy),
+            elevation: Arc::new(OsPromptElevation),
+            oem: None,
+            skill_runtime: None,
+            shell: Arc::new(FixedShell("/bin/sh".into())),
+            script_syntax: Arc::new(NoopSyntax),
+            windows: false,
+            powershell: false,
+            warm_standby: false,
+            now_ms: Arc::new(move || rt_clock.load(Ordering::SeqCst)),
+        });
+        let control = super::super::ShellControl::new(runtime.clone(), Arc::new(NoopProcesses));
+
+        let make_orig = |id: &str| {
+            let orig_inc = runtime
+                .config
+                .tasks
+                .start_tracked(TaskSpec {
+                    task_id: id.into(),
+                    surface: "shell".into(),
+                    op: "shell".into(),
+                    command: "echo hi".into(),
+                    cwd: dir.path().to_string_lossy().into_owned(),
+                    owner: Some("t1".into()),
+                    foreground: false,
+                    process: None,
+                    started_at_ms: 10_000,
+                })
+                .unwrap();
+            let (settled, _) = watch::channel(true);
+            let mut state = JobState::new(None);
+            state.detached = true;
+            state.finished = true;
+            state.finished_ms = Some(10_000);
+            let orig = Arc::new(Job {
+                id: id.into(),
+                command: "echo hi".into(),
+                cwd: dir.path().to_string_lossy().into_owned(),
+                owner: ThreadId::from("t1"),
+                handle: ProcessHandle(id.into()),
+                pid: 0,
+                started_ms: 10_000,
+                time_limit_ms: 0,
+                review: None,
+                stdout_log: dir.path().join(format!("{id}.stdout.log")),
+                stderr_log: dir.path().join(format!("{id}.stderr.log")),
+                logs: None,
+                wait_hits: AtomicU32::new(0),
+                survivors: false,
+                notify: None,
+                recovered: None,
+                incarnation: Some(orig_inc),
+                state: Mutex::new(state),
+                settled,
+                output_changed: watch::channel(0).0,
+                delivered_changed: Some(runtime.delivered_changed.clone()),
+            });
+            lock(&runtime.jobs).insert(orig.id.clone(), orig.clone());
+            runtime.finish_row(&orig, TaskOutcome { status: SpawnStatus::Completed, exit_code: Some(0) });
+            orig
+        };
+
+        // 1. Delayed `ExecRuntime::release(&orig)` and stale `ShellControl::release(id)` must leave the same-id survivor successor intact.
+        let orig1 = make_orig("same-id-rel");
+        let (tracked1, _) = runtime.track_survivors(&orig1).expect("survivors tracked");
+        runtime.release(&orig1);
+        control.release(&orig1.id);
+        let live1 = runtime.get(&ThreadId::from("t1"), &orig1.id).expect("successor must survive old release");
+        assert!(Arc::ptr_eq(&live1, &tracked1));
+        assert_eq!(runtime.config.tasks.get(&orig1.id).unwrap().status, SpawnStatus::Running);
+
+        // 2. `purge_expired` that snapshotted `orig2` as aged before `track_survivors` installed `tracked2` must not drop `tracked2`.
+        let orig2 = make_orig("same-id-purge");
+        let expired_wall = 10_000 + RETENTION_MS + 10;
+        clock.store(expired_wall, Ordering::SeqCst);
+        let tracked2_slot: Mutex<Option<Arc<Job>>> = Mutex::new(None);
+        runtime.purge_expired_with_hooks(
+            expired_wall,
+            tokio::time::Instant::now(),
+            |_| {},
+            || {
+                let (tracked2, _) = runtime.track_survivors(&orig2).expect("survivors tracked");
+                *tracked2_slot.lock().unwrap() = Some(tracked2);
+            },
+        );
+        let tracked2 = tracked2_slot.into_inner().unwrap().expect("tracked2 installed");
+        let live2 = runtime.get(&ThreadId::from("t1"), &orig2.id).expect("successor must survive stale purge_expired");
+        assert!(Arc::ptr_eq(&live2, &tracked2));
+        assert_eq!(runtime.config.tasks.get(&orig2.id).unwrap().status, SpawnStatus::Running);
+
+        // 3. Holding and releasing `tracked1` via `ShellControl::release` removes `tracked1`, and releasing `tracked2` directly removes `tracked2`.
+        runtime.hold_unconfirmed(&tracked1);
+        assert!(control.hold(&tracked1.id).is_some());
+        control.release(&tracked1.id);
+        assert!(runtime.get_by_id(&tracked1.id).is_none());
+        assert!(runtime.config.tasks.get(&tracked1.id).is_none());
+
+        runtime.release(&tracked2);
+        assert!(runtime.get_by_id(&tracked2.id).is_none());
+        assert!(runtime.config.tasks.get(&tracked2.id).is_none());
+
+        gone_tx.send_replace(true);
+    }
+
+    #[tokio::test]
+    async fn purge_expired_does_not_orphan_cancelled_survivor_before_row_installation() {
+        use std::sync::atomic::AtomicU64;
+        use std::sync::atomic::Ordering;
+
+        struct NoopPublisher;
+        impl mixdog_spawn::tasks::TaskPublisher for NoopPublisher {
+            fn thread_updated(&self, _: &str, _: &mixdog_spawn::tasks::ShellJobsState) {}
+            fn host_updated(&self, _: &mixdog_spawn::tasks::HostShellJobs) {}
+            fn schedule_expiry(&self, _: u64) {}
+        }
+        struct NoopSyntax;
+        #[async_trait::async_trait]
+        impl crate::exec::ScriptSyntax for NoopSyntax {
+            async fn compiles_as_commonjs(&self, _: &ThreadId, _: &str) -> Result<bool, mixdog_core_api::domain::ext::ExtError> {
+                Ok(false)
+            }
+        }
+        struct HeldSurvivors(watch::Sender<bool>);
+        #[async_trait::async_trait]
+        impl SurvivorWatch for HeldSurvivors {
+            fn survivors(&self, _: &ProcessHandle) -> Option<Survivors> {
+                Some(Survivors { reachable: true })
+            }
+            async fn wait_gone(&self, _: &ProcessHandle, _: &CancellationToken) -> bool {
+                let mut rx = self.0.subscribe();
+                let _ = rx.wait_for(|gone| *gone).await;
+                true
+            }
+            async fn kill(&self, _: &ProcessHandle) -> bool {
+                false
+            }
+        }
+
+        let tokens = mixdog_rt::testing::tokens();
+        let dir = tempfile::tempdir().unwrap();
+        let clock = Arc::new(AtomicU64::new(10_000));
+        let (gone_tx, _) = watch::channel(false);
+        let survivors = Arc::new(HeldSurvivors(gone_tx.clone()));
+        let task_clock = clock.clone();
+        let tasks = Arc::new(mixdog_spawn::tasks::TaskRegistry::new(Arc::new(NoopPublisher), move || task_clock.load(Ordering::SeqCst)));
+        let rt_clock = clock.clone();
+        let runtime = ExecRuntime::new(ExecConfig {
+            tasks,
+            lanes: IoLanes {
+                interactive: tokens.interactive_io,
+                durability: tokens.durability_io,
+                maintenance: tokens.maintenance_io,
+                spawn: tokens.spawn_io,
+                pty: tokens.pty_io,
+            },
+            spill_dir: dir.path().to_path_buf(),
+            data_dir: None,
+            skill_launcher_dir: None,
+            notifier: None,
+            survivors: Some(survivors),
+            wake: WakeHub::new(),
+            policy: Arc::new(crate::policy::exec::NodeCommandPolicy),
+            elevation: Arc::new(OsPromptElevation),
+            oem: None,
+            skill_runtime: None,
+            shell: Arc::new(FixedShell("/bin/sh".into())),
+            script_syntax: Arc::new(NoopSyntax),
+            windows: false,
+            powershell: false,
+            warm_standby: false,
+            now_ms: Arc::new(move || rt_clock.load(Ordering::SeqCst)),
+        });
+
+        let make_orig = |id: &str| {
+            let orig_inc = runtime
+                .config
+                .tasks
+                .start_tracked(TaskSpec {
+                    task_id: id.into(),
+                    surface: "shell".into(),
+                    op: "shell".into(),
+                    command: "echo hi".into(),
+                    cwd: dir.path().to_string_lossy().into_owned(),
+                    owner: Some("t1".into()),
+                    foreground: false,
+                    process: None,
+                    started_at_ms: 10_000,
+                })
+                .unwrap();
+            let (settled, _) = watch::channel(true);
+            let mut state = JobState::new(None);
+            state.detached = true;
+            state.finished = true;
+            state.finished_ms = Some(10_000);
+            let orig = Arc::new(Job {
+                id: id.into(),
+                command: "echo hi".into(),
+                cwd: dir.path().to_string_lossy().into_owned(),
+                owner: ThreadId::from("t1"),
+                handle: ProcessHandle(id.into()),
+                pid: 0,
+                started_ms: 10_000,
+                time_limit_ms: 0,
+                review: None,
+                stdout_log: dir.path().join(format!("{id}.stdout.log")),
+                stderr_log: dir.path().join(format!("{id}.stderr.log")),
+                logs: None,
+                wait_hits: AtomicU32::new(0),
+                survivors: false,
+                notify: None,
+                recovered: None,
+                incarnation: Some(orig_inc),
+                state: Mutex::new(state),
+                settled,
+                output_changed: watch::channel(0).0,
+                delivered_changed: Some(runtime.delivered_changed.clone()),
+            });
+            lock(&runtime.jobs).insert(orig.id.clone(), orig.clone());
+            runtime.finish_row(&orig, TaskOutcome { status: SpawnStatus::Completed, exit_code: Some(0) });
+            (orig, orig_inc)
+        };
+
+        // Case 1: predecessor row still in TaskRegistry when successor is cancelled and clock advances before replace_tracked runs.
+        let (orig1, _) = make_orig("install-gap-1");
+        let (tracked1, _) = runtime
+            .track_survivors_after_install(&orig1, || {
+                let pending = runtime.get_by_id(&orig1.id).expect("successor inserted before row installation");
+                assert!(runtime.cancel_survivors_intent(&pending));
+                let expired_wall = 10_000 + RETENTION_MS + 10;
+                clock.store(expired_wall, Ordering::SeqCst);
+                runtime.purge_expired(expired_wall, tokio::time::Instant::now() + Duration::from_millis(RETENTION_MS + 10));
+                assert!(runtime.get_by_id(&orig1.id).is_some(), "purge must not drop uninstalled successor");
+            })
+            .expect("survivors tracked");
+
+        let row1 = runtime.config.tasks.get(&orig1.id).expect("held row installed");
+        assert_eq!(row1.status, SpawnStatus::Cancelled);
+        assert!(row1.termination_unconfirmed, "cancelled unconfirmed survivor must be held");
+        let live1 = runtime.get_by_id(&orig1.id).expect("held row must not be orphaned from jobs table");
+        assert!(Arc::ptr_eq(&live1, &tracked1));
+
+        // Subsequent purge while held must keep both the row and the job.
+        let later_wall = 10_000 + RETENTION_MS * 2;
+        clock.store(later_wall, Ordering::SeqCst);
+        runtime.purge_expired(later_wall, tokio::time::Instant::now() + Duration::from_millis(RETENTION_MS * 2));
+        assert!(runtime.get_by_id(&orig1.id).is_some());
+        assert!(runtime.config.tasks.get(&orig1.id).is_some());
+
+        // Case 2: predecessor row already expired out of TaskRegistry before replace_tracked runs.
+        clock.store(10_000, Ordering::SeqCst);
+        let (orig2, orig2_inc) = make_orig("install-gap-2");
+        let (tracked2, _) = runtime
+            .track_survivors_after_install(&orig2, || {
+                let pending = runtime.get_by_id(&orig2.id).expect("successor inserted before row installation");
+                assert!(runtime.cancel_survivors_intent(&pending));
+                let expired_wall = 10_000 + RETENTION_MS + 10;
+                clock.store(expired_wall, Ordering::SeqCst);
+                assert!(runtime.config.tasks.release_expired_tracked(&orig2.id, orig2_inc));
+                assert!(runtime.config.tasks.get(&orig2.id).is_none());
+                runtime.purge_expired(expired_wall, tokio::time::Instant::now() + Duration::from_millis(RETENTION_MS + 10));
+                assert!(runtime.get_by_id(&orig2.id).is_some(), "purge must not drop uninstalled successor even after predecessor expired");
+            })
+            .expect("survivors tracked");
+
+        let row2 = runtime.config.tasks.get(&orig2.id).expect("held row installed");
+        assert_eq!(row2.status, SpawnStatus::Cancelled);
+        assert!(row2.termination_unconfirmed);
+        let live2 = runtime.get_by_id(&orig2.id).expect("held row must not be orphaned");
+        assert!(Arc::ptr_eq(&live2, &tracked2));
+
+        gone_tx.send_replace(true);
     }
 }
 
@@ -2058,16 +4257,28 @@ impl Job {
         let _ = rx.wait_for(|done| *done).await;
     }
 
+    pub fn provenance(&self) -> Option<mixdog_core_api::work_provenance::LaunchProvenance> {
+        self.state().provenance.clone()
+    }
+
+    pub fn set_provenance(&self, provenance: mixdog_core_api::work_provenance::LaunchProvenance) {
+        self.state().provenance = Some(provenance);
+    }
+
     /// Hands the running job to the background. `false` when it has already finished.
     pub fn detach(&self, now_ms: u64) -> bool {
-        {
+        let prov = {
             let mut state = self.state();
             if state.finished {
                 return false;
             }
             state.detached = true;
             state.promoted_ms = Some(now_ms);
-        }
+            if let Some(p) = state.provenance.as_mut() {
+                p.promoted = true;
+            }
+            state.provenance.clone()
+        };
         // `publishShellJobRecord`: the record names the background task and its owner, so a runtime that does not hold the
         // job (after a restart) answers for it.
         if let Some(logs) = &self.logs {
@@ -2078,6 +4289,20 @@ impl Job {
             fields.insert("cwd".into(), self.cwd.clone().into());
             fields.insert("pid".into(), self.pid.into());
             fields.insert("startedAtMs".into(), now_ms.into());
+            if let Some(p) = &prov {
+                if let Some(turn) = &p.turn_id {
+                    fields.insert("turnId".into(), turn.clone().into());
+                }
+                if let Some(call) = &p.tool_call_id {
+                    fields.insert("toolCallId".into(), call.clone().into());
+                }
+                if let Some(parent) = &p.parent_task_id {
+                    fields.insert("parentTaskId".into(), parent.clone().into());
+                }
+                if !p.runtime_id.is_empty() {
+                    fields.insert("runtimeId".into(), p.runtime_id.clone().into());
+                }
+            }
             logs.describe(fields);
         }
         true
@@ -2138,12 +4363,15 @@ impl Job {
         let mut state = JobState::new(None);
         if !stdout.is_empty() {
             state.stdout.push(stdout);
+            state.viewer.push(0, stdout);
         }
         if !stderr.is_empty() {
             state.stderr.push(stderr);
+            state.viewer.push(1, stderr);
         }
         state.stdout.trim_finished();
         state.stderr.trim_finished();
+        state.viewer.finish();
         state.finished = true;
         let (settled, _) = watch::channel(true);
         Self {
@@ -2163,9 +4391,71 @@ impl Job {
             survivors: false,
             notify: None,
             recovered: None,
+            incarnation: None,
             state: Mutex::new(state),
             settled,
+            output_changed: watch::channel(0).0,
+            delivered_changed: None,
         }
+    }
+
+    pub fn notify_output_changed(&self) {
+        self.output_changed.send_modify(|rev| *rev = rev.wrapping_add(1));
+    }
+
+    pub fn output_updates(&self) -> watch::Receiver<u64> {
+        self.output_changed.subscribe()
+    }
+
+    pub fn viewer_tail_lines(&self, max_lines: usize, max_bytes: usize) -> String {
+        self.state().viewer.tail_lines(max_lines, max_bytes)
+    }
+
+    fn viewer_pace_remaining(&self) -> Duration {
+        let pace = Duration::from_millis(VIEWER_OUTPUT_PACE_MS);
+        let Some(last) = self.state().last_viewer_emit else {
+            return Duration::ZERO;
+        };
+        pace.saturating_sub(tokio::time::Instant::now().saturating_duration_since(last))
+    }
+
+    fn mark_viewer_emitted(&self) {
+        self.state().last_viewer_emit = Some(tokio::time::Instant::now());
+    }
+
+    fn viewer_running(&self) -> bool {
+        let next = {
+            let state = self.state();
+            match &state.survivor_successor {
+                Some(next) => next.clone(),
+                None => return !state.finished || state.continuing_survivors,
+            }
+        };
+        next.viewer_running()
+    }
+
+    pub fn read_viewer_output(&self, offset: u64) -> JobOutputChunk {
+        let next = {
+            let state = self.state();
+            match &state.survivor_successor {
+                Some(next) => next.clone(),
+                None => {
+                    let running = !state.finished || state.continuing_survivors;
+                    let end = self.end_of(&state);
+                    let status = if running {
+                        JobStatus::Running
+                    } else if let Some(ref facts) = end {
+                        facts.status
+                    } else {
+                        self.status_locked(&state)
+                    };
+                    let exit_code = if running { None } else { end.and_then(|facts| facts.exit_code) };
+                    let (text, offset, next_offset, truncated) = state.viewer.read_from(offset);
+                    return JobOutputChunk { found: true, running, status: status.as_str().to_owned(), exit_code, text, offset, next_offset, truncated };
+                }
+            }
+        };
+        next.read_viewer_output(offset)
     }
 
     /// An owned snapshot for compaction, which can be held across an archive write.
@@ -2229,12 +4519,67 @@ impl Job {
         escape_harness_tags(&if options.digest { format!("{}\n\n{body}", progress_digest(&growth, options.hung.as_deref(), options.initial)) } else { body })
     }
 
+    fn notify_delivered_changed(&self) {
+        if let Some(tx) = &self.delivered_changed {
+            tx.send_modify(|rev| *rev = rev.wrapping_add(1));
+        }
+    }
+
+    /// Whether this job's completion notice was sent or its result was acknowledged.
+    pub fn delivered(&self) -> bool {
+        let state = self.state();
+        state.acknowledged || state.notice_sent
+    }
+
+    /// Whether no completion notice is pending for this job and none will ever be sent.
+    pub fn undeliverable(&self) -> bool {
+        let state = self.state();
+        !state.acknowledged && !state.notice_sent && state.undeliverable
+    }
+
     pub fn acknowledged(&self) -> bool {
         self.state().acknowledged
     }
 
     pub fn acknowledge(&self) {
-        self.state().acknowledged = true;
+        let changed = {
+            let mut state = self.state();
+            let was_delivered = state.acknowledged || state.notice_sent;
+            state.acknowledged = true;
+            state.undeliverable = false;
+            !was_delivered
+        };
+        if changed {
+            self.notify_delivered_changed();
+        }
+    }
+
+    fn mark_notice_sent(&self) {
+        let changed = {
+            let mut state = self.state();
+            let was_delivered = state.acknowledged || state.notice_sent;
+            state.notice_sent = true;
+            state.undeliverable = false;
+            !was_delivered
+        };
+        if changed {
+            self.notify_delivered_changed();
+        }
+    }
+
+    fn mark_undeliverable(&self) {
+        let changed = {
+            let mut state = self.state();
+            if state.acknowledged || state.notice_sent || state.undeliverable {
+                false
+            } else {
+                state.undeliverable = true;
+                true
+            }
+        };
+        if changed {
+            self.notify_delivered_changed();
+        }
     }
 
     /// The remainder a finished job's completion notice carries, once.
@@ -2344,12 +4689,19 @@ impl Job {
     /// A detached job's end (`notifyToolCompletion`): the launching call's hook first, and only a
     /// declined delivery (`false`) falls back to the owner's notifier. The meta is the completion's
     /// identity the receiver files it under.
-    async fn report_finished(&self, notifier: Option<&dyn TaskNotifier>, status: &str, notification: String) {
+    async fn report_finished(
+        &self,
+        notifier: Option<&dyn TaskNotifier>,
+        provenance: Option<&dyn mixdog_core_api::work_provenance::WorkProvenance>,
+        status: &str,
+        notification: String,
+    ) {
+        if provenance.is_some_and(|p| p.is_completion_suppressed(self.owner.as_str(), Some(&self.id), None)) {
+            self.mark_undeliverable();
+            return;
+        }
         if let Some(notify) = &self.notify {
-            let exit_code = {
-                let state = self.state();
-                self.end_of(&state).and_then(|facts| facts.exit_code)
-            };
+            let exit_code = self.end_of(&self.state()).and_then(|facts| facts.exit_code);
             let meta = serde_json::json!({
                 "type": "shell_task_result",
                 "execution_surface": "shell",
@@ -2359,11 +4711,16 @@ impl Job {
                 "caller_session_id": self.owner.as_str(),
             });
             if notify.deliver(&notification, &meta) {
+                self.mark_notice_sent();
                 return;
             }
         }
         if let Some(notifier) = notifier {
-            notifier.finished(&self.owner, "shell", &self.id, status, notification).await;
+            if notifier.finished_tracked(&self.owner, "shell", &self.id, self.incarnation, status, notification).await {
+                self.mark_notice_sent();
+            }
+        } else {
+            self.mark_undeliverable();
         }
     }
 
@@ -2430,6 +4787,9 @@ impl ExecRuntime {
         Arc::new_cyclic(|weak| Self {
             config,
             jobs: Mutex::new(JobTable::default()),
+            recovered_viewers: Mutex::new(HashMap::new()),
+            #[cfg(test)]
+            recovered_log_bytes_read: std::sync::atomic::AtomicU64::new(0),
             snapshots: super::snapshot::Snapshots::default(),
             launchers: spill::KeptLaunchers::default(),
             reaped: Mutex::new(HashMap::new()),
@@ -2444,7 +4804,86 @@ impl ExecRuntime {
             admission: Mutex::new(admission),
             weak: weak.clone(),
             expiry_wake: Arc::new(tokio::sync::Notify::new()),
+            delivered_changed: watch::channel(0).0,
+            provenance: Mutex::new(None),
         })
+    }
+
+    /// Binds a durable launch provenance and wake-suppression store to this shell runtime.
+    pub fn set_provenance(&self, provenance: Arc<dyn mixdog_core_api::work_provenance::WorkProvenance>) {
+        *lock(&self.provenance) = Some(provenance);
+    }
+
+    /// Configured launch provenance store, if any.
+    pub fn provenance(&self) -> Option<Arc<dyn mixdog_core_api::work_provenance::WorkProvenance>> {
+        lock(&self.provenance).clone()
+    }
+
+    /// Look up any live job by task id regardless of owner thread (used for descendant stops).
+    pub fn get_by_id(&self, task_id: &str) -> Option<Arc<Job>> {
+        lock(&self.jobs).get(task_id).cloned()
+    }
+
+    /// Kept `.owner.json` records for `owner` not currently held in the live registry:
+    /// returns `(task_id, terminal_status_if_confirmed, left_running)`.
+    pub async fn kept_for_owner(&self, owner: &ThreadId, cancel: &CancellationToken) -> Vec<(String, Option<JobStatus>, bool)> {
+        self.kept_jobs(owner, cancel)
+            .await
+            .into_iter()
+            .map(|kept| {
+                let end = kept.end().map(|facts| facts.status);
+                let left_running = kept.left_running();
+                (kept.id, end, left_running)
+            })
+            .collect()
+    }
+
+    /// Kept `.owner.json` status for one job id: `None` if no record exists for `owner`,
+    /// `Some(None)` if state is unavailable, still running, or survivors were not confirmed gone,
+    /// `Some(Some(status))` only when durably ended with `processTreeGone: true`.
+    pub async fn kept_status(&self, owner: &ThreadId, id: &str, cancel: &CancellationToken) -> Option<Option<JobStatus>> {
+        self.kept(owner, id, cancel).await.map(|kept| kept.process_tree_gone().then(|| kept.end().map(|facts| facts.status)).flatten())
+    }
+
+    /// Whether a finished job's completion notice was sent or its result was acknowledged.
+    pub fn is_delivered(&self, task_id: &str) -> bool {
+        let job = lock(&self.jobs).get(task_id).cloned();
+        job.is_some_and(|job| job.delivered())
+    }
+
+    /// Whether no completion notice is pending for a finished job and none will ever be sent.
+    pub fn is_undeliverable(&self, task_id: &str) -> bool {
+        let job = lock(&self.jobs).get(task_id).cloned();
+        job.is_some_and(|job| job.undeliverable())
+    }
+
+    /// Marks a finished job's completion notice as delivered once the owner's conversation took it,
+    /// acting only if `task_id` still refers to `incarnation`. Returns `false` when a different
+    /// incarnation now owns `task_id`.
+    pub fn mark_notice_sent(&self, task_id: &str, incarnation: TaskIncarnation) -> bool {
+        let job = lock(&self.jobs).get(task_id).cloned();
+        match job {
+            Some(job) if job.incarnation == Some(incarnation) => {
+                job.mark_notice_sent();
+                true
+            }
+            Some(_) => false,
+            None => true,
+        }
+    }
+
+    /// Marks a finished job as undeliverable once its completion notice was refused with no retry,
+    /// acting only if `task_id` still refers to `incarnation`.
+    pub fn mark_undeliverable(&self, task_id: &str, incarnation: TaskIncarnation) {
+        let job = lock(&self.jobs).get(task_id).filter(|job| job.incarnation == Some(incarnation)).cloned();
+        if let Some(job) = job {
+            job.mark_undeliverable();
+        }
+    }
+
+    /// Wakes whenever any job transitions to delivered, so strip publishers push updates without polling.
+    pub fn delivered_updates(&self) -> watch::Receiver<u64> {
+        self.delivered_changed.subscribe()
     }
 
     /// Replaces the foreground shell admission pool (used by the daemon to share one `ResourceAdmission` across agents and shells).
@@ -2537,16 +4976,15 @@ impl ExecRuntime {
 
     /// `hasActiveBackgroundTasks({ callerSessionId: owner, surface: 'shell', awaitedOnly })`.
     pub fn has_active(&self, owner: &ThreadId, awaited_only: bool) -> bool {
-        lock(&self.jobs).values().any(|job| &job.owner == owner && job.counts_as_active(awaited_only))
+        let jobs: Vec<Arc<Job>> = lock(&self.jobs).values().filter(|job| &job.owner == owner).cloned().collect();
+        jobs.into_iter().any(|job| job.counts_as_active(awaited_only))
     }
 
     /// The tasks [`Self::has_active`] counts, as (task id, label), in the order they started.
     pub fn active(&self, owner: &ThreadId, awaited_only: bool) -> Vec<(String, String)> {
-        let mut rows: Vec<_> = lock(&self.jobs)
-            .values()
-            .filter(|job| &job.owner == owner && job.counts_as_active(awaited_only))
-            .map(|job| (job.started_ms, job.id.clone(), label_of(&job.command)))
-            .collect();
+        let jobs: Vec<Arc<Job>> = lock(&self.jobs).values().filter(|job| &job.owner == owner).cloned().collect();
+        let mut rows: Vec<_> =
+            jobs.into_iter().filter(|job| job.counts_as_active(awaited_only)).map(|job| (job.started_ms, job.id.clone(), label_of(&job.command))).collect();
         rows.sort();
         rows.into_iter().map(|(_, id, label)| (id, label)).collect()
     }
@@ -2555,29 +4993,36 @@ impl ExecRuntime {
     /// shell work of every owner but `owner`, as (foreground commands, background tasks). A task tracking the survivors of a finished
     /// command is not a shell job of its own and is left out. Counts only; another session's command is never named.
     pub fn other_owner_shell_work(&self, owner: &ThreadId) -> (usize, usize) {
-        let table = lock(&self.jobs);
-        let running = table.values().filter(|job| &job.owner != owner && !job.survivors && !job.state().finished);
-        running.fold(
-            (0, 0),
-            |(foreground, background), job| {
-                if job.state().promoted_ms.is_some() { (foreground, background + 1) } else { (foreground + 1, background) }
-            },
-        )
+        let jobs: Vec<Arc<Job>> = lock(&self.jobs).values().filter(|job| &job.owner != owner && !job.survivors).cloned().collect();
+        jobs.into_iter().fold((0, 0), |(foreground, background), job| {
+            let state = job.state();
+            if state.finished {
+                (foreground, background)
+            } else if state.promoted_ms.is_some() {
+                (foreground, background + 1)
+            } else {
+                (foreground + 1, background)
+            }
+        })
     }
 
     /// `activeBackgroundTaskSessionIds({ surface: 'shell', awaitedOnly: true })`: the owner of every running awaited task, from one pass over
     /// the runtime's table. Node's task registry is process-wide, so a session that is not loaded but owns an awaited job is listed too.
     pub fn awaited_owners(&self) -> HashSet<ThreadId> {
-        lock(&self.jobs).values().filter(|job| job.counts_as_active(true)).map(|job| job.owner.clone()).collect()
+        let jobs: Vec<Arc<Job>> = lock(&self.jobs).values().cloned().collect();
+        jobs.into_iter().filter(|job| job.counts_as_active(true)).map(|job| job.owner.clone()).collect()
     }
 
     /// `waitedJobSilence(taskIds, { now })`: the quietest of the running tasks among `ids` (a task of any owner, as Node's registry is
     /// process-wide), in `ids` order.
     pub fn waited_silence(&self, ids: &[String], now_ms: u64) -> Option<WaitedSilence> {
-        let table = lock(&self.jobs);
-        let silences = ids.iter().filter_map(|id| {
-            let job = table.get(id)?;
-            job.counts_as_active(false).then(|| (id.clone(), job.silent_ms(&job.state(), now_ms)))
+        let jobs: Vec<(String, Arc<Job>)> = {
+            let table = lock(&self.jobs);
+            ids.iter().filter_map(|id| table.get(id).cloned().map(|job| (id.clone(), job))).collect()
+        };
+        let silences = jobs.into_iter().filter_map(|(id, job)| {
+            let state = job.state();
+            ((state.promoted_ms.is_some() || job.survivors) && !state.finished).then(|| (id, job.silent_ms(&state, now_ms)))
         });
         quietest(silences, silence_warn_ms())
     }
@@ -2637,12 +5082,28 @@ impl ExecRuntime {
         let (settled, _) = watch::channel(false);
         let started_ms = self.now_ms();
         let oem = self.config.oem;
+        self.purge_expired(started_ms, tokio::time::Instant::now());
+        let incarnation = self
+            .config
+            .tasks
+            .start_tracked(TaskSpec {
+                task_id: task_id.clone(),
+                surface: "shell".into(),
+                op: "shell".into(),
+                command: command.clone(),
+                cwd: cwd.clone(),
+                owner: Some(owner.as_str().to_owned()),
+                foreground: true,
+                process: Some(handle.clone()),
+                started_at_ms: started_ms,
+            })
+            .ok();
         let job = Arc::new(Job {
             id: task_id.clone(),
-            command: command.clone(),
-            cwd: cwd.clone(),
-            owner: owner.clone(),
-            handle: handle.clone(),
+            command,
+            cwd,
+            owner,
+            handle,
             pid,
             started_ms,
             time_limit_ms,
@@ -2654,22 +5115,13 @@ impl ExecRuntime {
             survivors: false,
             notify,
             recovered: None,
+            incarnation,
             state: Mutex::new(JobState::new(oem)),
             settled,
+            output_changed: watch::channel(0).0,
+            delivered_changed: Some(self.delivered_changed.clone()),
         });
-        self.purge_expired(started_ms, tokio::time::Instant::now());
-        lock(&self.jobs).insert(task_id.clone(), job.clone());
-        let _ = self.config.tasks.start(TaskSpec {
-            task_id,
-            surface: "shell".into(),
-            op: "shell".into(),
-            command,
-            cwd,
-            owner: Some(owner.as_str().to_owned()),
-            foreground: true,
-            process: Some(handle),
-            started_at_ms: started_ms,
-        });
+        lock(&self.jobs).insert(task_id, job.clone());
         mixdog_rt::spawn("shell-collect", TaskClass::Work, collect(job.clone(), source, self.clone(), logs, processes.clone()));
         Ok(job)
     }
@@ -2700,11 +5152,27 @@ impl ExecRuntime {
         state.promoted_ms = Some(started_ms);
         state.queued_cancel = Some(queued_cancel.clone());
         state.has_logs = false;
+        self.purge_expired(started_ms, tokio::time::Instant::now());
+        let incarnation = self
+            .config
+            .tasks
+            .start_tracked(TaskSpec {
+                task_id: task_id.clone(),
+                surface: "shell".into(),
+                op: "shell".into(),
+                command: command.clone(),
+                cwd: cwd.clone(),
+                owner: Some(owner.as_str().to_owned()),
+                foreground: false,
+                process: None,
+                started_at_ms: started_ms,
+            })
+            .ok();
         let job = Arc::new(Job {
             id: task_id.clone(),
-            command: command.clone(),
-            cwd: cwd.clone(),
-            owner: owner.clone(),
+            command,
+            cwd,
+            owner,
             handle: ProcessHandle(task_id.clone()),
             pid: 0,
             started_ms,
@@ -2717,22 +5185,13 @@ impl ExecRuntime {
             survivors: false,
             notify,
             recovered: None,
+            incarnation,
             state: Mutex::new(state),
             settled,
+            output_changed: watch::channel(0).0,
+            delivered_changed: Some(self.delivered_changed.clone()),
         });
-        self.purge_expired(started_ms, tokio::time::Instant::now());
-        lock(&self.jobs).insert(task_id.clone(), job.clone());
-        let _ = self.config.tasks.start(TaskSpec {
-            task_id,
-            surface: "shell".into(),
-            op: "shell".into(),
-            command,
-            cwd,
-            owner: Some(owner.as_str().to_owned()),
-            foreground: false,
-            process: None,
-            started_at_ms: started_ms,
-        });
+        lock(&self.jobs).insert(task_id, job.clone());
         (job, queued_cancel, logs)
     }
 
@@ -2764,6 +5223,20 @@ impl ExecRuntime {
         fields.insert("cwd".into(), job.cwd.clone().into());
         fields.insert("pid".into(), pid.into());
         fields.insert("startedAtMs".into(), job.started_ms.into());
+        if let Some(p) = job.provenance() {
+            if let Some(turn) = p.turn_id {
+                fields.insert("turnId".into(), turn.into());
+            }
+            if let Some(call) = p.tool_call_id {
+                fields.insert("toolCallId".into(), call.into());
+            }
+            if let Some(parent) = p.parent_task_id {
+                fields.insert("parentTaskId".into(), parent.into());
+            }
+            if !p.runtime_id.is_empty() {
+                fields.insert("runtimeId".into(), p.runtime_id.into());
+            }
+        }
         logs.describe(fields);
         mixdog_rt::spawn("shell-collect", TaskClass::Work, collect(job.clone(), source, self.clone(), logs, processes.clone()));
         Ok(())
@@ -2780,6 +5253,7 @@ impl ExecRuntime {
             }
             state.queued_cancel = None;
             state.terminal_override = Some(facts.clone());
+            state.viewer.finish();
             state.finished = true;
             state.finished_ms = Some(now);
             state.finished_at = Some(tokio::time::Instant::now());
@@ -2793,10 +5267,20 @@ impl ExecRuntime {
             },
             exit_code: facts.exit_code,
         };
-        self.finish_row(&job.id, outcome);
+        self.finish_row(job, outcome);
+        if let Some(prov) = self.provenance() {
+            let state_val = match facts.status {
+                JobStatus::Completed | JobStatus::Running => mixdog_core_api::work_provenance::WorkState::Completed,
+                JobStatus::Failed => mixdog_core_api::work_provenance::WorkState::Failed,
+                JobStatus::Cancelled => mixdog_core_api::work_provenance::WorkState::Cancelled,
+            };
+            prov.mark_settled(&job.id, state_val, now).await;
+        }
         super::settle::note_command_settled(job.review.as_ref(), &job.cwd);
-        job.report_finished(self.config.notifier.as_deref(), facts.status.as_str(), job.notification("(no output)")).await;
+        let prov = self.provenance();
+        job.report_finished(self.config.notifier.as_deref(), prov.as_deref(), facts.status.as_str(), job.notification("(no output)")).await;
         self.arm_expiry();
+        job.notify_output_changed();
         job.settled.send_replace(true);
     }
 
@@ -2861,21 +5345,60 @@ impl ExecRuntime {
     }
 
     fn purge_expired(&self, now_wall: u64, now_mono: tokio::time::Instant) {
-        let aged: Vec<String> = lock(&self.jobs)
-            .iter()
-            .filter(|(_, job)| {
+        self.purge_expired_with_hooks(now_wall, now_mono, |_| {}, || {});
+    }
+
+    fn purge_expired_with_hooks(&self, now_wall: u64, now_mono: tokio::time::Instant, before_state: impl Fn(&Job), after_aged: impl FnOnce()) {
+        let handles: Vec<Arc<Job>> = lock(&self.jobs).values().cloned().collect();
+        let aged: Vec<Arc<Job>> = handles
+            .into_iter()
+            .filter(|job| {
+                before_state(job);
                 let state = job.state();
-                state.finished && state.is_retention_elapsed(now_wall, now_mono)
+                state.finished && !state.continuing_survivors && state.is_retention_elapsed(now_wall, now_mono)
             })
-            .map(|(id, _)| id.clone())
             .collect();
+        after_aged();
         // The task row of a job that left this map is unreachable from here; with no `clean` or `release` from a client it would
         // stay for the life of the process, one per background shell ever run. The registry decides when its row may go (a row
-        // whose termination is unconfirmed, or that its strip still lists, stays, and so does the job), and the job goes with it.
-        let gone: Vec<String> = aged.into_iter().filter(|id| self.config.tasks.release_expired(id)).collect();
+        // whose termination is unconfirmed, or that its strip still lists, stays, and so does the job), and only this exact job
+        // handle and incarnation go with it.
+        let gone: Vec<Arc<Job>> = aged
+            .into_iter()
+            .filter(|job| match job.incarnation {
+                Some(incarnation) => self.config.tasks.release_expired_tracked(&job.id, incarnation),
+                None => self.config.tasks.release_expired(&job.id),
+            })
+            .collect();
         if !gone.is_empty() {
-            lock(&self.jobs).retain(|id, _| !gone.contains(id));
+            let mut table = lock(&self.jobs);
+            for job in &gone {
+                if table.get(&job.id).is_some_and(|current| Arc::ptr_eq(current, job)) {
+                    table.remove(&job.id);
+                }
+            }
         }
+        lock(&self.recovered_viewers).retain(|_, entry| !entry.is_retention_elapsed(now_wall, now_mono));
+    }
+
+    fn collect_finished_for_expiry(&self, before_state: impl Fn(&Job)) -> Vec<(String, Option<u64>, Option<tokio::time::Instant>)> {
+        let handles: Vec<Arc<Job>> = {
+            let mut table = lock(&self.jobs);
+            table.expiry_dirty = false;
+            table.values().cloned().collect()
+        };
+        handles
+            .into_iter()
+            .filter_map(|job| {
+                before_state(&job);
+                let state = job.state();
+                (state.finished && (state.finished_ms.is_some() || state.finished_at.is_some())).then_some((
+                    job.id.clone(),
+                    state.finished_ms,
+                    state.finished_at,
+                ))
+            })
+            .collect()
     }
 
     fn arm_expiry(&self) {
@@ -2896,21 +5419,10 @@ impl ExecRuntime {
                 let now_wall = runtime.now_ms();
                 let now_mono = tokio::time::Instant::now();
                 runtime.purge_expired(now_wall, now_mono);
-                let finished: Vec<(String, Option<u64>, Option<tokio::time::Instant>)> = {
-                    let mut table = lock(&runtime.jobs);
-                    table.expiry_dirty = false;
-                    table
-                        .values()
-                        .filter_map(|job| {
-                            let state = job.state();
-                            (state.finished && (state.finished_ms.is_some() || state.finished_at.is_some())).then_some((
-                                job.id.clone(),
-                                state.finished_ms,
-                                state.finished_at,
-                            ))
-                        })
-                        .collect()
-                };
+                let mut finished = runtime.collect_finished_for_expiry(|_| {});
+                finished.extend(lock(&runtime.recovered_viewers).iter().filter_map(|(id, entry)| {
+                    (entry.finished_ms.is_some() || entry.finished_at.is_some()).then_some((id.clone(), entry.finished_ms, entry.finished_at))
+                }));
                 let next = finished
                     .into_iter()
                     .filter_map(|(id, finished_ms, finished_at)| {
@@ -2973,23 +5485,48 @@ impl ExecRuntime {
 
     /// A finished command left processes running: they become a tracked task under the same id,
     /// finishing when the last of them exits. `None` without an observer or survivors.
+    ///
+    /// Nothing watches them yet: the caller records the task's provenance as running, then calls
+    /// [`Self::watch_survivors`], so the end the watch writes is never overwritten by that record.
     pub fn track_survivors(self: &Arc<Self>, job: &Job) -> Option<(Arc<Job>, Survivors)> {
+        self.track_survivors_after_install(job, || {})
+    }
+
+    fn track_survivors_after_install(self: &Arc<Self>, job: &Job, after_install: impl FnOnce()) -> Option<(Arc<Job>, Survivors)> {
         let watch = self.config.survivors.clone()?;
         let survivors = watch.survivors(&job.handle)?;
-        self.release(&job.id);
-        let tracked = self.survivors_job(job);
+        let incarnation = self.config.tasks.reserve_incarnation();
+        let tracked = self.survivors_job(job, Some(incarnation));
+        {
+            let mut state = job.state();
+            state.survivor_successor = Some(tracked.clone());
+            state.continuing_survivors = false;
+        }
+        // The successor is findable before its running row is published: a stop that follows the row reaches it.
         lock(&self.jobs).insert(tracked.id.clone(), tracked.clone());
-        let _ = self.config.tasks.start(TaskSpec {
-            task_id: tracked.id.clone(),
-            surface: "shell".into(),
-            op: "shell".into(),
-            command: tracked.command.clone(),
-            cwd: tracked.cwd.clone(),
-            owner: Some(tracked.owner.as_str().to_owned()),
-            foreground: false,
-            process: Some(tracked.handle.clone()),
-            started_at_ms: tracked.started_ms,
-        });
+        after_install();
+        self.config.tasks.replace_tracked(
+            TaskSpec {
+                task_id: job.id.clone(),
+                surface: "shell".into(),
+                op: "shell".into(),
+                command: job.command.clone(),
+                cwd: job.cwd.clone(),
+                owner: Some(job.owner.as_str().to_owned()),
+                foreground: false,
+                process: Some(job.handle.clone()),
+                started_at_ms: job.started_ms,
+            },
+            incarnation,
+        );
+        self.settle_row(&tracked);
+        lock(&self.recovered_viewers).remove(&job.id);
+        Some((tracked, survivors))
+    }
+
+    /// Finishes `tracked` ([`Self::track_survivors`]) when the last of its processes is gone.
+    pub fn watch_survivors(self: &Arc<Self>, tracked: &Arc<Job>) {
+        let Some(watch) = self.config.survivors.clone() else { return };
         let (runtime, watched) = (self.clone(), tracked.clone());
         mixdog_rt::spawn("shell-survivors", TaskClass::Work, async move {
             let never = CancellationToken::new();
@@ -3002,10 +5539,13 @@ impl ExecRuntime {
             }
             runtime.finish_survivors(&watched).await;
         });
-        Some((tracked, survivors))
     }
 
-    fn survivors_job(&self, job: &Job) -> Arc<Job> {
+    fn survivors_job(&self, job: &Job, incarnation: Option<TaskIncarnation>) -> Arc<Job> {
+        let (viewer, provenance) = {
+            let state = job.state();
+            (state.viewer.clone_finished(self.config.oem), state.provenance.clone())
+        };
         let (settled, _) = watch::channel(false);
         let tracked = Arc::new(Job {
             id: job.id.clone(),
@@ -3019,31 +5559,59 @@ impl ExecRuntime {
             review: job.review.clone(),
             stdout_log: job.stdout_log.clone(),
             stderr_log: job.stderr_log.clone(),
-            logs: None,
+            logs: job.logs.clone(),
             wait_hits: AtomicU32::new(0),
             survivors: true,
             notify: job.notify.clone(),
             recovered: None,
+            incarnation,
             state: Mutex::new(JobState::new(self.config.oem)),
             settled,
+            output_changed: watch::channel(0).0,
+            delivered_changed: Some(self.delivered_changed.clone()),
         });
-        tracked.state().detached = true;
+        {
+            let mut state = tracked.state();
+            state.detached = true;
+            state.viewer = viewer;
+            if let Some(mut prov) = provenance {
+                prov.has_survivors = true;
+                prov.state = mixdog_core_api::work_provenance::WorkState::Running;
+                prov.settled_at_ms = None;
+                prov.operation = Some("shell-survivors".to_owned());
+                state.provenance = Some(prov);
+            }
+        }
         tracked
     }
 
     /// `false` when the task is already terminal.
     pub(crate) fn cancel_survivors_intent(&self, job: &Job) -> bool {
-        let mut state = job.state();
-        if state.finished {
-            return false;
+        {
+            let mut state = job.state();
+            if state.finished {
+                return false;
+            }
+            state.finished = true;
+            state.finished_ms = Some(self.now_ms());
+            state.finished_at = Some(tokio::time::Instant::now());
+            state.cancelled = true;
         }
-        state.finished = true;
-        state.finished_ms = Some(self.now_ms());
-        state.finished_at = Some(tokio::time::Instant::now());
-        state.cancelled = true;
-        let _ = self.config.tasks.finish(&job.id, TaskOutcome { status: SpawnStatus::Cancelled, exit_code: None });
-        let _ = self.config.tasks.set_termination_unconfirmed(&job.id, true);
+        // Ordering against `finish_survivors` and same-id replacement lives in `TaskRegistry`: `finish_unconfirmed`
+        // acts only on this job's incarnation while still `Running`.
+        if let Some(incarnation) = job.incarnation {
+            let _ = self.config.tasks.finish_unconfirmed(&job.id, incarnation, TaskOutcome { status: SpawnStatus::Cancelled, exit_code: None });
+        }
         true
+    }
+
+    pub(crate) async fn cancel_fenced_survivors(&self, job: &Job) {
+        let _ = self.cancel_survivors_intent(job);
+        if let Some(watch) = &self.config.survivors
+            && watch.kill(&job.handle).await
+        {
+            self.finish_survivors(job).await;
+        }
     }
 
     /// The survivors are confirmed gone (the observer saw the last one exit, or a kill's re-observation found none). A task still
@@ -3058,6 +5626,7 @@ impl ExecRuntime {
             state.confirmed = true;
             let natural = !state.finished;
             if natural {
+                state.viewer.finish();
                 state.finished = true;
                 state.finished_ms = Some(self.now_ms());
                 state.finished_at = Some(tokio::time::Instant::now());
@@ -3066,41 +5635,118 @@ impl ExecRuntime {
             natural
         };
         if natural {
-            self.finish_row(&job.id, TaskOutcome { status: SpawnStatus::Completed, exit_code: None });
+            self.finish_row(job, TaskOutcome { status: SpawnStatus::Completed, exit_code: None });
         } else {
-            let _ = self.config.tasks.set_termination_unconfirmed(&job.id, false);
+            self.finish_row(job, TaskOutcome { status: SpawnStatus::Cancelled, exit_code: None });
         }
         // The tracked task's end, like `completeBackgroundTask`: its folder may have changed.
         super::settle::note_command_settled(job.review.as_ref(), &job.cwd);
+        if let Some(logs) = &job.logs {
+            let mut patch = serde_json::Map::new();
+            patch.insert("processTreeGone".into(), serde_json::Value::Bool(true));
+            logs.mark_finished(spill::LOG_STALL, patch).await;
+        }
+        if let Some(prov) = self.provenance() {
+            let terminal =
+                if natural { mixdog_core_api::work_provenance::WorkState::Completed } else { mixdog_core_api::work_provenance::WorkState::Cancelled };
+            prov.mark_settled(&job.id, terminal, self.now_ms()).await;
+        }
         if natural {
-            job.report_finished(self.config.notifier.as_deref(), "completed", job.survivors_notification()).await;
+            let prov = self.provenance();
+            job.report_finished(self.config.notifier.as_deref(), prov.as_deref(), "completed", job.survivors_notification()).await;
+        } else {
+            job.mark_undeliverable();
         }
         self.arm_expiry();
+        job.notify_output_changed();
         job.settled.send_replace(true);
     }
     /// A cancel of `job` could not confirm its processes gone: the row is held
     /// (`terminationUnconfirmed`) so the surfaces list it, the user may release it and a closed
     /// owner's hold is found. A job that has already ended is confirmed gone, so nothing is held.
     pub(crate) fn hold_unconfirmed(&self, job: &Job) {
-        // The state lock orders this against the job's end: `finished` is set under it before
-        // `finish_row` clears the hold, so a hold set here is always cleared by that end.
-        let state = job.state();
-        if !state.finished {
-            let _ = self.config.tasks.set_termination_unconfirmed(&job.id, true);
+        self.hold_unconfirmed_after(job, || {});
+    }
+
+    fn hold_unconfirmed_after(&self, job: &Job, after_state_check: impl FnOnce()) {
+        if job.state().finished {
+            return;
+        }
+        after_state_check();
+        // Ordering against `finish_row` and same-id survivor replacement lives in `TaskRegistry`: `hold_if_running`
+        // acts only on this job's incarnation while still `Running`.
+        if let Some(incarnation) = job.incarnation {
+            let _ = self.config.tasks.hold_if_running(&job.id, incarnation);
+        }
+    }
+
+    /// Brings a row published after its job became findable to what the job already is: a cancel or an end that ran
+    /// before the row existed had no row to act on. Each registry transition is a no-op once the row has it.
+    fn settle_row(&self, job: &Job) {
+        let (finished, cancelled, confirmed) = {
+            let state = job.state();
+            (state.finished, state.cancelled, state.confirmed)
+        };
+        let Some(incarnation) = job.incarnation.filter(|_| finished) else { return };
+        let outcome = TaskOutcome { status: if cancelled { SpawnStatus::Cancelled } else { SpawnStatus::Completed }, exit_code: None };
+        let _ = if confirmed {
+            self.config.tasks.finish_confirmed(&job.id, incarnation, outcome)
+        } else {
+            self.config.tasks.finish_unconfirmed(&job.id, incarnation, outcome)
+        };
+        if confirmed {
+            self.arm_expiry();
         }
     }
 
     /// The job ended, so its processes are confirmed gone: a hold a cancel left on the row ends
     /// with it, and the row finishes.
-    fn finish_row(&self, id: &str, outcome: TaskOutcome) {
-        let _ = self.config.tasks.set_termination_unconfirmed(id, false);
-        let _ = self.config.tasks.finish(id, outcome);
+    fn finish_row(&self, job: &Job, outcome: TaskOutcome) {
+        if let Some(incarnation) = job.incarnation {
+            let _ = self.config.tasks.finish_confirmed(&job.id, incarnation, outcome);
+        }
     }
 
-    /// Forgets a finished foreground job; its row leaves the registry.
-    pub fn release(&self, id: &str) {
-        lock(&self.jobs).remove(id);
-        let _ = self.config.tasks.release(id);
+    /// Removes `task_id` from the job table only if its current handle still carries `incarnation`.
+    pub(super) fn remove_incarnation(&self, task_id: &str, incarnation: TaskIncarnation) {
+        let removed = {
+            let mut table = lock(&self.jobs);
+            if table.get(task_id).is_some_and(|current| current.incarnation == Some(incarnation)) {
+                table.remove(task_id);
+                true
+            } else {
+                false
+            }
+        };
+        if removed {
+            lock(&self.recovered_viewers).remove(task_id);
+        }
+    }
+
+    /// Forgets `job` and its task row, acting only on this job handle and its incarnation so a
+    /// delayed release after waiting on an older job cannot drop a same-id successor.
+    pub fn release(&self, job: &Arc<Job>) {
+        let removed = {
+            let mut table = lock(&self.jobs);
+            if table.get(&job.id).is_some_and(|current| Arc::ptr_eq(current, job)) {
+                table.remove(&job.id);
+                true
+            } else {
+                false
+            }
+        };
+        if removed {
+            lock(&self.recovered_viewers).remove(&job.id);
+        }
+        match job.incarnation {
+            Some(incarnation) => {
+                let _ = self.config.tasks.release_tracked(&job.id, incarnation);
+            }
+            None if removed => {
+                let _ = self.config.tasks.release(&job.id);
+            }
+            None => {}
+        }
     }
 
     /// The background move: the row joins the strips.
@@ -3136,7 +5782,8 @@ impl ExecRuntime {
         let paths = [stdout_log.clone(), stderr_log.clone()];
         let cancel_read = cancel.clone();
         let [stdout, stderr] =
-            match self.config.lanes.interactive.submit(cancel, move |lane| paths.map(|path| recover_stream_from_log(lane, &path, oem, &cancel_read))) {
+            match self.config.lanes.interactive.submit(cancel, move |lane| paths.each_ref().map(|path| recover_stream_from_log(lane, path, oem, &cancel_read)))
+            {
                 Ok(job) => job.await.unwrap_or_else(|_| [Stream::new(oem), Stream::new(oem)]),
                 Err(_) => [Stream::new(oem), Stream::new(oem)],
             };
@@ -3168,9 +5815,144 @@ impl ExecRuntime {
             survivors: false,
             notify: None,
             recovered: Some(end),
+            incarnation: None,
             state: Mutex::new(state),
             settled,
+            output_changed: watch::channel(0).0,
+            delivered_changed: Some(self.delivered_changed.clone()),
         }
+    }
+
+    async fn read_or_wait_output(job: &Job, offset: u64, wait_ms: u32, cancel: &CancellationToken) -> JobOutputChunk {
+        let wait_ms = wait_ms.min(VIEWER_MAX_WAIT_MS);
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(u64::from(wait_ms));
+        if wait_ms > 0 && job.viewer_running() {
+            let remaining = job.viewer_pace_remaining();
+            if !remaining.is_zero() {
+                let sleep_for = remaining.min(deadline.saturating_duration_since(tokio::time::Instant::now()));
+                if !sleep_for.is_zero() {
+                    tokio::select! {
+                        biased;
+                        () = cancel.cancelled() => {}
+                        () = job.settled() => {}
+                        () = mixdog_rt::time::sleep(sleep_for) => {}
+                    }
+                }
+            }
+        }
+        let mut updates = job.output_updates();
+        let chunk = job.read_viewer_output(offset);
+        if wait_ms == 0 || !chunk.running || !chunk.text.is_empty() || chunk.truncated {
+            if !chunk.text.is_empty() || chunk.truncated {
+                job.mark_viewer_emitted();
+            }
+            return chunk;
+        }
+        let rest = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if !rest.is_zero() {
+            let _ = mixdog_rt::time::timeout(rest, async {
+                tokio::select! {
+                    biased;
+                    () = cancel.cancelled() => {}
+                    () = job.settled() => {}
+                    _ = updates.changed() => {}
+                }
+            })
+            .await;
+        }
+        let chunk = job.read_viewer_output(offset);
+        if !chunk.text.is_empty() || chunk.truncated {
+            job.mark_viewer_emitted();
+        }
+        chunk
+    }
+
+    /// Reads visible combined output of `owner`'s shell job `task_id` from `offset`, optionally
+    /// long-polling up to `wait_ms` while the job runs and has no new bytes yet.
+    pub async fn output(&self, owner: &ThreadId, task_id: &str, offset: u64, wait_ms: u32, cancel: &CancellationToken) -> JobOutputChunk {
+        use mixdog_rt::LaneToken;
+
+        let id = mixdog_js::js_trim(task_id);
+        if id.is_empty() {
+            return JobOutputChunk::not_found();
+        }
+        if let Some(job) = self.get(owner, id) {
+            return Self::read_or_wait_output(&job, offset, wait_ms, cancel).await;
+        }
+        let now_wall = self.now_ms();
+        let now_mono = tokio::time::Instant::now();
+        {
+            let mut cache = lock(&self.recovered_viewers);
+            if let Some(entry) = cache.get(id) {
+                if entry.is_retention_elapsed(now_wall, now_mono) {
+                    cache.remove(id);
+                    return JobOutputChunk::not_found();
+                }
+                if &entry.owner != owner {
+                    return JobOutputChunk::not_found();
+                }
+                let (text, out_offset, next_offset, truncated) = entry.viewer.read_from(offset);
+                return JobOutputChunk {
+                    found: true,
+                    running: false,
+                    status: entry.status.clone(),
+                    exit_code: entry.exit_code,
+                    text,
+                    offset: out_offset,
+                    next_offset,
+                    truncated,
+                };
+            }
+        }
+        let Some(kept) = self.kept(owner, id, cancel).await else {
+            return JobOutputChunk::not_found();
+        };
+        let Some(end) = kept.end() else {
+            return JobOutputChunk::not_found();
+        };
+        let paths = spill::log_paths(&self.config.spill_dir, &kept.id);
+        let oem = self.config.oem;
+        let cancel_read = cancel.clone();
+        let recovered = match self.config.lanes.interactive.submit(cancel, move |lane| recover_viewer_from_logs(lane, &paths, oem, &cancel_read)) {
+            Ok(job) => job.await.ok().flatten(),
+            Err(_) => None,
+        };
+        let status = end.status.as_str().to_owned();
+        let Some(RecoveredViewerLog { viewer, bytes_read }) = recovered else {
+            let viewer = ViewerLog::new_recovered(oem);
+            let (text, out_offset, next_offset, truncated) = viewer.read_from(offset);
+            return JobOutputChunk { found: true, running: false, status, exit_code: end.exit_code, text, offset: out_offset, next_offset, truncated };
+        };
+        #[cfg(test)]
+        self.recovered_log_bytes_read.fetch_add(bytes_read, std::sync::atomic::Ordering::Relaxed);
+        #[cfg(not(test))]
+        let _ = bytes_read;
+        let (text, out_offset, next_offset, truncated) = viewer.read_from(offset);
+        let finished_ms = kept.number("finishedAtMs");
+        let now_wall = self.now_ms();
+        let now_mono = tokio::time::Instant::now();
+        let finished_at = finished_ms.map(|f| {
+            let elapsed_ms = now_wall.saturating_sub(f);
+            now_mono.checked_sub(Duration::from_millis(elapsed_ms)).unwrap_or(now_mono)
+        });
+        lock(&self.recovered_viewers).insert(
+            kept.id.clone(),
+            RecoveredViewer { owner: owner.clone(), status: status.clone(), exit_code: end.exit_code, viewer, finished_ms, finished_at },
+        );
+        self.arm_expiry();
+        JobOutputChunk { found: true, running: false, status, exit_code: end.exit_code, text, offset: out_offset, next_offset, truncated }
+    }
+
+    /// Reads output of a live held job by id after the caller has authorized workspace sight.
+    pub async fn output_by_id(&self, task_id: &str, offset: u64, wait_ms: u32, cancel: &CancellationToken) -> JobOutputChunk {
+        let id = mixdog_js::js_trim(task_id);
+        if id.is_empty() {
+            return JobOutputChunk::not_found();
+        }
+        let Some(job) = lock(&self.jobs).get(id).cloned() else {
+            return JobOutputChunk::not_found();
+        };
+        Self::read_or_wait_output(&job, offset, wait_ms, cancel).await
     }
 
     /// Once at start: every background job a runtime that is gone left running (its record says it runs, this runtime
@@ -3195,7 +5977,10 @@ impl ExecRuntime {
             }
             let job = self.recovered_job(&kept, end, &cancel).await;
             let output = job.read_output(ReadOptions { terminal: true, ..ReadOptions::default() });
-            job.report_finished(self.config.notifier.as_deref(), JobStatus::Failed.as_str(), job.notification(&output)).await;
+            // Do not settle shell provenance here: `reconcile_lost_jobs` checks only `job_pid`,
+            // never surviving descendants, so an undo after restart must not assume the process tree is gone.
+            let prov = self.provenance();
+            job.report_finished(self.config.notifier.as_deref(), prov.as_deref(), JobStatus::Failed.as_str(), job.notification(&output)).await;
         }
         // A record that could not be read may say a job runs, and one whose end was not written says so still: the next
         // start tells its owner again, so the owners' receipts of this start are not let go of. That is an I/O failure

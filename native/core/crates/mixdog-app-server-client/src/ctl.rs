@@ -190,8 +190,14 @@ pub struct CoreStatus {
     /// The token `terminate` needs; bound to `instance_id`.
     pub terminate_token: String,
     pub seq_of_snapshot: u64,
-    /// How long the core's runtime has left a probe unanswered; `0` when it answers.
+    /// Longest probe wait across RT-W and RT-C; `0` when both answer.
     pub stalled_ms: u64,
+    /// How long RT-W (the work runtime) has left a probe unanswered; `0` when it answers.
+    #[serde(default)]
+    pub work_stalled_ms: u64,
+    /// How long RT-C (the control runtime) has left a probe unanswered; `0` when it answers.
+    #[serde(default)]
+    pub control_stalled_ms: u64,
 }
 
 #[derive(Serialize)]
@@ -553,6 +559,8 @@ mod tests {
                 seq_of_snapshot: 5,
             },
             stalled_ms: 12,
+            work_stalled_ms: 4,
+            control_stalled_ms: 12,
         }
     }
 
@@ -570,7 +578,7 @@ mod tests {
         assert_eq!(blocked.confirm_token.as_deref(), Some("rt"));
         assert_eq!(status.drain.unwrap().reason, "sshReplace");
         assert_eq!(status.fenced.as_deref(), Some("lockLost"));
-        assert_eq!((status.clients, status.stalled_ms, status.seq_of_snapshot), (2, 12, 5));
+        assert_eq!((status.clients, status.stalled_ms, status.work_stalled_ms, status.control_stalled_ms, status.seq_of_snapshot), (2, 12, 4, 12, 5));
     }
 
     #[test]
@@ -583,6 +591,8 @@ mod tests {
                 ..served.status.clone()
             },
             stalled_ms: 0,
+            work_stalled_ms: 0,
+            control_stalled_ms: 0,
         };
         let status: CoreStatus = serde_json::from_value(serde_json::to_value(&wait).unwrap()).unwrap();
         let blocked = status.blocked.unwrap();

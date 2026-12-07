@@ -1,7 +1,8 @@
 //! The `author` action's Word input (`authoring/docx-html-runner.mjs`): lay the HTML out in the shared render browser at
 //! the printable width of its `@page` sheet, read it back as Word's flow (`measure_docx`), photograph what Word cannot
 //! draw as text (an SVG, a chart, a canvas), print the same HTML as the reference the review compares against, and write
-//! the .docx (`docx_build`). The HTML source and the page images of the print are kept beside the document.
+//! the .docx (`docx_build`). The HTML source and the print are kept beside the document; the print's page images, which
+//! only the review's comparison reads, go to the call's own picture folder.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -30,6 +31,7 @@ use crate::docx_build::inline_pictures;
 use crate::html_browser::AuthorLanes;
 use crate::html_browser::LAYOUT_TIMEOUT;
 use crate::html_browser::RunError;
+use crate::html_browser::call_picture;
 use crate::html_browser::html_failure;
 use crate::measure_docx::DocxLayout;
 use crate::measure_docx::DocxMeasureOptions;
@@ -70,9 +72,9 @@ impl DocxHtmlArtifacts {
         self.beside(".mixdog-html.pdf")
     }
 
-    /// `<document>.mixdog-compare-page-<n>.png`: the HTML and the Word render of page `n` side by side.
-    pub fn compare(&self, page: usize) -> PathBuf {
-        self.beside(&format!(".mixdog-compare-page-{page}.png"))
+    /// `<document>.mixdog-compare-page-<n>.png` in the call's `pictures` folder: the HTML and the Word render of page `n` side by side.
+    pub fn compare(&self, pictures: &Path, page: usize) -> PathBuf {
+        call_picture(pictures, &self.target, &format!(".mixdog-compare-page-{page}.png"))
     }
 }
 
@@ -80,14 +82,16 @@ impl DocxHtmlArtifacts {
 pub struct DocxRunOptions<'a> {
     /// The document the artifacts are kept beside.
     pub target: &'a Path,
+    /// The call's own picture folder (see [`crate::html_browser::call_picture`]): the print's page images go there.
+    pub pictures: &'a Path,
     pub timeout: Duration,
     pub cancel: CancellationToken,
 }
 
 impl<'a> DocxRunOptions<'a> {
     /// The options of a plain document: the layout deadline and no cancellation.
-    pub fn new(target: &'a Path) -> Self {
-        Self { target, timeout: LAYOUT_TIMEOUT, cancel: CancellationToken::new() }
+    pub fn new(target: &'a Path, pictures: &'a Path) -> Self {
+        Self { target, pictures, timeout: LAYOUT_TIMEOUT, cancel: CancellationToken::new() }
     }
 }
 
@@ -108,15 +112,23 @@ pub fn page_of(area: &PrintableArea) -> DocxPage {
     }
 }
 
-/// `{ page, path }` of each image of the print's render (a contact sheet is reported at its first page).
-fn html_pages(images: &[RenderedImage]) -> Vec<Value> {
-    images
-        .iter()
-        .map(|image| match image {
-            RenderedImage::Page(page) => json!({ "page": page.page, "path": page.path }),
-            RenderedImage::Sheet(sheet) => json!({ "page": sheet.pages.first(), "path": sheet.path }),
-        })
-        .collect()
+/// Writes each image of the print's render into the call's `pictures` folder under its own name; answers `{ page, path }`
+/// of each (a contact sheet is reported at its first page). A page that cannot be written leaves the document without
+/// comparisons rather than failing it, as a print that cannot be drawn does.
+async fn write_print_pages(lanes: &AuthorLanes, pictures: &Path, images: &[RenderedImage]) -> Vec<Value> {
+    let mut pages = Vec::with_capacity(images.len());
+    for image in images {
+        let path = call_picture(pictures, Path::new(image.path()), "");
+        if lanes.write_file(&path, image.png().to_vec()).await.is_err() {
+            return Vec::new();
+        }
+        let page = match image {
+            RenderedImage::Page(page) => json!(page.page),
+            RenderedImage::Sheet(sheet) => json!(sheet.pages.first()),
+        };
+        pages.push(json!({ "page": page, "path": path.display().to_string() }));
+    }
+    pages
 }
 
 /// `{ level: 'warn', text }` of each note of the build and each warning of the data-charts.
@@ -169,7 +181,7 @@ pub async fn run_docx_html_authoring(
     output: &Path,
     options: DocxRunOptions<'_>,
 ) -> Result<Value, RunError> {
-    let DocxRunOptions { target, timeout, cancel } = options;
+    let DocxRunOptions { target, pictures, timeout, cancel } = options;
     let started_at = Instant::now();
     let artifacts = docx_html_artifacts(target);
     let lanes = AuthorLanes::new(tokens);
@@ -179,7 +191,7 @@ pub async fn run_docx_html_authoring(
     let measuring = DocxMeasureOptions { source_path: &source, print_path: &print, scratch: &scratch, timeout, cancel };
     let laid = measure_docx_html(endpoint, &lanes, &*note, html, measuring).await;
     let outcome = match laid {
-        Ok(laid) => Ok(finish(tokens, &lanes, registry, note, output, &artifacts, &scratch, laid).await),
+        Ok(laid) => Ok(finish(tokens, &lanes, registry, note, output, &artifacts, &scratch, pictures, laid).await),
         Err(error) => Err(error),
     };
     lanes.remove_dir_all(&scratch).await;
@@ -203,19 +215,24 @@ async fn finish(
     output: &Path,
     artifacts: &DocxHtmlArtifacts,
     scratch: &Path,
+    pictures: &Path,
     laid: DocxLayout,
 ) -> Result<Value, String> {
     // The images of the print are the reference the review compares against; a print that cannot be drawn leaves the
-    // document without them rather than failing it.
+    // document without them rather than failing it. Drawn in memory: nothing lands beside the document.
     let printed = render_pdf_pages(
         tokens,
         Arc::clone(&registry),
         Arc::clone(&note),
         &artifacts.print(),
-        RenderPagesOptions { max_width: COMPARE_WIDTH, ..RenderPagesOptions::default() },
+        RenderPagesOptions { max_width: COMPARE_WIDTH, write_images: false, ..RenderPagesOptions::default() },
     )
     .await
     .ok();
+    let html_pages = match &printed {
+        Some(printed) => write_print_pages(lanes, pictures, &printed.images).await,
+        None => Vec::new(),
+    };
     let mut inline = BTreeMap::new();
     for (index, picture) in inline_pictures(&laid.flow).into_iter().enumerate() {
         let path = scratch.join(format!("inline-{index}.{}", picture.extension));
@@ -239,7 +256,7 @@ async fn finish(
         "bytes": built.bytes.len(),
         "kit": "html",
         "htmlSource": artifacts.source().display().to_string(),
-        "htmlPages": html_pages(&printed.map(|printed| printed.images).unwrap_or_default()),
+        "htmlPages": html_pages,
         "logs": logs_of(&built.notes, &laid.chart_warnings),
     }))
 }
@@ -257,7 +274,7 @@ mod tests {
         let artifacts = docx_html_artifacts(Path::new("out/report.docx"));
         assert_eq!(artifacts.source(), PathBuf::from("out/report.docx.mixdog-source.html"));
         assert_eq!(artifacts.print(), PathBuf::from("out/report.docx.mixdog-html.pdf"));
-        assert_eq!(artifacts.compare(2), PathBuf::from("out/report.docx.mixdog-compare-page-2.png"));
+        assert_eq!(artifacts.compare(Path::new("pictures"), 2), PathBuf::from("pictures/report.docx.mixdog-compare-page-2.png"));
     }
 
     #[test]
@@ -278,15 +295,39 @@ mod tests {
     }
 
     #[test]
-    fn the_pages_of_the_print_are_listed_by_number_and_path() {
-        let page = RenderedImage::Page(PageImage { page: 2, path: "a-page-2.png".into(), width: 1, height: 1, png: Vec::new() });
-        assert_eq!(html_pages(&[page]), vec![json!({ "page": 2, "path": "a-page-2.png" })]);
-        assert!(html_pages(&[]).is_empty());
+    fn the_print_pages_land_in_the_callers_folder_not_beside_the_document() {
+        let root = std::env::temp_dir().join(format!("mixdog-docx-print-pages-{}", std::process::id()));
+        let (document, pages) = (root.join("work"), root.join("pages"));
+        mixdog_testkit::create_dir_all(&document);
+        mixdog_testkit::create_dir_all(&pages);
+        let beside = document.join("a.docx.mixdog-html-page-2.png").display().to_string();
+        let page = RenderedImage::Page(PageImage { page: 2, path: beside, width: 1, height: 1, png: b"png".to_vec() });
+        let lanes = AuthorLanes::new(mixdog_rt::testing::tokens());
+        let runtime = tokio::runtime::Builder::new_current_thread().build().expect("runtime");
+        let listed = runtime.block_on(write_print_pages(&lanes, &pages, &[page]));
+        let written = pages.join("a.docx.mixdog-html-page-2.png");
+        assert_eq!(listed, vec![json!({ "page": 2, "path": written.display().to_string() })]);
+        assert_eq!(mixdog_testkit::read(&written), b"png");
+        assert!(std::fs::read_dir(&document).expect("listed").next().is_none(), "nothing lands beside the document");
+        mixdog_testkit::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_print_page_that_cannot_be_written_leaves_no_comparisons_instead_of_failing() {
+        let root = std::env::temp_dir().join(format!("mixdog-docx-print-unwritable-{}", std::process::id()));
+        mixdog_testkit::create_dir_all(&root);
+        let pictures = root.join("not-a-folder");
+        mixdog_testkit::write(&pictures, b"a file");
+        let page = RenderedImage::Page(PageImage { page: 1, path: "a.docx.mixdog-html-page-1.png".into(), width: 1, height: 1, png: b"png".to_vec() });
+        let lanes = AuthorLanes::new(mixdog_rt::testing::tokens());
+        let runtime = tokio::runtime::Builder::new_current_thread().build().expect("runtime");
+        assert!(runtime.block_on(write_print_pages(&lanes, &pictures, &[page])).is_empty());
+        mixdog_testkit::remove_dir_all(&root);
     }
 
     #[test]
     fn the_options_carry_the_layout_deadline() {
-        let options = DocxRunOptions::new(Path::new("a.docx"));
+        let options = DocxRunOptions::new(Path::new("a.docx"), Path::new("pages"));
         assert_eq!(options.timeout, LAYOUT_TIMEOUT);
         assert!(!options.cancel.is_cancelled());
     }

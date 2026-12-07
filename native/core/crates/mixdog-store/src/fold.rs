@@ -369,7 +369,6 @@ impl Fold {
                 }
                 self.runs.retain(|r| r.started.ordinal < to);
                 self.approvals.retain(|a| a.requested.ordinal < to);
-                self.queue.retain(|q| q.enqueued.ordinal < to && q.updated.is_none_or(|u| u.ordinal < to));
             }
             Effect::Compacted => {
                 self.compactions.push(pos);
@@ -393,7 +392,7 @@ impl Fold {
                 }
             }
             Effect::Dequeued { qid, delivered } => {
-                if delivered && qid.starts_with("completion_") {
+                if delivered && crate::completion_receipts::is_queue_id(&qid) {
                     crate::completion_receipts::record(&mut self.header, &qid);
                 }
                 self.queue.retain(|q| q.qid != qid);

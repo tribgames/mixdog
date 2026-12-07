@@ -430,12 +430,72 @@ fn builder_over(dir: &tempfile::TempDir, env: Arc<dyn Environment>, http: Option
 async fn each_family_builds_under_its_own_id() {
     let dir = tempfile::tempdir().unwrap();
     let b = builder(&dir);
-    for name in ["anthropic", "openai", "gemini", "xai", "deepseek", "openrouter", "cursor-api"] {
+    for name in ["anthropic", "openai", "gemini", "xai", "deepseek", "openrouter", "stepfun", "cursor-api"] {
         assert_eq!(id_of(&b, name, json!({"enabled": true, "apiKey": "k"})).await, name);
     }
     let custom = json!({"type": "custom", "schemaVersion": 2, "name": "Custom", "protocol": "openai-chat", "baseURL": "http://localhost:1/v1/",
         "apiKey": "k", "headers": {"X-A": "1"}, "requestBody": {"top_k": 5}});
     assert_eq!(id_of(&b, "custom-abc", custom).await, "custom-abc");
+}
+
+#[tokio::test]
+async fn stepfun_uses_chat_completions_with_reasoning_effort_max_tokens_and_base_url_override() {
+    use mixdog_core_api::domain::provider::{Content, Message, ProviderReplay, RequestOptions, Role, StreamEvent};
+
+    let dir = tempfile::tempdir().unwrap();
+    let b = builder(&dir);
+    let default_adapter = b.build("stepfun", &json!({"enabled": true, "apiKey": "k"})).await.unwrap();
+    let mut step5_req =
+        custom_turn("step-5", RequestOptions { effort: Some("xhigh".into()), max_output_tokens_override: Some(4096), ..RequestOptions::default() });
+    let mut prior = Message::new(Role::Assistant, Content::Text("done".into()));
+    prior.push_replay(ProviderReplay { owner: "stepfun".into(), items: json!({"reasoningContent": "thought"}) });
+    step5_req.messages.push(prior);
+    step5_req.messages.push(Message::new(Role::User, Content::Text("next".into())));
+
+    let default_wire = default_adapter.codec().encode(&step5_req).unwrap();
+    assert_eq!(default_wire.url, "https://api.stepfun.ai/step_plan/v1/chat/completions");
+    let body: Value = serde_json::from_slice(&default_wire.body).unwrap();
+    assert_eq!(body["reasoning_effort"], "xhigh");
+    assert_eq!(body["max_tokens"], 4096);
+    assert!(body.get("max_completion_tokens").is_none());
+    let assistant_msg = &body["messages"][1];
+    assert!(assistant_msg.get("reasoning").is_none() && assistant_msg.get("reasoning_content").is_none());
+
+    let preview_wire =
+        default_adapter.codec().encode(&custom_turn("step-5-preview", RequestOptions { effort: Some("medium".into()), ..RequestOptions::default() })).unwrap();
+    let preview_body: Value = serde_json::from_slice(&preview_wire.body).unwrap();
+    assert_eq!(preview_body["reasoning_effort"], "medium");
+
+    let unsupported_wire =
+        default_adapter.codec().encode(&custom_turn("step-3.7-flash", RequestOptions { effort: Some("max".into()), ..RequestOptions::default() })).unwrap();
+    let unsupported_body: Value = serde_json::from_slice(&unsupported_wire.body).unwrap();
+    assert!(unsupported_body.get("reasoning_effort").is_none());
+
+    let flash_wire = default_adapter
+        .codec()
+        .encode(&custom_turn("step-3.5-flash-2603", RequestOptions { effort: Some("low".into()), ..RequestOptions::default() }))
+        .unwrap();
+    let flash_body: Value = serde_json::from_slice(&flash_wire.body).unwrap();
+    assert_eq!(flash_body["reasoning_effort"], "low");
+
+    let mut decoder = default_adapter.codec().decoder(&step5_req);
+    let mut events = decoder
+        .feed(
+            br#"data: {"choices":[{"delta":{"reasoning":"thinking"}}]}
+
+data: {"choices":[{"delta":{"content":"answer"},"finish_reason":"stop"}]}
+
+data: [DONE]
+
+"#,
+        )
+        .unwrap();
+    events.extend(decoder.finish().unwrap());
+    assert!(events.iter().any(|e| matches!(e, StreamEvent::ReasoningDelta(text) if text == "thinking")));
+
+    let china_adapter = b.build("stepfun", &json!({"enabled": true, "apiKey": "k", "baseURL": "https://api.stepfun.com/step_plan/v1/"})).await.unwrap();
+    let china_wire = china_adapter.codec().encode(&custom_turn("step-5", Default::default())).unwrap();
+    assert_eq!(china_wire.url, "https://api.stepfun.com/step_plan/v1/chat/completions");
 }
 
 /// A Gemini-wire provider checks a thinking level against the ladder it states for the model, as its picker offers it:

@@ -629,6 +629,86 @@ impl PageCtx {
         Box::pin(self.after_command(action, background, placement, hints, reply))
     }
 
+    /// Rule 4: resolves snapshot-free `target` specs through the dispatcher's own resolver before approval so probe
+    /// and dispatch act on the exact same node. Single-target resolution errors fail closed immediately (matching
+    /// `resolve_upload_target`); multi-step sequences leave later-appearing targets unset so approval marks them unresolved.
+    #[allow(clippy::result_large_err, reason = "Keep the canonical structured browser failure and reply by value without boxing or changing this API")]
+    async fn pre_resolve_approval_targets(
+        &self,
+        action: Action,
+        command: &mut Value,
+        recovery: &mut RefRecoveryContext,
+        baseline: &mut Option<RefSet>,
+    ) -> Result<(), RunError> {
+        let should_pre_resolve = |step: &Value| {
+            let act = mixdog_js::js_to_lowercase(mixdog_js::js_trim(step.get("action").and_then(Value::as_str).unwrap_or_default()));
+            step.get("submit") == Some(&Value::Bool(true)) || matches!(act.as_str(), "click" | "upload" | "fill" | "type" | "select" | "press")
+        };
+        if action == Action::Sequence {
+            let Some(steps) = command.get("steps").and_then(Value::as_array) else { return Ok(()) };
+            let has_explicit_ref = steps.iter().any(|step| truthy(step.get("ref")));
+            let target_indices: Vec<(usize, Value)> = steps
+                .iter()
+                .enumerate()
+                .filter_map(|(idx, step)| (!truthy(step.get("ref"))).then(|| step.get("target").filter(|t| !t.is_null()).cloned().map(|t| (idx, t))).flatten())
+                .collect();
+            if !has_explicit_ref && !target_indices.is_empty() && steps.iter().any(should_pre_resolve) {
+                let raw_targets: Vec<Value> = target_indices.iter().map(|(_, t)| t.clone()).collect();
+                if let Ok(resolved) = self.resolve_targets(&raw_targets).await {
+                    let mut cx = ActionContext { host: self.host(), page: self, command, cancel: &self.cancel, recovery, effect_baseline: baseline };
+                    adopt_resolved_targets(&mut cx, &resolved);
+                    if let Some(steps_mut) = command.get_mut("steps").and_then(Value::as_array_mut) {
+                        for ((idx, _), entry) in target_indices.into_iter().zip(resolved.into_iter()) {
+                            if let Some(step_obj) = steps_mut.get_mut(idx).and_then(Value::as_object_mut) {
+                                step_obj.insert("ref".to_owned(), Value::String(entry.ref_id));
+                            }
+                        }
+                    }
+                }
+            }
+            return Ok(());
+        }
+        if action == Action::Fill && command.get("submit") == Some(&Value::Bool(true)) {
+            if let Some(fields) = command.get("fields").and_then(Value::as_array)
+                && !fields.is_empty()
+                && !fields.iter().any(|f| truthy(f.get("ref")))
+            {
+                let raw_targets: Vec<Value> = fields.iter().filter_map(|f| f.get("target").filter(|t| !t.is_null()).cloned()).collect();
+                if raw_targets.len() == fields.len() {
+                    let resolved = self.resolve_targets(&raw_targets).await?;
+                    let mut cx = ActionContext { host: self.host(), page: self, command, cancel: &self.cancel, recovery, effect_baseline: baseline };
+                    adopt_resolved_targets(&mut cx, &resolved);
+                    if let Some(fields_mut) = command.get_mut("fields").and_then(Value::as_array_mut) {
+                        for (field, entry) in fields_mut.iter_mut().zip(resolved.into_iter()) {
+                            if let Some(obj) = field.as_object_mut() {
+                                obj.insert("ref".to_owned(), Value::String(entry.ref_id));
+                            }
+                        }
+                    }
+                }
+            }
+            return Ok(());
+        }
+        if action != Action::Upload
+            && !truthy(command.get("ref"))
+            && let Some(target) = command.get("target").filter(|t| !t.is_null()).cloned()
+            && should_pre_resolve(command)
+        {
+            // Let deny/invalid policy reject before touching the page.
+            let check = approval::approval_command(&self.thread, command, "");
+            if let Err(err) = crate::approval::classify::plan(&self.inner.ports.approval_policy, &check) {
+                return Err(err.into());
+            }
+            let resolved = self.resolve_targets(std::slice::from_ref(&target)).await?;
+            let mut cx = ActionContext { host: self.host(), page: self, command, cancel: &self.cancel, recovery, effect_baseline: baseline };
+            adopt_resolved_targets(&mut cx, &resolved);
+            if let Some(first) = resolved.first() {
+                command["ref"] = Value::String(first.ref_id.clone());
+            }
+        }
+        Ok(())
+    }
+
     /// An upload resolves its real target before the person is asked: a `target` becomes the ref the handler then uses.
     async fn resolve_upload_target(&self, command: &mut Value, recovery: &mut RefRecoveryContext, baseline: &mut Option<RefSet>) -> Result<(), RunError> {
         let Some(target) = command.get("target").filter(|target| !target.is_null()).cloned() else { return Ok(()) };
@@ -665,7 +745,42 @@ impl PageCtx {
         if action == Action::Upload && !internal && !truthy(command.get("ref")) {
             self.resolve_upload_target(&mut command, &mut recovery, &mut baseline).await?;
         }
-        let approved = if internal { None } else { self.inner.approve(&self.thread, &mut command, Some(self), &self.cancel, &self.user_wait).await? };
+        let approved_step_binding = command.as_object_mut().and_then(|obj| obj.remove("_approvedStepBinding"));
+        let approved_step_key = command.as_object_mut().and_then(|obj| obj.remove("_approvedStepKey")).and_then(|val| val.as_str().map(str::to_owned));
+        let approved = if internal {
+            if let Some(binding_val) = approved_step_binding {
+                let expected_key = binding_val.get("key").and_then(Value::as_str).unwrap_or("");
+                let focus_bound = binding_val.get("focusBound") == Some(&Value::Bool(true));
+                if expected_key.is_empty() && !focus_bound {
+                    // A control an earlier step brought up had no node to check for payment when the person was asked.
+                    self.pre_resolve_approval_targets(action, &mut command, &mut recovery, &mut baseline).await?;
+                }
+                let approved_payment = binding_val.get("payment").and_then(Value::as_bool);
+                let verified_key = self.inner.verify_approved_step_binding(&command, self, expected_key, focus_bound, approved_payment).await?;
+                recovery.approved_element_key = verified_key;
+                None
+            } else if let Some(expected_key) = approved_step_key {
+                let verified_key = self.inner.verify_approved_step_binding(&command, self, &expected_key, false, None).await?;
+                recovery.approved_element_key = verified_key;
+                None
+            } else {
+                // Step of a sequence not covered by a prior send approval: re-classify right before dispatch so steps
+                // that became sends after earlier steps ask before running.
+                self.pre_resolve_approval_targets(action, &mut command, &mut recovery, &mut baseline).await?;
+                let bound = self.inner.approve(&self.thread, &mut command, Some(self), &self.cancel, &self.user_wait).await?;
+                if let Some(key) = bound.as_ref().and_then(|b| b.element_keys.first()).filter(|k| !k.is_empty()) {
+                    recovery.approved_element_key = Some(key.clone());
+                }
+                bound
+            }
+        } else {
+            self.pre_resolve_approval_targets(action, &mut command, &mut recovery, &mut baseline).await?;
+            let bound = self.inner.approve(&self.thread, &mut command, Some(self), &self.cancel, &self.user_wait).await?;
+            if let Some(key) = bound.as_ref().and_then(|b| b.element_keys.first()).filter(|k| !k.is_empty()) {
+                recovery.approved_element_key = Some(key.clone());
+            }
+            bound
+        };
         self.before_action(action, &command).await?;
         let options = |settle_action: bool, baseline: &Option<RefSet>| ReplyOptions {
             expected: expected.clone(),

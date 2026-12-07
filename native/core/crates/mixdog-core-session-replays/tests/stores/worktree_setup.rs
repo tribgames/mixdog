@@ -436,7 +436,7 @@ fn delete_world() -> DeleteWorld {
             Ok(())
         }
         fn release(&self, _: &str) {}
-        async fn open_runtime(&self, _: &std::path::Path) -> Result<String, mixdog_mcp::hub::ScopeReleased> {
+        fn start_runtime(&self, _: &std::path::Path) -> Result<String, mixdog_mcp::hub::ScopeReleased> {
             Ok(String::new())
         }
     }

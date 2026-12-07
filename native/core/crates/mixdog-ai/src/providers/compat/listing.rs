@@ -239,7 +239,7 @@ impl CompatAdapter {
             Err(error) => return Err(error),
         };
         let seeded = decorate.is_some_and(|(_, seed)| seed) && fetched.is_empty();
-        let infos: Vec<CompatModelInfo> = if seeded {
+        let mut infos: Vec<CompatModelInfo> = if seeded {
             seed_roster(self.codec.profile().id)
                 .into_iter()
                 .map(|(id, name)| CompatModelInfo { id: id.to_owned(), display_name: Some(name.to_owned()), ..CompatModelInfo::default() })
@@ -247,6 +247,14 @@ impl CompatAdapter {
         } else {
             fetched
         };
+        if rules.lists_seeds {
+            let seed_models = self.codec.profile().seed_models;
+            for info in &mut infos {
+                if let Some(seed) = seed_models.iter().find(|s| s.id == info.id) {
+                    info.fill_from(seed);
+                }
+            }
+        }
         // The seed roster is never published, so its names do not reach the enrichment.
         let mut rows = self.compat_rows(&infos, rules.publishes_roster && !seeded);
         if !seeded {

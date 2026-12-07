@@ -26,6 +26,114 @@ pub(super) fn plain(path: &Path) -> String {
     path.to_string_lossy().trim_start_matches(r"\\?\").to_owned()
 }
 
+fn copy_tree_inner(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_tree_inner(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), &target).unwrap();
+        }
+    }
+}
+
+fn refresh_copied_index(copied_repo: &Path) {
+    let index_path = copied_repo.join(".git").join("index");
+    if !index_path.is_file() {
+        return;
+    }
+    let mut index = gix::index::File::at(&index_path, gix::hash::Kind::Sha1, false, gix::index::decode::Options::default()).unwrap();
+    for (entry, rel) in index.entries_mut_with_paths() {
+        if let Ok(rel_str) = std::str::from_utf8(rel.as_ref())
+            && let Ok(meta) = gix::index::fs::Metadata::from_path_no_follow(&copied_repo.join(rel_str))
+            && let Ok(new_stat) = gix::index::entry::Stat::from_fs(&meta)
+        {
+            entry.stat = new_stat;
+        }
+    }
+    index.write(gix::index::write::Options::default()).unwrap();
+}
+
+pub(super) fn copy_tree(from: &Path, to: &Path) {
+    copy_tree_inner(from, to);
+    refresh_copied_index(to);
+}
+
+/// Builds a fixture template once per test binary under a cross-process file lock and renames it
+/// into place so parallel nextest processes share the setup instead of repeating `git init`/`commit`.
+pub(super) fn cached_template(name: &str, ready: &str, build: impl FnOnce(&Path)) -> PathBuf {
+    let exe = std::env::current_exe().unwrap();
+    let meta = std::fs::metadata(&exe).unwrap();
+    let stamp = meta.modified().ok().and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos());
+    let key = format!("mixdog-core-review-{name}-{}-{stamp}", meta.len());
+    let template = std::env::temp_dir().join(&key);
+    if template.join(ready).exists() {
+        return template;
+    }
+    let lock_path = std::env::temp_dir().join(format!("{key}.lock"));
+    let lock = std::fs::OpenOptions::new().create(true).read(true).write(true).open(&lock_path).unwrap();
+    lock.lock().unwrap();
+    if template.join(ready).exists() {
+        return template;
+    }
+    let building = tempfile::Builder::new().tempdir_in(std::env::temp_dir()).unwrap();
+    build(building.path());
+    let staged = building.keep();
+    if std::fs::rename(&staged, &template).is_ok() {
+        return template;
+    }
+    if template.join(ready).exists() {
+        let _ = std::fs::remove_dir_all(&staged);
+        return template;
+    }
+    staged
+}
+
+fn fixture_git(cwd: &Path, args: &[&str]) {
+    let out = mixdog_scm::git_launch::std_command()
+        .args(["-c", "user.name=test", "-c", "user.email=test@example.com", "-c", "maintenance.auto=false"])
+        .args(args)
+        .current_dir(cwd)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+}
+
+pub(super) fn plain_empty_git_repo_template() -> PathBuf {
+    cached_template("plain-empty-repo", "repo/.git/HEAD", |root| {
+        let repo = root.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        fixture_git(&repo, &["init", "-q"]);
+    })
+}
+
+pub(super) fn empty_git_repo_template() -> PathBuf {
+    cached_template("empty-repo-autocrlf-false", "repo/.git/HEAD", |root| {
+        let repo = root.join("repo");
+        copy_tree(&plain_empty_git_repo_template().join("repo"), &repo);
+        fixture_git(&repo, &["config", "core.autocrlf", "false"]);
+    })
+}
+
+pub(super) fn seeded_git_repo_template(name: &str, autocrlf_false: bool, files: &[(&str, &[u8])]) -> PathBuf {
+    cached_template(name, "repo/.git/HEAD", |root| {
+        let repo = root.join("repo");
+        let base = if autocrlf_false { empty_git_repo_template() } else { plain_empty_git_repo_template() };
+        copy_tree(&base.join("repo"), &repo);
+        for (rel, bytes) in files {
+            let full = repo.join(rel);
+            if let Some(parent) = full.parent() {
+                std::fs::create_dir_all(parent).unwrap();
+            }
+            std::fs::write(full, bytes).unwrap();
+        }
+        fixture_git(&repo, &["add", "."]);
+        fixture_git(&repo, &["commit", "-q", "-m", "init"]);
+    })
+}
+
 /// Every file under `dir` with its bytes' length and a cheap checksum, for before/after comparison.
 fn tree_listing(dir: &Path) -> Vec<(String, u64, u64)> {
     fn walk(base: &Path, dir: &Path, out: &mut Vec<(String, u64, u64)>) {
@@ -57,15 +165,7 @@ async fn review_starts_are_recorded_at_the_snapshot_and_forgotten_with_the_threa
     let dir = tempfile::tempdir().unwrap();
     let base = PathBuf::from(plain(&dir.path().canonicalize().unwrap()));
     let (ws, data) = (base.join("ws"), base.join("data"));
-    std::fs::create_dir_all(&ws).unwrap();
-    let git = |args: &[&str]| {
-        let out = std::process::Command::new("git").args(["-c", "user.name=t", "-c", "user.email=t@t"]).args(args).current_dir(&ws).output().unwrap();
-        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
-    };
-    git(&["init", "-q"]);
-    std::fs::write(ws.join("a.txt"), "one\ntwo\n").unwrap();
-    git(&["add", "."]);
-    git(&["commit", "-q", "-m", "first"]);
+    copy_tree(&seeded_git_repo_template("seeded-a-one-two", false, &[("a.txt", b"one\ntwo\n")]).join("repo"), &ws);
     let ws_text = plain(&ws);
     let thread = mixdog_protocol::ThreadId::from("s1");
     let (review, bases) = super::testing::review_with_bases(&data);
@@ -103,22 +203,7 @@ async fn user_repository_is_never_written() {
     let dir = tempfile::tempdir().unwrap();
     let base = PathBuf::from(plain(&dir.path().canonicalize().unwrap()));
     let (ws, data) = (base.join("ws"), base.join("data"));
-    std::fs::create_dir_all(&ws).unwrap();
-    // Where git can detach (not Windows), the commit's auto-maintenance outlives it and holds
-    // `objects/maintenance.lock` while the turn runs.
-    let git = |args: &[&str]| {
-        let out = std::process::Command::new("git")
-            .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "maintenance.auto=false"])
-            .args(args)
-            .current_dir(&ws)
-            .output()
-            .unwrap();
-        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
-    };
-    git(&["init", "-q"]);
-    std::fs::write(ws.join("a.txt"), "one\ntwo\n").unwrap();
-    git(&["add", "."]);
-    git(&["commit", "-q", "-m", "first"]);
+    copy_tree(&seeded_git_repo_template("seeded-a-one-two", false, &[("a.txt", b"one\ntwo\n")]).join("repo"), &ws);
     let before = tree_listing(&ws.join(".git"));
     let ws_text = plain(&ws);
     let review = review_at(&data);

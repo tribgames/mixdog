@@ -120,6 +120,10 @@ pub struct HopDeps {
 #[async_trait]
 pub trait RouteEligibilitySource: Send + Sync {
     async fn eligibility(&self, provider: &str, model: &str) -> RouteEligibility;
+
+    async fn exhaustion_info(&self, _provider: &str, _model: &str) -> Option<mixdog_core_api::domain::provider::QuotaExhaustionInfo> {
+        None
+    }
 }
 
 /// Read the same adapter and account selection policy that would send the route. A cold or
@@ -142,6 +146,15 @@ impl RouteEligibilitySource for RegisteredEligibility {
             Some(false) => RouteEligibility::Exhausted,
             None => RouteEligibility::Unknown,
         }
+    }
+
+    async fn exhaustion_info(&self, provider: &str, model: &str) -> Option<mixdog_core_api::domain::provider::QuotaExhaustionInfo> {
+        let adapter = self.0.registered(provider)?;
+        let info = adapter.quota_exhaustion_info(model).await;
+        if !self.0.registered(provider).is_some_and(|current| Arc::ptr_eq(&current, &adapter)) {
+            return None;
+        }
+        info
     }
 }
 
@@ -504,7 +517,7 @@ async fn provider_has_credentials_detailed(
     }
     let key_cfg = key_config_of(entry);
     match lower.as_str() {
-        "openai" | "anthropic" | "gemini" | "google" | "deepseek" | "xai" | "openrouter" | "cursor-api" => {
+        "openai" | "anthropic" | "gemini" | "google" | "deepseek" | "xai" | "openrouter" | "stepfun" | "cursor-api" => {
             let store_id = if lower == "google" { "gemini" } else { lower.as_str() };
             let resolved = keys.resolve(store_id, &key_cfg).await.map_err(|error| error.message)?;
             Ok(!resolved.trim().is_empty())
@@ -719,7 +732,7 @@ pub(crate) async fn provider_credential_fingerprint(
     let entry = provider_entry(config, provider, &lower);
     let key_cfg = key_config_of(entry);
     match lower.as_str() {
-        "openai" | "anthropic" | "gemini" | "google" | "deepseek" | "xai" | "openrouter" | "cursor-api" => {
+        "openai" | "anthropic" | "gemini" | "google" | "deepseek" | "xai" | "openrouter" | "stepfun" | "cursor-api" => {
             let store_id = if lower == "google" { "gemini" } else { lower.as_str() };
             let resolved = keys.resolve(store_id, &key_cfg).await.ok()?;
             let trimmed = resolved.trim();
@@ -853,6 +866,13 @@ impl HopHost for RegistryHopHost {
         match &self.eligibility {
             Some(source) => source.eligibility(&text(route.get("provider")), &text(route.get("model"))).await,
             None => RouteEligibility::Unknown,
+        }
+    }
+
+    async fn route_quota_exhaustion_info(&self, route: &Value) -> Option<mixdog_core_api::domain::provider::QuotaExhaustionInfo> {
+        match &self.eligibility {
+            Some(source) => source.exhaustion_info(&text(route.get("provider")), &text(route.get("model"))).await,
+            None => None,
         }
     }
 

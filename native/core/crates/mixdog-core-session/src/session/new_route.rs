@@ -129,7 +129,12 @@ mod tests {
             Value::Object(pre_update_off),
             json!({ "provider": "p", "model": "m", "effort": "high", "fast": false, "effortAuto": false, "modelParameters": {} })
         );
-        let pre_update_on = record_route(&header(json!({ "provider": "p", "model": "m", "effort": "high" })), true).expect("a route");
+        let unflagged_on = record_route(&header(json!({ "provider": "p", "model": "m", "effort": "high" })), true).expect("a route");
+        assert_eq!(
+            Value::Object(unflagged_on),
+            json!({ "provider": "p", "model": "m", "effort": "high", "fast": false, "effortAuto": true, "modelParameters": {} })
+        );
+        let pre_update_on = record_route(&header(json!({ "provider": "p", "model": "m", "effort": "high", "autoEffort": true })), true).expect("a route");
         assert_eq!(
             Value::Object(pre_update_on),
             json!({ "provider": "p", "model": "m", "effort": "high", "fast": false, "effortAuto": true, "modelParameters": {} })

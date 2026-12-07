@@ -240,6 +240,7 @@ fn local_models(dir: &std::path::Path, index: Option<&str>) -> (ManagedLocalMode
         timing: Timing::default(),
         idle_ttl_seconds: None,
         platform_key: None,
+        enabled: false,
     });
     (ManagedLocalModels::new(provider.clone(), Arc::new(NoDocs), Arc::new(NoBlobs), Arc::new(NoFacts)), provider)
 }

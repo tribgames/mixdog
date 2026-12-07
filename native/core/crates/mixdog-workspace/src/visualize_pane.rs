@@ -29,8 +29,8 @@ use crate::pathguard::resolve;
 use crate::preview::file_preview_type;
 use crate::preview::read_window;
 
-/// `REMOTE_PAGE_MAX_BYTES` (`shared/visualize.ts:466`): the largest page file a phone builds into a document; a larger one gets no
-/// content identity (no client cache).
+/// Largest HTML page file hashed into a `contentId` for client caching; larger pages still open without a content identity
+/// (skipping the client page cache).
 pub const PAGE_MAX_BYTES: u64 = 4 * 1024 * 1024;
 const NOT_IN_TAB: &str = "This file is not part of the visualize tab.";
 const UNSUPPORTED: &str = "This file type does not support an in-app preview.";

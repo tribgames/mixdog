@@ -59,6 +59,9 @@ pub struct QueuedFollowup {
     pub identity: Map<String, Value>,
     pub canonical: bool,
     pub agent: String,
+    /// Durable provenance task id recorded at queue admission (`queued-send-...`), linked to the
+    /// concrete `JobBoard` task id if the follow-up runs as its own turn.
+    pub queued_task_id: Option<String>,
 }
 
 /// Disarms a pending [`QueuedFollowup`] watch unless [`Self::commit`] is called after enqueue succeeds.
@@ -347,6 +350,19 @@ impl WorkerTurns {
         };
         let queued_task_id = queued_followup.as_ref().and_then(|f| register_queued_job(f, start.started_at_ms));
         if let (Some(followup), Some(task_id)) = (queued_followup, queued_task_id.clone()) {
+            if let Some(prov) = followup.board.provenance() {
+                prov.bind_live_turn(&session_id, &start.turn_id, &task_id);
+                let orig_queued_id = followup.queued_task_id.clone();
+                let board_task_id = task_id.clone();
+                let worker_session = session_id.clone();
+                let worker_turn = start.turn_id.clone();
+                drop(mixdog_rt::spawn("agent-queued-provenance-link", mixdog_rt::TaskClass::Work, async move {
+                    if let Some(qid) = orig_queued_id {
+                        prov.link_queued_task(&qid, &board_task_id).await;
+                    }
+                    prov.bind_worker_turn(&board_task_id, &worker_session, &worker_turn).await;
+                }));
+            }
             let mut state = owner.state();
             if let Some(current) = state.current.as_mut().filter(|c| c.turn_id == start.turn_id) {
                 current.queued = Some((followup, task_id));
@@ -387,6 +403,9 @@ impl WorkerTurns {
             if queued_cancelled { (FinalStatus::Cancelled, false, false) } else { settled_turn_status(outcome, &agent, job.as_deref()) };
         self.settle_row(&owner.session_id, status, stalled, compact_failed, job.as_deref());
         if let Some(queued) = queued {
+            if let Some(prov) = queued.0.board.provenance() {
+                prov.unbind_live_turn(&owner.session_id, &outcome.turn_id, &queued.1);
+            }
             owner.state().ending = Some(Ending { turn_id: outcome.turn_id.clone(), queued, agent, stalled, cancelled: queued_cancelled });
         }
     }
@@ -430,6 +449,38 @@ impl WorkerTurns {
                 }
             })),
         }
+    }
+
+    /// Disarms a queued follow-up watch by its admitted `queued_task_id` during a scoped undo stop.
+    pub fn disarm_queued_task(&self, session_id: &str, queued_task_id: &str) -> bool {
+        let owners = self.inner.owners.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(owner) = owners.get(session_id) else {
+            return false;
+        };
+        let mut state = owner.state();
+        let before = state.queued.len();
+        state.queued.retain(|(_, followup)| followup.queued_task_id.as_deref() != Some(queued_task_id));
+        state.queued.len() != before
+    }
+
+    /// Returns `(worker_turn_id, board_task_id)` if the queued follow-up identified by
+    /// `queued_task_id` has already started (or is settling) on `session_id`.
+    pub fn active_turn_for_queued_task(&self, session_id: &str, queued_task_id: &str) -> Option<(String, String)> {
+        let owners = self.inner.owners.lock().unwrap_or_else(|e| e.into_inner());
+        let owner = owners.get(session_id)?;
+        let state = owner.state();
+        if let Some(current) = state.current.as_ref()
+            && let Some((followup, board_task_id)) = current.queued.as_ref()
+            && followup.queued_task_id.as_deref() == Some(queued_task_id)
+        {
+            return Some((current.turn_id.clone(), board_task_id.clone()));
+        }
+        if let Some(ending) = state.ending.as_ref()
+            && ending.queued.0.queued_task_id.as_deref() == Some(queued_task_id)
+        {
+            return Some((ending.turn_id.clone(), ending.queued.1.clone()));
+        }
+        None
     }
 
     fn owner_of(&self, session_id: &str) -> Option<Arc<Owner>> {

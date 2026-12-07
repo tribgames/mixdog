@@ -55,8 +55,8 @@ pub trait WarmStore: Send + Sync {
     async fn last_sent(&self, session_id: &str) -> Result<Option<StoredSend>, String>;
     /// The ledger owner of a loaded session; `None` for one that is not loaded.
     fn owner(&self, session_id: &str) -> Option<Option<String>>;
-    /// The effort a rebuild of a loaded session's next request takes (its header's `effort`, as the route options set it);
-    /// `None` for one that is not loaded.
+    /// The effort a rebuild of a loaded session's next request takes, resolved through the core effort resolver
+    /// (with no per-turn Auto judge); `None` for one that is not loaded.
     fn rebuilt_effort(&self, session_id: &str) -> Option<Option<String>>;
     /// The cache book a rebuild of a session that is not loaded opened is kept, with what the warm taught it, where the
     /// session's next load reads it, and leaves memory.
@@ -239,6 +239,7 @@ struct Facts {
     model: String,
     sent_at: f64,
     request_kind: Option<String>,
+    prompt_cache_scope: Option<String>,
     strategy: Option<CacheStrategy>,
     thinking_budget: f64,
     has_effort: bool,
@@ -256,6 +257,7 @@ impl Facts {
             model: request.model.clone(),
             sent_at: sent_at as f64,
             request_kind: request.options.request_kind.clone(),
+            prompt_cache_scope: request.options.prompt_cache_scope.clone(),
             strategy: parameter("cacheStrategy").and_then(CacheStrategy::from_value),
             thinking_budget: if budget > 0.0 { budget } else { 0.0 },
             has_effort: request.options.effort.as_deref().is_some_and(|effort| !effort.is_empty()),
@@ -308,6 +310,10 @@ impl WarmRequest for SavedWarm {
 
     fn request_kind(&self) -> Option<&str> {
         self.facts.request_kind.as_deref()
+    }
+
+    fn prompt_cache_scope(&self) -> Option<&str> {
+        self.facts.prompt_cache_scope.as_deref()
     }
 
     fn cache_strategy(&self) -> Option<CacheStrategy> {
@@ -669,6 +675,47 @@ mod tests {
         let mut orphan = unregistered;
         orphan.provider_generation = None;
         assert!(!provider_current(&registry, &orphan), "an instance that was no longer registered at capture is not current");
+    }
+
+    #[test]
+    fn default_high_effort_is_reproducible_and_keeps_warm_chain_while_judged_effort_is_not() {
+        struct ResolvedEffortStore(Option<String>);
+        #[async_trait]
+        impl WarmStore for ResolvedEffortStore {
+            async fn reminder(&self, _: &str, _: &str) -> Result<Option<String>, String> {
+                Ok(None)
+            }
+            async fn last_sent(&self, _: &str) -> Result<Option<StoredSend>, String> {
+                Ok(None)
+            }
+            fn owner(&self, _: &str) -> Option<Option<String>> {
+                None
+            }
+            fn rebuilt_effort(&self, _: &str) -> Option<Option<String>> {
+                Some(self.0.clone())
+            }
+            fn keep_book(&self, _: &str) {}
+        }
+
+        let side_with = |effort: &str| {
+            let options = RequestOptions { effort: Some(effort.to_owned()), ..RequestOptions::default() };
+            let request = Arc::new(ModelRequest {
+                model: "claude-opus-4-7".to_owned(),
+                messages: vec![Message::new(Role::User, Content::Text("hi".to_owned().into()))],
+                tools: Vec::new(),
+                options,
+            });
+            SideMaterial { request, provider: Arc::new(MockProvider::new([])) }
+        };
+
+        // Resolved rebuild effort is Some("high") for a header with no raw effort: matches sent default "high".
+        let store = ResolvedEffortStore(Some("high".into()));
+        let same = sent_source(&store, "s1", &side_with("high"));
+        assert!(matches!(same, Source::Sent(_)), "default high effort must be reproducible and keep the warm chain");
+
+        // A per-turn Auto-judged effort ("low") differs from the resolved rebuild effort ("high") and is unreproducible.
+        let judged = sent_source(&store, "s1", &side_with("low"));
+        assert!(matches!(judged, Source::SentOnly(_)), "per-turn judged effort differing from rebuild must stay SentOnly");
     }
 }
 

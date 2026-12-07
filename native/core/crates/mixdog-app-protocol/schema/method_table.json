@@ -783,6 +783,72 @@
       }
     },
     {
+      "class": "C1",
+      "method": "thread/undo/preview",
+      "mutation": {
+        "kind": "none"
+      },
+      "opScope": {
+        "kind": "none"
+      },
+      "origins": [
+        "local",
+        "ssh",
+        "relay"
+      ],
+      "params": "v2::thread::ThreadUndoPreviewParams",
+      "result": "v2::thread::ThreadUndoPreviewResponse",
+      "scope": {
+        "kind": "none"
+      }
+    },
+    {
+      "class": "C2",
+      "method": "thread/undo",
+      "mutation": {
+        "domain": "thread",
+        "kind": "op"
+      },
+      "opScope": {
+        "field": "threadId",
+        "kind": "thread"
+      },
+      "origins": [
+        "local",
+        "ssh",
+        "relay"
+      ],
+      "params": "v2::thread::ThreadUndoParams",
+      "result": "v2::thread::ThreadUndoResponse",
+      "scope": {
+        "field": "threadId",
+        "kind": "thread"
+      }
+    },
+    {
+      "class": "C2",
+      "method": "thread/undo/abandon",
+      "mutation": {
+        "domain": "thread",
+        "kind": "op"
+      },
+      "opScope": {
+        "field": "threadId",
+        "kind": "thread"
+      },
+      "origins": [
+        "local",
+        "ssh",
+        "relay"
+      ],
+      "params": "v2::thread::ThreadUndoAbandonParams",
+      "result": "v2::thread::ThreadUndoResponse",
+      "scope": {
+        "field": "threadId",
+        "kind": "thread"
+      }
+    },
+    {
       "class": "C2",
       "method": "thread/clear",
       "mutation": {
@@ -1075,6 +1141,26 @@
       "scope": {
         "field": "threadId",
         "kind": "thread"
+      }
+    },
+    {
+      "class": "C1",
+      "method": "thread/backgroundTerminals/output",
+      "mutation": {
+        "kind": "none"
+      },
+      "opScope": {
+        "kind": "none"
+      },
+      "origins": [
+        "local",
+        "ssh",
+        "relay"
+      ],
+      "params": "v2::thread::ThreadBackgroundTerminalOutputParams",
+      "result": "v2::thread::ThreadBackgroundTerminalOutputResponse",
+      "scope": {
+        "kind": "none"
       }
     },
     {
@@ -6697,6 +6783,74 @@
         "relay"
       ],
       "params": "LocalProviderDeleteLocalProviderModelParams",
+      "result": "JsonValue",
+      "scope": {
+        "field": "threadId",
+        "kind": "threadOrNone"
+      }
+    },
+    {
+      "class": "C1",
+      "method": "localProvider/checkLocalProviderRuntimeUpdate",
+      "mutation": {
+        "kind": "none"
+      },
+      "opScope": {
+        "kind": "none"
+      },
+      "origins": [
+        "local",
+        "ssh",
+        "relay"
+      ],
+      "params": "LocalProviderCheckLocalProviderRuntimeUpdateParams",
+      "result": "JsonValue",
+      "scope": {
+        "kind": "none"
+      }
+    },
+    {
+      "class": "C2",
+      "method": "localProvider/installLocalProviderRuntimeUpdate",
+      "mutation": {
+        "domain": "localProvider",
+        "kind": "op"
+      },
+      "opScope": {
+        "domain": "localProvider",
+        "field": "threadId",
+        "kind": "threadOrDomain"
+      },
+      "origins": [
+        "local",
+        "ssh",
+        "relay"
+      ],
+      "params": "LocalProviderInstallLocalProviderRuntimeUpdateParams",
+      "result": "JsonValue",
+      "scope": {
+        "field": "threadId",
+        "kind": "threadOrNone"
+      }
+    },
+    {
+      "class": "C2",
+      "method": "localProvider/revertLocalProviderRuntime",
+      "mutation": {
+        "domain": "localProvider",
+        "kind": "op"
+      },
+      "opScope": {
+        "domain": "localProvider",
+        "field": "threadId",
+        "kind": "threadOrDomain"
+      },
+      "origins": [
+        "local",
+        "ssh",
+        "relay"
+      ],
+      "params": "LocalProviderRevertLocalProviderRuntimeParams",
       "result": "JsonValue",
       "scope": {
         "field": "threadId",
@@ -12686,11 +12840,6 @@
     },
     {
       "delivery": null,
-      "method": "ui/terminalRun/claimed",
-      "params": "UiTerminalRunClaimedParams"
-    },
-    {
-      "delivery": null,
       "method": "ui/screenSessions/changed",
       "params": "UiScreenSessionsChangedParams"
     },
@@ -12703,6 +12852,11 @@
       "delivery": null,
       "method": "setup/declined",
       "params": "SetupDeclinedParams"
+    },
+    {
+      "delivery": null,
+      "method": "voice/transcription/cancel",
+      "params": "VoiceTranscriptionCancelParams"
     }
   ],
   "serverNotifications": [
@@ -12878,6 +13032,16 @@
     },
     {
       "delivery": "thread",
+      "method": "thread/pendingUndo/updated",
+      "params": "ThreadSectionParams<Option<PendingUndoState>>"
+    },
+    {
+      "delivery": "thread",
+      "method": "thread/undoScope/updated",
+      "params": "ThreadSectionParams<String>"
+    },
+    {
+      "delivery": "thread",
       "method": "thread/providerAccount/changed",
       "params": "ThreadSectionParams<Option<ProviderAccountChange>>"
     },
@@ -12995,6 +13159,11 @@
       "delivery": "connection",
       "method": "setup/hostRequest",
       "params": "SetupHostRequestParams"
+    },
+    {
+      "delivery": "connection",
+      "method": "voice/transcription/progress",
+      "params": "VoiceTranscriptionProgressParams"
     },
     {
       "delivery": "app",

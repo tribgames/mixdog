@@ -113,6 +113,9 @@ fn change(name: &str, before: ReviewContent, after: ReviewContent) -> TrackedCha
         new_display_path: None,
         before,
         after,
+        before_mode: None,
+        after_mode: None,
+        created_dirs: Vec::new(),
         additions: None,
         deletions: None,
     }
@@ -144,6 +147,21 @@ fn a_created_or_deleted_file_has_a_mode_line_and_a_dev_null_side() {
     assert_eq!(counts, [(0, 1)]);
     let (diff, _) = measure(vec![change("empty", ReviewContent::Absent, text(""))]);
     assert_eq!(diff, "diff --git a/empty b/empty\nnew file mode 100644\n", "an empty file created still changed");
+}
+
+/// An edit that also changed the file's mode carries the change, so reversing the patch restores the old mode;
+/// a side whose mode is unknown claims no change.
+#[test]
+fn an_edit_that_changed_the_mode_names_both_modes_and_an_unknown_mode_names_none() {
+    use super::patch::{TrackedFileInput, tracked_change_file};
+    let (before, after) = (text("a\n"), text("b\n"));
+    let patch_of = |before_mode, after_mode| {
+        let input = TrackedFileInput { old_path: "run.sh", new_path: "run.sh", before: &before, after: &after, before_mode, after_mode, object_format: "sha1" };
+        tracked_change_file(&LineDiffer::new(), &input, &mut LineDiffBudget::new(10_000.0)).patch.expect("a text patch")
+    };
+    assert!(patch_of(Some(0o644), Some(0o755)).starts_with(b"diff --git a/run.sh b/run.sh\nold mode 100644\nnew mode 100755\n--- a/run.sh\n"));
+    assert!(patch_of(Some(0o755), Some(0o755)).starts_with(b"diff --git a/run.sh b/run.sh\n--- a/run.sh\n"));
+    assert!(patch_of(None, Some(0o755)).starts_with(b"diff --git a/run.sh b/run.sh\n--- a/run.sh\n"));
 }
 
 #[test]

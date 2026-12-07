@@ -53,5 +53,6 @@
       "action"
     ],
     "additionalProperties": false
-  }
+  },
+  "trigger": "Durable multi-turn objective; only on an explicit Goal request or approved multi-turn work."
 }

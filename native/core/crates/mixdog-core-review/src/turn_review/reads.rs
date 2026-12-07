@@ -145,6 +145,10 @@ impl Inner {
         Some(record)
     }
 
+    pub(super) fn has_unknown_change_states(&self, owner: &str, checkpoint_id: &str) -> bool {
+        self.reg().unknown_states.contains_key(&pending_key(owner, checkpoint_id))
+    }
+
     /// The latest turn on record: the stored Git review's, else the newest change record's.
     pub(super) async fn latest_recorded_checkpoint(&self, owner: &str) -> String {
         if let Some(snapshot) = self.store.load_turn_snapshot_record(owner).await {
@@ -153,8 +157,7 @@ impl Inner {
                 return id.to_owned();
             }
         }
-        let records = self.store.load_turn_change_records(owner).await;
-        records.last().map(|r| clean(obj_str(r, "checkpointId")).to_owned()).unwrap_or_default()
+        self.store.latest_turn_change_checkpoint_id(owner).await.map(|id| clean(&id).to_owned()).unwrap_or_default()
     }
 
     /// The latest turn's change record, its unrecordable file states applied.
@@ -235,7 +238,7 @@ impl Inner {
     /// One file of the latest turn's review with its whole patch, up to the file-patch read's cap:
     /// the file a reply listed `patchOmitted`.
     pub(super) async fn turn_review_file_patch(&self, session_id: &str, file: &str) -> Obj {
-        let path = clean(file).replace('\\', "/");
+        let path = super::patch::normalize_sep(clean(file));
         if self.cfg.disabled {
             let mut o = Obj::new();
             o.insert("supported".into(), Value::Bool(false));
@@ -381,7 +384,7 @@ impl Inner {
         if text.is_empty() {
             return file;
         }
-        let name = clean(obj_str(&file, "path")).replace('\\', "/");
+        let name = super::patch::normalize_sep(clean(obj_str(&file, "path")));
         let after = mixdog_core_api::turn_review::ReviewContent::bytes(text.into_bytes());
         let named = named_change_patch(&self.differ, &mixdog_core_api::turn_review::ReviewContent::Absent, &after, &name, &name, budget);
         if named.patch.is_empty() {
@@ -394,7 +397,7 @@ impl Inner {
         next
     }
 
-    fn turn_changes_pending(&self, owner: &str, checkpoint_id: &str) -> bool {
+    pub(super) fn turn_changes_pending(&self, owner: &str, checkpoint_id: &str) -> bool {
         let reg = self.reg();
         if reg.pending_freezes.contains_key(&pending_key(owner, checkpoint_id)) {
             return true;
@@ -445,29 +448,37 @@ impl Inner {
     /// One turn's frozen changes by exact checkpoint id (TurnChangesReply). An unknown checkpoint
     /// is `missing`; it never resolves to the latest turn.
     pub(super) async fn turn_changes(&self, session_id: &str, read: &ChangesRead) -> Result<Reply, ReviewError> {
+        self.reconcile_startup_recovery().await;
         let owner = clean(session_id).to_owned();
         let checkpoint_id = self.required_checkpoint_id(&read.checkpoint_id)?;
         let (mut record, pending) = self.settled_change_record(&owner, &checkpoint_id).await;
         if let Some(rec) = record.as_mut() {
             self.measure_record_files(rec).await;
         }
+        let unknown_missing = !pending && record.is_none() && self.has_unknown_change_states(&owner, &checkpoint_id);
         let status = if pending {
             "pending"
         } else if let Some(rec) = &record {
             let n = |key: &str| rec.get(key).and_then(Value::as_array).is_some_and(|a| !a.is_empty());
-            if n("files") || n("outside") { "ready" } else { "none" }
+            let has_recovery = super::recovery::record_turn_recovery(rec).is_some_and(|tr| !tr.paths.is_empty() || tr.capture_error.is_some());
+            if n("files") || n("worktree") || n("outside") || has_recovery { "ready" } else { "none" }
+        } else if unknown_missing {
+            "ready"
         } else {
             "missing"
         };
         let file = read.file.as_deref().map(clean).filter(|f| !f.is_empty());
-        let reply = turn_changes_reply(status, &checkpoint_id, record.as_ref(), read.patch, file)?;
-        if status == "ready" { Ok(self.with_ignored_change_files(&owner, reply).await) } else { Ok(reply) }
+        let mut reply = turn_changes_reply(status, &checkpoint_id, record.as_ref(), read.patch, file)?;
+        if unknown_missing {
+            reply.insert("reason".into(), Value::String(super::patch::CHANGE_STATE_UNKNOWN_REASON.to_owned()));
+        }
+        if status == "ready" && record.is_some() { Ok(self.with_ignored_change_files(&owner, reply).await) } else { Ok(reply) }
     }
 
     pub(super) fn required_checkpoint_id(&self, value: &str) -> Result<String, ReviewError> {
         let id = clean(value);
         if id.is_empty() {
-            return Err(ReviewError::type_error("checkpointId is required"));
+            return Err(ReviewError::type_error_coded(mixdog_protocol::TurnReviewErrorCode::InvalidRequest, "checkpointId is required"));
         }
         Ok(id.to_owned())
     }

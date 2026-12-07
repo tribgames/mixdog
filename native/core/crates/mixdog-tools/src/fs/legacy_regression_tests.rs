@@ -3,7 +3,7 @@
 
 use mixdog_core_api::domain::tool::Tool;
 
-use super::tests::context_seeded;
+use super::tests::context_seeded_local;
 use super::tests::small_dir;
 use super::tests::text_of;
 use super::*;
@@ -24,7 +24,7 @@ fn lines(text: &str) -> Vec<&str> {
 #[tokio::test]
 async fn glob_takes_a_wildcard_directory_scope() {
     let (_dir, root) = small_dir();
-    let ctx = context_seeded(&root, local(), files(&["packages/a/src/x.ts", "packages/b/src/y.ts", "packages/b/lib/z.ts"])).await;
+    let ctx = context_seeded_local(&root, local(), files(&["packages/a/src/x.ts", "packages/b/src/y.ts", "packages/b/lib/z.ts"]));
     let (error, text) = text_of(GlobTool::new().call(&ctx, serde_json::json!({ "pattern": "*.ts", "path": "packages/*/src", "sort": "natural" })).await);
     assert!(!error, "{text}");
     assert_eq!(lines(&text), ["packages/a/src/x.ts", "packages/b/src/y.ts"]);
@@ -34,7 +34,7 @@ async fn glob_takes_a_wildcard_directory_scope() {
 #[tokio::test]
 async fn a_later_positive_glob_reincludes_after_a_negative() {
     let (_dir, root) = small_dir();
-    let ctx = context_seeded(&root, local(), files(&["a.js", "generated-x.js", "generated-keep.js"])).await;
+    let ctx = context_seeded_local(&root, local(), files(&["a.js", "generated-x.js", "generated-keep.js"]));
     let (error, text) =
         text_of(GlobTool::new().call(&ctx, serde_json::json!({ "pattern": ["*.js", "!generated*.js", "generated-keep.js"], "sort": "natural" })).await);
     assert!(!error, "{text}");
@@ -45,7 +45,7 @@ async fn a_later_positive_glob_reincludes_after_a_negative() {
 #[tokio::test]
 async fn legacy_root_output_mode_and_head_limit_are_read() {
     let (_dir, root) = small_dir();
-    let ctx = context_seeded(&root, local(), files(&["sub/a.txt", "sub/b.txt", "top.txt"])).await;
+    let ctx = context_seeded_local(&root, local(), files(&["sub/a.txt", "sub/b.txt", "top.txt"]));
     let (_, by_root) = text_of(GlobTool::new().call(&ctx, serde_json::json!({ "pattern": "*.txt", "root": "sub", "sort": "natural" })).await);
     assert_eq!(lines(&by_root), ["sub/a.txt", "sub/b.txt"]);
     let (_, one) = text_of(GlobTool::new().call(&ctx, serde_json::json!({ "pattern": "*.txt", "head_limit": 1, "sort": "natural" })).await);
@@ -74,7 +74,7 @@ fn glob_patterns_expand_home_and_keep_posix_escapes() {
 #[tokio::test]
 async fn find_honours_hidden_and_depth() {
     let (_dir, root) = small_dir();
-    let ctx = context_seeded(&root, local(), files(&["file_zz.txt", ".hid/file_zz.txt", "a/b/file_zz.txt"])).await;
+    let ctx = context_seeded_local(&root, local(), files(&["file_zz.txt", ".hid/file_zz.txt", "a/b/file_zz.txt"]));
     let find = FindTool::new();
     let (_, all) = text_of(find.call(&ctx, serde_json::json!({ "query": "file_zz" })).await);
     assert!(all.contains(".hid/file_zz.txt") && all.contains("a/b/file_zz.txt"), "{all}");
@@ -102,7 +102,7 @@ fn the_default_head_limit_overrides_are_read_as_parse_int() {
 #[tokio::test]
 async fn list_meta_reports_a_symlink_by_its_own_metadata() {
     let (_dir, root) = small_dir();
-    let ctx = context_seeded(&root, local(), vec![("big.txt".to_owned(), vec![b'x'; 5000])]).await;
+    let ctx = context_seeded_local(&root, local(), vec![("big.txt".to_owned(), vec![b'x'; 5000])]);
     std::os::unix::fs::symlink("big.txt", root.as_path().join("ln")).unwrap();
     let (error, text) = text_of(ListTool::new().call(&ctx, serde_json::json!({ "meta": true })).await);
     assert!(!error, "{text}");
@@ -116,7 +116,7 @@ async fn list_meta_reports_a_symlink_by_its_own_metadata() {
 #[tokio::test]
 async fn list_counts_the_noise_entries_it_excluded() {
     let (_dir, root) = small_dir();
-    let ctx = context_seeded(&root, local(), files(&["only_noise/__pycache__/m.pyc", "mixed/__pycache__/m.pyc", "mixed/keep.txt"])).await;
+    let ctx = context_seeded_local(&root, local(), files(&["only_noise/__pycache__/m.pyc", "mixed/__pycache__/m.pyc", "mixed/keep.txt"]));
     std::fs::create_dir(root.as_path().join("truly_empty")).unwrap();
     let list = ListTool::new();
     let (_, noise_only) = text_of(list.call(&ctx, serde_json::json!({ "path": "only_noise" })).await);
@@ -157,7 +157,7 @@ fn glob_scope_expands_home_and_keeps_a_unc_path_a_path() {
 async fn head_limit_strings_are_coerced_and_bare_content_is_not_clamped() {
     let (_dir, root) = small_dir();
     let many = "needle\n".repeat(60).into_bytes();
-    let ctx = context_seeded(&root, local(), vec![("a.txt".to_owned(), many), ("b.txt".to_owned(), b"needle\n".to_vec())]).await;
+    let ctx = context_seeded_local(&root, local(), vec![("a.txt".to_owned(), many), ("b.txt".to_owned(), b"needle\n".to_vec())]);
     let grep = GrepTool::new();
     let (_, one) = text_of(grep.call(&ctx, serde_json::json!({ "pattern": "needle", "output_mode": "files_with_matches", "head_limit": "1" })).await);
     assert_eq!(one.lines().take_while(|l| l.ends_with(".txt")).count(), 1, "{one}");
@@ -174,7 +174,7 @@ async fn head_limit_strings_are_coerced_and_bare_content_is_not_clamped() {
 #[tokio::test]
 async fn a_file_named_as_the_path_is_the_only_file_searched() {
     let (_dir, root) = small_dir();
-    let ctx = context_seeded(
+    let ctx = context_seeded_local(
         &root,
         local(),
         vec![
@@ -184,8 +184,7 @@ async fn a_file_named_as_the_path_is_the_only_file_searched() {
             ("README.md".to_owned(), b"needle beside\n".to_vec()),
             ("sub/notes.md".to_owned(), b"needle notes\n".to_vec()),
         ],
-    )
-    .await;
+    );
     let grep = GrepTool::new();
     // An include glob confines nothing beside the file and opens no sibling: matched by the file or not, the file alone is
     // searched, as without the glob.
@@ -214,7 +213,7 @@ async fn a_file_named_as_the_path_is_the_only_file_searched() {
 #[tokio::test]
 async fn find_depth_is_parse_int_and_a_noise_only_tree_is_not_empty() {
     let (_dir, root) = small_dir();
-    let ctx = context_seeded(&root, local(), files(&["file_zz.txt", "a/b/file_zz.txt", "only_noise/__pycache__/m.pyc"])).await;
+    let ctx = context_seeded_local(&root, local(), files(&["file_zz.txt", "a/b/file_zz.txt", "only_noise/__pycache__/m.pyc"]));
     let find = FindTool::new();
     for depth in [serde_json::json!("1e2"), serde_json::json!("1levels")] {
         let (_, text) = text_of(find.call(&ctx, serde_json::json!({ "query": "file_zz", "depth": depth })).await);

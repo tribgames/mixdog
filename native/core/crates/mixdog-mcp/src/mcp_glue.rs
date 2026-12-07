@@ -87,6 +87,17 @@ use crate::skills_service::SkillsService;
 const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 const INITIALIZE_PROBE: &str = r#"{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"mixdog-auth-probe","version":"1"}}}"#;
 
+/// What the session layer knows about a thread when MCP needs to open or rotate its scope.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ThreadScopeState {
+    /// No such thread exists.
+    Missing,
+    /// The thread is closed and holds no MCP scope.
+    Closed,
+    /// The thread is active, with its current `mcpScopeId` if any.
+    Active(Option<String>),
+}
+
 /// What the session layer answers the MCP side (Node's `getCurrentCwd`, `invalidatePreSessionToolSurface`,
 /// `getTools`, `openInBrowser`, `announceStoredStateChange('plugins')`, `flushSkillsSave`).
 #[async_trait]
@@ -97,6 +108,16 @@ pub trait McpSurface: Send + Sync {
     /// child takes from the session that spawned it (`spawn-plan.mjs:108`) and a session takes from its
     /// own seed. `Ok(None)`: no such thread, or it holds none; an `Err` read never ran.
     async fn thread_scope(&self, thread: &str) -> Result<Option<String>, String>;
+    /// State of `thread`'s MCP scope when a reconnect must open or rotate it.
+    async fn thread_scope_state(&self, thread: &str) -> Result<ThreadScopeState, String> {
+        Ok(ThreadScopeState::Active(self.thread_scope(thread).await?))
+    }
+    /// Persists a newly minted `scope` onto `thread`'s header when its `mcpScopeId` still matches
+    /// `expected`. Returns the `mcpScopeId` the thread holds afterwards, or `Err` with why it could
+    /// not be assigned.
+    async fn adopt_thread_scope(&self, _thread: &str, _expected: Option<&str>, _scope: &str) -> Result<Option<String>, String> {
+        Err("cannot assign a new MCP scope to this thread".to_owned())
+    }
     /// Rebuilds what new sessions see of the tool surface.
     async fn refresh_surface(&self);
     /// The names of the tools the session offers; a surface that cannot be read is the error.
@@ -194,10 +215,12 @@ pub trait McpScopes: Send + Sync {
     fn release_unloaded(&self, owner: &str) {
         self.release(owner);
     }
-    /// The runtime scope (the one the daemon's own callers act as): opened once, for `cwd`, and
-    /// returned once its first connect settled. The pre-session preview reads it. It is never handed
-    /// to a session: each session is created with a scope of its own.
-    async fn open_runtime(&self, cwd: &Path) -> Result<String, ScopeReleased>;
+    /// Releases one scope by id without closing its owner (when a freshly minted scope is discarded).
+    fn release_scope(&self, _scope: &str) {}
+    /// Starts the runtime scope if nothing has, for `cwd`, and returns its id at once without
+    /// waiting for its first connect to settle. The control thread and pre-session preview read it;
+    /// it is never owned or released by a session.
+    fn start_runtime(&self, cwd: &Path) -> Result<String, ScopeReleased>;
     /// `awaitInitialMcpConnect()` for `scope`: returns once its first connect settled or the startup budget passed.
     async fn await_initial(&self, _scope: &str) {}
     /// A spawned agent's first turn follows current connection work, including a replacement,
@@ -660,11 +683,19 @@ impl McpGlue {
 
     // ── Status ────────────────────────────────────────────────────────────────────────────
 
-    /// What the hub says per server name: the connected ones and the failed ones.
-    fn hub_view(&self, catalog: &Catalog) -> (HashMap<String, LiveServer>, HashMap<String, Failure>, HashSet<String>) {
+    /// What the hub says per server name: the connected ones, the failed ones, and the enabled ones
+    /// whose connect is still running.
+    fn hub_view(&self, catalog: &Catalog) -> (HashMap<String, LiveServer>, HashMap<String, Failure>, HashSet<String>, HashSet<String>) {
         let mut live = HashMap::new();
         let mut failures = HashMap::new();
+        let mut connecting = HashSet::new();
         let mut account_names = HashSet::new();
+        let scope = self.request_scope();
+        let first_connecting = scope.as_deref().is_some_and(|scope| self.scopes.is_open(scope) && !self.scopes.first_connect_settled(scope));
+        let is_starting = |server: &Arc<crate::server::McpServer>| -> bool {
+            matches!(&*server.state(), ServerState::Starting)
+                && (first_connecting || server.attempt_running() || server.scheduled_start().is_some_and(|done| !done.is_cancelled()))
+        };
         let one = |server: &Arc<crate::server::McpServer>| -> (Option<LiveServer>, Option<Failure>) {
             let oauth_needed = self.live_oauth(server.name()).is_some_and(|o| o.sign_in_required());
             let listed = |connection: &Arc<Ready>, connected: bool| LiveServer {
@@ -684,22 +715,44 @@ impl McpGlue {
             }
         };
         for (name, cfg) in &catalog.servers {
+            let enabled = cfg.get("enabled") != Some(&Value::Bool(false));
             let accounts = account_servers(cfg);
             if accounts.is_empty() {
-                if let Some(server) = self.live_server(name) {
-                    let (l, f) = one(&server);
-                    live.extend(l.map(|l| (name.clone(), l)));
-                    failures.extend(f.map(|f| (name.clone(), f)));
+                match self.live_server(name) {
+                    Some(server) => {
+                        let (l, f) = one(&server);
+                        if enabled && l.is_none() && f.is_none() && is_starting(&server) {
+                            connecting.insert(name.clone());
+                        }
+                        live.extend(l.map(|l| (name.clone(), l)));
+                        failures.extend(f.map(|f| (name.clone(), f)));
+                    }
+                    None => {
+                        if enabled && first_connecting {
+                            connecting.insert(name.clone());
+                        }
+                    }
                 }
                 continue;
             }
-            let (parent_live, parent_failure) = self.live_server(name).map(|server| one(&server)).unwrap_or((None, None));
+            let parent = self.live_server(name);
+            let (parent_live, parent_failure) = parent.as_ref().map(&one).unwrap_or((None, None));
             let mut merged = parent_live;
             let mut failed = Vec::new();
+            let mut any_starting = parent.as_ref().is_some_and(&is_starting);
             for account in &accounts {
                 let account_name = clean(&account["name"]);
+                let acct_enabled = account.get("enabled") != Some(&Value::Bool(false));
                 account_names.insert(account_name.clone());
-                let Some(server) = self.live_server(name).and_then(|server| server.account_server(&account_name)) else { continue };
+                let Some(server) = parent.as_ref().and_then(|server| server.account_server(&account_name)) else {
+                    if enabled && acct_enabled && first_connecting {
+                        any_starting = true;
+                    }
+                    continue;
+                };
+                if enabled && acct_enabled && is_starting(&server) {
+                    any_starting = true;
+                }
                 let (l, f) = one(&server);
                 // A connector merges the accounts that are connected; a dead one is among its failures.
                 if let Some(l) = l.filter(|l| l.connected) {
@@ -724,6 +777,8 @@ impl McpGlue {
             } else if let Some(own) = parent_failure {
                 // No account failed on its own: the connector's own failed connect is the cause shown.
                 failures.insert(name.clone(), own);
+            } else if enabled && any_starting {
+                connecting.insert(name.clone());
             }
         }
         for (name, msg) in self.configs_of(catalog).1.iter() {
@@ -745,7 +800,7 @@ impl McpGlue {
                 live.insert(server.name().to_owned(), l);
             }
         }
-        (live, failures, account_names)
+        (live, failures, connecting, account_names)
     }
 
     async fn status_now(&self) -> Value {
@@ -772,17 +827,19 @@ impl McpGlue {
 
     /// The MCP status with the catalog its rows were built over.
     async fn status_with_catalog(&self) -> (Catalog, Value) {
+        let scope_open = self.request_scope().as_deref().is_some_and(|scope| self.scopes.is_open(scope));
         if mcp_disabled() {
             return (
                 empty_catalog(),
                 json!({
                     "servers": [], "configuredCount": 0, "connectedCount": 0, "failedCount": 0,
                     "googleClient": google_client().is_some(),
+                    "scopeOpen": scope_open,
                 }),
             );
         }
         let catalog = self.resolve_configured_catalog().await;
-        let (live, failures, _) = self.hub_view(&catalog);
+        let (live, failures, connecting, _) = self.hub_view(&catalog);
         let mut oauth: HashMap<String, Value> = HashMap::new();
         let mut in_use: HashMap<String, (String, String)> = HashMap::new();
         for (name, cfg) in &catalog.servers {
@@ -822,16 +879,21 @@ impl McpGlue {
             })
             .collect();
         let pending: HashSet<String> = catalog.servers.keys().cloned().chain(live.keys().cloned()).filter(|n| self.logins.is_pending(n)).collect();
-        let status = status_value(&StatusInput {
+        let mut status = status_value(&StatusInput {
             catalog: &catalog,
             live: &live,
             failures: &failures,
             login_pending: &pending,
+            connecting: &connecting,
             oauth: &oauth,
             health: &health,
             in_use: &in_use,
             google_client: google_client().is_some(),
         });
+        if let Some(map) = status.as_object_mut() {
+            let scope_open = self.request_scope().as_deref().is_some_and(|scope| self.scopes.is_open(scope));
+            map.insert("scopeOpen".to_owned(), json!(scope_open));
+        }
         (catalog, status)
     }
 
@@ -912,8 +974,12 @@ impl McpScopes for McpGlue {
         self.scopes.release_unloaded(owner);
     }
 
-    async fn open_runtime(&self, cwd: &Path) -> Result<String, ScopeReleased> {
-        self.scopes.open_runtime(&cwd.to_string_lossy()).await
+    fn release_scope(&self, scope: &str) {
+        self.scopes.release_scope(scope);
+    }
+
+    fn start_runtime(&self, cwd: &Path) -> Result<String, ScopeReleased> {
+        self.scopes.start_runtime(&cwd.to_string_lossy())
     }
 
     async fn cwd_changed(&self, scope: &str, cwd: &Path) {
@@ -952,26 +1018,30 @@ impl ScopeConfigs for GlueConfigs {
     }
 }
 /// Why server or account `name` of `servers` may not be signed in: it, or the connector server holding it, is switched off.
-fn disabled_for_sign_in(servers: &Map<String, Value>, name: &str) -> Option<String> {
+fn disabled_for_sign_in(servers: &Map<String, Value>, name: &str) -> Option<crate::mcp_error_codes::McpFailure> {
+    use crate::mcp_error_codes::{McpErrorCode, McpFailure};
     let off = |cfg: &Value| cfg.get("enabled") == Some(&Value::Bool(false));
     match account_target(servers, name) {
-        Some(target) if off(&target.cfg) => Some(format!("MCP server is disabled: {}", target.server_name)),
-        Some(target) if !crate::connector_model::account_enabled(&target.account) => Some(format!("MCP server is disabled: {name}")),
+        Some(target) if off(&target.cfg) => Some(McpFailure::coded(McpErrorCode::Disabled, format!("MCP server is disabled: {}", target.server_name))),
+        Some(target) if !crate::connector_model::account_enabled(&target.account) => {
+            Some(McpFailure::coded(McpErrorCode::Disabled, format!("MCP server is disabled: {name}")))
+        }
         Some(_) => None,
-        None => servers.get(name).filter(|cfg| off(cfg)).map(|_| format!("MCP server is disabled: {name}")),
+        None => servers.get(name).filter(|cfg| off(cfg)).map(|_| McpFailure::coded(McpErrorCode::Disabled, format!("MCP server is disabled: {name}"))),
     }
 }
 
 /// The configuration server or account `name` of `servers` signs in with (named after it), and its account if it is
 /// one; refused when it, or the connector server holding it, is switched off or gone.
-fn sign_in_target(servers: &Map<String, Value>, name: &str) -> Result<(Option<AccountTarget>, Value), String> {
+fn sign_in_target(servers: &Map<String, Value>, name: &str) -> Result<(Option<AccountTarget>, Value), crate::mcp_error_codes::McpFailure> {
+    use crate::mcp_error_codes::{McpErrorCode, McpFailure};
     if let Some(refusal) = disabled_for_sign_in(servers, name) {
         return Err(refusal);
     }
     let account = account_target(servers, name);
     let mut named = match &account {
         Some(target) => target.account_cfg.clone(),
-        None => servers.get(name).cloned().ok_or_else(|| format!("MCP server not configured: {name}"))?,
+        None => servers.get(name).cloned().ok_or_else(|| McpFailure::coded(McpErrorCode::NotConfigured, format!("MCP server not configured: {name}")))?,
     };
     if let Some(map) = named.as_object_mut() {
         map.insert("name".to_owned(), json!(name));
@@ -981,8 +1051,9 @@ fn sign_in_target(servers: &Map<String, Value>, name: &str) -> Result<(Option<Ac
 
 #[async_trait]
 impl LoginBackend for Bridge {
-    async fn start(&self, name: &str, mode: AccountMode, beside: bool) -> Result<Started, String> {
-        let glue = self.0.upgrade().ok_or("the MCP runtime is gone")?;
+    async fn start(&self, name: &str, mode: AccountMode, beside: bool) -> Result<Started, crate::mcp_error_codes::McpFailure> {
+        use crate::mcp_error_codes::{McpErrorCode, McpFailure};
+        let glue = self.0.upgrade().ok_or_else(|| McpFailure::plain("the MCP runtime is gone"))?;
         // The catalog read here may be newer than the one the request was checked against.
         let catalog = glue.resolve_catalog().await;
         let (account, named) = sign_in_target(&catalog.servers, name)?;
@@ -1000,7 +1071,7 @@ impl LoginBackend for Bridge {
             }
         }
         // The server need not be connected: its sign-in is the one its credential key names (Node reads it from the config too).
-        let no_oauth = || format!("MCP server \"{name}\" does not use OAuth sign-in");
+        let no_oauth = || McpFailure::coded(McpErrorCode::NoOAuth, format!("MCP server \"{name}\" does not use OAuth sign-in"));
         glue.oauth_of(&named).ok_or_else(no_oauth)?;
         // `authorizedFetch`: the login starts from the challenge the server answers its own transport's request with now (a
         // 403 asking for more scope included), so a server that is not signed in is asked once more, through that transport.
@@ -1020,13 +1091,14 @@ impl LoginBackend for Bridge {
         let started = flow.with_challenge(oauth.refusal_challenge().as_deref()).start().await;
         match started {
             Ok(session) => Ok(Started::Browser(session)),
-            Err(mixdog_core_api::domain::login::LoginError::Failed(LoginFailure::Failed { message, .. })) => Err(message),
-            Err(_) => Err("MCP OAuth sign-in could not start".to_owned()),
+            Err(mixdog_core_api::domain::login::LoginError::Failed(LoginFailure::Failed { code, message })) => Err(McpFailure::of_login(&code, message)),
+            Err(_) => Err(McpFailure::plain("MCP OAuth sign-in could not start")),
         }
     }
 
-    async fn settle(&self, name: &str, mode: AccountMode, beside: bool, account: Option<String>) -> (bool, Option<String>) {
-        let Some(glue) = self.0.upgrade() else { return (false, Some("the MCP runtime is gone".to_owned())) };
+    async fn settle(&self, name: &str, mode: AccountMode, beside: bool, account: Option<String>) -> (bool, Option<crate::mcp_error_codes::McpFailure>) {
+        use crate::mcp_error_codes::McpFailure;
+        let Some(glue) = self.0.upgrade() else { return (false, Some(McpFailure::plain("the MCP runtime is gone"))) };
         let catalog = glue.resolve_catalog().await;
         let target = account_target(&catalog.servers, name);
         let transactional = beside || mode == AccountMode::Switch;
@@ -1049,7 +1121,7 @@ impl LoginBackend for Bridge {
                 if theirs == address.to_lowercase() {
                     rollback().await;
                     glue.reconnect_one(name).await;
-                    return (false, Some(format!("{address} is already connected")));
+                    return (false, Some(McpFailure::plain(format!("{address} is already connected"))));
                 }
             }
         }
@@ -1063,10 +1135,14 @@ impl LoginBackend for Bridge {
             glue.reconnect_one(name).await;
             return (
                 false,
-                Some(if !account_error.is_empty() { account_error } else { error.unwrap_or_else(|| "The new sign-in could not connect".to_owned()) }),
+                Some(McpFailure::plain(if !account_error.is_empty() {
+                    account_error
+                } else {
+                    error.unwrap_or_else(|| "The new sign-in could not connect".to_owned())
+                })),
             );
         }
-        (false, error)
+        (false, error.map(McpFailure::plain))
     }
 
     fn open_browser(&self, url: &str) {
@@ -1090,6 +1166,8 @@ pub struct StatusInput<'a> {
     pub live: &'a HashMap<String, LiveServer>,
     pub failures: &'a HashMap<String, Failure>,
     pub login_pending: &'a HashSet<String>,
+    /// Enabled servers whose connect is currently running and has not failed.
+    pub connecting: &'a HashSet<String>,
     /// `getMcpServerOAuthState` by server or account name; absent for a server with no OAuth.
     pub oauth: &'a HashMap<String, Value>,
     pub health: &'a HashMap<String, Health>,
@@ -1112,7 +1190,7 @@ fn transport_label(cfg: &Value) -> String {
     .to_owned()
 }
 
-fn server_status(cfg: &Value, live: bool, fail: Option<&Failure>, login_pending: bool) -> &'static str {
+fn server_status(cfg: &Value, live: bool, fail: Option<&Failure>, login_pending: bool, connecting: bool) -> &'static str {
     if cfg.get("enabled") == Some(&Value::Bool(false)) {
         "disabled"
     } else if live {
@@ -1121,6 +1199,8 @@ fn server_status(cfg: &Value, live: bool, fail: Option<&Failure>, login_pending:
         "sign-in required"
     } else if fail.is_some() {
         "failed"
+    } else if connecting {
+        "pending"
     } else {
         "disconnected"
     }
@@ -1212,7 +1292,8 @@ fn configured_row(input: &StatusInput<'_>, name: &String, cfg: &Value) -> Value 
         stored.iter().map(|a| account_row(input, &account_server(cfg, a), account_enabled(a), in_use.as_deref() == Some(clean(&a["name"]).as_str()))).collect();
     let accounts_sign_in = !accounts.is_empty() && accounts.iter().all(|a| a["authRequired"] == json!(true));
     let fail_sign_in = fail.map(|f| Failure { msg: f.msg.clone(), auth_required: f.auth_required || accounts_sign_in });
-    let status = server_status(cfg, alive.is_some(), fail_sign_in.as_ref(), pending);
+    let connecting = alive.is_none() && input.connecting.contains(name);
+    let status = server_status(cfg, alive.is_some(), fail_sign_in.as_ref(), pending, connecting);
     let auth_required = status == "sign-in required";
     let mut row = Map::new();
     row.insert("name".to_owned(), json!(name));
@@ -1344,6 +1425,55 @@ impl McpRuntime for McpGlue {
         }
     }
 
+    async fn ensure_thread_scope(&self, thread: &str) -> Result<Option<String>, String> {
+        let existing = match self.surface.thread_scope_state(thread).await? {
+            ThreadScopeState::Missing => return Err(format!("cannot reconnect MCP: thread \"{thread}\" was not found")),
+            ThreadScopeState::Closed => return Err(format!("cannot reconnect MCP: thread \"{thread}\" is closed")),
+            ThreadScopeState::Active(existing) => existing,
+        };
+        if let Some(scope) = existing.as_deref()
+            && self.scopes.is_open(scope)
+        {
+            return Ok(Some(scope.to_owned()));
+        }
+        let cwd = self.surface.current_cwd(Some(thread)).await?;
+        let cwd_text = cwd.to_string_lossy();
+        if let Some(scope) = existing.as_deref()
+            && self.scopes.start(scope, thread, &cwd_text).is_ok()
+        {
+            return Ok(Some(scope.to_owned()));
+        }
+        let fresh = uuid::Uuid::new_v4().to_string();
+        if self.scopes.start(&fresh, thread, &cwd_text).is_err() {
+            return Err(format!("cannot reconnect MCP: thread \"{thread}\" has no active MCP runtime"));
+        }
+        struct FreshScopeGuard<'a> {
+            scopes: &'a ScopeRuntime,
+            scope: Option<String>,
+        }
+        impl Drop for FreshScopeGuard<'_> {
+            fn drop(&mut self) {
+                if let Some(scope) = self.scope.take() {
+                    self.scopes.release_scope(&scope);
+                }
+            }
+        }
+        let mut guard = FreshScopeGuard { scopes: &self.scopes, scope: Some(fresh.clone()) };
+        match self.surface.adopt_thread_scope(thread, existing.as_deref(), &fresh).await {
+            Ok(Some(adopted)) if adopted == fresh => {
+                guard.scope = None;
+                Ok(Some(fresh))
+            }
+            Ok(Some(other)) if self.scopes.is_open(&other) => Ok(Some(other)),
+            Ok(_) => Err(format!("cannot reconnect MCP: thread \"{thread}\" has no open MCP scope")),
+            Err(reason) => Err(format!("cannot reconnect MCP: {reason}")),
+        }
+    }
+
+    fn is_scope_open(&self, scope: &str) -> bool {
+        self.scopes.is_open(scope)
+    }
+
     async fn catalog(&self) -> Catalog {
         self.resolve_catalog().await
     }
@@ -1352,13 +1482,17 @@ impl McpRuntime for McpGlue {
         self.status_now().await
     }
 
-    async fn server_config(&self, name: &str) -> Result<Value, String> {
+    async fn server_config(&self, name: &str) -> Result<Value, crate::mcp_error_codes::McpFailure> {
+        use crate::mcp_error_codes::{McpErrorCode, McpFailure};
         let server_name = clean(&json!(name));
         if server_name.is_empty() {
-            return Err("MCP server name is required".to_owned());
+            return Err(McpFailure::coded(McpErrorCode::NameRequired, "MCP server name is required"));
         }
         let catalog = self.resolve_catalog().await;
-        let effective = catalog.servers.get(&server_name).ok_or_else(|| format!("MCP server not configured: {server_name}"))?;
+        let effective = catalog
+            .servers
+            .get(&server_name)
+            .ok_or_else(|| McpFailure::coded(McpErrorCode::NotConfigured, format!("MCP server not configured: {server_name}")))?;
         let enabled = effective.get("enabled") != Some(&Value::Bool(false));
         let owner = if catalog.sources.get(&server_name) == Some(&json!("plugin")) {
             catalog.entries.get(&server_name).and_then(|e| e.get("owner")).filter(|o| !o.is_null()).cloned()
@@ -1371,7 +1505,7 @@ impl McpRuntime for McpGlue {
             return Ok(json!({"name": server_name, "source": "plugin", "enabled": enabled, "owner": owner, "readOnly": true, "config": config}));
         }
         let raw = self.config.agent().get("mcpServers").and_then(|s| s.get(&server_name)).filter(|r| r.is_object()).cloned();
-        let raw = raw.ok_or_else(|| format!("MCP server config is unavailable: {server_name}"))?;
+        let raw = raw.ok_or_else(|| McpFailure::plain(format!("MCP server config is unavailable: {server_name}")))?;
         Ok(json!({"name": server_name, "source": catalog.sources.get(&server_name).cloned().unwrap_or(Value::Null), "enabled": enabled, "config": raw}))
     }
 
@@ -1399,19 +1533,19 @@ impl McpRuntime for McpGlue {
         Some(OAuthState { signed_in: state["signedIn"] == json!(true), account: state["account"].as_str().unwrap_or_default().to_owned() })
     }
 
-    async fn begin_login(&self, name: &str, options: &Value) -> Result<Value, String> {
+    async fn begin_login(&self, name: &str, options: &Value) -> Result<Value, crate::mcp_error_codes::McpFailure> {
         self.logins.begin(name, options).await
     }
 
-    async fn login_status(&self, flow_id: &str, options: &Value) -> Result<Value, String> {
+    async fn login_status(&self, flow_id: &str, options: &Value) -> Result<Value, crate::mcp_error_codes::McpFailure> {
         self.logins.status(flow_id, options).await
     }
 
-    async fn cancel_login(&self, flow_id: &str) -> Result<Value, String> {
+    async fn cancel_login(&self, flow_id: &str) -> Result<Value, crate::mcp_error_codes::McpFailure> {
         self.logins.cancel(flow_id).await
     }
 
-    async fn complete_login(&self, flow_id: &str, callback_url: &str) -> Result<Value, String> {
+    async fn complete_login(&self, flow_id: &str, callback_url: &str) -> Result<Value, crate::mcp_error_codes::McpFailure> {
         self.logins.complete(flow_id, callback_url).await
     }
 
@@ -1431,7 +1565,7 @@ impl McpRuntime for McpGlue {
         self.health.forget(name);
     }
 
-    async fn probe_auth(&self, probe: &Value) -> Result<Value, String> {
+    async fn probe_auth(&self, probe: &Value) -> Result<Value, crate::mcp_error_codes::McpFailure> {
         probe_auth(probe, &self.env).await
     }
 
@@ -1468,27 +1602,34 @@ impl McpRuntime for McpGlue {
 
 /// `probeMcpServerAuth`: what authentication an HTTP/SSE server needs, decided without
 /// credentials and without a browser (one anonymous request, then OAuth discovery on a 401).
-async fn probe_auth(probe: &Value, env: &Env) -> Result<Value, String> {
+async fn probe_auth(probe: &Value, env: &Env) -> Result<Value, crate::mcp_error_codes::McpFailure> {
     probe_auth_within(probe, env, PROBE_TIMEOUT).await
 }
 
 /// One `within` deadline covers the request and the discovery after it (Node's single
 /// `AbortSignal.timeout`): a probe that ran out of time is `unreachable`, never "no OAuth sign-in".
-async fn probe_auth_within(probe: &Value, env: &Env, within: Duration) -> Result<Value, String> {
+async fn probe_auth_within(probe: &Value, env: &Env, within: Duration) -> Result<Value, crate::mcp_error_codes::McpFailure> {
     let kind = probe.get("type").and_then(Value::as_str).unwrap_or_default();
     let raw = probe.get("url").filter(|u| !u.is_null()).map(mixdog_js::value_to_string).unwrap_or_default();
-    let url = normalize_url(&expand_env(&raw, env, &mut Vec::new()), false).map_err(|e| e.to_string())?;
+    let url = normalize_url(&expand_env(&raw, env, &mut Vec::new()), false).map_err(crate::mcp_error_codes::McpFailure::from)?;
     if has_configured_auth(probe) {
         return Ok(json!({"auth": "configured"}));
     }
-    let client = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build().map_err(|e| e.without_url().to_string())?;
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|e| crate::mcp_error_codes::McpFailure::plain(e.without_url().to_string()))?;
     match mixdog_rt::time::timeout(within, probe_server(&client, kind, &url)).await {
         Ok(answer) => answer,
-        Err(_) => Ok(json!({"auth": "unreachable", "error": format!("no answer within {}ms", within.as_millis())})),
+        Err(_) => Ok(json!({
+            "auth": "unreachable",
+            "error": format!("no answer within {}ms", within.as_millis()),
+            "errorCode": crate::mcp_error_codes::McpErrorCode::ProbeTimeout.as_str(),
+        })),
     }
 }
 
-async fn probe_server(client: &reqwest::Client, kind: &str, url: &reqwest::Url) -> Result<Value, String> {
+async fn probe_server(client: &reqwest::Client, kind: &str, url: &reqwest::Url) -> Result<Value, crate::mcp_error_codes::McpFailure> {
     let request = if kind == "http" {
         client.post(url.clone()).header("Content-Type", "application/json").header("Accept", "application/json, text/event-stream").body(INITIALIZE_PROBE)
     } else {
@@ -1496,11 +1637,21 @@ async fn probe_server(client: &reqwest::Client, kind: &str, url: &reqwest::Url) 
     };
     let response = match request.send().await {
         Ok(response) => response,
-        Err(error) => return Ok(json!({"auth": "unreachable", "error": error.without_url().to_string()})),
+        Err(error) => {
+            return Ok(json!({
+                "auth": "unreachable",
+                "error": error.without_url().to_string(),
+                "errorCode": crate::mcp_error_codes::McpErrorCode::ProbeUnreachable.as_str(),
+            }));
+        }
     };
     let status = response.status().as_u16();
     if status == 404 || status >= 500 {
-        return Ok(json!({"auth": "unreachable", "error": format!("HTTP {status}")}));
+        return Ok(json!({
+            "auth": "unreachable",
+            "error": format!("HTTP {status}"),
+            "errorCode": crate::mcp_error_codes::McpErrorCode::ProbeUnreachable.as_str(),
+        }));
     }
     if status != 401 {
         return Ok(json!({"auth": "none"}));
@@ -1512,7 +1663,11 @@ async fn probe_server(client: &reqwest::Client, kind: &str, url: &reqwest::Url) 
     {
         return Ok(json!({"auth": "oauth"}));
     }
-    Ok(json!({"auth": "none", "error": "HTTP 401: the server requires authentication but offers no OAuth sign-in"}))
+    Ok(json!({
+        "auth": "none",
+        "error": "HTTP 401: the server requires authentication but offers no OAuth sign-in",
+        "errorCode": crate::mcp_error_codes::McpErrorCode::ProbeNoOAuth.as_str(),
+    }))
 }
 
 // ── ExtensionHost ─────────────────────────────────────────────────────────────────────────
@@ -1677,7 +1832,7 @@ impl GlueSecretOps {
 
 #[async_trait]
 impl SecretOps for GlueSecretOps {
-    async fn save_gmail_app_password(&self, email: &str, password: &str) -> Result<(), String> {
+    async fn save_gmail_app_password(&self, email: &str, password: &str) -> Result<(), crate::mcp_error_codes::McpFailure> {
         self.keychain.save_gmail(email, password).await
     }
 
@@ -1743,23 +1898,25 @@ mod probe_tests {
 
     #[test]
     fn a_sign_in_refuses_a_disabled_account_or_parent() {
+        use crate::mcp_error_codes::{McpErrorCode, McpFailure};
         let servers = sign_in_servers;
-        assert_eq!(disabled_for_sign_in(&servers(true), "work").as_deref(), Some("MCP server is disabled: work"));
+        assert_eq!(disabled_for_sign_in(&servers(true), "work"), Some(McpFailure::coded(McpErrorCode::Disabled, "MCP server is disabled: work")));
         assert_eq!(disabled_for_sign_in(&servers(true), "home"), None);
-        assert_eq!(disabled_for_sign_in(&servers(false), "home").as_deref(), Some("MCP server is disabled: linear"));
-        assert_eq!(disabled_for_sign_in(&servers(true), "plain").as_deref(), Some("MCP server is disabled: plain"));
+        assert_eq!(disabled_for_sign_in(&servers(false), "home"), Some(McpFailure::coded(McpErrorCode::Disabled, "MCP server is disabled: linear")));
+        assert_eq!(disabled_for_sign_in(&servers(true), "plain"), Some(McpFailure::coded(McpErrorCode::Disabled, "MCP server is disabled: plain")));
     }
 
     #[test]
     fn a_sign_in_target_is_read_again_and_refuses_an_account_switched_off_meanwhile() {
+        use crate::mcp_error_codes::{McpErrorCode, McpFailure};
         let servers = sign_in_servers;
         let (account, named) = sign_in_target(&servers(true), "home").unwrap();
         assert_eq!(account.map(|a| a.server_name).as_deref(), Some("linear"));
         assert_eq!((named["name"].as_str(), named["url"].as_str()), (Some("home"), Some("https://mcp.linear.app/mcp")));
         let mut switched_off = servers(true);
         switched_off["linear"]["accounts"][1]["enabled"] = json!(false);
-        assert_eq!(sign_in_target(&switched_off, "home").err().as_deref(), Some("MCP server is disabled: home"));
-        assert_eq!(sign_in_target(&servers(true), "gone").err().as_deref(), Some("MCP server not configured: gone"));
+        assert_eq!(sign_in_target(&switched_off, "home").err(), Some(McpFailure::coded(McpErrorCode::Disabled, "MCP server is disabled: home")));
+        assert_eq!(sign_in_target(&servers(true), "gone").err(), Some(McpFailure::coded(McpErrorCode::NotConfigured, "MCP server not configured: gone")));
     }
 
     /// The server answers the first request with a 401 and then never answers: the discovery that
@@ -1784,6 +1941,17 @@ mod probe_tests {
         });
         let probe = json!({"type": "http", "url": format!("http://127.0.0.1:{port}/mcp")});
         let answer = probe_auth_within(&probe, &Env::new(), Duration::from_millis(500)).await.unwrap();
-        assert_eq!(answer, json!({"auth": "unreachable", "error": "no answer within 500ms"}));
+        assert_eq!(answer, json!({"auth": "unreachable", "error": "no answer within 500ms", "errorCode": "MCP_PROBE_TIMEOUT"}));
+    }
+
+    #[tokio::test]
+    async fn probe_auth_emits_typed_url_validation_codes() {
+        let env = Env::new();
+        let creds = probe_auth_within(&json!({"type": "http", "url": "https://u:p@example.com/mcp"}), &env, Duration::from_millis(50)).await.unwrap_err();
+        assert_eq!(creds.code, Some(crate::mcp_error_codes::McpErrorCode::UrlCredentials));
+        let insecure = probe_auth_within(&json!({"type": "http", "url": "http://example.com/mcp"}), &env, Duration::from_millis(50)).await.unwrap_err();
+        assert_eq!(insecure.code, Some(crate::mcp_error_codes::McpErrorCode::InsecureUrl));
+        let invalid = probe_auth_within(&json!({"type": "http", "url": "not a url"}), &env, Duration::from_millis(50)).await.unwrap_err();
+        assert_eq!(invalid.code, Some(crate::mcp_error_codes::McpErrorCode::InvalidUrl));
     }
 }

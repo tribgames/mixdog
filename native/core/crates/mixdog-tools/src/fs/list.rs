@@ -1,6 +1,8 @@
 //! `list`: a directory's entries (one level, or `depth` levels), paged, optional metadata columns (T §3.2).
 
 use std::cmp::Ordering;
+use std::collections::HashSet;
+use std::path::PathBuf;
 use std::time::SystemTime;
 use std::time::UNIX_EPOCH;
 
@@ -842,11 +844,24 @@ impl FindFilter {
     }
 }
 
+fn contains_ignore_case(haystack: &str, needle_lower: &str) -> bool {
+    if needle_lower.is_empty() {
+        return true;
+    }
+    if haystack.is_ascii() && needle_lower.is_ascii() {
+        let needle = needle_lower.as_bytes();
+        return haystack.len() >= needle.len() && haystack.as_bytes().windows(needle.len()).any(|w| w.eq_ignore_ascii_case(needle));
+    }
+    haystack.to_lowercase().contains(needle_lower)
+}
+
 /// The `name` argument as rg's `--iglob` and the matcher see it (`findNameMatcher`).
 struct NameMatch {
     compiled: Option<(regex::Regex, Option<regex::Regex>)>,
     lowered: Option<String>,
     has_path: bool,
+    #[cfg(test)]
+    evals: std::sync::atomic::AtomicUsize,
 }
 
 impl NameMatch {
@@ -862,18 +877,102 @@ impl NameMatch {
                 Some((whole, rest))
             }
         };
-        Ok(Self { compiled, lowered: pattern.map(str::to_lowercase), has_path })
+        Ok(Self {
+            compiled,
+            lowered: pattern.map(str::to_lowercase),
+            has_path,
+            #[cfg(test)]
+            evals: std::sync::atomic::AtomicUsize::new(0),
+        })
     }
 
-    /// `parts` holds the path's components under the root; the name sees the last one, or the whole relative path when the
-    /// name holds a directory separator.
-    fn matches(&self, parts: &[String]) -> bool {
-        let subject = if self.has_path { parts.join("/") } else { parts.last().cloned().unwrap_or_default() };
+    fn has_pattern(&self) -> bool {
+        self.compiled.is_some() || self.lowered.is_some()
+    }
+
+    fn matches_str(&self, subject: &str) -> bool {
+        #[cfg(test)]
+        self.evals.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         match (&self.compiled, &self.lowered) {
-            (Some((whole, rest)), _) => whole.is_match(&subject) || rest.as_ref().is_some_and(|r| r.is_match(&subject)),
-            (None, Some(fragment)) => subject.to_lowercase().contains(fragment.as_str()),
+            (Some((whole, rest)), _) => whole.is_match(subject) || rest.as_ref().is_some_and(|r| r.is_match(subject)),
+            (None, Some(fragment)) => contains_ignore_case(subject, fragment.as_str()),
             (None, None) => true,
         }
+    }
+
+    /// Whether `path` under `root` survives `find`: enforces depth, name, hidden, and noise ancestor rules without
+    /// allocating a `Vec<String>` per entry or re-evaluating the matcher on unblocked ancestors.
+    fn keeps(&self, root: &std::path::Path, path: &std::path::Path, depth: Option<usize>, hidden: bool, include_noise: bool) -> bool {
+        let Ok(rel) = path.strip_prefix(root) else { return false };
+        let has_pattern = self.has_pattern();
+        if !self.has_path {
+            let mut comps = rel.components();
+            let Some(last) = comps.next_back() else { return false };
+            let last = last.as_os_str().to_string_lossy();
+            // With no name rg has no glob to whitelist the entry, so a dotted one is skipped unless `hidden`.
+            if !has_pattern && !hidden && last.starts_with('.') {
+                return false;
+            }
+            if has_pattern && !self.matches_str(&last) {
+                return false;
+            }
+            let mut seen_noise = false;
+            let mut len = 1usize;
+            for comp in comps {
+                len += 1;
+                if depth.is_some_and(|d| len > d) {
+                    return false;
+                }
+                let part = comp.as_os_str().to_string_lossy();
+                let blocked = (!include_noise && seen_noise) || (!hidden && part.starts_with('.'));
+                if blocked && !(has_pattern && self.matches_str(&part)) {
+                    return false;
+                }
+                if !include_noise && !seen_noise && is_noise(&part) {
+                    seen_noise = true;
+                }
+            }
+            return depth.is_none_or(|d| len <= d);
+        }
+        let mut count = 0usize;
+        let mut bytes = 0usize;
+        for comp in rel.components() {
+            count += 1;
+            if depth.is_some_and(|d| count > d) {
+                return false;
+            }
+            bytes += comp.as_os_str().len() + 1;
+        }
+        if count == 0 {
+            return false;
+        }
+        let mut rel_fwd = String::with_capacity(bytes.saturating_sub(1));
+        for comp in rel.components() {
+            if !rel_fwd.is_empty() {
+                rel_fwd.push('/');
+            }
+            rel_fwd.push_str(&comp.as_os_str().to_string_lossy());
+        }
+        if !self.matches_str(&rel_fwd) {
+            return false;
+        }
+        let mut seen_noise = false;
+        let mut end = 0usize;
+        for part in rel_fwd.split('/') {
+            let next_end = if end == 0 { part.len() } else { end + 1 + part.len() };
+            if next_end == rel_fwd.len() {
+                break;
+            }
+            end = next_end;
+            let blocked = (!include_noise && seen_noise) || (!hidden && part.starts_with('.'));
+            if blocked && !self.matches_str(&rel_fwd[..end]) {
+                return false;
+            }
+            if !include_noise && !seen_noise && is_noise(part) {
+                seen_noise = true;
+            }
+        }
+        true
     }
 
     /// The same rule the walk's `keep` applies to each ancestor, handed to the walk as data: a folder it fails is not entered.
@@ -891,29 +990,107 @@ impl NameMatch {
     }
 }
 
+/// Non-following stat for a walked candidate whose directory passed [`super::common::admit_dirs`]: walked regular files
+/// and directories are checked via `lstat_for_locator` (binding admission to the object read), while any entry that
+/// changed kind or was not walked as a plain file/dir runs full [`super::common::followable`] before `stat_for_locator`.
+async fn stat_find_entry(ctx: &ToolContext, roots: &[String], allowed_dirs: &HashSet<PathBuf>, entry: &DirEntry) -> Option<(Option<LocatorStat>, bool)> {
+    match entry.kind {
+        EntryKind::File => {
+            if let Some(parent) = entry.path.as_path().parent() {
+                if !allowed_dirs.contains(parent) {
+                    return None;
+                }
+                if super::path_admit::judge(roots, &entry.path.as_path().to_string_lossy(), super::path_admit::Access::Read).is_some() {
+                    return None;
+                }
+                return match mixdog_rt::time::timeout(FIND_STAT_DEADLINE, ctx.files.lstat_for_locator(ctx.io.interactive, entry.path.clone())).await {
+                    Ok(Ok(stat)) if stat.kind == EntryKind::File => Some((Some(stat), false)),
+                    Ok(Ok(stat)) => {
+                        if !super::common::followable(ctx, &entry.path).await {
+                            return None;
+                        }
+                        let target = mixdog_rt::time::timeout(FIND_STAT_DEADLINE, ctx.files.stat_for_locator(ctx.io.interactive, entry.path.clone()))
+                            .await
+                            .ok()
+                            .and_then(Result::ok);
+                        Some((target, stat.kind == EntryKind::Symlink))
+                    }
+                    Ok(Err(_)) | Err(_) => Some((None, false)),
+                };
+            }
+        }
+        EntryKind::Dir => {
+            if !allowed_dirs.contains(entry.path.as_path()) {
+                return None;
+            }
+            return match mixdog_rt::time::timeout(FIND_STAT_DEADLINE, ctx.files.lstat_for_locator(ctx.io.interactive, entry.path.clone())).await {
+                Ok(Ok(stat)) if stat.kind == EntryKind::Dir => Some((Some(stat), false)),
+                Ok(Ok(stat)) => {
+                    if !super::common::followable(ctx, &entry.path).await {
+                        return None;
+                    }
+                    let target = mixdog_rt::time::timeout(FIND_STAT_DEADLINE, ctx.files.stat_for_locator(ctx.io.interactive, entry.path.clone()))
+                        .await
+                        .ok()
+                        .and_then(Result::ok);
+                    Some((target, stat.kind == EntryKind::Symlink))
+                }
+                Ok(Err(_)) | Err(_) => Some((None, false)),
+            };
+        }
+        EntryKind::Symlink | EntryKind::Special => {}
+    }
+    if !super::common::followable(ctx, &entry.path).await {
+        return None;
+    }
+    let stat = mixdog_rt::time::timeout(FIND_STAT_DEADLINE, ctx.files.stat_for_locator(ctx.io.interactive, entry.path.clone())).await.ok().and_then(Result::ok);
+    Some((stat, entry.kind == EntryKind::Symlink))
+}
+
 /// Node `statPathsForMtime(candidates, …, 64, { deadlineMs: FIND_STAT_DEADLINE_MS })`: 64 stats at a time, each bounded by
 /// the metadata deadline; one that fails or does not answer in time is listed with `-`, or left out when a size, type or
 /// date filter needs its metadata. Returns the rows, how many had no metadata, and whether the answer is cache-safe.
 #[allow(clippy::result_large_err, reason = "preserve the canonical ToolError/FsError payload and exact filesystem-tool error contract without API boxing")]
 async fn stat_candidates(ctx: &ToolContext, entries: Vec<DirEntry>, filter: &FindFilter, cache_safe: bool) -> Result<(Vec<FoundRow>, usize, bool), ToolError> {
     use futures::StreamExt as _;
-    guarded(ctx, "list", async {
-        let mut stats = futures::stream::iter(entries.into_iter().map(|entry| async move {
-            // An entry the guard refuses to follow is left out, as one that cannot be read is.
-            if !super::common::followable(ctx, &entry.path).await {
-                return (entry, None);
+    let mut dirs: HashSet<PathBuf> = HashSet::new();
+    for entry in &entries {
+        match entry.kind {
+            EntryKind::File => {
+                if let Some(parent) = entry.path.as_path().parent()
+                    && !dirs.contains(parent)
+                {
+                    dirs.insert(parent.to_path_buf());
+                }
             }
-            let stat = mixdog_rt::time::timeout(FIND_STAT_DEADLINE, ctx.files.stat_for_locator(ctx.io.interactive, entry.path.clone())).await;
-            (entry, Some(stat.ok().and_then(Result::ok)))
+            EntryKind::Dir => {
+                let dir = entry.path.as_path();
+                if !dirs.contains(dir) {
+                    dirs.insert(dir.to_path_buf());
+                }
+            }
+            EntryKind::Symlink | EntryKind::Special => {}
+        }
+    }
+    let allowed_dirs = guarded(ctx, "list", super::common::admit_dirs(ctx, dirs.into_iter().collect())).await??;
+    let roots = super::path_admit::roots_of(ctx.cwd.as_path());
+    guarded(ctx, "list", async {
+        let mut stats = futures::stream::iter(entries.into_iter().enumerate().map(|(ordinal, entry)| {
+            let roots = &roots;
+            let allowed_dirs = &allowed_dirs;
+            async move {
+                let result = stat_find_entry(ctx, roots, allowed_dirs, &entry).await;
+                (ordinal, entry, result)
+            }
         }))
         .buffered(STATS_AHEAD);
         let mut rows = Vec::new();
         let mut unstatted = 0usize;
         let mut cache_safe = cache_safe;
-        while let Some((entry, stat)) = stats.next().await {
-            let Some(stat) = stat else { continue };
+        while let Some((ordinal, entry, result)) = stats.next().await {
+            let Some((stat, followed_link)) = result else { continue };
             // Filtering and ordering use stat, which follows even links that do not survive the final filter.
-            cache_safe &= entry.kind != EntryKind::Symlink;
+            cache_safe &= !followed_link;
             let (kind, size, mtime, known) = if let Some(s) = stat {
                 let mtime = s.modified.and_then(|m| m.duration_since(UNIX_EPOCH).ok()).map_or(0.0, |d| d.as_secs_f64() * 1000.0);
                 if !filter.admits(&s, mtime) {
@@ -927,7 +1104,7 @@ async fn stat_candidates(ctx: &ToolContext, entries: Vec<DirEntry>, filter: &Fin
                 }
                 (EntryKind::File, 0, 0.0, false)
             };
-            rows.push(FoundRow { order_path: fwd(entry.path.as_path()), ordinal: rows.len(), path: entry.path, kind, size, mtime, known });
+            rows.push(FoundRow { order_path: fwd(entry.path.as_path()), ordinal, path: entry.path, kind, size, mtime, known });
         }
         (rows, unstatted, cache_safe)
     })
@@ -1056,30 +1233,12 @@ async fn find_files(ctx: &ToolContext, args: &JsonValue) -> ToolOutcome {
         return Err(not_a_directory(&root));
     }
     let root_path = root.as_path().to_path_buf();
-    let named = |parts: &[String]| name.matches(parts);
     let descent = Descent { max_depth: depth, guard: Some(name.guard(hidden, include_noise)), ..Descent::default() };
     let walked = super::search::walk_inventory(
         ctx,
         &root,
         descent,
-        |entry| {
-            let Ok(rel) = entry.path.as_path().strip_prefix(&root_path) else { return false };
-            let parts: Vec<String> = rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
-            if parts.is_empty() || depth.is_some_and(|d| parts.len() > d) || !named(&parts) {
-                return false;
-            }
-            // With no name rg has no glob to whitelist the entry, so a dotted one is skipped unless `hidden`.
-            if name_pattern.is_none() && !hidden && parts[parts.len() - 1].starts_with('.') {
-                return false;
-            }
-            // rg descends a directory its `--iglob` matches; one it does not match is skipped under a
-            // noise directory (`!**/<noise>/**`) and, without `hidden`, when it is a dotted name.
-            (1..parts.len()).all(|level| {
-                let ancestor = &parts[..level];
-                (name_pattern.is_some() && named(ancestor))
-                    || !((!include_noise && parts[..level - 1].iter().any(|p| is_noise(p.as_str()))) || (!hidden && ancestor[level - 1].starts_with('.')))
-            })
-        },
+        |entry| name.keeps(&root_path, entry.path.as_path(), depth, hidden, include_noise),
         FIND_ABSOLUTE_CAP,
     )
     .await?;
@@ -1243,18 +1402,17 @@ mod list_audit_tests {
     use mixdog_workspace::localfs::LocalFileService;
     use serde_json::json;
 
-    use super::super::tests::{context_seeded, small_dir, text_of};
+    use super::super::tests::{context_seeded, context_seeded_local, small_dir, text_of};
     use super::{ListTool, iso_utc};
 
     #[tokio::test]
     async fn list_lists_real_bracketed_directory_instead_of_glob_search() {
         let (_dir, root) = small_dir();
-        let ctx = context_seeded(
+        let ctx = context_seeded_local(
             &root,
             Arc::new(LocalFileService::new()),
             vec![("[id]/a.ts".to_owned(), b"export {};\n".to_vec()), ("{slug}/b.ts".to_owned(), b"export {};\n".to_vec())],
-        )
-        .await;
+        );
         let list = ListTool::new();
         let (is_error, bracketed) = text_of(list.call(&ctx, json!({ "path": "[id]" })).await);
         assert!(!is_error, "{bracketed}");
@@ -1269,7 +1427,7 @@ mod list_audit_tests {
     async fn list_pages_at_hundred_entries_by_default_and_supports_unlimited_limit_zero() {
         let (_dir, root) = small_dir();
         let seeds: Vec<(String, Vec<u8>)> = (0..300).map(|i| (format!("f{i:03}.txt"), b"x\n".to_vec())).collect();
-        let ctx = context_seeded(&root, Arc::new(LocalFileService::new()), seeds).await;
+        let ctx = context_seeded_local(&root, Arc::new(LocalFileService::new()), seeds);
         let (is_error, paged) = text_of(ListTool::new().call(&ctx, json!({})).await);
         assert!(!is_error, "{paged}");
         let paged_lines: Vec<&str> = paged.lines().collect();
@@ -1288,12 +1446,11 @@ mod list_audit_tests {
         let list = ListTool::new();
         assert_eq!(list.spec().input_schema["properties"]["include_noise"]["type"], json!("boolean"));
         let (_dir, root) = small_dir();
-        let ctx = context_seeded(
+        let ctx = context_seeded_local(
             &root,
             Arc::new(LocalFileService::new()),
             vec![("node_modules/pkg/index.js".to_owned(), b"1\n".to_vec()), ("keep.txt".to_owned(), b"2\n".to_vec())],
-        )
-        .await;
+        );
         let (is_error, shown) = text_of(list.call(&ctx, json!({ "include_noise": true })).await);
         assert!(!is_error, "{shown}");
         assert!(shown.lines().any(|l| l == "node_modules\tdir"), "{shown}");
@@ -1304,7 +1461,7 @@ mod list_audit_tests {
     async fn list_meta_on_hundred_rows_matches_per_row_stat() {
         let (_dir, root) = small_dir();
         let seeds: Vec<(String, Vec<u8>)> = (0..100).map(|i| (format!("r{i:02}.txt"), format!("row {i}\n").repeat((i % 4) + 1).into_bytes())).collect();
-        let ctx = context_seeded(&root, Arc::new(LocalFileService::new()), seeds).await;
+        let ctx = context_seeded_local(&root, Arc::new(LocalFileService::new()), seeds);
         let (is_error, text) = text_of(ListTool::new().call(&ctx, json!({ "meta": true })).await);
         assert!(!is_error, "{text}");
         let rows: Vec<&str> = text.lines().collect();
@@ -1332,7 +1489,7 @@ mod list_audit_tests {
     #[tokio::test]
     async fn list_of_single_file_uses_project_relative_path() {
         let (_dir, root) = small_dir();
-        let ctx = context_seeded(&root, Arc::new(LocalFileService::new()), vec![("sub/file.txt".to_owned(), b"ok\n".to_vec())]).await;
+        let ctx = context_seeded_local(&root, Arc::new(LocalFileService::new()), vec![("sub/file.txt".to_owned(), b"ok\n".to_vec())]);
         let (is_error, text) = text_of(ListTool::new().call(&ctx, json!({ "path": "sub/file.txt" })).await);
         assert!(!is_error, "{text}");
         assert_eq!(text, "sub/file.txt\tfile");
@@ -1342,16 +1499,314 @@ mod list_audit_tests {
     async fn list_deep_noise_filter_counts_noise_and_ignores_case_on_windows() {
         let (_dir, root) = small_dir();
         let noise_dir = if cfg!(windows) { "sub/NODE_MODULES/a.js" } else { "sub/node_modules/a.js" };
-        let ctx = context_seeded(
+        let ctx = context_seeded_local(
             &root,
             Arc::new(LocalFileService::new()),
             vec![(noise_dir.to_owned(), b"x\n".to_vec()), ("sub/keep.txt".to_owned(), b"y\n".to_vec())],
-        )
-        .await;
+        );
         let (is_error, text) = text_of(ListTool::new().call(&ctx, json!({ "path": ".", "depth": 2 })).await);
         assert!(!is_error, "{text}");
         assert!(text.lines().any(|l| l == "sub/keep.txt\tfile"), "{text}");
         assert!(!text.to_lowercase().contains("node_modules"), "{text}");
         assert!(text.contains("1 noise entries excluded (include_noise:true to show)"), "{text}");
+    }
+
+    use std::collections::VecDeque;
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
+
+    use async_trait::async_trait;
+    use mixdog_core_api::domain::common::{AbsPath, EventSource};
+    use mixdog_core_api::domain::fs::{
+        DirEntry, EntryKind, FileBytes, FileService, FileStat, FsError, FsErrorKind, LocatorStat, ReadRange, SearchMatch, SearchRequest, WalkRequest,
+        WriteRequest,
+    };
+    use mixdog_rt::{DurabilityIo, InteractiveIo, MaintenanceIo};
+
+    #[derive(Default)]
+    struct ListSpyState {
+        stat_for_locator: AtomicUsize,
+        lstat_for_locator: AtomicUsize,
+        list_dir: AtomicUsize,
+        walk: AtomicUsize,
+        stat_locator_paths: Mutex<Vec<AbsPath>>,
+        lstat_locator_paths: Mutex<Vec<AbsPath>>,
+        synthetic_walk: Mutex<Option<Vec<Result<DirEntry, FsError>>>>,
+        symlink_override: Mutex<Vec<AbsPath>>,
+    }
+
+    struct VecSource {
+        items: VecDeque<Result<DirEntry, FsError>>,
+    }
+
+    #[async_trait]
+    impl EventSource<Result<DirEntry, FsError>> for VecSource {
+        async fn next(&mut self) -> Option<Result<DirEntry, FsError>> {
+            self.items.pop_front()
+        }
+
+        async fn close(&mut self) {}
+    }
+
+    struct ListSpyFileService {
+        inner: Arc<dyn FileService>,
+        state: Arc<ListSpyState>,
+    }
+
+    #[async_trait]
+    impl FileService for ListSpyFileService {
+        async fn stat(&self, lane: InteractiveIo, path: AbsPath) -> Result<FileStat, FsError> {
+            self.inner.stat(lane, path).await
+        }
+
+        async fn stat_for_locator(&self, lane: InteractiveIo, path: AbsPath) -> Result<LocatorStat, FsError> {
+            self.state.stat_for_locator.fetch_add(1, AtomicOrdering::Relaxed);
+            self.state.stat_locator_paths.lock().unwrap().push(path.clone());
+            self.inner.stat_for_locator(lane, path).await
+        }
+
+        async fn lstat_for_locator(&self, lane: InteractiveIo, path: AbsPath) -> Result<LocatorStat, FsError> {
+            self.state.lstat_for_locator.fetch_add(1, AtomicOrdering::Relaxed);
+            self.state.lstat_locator_paths.lock().unwrap().push(path.clone());
+            let mut stat = self.inner.lstat_for_locator(lane, path.clone()).await?;
+            if self.state.symlink_override.lock().unwrap().contains(&path) {
+                stat.kind = EntryKind::Symlink;
+            }
+            Ok(stat)
+        }
+
+        async fn read(&self, lane: InteractiveIo, path: AbsPath, range: ReadRange) -> Result<FileBytes, FsError> {
+            self.inner.read(lane, path, range).await
+        }
+
+        async fn list_dir(&self, lane: InteractiveIo, path: AbsPath) -> Result<Vec<DirEntry>, FsError> {
+            self.state.list_dir.fetch_add(1, AtomicOrdering::Relaxed);
+            self.inner.list_dir(lane, path).await
+        }
+
+        async fn write(&self, lane: DurabilityIo, request: WriteRequest) -> Result<FileStat, FsError> {
+            self.inner.write(lane, request).await
+        }
+
+        async fn write_batch(&self, lane: DurabilityIo, requests: Vec<WriteRequest>) -> Result<Vec<FileStat>, FsError> {
+            self.inner.write_batch(lane, requests).await
+        }
+
+        async fn create_dir(&self, lane: DurabilityIo, path: AbsPath, recursive: bool) -> Result<(), FsError> {
+            self.inner.create_dir(lane, path, recursive).await
+        }
+
+        async fn rename(&self, lane: DurabilityIo, from: AbsPath, to: AbsPath, overwrite: bool) -> Result<(), FsError> {
+            self.inner.rename(lane, from, to, overwrite).await
+        }
+
+        async fn copy(&self, lane: DurabilityIo, from: AbsPath, to: AbsPath, overwrite: bool) -> Result<(), FsError> {
+            self.inner.copy(lane, from, to, overwrite).await
+        }
+
+        async fn remove(&self, lane: DurabilityIo, path: AbsPath, recursive: bool) -> Result<(), FsError> {
+            self.inner.remove(lane, path, recursive).await
+        }
+
+        fn walk(&self, lane: MaintenanceIo, request: WalkRequest) -> Box<dyn EventSource<Result<DirEntry, FsError>>> {
+            self.state.walk.fetch_add(1, AtomicOrdering::Relaxed);
+            if let Some(items) = self.state.synthetic_walk.lock().unwrap().take() {
+                return Box::new(VecSource { items: items.into() });
+            }
+            self.inner.walk(lane, request)
+        }
+
+        fn search_text(&self, lane: MaintenanceIo, request: SearchRequest) -> Box<dyn EventSource<Result<SearchMatch, FsError>>> {
+            self.inner.search_text(lane, request)
+        }
+
+        fn search_summary(&self, lane: MaintenanceIo, request: SearchRequest) -> Box<dyn EventSource<Result<SearchMatch, FsError>>> {
+            self.inner.search_summary(lane, request)
+        }
+    }
+
+    #[tokio::test]
+    async fn find_uses_batched_dir_admit_and_lstat_for_walked_regular_entries() {
+        let (_dir, root) = small_dir();
+        let dirs = 20usize;
+        let per_dir = 100usize;
+        for d in 0..dirs {
+            let sub = root.as_path().join(format!("d{d:02}"));
+            std::fs::create_dir_all(&sub).unwrap();
+            for f in 0..per_dir {
+                std::fs::write(sub.join(format!("f{f:03}.txt")), b"payload\n").unwrap();
+            }
+        }
+        let state = Arc::new(ListSpyState::default());
+        let service = Arc::new(ListSpyFileService { inner: Arc::new(LocalFileService::new()), state: state.clone() });
+        let ctx = context_seeded(&root, service, Vec::new()).await;
+
+        let (is_error, text) = text_of(ListTool::new().call(&ctx, json!({ "mode": "find", "path": ".", "name": "*.txt" })).await);
+        let stat_calls = state.stat_for_locator.load(AtomicOrdering::Relaxed);
+        let lstat_calls = state.lstat_for_locator.load(AtomicOrdering::Relaxed);
+        assert!(!is_error, "{text}");
+        assert!(text.contains("[entries 1-100 of 2000; offset:100 for more]"), "{text}");
+        // Only the root directory probe should use following stat_for_locator; regular files use non-following lstat.
+        assert_eq!(stat_calls, 1, "walked regular files must not reach following stat_for_locator (got {stat_calls})");
+        assert_eq!(lstat_calls, dirs * per_dir, "walked regular files must be stamped via lstat_for_locator (got {lstat_calls})");
+
+        // Glob-shaped `path` (which routes to find_files) and directory entries also avoid following stat_for_locator.
+        state.stat_for_locator.store(0, AtomicOrdering::Relaxed);
+        state.lstat_for_locator.store(0, AtomicOrdering::Relaxed);
+        let (is_error, glob_text) = text_of(ListTool::new().call(&ctx, json!({ "path": "**/*.txt" })).await);
+        assert!(!is_error, "{glob_text}");
+        assert!(glob_text.contains("[entries 1-100 of 2000; offset:100 for more]"), "{glob_text}");
+        // 1 failed stat_for_locator on the glob string `**/*.txt` (to check if it's a literal dir) + 1 on root `.`.
+        assert_eq!(state.stat_for_locator.load(AtomicOrdering::Relaxed), 2);
+        assert_eq!(state.lstat_for_locator.load(AtomicOrdering::Relaxed), dirs * per_dir);
+
+        state.stat_for_locator.store(0, AtomicOrdering::Relaxed);
+        state.lstat_for_locator.store(0, AtomicOrdering::Relaxed);
+        let (is_error, all_text) = text_of(ListTool::new().call(&ctx, json!({ "mode": "find", "path": ".", "name": "*" })).await);
+        assert!(!is_error, "{all_text}");
+        assert_eq!(state.stat_for_locator.load(AtomicOrdering::Relaxed), 1, "walked directories must also use lstat");
+        assert_eq!(state.lstat_for_locator.load(AtomicOrdering::Relaxed), dirs + dirs * per_dir);
+    }
+
+    #[test]
+    fn find_keep_avoids_redundant_ancestor_matching_on_unblocked_paths() {
+        let root = std::path::PathBuf::from(if cfg!(windows) { r"C:\work\repo" } else { "/work/repo" });
+        let name = super::NameMatch::new(Some("*.txt")).unwrap();
+        let paths: Vec<std::path::PathBuf> =
+            (0..20_000).map(|i| root.join("src").join("pkg").join("mod_a").join("sub").join(format!("file_{i:05}.txt"))).collect();
+        let mut kept = 0usize;
+        for path in &paths {
+            if name.keeps(&root, path, None, false, false) {
+                kept += 1;
+            }
+        }
+        let evals = name.evals.load(AtomicOrdering::Relaxed);
+        assert_eq!(kept, paths.len());
+        assert_eq!(evals, paths.len(), "unblocked ancestors must not re-evaluate NameMatch (got {evals} for {} entries)", paths.len());
+
+        // Path-qualified pattern also skips unblocked ancestors while enforcing noise/hidden whitelist rules.
+        let path_name = super::NameMatch::new(Some("node_modules/pkg/*.js")).unwrap();
+        assert!(!path_name.keeps(&root, &root.join("node_modules/pkg/a.js"), None, false, false));
+        assert!(path_name.keeps(&root, &root.join("node_modules/pkg/a.js"), None, false, true));
+        let whitelisted = super::NameMatch::new(Some("**/pkg*")).unwrap();
+        assert!(whitelisted.keeps(&root, &root.join("node_modules/pkg/pkg.js"), None, false, false));
+        assert!(!whitelisted.keeps(&root, &root.join("node_modules/other/pkg.js"), None, false, false));
+        let none_name = super::NameMatch::new(None).unwrap();
+        assert!(none_name.keeps(&root, &root.join("node_modules/direct"), None, false, false));
+        assert!(!none_name.keeps(&root, &root.join("node_modules/direct/nested.js"), None, false, false));
+        assert!(!none_name.keeps(&root, &root.join(".hidden"), None, false, false));
+        assert!(none_name.keeps(&root, &root.join(".hidden"), None, true, false));
+    }
+
+    #[tokio::test]
+    async fn find_refuses_unsafe_paths_and_rechecks_swapped_regular_file() {
+        let (_dir, root) = small_dir();
+        let sub = root.as_path().join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::write(sub.join("good.txt"), b"ok\n").unwrap();
+        std::fs::write(sub.join("swapped.txt"), b"orig\n").unwrap();
+
+        let good = root.join("sub/good.txt");
+        let swapped = root.join("sub/swapped.txt");
+        let mut synthetic = vec![Ok(DirEntry { path: good.clone(), kind: EntryKind::File }), Ok(DirEntry { path: swapped.clone(), kind: EntryKind::File })];
+        let refused_entries: Vec<AbsPath> = if cfg!(windows) {
+            vec![root.join("sub/CON"), root.join("sub/good.txt:hidden"), AbsPath::new(r"\\host\share\secret.txt").unwrap()]
+        } else {
+            vec![AbsPath::new("/dev/zero").unwrap()]
+        };
+        for bad in &refused_entries {
+            synthetic.push(Ok(DirEntry { path: bad.clone(), kind: EntryKind::File }));
+        }
+
+        let state = Arc::new(ListSpyState::default());
+        *state.synthetic_walk.lock().unwrap() = Some(synthetic);
+        // Simulate `swapped.txt` having been replaced by a symlink between walk and stat.
+        state.symlink_override.lock().unwrap().push(swapped.clone());
+        let service = Arc::new(ListSpyFileService { inner: Arc::new(LocalFileService::new()), state: state.clone() });
+        let ctx = context_seeded(&root, service, Vec::new()).await;
+
+        let out = ListTool::new().call(&ctx, json!({ "mode": "find", "path": ".", "name": "*" })).await.unwrap();
+        // Swapped entry fell back to following stat, so cacheSafe must be false.
+        assert_eq!(out.meta.as_ref().unwrap()["cacheSafe"], json!(false));
+        let (_, text) = text_of(Ok(out));
+        assert!(text.contains("sub/good.txt\t"), "{text}");
+        assert!(text.contains("sub/swapped.txt\t"), "{text}");
+        let lstats = state.lstat_locator_paths.lock().unwrap();
+        let stats = state.stat_locator_paths.lock().unwrap();
+        for bad in &refused_entries {
+            assert!(!lstats.contains(bad), "refused path {bad:?} must never reach lstat_for_locator");
+            assert!(!stats.contains(bad), "refused path {bad:?} must never reach stat_for_locator");
+        }
+        assert!(lstats.contains(&good) && !stats.contains(&good), "plain file must use lstat only");
+        assert!(lstats.contains(&swapped) && stats.contains(&swapped), "swapped symlink must fall back to followable + stat_for_locator");
+
+        // Exercise stat_candidates directly with UNC / device paths that would otherwise be filtered by strip_prefix.
+        drop(lstats);
+        drop(stats);
+        state.lstat_locator_paths.lock().unwrap().clear();
+        state.stat_locator_paths.lock().unwrap().clear();
+        let direct_bad: Vec<DirEntry> = refused_entries
+            .iter()
+            .map(|p| DirEntry { path: p.clone(), kind: EntryKind::File })
+            .chain(std::iter::once(DirEntry { path: good.clone(), kind: EntryKind::File }))
+            .collect();
+        let filter = super::FindFilter::parse(&json!({})).unwrap();
+        let (rows, unstatted, cache_safe) = super::stat_candidates(&ctx, direct_bad, &filter, true).await.unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].path, good);
+        assert_eq!(unstatted, 0);
+        assert!(cache_safe);
+        let lstats = state.lstat_locator_paths.lock().unwrap();
+        let stats = state.stat_locator_paths.lock().unwrap();
+        for bad in &refused_entries {
+            assert!(!lstats.contains(bad), "direct refused path {bad:?} must never reach lstat_for_locator");
+            assert!(!stats.contains(bad), "direct refused path {bad:?} must never reach stat_for_locator");
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn find_refuses_walked_file_replaced_by_symlink_to_refused_share() {
+        let (_dir, root) = small_dir();
+        let sub = root.as_path().join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::write(sub.join("good.txt"), b"ok\n").unwrap();
+        let victim = root.join("sub/victim.txt");
+        std::fs::write(victim.as_path(), b"orig\n").unwrap();
+
+        let state = Arc::new(ListSpyState::default());
+        // Replace victim with a symlink to a refused UNC share before stat_candidates runs.
+        let victim_path = victim.as_path().to_path_buf();
+        let entries =
+            vec![Ok(DirEntry { path: root.join("sub/good.txt"), kind: EntryKind::File }), Ok(DirEntry { path: victim.clone(), kind: EntryKind::File })];
+        std::fs::remove_file(&victim_path).unwrap();
+        mixdog_testkit::symlink_file("//host/share/secret.txt", &victim_path);
+        *state.synthetic_walk.lock().unwrap() = Some(entries);
+        let service = Arc::new(ListSpyFileService { inner: Arc::new(LocalFileService::new()), state: state.clone() });
+        let ctx = context_seeded(&root, service, Vec::new()).await;
+
+        let (is_error, text) = text_of(ListTool::new().call(&ctx, json!({ "mode": "find", "path": ".", "name": "*.txt" })).await);
+        assert!(!is_error, "{text}");
+        assert!(text.contains("sub/good.txt\t"), "{text}");
+        assert!(!text.contains("victim.txt"), "{text}");
+        assert!(!state.stat_locator_paths.lock().unwrap().contains(&victim), "swapped link to refused share must never reach stat_for_locator");
+    }
+
+    #[tokio::test]
+    async fn deep_list_falls_back_when_native_walk_yields_no_entries_on_error() {
+        let (_dir, root) = small_dir();
+        std::fs::create_dir_all(root.as_path().join("sub")).unwrap();
+        std::fs::write(root.as_path().join("sub/a.txt"), b"ok\n").unwrap();
+
+        let state = Arc::new(ListSpyState::default());
+        *state.synthetic_walk.lock().unwrap() = Some(vec![Err(FsError::new(FsErrorKind::PermissionDenied, Some(root.clone())))]);
+        let service = Arc::new(ListSpyFileService { inner: Arc::new(LocalFileService::new()), state: state.clone() });
+        let ctx = context_seeded(&root, service, Vec::new()).await;
+
+        let (is_error, text) = text_of(ListTool::new().call(&ctx, json!({ "path": ".", "depth": 2 })).await);
+        assert!(!is_error, "{text}");
+        assert!(text.contains("sub/a.txt\tfile"), "{text}");
+        assert_eq!(state.walk.load(AtomicOrdering::Relaxed), 1);
+        assert!(state.list_dir.load(AtomicOrdering::Relaxed) >= 2, "incomplete native walk must fall back to collect_rows");
     }
 }

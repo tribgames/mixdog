@@ -771,6 +771,14 @@ impl Steps for ManagedVoiceInstaller {
             return Err(format!("[voice-runtime] expected executable {executable} not present after extract"));
         }
         self.extras(progress.clone(), variant.get("extras"), staging).await?;
+        let manifest_bytes = serde_json::json!({
+            "version": text(&self.parts.manifest, "version"),
+            "backend": id,
+            "executable": executable,
+        })
+        .to_string();
+        let manifest_path = staging.join(super::runtime::INSTALLED_MANIFEST_FILE);
+        fs(self.parts.durability, move || std::fs::write(&manifest_path, manifest_bytes)).await?.map_err(|e| e.to_string())?;
         let (active_dir, root_owned) = (root.join(active_name), root.to_owned());
         self.publish(staging.to_owned(), active_dir, root_owned, active_name.to_owned()).await?;
         mixdog_rt::node_stderr!("[voice-runtime] whisper-{} variant={id} ready at {}", text(&self.parts.manifest, "version"), root.join(active_name).display());

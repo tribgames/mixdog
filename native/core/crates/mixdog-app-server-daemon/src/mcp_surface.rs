@@ -586,6 +586,21 @@ impl McpSurface for DaemonMcpSurface {
             .filter(|scope| !scope.is_empty()))
     }
 
+    async fn thread_scope_state(&self, thread: &str) -> Result<mixdog_mcp::mcp_glue::ThreadScopeState, String> {
+        let Some(header) = self.headers.header(&thread.into()).await.map_err(|error| error.to_string())? else {
+            return Ok(mixdog_mcp::mcp_glue::ThreadScopeState::Missing);
+        };
+        if header.get("closed") == Some(&Value::Bool(true)) || header.get("status").and_then(Value::as_str) == Some("closed") {
+            return Ok(mixdog_mcp::mcp_glue::ThreadScopeState::Closed);
+        }
+        let scope = header.get("mcpScopeId").and_then(Value::as_str).map(|scope| mixdog_js::js_trim(scope).to_owned()).filter(|scope| !scope.is_empty());
+        Ok(mixdog_mcp::mcp_glue::ThreadScopeState::Active(scope))
+    }
+
+    async fn adopt_thread_scope(&self, thread: &str, expected: Option<&str>, scope: &str) -> Result<Option<String>, String> {
+        self.headers.adopt_mcp_scope(&thread.into(), expected, scope).await.map_err(|error| error.to_string())
+    }
+
     /// `invalidatePreSessionToolSurface()`: the core builds a session's tool surface from its
     /// sources on every call and keeps no copy before the session exists, so there is nothing to
     /// drop (the same ruling as `DaemonFeatureEffects::invalidate_pre_session_tool_surface`); the

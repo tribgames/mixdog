@@ -5063,6 +5063,12 @@
         "cwd": {
           "type": "string"
         },
+        "expectedHead": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "message": {
           "type": [
             "string",
@@ -5071,6 +5077,15 @@
         },
         "opId": {
           "type": "string"
+        },
+        "paths": {
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
         }
       },
       "required": [
@@ -5887,6 +5902,12 @@
       "properties": {
         "cwd": {
           "type": "string"
+        },
+        "expectedHead": {
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "opId": {
           "type": "string"
@@ -7835,6 +7856,14 @@
         }
       ]
     },
+    "LocalInstallKind": {
+      "enum": [
+        "pinned_install",
+        "pin_migration",
+        "user_update"
+      ],
+      "type": "string"
+    },
     "LocalInstallPhase": {
       "enum": [
         "runtime",
@@ -7864,6 +7893,16 @@
           "type": [
             "string",
             "null"
+          ]
+        },
+        "kind": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/LocalInstallKind"
+            },
+            {
+              "type": "null"
+            }
           ]
         },
         "modelId": {
@@ -8158,6 +8197,18 @@
       ],
       "type": "object"
     },
+    "LocalProviderCheckLocalProviderRuntimeUpdateParams": {
+      "description": "Params of `localProvider/checkLocalProviderRuntimeUpdate`.",
+      "properties": {
+        "threadId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
     "LocalProviderDeleteLocalProviderModelParams": {
       "description": "Params of `localProvider/deleteLocalProviderModel`.",
       "properties": {
@@ -8260,6 +8311,24 @@
       },
       "required": [
         "modelId",
+        "opId"
+      ],
+      "type": "object"
+    },
+    "LocalProviderInstallLocalProviderRuntimeUpdateParams": {
+      "description": "Params of `localProvider/installLocalProviderRuntimeUpdate`.",
+      "properties": {
+        "opId": {
+          "type": "string"
+        },
+        "threadId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
         "opId"
       ],
       "type": "object"
@@ -8437,6 +8506,24 @@
       ],
       "type": "object"
     },
+    "LocalProviderRevertLocalProviderRuntimeParams": {
+      "description": "Params of `localProvider/revertLocalProviderRuntime`.",
+      "properties": {
+        "opId": {
+          "type": "string"
+        },
+        "threadId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "opId"
+      ],
+      "type": "object"
+    },
     "LocalProviderSearchLocalProviderModelsParams": {
       "description": "Params of `localProvider/searchLocalProviderModels`.",
       "properties": {
@@ -8566,9 +8653,21 @@
     },
     "LocalRuntime": {
       "properties": {
+        "appliedPin": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "backend": {
           "description": "Empty on an unsupported platform.",
           "type": "string"
+        },
+        "canRevert": {
+          "type": [
+            "boolean",
+            "null"
+          ]
         },
         "downloadBytes": {
           "format": "uint64",
@@ -8581,8 +8680,36 @@
         "license": {
           "type": "string"
         },
+        "pinnedVersion": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "previousVersion": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "release": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "source": {
           "type": "string"
+        },
+        "update": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/LocalRuntimeUpdate"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "version": {
           "type": "string"
@@ -8597,6 +8724,127 @@
         "version"
       ],
       "type": "object"
+    },
+    "LocalRuntimeUpdate": {
+      "properties": {
+        "available": {
+          "type": "boolean"
+        },
+        "checkedAt": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "downloadBytes": {
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "lastError": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/LocalRuntimeUpdateError"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "latestRelease": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "latestVersion": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reusedAssets": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "state": {
+          "$ref": "#/definitions/LocalRuntimeUpdateState"
+        },
+        "totalBytes": {
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "available",
+        "reusedAssets",
+        "state"
+      ],
+      "type": "object"
+    },
+    "LocalRuntimeUpdateError": {
+      "properties": {
+        "code": {
+          "$ref": "#/definitions/LocalRuntimeUpdateErrorCode"
+        },
+        "detail": {
+          "type": "string"
+        },
+        "operation": {
+          "$ref": "#/definitions/LocalRuntimeUpdateOperation"
+        }
+      },
+      "required": [
+        "code",
+        "detail",
+        "operation"
+      ],
+      "type": "object"
+    },
+    "LocalRuntimeUpdateErrorCode": {
+      "description": "Closed set of Local Provider runtime update/revert error codes.",
+      "enum": [
+        "no_asset_for_platform",
+        "hash_mismatch",
+        "extract_failed",
+        "smoke_check_failed",
+        "download_failed",
+        "busy",
+        "nothing_to_revert"
+      ],
+      "type": "string"
+    },
+    "LocalRuntimeUpdateOperation": {
+      "description": "Closed set of runtime update lifecycle operations that can settle `LocalRuntimeUpdateError`.",
+      "enum": [
+        "check",
+        "install",
+        "update",
+        "pin_migration",
+        "revert"
+      ],
+      "type": "string"
+    },
+    "LocalRuntimeUpdateState": {
+      "enum": [
+        "idle",
+        "checking",
+        "available",
+        "up_to_date",
+        "updating",
+        "failed"
+      ],
+      "type": "string"
     },
     "LocalServerExit": {
       "description": "How the last server process ended.",
@@ -10381,6 +10629,57 @@
     },
     "PcAccessReadinessParams": {
       "description": "Params of `pcAccess/readiness`: none.",
+      "type": "object"
+    },
+    "PendingUndoPhase": {
+      "enum": [
+        "stopping",
+        "prepared",
+        "installing",
+        "abandoning",
+        "needsAttention"
+      ],
+      "type": "string"
+    },
+    "PendingUndoState": {
+      "description": "Pending or recently settled undo state carried on `thread/snapshot` and `thread/pendingUndo/updated`.",
+      "properties": {
+        "mode": {
+          "$ref": "#/definitions/UndoMode"
+        },
+        "opId": {
+          "type": "string"
+        },
+        "phase": {
+          "$ref": "#/definitions/PendingUndoPhase"
+        },
+        "position": {
+          "type": "string"
+        },
+        "receipt": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ThreadUndoResponse"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "startedAt": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "mode",
+        "opId",
+        "phase",
+        "position"
+      ],
       "type": "object"
     },
     "PetHereAnchor": {
@@ -13777,6 +14076,16 @@
         "message": {
           "type": "string"
         },
+        "notice": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ProxyNoticePayload"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "warn": {
           "type": "boolean"
         }
@@ -13784,6 +14093,30 @@
       "required": [
         "message",
         "warn"
+      ],
+      "type": "object"
+    },
+    "ProxyNoticePayload": {
+      "description": "Structured localization payload carried on a display-only notice (`NoticePayload`).",
+      "properties": {
+        "code": {
+          "type": "string"
+        },
+        "detail": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "params": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object"
+        }
+      },
+      "required": [
+        "code"
       ],
       "type": "object"
     },
@@ -13824,6 +14157,15 @@
           "format": "uint32",
           "minimum": 0.0,
           "type": "integer"
+        },
+        "maxOutputTokensAtMost": {
+          "description": "A bound that only narrows the limit the PC would send; a peer that predates it sends none.",
+          "format": "uint32",
+          "minimum": 0.0,
+          "type": [
+            "integer",
+            "null"
+          ]
         },
         "maxOutputTokensOverride": {
           "format": "uint32",
@@ -18710,6 +19052,88 @@
       ],
       "type": "object"
     },
+    "ThreadBackgroundTerminalOutputParams": {
+      "properties": {
+        "offset": {
+          "description": "Byte offset in the monotonic viewer output stream (`0` or absent for a full folded snapshot, otherwise the previous reply's `nextOffset`).",
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "taskId": {
+          "type": "string"
+        },
+        "threadId": {
+          "type": "string"
+        },
+        "waitMs": {
+          "format": "uint32",
+          "minimum": 0.0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "taskId",
+        "threadId"
+      ],
+      "type": "object"
+    },
+    "ThreadBackgroundTerminalOutputResponse": {
+      "description": "One slice of a background shell job's visible combined output (`thread/backgroundTerminals/output`). `offset` and `nextOffset` share one monotonic coordinate space: UTF-8 byte positions in the job's visible output stream (from `0` at stream start to `nextOffset` at the end of `text`). Incremental replies (`truncated: false` with `offset > 0`) return the delta `[offset, nextOffset)`. Snapshot replies (`offset == 0` requested, or `truncated: true` when the reader fell behind, crossed a post-finish line rewrite, or resumed against a post-restart recovered log) return the folded view spanning `[offset, nextOffset)` so the caller replaces its buffer and continues from `nextOffset`.",
+      "properties": {
+        "exitCode": {
+          "format": "int32",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "found": {
+          "type": "boolean"
+        },
+        "nextOffset": {
+          "description": "End byte position of `text` in the monotonic viewer output stream; pass as the next request's `offset`.",
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "offset": {
+          "description": "Start byte position of `text` in the monotonic viewer output stream (same coordinate space as `nextOffset`).",
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "running": {
+          "type": "boolean"
+        },
+        "status": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        },
+        "truncated": {
+          "description": "`true` when earlier head output was omitted or the caller's requested `offset` no longer applies (reset the viewer buffer and replace it with `text`).",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "found",
+        "nextOffset",
+        "offset",
+        "running",
+        "status",
+        "text",
+        "truncated"
+      ],
+      "type": "object"
+    },
     "ThreadBackgroundTerminalParams": {
       "properties": {
         "opId": {
@@ -19382,6 +19806,16 @@
         {
           "description": "The end of a turn (Node's `turndone` row). `cancelled` is the interrupted end: the cancel line Node renders, with `elapsedMs` 0 when restored from the cancel text.",
           "properties": {
+            "changes": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/TurnEndChanges"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
             "checkpointId": {
               "type": [
                 "string",
@@ -19944,6 +20378,18 @@
     "ThreadPushNoticeParams": {
       "description": "Params of `thread/pushNotice`.",
       "properties": {
+        "code": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "detail": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "level": {
           "type": [
             "string",
@@ -19952,6 +20398,15 @@
         },
         "opId": {
           "type": "string"
+        },
+        "params": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": [
+            "object",
+            "null"
+          ]
         },
         "text": {
           "type": "string"
@@ -21092,6 +21547,17 @@
           ]
         },
         "goal": true,
+        "pendingUndo": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/PendingUndoState"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "In-flight or settled undo operation state and receipt (`thread/pendingUndo/updated`)."
+        },
         "promptHistoryList": {
           "description": "The composer's Up-arrow recall (today's `promptHistoryList`, Node's merged list): the thread's user prompts over the whole transcript plus the per-folder saved prompt history of its cwd, newest first, trimmed, at most `PROMPT_HISTORY_LIMIT` (50), one entry per whitespace-collapsed text.",
           "items": {
@@ -21195,6 +21661,13 @@
           ]
         },
         "todo": true,
+        "undoScope": {
+          "description": "What an undo preview's token covers on the thread, as one opaque value (`thread/undoScope/updated`): a preview taken under another value is stale.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "workflow": {
           "anyOf": [
             {
@@ -21597,6 +22070,246 @@
       },
       "required": [
         "data"
+      ],
+      "type": "object"
+    },
+    "ThreadUndoAbandonParams": {
+      "additionalProperties": false,
+      "description": "Params of `thread/undo/abandon`: explicitly abandon a pending undo operation by `opId`.",
+      "properties": {
+        "opId": {
+          "type": "string"
+        },
+        "threadId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "opId",
+        "threadId"
+      ],
+      "type": "object"
+    },
+    "ThreadUndoParams": {
+      "additionalProperties": false,
+      "description": "Params of `thread/undo`: a fresh undo names `position`, `previewToken`, `mode` and `opId`; a retry or replay of an existing pending/settled operation identifies it by `opId` alone (`previewToken`, `position`, and `mode` may be omitted).",
+      "properties": {
+        "forceAllModified": {
+          "type": "boolean"
+        },
+        "forcePaths": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "mode": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/UndoMode"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "opId": {
+          "type": "string"
+        },
+        "position": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "previewToken": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "threadId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "opId",
+        "threadId"
+      ],
+      "type": "object"
+    },
+    "ThreadUndoPreviewParams": {
+      "additionalProperties": false,
+      "description": "Params of `thread/undo/preview`: target prompt occurrence only; paths, checkpoints and cut ordinals are core-owned.",
+      "properties": {
+        "position": {
+          "type": "string"
+        },
+        "threadId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "position",
+        "threadId"
+      ],
+      "type": "object"
+    },
+    "ThreadUndoPreviewResponse": {
+      "properties": {
+        "choices": {
+          "items": {
+            "$ref": "#/definitions/UndoChoiceAvailability"
+          },
+          "type": "array"
+        },
+        "discardedQueuedMessages": {
+          "$ref": "#/definitions/UndoDiscardedQueuedMessages",
+          "default": {
+            "count": 0,
+            "texts": []
+          },
+          "description": "Queued user messages that will be cancelled and discarded if this undo commits."
+        },
+        "files": {
+          "default": [],
+          "description": "Deduplicated final per-path classification across all removed turns (`notRevertable` > `revertable` > `alreadyReverted`).",
+          "items": {
+            "$ref": "#/definitions/UndoTurnFile"
+          },
+          "type": "array"
+        },
+        "fixedLimitations": {
+          "items": {
+            "$ref": "#/definitions/UndoLimitation"
+          },
+          "type": "array"
+        },
+        "notCoveredScopes": {
+          "description": "Scopes not recorded for one or more turns in the undo range, paired with why.",
+          "items": {
+            "$ref": "#/definitions/UndoNotCoveredScope"
+          },
+          "type": "array"
+        },
+        "position": {
+          "description": "Canonical prompt occurrence (`meta.ext.historyPosition`).",
+          "type": "string"
+        },
+        "previewToken": {
+          "description": "Opaque scope token passed back to `thread/undo`.",
+          "type": "string"
+        },
+        "removedMessages": {
+          "format": "uint32",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "removedTurns": {
+          "format": "uint32",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "stoppedWork": {
+          "$ref": "#/definitions/UndoStoppedWork"
+        },
+        "turns": {
+          "items": {
+            "$ref": "#/definitions/UndoTurnFiles"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "choices",
+        "fixedLimitations",
+        "position",
+        "previewToken",
+        "removedMessages",
+        "removedTurns",
+        "stoppedWork",
+        "turns"
+      ],
+      "type": "object"
+    },
+    "ThreadUndoResponse": {
+      "properties": {
+        "cutPosition": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/UndoCutPosition"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "filesStateUnknown": {
+          "description": "True when a post-cut `NeedsAttention` undo was unlocked while workspace file state could not be verified (for example missing/corrupt manifest, root identity change, or classification failure); `reverted_files` is `0` and `unreverted_paths` names the covered files.",
+          "type": "boolean"
+        },
+        "forcedFiles": {
+          "description": "Hand-edited files force-restored by a committed undo, paired with the checkpoints (oldest first) that reapply their pre-undo edits.",
+          "items": {
+            "$ref": "#/definitions/UndoForcedFile"
+          },
+          "type": "array"
+        },
+        "notCoveredScopes": {
+          "description": "Scopes not recorded for one or more turns reverted by a committed undo, paired with why.",
+          "items": {
+            "$ref": "#/definitions/UndoNotCoveredScope"
+          },
+          "type": "array"
+        },
+        "outcome": {
+          "$ref": "#/definitions/UndoOutcome"
+        },
+        "removedMessages": {
+          "format": "uint32",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "removedTurns": {
+          "format": "uint32",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "restoredPrompt": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/UndoPromptOffer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "revertedFiles": {
+          "default": 0,
+          "format": "uint32",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "unrevertedPaths": {
+          "description": "Files a committed undo left unreverted: those excluded from the revert (see `unreverted_refusals` for why), or, when a post-cut `NeedsAttention` undo was unlocked by accepting the workspace as-is, those not reverted or whose state could not be verified.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "unrevertedRefusals": {
+          "description": "Structured per-reason exclusions for paths left untouched by a committed undo.",
+          "items": {
+            "$ref": "#/definitions/UndoRefusal"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "outcome",
+        "removedMessages",
+        "removedTurns"
       ],
       "type": "object"
     },
@@ -22670,6 +23383,125 @@
       ],
       "type": "object"
     },
+    "TurnEndChangeFile": {
+      "description": "One changed file carried on a sealed turn end (`TurnEndChanges.files`).",
+      "properties": {
+        "additions": {
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "binary": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "deletions": {
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "ignored": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "oldPath": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "outside": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "outsideTools": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "path": {
+          "type": "string"
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "state": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/TurnEndChangeState"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "status": {
+          "$ref": "#/definitions/TurnEndChangeStatus"
+        },
+        "unmeasured": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "additions",
+        "deletions",
+        "path",
+        "status"
+      ],
+      "type": "object"
+    },
+    "TurnEndChangeState": {
+      "description": "One file's current review state in a turn-end change summary (`TurnEndChangeFile.state`).",
+      "enum": [
+        "applied",
+        "reverted"
+      ],
+      "type": "string"
+    },
+    "TurnEndChangeStatus": {
+      "description": "One file's change kind in a turn-end change summary (`TurnEndChangeFile.status`).",
+      "enum": [
+        "A",
+        "M",
+        "D",
+        "R"
+      ],
+      "type": "string"
+    },
+    "TurnEndChanges": {
+      "description": "Sealed changed-file list carried on `ThreadItem::TurnEnd`.",
+      "properties": {
+        "files": {
+          "items": {
+            "$ref": "#/definitions/TurnEndChangeFile"
+          },
+          "type": "array"
+        },
+        "root": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "files"
+      ],
+      "type": "object"
+    },
     "TurnEndStatus": {
       "description": "How a turn ended (`turndone.status`).",
       "oneOf": [
@@ -23089,6 +23921,675 @@
         "scope"
       ],
       "type": "object"
+    },
+    "UndoAbandonReason": {
+      "description": "Closed reason code for [`UndoOutcome::Abandoned`].",
+      "oneOf": [
+        {
+          "description": "Explicitly cancelled by the user via `thread/undo/abandon`.",
+          "enum": [
+            "userAbandoned"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "Interrupted (e.g. restart/crash) before any file installation began.",
+          "enum": [
+            "interruptedBeforeApply"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "Interrupted during file work and cleanly rolled back to initial state.",
+          "enum": [
+            "interruptedRolledBack"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "Selected turns had no recorded file changes to revert.",
+          "enum": [
+            "noFileChanges"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "None of the changed files in the selected turns can be reverted.",
+          "enum": [
+            "noRevertableFiles"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "One or more target files were modified since the turn or conflicted during install.",
+          "enum": [
+            "fileChanged"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "One or more target files could not be replaced safely (e.g. unsupported atomic rename).",
+          "enum": [
+            "unsafeReplacement"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "The workspace filesystem cannot guarantee safe atomic file replacement (e.g. network share, FUSE, FAT, overlayfs, drvfs).",
+          "enum": [
+            "unsupportedFilesystem"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "One or more target files could not be reverted for a non-modification reason.",
+          "enum": [
+            "filesNotRevertable"
+          ],
+          "type": "string"
+        }
+      ]
+    },
+    "UndoAttentionJob": {
+      "description": "One background shell job or agent task blocking an undo, with its human label beside its id.",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "kind": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/UndoWorkKind"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "label": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "label"
+      ],
+      "type": "object"
+    },
+    "UndoAttentionReason": {
+      "description": "Closed reason code for [`UndoOutcome::NeedsAttention`].",
+      "oneOf": [
+        {
+          "description": "One or more background shell jobs or agent tasks could not be confirmed stopped.",
+          "enum": [
+            "backgroundWorkNotStopped"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "A file conflicted during installation or after conversation cut.",
+          "enum": [
+            "fileConflict"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "Safe atomic file replacement is unsupported or unsafe on the workspace path.",
+          "enum": [
+            "unsafeReplacement"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "The workspace filesystem cannot guarantee safe atomic file replacement (e.g. network share, FUSE, FAT, overlayfs, drvfs).",
+          "enum": [
+            "unsupportedFilesystem"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "One or more files could not be reverted (structured causes in `refusals`).",
+          "enum": [
+            "filesNotRevertable"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "A file on disk was externally modified during rollback and could not be restored safely.",
+          "enum": [
+            "rollbackConflict"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "A file on disk is in an unexpected state (neither initial nor desired) during recovery/retry.",
+          "enum": [
+            "unexpectedFileState"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "The workspace root directory changed identity or is no longer the expected root.",
+          "enum": [
+            "rootChanged"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "The durable undo manifest is missing during Installing recovery.",
+          "enum": [
+            "manifestMissing"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "The durable undo manifest is corrupt or unreadable.",
+          "enum": [
+            "manifestCorrupt"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "An I/O or internal operational error prevented finishing or rolling back the undo.",
+          "enum": [
+            "operationalError"
+          ],
+          "type": "string"
+        }
+      ]
+    },
+    "UndoChoiceAvailability": {
+      "properties": {
+        "available": {
+          "type": "boolean"
+        },
+        "mode": {
+          "$ref": "#/definitions/UndoMode"
+        },
+        "reasons": {
+          "items": {
+            "$ref": "#/definitions/UndoChoiceReason"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "available",
+        "mode"
+      ],
+      "type": "object"
+    },
+    "UndoChoiceReason": {
+      "enum": [
+        "noFileChanges",
+        "noRevertableFiles",
+        "someFilesNotRevertable",
+        "reviewUnsealed",
+        "pendingUndo",
+        "storageIndeterminate",
+        "unsupportedFilesystem",
+        "unsupported"
+      ],
+      "type": "string"
+    },
+    "UndoCutPosition": {
+      "description": "Where a committed undo cut the conversation, durable on the receipt until the next turn starts.",
+      "properties": {
+        "afterItemId": {
+          "description": "Displayed item id after which the conversation now ends (`None` when cut back to an empty transcript).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "afterTurnId": {
+          "description": "Turn id of the last remaining turn before the cut (`None` when cut back to an empty transcript).",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "UndoDiscardedQueuedMessages": {
+      "description": "Queued user messages at or after the undo cut that committing the undo will discard.",
+      "properties": {
+        "count": {
+          "format": "uint32",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "texts": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "count"
+      ],
+      "type": "object"
+    },
+    "UndoFileReason": {
+      "enum": [
+        "recordMissing",
+        "reviewUnsealed",
+        "reviewStateUnknown",
+        "outsideRoot",
+        "binaryOrOversized",
+        "changedByUser",
+        "patchMismatch",
+        "renameDestinationExists",
+        "missingFingerprint",
+        "inherited",
+        "rootUnavailable",
+        "rootMismatch",
+        "unsupportedFilesystem",
+        "unsafeReplacement",
+        "invalidOperation"
+      ],
+      "type": "string"
+    },
+    "UndoFileState": {
+      "enum": [
+        "revertable",
+        "alreadyReverted",
+        "notRevertable"
+      ],
+      "type": "string"
+    },
+    "UndoForcedFile": {
+      "description": "One hand-edited file force-restored by a committed undo, paired with the checkpoints (oldest first) whose reapply puts those pre-undo edits back.",
+      "properties": {
+        "checkpoints": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "path": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "type": "object"
+    },
+    "UndoLimitation": {
+      "enum": [
+        "shellSideEffects",
+        "externalSideEffects",
+        "gitHistory",
+        "outOfWorkspaceChanges"
+      ],
+      "type": "string"
+    },
+    "UndoMode": {
+      "enum": [
+        "conversationAndFiles",
+        "conversationOnly"
+      ],
+      "type": "string"
+    },
+    "UndoNotCoveredReason": {
+      "description": "Closed reason why a workspace scope was not recorded for a turn.",
+      "enum": [
+        "sharedFolder"
+      ],
+      "type": "string"
+    },
+    "UndoNotCoveredScope": {
+      "description": "A scope not covered for one or more turns in an undo preview or committed receipt, paired with why.",
+      "properties": {
+        "reason": {
+          "$ref": "#/definitions/UndoNotCoveredReason"
+        },
+        "scope": {
+          "$ref": "#/definitions/UndoNotCoveredScopeKind"
+        }
+      },
+      "required": [
+        "reason",
+        "scope"
+      ],
+      "type": "object"
+    },
+    "UndoNotCoveredScopeKind": {
+      "description": "Scope of workspace activity not recorded for one or more turns in an undo range.",
+      "enum": [
+        "commandChanges"
+      ],
+      "type": "string"
+    },
+    "UndoOutcome": {
+      "oneOf": [
+        {
+          "properties": {
+            "kind": {
+              "enum": [
+                "committed"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "detail": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "kind": {
+              "enum": [
+                "abandoned"
+              ],
+              "type": "string"
+            },
+            "paths": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "reason": {
+              "$ref": "#/definitions/UndoAbandonReason"
+            },
+            "refusals": {
+              "items": {
+                "$ref": "#/definitions/UndoRefusal"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "kind",
+            "reason"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "detail": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "jobIds": {
+              "default": [],
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "jobs": {
+              "default": [],
+              "items": {
+                "$ref": "#/definitions/UndoAttentionJob"
+              },
+              "type": "array"
+            },
+            "kind": {
+              "enum": [
+                "needsAttention"
+              ],
+              "type": "string"
+            },
+            "paths": {
+              "default": [],
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "reason": {
+              "$ref": "#/definitions/UndoAttentionReason"
+            },
+            "refusals": {
+              "items": {
+                "$ref": "#/definitions/UndoRefusal"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "kind",
+            "reason"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "enum": [
+                "scopeChanged"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "UndoPromptOffer": {
+      "description": "Restored prompt offer handed back by a committed undo, scoped to the confirming device and operation.",
+      "properties": {
+        "attachments": {
+          "items": {
+            "$ref": "#/definitions/PromptPart"
+          },
+          "type": "array"
+        },
+        "device": {
+          "type": "string"
+        },
+        "notice": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "opId": {
+          "type": "string"
+        },
+        "pastedImages": {
+          "additionalProperties": {
+            "$ref": "#/definitions/PromptAttachment"
+          },
+          "type": "object"
+        },
+        "pastedTexts": {
+          "additionalProperties": {
+            "$ref": "#/definitions/PastedText"
+          },
+          "type": "object"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "device",
+        "opId",
+        "text"
+      ],
+      "type": "object"
+    },
+    "UndoRefusal": {
+      "description": "One closed-code refusal cause carried on `UndoOutcome::Abandoned` or `UndoOutcome::NeedsAttention`.",
+      "properties": {
+        "detail": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "paths": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "reason": {
+          "$ref": "#/definitions/UndoFileReason"
+        }
+      },
+      "required": [
+        "reason"
+      ],
+      "type": "object"
+    },
+    "UndoStoppedWork": {
+      "properties": {
+        "agentTasks": {
+          "default": [],
+          "items": {
+            "$ref": "#/definitions/UndoStoppedWorkItem"
+          },
+          "type": "array"
+        },
+        "runningTurn": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/UndoStoppedWorkItem"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "shellJobs": {
+          "default": [],
+          "items": {
+            "$ref": "#/definitions/UndoStoppedWorkItem"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "UndoStoppedWorkItem": {
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "label"
+      ],
+      "type": "object"
+    },
+    "UndoTurnFile": {
+      "properties": {
+        "forceRestorable": {
+          "type": "boolean"
+        },
+        "oldPath": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "path": {
+          "type": "string"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/UndoFileReason"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "state": {
+          "$ref": "#/definitions/UndoFileState"
+        }
+      },
+      "required": [
+        "path",
+        "state"
+      ],
+      "type": "object"
+    },
+    "UndoTurnFiles": {
+      "properties": {
+        "files": {
+          "default": [],
+          "items": {
+            "$ref": "#/definitions/UndoTurnFile"
+          },
+          "type": "array"
+        },
+        "label": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "ordinal": {
+          "description": "1-based ordinal of this turn within the undo preview plan (oldest removed turn is 1).",
+          "format": "uint32",
+          "minimum": 0.0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/UndoFileReason"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "state": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/UndoFileState"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "turnId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "turnId"
+      ],
+      "type": "object"
+    },
+    "UndoWorkKind": {
+      "description": "Kind of background work listed in [`UndoAttentionJob`].",
+      "enum": [
+        "agentTask",
+        "shellJob"
+      ],
+      "type": "string"
     },
     "UpdateCheckForUpdateParams": {
       "description": "Params of `update/checkForUpdate`.",
@@ -26187,6 +27688,12 @@
       },
       "result": true
     },
+    "localProvider/checkLocalProviderRuntimeUpdate": {
+      "params": {
+        "$ref": "#/definitions/LocalProviderCheckLocalProviderRuntimeUpdateParams"
+      },
+      "result": true
+    },
     "localProvider/deleteLocalProviderModel": {
       "params": {
         "$ref": "#/definitions/LocalProviderDeleteLocalProviderModelParams"
@@ -26217,9 +27724,21 @@
       },
       "result": true
     },
+    "localProvider/installLocalProviderRuntimeUpdate": {
+      "params": {
+        "$ref": "#/definitions/LocalProviderInstallLocalProviderRuntimeUpdateParams"
+      },
+      "result": true
+    },
     "localProvider/registerHuggingFaceModel": {
       "params": {
         "$ref": "#/definitions/LocalProviderRegisterHuggingFaceModelParams"
+      },
+      "result": true
+    },
+    "localProvider/revertLocalProviderRuntime": {
+      "params": {
+        "$ref": "#/definitions/LocalProviderRevertLocalProviderRuntimeParams"
       },
       "result": true
     },
@@ -27422,6 +28941,14 @@
       },
       "result": true
     },
+    "thread/backgroundTerminals/output": {
+      "params": {
+        "$ref": "#/definitions/ThreadBackgroundTerminalOutputParams"
+      },
+      "result": {
+        "$ref": "#/definitions/ThreadBackgroundTerminalOutputResponse"
+      }
+    },
     "thread/backgroundTerminals/release": {
       "params": {
         "$ref": "#/definitions/ThreadBackgroundTerminalParams"
@@ -27797,6 +29324,30 @@
         "$ref": "#/definitions/ThreadOpParams"
       },
       "result": true
+    },
+    "thread/undo": {
+      "params": {
+        "$ref": "#/definitions/ThreadUndoParams"
+      },
+      "result": {
+        "$ref": "#/definitions/ThreadUndoResponse"
+      }
+    },
+    "thread/undo/abandon": {
+      "params": {
+        "$ref": "#/definitions/ThreadUndoAbandonParams"
+      },
+      "result": {
+        "$ref": "#/definitions/ThreadUndoResponse"
+      }
+    },
+    "thread/undo/preview": {
+      "params": {
+        "$ref": "#/definitions/ThreadUndoPreviewParams"
+      },
+      "result": {
+        "$ref": "#/definitions/ThreadUndoPreviewResponse"
+      }
     },
     "thread/unsubscribe": {
       "params": {

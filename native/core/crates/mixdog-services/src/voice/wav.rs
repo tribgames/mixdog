@@ -22,6 +22,9 @@ fn u16_at(wav: &[u8], at: usize) -> Option<u16> {
 
 /// The wav with `seconds` of zero samples in front of its PCM data.
 pub fn prepend_wav_silence(wav: &[u8], seconds: f64) -> Result<Vec<u8>, NoPcmData> {
+    if wav.len() < 12 || &wav[0..4] != b"RIFF" || &wav[8..12] != b"WAVE" {
+        return Err(NoPcmData);
+    }
     let (mut sample_rate, mut block_align) = (0u32, 0u32);
     let mut offset = 12usize;
     while offset + 8 <= wav.len() {
@@ -41,7 +44,7 @@ pub fn prepend_wav_silence(wav: &[u8], seconds: f64) -> Result<Vec<u8>, NoPcmDat
             out[4..8].copy_from_slice(&riff.to_le_bytes());
             return Ok(out);
         }
-        offset += 8 + size + (size % 2);
+        offset = (offset + 8).checked_add(size).and_then(|end| end.checked_add(size % 2)).ok_or(NoPcmData)?;
     }
     Err(NoPcmData)
 }

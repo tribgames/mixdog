@@ -1068,7 +1068,7 @@ impl Run {
                     self.served_model = (!model.is_empty()).then(|| model.clone());
                 }
                 // `onStageChange('notice', { tone, message })`: shown in the transcript, nothing else.
-                StreamEvent::Notice { message, warn } => self.show_notice(message, *warn),
+                StreamEvent::Notice { message, warn, notice } => self.show_notice(message, *warn, notice.clone()),
                 // The account pool's `onStageChange`, in the order the pool raised it.
                 StreamEvent::AccountStage(stage) => self.emit(RunEvent::Stage(match stage {
                     mixdog_core_api::domain::provider::AccountStage::Switching { message } => Stage::AccountSwitching { message: message.clone() },
@@ -1182,7 +1182,21 @@ impl Run {
             }
             ("notice", Some(payload)) => {
                 if let Some(message) = payload.get("message").and_then(serde_json::Value::as_str) {
-                    self.show_notice(message, payload.get("tone").and_then(serde_json::Value::as_str) == Some("warn"));
+                    let notice = payload.get("code").and_then(serde_json::Value::as_str).map(|code| {
+                        let mut structured = crate::env::NoticePayload::new(code);
+                        if let Some(params) = payload.get("params").and_then(serde_json::Value::as_object) {
+                            for (k, v) in params {
+                                if let Some(val) = v.as_str() {
+                                    structured = structured.param(k, val);
+                                }
+                            }
+                        }
+                        if let Some(detail) = payload.get("detail").and_then(serde_json::Value::as_str) {
+                            structured = structured.detail(detail);
+                        }
+                        structured
+                    });
+                    self.show_notice(message, payload.get("tone").and_then(serde_json::Value::as_str) == Some("warn"), notice);
                 }
             }
             ("reconnecting", Some(payload)) => {
@@ -1199,15 +1213,19 @@ impl Run {
         }
     }
 
-    fn show_notice(&self, message: &str, warn: bool) {
+    fn show_notice(&self, message: &str, warn: bool, notice: Option<crate::env::NoticePayload>) {
         let tone = if warn { Tone::Warn } else { Tone::Info };
-        self.emit(RunEvent::Stage(Stage::Notice { message: message.to_owned(), tone }));
+        let stage = match notice {
+            Some(notice) => Stage::CodedNotice { message: message.to_owned(), tone, notice },
+            None => Stage::Notice { message: message.to_owned(), tone },
+        };
+        self.emit(RunEvent::Stage(stage));
     }
 
     /// The notices a failed request raised before it failed (`ProviderError::notices`).
     fn show_notices(&self, error: &ProviderError) {
-        for (message, warn) in &error.notices {
-            self.show_notice(message, *warn);
+        for notice in &error.notices {
+            self.show_notice(&notice.message, notice.warn, notice.notice.clone());
         }
     }
 
@@ -1603,7 +1621,11 @@ impl Run {
         let switch = match decision {
             RouteDecision::Switch(switch) => switch,
             RouteDecision::Outside(outside) => {
-                self.emit(RunEvent::Stage(Stage::Notice { message: outside.notice.clone(), tone: Tone::Info }));
+                let stage = match outside.notice_payload.clone() {
+                    Some(notice) => Stage::CodedNotice { message: outside.notice.clone(), tone: Tone::Info, notice },
+                    None => Stage::Notice { message: outside.notice.clone(), tone: Tone::Info },
+                };
+                self.emit(RunEvent::Stage(stage));
                 return Err(AgentError::Outside(outside));
             }
             // The error as given: after a chain that ran out it names every model tried.
@@ -1705,7 +1727,11 @@ impl Run {
         self.carry.prefix_guard = None;
         self.carry.cache.changed |= self.carry.cache.observation.take().is_some();
         self.cache_break_keys.clear();
-        self.emit(RunEvent::Stage(Stage::Notice { message: switch.notice, tone: Tone::Info }));
+        let stage = match switch.notice_payload {
+            Some(notice) => Stage::CodedNotice { message: switch.notice, tone: Tone::Info, notice },
+            None => Stage::Notice { message: switch.notice, tone: Tone::Info },
+        };
+        self.emit(RunEvent::Stage(stage));
     }
 
     /// A failure no retry covers ends the ask unless the route changes.

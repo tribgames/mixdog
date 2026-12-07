@@ -349,11 +349,12 @@ impl Run {
         let detail: String = mixdog_js::js_words(&error.message).collect::<Vec<_>>().join(" ");
         let detail: String = detail.chars().take(MAX_REASON_CHARS).collect();
         let reason = format!("the provider rejected it with HTTP 400: {detail}");
-        self.emit(RunEvent::Stage(Stage::Notice {
+        self.emit(RunEvent::Stage(Stage::CodedNotice {
             message: format!(
                 "Tool \"{name}\" was excluded from this session's requests: its input schema is invalid at / ({reason}). Fix the tool's schema or disable the tool."
             ),
             tone: Tone::Warn,
+            notice: crate::env::NoticePayload::new("tool-schema-excluded").param("name", &name).param("pointer", "/").detail(reason.clone()),
         }));
         self.dropped_tools.insert(
             name.clone(),

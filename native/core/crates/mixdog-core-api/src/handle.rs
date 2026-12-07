@@ -80,3 +80,16 @@ pub struct MigrationProgress {
     pub done: u64,
     pub total: u64,
 }
+
+/// The core's hold on new turn starts as the sessions read it (`hold{on}`; Node's `daemonWorkGate`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum StartHold {
+    #[default]
+    Open,
+    /// A client's prompt or retry is refused (Node's `callRefusal`) and an in-core start waits before it is admitted (Node's
+    /// `deferring`), until the hold is released or its TTL lapses.
+    Held,
+    /// The drain commit dropped the hold (Node's `daemonWorkGate.shutdown()`), or a confirmed abort closed the starts: what it held is
+    /// refused as admission refuses a start once the core drains, until the drain is cancelled, which opens it again.
+    Closed(DrainReason),
+}

@@ -30,7 +30,7 @@ impl Resident for Faulting {
     }
     fn turn_probs(&self, input: &TurnInput) -> Result<Vec<f64>, JudgeError> {
         if input.request == "crash" {
-            std::process::abort();
+            mixdog_rt::kill_self();
         }
         Ok(vec![0.1, 0.2, 0.3, 0.4])
     }

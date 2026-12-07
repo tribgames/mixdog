@@ -255,7 +255,7 @@ fn typescript() -> String {
 
     let mut out = String::from(
         "// Generated from the Rust crates mixdog-protocol and mixdog-app-protocol\n\
-         // (cargo test -p mixdog-app-protocol with MIXDOG_UPDATE_PROTOCOL_GOLDEN=1). Do not edit.\n\n",
+         // (run `npm run protocol:codegen` from the repo root). Do not edit.\n\n",
     );
     for decl in collector.decls.values() {
         // ts-rs leaves a space before the newline that precedes a documented field.

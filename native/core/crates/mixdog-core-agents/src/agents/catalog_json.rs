@@ -33,13 +33,14 @@ impl AgentRow {
     }
 }
 
-/// `loadAgentDefinition`'s object: `{ id, name, description, permission, frontmatter, kind, body, persona }`.
+/// `loadAgentDefinition`'s object: `{ id, name, description, permission, noFileEdits, frontmatter, kind, body, persona }`.
 fn definition_value(definition: &AgentDefinition) -> Value {
     json!({
         "id": definition.id,
         "name": definition.name,
         "description": definition.description,
         "permission": definition.permission,
+        "noFileEdits": definition.no_file_edits,
         "frontmatter": definition.frontmatter,
         "kind": definition.kind,
         "body": definition.body,

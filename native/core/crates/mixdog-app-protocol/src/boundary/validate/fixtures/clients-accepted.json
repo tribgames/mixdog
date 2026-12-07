@@ -4,7 +4,7 @@
     "method": "thread/start",
     "params": {
       "kind": "project",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000180"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000186"
     },
     "source": "native/core/crates/mixdog-cli/src/exec/launcher.rs:thread/start",
     "case": "required fields"
@@ -16,7 +16,7 @@
       "input": {
         "prompt": "prompt-1"
       },
-      "opId": "0190f3c2-7a31-7c00-8000-000000000181",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000187",
       "threadId": "threadId-1"
     },
     "source": "native/core/crates/mixdog-cli/src/exec/run.rs:turn/start",
@@ -117,7 +117,7 @@
     "client": "tui",
     "method": "turn/retryFailed",
     "params": {
-      "opId": "0190f3c2-7a31-7c00-8000-000000000182",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000188",
       "threadId": "threadId-1",
       "turnKey": "turnKey-1"
     },
@@ -174,6 +174,18 @@
     "method": "ui/screenSessions/changed",
     "params": {},
     "source": "apps/mobile/src/phone-client.ts:ui/screenSessions/changed",
+    "case": "required fields"
+  },
+  {
+    "client": "phone",
+    "method": "thread/items/read",
+    "params": {
+      "itemIds": [
+        "itemIds-1"
+      ],
+      "threadId": "threadId-1"
+    },
+    "source": "apps/mobile/src/phone-client.ts:thread/items/read",
     "case": "required fields"
   },
   {
@@ -240,9 +252,20 @@
     "method": "thread/start",
     "params": {
       "kind": "project",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000183"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000189"
     },
     "source": "apps/desktop/src/renderer/remote-capability-lane.ts:thread/start",
+    "case": "required fields"
+  },
+  {
+    "client": "phone",
+    "method": "client/draftRoute",
+    "params": {
+      "providers": [
+        "providers-1"
+      ]
+    },
+    "source": "apps/desktop/src/renderer/remote-capability-lane.ts:client/draftRoute",
     "case": "required fields"
   },
   {
@@ -258,7 +281,7 @@
     "client": "phone",
     "method": "approval/provideSecret",
     "params": {
-      "opId": "0190f3c2-7a31-7c00-8000-000000000184",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000190",
       "requestId": "requestId-1",
       "secret": "secret-1"
     },
@@ -314,7 +337,7 @@
     "method": "projectFs/recovery",
     "params": {
       "action": "action-1",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000185",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000191",
       "root": "root-1"
     },
     "source": "apps/desktop/src/renderer/remote-protocol-attachments.ts:projectFs/recovery",
@@ -367,19 +390,58 @@
   },
   {
     "client": "phone",
-    "method": "room/remove",
-    "params": {
-      "input": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000186"
-    },
-    "source": "apps/desktop/src/renderer/remote-protocol-chat.ts:room/remove",
+    "method": "voice/transcription/cancel",
+    "params": {},
+    "source": "apps/desktop/src/renderer/remote-protocol-capabilities.ts:voice/transcription/cancel",
     "case": "required fields"
   },
   {
     "client": "phone",
-    "method": "thread/list",
-    "params": {},
-    "source": "apps/desktop/src/renderer/remote-protocol-chat.ts:thread/list",
+    "method": "thread/rewindTargets/list",
+    "params": {
+      "threadId": "threadId-1"
+    },
+    "source": "apps/desktop/src/renderer/remote-protocol-chat.ts:thread/rewindTargets/list",
+    "case": "required fields"
+  },
+  {
+    "client": "phone",
+    "method": "thread/undo/preview",
+    "params": {
+      "position": "position-1",
+      "threadId": "threadId-1"
+    },
+    "source": "apps/desktop/src/renderer/remote-protocol-chat.ts:thread/undo/preview",
+    "case": "required fields"
+  },
+  {
+    "client": "phone",
+    "method": "thread/undo",
+    "params": {
+      "opId": "0190f3c2-7a31-7c00-8000-000000000192",
+      "threadId": "threadId-1"
+    },
+    "source": "apps/desktop/src/renderer/remote-protocol-chat.ts:thread/undo",
+    "case": "required fields"
+  },
+  {
+    "client": "phone",
+    "method": "thread/undo/abandon",
+    "params": {
+      "opId": "0190f3c2-7a31-7c00-8000-000000000193",
+      "threadId": "threadId-1"
+    },
+    "source": "apps/desktop/src/renderer/remote-protocol-chat.ts:thread/undo/abandon",
+    "case": "required fields"
+  },
+  {
+    "client": "phone",
+    "method": "room/remove",
+    "params": {
+      "input": {},
+      "opId": "0190f3c2-7a31-7c00-8000-000000000194"
+    },
+    "source": "apps/desktop/src/renderer/remote-protocol-chat.ts:room/remove",
     "case": "required fields"
   },
   {
@@ -457,7 +519,7 @@
     "client": "phone",
     "method": "project/create",
     "params": {
-      "opId": "0190f3c2-7a31-7c00-8000-000000000187",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000195",
       "path": "path-1"
     },
     "source": "apps/desktop/src/renderer/remote-protocol-files.ts:project/create",
@@ -468,7 +530,7 @@
     "method": "project/update",
     "params": {
       "alias": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000188",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000196",
       "path": "path-1"
     },
     "source": "apps/desktop/src/renderer/remote-protocol-files.ts:project/update",
@@ -478,7 +540,7 @@
     "client": "phone",
     "method": "project/delete",
     "params": {
-      "opId": "0190f3c2-7a31-7c00-8000-000000000189",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000197",
       "path": "path-1"
     },
     "source": "apps/desktop/src/renderer/remote-protocol-files.ts:project/delete",
@@ -529,7 +591,7 @@
     "params": {
       "content": "content-1",
       "expectedContent": "expectedContent-1",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000190",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000198",
       "rel": "rel-1",
       "root": "root-1"
     },
@@ -542,7 +604,7 @@
     "params": {
       "directory": true,
       "name": "name-1",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000191",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000199",
       "relDir": "relDir-1",
       "root": "root-1"
     },
@@ -554,7 +616,7 @@
     "method": "projectFs/rename",
     "params": {
       "newName": "newName-1",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000192",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000200",
       "rel": "rel-1",
       "root": "root-1"
     },
@@ -565,7 +627,7 @@
     "client": "phone",
     "method": "projectFs/move",
     "params": {
-      "opId": "0190f3c2-7a31-7c00-8000-000000000193",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000201",
       "rel": "rel-1",
       "root": "root-1",
       "targetDirRel": "targetDirRel-1"
@@ -577,7 +639,7 @@
     "client": "phone",
     "method": "projectFs/copy",
     "params": {
-      "opId": "0190f3c2-7a31-7c00-8000-000000000194",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000202",
       "rel": "rel-1",
       "root": "root-1",
       "targetDirRel": "targetDirRel-1"
@@ -589,7 +651,7 @@
     "client": "phone",
     "method": "projectFs/trash",
     "params": {
-      "opId": "0190f3c2-7a31-7c00-8000-000000000195",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000203",
       "rel": "rel-1",
       "root": "root-1"
     },
@@ -639,7 +701,7 @@
     "params": {
       "content": "content-1",
       "expectedContent": "expectedContent-1",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000196",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000204",
       "sourcePath": "sourcePath-1"
     },
     "source": "apps/desktop/src/renderer/remote-protocol-files.ts:projectFs/backup/write",
@@ -649,21 +711,10 @@
     "client": "phone",
     "method": "projectFs/backup/delete",
     "params": {
-      "opId": "0190f3c2-7a31-7c00-8000-000000000197",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000205",
       "sourcePath": "sourcePath-1"
     },
     "source": "apps/desktop/src/renderer/remote-protocol-files.ts:projectFs/backup/delete",
-    "case": "required fields"
-  },
-  {
-    "client": "phone",
-    "method": "projectFs/workspaceFile/write",
-    "params": {
-      "folders": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000198",
-      "workspaceFile": "workspaceFile-1"
-    },
-    "source": "apps/desktop/src/renderer/remote-protocol-files.ts:projectFs/workspaceFile/write",
     "case": "required fields"
   },
   {
@@ -691,7 +742,7 @@
     "client": "phone",
     "method": "projectFs/replaceText",
     "params": {
-      "opId": "0190f3c2-7a31-7c00-8000-000000000199",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000206",
       "options": {},
       "replacement": "replacement-1",
       "root": "root-1"
@@ -714,7 +765,7 @@
     "client": "phone",
     "method": "lsp/request",
     "params": {
-      "opId": "0190f3c2-7a31-7c00-8000-000000000200",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000207",
       "projectPath": "projectPath-1",
       "request": {},
       "root": "root-1"
@@ -727,7 +778,7 @@
     "method": "projectFs/writeTextBatch",
     "params": {
       "files": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000201",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000208",
       "root": "root-1"
     },
     "source": "apps/desktop/src/renderer/remote-protocol-files.ts:projectFs/writeTextBatch",
@@ -797,7 +848,7 @@
     "method": "remoteAccess/registerPushSubscription",
     "params": {
       "input": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000202"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000209"
     },
     "source": "apps/desktop/src/renderer/remote-protocol-notifications.ts:remoteAccess/registerPushSubscription",
     "case": "required fields"
@@ -807,7 +858,7 @@
     "method": "remoteAccess/removePushSubscription",
     "params": {
       "endpoint": "endpoint-1",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000203"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000210"
     },
     "source": "apps/desktop/src/renderer/remote-protocol-notifications.ts:remoteAccess/removePushSubscription",
     "case": "required fields"
@@ -817,9 +868,19 @@
     "method": "remoteAccess/registerNativePush",
     "params": {
       "input": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000204"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000211"
     },
     "source": "apps/desktop/src/renderer/remote-protocol-notifications.ts:remoteAccess/registerNativePush",
+    "case": "required fields"
+  },
+  {
+    "client": "phone",
+    "method": "remoteAccess/deliverScreenControllerKey",
+    "params": {
+      "input": {},
+      "opId": "0190f3c2-7a31-7c00-8000-000000000212"
+    },
+    "source": "apps/desktop/src/renderer/remote-protocol-notifications.ts:remoteAccess/deliverScreenControllerKey",
     "case": "required fields"
   },
   {
@@ -837,7 +898,7 @@
     "client": "phone",
     "method": "remoteAccess/removeNativePush",
     "params": {
-      "opId": "0190f3c2-7a31-7c00-8000-000000000205"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000213"
     },
     "source": "apps/desktop/src/renderer/remote-protocol-notifications.ts:remoteAccess/removeNativePush",
     "case": "required fields"
@@ -862,7 +923,7 @@
     "client": "phone",
     "method": "config/value/write",
     "params": {
-      "opId": "0190f3c2-7a31-7c00-8000-000000000206",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000214",
       "path": "path-1",
       "value": {}
     },
@@ -888,7 +949,7 @@
     "method": "update/desktop/command",
     "params": {
       "action": "check",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000207"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000215"
     },
     "source": "apps/desktop/src/renderer/remote-protocol-settings.ts:update/desktop/command",
     "case": "required fields"
@@ -898,7 +959,7 @@
     "method": "feedback/upload",
     "params": {
       "input": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000208"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000216"
     },
     "source": "apps/desktop/src/renderer/remote-protocol-settings.ts:feedback/upload",
     "case": "required fields"
@@ -916,7 +977,7 @@
     "client": "phone",
     "method": "notify/test",
     "params": {
-      "opId": "0190f3c2-7a31-7c00-8000-000000000209"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000217"
     },
     "source": "apps/desktop/src/renderer/remote-protocol-settings.ts:notify/test",
     "case": "required fields"
@@ -930,6 +991,16 @@
       ]
     },
     "source": "apps/desktop/src/renderer/remote-protocol-terminal.ts:projectFs/statLocal",
+    "case": "required fields"
+  },
+  {
+    "client": "phone",
+    "method": "terminal/ensure",
+    "params": {
+      "opId": "0190f3c2-7a31-7c00-8000-000000000218",
+      "options": {}
+    },
+    "source": "apps/desktop/src/renderer/remote-protocol-terminal.ts:terminal/ensure",
     "case": "required fields"
   },
   {
@@ -952,7 +1023,7 @@
     "client": "phone",
     "method": "terminal/dispose",
     "params": {
-      "opId": "0190f3c2-7a31-7c00-8000-000000000210",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000219",
       "tabId": "tabId-1"
     },
     "source": "apps/desktop/src/renderer/remote-protocol-terminal.ts:terminal/dispose",
@@ -1000,6 +1071,13 @@
   },
   {
     "client": "phone",
+    "method": "thread/list",
+    "params": {},
+    "source": "apps/desktop/src/renderer/remote-roster-feed.ts:thread/list",
+    "case": "required fields"
+  },
+  {
+    "client": "phone",
     "method": "project/directory",
     "params": {
       "path": "path-1"
@@ -1028,7 +1106,7 @@
     "method": "thread/readState/update",
     "params": {
       "messageCount": 1,
-      "opId": "0190f3c2-7a31-7c00-8000-000000000211",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000220",
       "threadId": "threadId-1"
     },
     "source": "apps/desktop/src/shared/core-lanes/service-route.ts:thread/readState/update",
@@ -1054,7 +1132,7 @@
     "client": "phone",
     "method": "thread/name/set",
     "params": {
-      "opId": "0190f3c2-7a31-7c00-8000-000000000212",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000221",
       "threadId": "threadId-1",
       "title": "title-1"
     },
@@ -1065,7 +1143,7 @@
     "client": "phone",
     "method": "thread/continueInModel",
     "params": {
-      "opId": "0190f3c2-7a31-7c00-8000-000000000213",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000222",
       "route": {
         "model": "model-1",
         "provider": "provider-1"
@@ -1079,7 +1157,7 @@
     "client": "phone",
     "method": "thread/quotaResume/schedule",
     "params": {
-      "opId": "0190f3c2-7a31-7c00-8000-000000000214",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000223",
       "threadId": "threadId-1"
     },
     "source": "apps/desktop/src/shared/core-lanes/service-route.ts:thread/quotaResume/schedule",
@@ -1089,7 +1167,7 @@
     "client": "phone",
     "method": "thread/quotaResume/cancel",
     "params": {
-      "opId": "0190f3c2-7a31-7c00-8000-000000000215",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000224",
       "threadId": "threadId-1"
     },
     "source": "apps/desktop/src/shared/core-lanes/service-route.ts:thread/quotaResume/cancel",
@@ -1099,7 +1177,7 @@
     "client": "phone",
     "method": "thread/backgroundTerminals/terminate",
     "params": {
-      "opId": "0190f3c2-7a31-7c00-8000-000000000216",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000225",
       "taskId": "taskId-1",
       "threadId": "threadId-1"
     },
@@ -1110,11 +1188,21 @@
     "client": "phone",
     "method": "thread/backgroundTerminals/release",
     "params": {
-      "opId": "0190f3c2-7a31-7c00-8000-000000000217",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000226",
       "taskId": "taskId-1",
       "threadId": "threadId-1"
     },
     "source": "apps/desktop/src/shared/core-lanes/service-route.ts:thread/backgroundTerminals/release",
+    "case": "required fields"
+  },
+  {
+    "client": "phone",
+    "method": "thread/backgroundTerminals/output",
+    "params": {
+      "taskId": "taskId-1",
+      "threadId": "threadId-1"
+    },
+    "source": "apps/desktop/src/shared/core-lanes/service-route.ts:thread/backgroundTerminals/output",
     "case": "required fields"
   },
   {
@@ -1140,7 +1228,7 @@
     "client": "phone",
     "method": "thread/metadata/update",
     "params": {
-      "opId": "0190f3c2-7a31-7c00-8000-000000000218",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000227",
       "threadId": "threadId-1"
     },
     "source": "apps/desktop/src/shared/core-lanes/service-route.ts:thread/metadata/update",
@@ -1150,7 +1238,7 @@
     "client": "phone",
     "method": "thread/archive",
     "params": {
-      "opId": "0190f3c2-7a31-7c00-8000-000000000219",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000228",
       "threadId": "threadId-1"
     },
     "source": "apps/desktop/src/shared/core-lanes/service-route.ts:thread/archive",
@@ -1160,7 +1248,7 @@
     "client": "phone",
     "method": "thread/unarchive",
     "params": {
-      "opId": "0190f3c2-7a31-7c00-8000-000000000220",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000229",
       "threadId": "threadId-1"
     },
     "source": "apps/desktop/src/shared/core-lanes/service-route.ts:thread/unarchive",
@@ -1170,7 +1258,7 @@
     "client": "phone",
     "method": "thread/delete",
     "params": {
-      "opId": "0190f3c2-7a31-7c00-8000-000000000221",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000230",
       "threadId": "threadId-1"
     },
     "source": "apps/desktop/src/shared/core-lanes/service-route.ts:thread/delete",
@@ -1181,7 +1269,7 @@
     "method": "agent/home/open",
     "params": {
       "agentId": "agentId-1",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000222"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000231"
     },
     "source": "apps/desktop/src/shared/core-lanes/service-route.ts:agent/home/open",
     "case": "required fields"
@@ -1191,7 +1279,7 @@
     "method": "agent/home/reset",
     "params": {
       "agentId": "agentId-1",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000223"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000232"
     },
     "source": "apps/desktop/src/shared/core-lanes/service-route.ts:agent/home/reset",
     "case": "required fields"
@@ -1212,7 +1300,7 @@
       "agentId": "agentId-1",
       "entryId": "entryId-1",
       "indexRevision": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000224"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000233"
     },
     "source": "apps/desktop/src/shared/core-lanes/service-route.ts:agent/memory/delete",
     "case": "required fields"
@@ -1221,7 +1309,7 @@
     "client": "phone",
     "method": "thread/fork",
     "params": {
-      "opId": "0190f3c2-7a31-7c00-8000-000000000225",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000234",
       "threadId": "threadId-1"
     },
     "source": "apps/desktop/src/shared/core-lanes/service-route.ts:thread/fork",
@@ -1232,7 +1320,7 @@
     "method": "room/send",
     "params": {
       "input": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000226"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000235"
     },
     "source": "apps/desktop/src/shared/core-lanes/service-route.ts:room/send",
     "case": "required fields"
@@ -1244,7 +1332,7 @@
       "input": {
         "prompt": "prompt-1"
       },
-      "opId": "0190f3c2-7a31-7c00-8000-000000000227",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000236",
       "threadId": "threadId-1"
     },
     "source": "apps/desktop/src/shared/core-lanes/service-route.ts:turn/start",
@@ -1261,6 +1349,18 @@
   },
   {
     "client": "phone",
+    "method": "turn/takeover",
+    "params": {
+      "opId": "0190f3c2-7a31-7c00-8000-000000000237",
+      "queuedId": "queuedId-1",
+      "threadId": "threadId-1",
+      "turnId": "turnId-1"
+    },
+    "source": "apps/desktop/src/shared/core-lanes/service-route.ts:turn/takeover",
+    "case": "required fields"
+  },
+  {
+    "client": "phone",
     "method": "model/list",
     "params": {},
     "source": "apps/desktop/src/shared/core-lanes/service-route.ts:model/list",
@@ -1271,7 +1371,7 @@
     "method": "room/create",
     "params": {
       "input": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000228"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000238"
     },
     "source": "apps/desktop/src/shared/core-lanes/service-route.ts:room/create",
     "case": "required fields"
@@ -1281,7 +1381,7 @@
     "method": "room/update",
     "params": {
       "input": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000229"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000239"
     },
     "source": "apps/desktop/src/shared/core-lanes/service-route.ts:room/update",
     "case": "required fields"
@@ -1291,7 +1391,7 @@
     "method": "room/continue",
     "params": {
       "input": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000230"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000240"
     },
     "source": "apps/desktop/src/shared/core-lanes/service-route.ts:room/continue",
     "case": "required fields"
@@ -1301,7 +1401,7 @@
     "method": "room/leave",
     "params": {
       "input": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000231"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000241"
     },
     "source": "apps/desktop/src/shared/core-lanes/service-route.ts:room/leave",
     "case": "required fields"
@@ -1311,7 +1411,7 @@
     "method": "room/reset",
     "params": {
       "input": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000232"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000242"
     },
     "source": "apps/desktop/src/shared/core-lanes/service-route.ts:room/reset",
     "case": "required fields"
@@ -1336,7 +1436,7 @@
     "client": "phone",
     "method": "config/setBotOrder",
     "params": {
-      "opId": "0190f3c2-7a31-7c00-8000-000000000233",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000243",
       "order": [
         "order-1"
       ]
@@ -1348,10 +1448,21 @@
     "client": "phone",
     "method": "route/set",
     "params": {
-      "opId": "0190f3c2-7a31-7c00-8000-000000000234",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000244",
       "route": {}
     },
     "source": "apps/desktop/src/shared/core-lanes/capability-route.ts:route/set",
+    "case": "required fields"
+  },
+  {
+    "client": "phone",
+    "method": "thread/queue/delete",
+    "params": {
+      "opId": "0190f3c2-7a31-7c00-8000-000000000245",
+      "restore": true,
+      "threadId": "threadId-1"
+    },
+    "source": "apps/desktop/src/shared/core-lanes/capability-route.ts:thread/queue/delete",
     "case": "required fields"
   },
   {
@@ -1362,17 +1473,6 @@
       "threadId": "threadId-1"
     },
     "source": "apps/desktop/src/shared/core-lanes/capability-route.ts:turn/steer",
-    "case": "required fields"
-  },
-  {
-    "client": "phone",
-    "method": "thread/queue/delete",
-    "params": {
-      "opId": "0190f3c2-7a31-7c00-8000-000000000235",
-      "restore": true,
-      "threadId": "threadId-1"
-    },
-    "source": "apps/desktop/src/shared/core-lanes/capability-route.ts:thread/queue/delete",
     "case": "required fields"
   },
   {
@@ -1388,7 +1488,7 @@
     "client": "phone",
     "method": "thread/clear",
     "params": {
-      "opId": "0190f3c2-7a31-7c00-8000-000000000236",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000246",
       "threadId": "threadId-1"
     },
     "source": "apps/desktop/src/shared/core-lanes/capability-route.ts:thread/clear",
@@ -1423,7 +1523,7 @@
     "method": "thread/start",
     "params": {
       "kind": "project",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000237"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000247"
     },
     "source": "packages/protocol-client/src/client.ts:thread/start",
     "case": "required fields"
@@ -1454,6 +1554,17 @@
       "threadId": "threadId-1"
     },
     "source": "packages/protocol-client/src/client.ts:thread/unsubscribe",
+    "case": "required fields"
+  },
+  {
+    "client": "protocol-client",
+    "method": "thread/approval/answer",
+    "params": {
+      "approvalId": "approvalId-1",
+      "result": {},
+      "threadId": "threadId-1"
+    },
+    "source": "packages/protocol-client/src/client.ts:thread/approval/answer",
     "case": "required fields"
   },
   {
@@ -1540,7 +1651,7 @@
       "command": {},
       "signalId": "signalId-1"
     },
-    "source": "apps/desktop/src/main/browser/bridge-forward.ts:browser/bridge/run",
+    "source": "apps/desktop/src/main/browser/agent-bridge.ts:browser/bridge/run",
     "case": "required fields"
   },
   {
@@ -1678,7 +1789,7 @@
     "client": "desktop",
     "method": "config/value/write",
     "params": {
-      "opId": "0190f3c2-7a31-7c00-8000-000000000238",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000248",
       "path": "path-1",
       "value": {}
     },
@@ -1826,21 +1937,21 @@
   },
   {
     "client": "desktop",
+    "method": "host/claim",
+    "params": {
+      "hostId": "hostId-1"
+    },
+    "source": "apps/desktop/src/main/host/browser-engine-lazy.ts:host/claim",
+    "case": "required fields"
+  },
+  {
+    "client": "desktop",
     "method": "host/browser/frame",
     "params": {
       "frame": {},
       "tabId": "tabId-1"
     },
     "source": "apps/desktop/src/main/host/browser-view.ts:host/browser/frame",
-    "case": "required fields"
-  },
-  {
-    "client": "desktop",
-    "method": "host/claim",
-    "params": {
-      "hostId": "hostId-1"
-    },
-    "source": "apps/desktop/src/main/host/claim-resources.ts:host/claim",
     "case": "required fields"
   },
   {
@@ -2027,6 +2138,13 @@
   },
   {
     "client": "desktop",
+    "method": "app/subscribe",
+    "params": {},
+    "source": "apps/desktop/src/main/protocol/connection.ts:app/subscribe",
+    "case": "required fields"
+  },
+  {
+    "client": "desktop",
     "method": "fs/watch",
     "params": {
       "path": "path-1",
@@ -2043,6 +2161,17 @@
       "feedId": "feedId-1"
     },
     "source": "apps/desktop/src/main/protocol/connection.ts:feed/subscribe",
+    "case": "required fields"
+  },
+  {
+    "client": "desktop",
+    "method": "client/draftRoute",
+    "params": {
+      "providers": [
+        "providers-1"
+      ]
+    },
+    "source": "apps/desktop/src/main/protocol/connection.ts:client/draftRoute",
     "case": "required fields"
   },
   {
@@ -2122,7 +2251,7 @@
     "client": "desktop",
     "method": "account/refreshProviderSetup",
     "params": {
-      "opId": "0190f3c2-7a31-7c00-8000-000000000239"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000249"
     },
     "source": "apps/desktop/src/main/protocol/section-capability-lane.ts:account/refreshProviderSetup",
     "case": "required fields"
@@ -2222,7 +2351,7 @@
     "client": "desktop",
     "method": "transfer/beginWrite",
     "params": {
-      "opId": "0190f3c2-7a31-7c00-8000-000000000240",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000250",
       "size": 1
     },
     "source": "apps/desktop/src/main/server-upload-coordinator.ts:transfer/beginWrite",
@@ -2232,7 +2361,7 @@
     "client": "desktop",
     "method": "transfer/commit",
     "params": {
-      "opId": "0190f3c2-7a31-7c00-8000-000000000241",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000251",
       "transferId": "transferId-1"
     },
     "source": "apps/desktop/src/main/server-upload-coordinator.ts:transfer/commit",
@@ -2570,6 +2699,13 @@
   },
   {
     "client": "desktop",
+    "method": "voice/transcription/cancel",
+    "params": {},
+    "source": "apps/desktop/src/renderer/core-direct/api-capabilities.ts:voice/transcription/cancel",
+    "case": "required fields"
+  },
+  {
+    "client": "desktop",
     "method": "search/start",
     "params": {
       "roots": [
@@ -2605,7 +2741,7 @@
     "method": "feedback/upload",
     "params": {
       "input": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000242"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000252"
     },
     "source": "apps/desktop/src/renderer/core-direct/api-files.ts:feedback/upload",
     "case": "required fields"
@@ -2636,7 +2772,7 @@
     "params": {
       "content": "content-1",
       "expectedContent": "expectedContent-1",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000243",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000253",
       "rel": "rel-1",
       "root": "root-1"
     },
@@ -2671,7 +2807,7 @@
     "client": "desktop",
     "method": "notify/test",
     "params": {
-      "opId": "0190f3c2-7a31-7c00-8000-000000000244"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000254"
     },
     "source": "apps/desktop/src/renderer/core-direct/api-settings.ts:notify/test",
     "case": "required fields"
@@ -2687,20 +2823,11 @@
     "client": "desktop",
     "method": "approval/provideSecret",
     "params": {
-      "opId": "0190f3c2-7a31-7c00-8000-000000000245",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000255",
       "requestId": "requestId-1",
       "secret": "secret-1"
     },
     "source": "apps/desktop/src/renderer/core-direct/api-takeover.ts:approval/provideSecret",
-    "case": "required fields"
-  },
-  {
-    "client": "desktop",
-    "method": "ui/terminalRun/claimed",
-    "params": {
-      "requestId": "requestId-1"
-    },
-    "source": "apps/desktop/src/renderer/core-direct/api-terminal.ts:ui/terminalRun/claimed",
     "case": "required fields"
   },
   {
@@ -2710,6 +2837,15 @@
       "id": "id-1"
     },
     "source": "apps/desktop/src/renderer/core-direct/session-states.ts:setup/declined",
+    "case": "required fields"
+  },
+  {
+    "client": "desktop",
+    "method": "terminal/attach",
+    "params": {
+      "tabId": "tabId-1"
+    },
+    "source": "apps/desktop/src/renderer/core-direct/terminal-feed.ts:terminal/attach",
     "case": "required fields"
   },
   {
@@ -2728,19 +2864,29 @@
       "action": {
         "type": "state"
       },
-      "opId": "0190f3c2-7a31-7c00-8000-000000000246"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000256"
     },
     "source": "apps/desktop/src/renderer/image-refusal.ts:thread/imageRecovery",
     "case": "required fields"
   },
   {
     "client": "desktop",
-    "method": "turn/steer",
+    "method": "thread/undo/abandon",
     "params": {
-      "queuedId": "queuedId-1",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000257",
       "threadId": "threadId-1"
     },
-    "source": "apps/desktop/src/renderer/prioritized-answer.ts:turn/steer",
+    "source": "apps/desktop/src/renderer/message-undo.tsx:thread/undo/abandon",
+    "case": "required fields"
+  },
+  {
+    "client": "desktop",
+    "method": "thread/undo",
+    "params": {
+      "opId": "0190f3c2-7a31-7c00-8000-000000000258",
+      "threadId": "threadId-1"
+    },
+    "source": "apps/desktop/src/renderer/MessageUndoBand.tsx:thread/undo",
     "case": "required fields"
   },
   {
@@ -2748,9 +2894,21 @@
     "method": "thread/start",
     "params": {
       "kind": "project",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000247"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000259"
     },
     "source": "apps/desktop/src/renderer/remote-capability-lane.ts:thread/start",
+    "case": "required fields"
+  },
+  {
+    "client": "desktop",
+    "method": "thread/items/read",
+    "params": {
+      "itemIds": [
+        "itemIds-1"
+      ],
+      "threadId": "threadId-1"
+    },
+    "source": "apps/desktop/src/renderer/remote-chat-host.ts:thread/items/read",
     "case": "required fields"
   },
   {
@@ -2802,7 +2960,7 @@
     "method": "projectFs/recovery",
     "params": {
       "action": "action-1",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000248",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000260",
       "root": "root-1"
     },
     "source": "apps/desktop/src/renderer/remote-protocol-attachments.ts:projectFs/recovery",
@@ -2839,19 +2997,31 @@
   },
   {
     "client": "desktop",
-    "method": "room/remove",
+    "method": "thread/rewindTargets/list",
     "params": {
-      "input": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000249"
+      "threadId": "threadId-1"
     },
-    "source": "apps/desktop/src/renderer/remote-protocol-chat.ts:room/remove",
+    "source": "apps/desktop/src/renderer/remote-protocol-chat.ts:thread/rewindTargets/list",
     "case": "required fields"
   },
   {
     "client": "desktop",
-    "method": "thread/list",
-    "params": {},
-    "source": "apps/desktop/src/renderer/remote-protocol-chat.ts:thread/list",
+    "method": "thread/undo/preview",
+    "params": {
+      "position": "position-1",
+      "threadId": "threadId-1"
+    },
+    "source": "apps/desktop/src/renderer/remote-protocol-chat.ts:thread/undo/preview",
+    "case": "required fields"
+  },
+  {
+    "client": "desktop",
+    "method": "room/remove",
+    "params": {
+      "input": {},
+      "opId": "0190f3c2-7a31-7c00-8000-000000000261"
+    },
+    "source": "apps/desktop/src/renderer/remote-protocol-chat.ts:room/remove",
     "case": "required fields"
   },
   {
@@ -2898,7 +3068,7 @@
     "client": "desktop",
     "method": "project/create",
     "params": {
-      "opId": "0190f3c2-7a31-7c00-8000-000000000250",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000262",
       "path": "path-1"
     },
     "source": "apps/desktop/src/renderer/remote-protocol-files.ts:project/create",
@@ -2909,7 +3079,7 @@
     "method": "project/update",
     "params": {
       "alias": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000251",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000263",
       "path": "path-1"
     },
     "source": "apps/desktop/src/renderer/remote-protocol-files.ts:project/update",
@@ -2919,7 +3089,7 @@
     "client": "desktop",
     "method": "project/delete",
     "params": {
-      "opId": "0190f3c2-7a31-7c00-8000-000000000252",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000264",
       "path": "path-1"
     },
     "source": "apps/desktop/src/renderer/remote-protocol-files.ts:project/delete",
@@ -2950,7 +3120,7 @@
     "params": {
       "directory": true,
       "name": "name-1",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000253",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000265",
       "relDir": "relDir-1",
       "root": "root-1"
     },
@@ -2962,7 +3132,7 @@
     "method": "projectFs/rename",
     "params": {
       "newName": "newName-1",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000254",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000266",
       "rel": "rel-1",
       "root": "root-1"
     },
@@ -2973,7 +3143,7 @@
     "client": "desktop",
     "method": "projectFs/move",
     "params": {
-      "opId": "0190f3c2-7a31-7c00-8000-000000000255",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000267",
       "rel": "rel-1",
       "root": "root-1",
       "targetDirRel": "targetDirRel-1"
@@ -2985,7 +3155,7 @@
     "client": "desktop",
     "method": "projectFs/copy",
     "params": {
-      "opId": "0190f3c2-7a31-7c00-8000-000000000256",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000268",
       "rel": "rel-1",
       "root": "root-1",
       "targetDirRel": "targetDirRel-1"
@@ -2997,7 +3167,7 @@
     "client": "desktop",
     "method": "projectFs/trash",
     "params": {
-      "opId": "0190f3c2-7a31-7c00-8000-000000000257",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000269",
       "rel": "rel-1",
       "root": "root-1"
     },
@@ -3047,7 +3217,7 @@
     "params": {
       "content": "content-1",
       "expectedContent": "expectedContent-1",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000258",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000270",
       "sourcePath": "sourcePath-1"
     },
     "source": "apps/desktop/src/renderer/remote-protocol-files.ts:projectFs/backup/write",
@@ -3057,21 +3227,10 @@
     "client": "desktop",
     "method": "projectFs/backup/delete",
     "params": {
-      "opId": "0190f3c2-7a31-7c00-8000-000000000259",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000271",
       "sourcePath": "sourcePath-1"
     },
     "source": "apps/desktop/src/renderer/remote-protocol-files.ts:projectFs/backup/delete",
-    "case": "required fields"
-  },
-  {
-    "client": "desktop",
-    "method": "projectFs/workspaceFile/write",
-    "params": {
-      "folders": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000260",
-      "workspaceFile": "workspaceFile-1"
-    },
-    "source": "apps/desktop/src/renderer/remote-protocol-files.ts:projectFs/workspaceFile/write",
     "case": "required fields"
   },
   {
@@ -3099,7 +3258,7 @@
     "client": "desktop",
     "method": "projectFs/replaceText",
     "params": {
-      "opId": "0190f3c2-7a31-7c00-8000-000000000261",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000272",
       "options": {},
       "replacement": "replacement-1",
       "root": "root-1"
@@ -3122,7 +3281,7 @@
     "client": "desktop",
     "method": "lsp/request",
     "params": {
-      "opId": "0190f3c2-7a31-7c00-8000-000000000262",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000273",
       "projectPath": "projectPath-1",
       "request": {},
       "root": "root-1"
@@ -3135,7 +3294,7 @@
     "method": "projectFs/writeTextBatch",
     "params": {
       "files": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000263",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000274",
       "root": "root-1"
     },
     "source": "apps/desktop/src/renderer/remote-protocol-files.ts:projectFs/writeTextBatch",
@@ -3195,7 +3354,7 @@
     "method": "remoteAccess/registerPushSubscription",
     "params": {
       "input": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000264"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000275"
     },
     "source": "apps/desktop/src/renderer/remote-protocol-notifications.ts:remoteAccess/registerPushSubscription",
     "case": "required fields"
@@ -3205,7 +3364,7 @@
     "method": "remoteAccess/removePushSubscription",
     "params": {
       "endpoint": "endpoint-1",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000265"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000276"
     },
     "source": "apps/desktop/src/renderer/remote-protocol-notifications.ts:remoteAccess/removePushSubscription",
     "case": "required fields"
@@ -3215,9 +3374,19 @@
     "method": "remoteAccess/registerNativePush",
     "params": {
       "input": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000266"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000277"
     },
     "source": "apps/desktop/src/renderer/remote-protocol-notifications.ts:remoteAccess/registerNativePush",
+    "case": "required fields"
+  },
+  {
+    "client": "desktop",
+    "method": "remoteAccess/deliverScreenControllerKey",
+    "params": {
+      "input": {},
+      "opId": "0190f3c2-7a31-7c00-8000-000000000278"
+    },
+    "source": "apps/desktop/src/renderer/remote-protocol-notifications.ts:remoteAccess/deliverScreenControllerKey",
     "case": "required fields"
   },
   {
@@ -3235,7 +3404,7 @@
     "client": "desktop",
     "method": "remoteAccess/removeNativePush",
     "params": {
-      "opId": "0190f3c2-7a31-7c00-8000-000000000267"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000279"
     },
     "source": "apps/desktop/src/renderer/remote-protocol-notifications.ts:remoteAccess/removeNativePush",
     "case": "required fields"
@@ -3254,7 +3423,7 @@
     "method": "update/desktop/command",
     "params": {
       "action": "check",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000268"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000280"
     },
     "source": "apps/desktop/src/renderer/remote-protocol-settings.ts:update/desktop/command",
     "case": "required fields"
@@ -3281,11 +3450,12 @@
   },
   {
     "client": "desktop",
-    "method": "terminal/attach",
+    "method": "terminal/ensure",
     "params": {
-      "tabId": "tabId-1"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000281",
+      "options": {}
     },
-    "source": "apps/desktop/src/renderer/remote-protocol-terminal.ts:terminal/attach",
+    "source": "apps/desktop/src/renderer/remote-protocol-terminal.ts:terminal/ensure",
     "case": "required fields"
   },
   {
@@ -3299,7 +3469,7 @@
     "client": "desktop",
     "method": "terminal/dispose",
     "params": {
-      "opId": "0190f3c2-7a31-7c00-8000-000000000269",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000282",
       "tabId": "tabId-1"
     },
     "source": "apps/desktop/src/renderer/remote-protocol-terminal.ts:terminal/dispose",
@@ -3347,6 +3517,13 @@
   },
   {
     "client": "desktop",
+    "method": "thread/list",
+    "params": {},
+    "source": "apps/desktop/src/renderer/remote-roster-feed.ts:thread/list",
+    "case": "required fields"
+  },
+  {
+    "client": "desktop",
     "method": "account/listWebSearchModels",
     "params": {},
     "source": "apps/desktop/src/renderer/sidebar-reference-cache.ts:account/listWebSearchModels",
@@ -3359,7 +3536,7 @@
       "input": {
         "prompt": "prompt-1"
       },
-      "opId": "0190f3c2-7a31-7c00-8000-000000000270",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000283",
       "threadId": "threadId-1"
     },
     "source": "apps/desktop/src/shared/core-lanes/blob-ref-fields.ts:turn/start",
@@ -3370,7 +3547,7 @@
     "method": "room/send",
     "params": {
       "input": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000271"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000284"
     },
     "source": "apps/desktop/src/shared/core-lanes/blob-ref-fields.ts:room/send",
     "case": "required fields"
@@ -3380,7 +3557,7 @@
     "method": "thread/stageAttachmentOriginal",
     "params": {
       "input": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000272"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000285"
     },
     "source": "apps/desktop/src/shared/core-lanes/blob-ref-fields.ts:thread/stageAttachmentOriginal",
     "case": "required fields"
@@ -3390,7 +3567,7 @@
     "method": "thread/resizeImage",
     "params": {
       "input": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000273"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000286"
     },
     "source": "apps/desktop/src/shared/core-lanes/blob-ref-fields.ts:thread/resizeImage",
     "case": "required fields"
@@ -3400,9 +3577,18 @@
     "method": "media/startMediaJob",
     "params": {
       "input": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000274"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000287"
     },
     "source": "apps/desktop/src/shared/core-lanes/blob-ref-fields.ts:media/startMediaJob",
+    "case": "required fields"
+  },
+  {
+    "client": "desktop",
+    "method": "media/getMediaPrice",
+    "params": {
+      "input": {}
+    },
+    "source": "apps/desktop/src/shared/core-lanes/blob-ref-fields.ts:media/getMediaPrice",
     "case": "required fields"
   },
   {
@@ -3411,7 +3597,7 @@
     "params": {
       "id": "id-1",
       "input": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000275"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000288"
     },
     "source": "apps/desktop/src/shared/core-lanes/blob-ref-fields.ts:media/cacheMediaThumbnail",
     "case": "required fields"
@@ -3421,7 +3607,7 @@
     "method": "voice/transcribeAudio",
     "params": {
       "input": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000276"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000289"
     },
     "source": "apps/desktop/src/shared/core-lanes/blob-ref-fields.ts:voice/transcribeAudio",
     "case": "required fields"
@@ -3431,7 +3617,7 @@
     "method": "git/applyPatch",
     "params": {
       "cwd": "cwd-1",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000277",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000290",
       "patch": "patch-1",
       "path": "path-1"
     },
@@ -3463,7 +3649,7 @@
     "client": "desktop",
     "method": "config/setBotOrder",
     "params": {
-      "opId": "0190f3c2-7a31-7c00-8000-000000000278",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000291",
       "order": [
         "order-1"
       ]
@@ -3475,7 +3661,7 @@
     "client": "desktop",
     "method": "route/set",
     "params": {
-      "opId": "0190f3c2-7a31-7c00-8000-000000000279",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000292",
       "route": {}
     },
     "source": "apps/desktop/src/shared/core-lanes/capability-route.ts:route/set",
@@ -3485,11 +3671,21 @@
     "client": "desktop",
     "method": "thread/queue/delete",
     "params": {
-      "opId": "0190f3c2-7a31-7c00-8000-000000000280",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000293",
       "restore": true,
       "threadId": "threadId-1"
     },
     "source": "apps/desktop/src/shared/core-lanes/capability-route.ts:thread/queue/delete",
+    "case": "required fields"
+  },
+  {
+    "client": "desktop",
+    "method": "turn/steer",
+    "params": {
+      "queuedId": "queuedId-1",
+      "threadId": "threadId-1"
+    },
+    "source": "apps/desktop/src/shared/core-lanes/capability-route.ts:turn/steer",
     "case": "required fields"
   },
   {
@@ -3505,7 +3701,7 @@
     "client": "desktop",
     "method": "thread/clear",
     "params": {
-      "opId": "0190f3c2-7a31-7c00-8000-000000000281",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000294",
       "threadId": "threadId-1"
     },
     "source": "apps/desktop/src/shared/core-lanes/capability-route.ts:thread/clear",
@@ -3515,7 +3711,7 @@
     "client": "desktop",
     "method": "thread/name/set",
     "params": {
-      "opId": "0190f3c2-7a31-7c00-8000-000000000282",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000295",
       "threadId": "threadId-1",
       "title": "title-1"
     },
@@ -3526,7 +3722,7 @@
     "client": "desktop",
     "method": "thread/metadata/update",
     "params": {
-      "opId": "0190f3c2-7a31-7c00-8000-000000000283",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000296",
       "threadId": "threadId-1"
     },
     "source": "apps/desktop/src/shared/core-lanes/capability-route.ts:thread/metadata/update",
@@ -3536,7 +3732,7 @@
     "client": "desktop",
     "method": "thread/archive",
     "params": {
-      "opId": "0190f3c2-7a31-7c00-8000-000000000284",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000297",
       "threadId": "threadId-1"
     },
     "source": "apps/desktop/src/shared/core-lanes/capability-route.ts:thread/archive",
@@ -3546,7 +3742,7 @@
     "client": "desktop",
     "method": "thread/unarchive",
     "params": {
-      "opId": "0190f3c2-7a31-7c00-8000-000000000285",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000298",
       "threadId": "threadId-1"
     },
     "source": "apps/desktop/src/shared/core-lanes/capability-route.ts:thread/unarchive",
@@ -3556,7 +3752,7 @@
     "client": "desktop",
     "method": "thread/delete",
     "params": {
-      "opId": "0190f3c2-7a31-7c00-8000-000000000286",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000299",
       "threadId": "threadId-1"
     },
     "source": "apps/desktop/src/shared/core-lanes/capability-route.ts:thread/delete",
@@ -3566,11 +3762,21 @@
     "client": "desktop",
     "method": "thread/backgroundTerminals/terminate",
     "params": {
-      "opId": "0190f3c2-7a31-7c00-8000-000000000287",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000300",
       "taskId": "taskId-1",
       "threadId": "threadId-1"
     },
     "source": "apps/desktop/src/shared/core-lanes/capability-route.ts:thread/backgroundTerminals/terminate",
+    "case": "required fields"
+  },
+  {
+    "client": "desktop",
+    "method": "thread/backgroundTerminals/output",
+    "params": {
+      "taskId": "taskId-1",
+      "threadId": "threadId-1"
+    },
+    "source": "apps/desktop/src/shared/core-lanes/capability-route.ts:thread/backgroundTerminals/output",
     "case": "required fields"
   },
   {
@@ -3623,6 +3829,17 @@
       "workspaceFile": "workspaceFile-1"
     },
     "source": "apps/desktop/src/shared/core-lanes/desktop-operation-route.ts:projectFs/workspaceFile/read",
+    "case": "required fields"
+  },
+  {
+    "client": "desktop",
+    "method": "projectFs/workspaceFile/write",
+    "params": {
+      "folders": {},
+      "opId": "0190f3c2-7a31-7c00-8000-000000000301",
+      "workspaceFile": "workspaceFile-1"
+    },
+    "source": "apps/desktop/src/shared/core-lanes/desktop-operation-route.ts:projectFs/workspaceFile/write",
     "case": "required fields"
   },
   {
@@ -3705,7 +3922,7 @@
     "method": "remoteAccess/setEnabled",
     "params": {
       "enabled": true,
-      "opId": "0190f3c2-7a31-7c00-8000-000000000288"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000302"
     },
     "source": "apps/desktop/src/shared/core-lanes/desktop-operation-route.ts:remoteAccess/setEnabled",
     "case": "required fields"
@@ -3715,7 +3932,7 @@
     "method": "remoteAccess/setName",
     "params": {
       "name": "name-1",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000289"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000303"
     },
     "source": "apps/desktop/src/shared/core-lanes/desktop-operation-route.ts:remoteAccess/setName",
     "case": "required fields"
@@ -3726,7 +3943,7 @@
     "params": {
       "alias": "alias-1",
       "clientId": "clientId-1",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000290"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000304"
     },
     "source": "apps/desktop/src/shared/core-lanes/desktop-operation-route.ts:remoteAccess/setClientAlias",
     "case": "required fields"
@@ -3735,7 +3952,7 @@
     "client": "desktop",
     "method": "remoteAccess/rotate",
     "params": {
-      "opId": "0190f3c2-7a31-7c00-8000-000000000291"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000305"
     },
     "source": "apps/desktop/src/shared/core-lanes/desktop-operation-route.ts:remoteAccess/rotate",
     "case": "required fields"
@@ -3760,7 +3977,7 @@
     "params": {
       "approve": true,
       "claimId": "claimId-1",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000292"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000306"
     },
     "source": "apps/desktop/src/shared/core-lanes/desktop-operation-route.ts:remoteAccess/resolveClaim",
     "case": "required fields"
@@ -3770,7 +3987,7 @@
     "method": "remoteAccess/pairCode",
     "params": {
       "action": "action-1",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000293"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000307"
     },
     "source": "apps/desktop/src/shared/core-lanes/desktop-operation-route.ts:remoteAccess/pairCode",
     "case": "required fields"
@@ -3780,7 +3997,7 @@
     "method": "remoteAccess/revokeClient",
     "params": {
       "clientId": "clientId-1",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000294"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000308"
     },
     "source": "apps/desktop/src/shared/core-lanes/desktop-operation-route.ts:remoteAccess/revokeClient",
     "case": "required fields"
@@ -3790,7 +4007,7 @@
     "method": "remoteAccess/settleOwedControllerKeys",
     "params": {
       "input": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000295"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000309"
     },
     "source": "apps/desktop/src/shared/core-lanes/desktop-operation-route.ts:remoteAccess/settleOwedControllerKeys",
     "case": "required fields"
@@ -3799,7 +4016,7 @@
     "client": "desktop",
     "method": "transfer/trash/entry",
     "params": {
-      "opId": "0190f3c2-7a31-7c00-8000-000000000296",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000310",
       "path": "path-1",
       "rel": "rel-1"
     },
@@ -3868,7 +4085,7 @@
     "method": "mcp/beginMcpOAuthLogin",
     "params": {
       "name": "name-1",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000297"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000311"
     },
     "source": "apps/desktop/src/shared/core-lanes/login-feed.ts:mcp/beginMcpOAuthLogin",
     "case": "required fields"
@@ -3877,7 +4094,7 @@
     "client": "desktop",
     "method": "account/beginOAuthProviderLogin",
     "params": {
-      "opId": "0190f3c2-7a31-7c00-8000-000000000298",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000312",
       "providerId": "providerId-1"
     },
     "source": "apps/desktop/src/shared/core-lanes/login-feed.ts:account/beginOAuthProviderLogin",
@@ -3887,7 +4104,7 @@
     "client": "desktop",
     "method": "github/login/start",
     "params": {
-      "opId": "0190f3c2-7a31-7c00-8000-000000000299"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000313"
     },
     "source": "apps/desktop/src/shared/core-lanes/login-feed.ts:github/login/start",
     "case": "required fields"
@@ -3897,7 +4114,7 @@
     "method": "mcp/cancelMcpOAuthLogin",
     "params": {
       "flowId": "flowId-1",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000300"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000314"
     },
     "source": "apps/desktop/src/shared/core-lanes/login-feed.ts:mcp/cancelMcpOAuthLogin",
     "case": "required fields"
@@ -3907,7 +4124,7 @@
     "method": "account/cancelOAuthProviderLogin",
     "params": {
       "flowId": "flowId-1",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000301"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000315"
     },
     "source": "apps/desktop/src/shared/core-lanes/login-feed.ts:account/cancelOAuthProviderLogin",
     "case": "required fields"
@@ -3917,7 +4134,7 @@
     "method": "github/login/cancel",
     "params": {
       "flowId": "flowId-1",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000302"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000316"
     },
     "source": "apps/desktop/src/shared/core-lanes/login-feed.ts:github/login/cancel",
     "case": "required fields"
@@ -3926,7 +4143,7 @@
     "client": "desktop",
     "method": "remoteAccess/activate",
     "params": {
-      "opId": "0190f3c2-7a31-7c00-8000-000000000303"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000317"
     },
     "source": "apps/desktop/src/shared/core-lanes/remote-reads.ts:remoteAccess/activate",
     "case": "required fields"
@@ -3952,7 +4169,7 @@
     "method": "thread/readState/update",
     "params": {
       "messageCount": 1,
-      "opId": "0190f3c2-7a31-7c00-8000-000000000304",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000318",
       "threadId": "threadId-1"
     },
     "source": "apps/desktop/src/shared/core-lanes/service-route.ts:thread/readState/update",
@@ -3978,7 +4195,7 @@
     "client": "desktop",
     "method": "thread/continueInModel",
     "params": {
-      "opId": "0190f3c2-7a31-7c00-8000-000000000305",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000319",
       "route": {
         "model": "model-1",
         "provider": "provider-1"
@@ -3992,7 +4209,7 @@
     "client": "desktop",
     "method": "thread/quotaResume/schedule",
     "params": {
-      "opId": "0190f3c2-7a31-7c00-8000-000000000306",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000320",
       "threadId": "threadId-1"
     },
     "source": "apps/desktop/src/shared/core-lanes/service-route.ts:thread/quotaResume/schedule",
@@ -4002,7 +4219,7 @@
     "client": "desktop",
     "method": "thread/quotaResume/cancel",
     "params": {
-      "opId": "0190f3c2-7a31-7c00-8000-000000000307",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000321",
       "threadId": "threadId-1"
     },
     "source": "apps/desktop/src/shared/core-lanes/service-route.ts:thread/quotaResume/cancel",
@@ -4012,7 +4229,7 @@
     "client": "desktop",
     "method": "thread/backgroundTerminals/release",
     "params": {
-      "opId": "0190f3c2-7a31-7c00-8000-000000000308",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000322",
       "taskId": "taskId-1",
       "threadId": "threadId-1"
     },
@@ -4024,7 +4241,7 @@
     "method": "agent/home/open",
     "params": {
       "agentId": "agentId-1",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000309"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000323"
     },
     "source": "apps/desktop/src/shared/core-lanes/service-route.ts:agent/home/open",
     "case": "required fields"
@@ -4034,7 +4251,7 @@
     "method": "agent/home/reset",
     "params": {
       "agentId": "agentId-1",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000310"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000324"
     },
     "source": "apps/desktop/src/shared/core-lanes/service-route.ts:agent/home/reset",
     "case": "required fields"
@@ -4055,7 +4272,7 @@
       "agentId": "agentId-1",
       "entryId": "entryId-1",
       "indexRevision": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000311"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000325"
     },
     "source": "apps/desktop/src/shared/core-lanes/service-route.ts:agent/memory/delete",
     "case": "required fields"
@@ -4064,7 +4281,7 @@
     "client": "desktop",
     "method": "thread/fork",
     "params": {
-      "opId": "0190f3c2-7a31-7c00-8000-000000000312",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000326",
       "threadId": "threadId-1"
     },
     "source": "apps/desktop/src/shared/core-lanes/service-route.ts:thread/fork",
@@ -4081,6 +4298,18 @@
   },
   {
     "client": "desktop",
+    "method": "turn/takeover",
+    "params": {
+      "opId": "0190f3c2-7a31-7c00-8000-000000000327",
+      "queuedId": "queuedId-1",
+      "threadId": "threadId-1",
+      "turnId": "turnId-1"
+    },
+    "source": "apps/desktop/src/shared/core-lanes/service-route.ts:turn/takeover",
+    "case": "required fields"
+  },
+  {
+    "client": "desktop",
     "method": "model/list",
     "params": {},
     "source": "apps/desktop/src/shared/core-lanes/service-route.ts:model/list",
@@ -4091,7 +4320,7 @@
     "method": "room/create",
     "params": {
       "input": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000313"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000328"
     },
     "source": "apps/desktop/src/shared/core-lanes/service-route.ts:room/create",
     "case": "required fields"
@@ -4101,7 +4330,7 @@
     "method": "room/update",
     "params": {
       "input": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000314"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000329"
     },
     "source": "apps/desktop/src/shared/core-lanes/service-route.ts:room/update",
     "case": "required fields"
@@ -4111,7 +4340,7 @@
     "method": "room/continue",
     "params": {
       "input": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000315"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000330"
     },
     "source": "apps/desktop/src/shared/core-lanes/service-route.ts:room/continue",
     "case": "required fields"
@@ -4121,7 +4350,7 @@
     "method": "room/leave",
     "params": {
       "input": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000316"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000331"
     },
     "source": "apps/desktop/src/shared/core-lanes/service-route.ts:room/leave",
     "case": "required fields"
@@ -4131,7 +4360,7 @@
     "method": "room/reset",
     "params": {
       "input": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000317"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000332"
     },
     "source": "apps/desktop/src/shared/core-lanes/service-route.ts:room/reset",
     "case": "required fields"
@@ -4157,6 +4386,7 @@
           "contextPercent": 1,
           "contextTokens": 1,
           "effort": "effort-1",
+          "effortAuto": true,
           "fallbacks": [],
           "fast": true,
           "model": "model-1",
@@ -4211,7 +4441,7 @@
         "prompt": "prompt-1"
       },
       "kind": "project",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000318",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000333",
       "projectPath": "projectPath-1",
       "session": {
         "approvalMode": "implicit",
@@ -4271,7 +4501,7 @@
         },
         "prompt": "prompt-1"
       },
-      "opId": "0190f3c2-7a31-7c00-8000-000000000319",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000334",
       "threadId": "threadId-1"
     },
     "source": "native/core/crates/mixdog-cli/src/exec/run.rs:turn/start",
@@ -4325,12 +4555,15 @@
     "client": "tui",
     "method": "thread/resume",
     "params": {
+      "positionedWindow": true,
       "resumeFrom": {
         "epoch": "epoch-1",
         "seq": 1,
+        "subscriptionId": "subscriptionId-1",
         "window": {
           "lastItems": 1
-        }
+        },
+        "windowVersion": 1
       },
       "threadId": "threadId-1",
       "window": {
@@ -4387,7 +4620,7 @@
     "client": "tui",
     "method": "turn/retryFailed",
     "params": {
-      "opId": "0190f3c2-7a31-7c00-8000-000000000320",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000335",
       "threadId": "threadId-1",
       "turnKey": "turnKey-1"
     },
@@ -4459,7 +4692,11 @@
         "modelProxy": true,
         "optOutNotificationMethods": [
           "optOutNotificationMethods-1"
-        ]
+        ],
+        "toolOutput": {
+          "chars": 1,
+          "lines": 1
+        }
       },
       "clientInfo": {
         "build": "build-1",
@@ -4490,6 +4727,19 @@
   },
   {
     "client": "phone",
+    "method": "thread/items/read",
+    "params": {
+      "itemIds": [
+        "itemIds-1"
+      ],
+      "threadId": "threadId-1",
+      "turnId": "turnId-1"
+    },
+    "source": "apps/mobile/src/phone-client.ts:thread/items/read",
+    "case": "every optional field"
+  },
+  {
+    "client": "phone",
     "method": "fs/watch",
     "params": {
       "path": "path-1",
@@ -4510,6 +4760,17 @@
   },
   {
     "client": "phone",
+    "method": "client/draftRoute",
+    "params": {
+      "providers": [
+        "providers-1"
+      ]
+    },
+    "source": "apps/desktop/src/renderer/remote-capability-lane.ts:client/draftRoute",
+    "case": "every optional field"
+  },
+  {
+    "client": "phone",
     "method": "thread/items/list",
     "params": {
       "byteBudget": 1,
@@ -4526,7 +4787,7 @@
     "client": "phone",
     "method": "approval/provideSecret",
     "params": {
-      "opId": "0190f3c2-7a31-7c00-8000-000000000321",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000336",
       "requestId": "requestId-1",
       "secret": "secret-1"
     },
@@ -4583,7 +4844,7 @@
     "params": {
       "action": "action-1",
       "id": "id-1",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000322",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000337",
       "revision": "revision-1",
       "root": "root-1"
     },
@@ -4639,27 +4900,69 @@
   },
   {
     "client": "phone",
-    "method": "room/remove",
+    "method": "voice/transcription/cancel",
     "params": {
-      "input": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000323"
+      "takeId": "takeId-1"
     },
-    "source": "apps/desktop/src/renderer/remote-protocol-chat.ts:room/remove",
+    "source": "apps/desktop/src/renderer/remote-protocol-capabilities.ts:voice/transcription/cancel",
     "case": "every optional field"
   },
   {
     "client": "phone",
-    "method": "thread/list",
+    "method": "thread/rewindTargets/list",
     "params": {
-      "archived": true,
       "cursor": "cursor-1",
-      "cwd": "cwd-1",
       "limit": 1,
-      "searchTerm": "searchTerm-1",
-      "sortDirection": "asc",
-      "sortKey": "sortKey-1"
+      "threadId": "threadId-1"
     },
-    "source": "apps/desktop/src/renderer/remote-protocol-chat.ts:thread/list",
+    "source": "apps/desktop/src/renderer/remote-protocol-chat.ts:thread/rewindTargets/list",
+    "case": "every optional field"
+  },
+  {
+    "client": "phone",
+    "method": "thread/undo/preview",
+    "params": {
+      "position": "position-1",
+      "threadId": "threadId-1"
+    },
+    "source": "apps/desktop/src/renderer/remote-protocol-chat.ts:thread/undo/preview",
+    "case": "every optional field"
+  },
+  {
+    "client": "phone",
+    "method": "thread/undo",
+    "params": {
+      "forceAllModified": true,
+      "forcePaths": [
+        "forcePaths-1"
+      ],
+      "mode": "conversationAndFiles",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000338",
+      "position": "position-1",
+      "previewToken": "previewToken-1",
+      "threadId": "threadId-1"
+    },
+    "source": "apps/desktop/src/renderer/remote-protocol-chat.ts:thread/undo",
+    "case": "every optional field"
+  },
+  {
+    "client": "phone",
+    "method": "thread/undo/abandon",
+    "params": {
+      "opId": "0190f3c2-7a31-7c00-8000-000000000339",
+      "threadId": "threadId-1"
+    },
+    "source": "apps/desktop/src/renderer/remote-protocol-chat.ts:thread/undo/abandon",
+    "case": "every optional field"
+  },
+  {
+    "client": "phone",
+    "method": "room/remove",
+    "params": {
+      "input": {},
+      "opId": "0190f3c2-7a31-7c00-8000-000000000340"
+    },
+    "source": "apps/desktop/src/renderer/remote-protocol-chat.ts:room/remove",
     "case": "every optional field"
   },
   {
@@ -4742,7 +5045,7 @@
     "client": "phone",
     "method": "project/create",
     "params": {
-      "opId": "0190f3c2-7a31-7c00-8000-000000000324",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000341",
       "path": "path-1"
     },
     "source": "apps/desktop/src/renderer/remote-protocol-files.ts:project/create",
@@ -4753,7 +5056,7 @@
     "method": "project/update",
     "params": {
       "alias": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000325",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000342",
       "path": "path-1"
     },
     "source": "apps/desktop/src/renderer/remote-protocol-files.ts:project/update",
@@ -4763,7 +5066,7 @@
     "client": "phone",
     "method": "project/delete",
     "params": {
-      "opId": "0190f3c2-7a31-7c00-8000-000000000326",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000343",
       "path": "path-1"
     },
     "source": "apps/desktop/src/renderer/remote-protocol-files.ts:project/delete",
@@ -4823,7 +5126,7 @@
       "content": "content-1",
       "encoding": "encoding-1",
       "expectedContent": "expectedContent-1",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000327",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000344",
       "rel": "rel-1",
       "root": "root-1"
     },
@@ -4836,7 +5139,7 @@
     "params": {
       "directory": true,
       "name": "name-1",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000328",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000345",
       "relDir": "relDir-1",
       "root": "root-1"
     },
@@ -4848,7 +5151,7 @@
     "method": "projectFs/rename",
     "params": {
       "newName": "newName-1",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000329",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000346",
       "rel": "rel-1",
       "root": "root-1"
     },
@@ -4859,7 +5162,7 @@
     "client": "phone",
     "method": "projectFs/move",
     "params": {
-      "opId": "0190f3c2-7a31-7c00-8000-000000000330",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000347",
       "rel": "rel-1",
       "root": "root-1",
       "targetDirRel": "targetDirRel-1"
@@ -4871,7 +5174,7 @@
     "client": "phone",
     "method": "projectFs/copy",
     "params": {
-      "opId": "0190f3c2-7a31-7c00-8000-000000000331",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000348",
       "rel": "rel-1",
       "root": "root-1",
       "targetDirRel": "targetDirRel-1"
@@ -4883,7 +5186,7 @@
     "client": "phone",
     "method": "projectFs/trash",
     "params": {
-      "opId": "0190f3c2-7a31-7c00-8000-000000000332",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000349",
       "rel": "rel-1",
       "root": "root-1",
       "viaHost": true
@@ -4935,7 +5238,7 @@
     "params": {
       "content": "content-1",
       "expectedContent": "expectedContent-1",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000333",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000350",
       "sourcePath": "sourcePath-1"
     },
     "source": "apps/desktop/src/renderer/remote-protocol-files.ts:projectFs/backup/write",
@@ -4945,21 +5248,10 @@
     "client": "phone",
     "method": "projectFs/backup/delete",
     "params": {
-      "opId": "0190f3c2-7a31-7c00-8000-000000000334",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000351",
       "sourcePath": "sourcePath-1"
     },
     "source": "apps/desktop/src/renderer/remote-protocol-files.ts:projectFs/backup/delete",
-    "case": "every optional field"
-  },
-  {
-    "client": "phone",
-    "method": "projectFs/workspaceFile/write",
-    "params": {
-      "folders": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000335",
-      "workspaceFile": "workspaceFile-1"
-    },
-    "source": "apps/desktop/src/renderer/remote-protocol-files.ts:projectFs/workspaceFile/write",
     "case": "every optional field"
   },
   {
@@ -4987,7 +5279,7 @@
     "client": "phone",
     "method": "projectFs/replaceText",
     "params": {
-      "opId": "0190f3c2-7a31-7c00-8000-000000000336",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000352",
       "options": {},
       "relPaths": [
         "relPaths-1"
@@ -5013,7 +5305,7 @@
     "client": "phone",
     "method": "lsp/request",
     "params": {
-      "opId": "0190f3c2-7a31-7c00-8000-000000000337",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000353",
       "projectPath": "projectPath-1",
       "request": {},
       "root": "root-1"
@@ -5026,7 +5318,7 @@
     "method": "projectFs/writeTextBatch",
     "params": {
       "files": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000338",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000354",
       "root": "root-1"
     },
     "source": "apps/desktop/src/renderer/remote-protocol-files.ts:projectFs/writeTextBatch",
@@ -5102,7 +5394,7 @@
     "method": "remoteAccess/registerPushSubscription",
     "params": {
       "input": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000339"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000355"
     },
     "source": "apps/desktop/src/renderer/remote-protocol-notifications.ts:remoteAccess/registerPushSubscription",
     "case": "every optional field"
@@ -5112,7 +5404,7 @@
     "method": "remoteAccess/removePushSubscription",
     "params": {
       "endpoint": "endpoint-1",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000340"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000356"
     },
     "source": "apps/desktop/src/renderer/remote-protocol-notifications.ts:remoteAccess/removePushSubscription",
     "case": "every optional field"
@@ -5122,9 +5414,19 @@
     "method": "remoteAccess/registerNativePush",
     "params": {
       "input": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000341"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000357"
     },
     "source": "apps/desktop/src/renderer/remote-protocol-notifications.ts:remoteAccess/registerNativePush",
+    "case": "every optional field"
+  },
+  {
+    "client": "phone",
+    "method": "remoteAccess/deliverScreenControllerKey",
+    "params": {
+      "input": {},
+      "opId": "0190f3c2-7a31-7c00-8000-000000000358"
+    },
+    "source": "apps/desktop/src/renderer/remote-protocol-notifications.ts:remoteAccess/deliverScreenControllerKey",
     "case": "every optional field"
   },
   {
@@ -5142,7 +5444,7 @@
     "client": "phone",
     "method": "remoteAccess/removeNativePush",
     "params": {
-      "opId": "0190f3c2-7a31-7c00-8000-000000000342",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000359",
       "token": "token-1"
     },
     "source": "apps/desktop/src/renderer/remote-protocol-notifications.ts:remoteAccess/removeNativePush",
@@ -5174,7 +5476,7 @@
     "params": {
       "announce": "desktop",
       "mode": "replace",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000343",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000360",
       "path": "path-1",
       "value": {}
     },
@@ -5201,7 +5503,7 @@
     "params": {
       "action": "check",
       "confirmed": true,
-      "opId": "0190f3c2-7a31-7c00-8000-000000000344"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000361"
     },
     "source": "apps/desktop/src/renderer/remote-protocol-settings.ts:update/desktop/command",
     "case": "every optional field"
@@ -5211,7 +5513,7 @@
     "method": "feedback/upload",
     "params": {
       "input": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000345"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000362"
     },
     "source": "apps/desktop/src/renderer/remote-protocol-settings.ts:feedback/upload",
     "case": "every optional field"
@@ -5229,7 +5531,7 @@
     "client": "phone",
     "method": "notify/test",
     "params": {
-      "opId": "0190f3c2-7a31-7c00-8000-000000000346",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000363",
       "target": "target-1"
     },
     "source": "apps/desktop/src/renderer/remote-protocol-settings.ts:notify/test",
@@ -5244,6 +5546,17 @@
       ]
     },
     "source": "apps/desktop/src/renderer/remote-protocol-terminal.ts:projectFs/statLocal",
+    "case": "every optional field"
+  },
+  {
+    "client": "phone",
+    "method": "terminal/ensure",
+    "params": {
+      "opId": "0190f3c2-7a31-7c00-8000-000000000364",
+      "options": {},
+      "tabId": "tabId-1"
+    },
+    "source": "apps/desktop/src/renderer/remote-protocol-terminal.ts:terminal/ensure",
     "case": "every optional field"
   },
   {
@@ -5267,7 +5580,7 @@
     "client": "phone",
     "method": "terminal/dispose",
     "params": {
-      "opId": "0190f3c2-7a31-7c00-8000-000000000347",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000365",
       "tabId": "tabId-1"
     },
     "source": "apps/desktop/src/renderer/remote-protocol-terminal.ts:terminal/dispose",
@@ -5291,6 +5604,21 @@
       "input": {}
     },
     "source": "apps/desktop/src/renderer/remote-protocol-visualize.ts:visualize/command",
+    "case": "every optional field"
+  },
+  {
+    "client": "phone",
+    "method": "thread/list",
+    "params": {
+      "archived": true,
+      "cursor": "cursor-1",
+      "cwd": "cwd-1",
+      "limit": 1,
+      "searchTerm": "searchTerm-1",
+      "sortDirection": "asc",
+      "sortKey": "sortKey-1"
+    },
+    "source": "apps/desktop/src/renderer/remote-roster-feed.ts:thread/list",
     "case": "every optional field"
   },
   {
@@ -5326,7 +5654,7 @@
     "params": {
       "consumedUnread": true,
       "messageCount": 1,
-      "opId": "0190f3c2-7a31-7c00-8000-000000000348",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000366",
       "threadId": "threadId-1"
     },
     "source": "apps/desktop/src/shared/core-lanes/service-route.ts:thread/readState/update",
@@ -5352,7 +5680,7 @@
     "client": "phone",
     "method": "thread/name/set",
     "params": {
-      "opId": "0190f3c2-7a31-7c00-8000-000000000349",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000367",
       "threadId": "threadId-1",
       "title": "title-1"
     },
@@ -5363,12 +5691,13 @@
     "client": "phone",
     "method": "thread/continueInModel",
     "params": {
-      "opId": "0190f3c2-7a31-7c00-8000-000000000350",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000368",
       "route": {
         "autoEffort": true,
         "contextPercent": 1,
         "contextTokens": 1,
         "effort": "effort-1",
+        "effortAuto": true,
         "fallbacks": [],
         "fast": true,
         "model": "model-1",
@@ -5387,7 +5716,7 @@
     "client": "phone",
     "method": "thread/quotaResume/schedule",
     "params": {
-      "opId": "0190f3c2-7a31-7c00-8000-000000000351",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000369",
       "threadId": "threadId-1"
     },
     "source": "apps/desktop/src/shared/core-lanes/service-route.ts:thread/quotaResume/schedule",
@@ -5397,7 +5726,7 @@
     "client": "phone",
     "method": "thread/quotaResume/cancel",
     "params": {
-      "opId": "0190f3c2-7a31-7c00-8000-000000000352",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000370",
       "threadId": "threadId-1"
     },
     "source": "apps/desktop/src/shared/core-lanes/service-route.ts:thread/quotaResume/cancel",
@@ -5407,7 +5736,7 @@
     "client": "phone",
     "method": "thread/backgroundTerminals/terminate",
     "params": {
-      "opId": "0190f3c2-7a31-7c00-8000-000000000353",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000371",
       "taskId": "taskId-1",
       "threadId": "threadId-1"
     },
@@ -5418,11 +5747,23 @@
     "client": "phone",
     "method": "thread/backgroundTerminals/release",
     "params": {
-      "opId": "0190f3c2-7a31-7c00-8000-000000000354",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000372",
       "taskId": "taskId-1",
       "threadId": "threadId-1"
     },
     "source": "apps/desktop/src/shared/core-lanes/service-route.ts:thread/backgroundTerminals/release",
+    "case": "every optional field"
+  },
+  {
+    "client": "phone",
+    "method": "thread/backgroundTerminals/output",
+    "params": {
+      "offset": 1,
+      "taskId": "taskId-1",
+      "threadId": "threadId-1",
+      "waitMs": 1
+    },
+    "source": "apps/desktop/src/shared/core-lanes/service-route.ts:thread/backgroundTerminals/output",
     "case": "every optional field"
   },
   {
@@ -5453,7 +5794,7 @@
     "method": "thread/metadata/update",
     "params": {
       "favorite": true,
-      "opId": "0190f3c2-7a31-7c00-8000-000000000355",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000373",
       "projectPath": "projectPath-1",
       "threadId": "threadId-1"
     },
@@ -5464,7 +5805,7 @@
     "client": "phone",
     "method": "thread/archive",
     "params": {
-      "opId": "0190f3c2-7a31-7c00-8000-000000000356",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000374",
       "threadId": "threadId-1"
     },
     "source": "apps/desktop/src/shared/core-lanes/service-route.ts:thread/archive",
@@ -5474,7 +5815,7 @@
     "client": "phone",
     "method": "thread/unarchive",
     "params": {
-      "opId": "0190f3c2-7a31-7c00-8000-000000000357",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000375",
       "threadId": "threadId-1"
     },
     "source": "apps/desktop/src/shared/core-lanes/service-route.ts:thread/unarchive",
@@ -5485,7 +5826,7 @@
     "method": "thread/delete",
     "params": {
       "ifIdle": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000358",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000376",
       "threadId": "threadId-1"
     },
     "source": "apps/desktop/src/shared/core-lanes/service-route.ts:thread/delete",
@@ -5496,7 +5837,7 @@
     "method": "agent/home/open",
     "params": {
       "agentId": "agentId-1",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000359"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000377"
     },
     "source": "apps/desktop/src/shared/core-lanes/service-route.ts:agent/home/open",
     "case": "every optional field"
@@ -5506,7 +5847,7 @@
     "method": "agent/home/reset",
     "params": {
       "agentId": "agentId-1",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000360"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000378"
     },
     "source": "apps/desktop/src/shared/core-lanes/service-route.ts:agent/home/reset",
     "case": "every optional field"
@@ -5527,7 +5868,7 @@
       "agentId": "agentId-1",
       "entryId": "entryId-1",
       "indexRevision": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000361"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000379"
     },
     "source": "apps/desktop/src/shared/core-lanes/service-route.ts:agent/memory/delete",
     "case": "every optional field"
@@ -5538,12 +5879,13 @@
     "params": {
       "compact": true,
       "intoThreadId": "intoThreadId-1",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000362",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000380",
       "route": {
         "autoEffort": true,
         "contextPercent": 1,
         "contextTokens": 1,
         "effort": "effort-1",
+        "effortAuto": true,
         "fallbacks": [],
         "fast": true,
         "model": "model-1",
@@ -5563,7 +5905,7 @@
     "method": "room/send",
     "params": {
       "input": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000363"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000381"
     },
     "source": "apps/desktop/src/shared/core-lanes/service-route.ts:room/send",
     "case": "every optional field"
@@ -5578,6 +5920,18 @@
       "turnId": "turnId-1"
     },
     "source": "apps/desktop/src/shared/core-lanes/service-route.ts:turn/interrupt",
+    "case": "every optional field"
+  },
+  {
+    "client": "phone",
+    "method": "turn/takeover",
+    "params": {
+      "opId": "0190f3c2-7a31-7c00-8000-000000000382",
+      "queuedId": "queuedId-1",
+      "threadId": "threadId-1",
+      "turnId": "turnId-1"
+    },
+    "source": "apps/desktop/src/shared/core-lanes/service-route.ts:turn/takeover",
     "case": "every optional field"
   },
   {
@@ -5597,7 +5951,7 @@
     "method": "room/create",
     "params": {
       "input": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000364"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000383"
     },
     "source": "apps/desktop/src/shared/core-lanes/service-route.ts:room/create",
     "case": "every optional field"
@@ -5607,7 +5961,7 @@
     "method": "room/update",
     "params": {
       "input": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000365"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000384"
     },
     "source": "apps/desktop/src/shared/core-lanes/service-route.ts:room/update",
     "case": "every optional field"
@@ -5617,7 +5971,7 @@
     "method": "room/continue",
     "params": {
       "input": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000366"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000385"
     },
     "source": "apps/desktop/src/shared/core-lanes/service-route.ts:room/continue",
     "case": "every optional field"
@@ -5627,7 +5981,7 @@
     "method": "room/leave",
     "params": {
       "input": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000367"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000386"
     },
     "source": "apps/desktop/src/shared/core-lanes/service-route.ts:room/leave",
     "case": "every optional field"
@@ -5637,7 +5991,7 @@
     "method": "room/reset",
     "params": {
       "input": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000368"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000387"
     },
     "source": "apps/desktop/src/shared/core-lanes/service-route.ts:room/reset",
     "case": "every optional field"
@@ -5655,7 +6009,7 @@
     "client": "phone",
     "method": "config/setBotOrder",
     "params": {
-      "opId": "0190f3c2-7a31-7c00-8000-000000000369",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000388",
       "order": [
         "order-1"
       ],
@@ -5669,11 +6023,25 @@
     "method": "route/set",
     "params": {
       "agentId": "agentId-1",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000370",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000389",
       "route": {},
       "threadId": "threadId-1"
     },
     "source": "apps/desktop/src/shared/core-lanes/capability-route.ts:route/set",
+    "case": "every optional field"
+  },
+  {
+    "client": "phone",
+    "method": "thread/queue/delete",
+    "params": {
+      "currentText": "currentText-1",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000390",
+      "queuedId": "queuedId-1",
+      "restore": true,
+      "submissionId": "submissionId-1",
+      "threadId": "threadId-1"
+    },
+    "source": "apps/desktop/src/shared/core-lanes/capability-route.ts:thread/queue/delete",
     "case": "every optional field"
   },
   {
@@ -5685,20 +6053,6 @@
       "threadId": "threadId-1"
     },
     "source": "apps/desktop/src/shared/core-lanes/capability-route.ts:turn/steer",
-    "case": "every optional field"
-  },
-  {
-    "client": "phone",
-    "method": "thread/queue/delete",
-    "params": {
-      "currentText": "currentText-1",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000371",
-      "queuedId": "queuedId-1",
-      "restore": true,
-      "submissionId": "submissionId-1",
-      "threadId": "threadId-1"
-    },
-    "source": "apps/desktop/src/shared/core-lanes/capability-route.ts:thread/queue/delete",
     "case": "every optional field"
   },
   {
@@ -5728,7 +6082,7 @@
     "client": "phone",
     "method": "thread/clear",
     "params": {
-      "opId": "0190f3c2-7a31-7c00-8000-000000000372",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000391",
       "rebuildPrompt": true,
       "threadId": "threadId-1"
     },
@@ -5764,7 +6118,7 @@
       "command": {},
       "signalId": "signalId-1"
     },
-    "source": "apps/desktop/src/main/browser/bridge-forward.ts:browser/bridge/run",
+    "source": "apps/desktop/src/main/browser/agent-bridge.ts:browser/bridge/run",
     "case": "every optional field"
   },
   {
@@ -5993,6 +6347,7 @@
         },
         "documentId": "documentId-1",
         "fault": "fault-1",
+        "favicon": "favicon-1",
         "loadId": "loadId-1",
         "loading": true,
         "mainFrameLoading": true,
@@ -6047,16 +6402,6 @@
   },
   {
     "client": "desktop",
-    "method": "host/browser/frame",
-    "params": {
-      "frame": {},
-      "tabId": "tabId-1"
-    },
-    "source": "apps/desktop/src/main/host/browser-view.ts:host/browser/frame",
-    "case": "every optional field"
-  },
-  {
-    "client": "desktop",
     "method": "host/claim",
     "params": {
       "hostId": "hostId-1",
@@ -6068,7 +6413,17 @@
         "serves-1"
       ]
     },
-    "source": "apps/desktop/src/main/host/claim-resources.ts:host/claim",
+    "source": "apps/desktop/src/main/host/browser-engine-lazy.ts:host/claim",
+    "case": "every optional field"
+  },
+  {
+    "client": "desktop",
+    "method": "host/browser/frame",
+    "params": {
+      "frame": {},
+      "tabId": "tabId-1"
+    },
+    "source": "apps/desktop/src/main/host/browser-view.ts:host/browser/frame",
     "case": "every optional field"
   },
   {
@@ -6263,7 +6618,7 @@
     "params": {
       "force": true,
       "minimumValidityMs": 1,
-      "opId": "0190f3c2-7a31-7c00-8000-000000000373",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000392",
       "recheckKeychain": true,
       "refresh": true,
       "renewCredential": "renewCredential-1",
@@ -6370,7 +6725,7 @@
     "method": "transfer/beginWrite",
     "params": {
       "name": "name-1",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000374",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000393",
       "rel": "rel-1",
       "root": "root-1",
       "scope": "scope-1",
@@ -6383,7 +6738,7 @@
     "client": "desktop",
     "method": "transfer/commit",
     "params": {
-      "opId": "0190f3c2-7a31-7c00-8000-000000000375",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000394",
       "transferId": "transferId-1"
     },
     "source": "apps/desktop/src/main/server-upload-coordinator.ts:transfer/commit",
@@ -6763,11 +7118,11 @@
   },
   {
     "client": "desktop",
-    "method": "ui/terminalRun/claimed",
+    "method": "setup/declined",
     "params": {
-      "requestId": "requestId-1"
+      "id": "id-1"
     },
-    "source": "apps/desktop/src/renderer/core-direct/api-terminal.ts:ui/terminalRun/claimed",
+    "source": "apps/desktop/src/renderer/core-direct/session-states.ts:setup/declined",
     "case": "every optional field"
   },
   {
@@ -6786,7 +7141,7 @@
       "action": {
         "type": "state"
       },
-      "opId": "0190f3c2-7a31-7c00-8000-000000000376",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000395",
       "threadId": "threadId-1"
     },
     "source": "apps/desktop/src/renderer/image-refusal.ts:thread/imageRecovery",
@@ -6807,7 +7162,7 @@
     "method": "thread/stageAttachmentOriginal",
     "params": {
       "input": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000377",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000396",
       "threadId": "threadId-1"
     },
     "source": "apps/desktop/src/shared/core-lanes/blob-ref-fields.ts:thread/stageAttachmentOriginal",
@@ -6818,7 +7173,7 @@
     "method": "thread/resizeImage",
     "params": {
       "input": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000378",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000397",
       "threadId": "threadId-1"
     },
     "source": "apps/desktop/src/shared/core-lanes/blob-ref-fields.ts:thread/resizeImage",
@@ -6829,10 +7184,20 @@
     "method": "media/startMediaJob",
     "params": {
       "input": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000379",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000398",
       "threadId": "threadId-1"
     },
     "source": "apps/desktop/src/shared/core-lanes/blob-ref-fields.ts:media/startMediaJob",
+    "case": "every optional field"
+  },
+  {
+    "client": "desktop",
+    "method": "media/getMediaPrice",
+    "params": {
+      "input": {},
+      "threadId": "threadId-1"
+    },
+    "source": "apps/desktop/src/shared/core-lanes/blob-ref-fields.ts:media/getMediaPrice",
     "case": "every optional field"
   },
   {
@@ -6841,7 +7206,7 @@
     "params": {
       "id": "id-1",
       "input": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000380",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000399",
       "threadId": "threadId-1"
     },
     "source": "apps/desktop/src/shared/core-lanes/blob-ref-fields.ts:media/cacheMediaThumbnail",
@@ -6852,7 +7217,7 @@
     "method": "voice/transcribeAudio",
     "params": {
       "input": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000381",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000400",
       "threadId": "threadId-1"
     },
     "source": "apps/desktop/src/shared/core-lanes/blob-ref-fields.ts:voice/transcribeAudio",
@@ -6863,7 +7228,7 @@
     "method": "git/applyPatch",
     "params": {
       "cwd": "cwd-1",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000382",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000401",
       "patch": "patch-1",
       "path": "path-1",
       "reverse": true
@@ -6906,6 +7271,17 @@
       "workspaceFile": "workspaceFile-1"
     },
     "source": "apps/desktop/src/shared/core-lanes/desktop-operation-route.ts:projectFs/workspaceFile/read",
+    "case": "every optional field"
+  },
+  {
+    "client": "desktop",
+    "method": "projectFs/workspaceFile/write",
+    "params": {
+      "folders": {},
+      "opId": "0190f3c2-7a31-7c00-8000-000000000402",
+      "workspaceFile": "workspaceFile-1"
+    },
+    "source": "apps/desktop/src/shared/core-lanes/desktop-operation-route.ts:projectFs/workspaceFile/write",
     "case": "every optional field"
   },
   {
@@ -6982,7 +7358,7 @@
     "method": "remoteAccess/setEnabled",
     "params": {
       "enabled": true,
-      "opId": "0190f3c2-7a31-7c00-8000-000000000383"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000403"
     },
     "source": "apps/desktop/src/shared/core-lanes/desktop-operation-route.ts:remoteAccess/setEnabled",
     "case": "every optional field"
@@ -6992,7 +7368,7 @@
     "method": "remoteAccess/setName",
     "params": {
       "name": "name-1",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000384"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000404"
     },
     "source": "apps/desktop/src/shared/core-lanes/desktop-operation-route.ts:remoteAccess/setName",
     "case": "every optional field"
@@ -7003,7 +7379,7 @@
     "params": {
       "alias": "alias-1",
       "clientId": "clientId-1",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000385"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000405"
     },
     "source": "apps/desktop/src/shared/core-lanes/desktop-operation-route.ts:remoteAccess/setClientAlias",
     "case": "every optional field"
@@ -7012,7 +7388,7 @@
     "client": "desktop",
     "method": "remoteAccess/rotate",
     "params": {
-      "opId": "0190f3c2-7a31-7c00-8000-000000000386"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000406"
     },
     "source": "apps/desktop/src/shared/core-lanes/desktop-operation-route.ts:remoteAccess/rotate",
     "case": "every optional field"
@@ -7037,7 +7413,7 @@
     "params": {
       "approve": true,
       "claimId": "claimId-1",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000387"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000407"
     },
     "source": "apps/desktop/src/shared/core-lanes/desktop-operation-route.ts:remoteAccess/resolveClaim",
     "case": "every optional field"
@@ -7047,7 +7423,7 @@
     "method": "remoteAccess/pairCode",
     "params": {
       "action": "action-1",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000388"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000408"
     },
     "source": "apps/desktop/src/shared/core-lanes/desktop-operation-route.ts:remoteAccess/pairCode",
     "case": "every optional field"
@@ -7057,7 +7433,7 @@
     "method": "remoteAccess/revokeClient",
     "params": {
       "clientId": "clientId-1",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000389"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000409"
     },
     "source": "apps/desktop/src/shared/core-lanes/desktop-operation-route.ts:remoteAccess/revokeClient",
     "case": "every optional field"
@@ -7067,7 +7443,7 @@
     "method": "remoteAccess/settleOwedControllerKeys",
     "params": {
       "input": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000390"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000410"
     },
     "source": "apps/desktop/src/shared/core-lanes/desktop-operation-route.ts:remoteAccess/settleOwedControllerKeys",
     "case": "every optional field"
@@ -7076,7 +7452,7 @@
     "client": "desktop",
     "method": "transfer/trash/entry",
     "params": {
-      "opId": "0190f3c2-7a31-7c00-8000-000000000391",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000411",
       "path": "path-1",
       "permanent": true,
       "rel": "rel-1"
@@ -7146,7 +7522,7 @@
     "method": "mcp/beginMcpOAuthLogin",
     "params": {
       "name": "name-1",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000392",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000412",
       "options": {},
       "threadId": "threadId-1"
     },
@@ -7157,7 +7533,7 @@
     "client": "desktop",
     "method": "account/beginOAuthProviderLogin",
     "params": {
-      "opId": "0190f3c2-7a31-7c00-8000-000000000393",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000413",
       "options": {},
       "providerId": "providerId-1",
       "threadId": "threadId-1"
@@ -7169,7 +7545,7 @@
     "client": "desktop",
     "method": "github/login/start",
     "params": {
-      "opId": "0190f3c2-7a31-7c00-8000-000000000394",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000414",
       "openBrowser": true
     },
     "source": "apps/desktop/src/shared/core-lanes/login-feed.ts:github/login/start",
@@ -7180,7 +7556,7 @@
     "method": "mcp/cancelMcpOAuthLogin",
     "params": {
       "flowId": "flowId-1",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000395",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000415",
       "threadId": "threadId-1"
     },
     "source": "apps/desktop/src/shared/core-lanes/login-feed.ts:mcp/cancelMcpOAuthLogin",
@@ -7191,7 +7567,7 @@
     "method": "account/cancelOAuthProviderLogin",
     "params": {
       "flowId": "flowId-1",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000396",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000416",
       "threadId": "threadId-1"
     },
     "source": "apps/desktop/src/shared/core-lanes/login-feed.ts:account/cancelOAuthProviderLogin",
@@ -7202,7 +7578,7 @@
     "method": "github/login/cancel",
     "params": {
       "flowId": "flowId-1",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000397"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000417"
     },
     "source": "apps/desktop/src/shared/core-lanes/login-feed.ts:github/login/cancel",
     "case": "every optional field"
@@ -7211,7 +7587,7 @@
     "client": "desktop",
     "method": "remoteAccess/activate",
     "params": {
-      "opId": "0190f3c2-7a31-7c00-8000-000000000398"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000418"
     },
     "source": "apps/desktop/src/shared/core-lanes/remote-reads.ts:remoteAccess/activate",
     "case": "every optional field"
@@ -7321,11 +7697,44 @@
   },
   {
     "client": "protocol-client",
+    "method": "thread/undo/preview",
+    "params": {
+      "threadId": "thread-1",
+      "position": "1"
+    },
+    "source": "packages/protocol-client/src/actions/action-overrides.mjs:previewUndo",
+    "case": "session action previewUndo"
+  },
+  {
+    "client": "protocol-client",
+    "method": "thread/undo",
+    "params": {
+      "threadId": "thread-1",
+      "position": "1",
+      "previewToken": "tok-1",
+      "mode": "conversationAndFiles",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000004"
+    },
+    "source": "packages/protocol-client/src/actions/action-overrides.mjs:undoToPoint",
+    "case": "session action undoToPoint"
+  },
+  {
+    "client": "protocol-client",
+    "method": "thread/undo/abandon",
+    "params": {
+      "threadId": "thread-1",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000005"
+    },
+    "source": "packages/protocol-client/src/actions/action-overrides.mjs:abandonUndo",
+    "case": "session action abandonUndo"
+  },
+  {
+    "client": "protocol-client",
     "method": "turn/retryFailed",
     "params": {
       "threadId": "thread-1",
       "turnKey": "turn-1",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000004"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000006"
     },
     "source": "packages/protocol-client/src/actions/action-overrides.mjs:retryFailedTurn",
     "case": "session action retryFailedTurn"
@@ -7337,7 +7746,7 @@
       "threadId": "thread-2",
       "intoThreadId": "thread-1",
       "compact": true,
-      "opId": "0190f3c2-7a31-7c00-8000-000000000005"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000007"
     },
     "source": "packages/protocol-client/src/actions/action-overrides.mjs:inheritFrom",
     "case": "session action inheritFrom"
@@ -7351,7 +7760,7 @@
         "provider": "p",
         "model": "m"
       },
-      "opId": "0190f3c2-7a31-7c00-8000-000000000006"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000008"
     },
     "source": "packages/protocol-client/src/actions/action-overrides.mjs:continueSessionInModel",
     "case": "session action continueSessionInModel"
@@ -7365,7 +7774,7 @@
         "action": "set",
         "objective": "ship it"
       },
-      "opId": "0190f3c2-7a31-7c00-8000-000000000007"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000009"
     },
     "source": "packages/protocol-client/src/actions/action-overrides.mjs:goalControl",
     "case": "session action goalControl"
@@ -7376,7 +7785,7 @@
     "params": {
       "threadId": "thread-1",
       "title": "Renamed",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000008"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000010"
     },
     "source": "packages/protocol-client/src/actions/action-overrides.mjs:renameSessionTitle",
     "case": "session action renameSessionTitle"
@@ -7386,7 +7795,7 @@
     "method": "thread/delete",
     "params": {
       "threadId": "thread-1",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000009"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000011"
     },
     "source": "packages/protocol-client/src/actions/action-overrides.mjs:deleteSession",
     "case": "session action deleteSession"
@@ -7397,7 +7806,7 @@
     "params": {
       "threadId": "thread-1",
       "ifIdle": true,
-      "opId": "0190f3c2-7a31-7c00-8000-000000000010"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000012"
     },
     "source": "packages/protocol-client/src/actions/action-overrides.mjs:deleteSessionIfIdle",
     "case": "session action deleteSessionIfIdle"
@@ -7408,7 +7817,8 @@
     "params": {
       "threadId": "thread-1",
       "question": "question-1",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000011"
+      "background": true,
+      "opId": "0190f3c2-7a31-7c00-8000-000000000013"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:askSide",
     "case": "session action askSide"
@@ -7419,7 +7829,7 @@
     "params": {
       "threadId": "thread-1",
       "targetThreadId": "targetThreadId-1",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000012"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000014"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:cancelSide",
     "case": "session action cancelSide"
@@ -7430,7 +7840,7 @@
     "params": {
       "threadId": "thread-1",
       "args": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000013"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000015"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:agentControl",
     "case": "session action agentControl"
@@ -7441,7 +7851,7 @@
     "params": {
       "threadId": "thread-1",
       "input": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000014"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000016"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:switchContext",
     "case": "session action switchContext"
@@ -7452,7 +7862,7 @@
     "params": {
       "threadId": "thread-1",
       "path": "path-1",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000015"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000017"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:setCwd",
     "case": "session action setCwd"
@@ -7464,7 +7874,7 @@
       "threadId": "thread-1",
       "value": "value-1",
       "options": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000016"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000018"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:setEffort",
     "case": "session action setEffort"
@@ -7475,7 +7885,7 @@
     "params": {
       "threadId": "thread-1",
       "on": true,
-      "opId": "0190f3c2-7a31-7c00-8000-000000000017"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000019"
     },
     "source": "packages/protocol-client/src/actions/action-overrides.mjs:setFast",
     "case": "session action setFast"
@@ -7491,7 +7901,7 @@
         "applyToCurrentSession": true,
         "keepMainModel": true
       },
-      "opId": "0190f3c2-7a31-7c00-8000-000000000018"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000020"
     },
     "source": "packages/protocol-client/src/actions/action-overrides.mjs:setRoute",
     "case": "session action setRoute"
@@ -7502,7 +7912,7 @@
     "params": {
       "threadId": "thread-1",
       "mode": "mode-1",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000019"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000021"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:setToolMode",
     "case": "session action setToolMode"
@@ -7514,7 +7924,7 @@
       "threadId": "thread-1",
       "workflowId": "workflowId-1",
       "options": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000020"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000022"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:setWorkflow",
     "case": "session action setWorkflow"
@@ -7526,7 +7936,7 @@
       "threadId": "thread-1",
       "mode": "mode-1",
       "options": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000021"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000023"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:setOrchestrationMode",
     "case": "session action setOrchestrationMode"
@@ -7537,7 +7947,7 @@
     "params": {
       "threadId": "thread-1",
       "value": "value-1",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000022"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000024"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:setOutputStyle",
     "case": "session action setOutputStyle"
@@ -7560,7 +7970,7 @@
     "params": {
       "threadId": "thread-1",
       "taskId": "task-1",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000023"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000025"
     },
     "source": "packages/protocol-client/src/actions/action-overrides.mjs:stopShellJob",
     "case": "session action stopShellJob"
@@ -7570,7 +7980,7 @@
     "method": "thread/backgroundTerminals/clean",
     "params": {
       "threadId": "thread-1",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000024"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000026"
     },
     "source": "packages/protocol-client/src/actions/action-overrides.mjs:stopShellJobs",
     "case": "session action stopShellJobs"
@@ -7581,7 +7991,7 @@
     "params": {
       "threadId": "thread-1",
       "taskId": "task-1",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000025"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000027"
     },
     "source": "packages/protocol-client/src/actions/action-overrides.mjs:releaseShellJob",
     "case": "session action releaseShellJob"
@@ -7591,7 +8001,7 @@
     "method": "thread/quotaResume/schedule",
     "params": {
       "threadId": "thread-1",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000026"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000028"
     },
     "source": "packages/protocol-client/src/actions/action-overrides.mjs:scheduleQuotaResume",
     "case": "session action scheduleQuotaResume"
@@ -7601,7 +8011,7 @@
     "method": "thread/quotaResume/cancel",
     "params": {
       "threadId": "thread-1",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000027"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000029"
     },
     "source": "packages/protocol-client/src/actions/action-overrides.mjs:cancelQuotaResume",
     "case": "session action cancelQuotaResume"
@@ -7612,7 +8022,7 @@
     "params": {
       "threadId": "thread-1",
       "checkpointId": "checkpointId-1",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000028"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000030"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:revertTurnReview",
     "case": "session action revertTurnReview"
@@ -7624,7 +8034,7 @@
       "threadId": "thread-1",
       "file": "file-1",
       "checkpointId": "checkpointId-1",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000029"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000031"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:revertTurnReviewFile",
     "case": "session action revertTurnReviewFile"
@@ -7637,7 +8047,7 @@
       "checkpointId": "checkpointId-1",
       "file": {},
       "revision": 1,
-      "opId": "0190f3c2-7a31-7c00-8000-000000000030"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000032"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:revertTurnChanges",
     "case": "session action revertTurnChanges"
@@ -7650,7 +8060,7 @@
       "checkpointId": "checkpointId-1",
       "file": {},
       "revision": 1,
-      "opId": "0190f3c2-7a31-7c00-8000-000000000031"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000033"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:reapplyTurnChanges",
     "case": "session action reapplyTurnChanges"
@@ -7660,7 +8070,7 @@
     "method": "thread/clearSessionChangeHistory",
     "params": {
       "threadId": "thread-1",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000032"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000034"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:clearSessionChangeHistory",
     "case": "session action clearSessionChangeHistory"
@@ -7689,7 +8099,7 @@
     "params": {
       "threadId": "thread-1",
       "input": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000033"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000035"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:stageAttachmentOriginal",
     "case": "session action stageAttachmentOriginal"
@@ -7700,7 +8110,7 @@
     "params": {
       "threadId": "thread-1",
       "input": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000034"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000036"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:resizeImage",
     "case": "session action resizeImage"
@@ -7711,7 +8121,7 @@
     "params": {
       "threadId": "thread-1",
       "text": "text-1",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000035"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000037"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:rememberPromptHistory",
     "case": "session action rememberPromptHistory"
@@ -7723,7 +8133,12 @@
       "threadId": "thread-1",
       "text": "text-1",
       "level": "level-1",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000036"
+      "code": "code-1",
+      "params": {
+        "key": "params-1"
+      },
+      "detail": "detail-1",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000038"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:pushNotice",
     "case": "session action pushNotice"
@@ -7734,7 +8149,7 @@
     "params": {
       "threadId": "thread-1",
       "input": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000037"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000039"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:requestWorktree",
     "case": "session action requestWorktree"
@@ -7745,7 +8160,7 @@
     "params": {
       "threadId": "thread-1",
       "input": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000038"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000040"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:mergeWorkspace",
     "case": "session action mergeWorkspace"
@@ -7756,7 +8171,7 @@
     "params": {
       "threadId": "thread-1",
       "input": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000039"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000041"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:selectBranch",
     "case": "session action selectBranch"
@@ -7769,7 +8184,7 @@
       "action": {
         "type": "state"
       },
-      "opId": "0190f3c2-7a31-7c00-8000-000000000040"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000042"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:imageRecovery",
     "case": "session action imageRecovery"
@@ -7829,7 +8244,7 @@
     "params": {
       "threadId": "thread-1",
       "input": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000041"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000043"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:selectProjectBranch",
     "case": "session action selectProjectBranch"
@@ -7840,7 +8255,7 @@
     "params": {
       "threadId": "thread-1",
       "input": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000042"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000044"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:mergeProjectBranch",
     "case": "session action mergeProjectBranch"
@@ -7851,7 +8266,7 @@
     "params": {
       "threadId": "thread-1",
       "input": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000043"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000045"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:manageProjectBranch",
     "case": "session action manageProjectBranch"
@@ -7863,7 +8278,7 @@
       "threadId": "thread-1",
       "input": {},
       "options": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000044"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000046"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:removeWorktree",
     "case": "session action removeWorktree"
@@ -7874,7 +8289,7 @@
     "params": {
       "threadId": "thread-1",
       "input": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000045"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000047"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:pruneWorktrees",
     "case": "session action pruneWorktrees"
@@ -7885,7 +8300,7 @@
     "params": {
       "threadId": "thread-1",
       "input": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000046"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000048"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:deleteWorktree",
     "case": "session action deleteWorktree"
@@ -7896,7 +8311,7 @@
     "params": {
       "threadId": "thread-1",
       "input": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000047"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000049"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:setArchivedSessionWorktrees",
     "case": "session action setArchivedSessionWorktrees"
@@ -7910,7 +8325,7 @@
       "connectorId": "connectorId-1",
       "enabled": true,
       "options": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000048"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000050"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:setProjectConnectorEnabled",
     "case": "session action setProjectConnectorEnabled"
@@ -8051,7 +8466,7 @@
       "threadId": "thread-1",
       "payload": {},
       "options": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000049"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000051"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:saveAgentDefinition",
     "case": "session action saveAgentDefinition"
@@ -8062,7 +8477,7 @@
     "params": {
       "threadId": "thread-1",
       "agentId": "agentId-1",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000050"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000052"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:deleteAgentDefinition",
     "case": "session action deleteAgentDefinition"
@@ -8073,7 +8488,7 @@
     "params": {
       "threadId": "thread-1",
       "agentId": "agentId-1",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000051"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000053"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:restoreAgentDefinition",
     "case": "session action restoreAgentDefinition"
@@ -8084,7 +8499,7 @@
     "params": {
       "threadId": "thread-1",
       "agentId": "agentId-1",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000052"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000054"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:purgeAgentDefinition",
     "case": "session action purgeAgentDefinition"
@@ -8097,7 +8512,7 @@
       "agentId": "agentId-1",
       "connectors": {},
       "options": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000053"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000055"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:setAgentConnectors",
     "case": "session action setAgentConnectors"
@@ -8111,7 +8526,7 @@
       "connectorId": "connectorId-1",
       "enabled": true,
       "options": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000054"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000056"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:setAgentConnectorEnabled",
     "case": "session action setAgentConnectorEnabled"
@@ -8126,7 +8541,7 @@
       "toolName": "toolName-1",
       "permission": {},
       "options": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000055"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000057"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:setAgentConnectorToolPermission",
     "case": "session action setAgentConnectorToolPermission"
@@ -8140,7 +8555,7 @@
       "action": "action-1",
       "mode": "mode-1",
       "options": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000056"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000058"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:setAgentPermission",
     "case": "session action setAgentPermission"
@@ -8153,7 +8568,7 @@
       "agentId": "agentId-1",
       "action": "action-1",
       "decision": "decision-1",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000057"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000059"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:recordAgentApprovalAudit",
     "case": "session action recordAgentApprovalAudit"
@@ -8164,7 +8579,7 @@
     "params": {
       "threadId": "thread-1",
       "text": "text-1",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000058"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000060"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:saveLeadPersona",
     "case": "session action saveLeadPersona"
@@ -8175,7 +8590,7 @@
     "params": {
       "threadId": "thread-1",
       "text": "text-1",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000059"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000061"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:saveLeadAgentBody",
     "case": "session action saveLeadAgentBody"
@@ -8187,7 +8602,7 @@
       "threadId": "thread-1",
       "created": true,
       "description": "description-1",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000060"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000062"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:setLeadCreated",
     "case": "session action setLeadCreated"
@@ -8198,7 +8613,7 @@
     "params": {
       "threadId": "thread-1",
       "payload": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000061"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000063"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:saveLeadIdentity",
     "case": "session action saveLeadIdentity"
@@ -8209,7 +8624,7 @@
     "params": {
       "threadId": "thread-1",
       "avatar": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000062"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000064"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:setLeadAppearance",
     "case": "session action setLeadAppearance"
@@ -8240,7 +8655,7 @@
     "params": {
       "threadId": "thread-1",
       "input": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000063"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000065"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:saveInstructionFile",
     "case": "session action saveInstructionFile"
@@ -8253,7 +8668,7 @@
       "group": "group-1",
       "id": "id-1",
       "expectedRevision": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000064"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000066"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:resetInstructionFile",
     "case": "session action resetInstructionFile"
@@ -8264,7 +8679,7 @@
     "params": {
       "threadId": "thread-1",
       "mode": "all",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000065"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000067"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:setInstructionFiles",
     "case": "session action setInstructionFiles"
@@ -8285,7 +8700,7 @@
     "params": {
       "threadId": "thread-1",
       "input": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000066"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000068"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:addConnectorAccount",
     "case": "session action addConnectorAccount"
@@ -8509,7 +8924,7 @@
     "params": {
       "threadId": "thread-1",
       "input": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000067"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000069"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:setAutoClear",
     "case": "session action setAutoClear"
@@ -8520,7 +8935,7 @@
     "params": {
       "threadId": "thread-1",
       "enabled": true,
-      "opId": "0190f3c2-7a31-7c00-8000-000000000068"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000070"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:setAutoUpdate",
     "case": "session action setAutoUpdate"
@@ -8531,7 +8946,7 @@
     "params": {
       "threadId": "thread-1",
       "enabled": true,
-      "opId": "0190f3c2-7a31-7c00-8000-000000000069"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000071"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:setCacheWarmingEnabled",
     "case": "session action setCacheWarmingEnabled"
@@ -8542,7 +8957,7 @@
     "params": {
       "threadId": "thread-1",
       "input": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000070"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000072"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:setCompactionSettings",
     "case": "session action setCompactionSettings"
@@ -8554,7 +8969,7 @@
       "threadId": "thread-1",
       "id": "id-1",
       "enabled": true,
-      "opId": "0190f3c2-7a31-7c00-8000-000000000071"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000073"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:setDeveloperOption",
     "case": "session action setDeveloperOption"
@@ -8565,7 +8980,7 @@
     "params": {
       "threadId": "thread-1",
       "input": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000072"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000074"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:setProfile",
     "case": "session action setProfile"
@@ -8576,7 +8991,7 @@
     "params": {
       "threadId": "thread-1",
       "enabled": true,
-      "opId": "0190f3c2-7a31-7c00-8000-000000000073"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000075"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:setRecapEnabled",
     "case": "session action setRecapEnabled"
@@ -8587,7 +9002,7 @@
     "params": {
       "threadId": "thread-1",
       "enabled": true,
-      "opId": "0190f3c2-7a31-7c00-8000-000000000074"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000076"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:setAiSessionTitles",
     "case": "session action setAiSessionTitles"
@@ -8598,7 +9013,7 @@
     "params": {
       "threadId": "thread-1",
       "enabled": true,
-      "opId": "0190f3c2-7a31-7c00-8000-000000000075"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000077"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:setHeartbeatEnabled",
     "case": "session action setHeartbeatEnabled"
@@ -8609,7 +9024,7 @@
     "params": {
       "threadId": "thread-1",
       "minutes": 30,
-      "opId": "0190f3c2-7a31-7c00-8000-000000000076"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000078"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:setHeartbeatInterval",
     "case": "session action setHeartbeatInterval"
@@ -8620,7 +9035,7 @@
     "params": {
       "threadId": "thread-1",
       "enabled": true,
-      "opId": "0190f3c2-7a31-7c00-8000-000000000077"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000079"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:setReactionsEnabled",
     "case": "session action setReactionsEnabled"
@@ -8631,7 +9046,7 @@
     "params": {
       "threadId": "thread-1",
       "input": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000078"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000080"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:setSystemShell",
     "case": "session action setSystemShell"
@@ -8643,7 +9058,7 @@
       "threadId": "thread-1",
       "id": "id-1",
       "options": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000079"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000081"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:setTheme",
     "case": "session action setTheme"
@@ -8654,7 +9069,7 @@
     "params": {
       "threadId": "thread-1",
       "enabled": true,
-      "opId": "0190f3c2-7a31-7c00-8000-000000000080"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000082"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:setWebSearchEnabled",
     "case": "session action setWebSearchEnabled"
@@ -8665,7 +9080,7 @@
     "params": {
       "threadId": "thread-1",
       "next": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000081"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000083"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:setWebSearchRoute",
     "case": "session action setWebSearchRoute"
@@ -8676,7 +9091,7 @@
     "params": {
       "threadId": "thread-1",
       "level": "medium",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000082"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000084"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:setAutoEffortBase",
     "case": "session action setAutoEffortBase"
@@ -8687,7 +9102,7 @@
     "params": {
       "threadId": "thread-1",
       "enabled": true,
-      "opId": "0190f3c2-7a31-7c00-8000-000000000083"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000085"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:setMemoryToolsEnabled",
     "case": "session action setMemoryToolsEnabled"
@@ -8699,7 +9114,7 @@
       "threadId": "thread-1",
       "name": "git",
       "enabled": true,
-      "opId": "0190f3c2-7a31-7c00-8000-000000000084"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000086"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:setBuiltinToolEnabled",
     "case": "session action setBuiltinToolEnabled"
@@ -8715,7 +9130,7 @@
           "ruff"
         ]
       },
-      "opId": "0190f3c2-7a31-7c00-8000-000000000085"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000087"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:installBuiltinFeature",
     "case": "session action installBuiltinFeature"
@@ -8726,7 +9141,7 @@
     "params": {
       "threadId": "thread-1",
       "patch": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000086"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000088"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:setWorktreeSettings",
     "case": "session action setWorktreeSettings"
@@ -8740,7 +9155,7 @@
         "mode": "system"
       },
       "options": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000087"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000089"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:setNetworkProxy",
     "case": "session action setNetworkProxy"
@@ -8751,7 +9166,7 @@
     "params": {
       "threadId": "thread-1",
       "payload": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000088"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000090"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:saveWorkflowPack",
     "case": "session action saveWorkflowPack"
@@ -8762,7 +9177,7 @@
     "params": {
       "threadId": "thread-1",
       "payload": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000089"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000091"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:createWorkflow",
     "case": "session action createWorkflow"
@@ -8773,7 +9188,7 @@
     "params": {
       "threadId": "thread-1",
       "workflowId": "workflowId-1",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000090"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000092"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:deleteWorkflow",
     "case": "session action deleteWorkflow"
@@ -8785,7 +9200,7 @@
       "threadId": "thread-1",
       "providerId": "providerId-1",
       "changes": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000091"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000093"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:setModelPreferences",
     "case": "session action setModelPreferences"
@@ -8795,7 +9210,7 @@
     "method": "config/skipOnboarding",
     "params": {
       "threadId": "thread-1",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000092"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000094"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:skipOnboarding",
     "case": "session action skipOnboarding"
@@ -8806,7 +9221,7 @@
     "params": {
       "threadId": "thread-1",
       "payload": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000093"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000095"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:completeOnboarding",
     "case": "session action completeOnboarding"
@@ -8817,7 +9232,7 @@
     "params": {
       "threadId": "thread-1",
       "state": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000094"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000096"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:saveStarterGuideState",
     "case": "session action saveStarterGuideState"
@@ -8829,7 +9244,7 @@
       "threadId": "thread-1",
       "id": "id-1",
       "owner": "owner-1",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000095"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000097"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:claimSetupRequest",
     "case": "session action claimSetupRequest"
@@ -8842,7 +9257,7 @@
       "id": "id-1",
       "owner": "owner-1",
       "receipt": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000096"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000098"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:completeSetupRequest",
     "case": "session action completeSetupRequest"
@@ -8857,7 +9272,7 @@
       "projects": [
         "projects-1"
       ],
-      "opId": "0190f3c2-7a31-7c00-8000-000000000097"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000099"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:setExtensionScope",
     "case": "session action setExtensionScope"
@@ -8896,7 +9311,7 @@
     "params": {
       "threadId": "thread-1",
       "patch": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000098"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000100"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:setWebhookConfig",
     "case": "session action setWebhookConfig"
@@ -8907,7 +9322,7 @@
     "params": {
       "threadId": "thread-1",
       "entry": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000099"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000101"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:saveSchedule",
     "case": "session action saveSchedule"
@@ -8918,7 +9333,7 @@
     "params": {
       "threadId": "thread-1",
       "name": "name-1",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000100"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000102"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:deleteSchedule",
     "case": "session action deleteSchedule"
@@ -8930,7 +9345,7 @@
       "threadId": "thread-1",
       "name": "name-1",
       "enabled": true,
-      "opId": "0190f3c2-7a31-7c00-8000-000000000101"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000103"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:setScheduleEnabled",
     "case": "session action setScheduleEnabled"
@@ -8941,7 +9356,7 @@
     "params": {
       "threadId": "thread-1",
       "name": "name-1",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000102"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000104"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:runScheduleNow",
     "case": "session action runScheduleNow"
@@ -8952,7 +9367,7 @@
     "params": {
       "threadId": "thread-1",
       "name": "name-1",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000103"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000105"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:runWebhookNow",
     "case": "session action runWebhookNow"
@@ -8964,7 +9379,7 @@
       "threadId": "thread-1",
       "kind": "kind-1",
       "name": "name-1",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000104"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000106"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:retryRoutineDelivery",
     "case": "session action retryRoutineDelivery"
@@ -8975,7 +9390,7 @@
     "params": {
       "threadId": "thread-1",
       "name": "name-1",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000105"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000107"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:testWebhook",
     "case": "session action testWebhook"
@@ -8986,7 +9401,7 @@
     "params": {
       "threadId": "thread-1",
       "entry": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000106"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000108"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:saveWebhook",
     "case": "session action saveWebhook"
@@ -8997,7 +9412,7 @@
     "params": {
       "threadId": "thread-1",
       "name": "name-1",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000107"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000109"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:deleteWebhook",
     "case": "session action deleteWebhook"
@@ -9009,7 +9424,7 @@
       "threadId": "thread-1",
       "name": "name-1",
       "enabled": true,
-      "opId": "0190f3c2-7a31-7c00-8000-000000000108"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000110"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:setWebhookEnabled",
     "case": "session action setWebhookEnabled"
@@ -9040,7 +9455,7 @@
     "params": {
       "threadId": "thread-1",
       "params": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000109"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000111"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:startConversationImport",
     "case": "session action startConversationImport"
@@ -9051,7 +9466,7 @@
     "params": {
       "threadId": "thread-1",
       "params": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000110"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000112"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:cancelConversationImport",
     "case": "session action cancelConversationImport"
@@ -9062,7 +9477,7 @@
     "params": {
       "threadId": "thread-1",
       "params": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000111"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000113"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:registerConversationImportFile",
     "case": "session action registerConversationImportFile"
@@ -9095,6 +9510,16 @@
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:getMediaPins",
     "case": "session action getMediaPins"
+  },
+  {
+    "client": "protocol-client",
+    "method": "media/getMediaPrice",
+    "params": {
+      "threadId": "thread-1",
+      "input": {}
+    },
+    "source": "packages/protocol-client/src/actions/action-namespaces.mjs:getMediaPrice",
+    "case": "session action getMediaPrice"
   },
   {
     "client": "protocol-client",
@@ -9153,7 +9578,7 @@
     "params": {
       "threadId": "thread-1",
       "input": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000112"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000114"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:startMediaJob",
     "case": "session action startMediaJob"
@@ -9164,7 +9589,7 @@
     "params": {
       "threadId": "thread-1",
       "id": "id-1",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000113"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000115"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:cancelMediaJob",
     "case": "session action cancelMediaJob"
@@ -9175,7 +9600,7 @@
     "params": {
       "threadId": "thread-1",
       "id": "id-1",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000114"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000116"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:deleteMediaAsset",
     "case": "session action deleteMediaAsset"
@@ -9186,7 +9611,7 @@
     "params": {
       "threadId": "thread-1",
       "filter": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000115"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000117"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:deleteMediaAssets",
     "case": "session action deleteMediaAssets"
@@ -9197,7 +9622,7 @@
     "params": {
       "threadId": "thread-1",
       "name": "name-1",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000116"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000118"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:createMediaBoard",
     "case": "session action createMediaBoard"
@@ -9209,7 +9634,7 @@
       "threadId": "thread-1",
       "id": "id-1",
       "name": "name-1",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000117"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000119"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:renameMediaBoard",
     "case": "session action renameMediaBoard"
@@ -9220,7 +9645,7 @@
     "params": {
       "threadId": "thread-1",
       "id": "id-1",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000118"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000120"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:deleteMediaBoard",
     "case": "session action deleteMediaBoard"
@@ -9234,7 +9659,7 @@
         "ids-1"
       ],
       "boardId": "board-1",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000119"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000121"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:setMediaAssetBoard",
     "case": "session action setMediaAssetBoard"
@@ -9245,7 +9670,7 @@
     "params": {
       "threadId": "thread-1",
       "input": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000120"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000122"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:setMediaDefault",
     "case": "session action setMediaDefault"
@@ -9256,7 +9681,7 @@
     "params": {
       "threadId": "thread-1",
       "input": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000121"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000123"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:setMediaPin",
     "case": "session action setMediaPin"
@@ -9268,7 +9693,7 @@
       "threadId": "thread-1",
       "id": "id-1",
       "input": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000122"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000124"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:cacheMediaThumbnail",
     "case": "session action cacheMediaThumbnail"
@@ -9279,7 +9704,7 @@
     "params": {
       "threadId": "thread-1",
       "id": "id-1",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000123"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000125"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:openMediaAsset",
     "case": "session action openMediaAsset"
@@ -9290,10 +9715,30 @@
     "params": {
       "threadId": "thread-1",
       "id": "id-1",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000124"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000126"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:openMediaFolder",
     "case": "session action openMediaFolder"
+  },
+  {
+    "client": "protocol-client",
+    "method": "media/getDreaminaConnector",
+    "params": {
+      "threadId": "thread-1"
+    },
+    "source": "packages/protocol-client/src/actions/action-namespaces.mjs:getDreaminaConnector",
+    "case": "session action getDreaminaConnector"
+  },
+  {
+    "client": "protocol-client",
+    "method": "media/setDreaminaConnector",
+    "params": {
+      "threadId": "thread-1",
+      "input": {},
+      "opId": "0190f3c2-7a31-7c00-8000-000000000127"
+    },
+    "source": "packages/protocol-client/src/actions/action-namespaces.mjs:setDreaminaConnector",
+    "case": "session action setDreaminaConnector"
   },
   {
     "client": "protocol-client",
@@ -9331,7 +9776,7 @@
     "params": {
       "threadId": "thread-1",
       "input": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000125"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000128"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:addMcpServer",
     "case": "session action addMcpServer"
@@ -9342,7 +9787,7 @@
     "params": {
       "threadId": "thread-1",
       "input": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000126"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000129"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:saveMcpServer",
     "case": "session action saveMcpServer"
@@ -9353,7 +9798,7 @@
     "params": {
       "threadId": "thread-1",
       "name": "name-1",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000127"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000130"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:removeMcpServer",
     "case": "session action removeMcpServer"
@@ -9365,7 +9810,7 @@
       "threadId": "thread-1",
       "name": "name-1",
       "enabled": true,
-      "opId": "0190f3c2-7a31-7c00-8000-000000000128"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000131"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:setMcpServerEnabled",
     "case": "session action setMcpServerEnabled"
@@ -9376,7 +9821,7 @@
     "params": {
       "threadId": "thread-1",
       "name": "name-1",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000129"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000132"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:reconnectMcp",
     "case": "session action reconnectMcp"
@@ -9388,7 +9833,7 @@
       "threadId": "thread-1",
       "name": "name-1",
       "options": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000130"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000133"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:beginMcpOAuthLogin",
     "case": "session action beginMcpOAuthLogin"
@@ -9399,7 +9844,7 @@
     "params": {
       "threadId": "thread-1",
       "flowId": "flowId-1",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000131"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000134"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:cancelMcpOAuthLogin",
     "case": "session action cancelMcpOAuthLogin"
@@ -9411,7 +9856,7 @@
       "threadId": "thread-1",
       "flowId": "flowId-1",
       "callbackUrl": "callbackUrl-1",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000132"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000135"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:completeMcpOAuthLogin",
     "case": "session action completeMcpOAuthLogin"
@@ -9422,7 +9867,7 @@
     "params": {
       "threadId": "thread-1",
       "name": "name-1",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000133"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000136"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:signOutMcpServer",
     "case": "session action signOutMcpServer"
@@ -9433,7 +9878,7 @@
     "params": {
       "threadId": "thread-1",
       "cfg": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000134"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000137"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:probeMcpServerAuth",
     "case": "session action probeMcpServerAuth"
@@ -9444,7 +9889,7 @@
     "params": {
       "threadId": "thread-1",
       "plugin": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000135"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000138"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:enablePluginMcp",
     "case": "session action enablePluginMcp"
@@ -9495,7 +9940,7 @@
       "threadId": "thread-1",
       "providerId": "providerId-1",
       "secret": "secret-1",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000136"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000139"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:authenticateProvider",
     "case": "session action authenticateProvider"
@@ -9507,7 +9952,7 @@
       "threadId": "thread-1",
       "providerId": "providerId-1",
       "options": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000137"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000140"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:beginOAuthProviderLogin",
     "case": "session action beginOAuthProviderLogin"
@@ -9519,7 +9964,7 @@
       "threadId": "thread-1",
       "flowId": "flowId-1",
       "callbackUrl": "callbackUrl-1",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000138"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000141"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:completeOAuthProviderLogin",
     "case": "session action completeOAuthProviderLogin"
@@ -9530,7 +9975,7 @@
     "params": {
       "threadId": "thread-1",
       "flowId": "flowId-1",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000139"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000142"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:cancelOAuthProviderLogin",
     "case": "session action cancelOAuthProviderLogin"
@@ -9541,7 +9986,7 @@
     "params": {
       "threadId": "thread-1",
       "providerId": "providerId-1",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000140"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000143"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:loginOAuthProvider",
     "case": "session action loginOAuthProvider"
@@ -9553,7 +9998,7 @@
       "threadId": "thread-1",
       "providerId": "providerId-1",
       "accountId": "accountId-1",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000141"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000144"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:forgetProviderAuth",
     "case": "session action forgetProviderAuth"
@@ -9565,7 +10010,7 @@
       "threadId": "thread-1",
       "providerId": "providerId-1",
       "change": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000142"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000145"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:updateProviderAccounts",
     "case": "session action updateProviderAccounts"
@@ -9580,7 +10025,7 @@
       "options": {
         "authMode": "api-key"
       },
-      "opId": "0190f3c2-7a31-7c00-8000-000000000143"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000146"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:saveProviderApiKey",
     "case": "session action saveProviderApiKey"
@@ -9591,7 +10036,7 @@
     "params": {
       "threadId": "thread-1",
       "input": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000144"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000147"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:saveCustomProvider",
     "case": "session action saveCustomProvider"
@@ -9603,7 +10048,7 @@
       "threadId": "thread-1",
       "providerId": "custom-0190f3c2-7a31-7c00-8000-000000000001",
       "secret": "secret-1",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000145"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000148"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:saveCustomProviderKey",
     "case": "session action saveCustomProviderKey"
@@ -9614,7 +10059,7 @@
     "params": {
       "threadId": "thread-1",
       "providerId": "providerId-1",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000146"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000149"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:removeCustomProvider",
     "case": "session action removeCustomProvider"
@@ -9627,7 +10072,7 @@
       "providerId": "providerId-1",
       "modelId": "modelId-1",
       "patch": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000147"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000150"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:updateCustomProviderModel",
     "case": "session action updateCustomProviderModel"
@@ -9638,7 +10083,7 @@
     "params": {
       "threadId": "thread-1",
       "input": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000148"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000151"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:testCustomProvider",
     "case": "session action testCustomProvider"
@@ -9649,7 +10094,7 @@
     "params": {
       "threadId": "thread-1",
       "name": "name-1",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000149"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000152"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:checkCustomProviderKeyEnv",
     "case": "session action checkCustomProviderKeyEnv"
@@ -9660,7 +10105,7 @@
     "params": {
       "threadId": "thread-1",
       "input": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000150"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000153"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:discoverCustomProviderModels",
     "case": "session action discoverCustomProviderModels"
@@ -9671,7 +10116,7 @@
     "params": {
       "threadId": "thread-1",
       "secret": "secret-1",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000151"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000154"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:saveOpenAIUsageSessionKey",
     "case": "session action saveOpenAIUsageSessionKey"
@@ -9682,7 +10127,7 @@
     "params": {
       "threadId": "thread-1",
       "options": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000152"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000155"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:consumeCodexRateLimitResetCredit",
     "case": "session action consumeCodexRateLimitResetCredit"
@@ -9723,7 +10168,7 @@
     "params": {
       "threadId": "thread-1",
       "modelId": "modelId-1",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000153"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000156"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:installLocalProviderModel",
     "case": "session action installLocalProviderModel"
@@ -9735,7 +10180,7 @@
       "threadId": "thread-1",
       "phase": "model",
       "modelId": "modelId-1",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000154"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000157"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:startLocalProviderInstallation",
     "case": "session action startLocalProviderInstallation"
@@ -9746,7 +10191,7 @@
     "params": {
       "threadId": "thread-1",
       "jobId": "jobId-1",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000155"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000158"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:cancelLocalProviderInstallation",
     "case": "session action cancelLocalProviderInstallation"
@@ -9758,7 +10203,7 @@
       "threadId": "thread-1",
       "phase": "model",
       "modelId": "modelId-1",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000156"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000159"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:discardLocalProviderInstallation",
     "case": "session action discardLocalProviderInstallation"
@@ -9769,7 +10214,7 @@
     "params": {
       "threadId": "thread-1",
       "seconds": 1,
-      "opId": "0190f3c2-7a31-7c00-8000-000000000157"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000160"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:setLocalProviderIdleTtl",
     "case": "session action setLocalProviderIdleTtl"
@@ -9781,7 +10226,7 @@
       "threadId": "thread-1",
       "modelId": "modelId-1",
       "tokens": 16384,
-      "opId": "0190f3c2-7a31-7c00-8000-000000000158"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000161"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:setLocalProviderContext",
     "case": "session action setLocalProviderContext"
@@ -9793,7 +10238,7 @@
       "threadId": "thread-1",
       "previewId": "previewId-1",
       "licenseAccepted": true,
-      "opId": "0190f3c2-7a31-7c00-8000-000000000159"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000162"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:registerHuggingFaceModel",
     "case": "session action registerHuggingFaceModel"
@@ -9805,7 +10250,7 @@
       "threadId": "thread-1",
       "modelId": "modelId-1",
       "operation": "verify",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000160"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000163"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:startLocalProviderModelMaintenance",
     "case": "session action startLocalProviderModelMaintenance"
@@ -9816,10 +10261,39 @@
     "params": {
       "threadId": "thread-1",
       "confirmationToken": "confirmationToken-1",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000161"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000164"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:deleteLocalProviderModel",
     "case": "session action deleteLocalProviderModel"
+  },
+  {
+    "client": "protocol-client",
+    "method": "localProvider/checkLocalProviderRuntimeUpdate",
+    "params": {
+      "threadId": "thread-1"
+    },
+    "source": "packages/protocol-client/src/actions/action-namespaces.mjs:checkLocalProviderRuntimeUpdate",
+    "case": "session action checkLocalProviderRuntimeUpdate"
+  },
+  {
+    "client": "protocol-client",
+    "method": "localProvider/installLocalProviderRuntimeUpdate",
+    "params": {
+      "threadId": "thread-1",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000165"
+    },
+    "source": "packages/protocol-client/src/actions/action-namespaces.mjs:installLocalProviderRuntimeUpdate",
+    "case": "session action installLocalProviderRuntimeUpdate"
+  },
+  {
+    "client": "protocol-client",
+    "method": "localProvider/revertLocalProviderRuntime",
+    "params": {
+      "threadId": "thread-1",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000166"
+    },
+    "source": "packages/protocol-client/src/actions/action-namespaces.mjs:revertLocalProviderRuntime",
+    "case": "session action revertLocalProviderRuntime"
   },
   {
     "client": "protocol-client",
@@ -9866,7 +10340,7 @@
     "params": {
       "threadId": "thread-1",
       "options": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000162"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000167"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:checkForUpdate",
     "case": "session action checkForUpdate"
@@ -9876,7 +10350,7 @@
     "method": "update/runUpdateNow",
     "params": {
       "threadId": "thread-1",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000163"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000168"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:runUpdateNow",
     "case": "session action runUpdateNow"
@@ -9896,7 +10370,7 @@
     "params": {
       "threadId": "thread-1",
       "enabled": true,
-      "opId": "0190f3c2-7a31-7c00-8000-000000000164"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000169"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:toggleVoice",
     "case": "session action toggleVoice"
@@ -9907,7 +10381,7 @@
     "params": {
       "threadId": "thread-1",
       "input": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000165"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000170"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:transcribeAudio",
     "case": "session action transcribeAudio"
@@ -9917,7 +10391,7 @@
     "method": "voice/prepareTranscription",
     "params": {
       "threadId": "thread-1",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000166"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000171"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:prepareTranscription",
     "case": "session action prepareTranscription"
@@ -9975,7 +10449,7 @@
     "params": {
       "threadId": "thread-1",
       "input": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000167"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000172"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:addSkill",
     "case": "session action addSkill"
@@ -9986,7 +10460,7 @@
     "params": {
       "threadId": "thread-1",
       "input": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000168"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000173"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:saveSkill",
     "case": "session action saveSkill"
@@ -9997,7 +10471,7 @@
     "params": {
       "threadId": "thread-1",
       "input": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000169"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000174"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:removeSkill",
     "case": "session action removeSkill"
@@ -10007,7 +10481,7 @@
     "method": "skills/reloadSkills",
     "params": {
       "threadId": "thread-1",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000170"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000175"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:reloadSkills",
     "case": "session action reloadSkills"
@@ -10020,10 +10494,22 @@
       "names": [
         "names-1"
       ],
-      "opId": "0190f3c2-7a31-7c00-8000-000000000171"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000176"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:setDisabledSkills",
     "case": "session action setDisabledSkills"
+  },
+  {
+    "client": "protocol-client",
+    "method": "skills/setSkillEnabled",
+    "params": {
+      "threadId": "thread-1",
+      "key": "key-1",
+      "enabled": true,
+      "opId": "0190f3c2-7a31-7c00-8000-000000000177"
+    },
+    "source": "packages/protocol-client/src/actions/action-namespaces.mjs:setSkillEnabled",
+    "case": "session action setSkillEnabled"
   },
   {
     "client": "protocol-client",
@@ -10040,7 +10526,7 @@
     "params": {
       "threadId": "thread-1",
       "source": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000172"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000178"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:addPlugin",
     "case": "session action addPlugin"
@@ -10051,7 +10537,7 @@
     "params": {
       "threadId": "thread-1",
       "plugin": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000173"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000179"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:updatePlugin",
     "case": "session action updatePlugin"
@@ -10063,7 +10549,7 @@
       "threadId": "thread-1",
       "plugin": {},
       "enabled": true,
-      "opId": "0190f3c2-7a31-7c00-8000-000000000174"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000180"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:setPluginEnabled",
     "case": "session action setPluginEnabled"
@@ -10074,7 +10560,7 @@
     "params": {
       "threadId": "thread-1",
       "plugin": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000175"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000181"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:removePlugin",
     "case": "session action removePlugin"
@@ -10084,7 +10570,7 @@
     "method": "plugins/reloadPlugins",
     "params": {
       "threadId": "thread-1",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000176"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000182"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:reloadPlugins",
     "case": "session action reloadPlugins"
@@ -10107,7 +10593,7 @@
     "params": {
       "threadId": "thread-1",
       "args": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000177"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000183"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:memoryControl",
     "case": "session action memoryControl"
@@ -10119,7 +10605,7 @@
       "threadId": "thread-1",
       "query": "query-1",
       "args": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000178"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000184"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:recall",
     "case": "session action recall"
@@ -10130,7 +10616,7 @@
     "params": {
       "threadId": "thread-1",
       "options": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000179"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000185"
     },
     "source": "packages/protocol-client/src/actions/action-namespaces.mjs:runDoctor",
     "case": "session action runDoctor"

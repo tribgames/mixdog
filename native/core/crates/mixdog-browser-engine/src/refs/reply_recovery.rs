@@ -25,6 +25,8 @@ pub struct RefRecoveryContext {
     pub notes: Vec<String>,
     /// Snapshot-free targets the host resolved to refs for this command.
     pub resolved_targets: Vec<String>,
+    /// Per-document node identity key bound by the approval; verified immediately before dispatch.
+    pub approved_element_key: Option<String>,
 }
 
 impl RefRecoveryContext {

@@ -35,7 +35,7 @@ fn the_stored_form_drops_defaults_and_credentials() {
     let effective = doc(&json!({
         "providers": { "openai": { "apiKey": "sk", "enabled": true, "baseURL": "", "extra": 1 }, "p2": { "credentialProbeUnavailable": true, "enabled": false } },
         "reactions": true, "heartbeat": false, "heartbeatIntervalMinutes": 60, "aiSessionTitles": true,
-        "recap": { "enabled": true }, "modules": { "git": { "enabled": true }, "office": { "enabled": false } },
+        "recap": { "enabled": true }, "modules": { "git": { "enabled": true }, "office": { "enabled": false }, "autoEffort": { "enabled": true } },
         "orchestrationMode": "balanced", "workflow": { "active": "default" },
         "agents": { "worker": { "provider": "x" } }, "disabledAgents": ["worker", "advisor", "reviewer", "custom"],
     }));
@@ -45,7 +45,13 @@ fn the_stored_form_drops_defaults_and_credentials() {
         assert!(stored.get(key).is_none(), "{key}");
     }
     assert!(stored.get("recap").is_none(), "an all-default section is stored as nothing");
-    assert_eq!(stored["modules"], json!({ "office": { "enabled": false } }));
+    assert_eq!(
+        stored["modules"],
+        json!({ "office": { "enabled": false }, "autoEffort": { "enabled": true } }),
+        "Auto reasoning's switch is kept regardless of default"
+    );
+    let auto_off = stored_form(&doc(&json!({ "modules": { "autoEffort": { "enabled": false } } })));
+    assert_eq!(auto_off["modules"], json!({ "autoEffort": { "enabled": false } }), "explicit false is also kept so it survives future default changes");
     assert_eq!(stored["agents"], json!({}), "an incomplete route is not stored");
     assert_eq!(stored["disabledAgents"], json!(["custom"]));
     assert_eq!(stored["enabledAgents"], json!(["explore", "front-worker", "heavy-worker", "maintainer", "security", "writer"]));

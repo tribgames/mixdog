@@ -4,22 +4,25 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
+use mixdog_protocol::LocalRuntimeUpdateOperation;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
 use super::assets::{
-    AssetError, DownloadOptions, Fetcher, discard_downloads, download_verified_asset, install_model, install_runtime, probe, resumable_installations,
-    sha256_file,
+    AssetError, DownloadOptions, Fetcher, LLAMA_CPP_RELEASES_API_BASE, RuntimeReleaseCandidate, RuntimeUpdateError, RuntimeVerification, StagedRuntime,
+    check_stable_runtime_release_from, cleanup_staged_runtime, commit_staged_runtime_on_disk, discard_downloads, download_verified_asset, install_model,
+    pinned_runtime_candidate, probe, resumable_installations, sha256_file, stage_and_verify_runtime, verify_runtime_receipt,
 };
-use super::catalog::{Catalog, exact_file, file_has_data};
+use super::catalog::{Catalog, RuntimeInstallState, exact_file, file_has_data, is_newer_runtime_version};
 use super::change::ChangeSignal;
 use super::context::{local_context_settings, save_local_context, validate_local_context};
 use super::hardware::{HardwareProbe, host_platform_key, select_gpu};
 use super::hugging_face::{HfHttp, HuggingFaceCatalog};
-use super::installations::{Installations, Progress, wait};
+use super::installations::{BeginCommit, IN_PROGRESS_PERCENT_CAP, Installations, Progress, runtime_progress, wait};
 use super::model_state::ModelState;
-use super::request_queue::{DEFAULT_LOCAL_IDLE_TTL_SECONDS, QueueError, RequestQueue, Unload};
+use super::request_queue::{DEFAULT_LOCAL_IDLE_TTL_SECONDS, IdleSwitchGuard, QueueError, RequestQueue, Unload};
 use super::server_process::{Health, Launch, Launcher, Ready, ServerProcess, StartSpec, Timing, fetch_props};
+use crate::media::store::now_ms;
 use crate::tidy::process::Processes;
 
 const CONFIRMATION_TTL: Duration = Duration::from_secs(5 * 60);
@@ -92,6 +95,164 @@ struct Receipt {
     expires: Instant,
 }
 
+struct SettledRuntimeUpdateError {
+    operation: LocalRuntimeUpdateOperation,
+    error: RuntimeUpdateError,
+}
+
+impl SettledRuntimeUpdateError {
+    fn new(operation: LocalRuntimeUpdateOperation, error: &RuntimeUpdateError) -> Self {
+        Self { operation, error: error.clone() }
+    }
+
+    fn to_json(&self) -> Value {
+        json!({
+            "code": self.error.code.as_str(),
+            "operation": self.operation.as_str(),
+            "detail": self.error.detail,
+        })
+    }
+}
+
+struct RuntimeUpdateState {
+    settled_state: &'static str,
+    settled_error: Option<SettledRuntimeUpdateError>,
+    checking: usize,
+    updating: bool,
+    checked_at: Option<i64>,
+    candidate: Option<RuntimeReleaseCandidate>,
+}
+
+impl Default for RuntimeUpdateState {
+    fn default() -> Self {
+        Self { settled_state: "idle", settled_error: None, checking: 0, updating: false, checked_at: None, candidate: None }
+    }
+}
+
+impl RuntimeUpdateState {
+    fn effective_state(&self) -> &'static str {
+        if self.updating {
+            "updating"
+        } else if self.checking > 0 {
+            "checking"
+        } else {
+            self.settled_state
+        }
+    }
+}
+
+struct CheckingGuard<'a> {
+    provider: &'a LocalProvider,
+    committed: bool,
+}
+
+impl<'a> CheckingGuard<'a> {
+    fn enter(provider: &'a LocalProvider) -> Self {
+        {
+            let mut u = provider.runtime_update.lock().unwrap();
+            u.checking += 1;
+        }
+        provider.signal.notify();
+        Self { provider, committed: false }
+    }
+
+    fn succeed(mut self, candidate: RuntimeReleaseCandidate, update_available: bool, checked_at: i64) {
+        self.committed = true;
+        {
+            let mut u = self.provider.runtime_update.lock().unwrap();
+            u.checking = u.checking.saturating_sub(1);
+            u.checked_at = Some(checked_at);
+            u.candidate = Some(candidate);
+            u.settled_state = if update_available { "available" } else { "up_to_date" };
+            if !u.updating {
+                u.settled_error = None;
+            }
+        }
+        self.provider.signal.notify();
+    }
+
+    fn fail(mut self, err: &RuntimeUpdateError, checked_at: i64) {
+        self.committed = true;
+        {
+            let mut u = self.provider.runtime_update.lock().unwrap();
+            u.checking = u.checking.saturating_sub(1);
+            u.checked_at = Some(checked_at);
+            if !u.updating {
+                u.settled_state = "failed";
+                u.settled_error = Some(SettledRuntimeUpdateError::new(LocalRuntimeUpdateOperation::Check, err));
+            }
+        }
+        self.provider.signal.notify();
+    }
+}
+
+impl Drop for CheckingGuard<'_> {
+    fn drop(&mut self) {
+        if self.committed {
+            return;
+        }
+        {
+            let mut u = self.provider.runtime_update.lock().unwrap();
+            u.checking = u.checking.saturating_sub(1);
+        }
+        self.provider.signal.notify();
+    }
+}
+
+struct UpdatingGuard<'a> {
+    provider: &'a LocalProvider,
+    committed: bool,
+}
+
+impl<'a> UpdatingGuard<'a> {
+    fn enter(provider: &'a LocalProvider) -> Self {
+        {
+            let mut u = provider.runtime_update.lock().unwrap();
+            u.updating = true;
+        }
+        provider.signal.notify();
+        Self { provider, committed: false }
+    }
+
+    fn succeed(mut self, installed_version: &str) {
+        self.committed = true;
+        {
+            let mut u = self.provider.runtime_update.lock().unwrap();
+            u.updating = false;
+            u.settled_error = None;
+            u.settled_state = match u.candidate.as_ref() {
+                Some(c) if is_newer_runtime_version(&c.version, installed_version) => "available",
+                _ => "up_to_date",
+            };
+        }
+        self.provider.signal.notify();
+    }
+
+    fn fail(mut self, err: &RuntimeUpdateError) {
+        self.committed = true;
+        {
+            let mut u = self.provider.runtime_update.lock().unwrap();
+            u.updating = false;
+            u.settled_state = "failed";
+            u.settled_error = Some(SettledRuntimeUpdateError::new(LocalRuntimeUpdateOperation::Update, err));
+        }
+        self.provider.signal.notify();
+    }
+}
+
+impl Drop for UpdatingGuard<'_> {
+    fn drop(&mut self) {
+        if self.committed {
+            return;
+        }
+        {
+            let mut u = self.provider.runtime_update.lock().unwrap();
+            u.updating = false;
+        }
+        self.provider.signal.notify();
+    }
+}
+
 pub struct LocalProvider {
     pub catalog: Arc<Catalog>,
     pub installs: Arc<Installations>,
@@ -103,8 +264,17 @@ pub struct LocalProvider {
     processes: Processes,
     confirmations: Mutex<HashMap<String, Receipt>>,
     platform_key: String,
+    enabled: Mutex<bool>,
     signal: ChangeSignal,
     tool_settings: std::sync::OnceLock<std::sync::Weak<dyn ToolSettings>>,
+    runtime_update: Mutex<RuntimeUpdateState>,
+    /// Active runtime version that failed receipt verification at launch, so `status()` does not report it as healthy.
+    refused_runtime_version: Mutex<Option<String>>,
+    startup_recovery: Arc<tokio::sync::OnceCell<()>>,
+    #[cfg(test)]
+    startup_done: tokio::sync::watch::Receiver<bool>,
+    #[cfg(test)]
+    pin_migration_register_gate: Mutex<Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>>,
     /// The installed models as last read, for `getCachedModelInfo`, which Node answers synchronously from disk: every change
     /// the signal announces reads them again ([`keep_installed`]), and an operation that changes them reads them again before
     /// it completes ([`LocalProvider::refresh_installed`]).
@@ -175,6 +345,7 @@ pub struct Parts {
     pub timing: Timing,
     pub idle_ttl_seconds: Option<u64>,
     pub platform_key: Option<String>,
+    pub enabled: bool,
 }
 
 #[cfg(test)]
@@ -246,6 +417,7 @@ pub(crate) mod tests {
             timing: Timing::default(),
             idle_ttl_seconds: Some(0),
             platform_key: Some("win32-x64-nvidia".into()),
+            enabled: true,
         })
     }
 
@@ -312,9 +484,9 @@ pub(crate) mod tests {
     async fn installation_arguments_are_checked() {
         let dir = tempfile::tempdir().unwrap();
         let p = provider(dir.path());
-        assert!(matches!(p.start_installation("runtime", Some("m")), Err(ProviderError::Invalid(_))));
-        assert!(matches!(p.start_installation("model", Some("nope")), Err(ProviderError::Invalid(_))));
-        assert!(matches!(p.start_installation("verify", None), Err(ProviderError::Invalid(_))));
+        assert!(matches!(p.start_installation("runtime", Some("m")).await, Err(ProviderError::Invalid(_))));
+        assert!(matches!(p.start_installation("model", Some("nope")).await, Err(ProviderError::Invalid(_))));
+        assert!(matches!(p.start_installation("verify", None).await, Err(ProviderError::Invalid(_))));
         assert!(p.discard_installation("bogus", None).await.is_err());
     }
 
@@ -408,11 +580,18 @@ fn model_files_blocking(path: &std::path::Path) -> Result<Value, ProviderError> 
 }
 impl LocalProvider {
     pub fn new(parts: Parts) -> Arc<Self> {
+        Self::new_with_manifest(parts, None)
+    }
+
+    pub(crate) fn new_with_manifest(parts: Parts, manifest_override: Option<Value>) -> Arc<Self> {
         let signal = ChangeSignal::default();
         let durability = parts.processes.durability();
         let hardware = HardwareProbe::with_signal(std::env::consts::OS, std::env::consts::ARCH, None, signal.clone(), parts.processes.clone());
         let state = Arc::new(ModelState::with_signal(signal.clone()));
-        let catalog = Arc::new(Catalog::new(&parts.data_dir, hardware, state, durability));
+        let catalog = Arc::new(match manifest_override {
+            Some(manifest) => Catalog::with_manifest(&parts.data_dir, manifest, hardware, state, durability),
+            None => Catalog::new(&parts.data_dir, hardware, state, durability),
+        });
         let on_exit: Arc<dyn Fn(&Value) + Send + Sync> = Arc::new(|d| {
             if d["expected"] != true {
                 mixdog_rt::node_stderr!("[local-provider] llama-server exit {d}");
@@ -427,11 +606,10 @@ impl LocalProvider {
         );
         let hf = HuggingFaceCatalog::new(parts.hf_http, catalog.registry.clone());
         let installed = InstalledRows::new();
-        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-            runtime.spawn(keep_installed(catalog.clone(), signal.subscribe(), installed.clone()));
-        }
-        Arc::new(Self {
-            catalog,
+        #[cfg(test)]
+        let (startup_tx, startup_done) = tokio::sync::watch::channel(false);
+        let provider = Arc::new(Self {
+            catalog: catalog.clone(),
             installs: Arc::new(Installations::with_signal(signal.clone())),
             queue,
             server,
@@ -441,10 +619,96 @@ impl LocalProvider {
             processes: parts.processes,
             confirmations: Mutex::default(),
             platform_key: parts.platform_key.unwrap_or_else(|| host_platform_key().to_owned()),
-            signal,
+            enabled: Mutex::new(parts.enabled),
+            signal: signal.clone(),
             tool_settings: std::sync::OnceLock::new(),
-            installed,
-        })
+            runtime_update: Mutex::default(),
+            refused_runtime_version: Mutex::new(None),
+            startup_recovery: Arc::new(tokio::sync::OnceCell::new()),
+            #[cfg(test)]
+            startup_done,
+            #[cfg(test)]
+            pin_migration_register_gate: Mutex::default(),
+            installed: installed.clone(),
+        });
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            runtime.spawn(keep_installed(catalog, signal.subscribe(), installed));
+            let boot = provider.clone();
+            runtime.spawn(async move {
+                boot.ensure_startup_recovered().await;
+                if boot.is_enabled() {
+                    let _ = boot.maybe_start_pin_migration().await;
+                }
+                #[cfg(test)]
+                let _ = startup_tx.send(true);
+            });
+        } else {
+            #[cfg(test)]
+            let _ = startup_tx.send(true);
+        }
+        provider
+    }
+
+    fn is_enabled(&self) -> bool {
+        *self.enabled.lock().unwrap()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn gate_pin_migration_register(&self) -> (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>) {
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        let finished = Arc::new(tokio::sync::Notify::new());
+        *self.pin_migration_register_gate.lock().unwrap() = Some((entered.clone(), release.clone(), finished.clone()));
+        (entered, release, finished)
+    }
+
+    /// Updates whether the Local Provider feature is enabled. Turning it on triggers a pending
+    /// one-time pin migration if needed; turning it off pauses any background pin migration.
+    pub fn set_enabled(self: &Arc<Self>, enabled: bool) {
+        let was_enabled = {
+            let mut guard = self.enabled.lock().unwrap();
+            let prev = *guard;
+            *guard = enabled;
+            if !enabled && prev {
+                if let Some(job_id) = self.installs.active_job_id_of_kind("runtime", None, "pin_migration") {
+                    let _ = self.installs.cancel(&job_id);
+                }
+            }
+            prev
+        };
+        if enabled && !was_enabled {
+            if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+                let this = self.clone();
+                runtime.spawn(async move {
+                    let _ = this.maybe_start_pin_migration().await;
+                });
+            }
+        }
+    }
+
+    async fn clear_pending_runtime_download(&self) {
+        let catalog = self.catalog.clone();
+        let _ = probe(self.durability, move || catalog.clear_pending_runtime_download_blocking()).await;
+    }
+
+    /// Runs startup recovery of `runtime/` once before any runtime state read or mutation.
+    pub async fn ensure_startup_recovered(&self) {
+        self.startup_recovery
+            .get_or_init(|| async {
+                let (catalog, key) = (self.catalog.clone(), self.platform_key.clone());
+                let _ = probe(self.durability, move || catalog.recover_runtime_dir_blocking(&key)).await;
+            })
+            .await;
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn wait_startup_ready(&self) {
+        let mut rx = self.startup_done.clone();
+        while !*rx.borrow_and_update() {
+            if rx.changed().await.is_err() {
+                break;
+            }
+        }
     }
 
     /// The installed models as of the last read (`None` before the first), and a handle to watch them change.
@@ -497,11 +761,61 @@ impl LocalProvider {
         merged
     }
 
+    fn runtime_update_status_json(&self, active_version: Option<&str>, installed: bool) -> Value {
+        let u = self.runtime_update.lock().unwrap();
+        let available = u.candidate.as_ref().is_some_and(|c| !installed || active_version.is_none_or(|cur| is_newer_runtime_version(&c.version, cur)));
+        let mut state = u.effective_state();
+        if state == "available" && !available {
+            state = "up_to_date";
+        }
+        let last_error = if matches!(state, "checking" | "updating") { None } else { u.settled_error.as_ref().map(SettledRuntimeUpdateError::to_json) };
+        json!({
+            "state": state,
+            "checkedAt": u.checked_at,
+            "available": available,
+            "latestVersion": u.candidate.as_ref().map(|c| c.version.clone()),
+            "latestRelease": u.candidate.as_ref().and_then(|c| c.release.clone()),
+            "downloadBytes": u.candidate.as_ref().map(|c| c.download_bytes),
+            "totalBytes": u.candidate.as_ref().map(|c| c.total_bytes),
+            "reusedAssets": u.candidate.as_ref().map(|c| c.reused_assets.clone()).unwrap_or_default(),
+            "lastError": last_error,
+        })
+    }
+
+    fn mark_runtime_refused(&self, version: &str) {
+        *self.refused_runtime_version.lock().unwrap() = Some(version.to_owned());
+        self.signal.notify();
+    }
+
+    fn clear_runtime_refused(&self) {
+        let mut refused = self.refused_runtime_version.lock().unwrap();
+        if refused.take().is_some() {
+            drop(refused);
+            self.signal.notify();
+        }
+    }
+
+    fn is_runtime_refused(&self, version: Option<&str>) -> bool {
+        let refused = self.refused_runtime_version.lock().unwrap();
+        version.is_some() && refused.as_deref() == version
+    }
+
     /// Catalog, server and resumable installations: what the settings dialog polls.
     pub async fn status(&self) -> Result<Value, ProviderError> {
+        self.ensure_startup_recovered().await;
         // Node's `localProviderHardwareStatus()` answers the last probe and starts the next one.
         self.catalog.hardware.start_refresh();
         let mut status = self.catalog.status(Some(&self.platform_key)).await?;
+        let active_version = status["runtime"]["version"].as_str().map(str::to_owned);
+        let refused = status["runtime"]["installed"] == true && self.is_runtime_refused(active_version.as_deref());
+        if refused && let Some(rt) = status.get_mut("runtime").and_then(Value::as_object_mut) {
+            rt.insert("installed".into(), json!(false));
+        }
+        let installed = status["runtime"]["installed"] == true;
+        let update_view = self.runtime_update_status_json(active_version.as_deref(), installed);
+        if let Some(rt) = status.get_mut("runtime").and_then(Value::as_object_mut) {
+            rt.insert("update".into(), update_view);
+        }
         let installations = resumable_installations(&self.catalog, &status, self.installs.status()).await?;
         if let (Some(m), Value::Object(s)) = (status.as_object_mut(), self.server_status()) {
             m.extend(s);
@@ -536,18 +850,22 @@ impl LocalProvider {
 
     /// Starts (or reuses) llama-server for the model at its configured context window.
     pub async fn ensure_server(self: &Arc<Self>, model_id: &str, cancel: Option<CancellationToken>) -> Result<Value, ProviderError> {
+        self.ensure_startup_recovered().await;
         if cancel.as_ref().is_some_and(CancellationToken::is_cancelled) {
             return failed("aborted");
         }
         let Some(entry) = self.catalog.model_entry(model_id) else { return failed(format!("[local-provider] unknown model: {model_id}")) };
         let ctx = self.context_settings(&entry).await?;
         let context_window = ctx["contextWindow"].as_i64().unwrap_or(0);
-        let candidate = self.catalog.runtime_executable(&self.platform_key);
-        let executable = match candidate {
-            Some(path) => probe(self.durability, move || file_has_data(&path).then_some(path)).await?,
-            None => None,
-        };
-        let Some(executable) = executable else { return failed("[local-provider] runtime is not installed") };
+        let (catalog_for_rt, platform_key) = (self.catalog.clone(), self.platform_key.clone());
+        let resolved_runtime = probe(self.durability, move || {
+            let slot = catalog_for_rt.read_runtime_state_blocking(&platform_key).active?;
+            let dir = catalog_for_rt.runtime_dir_for(&slot.version);
+            let exe = dir.join(&slot.executable);
+            file_has_data(&exe).then_some((slot, exe, dir))
+        })
+        .await?;
+        let Some((active_slot, executable, runtime_dir)) = resolved_runtime else { return failed("[local-provider] runtime is not installed") };
         let weights = self.catalog.model_path(&entry);
         let size = entry["size"].as_i64().unwrap_or(0);
         let installed = {
@@ -557,14 +875,31 @@ impl LocalProvider {
         if !installed {
             return failed(format!("[local-provider] model is not installed: {}", entry["name"].as_str().unwrap_or("")));
         }
-        let (this, entry_for_gpu, id) = (self.clone(), entry.clone(), entry["id"].as_str().unwrap_or("").to_owned());
+        let (this, entry_for_gpu, id, verify_dir) = (self.clone(), entry.clone(), entry["id"].as_str().unwrap_or("").to_owned(), runtime_dir.clone());
         let spec = StartSpec {
             key: format!("{}|{}|{context_window}", executable.display(), weights.display()),
             model_id: id.clone(),
             executable: executable.to_string_lossy().into_owned(),
-            cwd: self.catalog.runtime_directory().to_string_lossy().into_owned(),
+            cwd: runtime_dir.to_string_lossy().into_owned(),
             prepare: Box::new(move |cancel| {
                 Box::pin(async move {
+                    // Verify once when starting a server process (not on every model request against a running server).
+                    // Runtimes installed before receipts existed carry no receipt and launch as before.
+                    let verification =
+                        verify_runtime_receipt(this.durability, &verify_dir, &this.platform_key, &active_slot.version, &active_slot.executable, None, &cancel)
+                            .await
+                            .map_err(|e| match e {
+                                AssetError::Aborted => "aborted".to_owned(),
+                                other => format!("[local-provider] runtime verification failed: {other}"),
+                            })?;
+                    if verification == RuntimeVerification::Mismatch {
+                        this.mark_runtime_refused(&active_slot.version);
+                        return Err(format!(
+                            "[local-provider] runtime {} failed verification against its receipt; reinstall or revert the runtime",
+                            active_slot.version
+                        ));
+                    }
+                    this.clear_runtime_refused();
                     let hardware = this.catalog.hardware.detect(true).await;
                     if cancel.is_cancelled() {
                         return Err("aborted".to_owned());
@@ -628,15 +963,45 @@ impl LocalProvider {
             .await?
     }
 
-    /// Starts the tracked runtime or model install and returns the job's current status.
-    pub fn start_installation(self: &Arc<Self>, phase: &str, model_id: Option<&str>) -> Result<(Value, super::installations::Completion), ProviderError> {
+    /// Starts (or resumes) the tracked runtime or model install and returns the job's current status.
+    pub async fn start_installation(self: &Arc<Self>, phase: &str, model_id: Option<&str>) -> Result<(Value, super::installations::Completion), ProviderError> {
         let this = self.clone();
         match phase {
             "runtime" => {
                 if model_id.is_some_and(|m| !m.is_empty()) {
                     return Err(ProviderError::Invalid("runtime installation does not accept modelId.".into()));
                 }
-                Ok(self.start_runtime_installation(None))
+                if let Some(done) = self.installs.cancelling_job("runtime", None) {
+                    let _ = wait(done).await;
+                }
+                if let Some((snapshot, _, done)) = self.installs.active_job("runtime", None) {
+                    return Ok((snapshot, done));
+                }
+                self.ensure_startup_recovered().await;
+                let paused_kind = self.installs.paused_kind("runtime", None);
+                let catalog = self.catalog.clone();
+                let pending = probe(self.durability, move || catalog.read_pending_runtime_download_blocking()).await.ok().flatten();
+                let resume_kind = paused_kind.or_else(|| pending.as_ref().map(|p| p.kind.as_str()));
+                match resume_kind {
+                    Some("user_update") => {
+                        let candidate = pending.filter(|p| p.kind == "user_update").map(|p| p.candidate);
+                        match self.start_runtime_update_with_candidate(candidate) {
+                            Ok(pair) => Ok(pair),
+                            Err(_) => {
+                                if let Some((snapshot, _, done)) = self.installs.active_job("runtime", None) {
+                                    Ok((snapshot, done))
+                                } else {
+                                    Ok(self.start_runtime_installation(None))
+                                }
+                            }
+                        }
+                    }
+                    Some("pin_migration") => {
+                        let candidate = pending.filter(|p| p.kind == "pin_migration").map(|p| p.candidate);
+                        if let Some(pair) = self.resume_pin_migration(candidate).await { Ok(pair) } else { Ok(self.start_runtime_installation(None)) }
+                    }
+                    _ => Ok(self.start_runtime_installation(None)),
+                }
             }
             "model" => {
                 let entry = model_id
@@ -655,6 +1020,505 @@ impl LocalProvider {
         }
     }
 
+    fn acquire_runtime_switch_guard(&self) -> Result<IdleSwitchGuard, RuntimeUpdateError> {
+        let Some(guard) = self.queue.try_acquire_idle() else {
+            return Err(RuntimeUpdateError::busy("A local model request is currently in progress. Wait for it to finish before switching runtimes."));
+        };
+        if self.server.is_starting() {
+            return Err(RuntimeUpdateError::busy("Local Provider is currently starting a model server."));
+        }
+        Ok(guard)
+    }
+
+    pub(super) fn runtime_job_active(&self) -> bool {
+        self.installs.status().iter().any(|j| j["phase"] == "runtime" && matches!(j["state"].as_str(), Some("running" | "cancelling")))
+    }
+
+    fn record_runtime_update_error(&self, operation: LocalRuntimeUpdateOperation, error: &RuntimeUpdateError) {
+        let mut u = self.runtime_update.lock().unwrap();
+        u.settled_state = "failed";
+        u.settled_error = Some(SettledRuntimeUpdateError::new(operation, error));
+        drop(u);
+        self.signal.notify();
+    }
+
+    async fn wait_for_idle_switch_guard(&self, cancel: &CancellationToken) -> Result<IdleSwitchGuard, RuntimeUpdateError> {
+        let mut ticks = self.signal.subscribe();
+        loop {
+            ticks.borrow_and_update();
+            if cancel.is_cancelled() {
+                return Err(RuntimeUpdateError::download_failed("aborted"));
+            }
+            if let Ok(guard) = self.acquire_runtime_switch_guard() {
+                return Ok(guard);
+            }
+            tokio::select! {
+                () = cancel.cancelled() => return Err(RuntimeUpdateError::download_failed("aborted")),
+                changed = ticks.changed() => {
+                    if changed.is_err() {
+                        return Err(RuntimeUpdateError::busy("Local Provider shut down while waiting to switch runtimes."));
+                    }
+                }
+            }
+        }
+    }
+
+    async fn finish_switch_with_guard(
+        &self,
+        guard: IdleSwitchGuard,
+        staged: StagedRuntime,
+        mark_applied_pin: Option<String>,
+        begin_commit: Option<BeginCommit>,
+    ) -> Result<RuntimeInstallState, RuntimeUpdateError> {
+        if let Some(claim) = begin_commit
+            && !claim()
+        {
+            cleanup_staged_runtime(self.durability, &staged.staging).await;
+            drop(guard);
+            return Err(RuntimeUpdateError::download_failed("aborted"));
+        }
+        if let Err(err) = self.server.stop().await {
+            cleanup_staged_runtime(self.durability, &staged.staging).await;
+            drop(guard);
+            return Err(RuntimeUpdateError::busy(format!("Could not stop the running llama-server before switching: {err}")));
+        }
+        let committed = commit_staged_runtime_on_disk(&self.catalog, staged, mark_applied_pin).await;
+        drop(guard);
+        if let Ok(state) = &committed
+            && let Some(active) = state.active.as_ref()
+        {
+            self.clear_runtime_refused();
+            self.server.clear_last_error();
+            let mut u = self.runtime_update.lock().unwrap();
+            u.settled_error = None;
+            if let Some(c) = u.candidate.as_ref() {
+                u.settled_state = if is_newer_runtime_version(&c.version, &active.version) { "available" } else { "up_to_date" };
+            }
+        }
+        committed
+    }
+
+    async fn switch_to_staged_runtime(
+        &self,
+        staged: StagedRuntime,
+        mark_applied_pin: Option<String>,
+        begin_commit: Option<BeginCommit>,
+    ) -> Result<RuntimeInstallState, RuntimeUpdateError> {
+        let guard = match self.acquire_runtime_switch_guard() {
+            Ok(g) => g,
+            Err(err) => {
+                cleanup_staged_runtime(self.durability, &staged.staging).await;
+                return Err(err);
+            }
+        };
+        self.finish_switch_with_guard(guard, staged, mark_applied_pin, begin_commit).await
+    }
+
+    fn spawn_pin_migration_job(
+        self: &Arc<Self>,
+        candidate: RuntimeReleaseCandidate,
+        manifest_pin: String,
+    ) -> Result<(Value, super::installations::Completion), (Value, &'static str, super::installations::Completion)> {
+        let this = self.clone();
+        self.installs.track_kind_with_commit("runtime", None, "pin_migration", true, move |progress, cancel, begin_commit| async move {
+            let staged = match stage_and_verify_runtime(
+                &this.catalog,
+                this.fetcher.as_ref(),
+                &this.processes,
+                &candidate,
+                "pin_migration",
+                true,
+                progress.clone(),
+                cancel.clone(),
+            )
+            .await
+            {
+                Ok(s) => s,
+                Err(err) => {
+                    if err.detail != "aborted" {
+                        this.record_runtime_update_error(LocalRuntimeUpdateOperation::PinMigration, &err);
+                    }
+                    return Err(err.to_string());
+                }
+            };
+            let guard = match this.wait_for_idle_switch_guard(&cancel).await {
+                Ok(g) => g,
+                Err(err) => {
+                    cleanup_staged_runtime(this.durability, &staged.staging).await;
+                    if err.detail != "aborted" {
+                        this.clear_pending_runtime_download().await;
+                    }
+                    return Err(err.to_string());
+                }
+            };
+            progress(runtime_progress("switching", None, None, Some(IN_PROGRESS_PERCENT_CAP)));
+            if let Err(err) = this.finish_switch_with_guard(guard, staged, Some(manifest_pin), Some(begin_commit)).await {
+                if err.detail != "aborted" {
+                    this.clear_pending_runtime_download().await;
+                    this.record_runtime_update_error(LocalRuntimeUpdateOperation::PinMigration, &err);
+                }
+                return Err(err.to_string());
+            }
+            this.signal.notify();
+            this.status().await.map_err(|e| e.to_string())
+        })
+    }
+
+    #[cfg(test)]
+    async fn await_pin_migration_register_gate(&self) -> Option<Arc<tokio::sync::Notify>> {
+        let gate = self.pin_migration_register_gate.lock().unwrap().take();
+        if let Some((entered, release, finished)) = gate {
+            entered.notify_one();
+            release.notified().await;
+            Some(finished)
+        } else {
+            None
+        }
+    }
+
+    fn register_pin_migration_if_enabled(
+        self: &Arc<Self>,
+        candidate: RuntimeReleaseCandidate,
+        manifest_pin: String,
+    ) -> Option<Result<(Value, super::installations::Completion), (Value, &'static str, super::installations::Completion)>> {
+        let enabled = self.enabled.lock().unwrap();
+        if !*enabled {
+            return None;
+        }
+        Some(self.spawn_pin_migration_job(candidate, manifest_pin))
+    }
+
+    async fn resume_pin_migration(self: &Arc<Self>, pending_candidate: Option<RuntimeReleaseCandidate>) -> Option<(Value, super::installations::Completion)> {
+        self.ensure_startup_recovered().await;
+        loop {
+            if !self.is_enabled() {
+                return None;
+            }
+            if let Some(done) = self.installs.cancelling_job("runtime", None) {
+                let _ = wait(done).await;
+                continue;
+            }
+            if let Some((_, "pinned_install", done)) = self.installs.active_job("runtime", None) {
+                let _ = wait(done).await;
+                continue;
+            }
+            let manifest_pin = self.catalog.runtime_version().to_owned();
+            if manifest_pin.is_empty() {
+                return None;
+            }
+            let (catalog, key) = (self.catalog.clone(), self.platform_key.clone());
+            let state = probe(self.durability, move || catalog.read_runtime_state_blocking(&key)).await.ok()?;
+            let active = state.active.as_ref()?;
+            if state.applied_pin.as_deref() == Some(manifest_pin.as_str()) || !is_newer_runtime_version(&manifest_pin, &active.version) {
+                return None;
+            }
+            let candidate = match pending_candidate.as_ref() {
+                Some(c) if c.version == manifest_pin => c.clone(),
+                _ => pinned_runtime_candidate(&self.catalog, &self.platform_key).await.ok()?,
+            };
+            #[cfg(test)]
+            let gate_finished = self.await_pin_migration_register_gate().await;
+            let attempt = self.register_pin_migration_if_enabled(candidate, manifest_pin);
+            #[cfg(test)]
+            if let Some(finished) = gate_finished {
+                finished.notify_one();
+            }
+            match attempt? {
+                Ok(pair) => return Some(pair),
+                Err((_, "pin_migration" | "pinned_install", settling_done)) => {
+                    let _ = wait(settling_done).await;
+                    continue;
+                }
+                Err(_) => return None,
+            }
+        }
+    }
+
+    /// One-time automatic migration to the manifest's pinned build when an older runtime is
+    /// already installed and this pin has not yet been applied on this PC. Waits until idle
+    /// before switching and keeps the old runtime as `previous`. Once applied, a user's own
+    /// revert or manual update stands until the manifest pin changes again.
+    pub(crate) async fn maybe_start_pin_migration(self: &Arc<Self>) -> Option<super::installations::Completion> {
+        self.ensure_startup_recovered().await;
+        loop {
+            if !self.is_enabled() {
+                return None;
+            }
+            if let Some(done) = self.installs.cancelling_job("runtime", None) {
+                let _ = wait(done).await;
+                continue;
+            }
+            if let Some((_, "pinned_install", done)) = self.installs.active_job("runtime", None) {
+                let _ = wait(done).await;
+                continue;
+            }
+            let manifest_pin = self.catalog.runtime_version().to_owned();
+            if manifest_pin.is_empty() {
+                return None;
+            }
+            let (catalog, key) = (self.catalog.clone(), self.platform_key.clone());
+            let state = probe(self.durability, move || catalog.read_runtime_state_blocking(&key)).await.ok()?;
+            let active = state.active.as_ref()?;
+            if state.applied_pin.as_deref() == Some(manifest_pin.as_str()) {
+                return None;
+            }
+            if !is_newer_runtime_version(&manifest_pin, &active.version) {
+                let mut updated = state;
+                updated.applied_pin = Some(manifest_pin);
+                let catalog_write = self.catalog.clone();
+                let _ = probe(self.durability, move || catalog_write.write_runtime_state_blocking(&updated)).await;
+                self.signal.notify();
+                return None;
+            }
+            let candidate = pinned_runtime_candidate(&self.catalog, &self.platform_key).await.ok()?;
+            #[cfg(test)]
+            let gate_finished = self.await_pin_migration_register_gate().await;
+            let attempt = self.register_pin_migration_if_enabled(candidate, manifest_pin);
+            #[cfg(test)]
+            if let Some(finished) = gate_finished {
+                finished.notify_one();
+            }
+            match attempt? {
+                Ok((_, done)) => return Some(done),
+                Err((_, "pin_migration" | "pinned_install", settling_done)) => {
+                    let _ = wait(settling_done).await;
+                    continue;
+                }
+                Err(_) => return None,
+            }
+        }
+    }
+
+    /// Checks GitHub `ggml-org/llama.cpp` `/releases/latest` (`nightly-tag.txt` -> `bNNNN`) for
+    /// this host's stable runtime build and caches the result for installation.
+    pub async fn check_runtime_update(&self) -> Result<Value, RuntimeUpdateError> {
+        self.check_runtime_update_from(LLAMA_CPP_RELEASES_API_BASE).await
+    }
+
+    pub async fn check_runtime_update_from(&self, api_base: &str) -> Result<Value, RuntimeUpdateError> {
+        self.ensure_startup_recovered().await;
+        let guard = CheckingGuard::enter(self);
+        let candidate =
+            match check_stable_runtime_release_from(api_base, &self.catalog, self.fetcher.as_ref(), &self.platform_key, &CancellationToken::new()).await {
+                Ok(c) => c,
+                Err(err) => {
+                    guard.fail(&err, now_ms());
+                    return Err(err);
+                }
+            };
+        let (catalog, key) = (self.catalog.clone(), self.platform_key.clone());
+        let state = match probe(self.durability, move || catalog.read_runtime_state_blocking(&key)).await {
+            Ok(s) => s,
+            Err(e) => {
+                let err = RuntimeUpdateError::download_failed(e.to_string());
+                guard.fail(&err, now_ms());
+                return Err(err);
+            }
+        };
+        let current_version = state.active.as_ref().map(|s| s.version.clone());
+        let update_available = current_version.as_deref().is_none_or(|cur| is_newer_runtime_version(&candidate.version, cur));
+        let checked_at = now_ms();
+        guard.succeed(candidate.clone(), update_available, checked_at);
+        Ok(json!({
+            "currentVersion": current_version,
+            "pinnedVersion": self.catalog.runtime_version(),
+            "latestVersion": candidate.version,
+            "latestRelease": candidate.release,
+            "updateAvailable": update_available,
+            "downloadBytes": candidate.download_bytes,
+            "totalBytes": candidate.total_bytes,
+            "reusedAssets": candidate.reused_assets,
+            "checkedAt": checked_at,
+        }))
+    }
+
+    /// Downloads, verifies, smoke-checks (`llama-server --version`), and atomically switches to
+    /// the checked (or supplied) stable runtime release, keeping the previous runtime on disk.
+    pub async fn install_runtime_update(self: &Arc<Self>, candidate: Option<RuntimeReleaseCandidate>) -> Result<Value, RuntimeUpdateError> {
+        let noop_progress: Progress = Arc::new(|_| {});
+        self.install_runtime_update_inner(candidate, true, noop_progress, CancellationToken::new(), None).await
+    }
+
+    pub(crate) async fn install_runtime_update_inner(
+        self: &Arc<Self>,
+        candidate: Option<RuntimeReleaseCandidate>,
+        check_disk: bool,
+        progress: Progress,
+        cancel: CancellationToken,
+        begin_commit: Option<BeginCommit>,
+    ) -> Result<Value, RuntimeUpdateError> {
+        self.ensure_startup_recovered().await;
+        let guard = UpdatingGuard::enter(self);
+        let candidate = match candidate {
+            Some(c) => {
+                let mut u = self.runtime_update.lock().unwrap();
+                if u.candidate.is_none() {
+                    u.candidate = Some(c.clone());
+                }
+                c
+            }
+            None => {
+                let cached = self.runtime_update.lock().unwrap().candidate.clone();
+                match cached {
+                    Some(c) => c,
+                    None => {
+                        match check_stable_runtime_release_from(LLAMA_CPP_RELEASES_API_BASE, &self.catalog, self.fetcher.as_ref(), &self.platform_key, &cancel)
+                            .await
+                        {
+                            Ok(c) => {
+                                let mut u = self.runtime_update.lock().unwrap();
+                                u.checked_at = Some(now_ms());
+                                u.candidate = Some(c.clone());
+                                c
+                            }
+                            Err(err) => {
+                                if err.detail != "aborted" {
+                                    guard.fail(&err);
+                                }
+                                return Err(err);
+                            }
+                        }
+                    }
+                }
+            }
+        };
+        let staged = match stage_and_verify_runtime(
+            &self.catalog,
+            self.fetcher.as_ref(),
+            &self.processes,
+            &candidate,
+            "user_update",
+            check_disk,
+            progress.clone(),
+            cancel,
+        )
+        .await
+        {
+            Ok(s) => s,
+            Err(err) => {
+                if err.detail != "aborted" {
+                    guard.fail(&err);
+                }
+                return Err(err);
+            }
+        };
+        progress(runtime_progress("switching", None, None, Some(IN_PROGRESS_PERCENT_CAP)));
+        if let Err(err) = self.switch_to_staged_runtime(staged, None, begin_commit).await {
+            if err.detail != "aborted" {
+                self.clear_pending_runtime_download().await;
+                guard.fail(&err);
+            }
+            return Err(err);
+        }
+        guard.succeed(&candidate.version);
+        self.status().await.map_err(|e| RuntimeUpdateError::download_failed(e.to_string()))
+    }
+
+    /// Starts the runtime update on the tracked `"runtime"` installation job slot so the settings
+    /// panel observes live download/verify/smoke/switch progress and structured error codes.
+    /// Refuses with `busy` when a pinned runtime installation or pin migration is already running.
+    pub fn start_runtime_update(self: &Arc<Self>) -> Result<(Value, super::installations::Completion), RuntimeUpdateError> {
+        self.start_runtime_update_with_candidate(None)
+    }
+
+    fn start_runtime_update_with_candidate(
+        self: &Arc<Self>,
+        candidate: Option<RuntimeReleaseCandidate>,
+    ) -> Result<(Value, super::installations::Completion), RuntimeUpdateError> {
+        let this = self.clone();
+        self.installs
+            .track_kind_with_commit("runtime", None, "user_update", true, move |progress, cancel, begin_commit| async move {
+                match this.install_runtime_update_inner(candidate, true, progress, cancel, Some(begin_commit)).await {
+                    Ok(status) => Ok(status),
+                    Err(err) => Err(err.to_string()),
+                }
+            })
+            .map_err(|_| RuntimeUpdateError::busy("A pinned Local Provider runtime installation is currently in progress."))
+    }
+
+    /// Reverts the active runtime back to the kept previous runtime on disk, refusing when an
+    /// inference request or runtime job is in progress.
+    pub async fn revert_runtime(self: &Arc<Self>) -> Result<Value, RuntimeUpdateError> {
+        self.ensure_startup_recovered().await;
+        if self.runtime_job_active() {
+            return Err(RuntimeUpdateError::busy("Wait for the active runtime installation or update to finish before reverting."));
+        }
+        let guard = self.acquire_runtime_switch_guard()?;
+        let (catalog, key) = (self.catalog.clone(), self.platform_key.clone());
+        let state = match probe(self.durability, move || catalog.read_runtime_state_blocking(&key)).await {
+            Ok(s) => s,
+            Err(e) => {
+                drop(guard);
+                let err = RuntimeUpdateError::download_failed(e.to_string());
+                self.record_runtime_update_error(LocalRuntimeUpdateOperation::Revert, &err);
+                return Err(err);
+            }
+        };
+        let (Some(current), Some(previous)) = (state.active, state.previous) else {
+            drop(guard);
+            return Err(RuntimeUpdateError::nothing_to_revert("No previous Local Provider runtime is installed to revert to."));
+        };
+        let prev_dir = self.catalog.runtime_dir_for(&previous.version);
+        let verify_cancel = CancellationToken::new();
+        let verification =
+            match verify_runtime_receipt(self.durability, &prev_dir, &self.platform_key, &previous.version, &previous.executable, None, &verify_cancel).await {
+                Ok(v) => v,
+                Err(e) => {
+                    drop(guard);
+                    let err = RuntimeUpdateError::hash_mismatch(format!("Could not verify previous Local Provider runtime {}: {e}", previous.version));
+                    self.record_runtime_update_error(LocalRuntimeUpdateOperation::Revert, &err);
+                    return Err(err);
+                }
+            };
+        if verification == RuntimeVerification::Mismatch {
+            drop(guard);
+            let err =
+                RuntimeUpdateError::hash_mismatch(format!("Previous Local Provider runtime {} failed verification against its receipt.", previous.version));
+            self.record_runtime_update_error(LocalRuntimeUpdateOperation::Revert, &err);
+            return Err(err);
+        }
+        if let Err(e) = self.server.stop().await {
+            drop(guard);
+            let err = RuntimeUpdateError::busy(format!("Could not stop the running llama-server before reverting: {e}"));
+            self.record_runtime_update_error(LocalRuntimeUpdateOperation::Revert, &err);
+            return Err(err);
+        }
+        let swapped = RuntimeInstallState { schema: 1, active: Some(previous.clone()), previous: Some(current.clone()), applied_pin: state.applied_pin };
+        let catalog_write = self.catalog.clone();
+        let write_result = probe(self.durability, move || catalog_write.write_runtime_state_blocking(&swapped)).await;
+        drop(guard);
+        match write_result {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => {
+                let err = RuntimeUpdateError::download_failed(format!("could not persist reverted runtime state: {e}"));
+                self.record_runtime_update_error(LocalRuntimeUpdateOperation::Revert, &err);
+                return Err(err);
+            }
+            Err(e) => {
+                let err = RuntimeUpdateError::download_failed(e.to_string());
+                self.record_runtime_update_error(LocalRuntimeUpdateOperation::Revert, &err);
+                return Err(err);
+            }
+        }
+        self.clear_runtime_refused();
+        self.server.clear_last_error();
+        {
+            let mut u = self.runtime_update.lock().unwrap();
+            u.settled_error = None;
+            u.settled_state = match u.candidate.as_ref() {
+                Some(c) if is_newer_runtime_version(&c.version, &previous.version) => "available",
+                Some(_) => "up_to_date",
+                None => "idle",
+            };
+        }
+        self.signal.notify();
+        Ok(json!({
+            "revertedFrom": current.version,
+            "activeVersion": previous.version,
+            "previousVersion": current.version,
+        }))
+    }
+
     /// The shared runtime job owns the activation, not any of the command
     /// waiters that join it. Explicit enable/install callers carry the epoch
     /// they saw before any asynchronous preparation.
@@ -662,22 +1526,98 @@ impl LocalProvider {
         let this = self.clone();
         let owner = self.tool_settings.get().cloned();
         let epoch = epoch.or_else(|| owner.as_ref()?.upgrade().map(|owner| owner.runtime_activation_epoch()));
-        self.installs.track_with_commit("runtime", None, move |progress, cancel, begin_commit| async move {
-            let status = install_runtime(&this.catalog, this.fetcher.as_ref(), &this.processes, &this.platform_key, progress, cancel)
-                .await
-                .map_err(|e| e.to_string())?;
-            // Installer success proves verified reuse or a freshly verified install;
-            // the catalog's display status is not proof.
-            if !begin_commit() {
-                return Err("aborted".into());
-            }
+        let owner_fallback = owner.clone();
+        match self.installs.track_kind_with_commit("runtime", None, "pinned_install", true, move |progress, cancel, begin_commit| async move {
+            this.ensure_startup_recovered().await;
+            let (catalog, key) = (this.catalog.clone(), this.platform_key.clone());
+            let state = probe(this.durability, move || catalog.read_runtime_state_blocking(&key)).await.map_err(|e| e.to_string())?;
+            let active_healthy = match state.active.as_ref() {
+                Some(active) => {
+                    let dir = this.catalog.runtime_dir_for(&active.version);
+                    match verify_runtime_receipt(this.durability, &dir, &this.platform_key, &active.version, &active.executable, None, &cancel).await {
+                        Ok(RuntimeVerification::Verified | RuntimeVerification::NoReceipt) => {
+                            this.clear_runtime_refused();
+                            true
+                        }
+                        Ok(RuntimeVerification::Mismatch) => {
+                            this.mark_runtime_refused(&active.version);
+                            false
+                        }
+                        Err(AssetError::Aborted) => return Err("aborted".into()),
+                        Err(_) => false,
+                    }
+                }
+                None => false,
+            };
+            let status = if active_healthy {
+                if !begin_commit() {
+                    return Err("aborted".into());
+                }
+                this.catalog.status(Some(&this.platform_key)).await.map_err(|e| e.to_string())?
+            } else {
+                let candidate = pinned_runtime_candidate(&this.catalog, &this.platform_key).await.map_err(|e| e.to_string())?;
+                this.catalog.hardware.detect(true).await;
+                if cancel.is_cancelled() {
+                    return Err("aborted".into());
+                }
+                let status = this.catalog.status(Some(&this.platform_key)).await.map_err(|e| e.to_string())?;
+                if status["available"] != true {
+                    return Err("[local-provider] Windows x64 with a compatible NVIDIA RTX GPU, or an Apple Silicon Mac with enough memory, is required".into());
+                }
+                let staged =
+                    stage_and_verify_runtime(&this.catalog, this.fetcher.as_ref(), &this.processes, &candidate, "pinned_install", true, progress, cancel)
+                        .await
+                        .map_err(|e| {
+                            if e.detail != "aborted" {
+                                this.record_runtime_update_error(LocalRuntimeUpdateOperation::Install, &e);
+                            }
+                            e.to_string()
+                        })?;
+                let pin = this.catalog.runtime_version().to_owned();
+                if let Err(err) = this.switch_to_staged_runtime(staged, (!pin.is_empty()).then_some(pin), Some(begin_commit)).await {
+                    if err.detail != "aborted" {
+                        this.clear_pending_runtime_download().await;
+                        this.record_runtime_update_error(LocalRuntimeUpdateOperation::Install, &err);
+                    }
+                    return Err(err.to_string());
+                }
+                this.catalog.status(Some(&this.platform_key)).await.map_err(|e| e.to_string())?
+            };
             if let Some(epoch) = epoch
                 && let Some(owner) = owner.and_then(|owner| owner.upgrade())
             {
                 owner.runtime_installed(epoch).await?;
             }
             Ok(status)
-        })
+        }) {
+            Ok(pair) => pair,
+            Err((existing_snapshot, _existing_kind, existing_done)) => {
+                let (tx, rx) = tokio::sync::watch::channel(None);
+                let this = self.clone();
+                tokio::spawn(async move {
+                    this.ensure_startup_recovered().await;
+                    let result = async {
+                        let (catalog, key) = (this.catalog.clone(), this.platform_key.clone());
+                        let state = probe(this.durability, move || catalog.read_runtime_state_blocking(&key)).await.map_err(|e| e.to_string())?;
+                        let active_healthy = state.active.as_ref().is_some_and(|active| !this.is_runtime_refused(Some(&active.version)));
+                        let status = if active_healthy {
+                            this.catalog.status(Some(&this.platform_key)).await.map_err(|e| e.to_string())?
+                        } else {
+                            wait(existing_done).await?
+                        };
+                        if let Some(epoch) = epoch
+                            && let Some(owner) = owner_fallback.and_then(|owner| owner.upgrade())
+                        {
+                            owner.runtime_installed(epoch).await?;
+                        }
+                        Ok(status)
+                    }
+                    .await;
+                    tx.send_replace(Some(result));
+                });
+                (existing_snapshot, rx)
+            }
+        }
     }
 
     /// Installs a model and waits for the outcome.
@@ -685,7 +1625,7 @@ impl LocalProvider {
         if self.catalog.model_entry(model_id).is_none() {
             return failed(format!("[local-provider] unknown model: {model_id}"));
         }
-        let (_, done) = self.start_installation("model", Some(model_id))?;
+        let (_, done) = self.start_installation("model", Some(model_id)).await?;
         wait(done).await.map_err(ProviderError::Failed)
     }
 

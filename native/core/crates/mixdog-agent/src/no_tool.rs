@@ -309,18 +309,20 @@ impl Run {
         // The hooks learn what became of their verdict before anything else can end the turn.
         let continued = matches!(verdict, StopVerdict::Continue(_)) && ended.is_some() && self.no_tool.stop_continuations < STOP_CONTINUATION_LIMIT;
         hooks.stop_settled(continued);
-        let warning = match (verdict, ended) {
+        let (warning, notice) = match (verdict, ended) {
             (StopVerdict::Proceed, _) => {
                 self.no_tool.stop_asked = true;
                 return Ok(false);
             }
-            (StopVerdict::Ignored(warning), _) => warning,
-            (StopVerdict::Continue(reason), None) => {
-                format!("A Stop hook blocked the stop of a turn that cannot go on; it is ignored: {reason}")
-            }
-            (StopVerdict::Continue(_), Some(_)) if self.no_tool.stop_continuations >= STOP_CONTINUATION_LIMIT => {
-                format!("A Stop hook blocked the stop again after {STOP_CONTINUATION_LIMIT} continuations in this turn; the turn ends.")
-            }
+            (StopVerdict::Ignored { message, notice }, _) => (message, notice),
+            (StopVerdict::Continue(reason), None) => (
+                format!("A Stop hook blocked the stop of a turn that cannot go on; it is ignored: {reason}"),
+                crate::env::NoticePayload::new("stop-hook-cannot-continue").detail(reason),
+            ),
+            (StopVerdict::Continue(_), Some(_)) if self.no_tool.stop_continuations >= STOP_CONTINUATION_LIMIT => (
+                format!("A Stop hook blocked the stop again after {STOP_CONTINUATION_LIMIT} continuations in this turn; the turn ends."),
+                crate::env::NoticePayload::new("stop-hook-limit-reached").param("limit", STOP_CONTINUATION_LIMIT.to_string()),
+            ),
             (StopVerdict::Continue(reason), Some((response, has_content))) => {
                 self.no_tool.stop_continuations += 1;
                 if self.keep_ended_answer(response, has_content).await? {
@@ -331,7 +333,7 @@ impl Run {
             }
         };
         self.no_tool.stop_asked = true;
-        self.emit(RunEvent::Stage(Stage::Notice { message: warning, tone: Tone::Warn }));
+        self.emit(RunEvent::Stage(Stage::CodedNotice { message: warning, tone: Tone::Warn, notice }));
         Ok(false)
     }
 

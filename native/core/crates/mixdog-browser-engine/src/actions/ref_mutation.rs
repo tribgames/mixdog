@@ -10,7 +10,7 @@ use crate::error::HostCallError;
 use crate::port::BrowserHost;
 use crate::refs::access::RefError;
 use crate::refs::access::RefTarget;
-use crate::refs::access::prepare_ref;
+use crate::refs::access::prepare_ref_bound;
 use crate::refs::reply_recovery::with_ref_recovery;
 use crate::settle::actionability::ACTIONABILITY_TIMEOUT;
 use crate::settle::actionability::ActionabilityError;
@@ -30,14 +30,21 @@ const NOT_REPLAYED: &str = "input may have executed and was not replayed; take a
 
 /// The read-only preflight of one ref: the element is still in its document and, when `editable`, accepts writing. A refusal the
 /// page may outlast (a field that is not editable yet) is waited for; a detached element is not.
-async fn prepare(host: &dyn BrowserHost, page: &dyn ActionPage, cancel: &CancelView, ref_id: String, editable: bool) -> Result<String, HostCallError> {
+async fn prepare(
+    host: &dyn BrowserHost,
+    page: &dyn ActionPage,
+    cancel: &CancelView,
+    ref_id: String,
+    editable: bool,
+    expected_element_key: Option<&str>,
+) -> Result<String, HostCallError> {
     let page_id = page.facts().page_id;
     let expect = expect_for(page, Some(&ref_id));
     let target = RefTarget { page_id: &page_id, snapshot_id: snapshot_of_ref(&ref_id), ref_id: &ref_id, expect: Some(&expect) };
     let target_ref = &target;
     let waited = wait_for_actionable(
         move || async move {
-            prepare_ref(host, target_ref, editable, cancel.token()).await.map_err(|error| match error {
+            prepare_ref_bound(host, target_ref, editable, expected_element_key, cancel.token()).await.map_err(|error| match error {
                 RefError::Refused { reason, message } => ProbeFailure::NotActionable(ActionabilityError::new(message, reason)),
                 other => ProbeFailure::Other(other),
             })
@@ -64,7 +71,13 @@ where
     Fut: Future<Output = Result<T, RefError>>,
 {
     let (host, page, cancel) = (cx.host, cx.page, cx.cancel);
-    let ref_id = with_ref_recovery(page.recovery_host(), cx.recovery, source_ref, |candidate| prepare(host, page, cancel, candidate, editable)).await?;
+    let has_fields = cx.field("fields").and_then(serde_json::Value::as_array).is_some_and(|arr| !arr.is_empty());
+    let expected_key = (!has_fields).then(|| cx.recovery.approved_element_key.clone()).flatten();
+    let ref_id = with_ref_recovery(page.recovery_host(), cx.recovery, source_ref, |candidate| {
+        let key = expected_key.clone();
+        async move { prepare(host, page, cancel, candidate, editable, key.as_deref()).await }
+    })
+    .await?;
     throw_if_cancelled(cancel)?;
     match operation(ref_id).await {
         Ok(value) => Ok(value),

@@ -142,10 +142,9 @@ pub struct CallShape {
 }
 
 impl CallShape {
-    /// The compaction summary (`summarySendOpts`, `forked-summary.mjs`): kind `compaction`, effort
-    /// `low`, the provider's own 529 retry and cache policy.
+    /// The isolated compaction summary: kind `compaction`, effort `low`, 529 retry enabled, and no prompt cache.
     pub fn compaction() -> Self {
-        Self { request_kind: Some("compaction".to_owned()), effort: "low".to_owned(), retry_529: true, prompt_cache: PromptCache::Route }
+        Self { request_kind: Some("compaction".to_owned()), effort: "low".to_owned(), retry_529: true, prompt_cache: PromptCache::Off }
     }
 
     /// The room supervisor's step (`room-supervisor-completion.mjs`): no request kind, the route's
@@ -162,6 +161,8 @@ pub struct OneShotCall {
     pub model: String,
     /// The output cap of this request, kept on every retry of it; `None` leaves the model's own limit.
     pub max_output_tokens: Option<u32>,
+    /// Upper bound that only narrows an output limit the provider would already send.
+    pub max_output_tokens_at_most: Option<u32>,
     pub fast: bool,
     pub shape: CallShape,
 }
@@ -244,6 +245,7 @@ impl OneShot {
                 PromptCache::Off => without_prompt_cache(self.options.model_parameters.clone()),
             },
             max_output_tokens_override: call.max_output_tokens,
+            max_output_tokens_at_most: call.max_output_tokens_at_most,
             ..self.options.clone()
         }
     }
@@ -340,6 +342,7 @@ impl SummarySender for OneShot {
         let call = OneShotCall {
             model: call.model.clone(),
             max_output_tokens: call.max_output_tokens.map(|n| u32::try_from(n).unwrap_or(u32::MAX)),
+            max_output_tokens_at_most: call.max_output_tokens_at_most.map(|n| u32::try_from(n).unwrap_or(u32::MAX)),
             fast: call.fast,
             shape: call.shape.clone(),
         };

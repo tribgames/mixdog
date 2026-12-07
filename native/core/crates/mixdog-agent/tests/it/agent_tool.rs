@@ -86,7 +86,7 @@ impl World {
 
     fn live(&self, id: &str) -> Option<SessionFacts> {
         let v = self.json.get("live")?.get(id)?;
-        Some(SessionFacts { id: s(v, "id"), agent: s(v, "agent"), cwd: s(v, "cwd"), owner: owner_of(v) })
+        Some(SessionFacts { id: s(v, "id"), agent: s(v, "agent"), cwd: s(v, "cwd"), owner: owner_of(v), ..SessionFacts::default() })
     }
 }
 
@@ -195,6 +195,7 @@ impl Registry for Fakes {
             agent: s(v, "agent"),
             cwd: s(v, "cwd"),
             owner: Owner { parent_session_id: "lead1".into(), ..Owner::default() },
+            ..SessionFacts::default()
         });
         Ok(Some(Resumable { session, missing_cwd: found.get("missingCwd").and_then(Value::as_str).map(str::to_owned) }))
     }
@@ -213,7 +214,7 @@ impl SendFlow for Fakes {
         let id = s(ok, "sessionId");
         Ok(Prepared {
             args: args.clone(),
-            session: SessionFacts { id: id.clone(), agent: s(ok, "agent"), cwd: s(ok, "cwd"), owner: Owner::default() },
+            session: SessionFacts { id: id.clone(), agent: s(ok, "agent"), cwd: s(ok, "cwd"), ..SessionFacts::default() },
             session_id: id,
             prompt: None,
             route: None,
@@ -241,7 +242,15 @@ impl SpawnFlow for Fakes {
             *jobs += 1;
             *jobs
         };
-        self.0.log(json!(["startSpawn", args, caller_cwd, { "respawned": options.respawned }]));
+        self.0.log(json!([
+            "startSpawn",
+            args,
+            caller_cwd,
+            {
+                "respawned": options.respawned,
+                "isolatedWorkerId": options.isolated.as_ref().map(|i| i.worker_id.clone()),
+            }
+        ]));
         let id = format!("job-{n}");
         Ok(Job {
             task_id: Some(id.clone()),
@@ -317,6 +326,18 @@ impl Sessions for Fakes {
     fn turn_in_flight(&self, session_id: &str) -> bool {
         self.0.names("inFlight", session_id)
     }
+    fn has_live_work(&self, session_id: &str) -> bool {
+        self.0.names("inFlight", session_id) || self.0.names("liveWork", session_id)
+    }
+    async fn child_session_ids(&self, session_id: &str) -> Vec<String> {
+        self.0
+            .json
+            .get("descendants")
+            .and_then(|d| d.get(session_id))
+            .and_then(Value::as_array)
+            .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect())
+            .unwrap_or_default()
+    }
     async fn open_sessions(&self) -> Vec<OpenSession> {
         self.0
             .list("sessions")
@@ -340,6 +361,9 @@ impl Tasks for Fakes {
     }
     fn get(&self, task_id: &str, _scope: &Scope) -> Option<TaskFacts> {
         self.0.list("tasks").iter().map(task_facts).find(|t| t.task_id == task_id)
+    }
+    fn is_active(&self, task_id: &str) -> bool {
+        self.0.names("activeTasks", task_id)
     }
     fn cancel(&self, task_id: &str, _reason: &str) {
         if self.get(task_id, &Scope::default()).is_some() && self.0.cancelled.lock().unwrap().insert(task_id.to_owned()) {
@@ -479,7 +503,8 @@ pub(crate) fn runtime_with(world: &Arc<World>, tasks: Arc<dyn Tasks>) -> AgentRu
 pub(crate) fn world_with(json: Value, tags: &[(&str, &str)]) -> Arc<World> {
     let tag_agents = json.get("tagAgents").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
     let tags = tags.iter().map(|(t, id)| ((*t).to_owned(), (*id).to_owned())).collect();
-    Arc::new(World { json, tags: Mutex::new(tags), tag_agents: Mutex::new(tag_agents), ..World::default() })
+    let prepare = json.get("prepare").and_then(Value::as_array).cloned().map(VecDeque::from).unwrap_or_default();
+    Arc::new(World { json, tags: Mutex::new(tags), tag_agents: Mutex::new(tag_agents), prepare: Mutex::new(prepare), ..World::default() })
 }
 
 async fn spawn_on(world: &Arc<World>, args: Value) -> (String, Vec<Value>) {
@@ -620,4 +645,358 @@ async fn closing_an_agent_whose_session_is_gone_cancels_its_jobs() {
     let world = world_with(json!({ "gone": ["s1"], "tasks": [{ "task_id": "t1", "sessionId": "s1", "tag": "w1" }] }), &[("w1", "s1")]);
     let (answer, trace) = spawn_on(&world, json!({ "type": "close", "tag": "w1" })).await;
     assert!(trace.contains(&json!(["cancelTask", "t1"])), "{answer} {trace:?}");
+}
+
+/// An isolated spawn on a previously used tag never resumes or reuses a shared session (it creates
+/// an isolated copy or refuses a live shared session), may resume a saved session only when it is
+/// bound to an isolated copy, and refuses nested `isolation="worktree"` from inside an isolated worker.
+#[tokio::test]
+async fn isolated_spawn_never_resumes_or_reuses_shared_session_and_refuses_nested_isolation() {
+    use mixdog_agent::agent_tool::isolation::IsolatedWorkerInfo;
+    use mixdog_agent::agent_tool::isolation::IsolationFailure;
+    use mixdog_agent::agent_tool::isolation::IsolationPort;
+    use mixdog_tools::orch::agent::IntegrateView;
+    use tokio_util::sync::CancellationToken;
+
+    struct FakeIsolation {
+        isolated_sessions: HashSet<String>,
+        isolated_cwds: HashSet<String>,
+        created: Mutex<Vec<(String, String)>>,
+    }
+
+    #[async_trait]
+    impl IsolationPort for FakeIsolation {
+        async fn create_worker(&self, lead_cwd: &str, _owner: &str, tag: &str, _cancel: &CancellationToken) -> Result<IsolatedWorkerInfo, IsolationFailure> {
+            let mut created = self.created.lock().unwrap();
+            let idx = created.len() + 1;
+            created.push((lead_cwd.to_owned(), tag.to_owned()));
+            Ok(IsolatedWorkerInfo {
+                worker_id: format!("iso_{idx}"),
+                worktree_root: format!("/iso/w-{idx}"),
+                effective_cwd: format!("/iso/w-{idx}"),
+                build_dir: format!("/iso/build-{idx}"),
+                worker_session_id: None,
+                cleanup_on_failure: true,
+            })
+        }
+        async fn integrate(&self, worker_id: &str, _: &str, _: Option<&str>, _: &CancellationToken) -> Result<IntegrateView, IsolationFailure> {
+            Ok(IntegrateView {
+                worker_id: worker_id.to_owned(),
+                tag: None,
+                session_id: None,
+                copy_removed: true,
+                touched_paths: vec!["src/lib.rs".into()],
+                note: None,
+            })
+        }
+        async fn worker_for_cwd(&self, cwd: &str, _: &str, _: &CancellationToken) -> Option<IsolatedWorkerInfo> {
+            self.isolated_cwds.contains(cwd).then(|| IsolatedWorkerInfo {
+                worker_id: "iso_existing".into(),
+                worktree_root: cwd.to_owned(),
+                effective_cwd: cwd.to_owned(),
+                build_dir: "/iso/build-existing".into(),
+                worker_session_id: None,
+                cleanup_on_failure: false,
+            })
+        }
+        async fn worker_for_session(&self, session_id: &str, _: &CancellationToken) -> Option<IsolatedWorkerInfo> {
+            self.isolated_sessions.contains(session_id).then(|| IsolatedWorkerInfo {
+                worker_id: "iso_saved".into(),
+                worktree_root: "/iso/saved".into(),
+                effective_cwd: "/iso/saved".into(),
+                build_dir: "/iso/build-saved".into(),
+                worker_session_id: Some(session_id.to_owned()),
+                cleanup_on_failure: false,
+            })
+        }
+        async fn remove_worker(&self, _: &str, _: &CancellationToken) -> Result<(), IsolationFailure> {
+            Ok(())
+        }
+    }
+
+    let caller = Caller { scope: Scope { caller_session_id: Some("lead1".into()), host_pid: Some(4242) }, cwd: "/work".into(), ..Caller::default() };
+
+    // (a) Saved/reaped SHARED session on tag "w1": isolated spawn must NOT resume it into Lead's tree.
+    let reaped_shared = json!({
+        "lastSessions": { "w1": { "tag": "w1", "sessionId": "s_shared", "agent": "worker", "cwd": "/work", "parentSessionId": "lead1" } },
+        "resumable": { "w1|s_shared": { "session": { "id": "s_shared", "agent": "worker", "cwd": "/work" } } },
+    });
+    let iso_a = Arc::new(FakeIsolation { isolated_sessions: HashSet::new(), isolated_cwds: HashSet::new(), created: Mutex::new(Vec::new()) });
+    let world_a = world_with(reaped_shared, &[]);
+    let reply_a =
+        runtime(&world_a).with_isolation(Some(iso_a.clone())).handle(&json!({ "prompt": "edit safely", "tag": "w1", "isolation": "worktree" }), &caller).await;
+    let trace_a = world_a.trace.lock().unwrap().clone();
+    assert!(!names(&trace_a, "dispatch"), "must NEVER resume a saved shared session for isolation=worktree: {reply_a:?} {trace_a:?}");
+    let spawned_a = trace_a.iter().find(|e| e[0] == "startSpawn").expect("must create fresh isolated spawn");
+    assert_eq!(spawned_a[3]["isolatedWorkerId"], "iso_1");
+    assert_eq!(iso_a.created.lock().unwrap().as_slice(), &[("/work".to_owned(), "w1".to_owned())]);
+
+    // (b) Tombstoned SHARED session on tag "w1": isolated spawn must NOT resume or inherit shared cwd.
+    let tombstoned_shared = json!({
+        "tombstones": [{ "tag": "w1", "sessionId": "s_tomb", "agent": "worker", "cwd": "/work", "parentSessionId": "lead1" }],
+        "resumable": { "w1|s_tomb": { "session": { "id": "s_tomb", "agent": "worker", "cwd": "/work" } } },
+    });
+    let iso_b = Arc::new(FakeIsolation { isolated_sessions: HashSet::new(), isolated_cwds: HashSet::new(), created: Mutex::new(Vec::new()) });
+    let world_b = world_with(tombstoned_shared, &[]);
+    let reply_b =
+        runtime(&world_b).with_isolation(Some(iso_b.clone())).handle(&json!({ "prompt": "edit safely", "tag": "w1", "isolation": "worktree" }), &caller).await;
+    let trace_b = world_b.trace.lock().unwrap().clone();
+    assert!(!names(&trace_b, "dispatch"), "must NEVER resume a tombstoned shared session for isolation=worktree: {reply_b:?} {trace_b:?}");
+    let spawned_b = trace_b.iter().find(|e| e[0] == "startSpawn").expect("must create fresh isolated spawn");
+    assert!(spawned_b[1].get("cwd").is_none(), "must drop inherited shared cwd on isolated respawn: {spawned_b:?}");
+    assert_eq!(spawned_b[3]["isolatedWorkerId"], "iso_1");
+
+    // (c) LIVE shared session on tag "w1": isolated spawn must be refused rather than returning Reused.
+    let live_shared = json!({
+        "live": { "s_live": { "id": "s_live", "agent": "worker", "cwd": "/work", "parentSessionId": "lead1" } }
+    });
+    let iso_c = Arc::new(FakeIsolation { isolated_sessions: HashSet::new(), isolated_cwds: HashSet::new(), created: Mutex::new(Vec::new()) });
+    let world_c = world_with(live_shared, &[("w1", "s_live")]);
+    let reply_c =
+        runtime(&world_c).with_isolation(Some(iso_c.clone())).handle(&json!({ "prompt": "edit safely", "tag": "w1", "isolation": "worktree" }), &caller).await;
+    let trace_c = world_c.trace.lock().unwrap().clone();
+    assert!(matches!(reply_c, AgentReply::Text(_)), "expected refusal for live shared tag: {reply_c:?}");
+    assert!(!names(&trace_c, "dispatch") && !names(&trace_c, "startSpawn"), "nothing reused or started: {trace_c:?}");
+    assert!(iso_c.created.lock().unwrap().is_empty());
+
+    // (d) Saved ISOLATED session on tag "w1": isolated spawn DOES resume it in its isolated copy.
+    let reaped_iso = json!({
+        "lastSessions": { "w1": { "tag": "w1", "sessionId": "s_iso", "agent": "worker", "cwd": "/iso/saved", "parentSessionId": "lead1" } },
+        "resumable": { "w1|s_iso": { "session": { "id": "s_iso", "agent": "worker", "cwd": "/iso/saved" } } },
+    });
+    let iso_d = Arc::new(FakeIsolation {
+        isolated_sessions: HashSet::from(["s_iso".to_owned()]),
+        isolated_cwds: HashSet::from(["/iso/saved".to_owned()]),
+        created: Mutex::new(Vec::new()),
+    });
+    let world_d = world_with(reaped_iso, &[]);
+    let reply_d = runtime(&world_d)
+        .with_isolation(Some(iso_d.clone()))
+        .handle(&json!({ "prompt": "continue isolated", "tag": "w1", "isolation": "worktree" }), &caller)
+        .await;
+    let trace_d = world_d.trace.lock().unwrap().clone();
+    assert!(names(&trace_d, "dispatch") && !names(&trace_d, "startSpawn"), "saved isolated session should resume: {reply_d:?} {trace_d:?}");
+    assert!(iso_d.created.lock().unwrap().is_empty());
+
+    // (e) Isolated worker caller trying to spawn a nested `isolation="worktree"` checkout is refused.
+    let iso_caller = Caller { scope: Scope { caller_session_id: Some("s_iso".into()), host_pid: Some(4242) }, cwd: "/iso/saved".into(), ..Caller::default() };
+    let world_e = world_with(json!({}), &[]);
+    let reply_e = runtime(&world_e).with_isolation(Some(iso_d.clone())).handle(&json!({ "prompt": "nested", "isolation": "worktree" }), &iso_caller).await;
+    let trace_e = world_e.trace.lock().unwrap().clone();
+    assert!(matches!(reply_e, AgentReply::Text(_)), "nested isolation must be refused: {reply_e:?}");
+    assert!(!names(&trace_e, "startSpawn"), "nested isolation must not start spawn: {trace_e:?}");
+    assert!(iso_d.created.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn agent_integrate_resolves_worker_and_surfaces_apply_or_mismatch() {
+    use mixdog_agent::agent_tool::isolation::IsolatedWorkerInfo;
+    use mixdog_agent::agent_tool::isolation::IsolationFailure;
+    use mixdog_agent::agent_tool::isolation::IsolationPort;
+    use mixdog_tools::orch::agent::IntegrateView;
+    use tokio_util::sync::CancellationToken;
+
+    struct IntegrateFake {
+        fail_mismatch: bool,
+        integrated: Mutex<Vec<String>>,
+        cleaned_builds: Mutex<Vec<String>>,
+        entered: Option<Arc<tokio::sync::Notify>>,
+        release: Option<Arc<tokio::sync::Notify>>,
+        created: Mutex<Vec<String>>,
+    }
+
+    #[async_trait]
+    impl IsolationPort for IntegrateFake {
+        async fn create_worker(&self, _: &str, _: &str, tag: &str, _: &CancellationToken) -> Result<IsolatedWorkerInfo, IsolationFailure> {
+            self.created.lock().unwrap().push(tag.to_owned());
+            Ok(IsolatedWorkerInfo {
+                worker_id: "iso_new".into(),
+                worktree_root: "/iso/new".into(),
+                effective_cwd: "/iso/new".into(),
+                build_dir: "/iso/build-new".into(),
+                worker_session_id: None,
+                cleanup_on_failure: true,
+            })
+        }
+        async fn integrate(&self, worker_id: &str, _: &str, _: Option<&str>, _: &CancellationToken) -> Result<IntegrateView, IsolationFailure> {
+            self.integrated.lock().unwrap().push(worker_id.to_owned());
+            if let Some(entered) = &self.entered {
+                entered.notify_one();
+            }
+            if let Some(release) = &self.release {
+                release.notified().await;
+            }
+            if self.fail_mismatch {
+                return Err(IsolationFailure {
+                    code: "patch-mismatch".into(),
+                    message: "patch does not apply cleanly (copy kept at /iso/w1)".into(),
+                    paths: vec!["src/app.rs".into()],
+                });
+            }
+            Ok(IntegrateView {
+                worker_id: worker_id.to_owned(),
+                tag: Some("w1".into()),
+                session_id: Some("s_iso".into()),
+                copy_removed: true,
+                touched_paths: vec!["src/app.rs".into()],
+                note: None,
+            })
+        }
+        async fn worker_for_cwd(&self, cwd: &str, _: &str, _: &CancellationToken) -> Option<IsolatedWorkerInfo> {
+            (cwd == "/iso/w1").then(|| IsolatedWorkerInfo {
+                worker_id: "iso_w1".into(),
+                worktree_root: "/iso/w1".into(),
+                effective_cwd: "/iso/w1".into(),
+                build_dir: "/iso/build-w1".into(),
+                worker_session_id: Some("s_iso".into()),
+                cleanup_on_failure: false,
+            })
+        }
+        async fn worker_for_session(&self, session_id: &str, _: &CancellationToken) -> Option<IsolatedWorkerInfo> {
+            (session_id == "s_iso").then(|| IsolatedWorkerInfo {
+                worker_id: "iso_w1".into(),
+                worktree_root: "/iso/w1".into(),
+                effective_cwd: "/iso/w1".into(),
+                build_dir: "/iso/build-w1".into(),
+                worker_session_id: Some("s_iso".into()),
+                cleanup_on_failure: false,
+            })
+        }
+        async fn worker_for_tag(&self, _: &str, tag: &str, lead_cwd: &str, _: &CancellationToken) -> Option<IsolatedWorkerInfo> {
+            (tag == "w1" && (lead_cwd.is_empty() || lead_cwd == "/work")).then(|| IsolatedWorkerInfo {
+                worker_id: "iso_w1".into(),
+                worktree_root: "/iso/w1".into(),
+                effective_cwd: "/iso/w1".into(),
+                build_dir: "/iso/build-w1".into(),
+                worker_session_id: Some("s_iso".into()),
+                cleanup_on_failure: false,
+            })
+        }
+        async fn remove_build_for_session(&self, session_id: &str, _: &CancellationToken) -> Result<(), IsolationFailure> {
+            self.cleaned_builds.lock().unwrap().push(session_id.to_owned());
+            Ok(())
+        }
+    }
+
+    let make_fake = |fail_mismatch| {
+        Arc::new(IntegrateFake {
+            fail_mismatch,
+            integrated: Mutex::new(Vec::new()),
+            cleaned_builds: Mutex::new(Vec::new()),
+            entered: None,
+            release: None,
+            created: Mutex::new(Vec::new()),
+        })
+    };
+
+    let lead = Caller { scope: Scope { caller_session_id: Some("lead1".into()), host_pid: Some(4242) }, cwd: "/work".into(), ..Caller::default() };
+
+    // (a) Clean integrate by tag applies unstaged and removes copy.
+    let iso_ok = make_fake(false);
+    let world_ok = world_with(json!({}), &[]);
+    let reply_ok = runtime(&world_ok).with_isolation(Some(iso_ok.clone())).handle(&json!({ "type": "integrate", "tag": "w1" }), &lead).await;
+    assert!(
+        matches!(reply_ok, AgentReply::Integrated(ref v) if v.copy_removed && v.worker_id == "iso_w1" && v.touched_paths == vec!["src/app.rs"]),
+        "{reply_ok:?}"
+    );
+    assert_eq!(iso_ok.integrated.lock().unwrap().as_slice(), &["iso_w1"]);
+
+    // (b) Mismatch surfaces typed reason and affected path.
+    let iso_fail = make_fake(true);
+    let world_fail = world_with(json!({}), &[]);
+    let reply_fail = runtime(&world_fail).with_isolation(Some(iso_fail.clone())).handle(&json!({ "type": "integrate", "sessionId": "s_iso" }), &lead).await;
+    let rendered_fail = render(&reply_fail, "");
+    assert!(rendered_fail.contains("[patch-mismatch]") && rendered_fail.contains("src/app.rs"), "{rendered_fail}");
+
+    // (c) Isolated worker cannot call integrate.
+    let iso_non_lead = make_fake(false);
+    let iso_caller = Caller { scope: Scope { caller_session_id: Some("s_iso".into()), host_pid: Some(4242) }, cwd: "/iso/w1".into(), ..Caller::default() };
+    let reply_iso = runtime(&world_ok).with_isolation(Some(iso_non_lead.clone())).handle(&json!({ "type": "integrate", "tag": "w1" }), &iso_caller).await;
+    assert!(matches!(reply_iso, AgentReply::Text(_)), "isolated worker integrate must be refused: {reply_iso:?}");
+    assert!(iso_non_lead.integrated.lock().unwrap().is_empty(), "non-Lead caller must not invoke integrate");
+
+    // (d) Closing a gone session calls remove_build_for_session (never deletes a copy holding work).
+    let gone_world = world_with(json!({ "gone": ["s_iso"] }), &[("w1", "s_iso")]);
+    let _ = runtime(&gone_world).with_isolation(Some(iso_ok.clone())).handle(&json!({ "type": "close", "tag": "w1" }), &lead).await;
+    assert_eq!(iso_ok.cleaned_builds.lock().unwrap().as_slice(), &["s_iso"]);
+
+    // (e) Stale task_id whose session copy is gone must REFUSE instead of falling back to latest copy for tag "w1".
+    let iso_stale = make_fake(false);
+    let stale_world = world_with(json!({ "tasks": [{ "task_id": "t_old", "sessionId": "s_old_gone", "tag": "w1" }] }), &[]);
+    let reply_stale = runtime(&stale_world).with_isolation(Some(iso_stale.clone())).handle(&json!({ "type": "integrate", "task_id": "t_old" }), &lead).await;
+    assert!(matches!(reply_stale, AgentReply::Text(_)), "stale task_id must refuse: {reply_stale:?}");
+    assert!(iso_stale.integrated.lock().unwrap().is_empty(), "must never integrate a different worker's copy");
+
+    // (f) Queued work on the worker or running work in a descendant refuses integrate.
+    let iso_busy = make_fake(false);
+    let queued_world = world_with(json!({ "liveWork": ["s_iso"] }), &[("w1", "s_iso")]);
+    let reply_queued = runtime(&queued_world).with_isolation(Some(iso_busy.clone())).handle(&json!({ "type": "integrate", "tag": "w1" }), &lead).await;
+    assert!(matches!(reply_queued, AgentReply::Text(_)), "queued work must refuse integrate: {reply_queued:?}");
+    assert!(iso_busy.integrated.lock().unwrap().is_empty());
+
+    let desc_world = world_with(json!({ "descendants": { "s_iso": ["s_child"] }, "inFlight": ["s_child"] }), &[("w1", "s_iso")]);
+    let reply_desc = runtime(&desc_world).with_isolation(Some(iso_busy.clone())).handle(&json!({ "type": "integrate", "tag": "w1" }), &lead).await;
+    assert!(matches!(reply_desc, AgentReply::Text(_)), "running descendant must refuse integrate: {reply_desc:?}");
+    assert!(iso_busy.integrated.lock().unwrap().is_empty());
+
+    // (g) While integrate holds the copy reservation, a concurrent send targeting that copy is refused.
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let iso_gated = Arc::new(IntegrateFake {
+        fail_mismatch: false,
+        integrated: Mutex::new(Vec::new()),
+        cleaned_builds: Mutex::new(Vec::new()),
+        entered: Some(entered.clone()),
+        release: Some(release.clone()),
+        created: Mutex::new(Vec::new()),
+    });
+    let gated_world = world_with(
+        json!({
+            "prepare": [
+                { "ok": { "sessionId": "s_iso", "agent": "worker", "cwd": "/iso/w1" } },
+                { "ok": { "sessionId": "s_child", "agent": "worker", "cwd": "/iso/w1" } },
+            ]
+        }),
+        &[("w1", "s_iso")],
+    );
+    let rt = Arc::new(runtime(&gated_world).with_isolation(Some(iso_gated.clone())));
+    let rt_int = Arc::clone(&rt);
+    let lead_int = lead.clone();
+    let int_task = tokio::spawn(async move { rt_int.handle(&json!({ "type": "integrate", "tag": "w1" }), &lead_int).await });
+    entered.notified().await;
+    let send_during = rt.handle(&json!({ "type": "send", "tag": "w1", "message": "race edit" }), &lead).await;
+    assert!(matches!(send_during, AgentReply::Text(_)), "send during integrate must be refused: {send_during:?}");
+    let send_child_during = rt.handle(&json!({ "type": "send", "sessionId": "s_child", "message": "child race edit" }), &lead).await;
+    assert!(matches!(send_child_during, AgentReply::Text(_)), "send to another session in the same copy must be refused: {send_child_during:?}");
+    let gated_trace = gated_world.trace.lock().unwrap().clone();
+    assert!(!names(&gated_trace, "dispatch") && !names(&gated_trace, "startSend"), "send must not dispatch while reserved: {gated_trace:?}");
+    release.notify_one();
+    let int_reply = int_task.await.unwrap();
+    assert!(matches!(int_reply, AgentReply::Integrated(ref v) if v.copy_removed && v.worker_id == "iso_w1"), "{int_reply:?}");
+
+    // (h) Same-tag isolated spawn after un-integrated close continues in the kept copy without creating a second copy.
+    let iso_respawn = make_fake(false);
+    let closed_world = world_with(json!({}), &[]);
+    let reply_respawn = runtime(&closed_world)
+        .with_isolation(Some(iso_respawn.clone()))
+        .handle(&json!({ "type": "spawn", "agent": "worker", "tag": "w1", "prompt": "continue", "isolation": "worktree" }), &lead)
+        .await;
+    let trace_respawn = closed_world.trace.lock().unwrap().clone();
+    let spawned = trace_respawn.iter().find(|e| e[0] == "startSpawn").expect("spawn started");
+    assert_eq!(spawned[3]["isolatedWorkerId"], "iso_w1", "must reuse kept copy iso_w1: {reply_respawn:?} {trace_respawn:?}");
+    assert!(iso_respawn.created.lock().unwrap().is_empty(), "must NOT create a second copy when kept copy exists");
+
+    // (i) Same-tag isolated spawn from another repository creates a fresh copy instead of reusing /work's copy.
+    let iso_other = make_fake(false);
+    let other_repo_lead =
+        Caller { scope: Scope { caller_session_id: Some("lead1".into()), host_pid: Some(4242) }, cwd: "/other-repo".into(), ..Caller::default() };
+    let other_world = world_with(json!({}), &[]);
+    let reply_other = runtime(&other_world)
+        .with_isolation(Some(iso_other.clone()))
+        .handle(&json!({ "type": "spawn", "agent": "worker", "tag": "w1", "prompt": "other repo", "isolation": "worktree" }), &other_repo_lead)
+        .await;
+    let trace_other = other_world.trace.lock().unwrap().clone();
+    let spawned_other = trace_other.iter().find(|e| e[0] == "startSpawn").expect("other-repo spawn started");
+    assert_eq!(spawned_other[3]["isolatedWorkerId"], "iso_new", "must create a new copy for another repo: {reply_other:?} {trace_other:?}");
+    assert_eq!(iso_other.created.lock().unwrap().as_slice(), &["w1"]);
 }

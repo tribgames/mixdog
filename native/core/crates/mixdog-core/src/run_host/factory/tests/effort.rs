@@ -167,7 +167,7 @@ async fn the_first_outbound_request_uses_judged_effort_without_changing_the_save
     handle
         .request(CoreRequest {
             method: Method("thread/header/patch"),
-            params: json!({ "threadId": id, "set": { "provider": "scripted", "model": "m", "effort": "low" } }),
+            params: json!({ "threadId": id, "set": { "provider": "scripted", "model": "m", "effort": "low", "effortAuto": true } }),
             op: None,
             ctx: CallContext::internal("test"),
         })

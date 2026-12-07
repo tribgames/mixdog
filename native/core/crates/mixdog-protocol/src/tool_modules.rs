@@ -177,18 +177,122 @@ pub struct LocalHardware {
     pub error: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "codegen", derive(schemars::JsonSchema, ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum LocalRuntimeUpdateState {
+    Idle,
+    Checking,
+    Available,
+    UpToDate,
+    Updating,
+    Failed,
+}
+
+/// Closed set of Local Provider runtime update/revert error codes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "codegen", derive(schemars::JsonSchema, ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum LocalRuntimeUpdateErrorCode {
+    NoAssetForPlatform,
+    HashMismatch,
+    ExtractFailed,
+    SmokeCheckFailed,
+    DownloadFailed,
+    Busy,
+    NothingToRevert,
+}
+
+impl LocalRuntimeUpdateErrorCode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::NoAssetForPlatform => "no_asset_for_platform",
+            Self::HashMismatch => "hash_mismatch",
+            Self::ExtractFailed => "extract_failed",
+            Self::SmokeCheckFailed => "smoke_check_failed",
+            Self::DownloadFailed => "download_failed",
+            Self::Busy => "busy",
+            Self::NothingToRevert => "nothing_to_revert",
+        }
+    }
+}
+
+/// Closed set of runtime update lifecycle operations that can settle `LocalRuntimeUpdateError`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "codegen", derive(schemars::JsonSchema, ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum LocalRuntimeUpdateOperation {
+    Check,
+    Install,
+    Update,
+    PinMigration,
+    Revert,
+}
+
+impl LocalRuntimeUpdateOperation {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Check => "check",
+            Self::Install => "install",
+            Self::Update => "update",
+            Self::PinMigration => "pin_migration",
+            Self::Revert => "revert",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "codegen", derive(schemars::JsonSchema, ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
+pub struct LocalRuntimeUpdateError {
+    pub code: LocalRuntimeUpdateErrorCode,
+    pub operation: LocalRuntimeUpdateOperation,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "codegen", derive(schemars::JsonSchema, ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct LocalRuntimeUpdate {
+    pub state: LocalRuntimeUpdateState,
+    #[cfg_attr(feature = "codegen", ts(type = "number | null"))]
+    pub checked_at: Option<i64>,
+    pub available: bool,
+    pub latest_version: Option<String>,
+    pub latest_release: Option<String>,
+    #[cfg_attr(feature = "codegen", ts(type = "number | null"))]
+    pub download_bytes: Option<u64>,
+    #[cfg_attr(feature = "codegen", ts(type = "number | null"))]
+    pub total_bytes: Option<u64>,
+    pub reused_assets: Vec<String>,
+    pub last_error: Option<LocalRuntimeUpdateError>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "codegen", derive(schemars::JsonSchema, ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "codegen", ts(optional_fields))]
 pub struct LocalRuntime {
     pub installed: bool,
     pub version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pinned_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "null_or_value")]
+    pub applied_pin: Option<Option<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "null_or_value")]
+    pub release: Option<Option<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "null_or_value")]
+    pub previous_version: Option<Option<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub can_revert: Option<bool>,
     #[cfg_attr(feature = "codegen", ts(type = "number"))]
     pub download_bytes: u64,
     pub source: String,
     pub license: String,
     /// Empty on an unsupported platform.
     pub backend: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update: Option<LocalRuntimeUpdate>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -325,6 +429,15 @@ pub enum LocalInstallPhase {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "codegen", derive(schemars::JsonSchema, ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum LocalInstallKind {
+    PinnedInstall,
+    PinMigration,
+    UserUpdate,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "codegen", derive(schemars::JsonSchema, ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub enum LocalInstallState {
     Running,
@@ -342,6 +455,8 @@ pub struct LocalInstallation {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub job_id: Option<String>,
     pub phase: LocalInstallPhase,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<LocalInstallKind>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "null_or_value")]
     pub model_id: Option<Option<String>>,
     pub state: LocalInstallState,

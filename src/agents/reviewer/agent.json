@@ -1,6 +1,7 @@
 {
   "id": "reviewer",
   "name": "Reviewer",
-  "description": "Read-only analysis and review. Analysis: how a named scope (files, a directory, a reference repository) works, what depends on it, what a change would break; not for a question answered by a location. Review: one fresh Reviewer per non-trivial feature after its last worker reports, any author; not for docs/copy/style or one-line changes. Not for choosing a design.",
-  "entry": "AGENT.md"
+  "description": "Read-only analysis and review. Analysis: how a named scope (files, a directory, a reference repository) works, what depends on it, what a change would break; not for a question answered by a location. Review: a feature's change once its implementation finishes, any author.",
+  "entry": "AGENT.md",
+  "noFileEdits": true
 }

@@ -63,6 +63,15 @@ fn git_paths(value: Arg<'_>) -> Result<Vec<Value>, ScmFailure> {
     }
 }
 
+/// Optional repository-relative path list for `git/amend` (0 to 500 paths; empty amends the message only).
+fn optional_git_paths(value: Arg<'_>) -> Result<Option<Vec<Value>>, ScmFailure> {
+    match value {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Array(paths)) if paths.len() <= 500 => paths.iter().map(|path| Ok(json!(git_path(Some(path))?))).collect::<Result<Vec<_>, _>>().map(Some),
+        _ => Err(refused("git paths are invalid.")),
+    }
+}
+
 /// `requiredGitRequestContextInput` (ipc-validation.ts:1923): an object of up to 500 paths (none is allowed) and an optional
 /// base branch, `''` when it is missing or empty (an explicit `null` is a branch that is no string).
 fn request_context(value: Arg<'_>) -> Result<Value, ScmFailure> {
@@ -169,6 +178,14 @@ fn commit_hash(value: Arg<'_>) -> Result<&str, ScmFailure> {
         return Err(refused("A commit hash is required."));
     }
     Ok(hash)
+}
+
+fn optional_commit_hash(value: Arg<'_>) -> Result<Option<&str>, ScmFailure> {
+    match value {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(text)) if js_trim(text).is_empty() => Ok(None),
+        other => commit_hash(other).map(Some),
+    }
 }
 
 /// `requiredGitRevision` (git-contract.mjs:36): `HEAD`, `:0`, or a commit hash with an optional `^`. The answer is built
@@ -280,7 +297,23 @@ pub fn node_args(method: &str, params: &Value) -> Option<Result<NodeArgs, ScmFai
             "gitCommitPaths",
             (|| Ok(vec![cwd()?, json!(required_string(input("message"), "commit message", 20_000)?), Value::Array(git_paths(input("paths"))?)]))(),
         ),
-        "git/amend" => call("gitAmend", (|| Ok(vec![cwd()?, json!(optional_message(arg("message"))?)]))()),
+        "git/amend" => call(
+            "gitAmend",
+            (|| {
+                Ok(vec![
+                    cwd()?,
+                    json!(optional_message(arg("message"))?),
+                    match optional_git_paths(arg("paths"))? {
+                        Some(paths) => Value::Array(paths),
+                        None => Value::Null,
+                    },
+                    match optional_commit_hash(arg("expectedHead"))? {
+                        Some(hash) => json!(hash),
+                        None => Value::Null,
+                    },
+                ])
+            })(),
+        ),
         "git/stash" => call("gitStash", (|| Ok(vec![cwd()?, json!(optional_message(arg("message"))?)]))()),
         "git/revertFile" => {
             call("gitRevertFile", (|| Ok(vec![cwd()?, json!(git_path(arg("path"))?), json!(flag(arg("untracked"))), json!(discard_mode(arg("mode"))?)]))())
@@ -324,7 +357,18 @@ pub fn node_args(method: &str, params: &Value) -> Option<Result<NodeArgs, ScmFai
         "git/cherryPickCommit" => call("gitCherryPickCommit", (|| Ok(vec![cwd()?, json!(commit_hash(arg("value"))?)]))()),
         "git/branches" => call("gitBranches", cwd().map(|cwd| vec![cwd])),
         "git/stashList" => call("gitStashList", cwd().map(|cwd| vec![cwd])),
-        "git/undoLastCommit" => call("gitUndoLastCommit", cwd().map(|cwd| vec![cwd])),
+        "git/undoLastCommit" => call(
+            "gitUndoLastCommit",
+            (|| {
+                Ok(vec![
+                    cwd()?,
+                    match optional_commit_hash(arg("expectedHead"))? {
+                        Some(hash) => json!(hash),
+                        None => Value::Null,
+                    },
+                ])
+            })(),
+        ),
         "git/push" => call("gitPush", cwd().map(|cwd| vec![cwd])),
         "git/pull" => call("gitPull", cwd().map(|cwd| vec![cwd])),
         "git/fetch" => call("gitFetch", cwd().map(|cwd| vec![cwd])),

@@ -210,7 +210,7 @@ mod unloading {
             Ok(())
         }
         fn release(&self, _: &str) {}
-        async fn open_runtime(&self, _: &std::path::Path) -> Result<String, ScopeReleased> {
+        fn start_runtime(&self, _: &std::path::Path) -> Result<String, ScopeReleased> {
             Ok(String::new())
         }
     }
@@ -399,7 +399,7 @@ mod unloading {
             self.0.load(std::sync::atomic::Ordering::SeqCst)
         }
         fn release(&self, _: &str) {}
-        async fn open_runtime(&self, _: &std::path::Path) -> Result<String, ScopeReleased> {
+        fn start_runtime(&self, _: &std::path::Path) -> Result<String, ScopeReleased> {
             Ok(String::new())
         }
     }
@@ -703,5 +703,773 @@ mod unloading {
 
         assert_eq!(held(&host, &abandoned), (false, false), "the thread that was never created keeps nothing");
         assert_eq!(held(&host, &kept), (true, true), "another thread keeps its keys");
+    }
+}
+
+mod mcp_startup {
+    use std::sync::OnceLock;
+    use std::sync::atomic::AtomicBool;
+    use std::sync::atomic::Ordering;
+    use std::time::Duration;
+
+    use mixdog_core_api::CallContext;
+    use mixdog_core_api::CoreRequest;
+    use mixdog_core_api::DomainService;
+    use mixdog_core_api::Reply;
+    use mixdog_core_api::ThreadDirectory;
+    use mixdog_core_api::domain::provider::ToolDefinition;
+    use mixdog_core_api::domain::tool::ToolAnnotations;
+    use mixdog_core_api::domain::tool::ToolContext;
+    use mixdog_core_api::domain::tool::ToolOutcome;
+    use mixdog_core_api::domain::tool::ToolOutput;
+    use mixdog_core_api::domain::tool::ToolSpec;
+    use mixdog_core_api::ids::ConnectionId;
+    use mixdog_core_api::ids::Method;
+    use mixdog_core_api::ids::OpId;
+    use mixdog_core_ports::ports::route::Route;
+    use mixdog_core_ports::ports::threads::Section;
+    use mixdog_core_ports::ports::tools_status::SessionToolStatus;
+    use mixdog_core_session::session::SessionDirectory;
+    use mixdog_core_session::session::agent_registry::Row;
+    use mixdog_core_session::session::testing::Rig;
+    use mixdog_core_session::session::thread_state::SessionThreads;
+    use mixdog_core_session::session::thread_switches::SurfaceFailure;
+    use mixdog_mcp::McpHub;
+    use mixdog_mcp::McpIo;
+    use mixdog_mcp::McpServerConfig;
+    use mixdog_mcp::hub::ScopeReleased;
+    use mixdog_mcp::result::OutputPolicy;
+    use mixdog_mcp::scope_runtime::Resolved;
+    use mixdog_mcp::scope_runtime::ScopeConfigs;
+    use mixdog_mcp::scope_runtime::ScopeRuntime;
+    use mixdog_mcp::scopes::ExtensionScopes;
+    use mixdog_mcp::server::ServerState;
+    use mixdog_tools::orch::status::ToolsService;
+    use tokio::io::AsyncReadExt;
+    use tokio::io::AsyncWriteExt;
+    use tokio::net::TcpListener;
+    use tokio::sync::Notify;
+
+    use super::*;
+    use crate::run_host::context_world::snapshot_tools;
+    use crate::run_host::session_tools::HubMcp;
+
+    struct Gate {
+        open: AtomicBool,
+        notify: Notify,
+    }
+
+    impl Gate {
+        fn new() -> Arc<Self> {
+            Arc::new(Self { open: AtomicBool::new(false), notify: Notify::new() })
+        }
+
+        fn open(&self) {
+            self.open.store(true, Ordering::SeqCst);
+            self.notify.notify_waiters();
+        }
+
+        async fn wait(&self) {
+            loop {
+                let notified = self.notify.notified();
+                if self.open.load(Ordering::SeqCst) {
+                    return;
+                }
+                notified.await;
+            }
+        }
+    }
+
+    async fn read_http_request(stream: &mut tokio::net::TcpStream) -> Option<(String, Vec<u8>)> {
+        let mut buf = Vec::new();
+        let mut chunk = [0u8; 4096];
+        let header_end = loop {
+            let n = stream.read(&mut chunk).await.ok()?;
+            if n == 0 {
+                return None;
+            }
+            buf.extend_from_slice(&chunk[..n]);
+            if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                break pos + 4;
+            }
+        };
+        let head = String::from_utf8_lossy(&buf[..header_end]).into_owned();
+        let mut lines = head.lines();
+        let method = lines.next()?.split(' ').next()?.to_owned();
+        let length: usize = lines
+            .filter_map(|line| line.split_once(':'))
+            .find(|(k, _)| k.trim().eq_ignore_ascii_case("content-length"))
+            .and_then(|(_, v)| v.trim().parse().ok())
+            .unwrap_or(0);
+        while buf.len() < header_end + length {
+            let n = stream.read(&mut chunk).await.ok()?;
+            if n == 0 {
+                return None;
+            }
+            buf.extend_from_slice(&chunk[..n]);
+        }
+        Some((method, buf[header_end..header_end + length].to_vec()))
+    }
+
+    async fn write_http_response(stream: &mut tokio::net::TcpStream, status: &str, headers: &[(&str, &str)], body: &str) {
+        let mut out = format!("HTTP/1.1 {status}\r\ncontent-length: {}\r\nconnection: close\r\n", body.len());
+        for (k, v) in headers {
+            out.push_str(&format!("{k}: {v}\r\n"));
+        }
+        out.push_str("\r\n");
+        out.push_str(body);
+        let _ = stream.write_all(out.as_bytes()).await;
+    }
+
+    /// Loopback HTTP server that accepts connections and never replies, keeping sockets open until aborted.
+    async fn spawn_stuck_server() -> (String, Arc<Gate>, tokio::task::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind stuck listener");
+        let url = format!("http://{}/mcp", listener.local_addr().expect("addr"));
+        let accepted = Gate::new();
+        let accepted_task = accepted.clone();
+        let task = tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Ok((stream, _)) = listener.accept().await {
+                held.push(stream);
+                accepted_task.open();
+            }
+        });
+        (url, accepted, task)
+    }
+
+    /// Loopback Streamable HTTP MCP server advertising `tools`; when `gate` is present, `initialize`
+    /// waits until the gate opens.
+    async fn spawn_mcp_http_server(tools: Vec<(&'static str, &'static str)>, gate: Option<Arc<Gate>>) -> (String, Arc<Gate>, tokio::task::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind mcp listener");
+        let url = format!("http://{}/mcp", listener.local_addr().expect("addr"));
+        let arrived = Gate::new();
+        let arrived_task = arrived.clone();
+        let task = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let tools = tools.clone();
+                let gate = gate.clone();
+                let arrived_task = arrived_task.clone();
+                tokio::spawn(async move {
+                    let Some((method, body)) = read_http_request(&mut stream).await else { return };
+                    if method != "POST" {
+                        write_http_response(&mut stream, "405 Method Not Allowed", &[], "").await;
+                        return;
+                    }
+                    let Ok(message) = serde_json::from_slice::<Value>(&body) else { return };
+                    let rpc = message["method"].as_str().unwrap_or_default();
+                    let id = message["id"].clone();
+                    match rpc {
+                        "initialize" => {
+                            arrived_task.open();
+                            if let Some(gate) = gate {
+                                gate.wait().await;
+                            }
+                            let result = json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "result": { "protocolVersion": "2025-06-18", "capabilities": { "tools": {} } }
+                            });
+                            write_http_response(
+                                &mut stream,
+                                "200 OK",
+                                &[("content-type", "application/json"), ("mcp-session-id", "sess-1")],
+                                &result.to_string(),
+                            )
+                            .await;
+                        }
+                        "tools/list" => {
+                            let listed: Vec<Value> =
+                                tools.iter().map(|(name, desc)| json!({ "name": name, "description": desc, "inputSchema": { "type": "object" } })).collect();
+                            let result = json!({ "jsonrpc": "2.0", "id": id, "result": { "tools": listed } });
+                            write_http_response(&mut stream, "200 OK", &[("content-type", "application/json")], &result.to_string()).await;
+                        }
+                        _ => write_http_response(&mut stream, "202 Accepted", &[], "").await,
+                    }
+                });
+            }
+        });
+        (url, arrived, task)
+    }
+
+    struct FixedConfigs(Vec<McpServerConfig>);
+    #[async_trait]
+    impl ScopeConfigs for FixedConfigs {
+        async fn resolve(&self, _: &str, _: &str, _: Option<&str>) -> Resolved {
+            Resolved { configs: self.0.clone(), targets: Vec::new(), data_folders: Vec::new() }
+        }
+    }
+
+    struct RuntimeScopes {
+        runtime: Arc<ScopeRuntime>,
+        on_await_within: Option<Arc<Notify>>,
+    }
+
+    #[async_trait]
+    impl McpScopes for RuntimeScopes {
+        async fn open(&self, scope: &str, owner: &str, cwd: &std::path::Path) -> Result<(), ScopeReleased> {
+            self.runtime.open(scope, owner, &cwd.to_string_lossy()).await
+        }
+        fn start(&self, scope: &str, owner: &str, cwd: &std::path::Path) -> Result<(), ScopeReleased> {
+            self.runtime.start(scope, owner, &cwd.to_string_lossy())
+        }
+        fn first_connect_settled(&self, scope: &str) -> bool {
+            self.runtime.first_connect_settled(scope)
+        }
+        fn release(&self, owner: &str) {
+            self.runtime.release(owner);
+        }
+        fn release_scope(&self, scope: &str) {
+            self.runtime.release_scope(scope);
+        }
+        fn start_runtime(&self, cwd: &std::path::Path) -> Result<String, ScopeReleased> {
+            self.runtime.start_runtime(&cwd.to_string_lossy())
+        }
+        async fn await_initial(&self, scope: &str) {
+            self.runtime.await_initial(scope).await;
+        }
+        async fn await_initial_within(&self, scope: &str, cap: Duration) {
+            if let Some(notify) = &self.on_await_within {
+                notify.notify_waiters();
+            }
+            self.runtime.await_initial_within(scope, cap).await;
+        }
+    }
+
+    #[derive(Default)]
+    struct LateThreads(OnceLock<Arc<dyn ThreadState>>);
+
+    impl LateThreads {
+        fn inner(&self) -> &Arc<dyn ThreadState> {
+            self.0.get().expect("threads bound")
+        }
+    }
+
+    #[async_trait]
+    impl ThreadState for LateThreads {
+        async fn header(&self, thread: &ThreadId) -> Result<Header, PortError> {
+            self.inner().header(thread).await
+        }
+        async fn patch_header(&self, thread: &ThreadId, set: Map<String, Value>, unset: Vec<String>) -> Result<(), PortError> {
+            self.inner().patch_header(thread, set, unset).await
+        }
+        async fn patch_header_at(
+            &self,
+            thread: &ThreadId,
+            at: &mixdog_core_ports::ports::threads::RunFence,
+            expect: Map<String, Value>,
+            set: Map<String, Value>,
+            unset: Vec<String>,
+        ) -> Result<mixdog_core_ports::ports::threads::FencedPatch, PortError> {
+            self.inner().patch_header_at(thread, at, expect, set, unset).await
+        }
+        async fn patch_header_if(
+            &self,
+            thread: &ThreadId,
+            expect: Map<String, Value>,
+            set: Map<String, Value>,
+            unset: Vec<String>,
+        ) -> Result<Option<Map<String, Value>>, PortError> {
+            self.inner().patch_header_if(thread, expect, set, unset).await
+        }
+        async fn store_header(
+            &self,
+            thread: &ThreadId,
+            write: mixdog_core_ports::ports::threads::HeaderWrite,
+        ) -> mixdog_core_ports::ports::threads::HeaderStored {
+            self.inner().store_header(thread, write).await
+        }
+        fn log_identity(&self, thread: &ThreadId) -> Option<String> {
+            self.inner().log_identity(thread)
+        }
+        async fn held_fields(&self, thread: &ThreadId, keys: &'static [&'static str]) -> Result<Map<String, Value>, mixdog_tools::orch::util::PortError> {
+            self.inner().held_fields(thread, keys).await
+        }
+        async fn publish(&self, thread: &ThreadId, section: Section) -> Result<(), PortError> {
+            self.inner().publish(thread, section).await
+        }
+    }
+
+    struct DummyTool(ToolSpec);
+    #[async_trait]
+    impl Tool for DummyTool {
+        fn spec(&self) -> &ToolSpec {
+            &self.0
+        }
+        async fn call(&self, _: &ToolContext, _: Value) -> ToolOutcome {
+            Ok(ToolOutput::default())
+        }
+    }
+
+    fn builtin_tool(name: &str) -> Arc<dyn Tool> {
+        Arc::new(DummyTool(ToolSpec {
+            name: name.to_owned(),
+            title: None,
+            trigger: None,
+            public: true,
+            aliases: Vec::new(),
+            description: format!("{name} tool"),
+            input_schema: json!({ "type": "object" }),
+            annotations: ToolAnnotations::default(),
+            parallel_safe: true,
+            exclusive_with: Vec::new(),
+        }))
+    }
+
+    struct Now;
+    impl Clock for Now {
+        fn now_ms(&self) -> i64 {
+            1_000
+        }
+    }
+
+    struct NoSkills;
+    #[async_trait]
+    impl SkillsListed for NoSkills {
+        async fn any_for(&self, _: &std::path::Path) -> Result<bool, String> {
+            Ok(false)
+        }
+    }
+
+    struct AnthropicRoutes;
+    impl LiveRoute for AnthropicRoutes {
+        fn route(&self, _: &ThreadId) -> Route {
+            json!({ "provider": "anthropic-oauth", "model": "claude-opus-4-6" }).as_object().expect("route").clone()
+        }
+        fn adopt_held(&self, _: &ThreadId, _: &Route) {}
+    }
+
+    struct NoGates;
+    #[async_trait]
+    impl FeatureDenied for NoGates {
+        async fn denied(&self, _: Option<&Header>) -> Result<Vec<String>, String> {
+            Ok(Vec::new())
+        }
+    }
+
+    struct NoConnectors;
+    #[async_trait]
+    impl ConnectorPermissions for NoConnectors {
+        fn needs_approval(&self, _: &str, _: &str) -> bool {
+            false
+        }
+        fn disabled(&self, _: &str, _: &str) -> bool {
+            false
+        }
+        fn project_disabled(&self, _: &ThreadId, _: &str) -> bool {
+            false
+        }
+        async fn allow_always(&self, _: &str, _: &str) -> bool {
+            false
+        }
+    }
+
+    struct PlainPrompt;
+    #[async_trait]
+    impl PromptRebuild for PlainPrompt {
+        async fn rebuild(&self, _: RebuildRequest) -> Result<SessionPrompt, String> {
+            let sections = OwnedSections::default();
+            Ok(SessionPrompt {
+                blocks: SystemBlocks {
+                    base: Some("base".into()),
+                    stable: Some("stable".into()),
+                    core: Some("core".into()),
+                    env: Some("env".into()),
+                    ..SystemBlocks::default()
+                },
+                environment_tail: String::new(),
+                prompt_identity: json!({}),
+                prompt_settings: sections.record(),
+                sections,
+                response_language: Value::Null,
+                profile_revision: String::new(),
+            })
+        }
+    }
+
+    struct PlainWorkflow;
+    #[async_trait]
+    impl WorkflowSurface for PlainWorkflow {
+        async fn target(&self, _: &Header, _: &str, _: Option<&str>) -> Result<WorkflowTarget, SurfaceFailure> {
+            Ok(WorkflowTarget {
+                summary: Value::Null,
+                orchestration_mode: String::new(),
+                pack_context: String::new(),
+                orchestration_context: String::new(),
+                agent_catalog_context: String::new(),
+                contact_catalog_context: String::new(),
+            })
+        }
+        async fn live_denied_tools(&self, _: &Header, _: &Value) -> Result<Vec<String>, SurfaceFailure> {
+            Ok(Vec::new())
+        }
+        async fn internal_tools(&self, _: &Header) -> Result<Vec<Value>, SurfaceFailure> {
+            Ok(Vec::new())
+        }
+        async fn orchestration_instructions(&self, _: &str) -> Result<String, SurfaceFailure> {
+            Ok(String::new())
+        }
+    }
+
+    struct PlainSurfaceHost;
+    impl ToolSurfaceHost for PlainSurfaceHost {
+        fn bridge_tools(&self) -> Vec<Value> {
+            Vec::new()
+        }
+        fn mcp_server_instructions(&self, _: Option<&str>) -> Value {
+            json!({})
+        }
+        fn defined(&self, _: &str) -> bool {
+            true
+        }
+    }
+
+    struct NoMessages;
+    #[async_trait]
+    impl ThreadMessages for NoMessages {
+        async fn messages(&self, _: &ThreadId) -> Result<Vec<Value>, PortError> {
+            Ok(Vec::new())
+        }
+    }
+
+    struct NoneLive;
+    impl LiveSessions for NoneLive {
+        fn while_idle(&self, _: &str, at: &mut dyn FnMut() -> bool) -> bool {
+            at()
+        }
+        fn loaded(&self) -> Vec<String> {
+            Vec::new()
+        }
+        fn header(&self, _: &str) -> Option<Row> {
+            None
+        }
+        fn running(&self, _: &str) -> bool {
+            false
+        }
+        fn has_live_work(&self, _: &str) -> bool {
+            false
+        }
+        fn runtime_stage(&self, _: &str) -> Option<String> {
+            None
+        }
+    }
+
+    struct Harness {
+        _artifacts: tempfile::TempDir,
+        hub: Arc<McpHub>,
+        runtime: Arc<ScopeRuntime>,
+        host: Arc<LeadSurfaceHost>,
+        directory: Arc<SessionDirectory>,
+    }
+
+    fn harness(configs: Vec<McpServerConfig>) -> Harness {
+        harness_with_grace_hook(configs, None)
+    }
+
+    fn harness_with_grace_hook(configs: Vec<McpServerConfig>, on_await_within: Option<Arc<Notify>>) -> Harness {
+        let artifacts = tempfile::tempdir().expect("tempdir");
+        let tokens = mixdog_rt::testing::tokens();
+        let io = McpIo { spawn: tokens.spawn_io, durability: tokens.durability_io, cpu: tokens.cpu_bulk };
+        let hub = McpHub::new(io, artifacts.path().to_path_buf(), OutputPolicy::default());
+        let runtime = ScopeRuntime::new(hub.clone(), Arc::new(FixedConfigs(configs)));
+        let scopes: Arc<dyn McpScopes> = Arc::new(RuntimeScopes { runtime: runtime.clone(), on_await_within });
+        let mcp = Arc::new(HubMcp { hub: hub.clone(), scopes: Arc::new(ExtensionScopes::default), connects: scopes.clone() });
+        let late_threads = Arc::new(LateThreads::default());
+        let sources = SurfaceSources {
+            mode: "lead".to_owned(),
+            pool: vec![builtin_tool("read")],
+            agent_tools: HashSet::new(),
+            mcp,
+            scopes,
+            cwd: artifacts.path().to_path_buf(),
+            routes: Arc::new(AnthropicRoutes),
+            feature_denied: Arc::new(NoGates),
+            connectors: Arc::new(NoConnectors),
+            orchestration_mode: Arc::new(String::new),
+            hidden_agent: Arc::new(|_| false),
+            prompt: Arc::new(PlainPrompt),
+            skills: Arc::new(NoSkills),
+            tool_host: Arc::new(PlainSurfaceHost),
+            clock: Arc::new(Now),
+            threads: late_threads.clone(),
+            messages: Arc::new(NoMessages),
+            live: Arc::new(NoneLive),
+            workflow: Arc::new(PlainWorkflow),
+            config_revision: Arc::new(|| 1),
+            surface_generation: SurfaceGeneration::default(),
+        };
+        let host = Arc::new(LeadSurfaceHost::new(sources).expect("host"));
+        let rig = Rig::new();
+        let mut deps = rig.deps_parts(rig.store.clone());
+        deps.new_tools = host.clone();
+        let directory = Arc::new(SessionDirectory::new(Arc::new(deps)));
+        assert!(late_threads.0.set(Arc::new(SessionThreads::new(directory.clone()))).is_ok());
+        Harness { _artifacts: artifacts, hub, runtime, host, directory }
+    }
+
+    fn http_server_config(name: &str, url: &str) -> McpServerConfig {
+        // Real default 30s startup budget: no shortened timeout.
+        McpServerConfig::from_entry(name, &json!({ "type": "http", "url": url }), &Default::default()).expect("http server config")
+    }
+
+    async fn start_thread(directory: &SessionDirectory, op: &str, params: Value) -> ThreadId {
+        let req = CoreRequest {
+            method: Method("thread/start"),
+            params,
+            op: Some(OpId::from(op)),
+            ctx: CallContext::connection(ConnectionId(1), mixdog_protocol::Origin::Local, tokio_util::sync::CancellationToken::new()),
+        };
+        let reply = directory.request(req).await.expect("thread/start");
+        let Reply::Subscribe(subscribe) = reply else { panic!("expected Reply::Subscribe") };
+        ThreadId::from(subscribe.result["thread"]["id"].as_str().expect("thread id"))
+    }
+
+    async fn wait_server_ready(hub: &McpHub, scope: &str, name: &str) {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let server = loop {
+                if let Some(server) = hub.server_in(scope, name) {
+                    break server;
+                }
+                tokio::task::yield_now().await;
+            };
+            let mut rx = server.subscribe();
+            let _ = rx.wait_for(|state| matches!(**state, ServerState::Ready(_))).await;
+        })
+        .await
+        .expect("server did not reach Ready");
+    }
+
+    fn catalog_names(header: &Header, key: &str) -> Vec<String> {
+        header.get(key).and_then(Value::as_array).into_iter().flatten().filter_map(|tool| tool.get("name").and_then(Value::as_str).map(str::to_owned)).collect()
+    }
+
+    fn system_text(header: &Header) -> String {
+        SystemBlocks::from_header(header)
+            .node_messages()
+            .into_iter()
+            .filter_map(|msg| msg.get("content").and_then(Value::as_str).map(str::to_owned))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// Defect caught: `thread/start` (`kind: "control"` or normal) or pre-session preview awaiting
+    /// MCP startup when a configured server never answers (stalling for its full 30s budget).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn never_answering_server_does_not_delay_thread_start() {
+        let (url, accepted, server_task) = spawn_stuck_server().await;
+        let h = harness(vec![http_server_config("stuck", &url)]);
+
+        // Mirror daemon boot: start the runtime scope in the background and confirm the stuck server
+        // has received the connect attempt and is hanging within its default 30s startup budget.
+        let runtime_scope = h.runtime.start_runtime(&h._artifacts.path().to_string_lossy()).expect("start runtime");
+        tokio::time::timeout(Duration::from_secs(5), accepted.wait()).await.expect("stuck server accepted connect");
+        assert!(!h.runtime.first_connect_settled(&runtime_scope), "stuck server must still be connecting");
+
+        let control =
+            tokio::time::timeout(Duration::from_secs(5), start_thread(&h.directory, "op-control", json!({ "opId": "op-control", "kind": "control" })))
+                .await
+                .expect("control thread/start must not wait on a non-answering MCP server");
+
+        let normal = tokio::time::timeout(
+            Duration::from_secs(5),
+            start_thread(&h.directory, "op-project", json!({ "opId": "op-project", "kind": "project", "projectPath": h._artifacts.path() })),
+        )
+        .await
+        .expect("project thread/start must not wait on a non-answering MCP server");
+
+        let preview = tokio::time::timeout(Duration::from_secs(5), h.host.preview_surface())
+            .await
+            .expect("preview_surface must not wait on a non-answering MCP server")
+            .expect("preview surface");
+        assert_eq!(preview.get("mcpScopeId").and_then(Value::as_str), Some(runtime_scope.as_str()));
+
+        let control_header = h.directory.stored_header(&control).await.expect("control header");
+        assert_eq!(control_header.get("mcpScopeId").and_then(Value::as_str), Some(runtime_scope.as_str()));
+        assert_eq!(control_header.get("deferredInitialRefreshPending"), Some(&json!(true)));
+        assert!(!catalog_names(&control_header, "deferredToolCatalog").iter().any(|n| n.starts_with("mcp__stuck__")));
+        assert!(!system_text(&control_header).contains("mcp__stuck"));
+
+        // The first turn of a thread that is not an agent's has no wait at all: under the 3 s an agent's grace would take.
+        tokio::time::timeout(Duration::from_secs(2), h.host.reconcile(&control, true))
+            .await
+            .expect("turn 1 reconcile must not wait for a connecting MCP server")
+            .expect("reconcile");
+        let after_turn1 = h.directory.stored_header(&control).await.expect("control header after turn 1");
+        assert_eq!(after_turn1.get("deferredInitialRefreshPending"), Some(&json!(false)));
+        assert!(!catalog_names(&after_turn1, "deferredToolCatalog").iter().any(|n| n.starts_with("mcp__stuck__")));
+        assert!(!system_text(&after_turn1).contains("mcp__stuck"));
+        assert!(!h.runtime.first_connect_settled(&runtime_scope), "stuck server is still connecting");
+        assert!(h.directory.stored_header(&normal).await.expect("normal header").get("mcpScopeId").is_some());
+
+        h.hub.close_all().await;
+        server_task.abort();
+    }
+
+    /// Defect caught: a late-connecting MCP server failing to appear at the next request boundary,
+    /// mutating the warm boot manifest, or reordering already-exposed tools on later connects.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn late_connecting_server_exposes_tools_on_next_request_with_stable_ordering() {
+        let zeta_gate = Gate::new();
+        let alpha_gate = Gate::new();
+        let (zeta_url, zeta_arrived, zeta_task) = spawn_mcp_http_server(vec![("ping", "Ping zeta.")], Some(zeta_gate.clone())).await;
+        let (alpha_url, alpha_arrived, alpha_task) = spawn_mcp_http_server(vec![("pong", "Pong alpha.")], Some(alpha_gate.clone())).await;
+        let h = harness(vec![http_server_config("zeta", &zeta_url), http_server_config("alpha", &alpha_url)]);
+
+        let thread = start_thread(&h.directory, "op-late", json!({ "opId": "op-late", "kind": "control" })).await;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            zeta_arrived.wait().await;
+            alpha_arrived.wait().await;
+        })
+        .await
+        .expect("both late servers reached initialize");
+
+        // Turn 1 starts and enters its first request boundary while both servers are still connecting.
+        h.host.reconcile(&thread, true).await.expect("turn 1 reconcile");
+        h.host.refresh_mcp(&thread).await.expect("turn 1 boundary refresh");
+        let h1 = h.directory.stored_header(&thread).await.expect("h1");
+        let scope = h1["mcpScopeId"].as_str().expect("scope").to_owned();
+        let prompt_before = SystemBlocks::from_header(&h1).node_messages();
+        let boot_catalog_before = catalog_names(&h1, "deferredToolCatalog");
+        assert!(!boot_catalog_before.iter().any(|n| n.starts_with("mcp__")));
+        assert!(catalog_names(&h1, "deferredLateToolCatalog").is_empty());
+
+        // "zeta" finishes connecting first; the very next request boundary surfaces its tool while keeping the boot prefix frozen.
+        zeta_gate.open();
+        wait_server_ready(&h.hub, &scope, "zeta").await;
+        h.host.refresh_mcp(&thread).await.expect("refresh after zeta connects");
+        let h2 = h.directory.stored_header(&thread).await.expect("h2");
+        assert_eq!(SystemBlocks::from_header(&h2).node_messages(), prompt_before, "boot system prompt stays warm");
+        assert_eq!(catalog_names(&h2, "deferredToolCatalog"), boot_catalog_before, "boot catalog stays frozen");
+        assert_eq!(catalog_names(&h2, "deferredLateToolCatalog"), vec!["mcp__zeta__ping"]);
+        assert_eq!(h2["deferredMcpToolNames"], json!(["mcp__zeta__ping"]));
+        assert!(h2["pendingDeferredToolDelta"]["added"].to_string().contains("mcp__zeta__ping"));
+
+        let eager = vec![ToolDefinition {
+            name: "read".to_owned(),
+            description: "read tool".to_owned(),
+            input_schema: json!({ "type": "object" }),
+            defer_loading: false,
+            freeform: None,
+        }];
+        let wire_after_zeta: Vec<String> =
+            snapshot_tools(&h2, eager.clone(), vec!["mcp__zeta__ping".to_owned()], "anthropic-oauth").into_iter().map(|t| t.name).collect();
+        assert_eq!(wire_after_zeta, vec!["read", "mcp__zeta__ping"]);
+
+        // "alpha" (lexicographically earlier than "zeta") connects even later: it appends after
+        // "zeta" so the existing prompt-cache wire order never shifts.
+        alpha_gate.open();
+        wait_server_ready(&h.hub, &scope, "alpha").await;
+        h.host.refresh_mcp(&thread).await.expect("refresh after alpha connects");
+        let h3 = h.directory.stored_header(&thread).await.expect("h3");
+        assert_eq!(SystemBlocks::from_header(&h3).node_messages(), prompt_before, "boot system prompt remains frozen");
+        assert_eq!(catalog_names(&h3, "deferredLateToolCatalog"), vec!["mcp__zeta__ping", "mcp__alpha__pong"]);
+        assert!(h3["pendingDeferredToolDelta"]["added"].to_string().contains("mcp__alpha__pong"));
+
+        let wire_after_alpha: Vec<String> =
+            snapshot_tools(&h3, eager.clone(), vec!["mcp__zeta__ping".to_owned(), "mcp__alpha__pong".to_owned()], "anthropic-oauth")
+                .into_iter()
+                .map(|t| t.name)
+                .collect();
+        assert_eq!(wire_after_alpha, vec!["read", "mcp__zeta__ping", "mcp__alpha__pong"]);
+
+        // A further refresh with no changes keeps the exact same tool order.
+        h.host.refresh_mcp(&thread).await.expect("steady refresh");
+        let h4 = h.directory.stored_header(&thread).await.expect("h4");
+        assert_eq!(catalog_names(&h4, "deferredLateToolCatalog"), vec!["mcp__zeta__ping", "mcp__alpha__pong"]);
+
+        h.hub.close_all().await;
+        zeta_task.abort();
+        alpha_task.abort();
+    }
+
+    /// Defect caught: a fast MCP server already connected before `thread/start` or before turn 1
+    /// failing to land in the initial boot catalog and `<available-deferred-tools>` manifest.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fast_server_already_up_behaves_as_today() {
+        let (url, _, server_task) = spawn_mcp_http_server(vec![("echo", "Echo fast.")], None).await;
+        let h = harness(vec![http_server_config("fast", &url)]);
+
+        // Case 1: fast server already connected in the runtime scope before control `thread/start`.
+        let runtime_scope = h.runtime.start_runtime(&h._artifacts.path().to_string_lossy()).expect("start runtime");
+        wait_server_ready(&h.hub, &runtime_scope, "fast").await;
+
+        let control = start_thread(&h.directory, "op-fast-control", json!({ "opId": "op-fast-control", "kind": "control" })).await;
+        let seeded = h.directory.stored_header(&control).await.expect("seeded control header");
+        assert!(catalog_names(&seeded, "deferredToolCatalog").contains(&"mcp__fast__echo".to_owned()));
+        assert!(system_text(&seeded).contains("mcp__fast: echo"), "manifest lists the fast server with its tool at start");
+
+        h.host.reconcile(&control, true).await.expect("control turn 1 reconcile");
+        h.host.refresh_mcp(&control).await.expect("control turn 1 boundary refresh");
+        let after_control = h.directory.stored_header(&control).await.expect("after control turn 1");
+        assert_eq!(after_control["deferredMcpToolNames"], json!(["mcp__fast__echo"]));
+        assert!(after_control.get("pendingDeferredToolDelta").is_none(), "no spurious late delta for an already-announced fast tool");
+
+        // Case 2: normal `thread/start` starts its own scope; fast server connects before turn 1.
+        let normal =
+            start_thread(&h.directory, "op-fast-project", json!({ "opId": "op-fast-project", "kind": "project", "projectPath": h._artifacts.path() })).await;
+        let normal_scope = h.directory.stored_header(&normal).await.expect("normal header")["mcpScopeId"].as_str().expect("scope").to_owned();
+        wait_server_ready(&h.hub, &normal_scope, "fast").await;
+
+        h.host.reconcile(&normal, true).await.expect("normal turn 1 reconcile");
+        h.host.refresh_mcp(&normal).await.expect("normal turn 1 boundary refresh");
+        let after_normal = h.directory.stored_header(&normal).await.expect("after normal turn 1");
+        assert!(catalog_names(&after_normal, "deferredToolCatalog").contains(&"mcp__fast__echo".to_owned()));
+        assert!(system_text(&after_normal).contains("mcp__fast: echo"), "turn 1 initial fold places the fast server in the boot manifest");
+        assert_eq!(after_normal["deferredMcpToolNames"], json!(["mcp__fast__echo"]));
+        assert!(after_normal.get("pendingDeferredToolDelta").is_none(), "no spurious late delta when folded before turn 1");
+
+        h.hub.close_all().await;
+        server_task.abort();
+    }
+
+    /// Defect caught: desktop `tools/toolsStatus` on a control thread seeded while an MCP server is
+    /// still connecting failing to reflect the server's tools once ready when settings are unchanged.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn control_thread_tools_status_reflects_live_mcp_from_connecting_to_ready() {
+        let gate = Gate::new();
+        let (url, arrived, server_task) = spawn_mcp_http_server(vec![("ping", "Ping late.")], Some(gate.clone())).await;
+        let h = harness(vec![http_server_config("late", &url)]);
+
+        let control = start_thread(&h.directory, "op-status-control", json!({ "opId": "op-status-control", "kind": "control" })).await;
+        tokio::time::timeout(Duration::from_secs(5), arrived.wait()).await.expect("late server reached initialize");
+        let scope = h.directory.stored_header(&control).await.expect("control header")["mcpScopeId"].as_str().expect("scope").to_owned();
+        assert!(!h.runtime.first_connect_settled(&scope), "server must still be connecting");
+
+        let threads = Arc::new(SessionThreads::new(h.directory.clone()));
+        let status_service = ToolsService::new(Arc::new(SessionToolStatus::new(threads, h.host.clone())));
+        let status_req = || CoreRequest {
+            method: Method("tools/toolsStatus"),
+            params: json!({ "threadId": control.as_str() }),
+            op: None,
+            ctx: CallContext::connection(ConnectionId(1), mixdog_protocol::Origin::Local, tokio_util::sync::CancellationToken::new()),
+        };
+
+        // While connecting: toolsStatus on the control thread returns immediately without the server's tools.
+        let Reply::Value(while_connecting) =
+            tokio::time::timeout(Duration::from_secs(5), status_service.call(status_req())).await.expect("status while connecting").expect("status reply")
+        else {
+            panic!("expected Reply::Value");
+        };
+        assert_eq!(while_connecting["mcpToolCount"], json!(0));
+        let names_connecting: Vec<&str> = while_connecting["tools"].as_array().expect("tools array").iter().filter_map(|t| t["name"].as_str()).collect();
+        assert!(!names_connecting.contains(&"mcp__late__ping"));
+
+        // Server becomes ready; with no turn sent and unchanged settings, repeating toolsStatus on
+        // the same control thread must fold and return the live MCP tool without consuming Turn 1's flag.
+        gate.open();
+        wait_server_ready(&h.hub, &scope, "late").await;
+
+        let Reply::Value(after_ready) =
+            tokio::time::timeout(Duration::from_secs(5), status_service.call(status_req())).await.expect("status after ready").expect("status reply")
+        else {
+            panic!("expected Reply::Value");
+        };
+        assert_eq!(after_ready["mcpToolCount"], json!(1));
+        let late_row = after_ready["tools"].as_array().expect("tools array").iter().find(|t| t["name"] == json!("mcp__late__ping"));
+        assert_eq!(late_row.and_then(|row| row["kind"].as_str()), Some("mcp"), "ready MCP tool must appear in control thread toolsStatus");
+        let stored = h.directory.stored_header(&control).await.expect("stored control header");
+        assert_eq!(stored.get("deferredInitialRefreshPending"), Some(&json!(true)), "control status read must not consume Turn 1 initial fold");
+
+        h.hub.close_all().await;
+        server_task.abort();
     }
 }

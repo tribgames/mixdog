@@ -319,7 +319,8 @@ impl ToolPolicy {
         let mut surface = rq.surface.clone();
         surface.connector_disabled = self.connectors.disabled(&rq.facts.connector_agent_id, schema);
         surface.project_disabled = self.connectors.project_disabled(rq.thread_id, schema);
-        if let Some(refusal) = surface.refusal_for_call(name, rq.schema_name, &rq.args) {
+        let resolved = rq.tools.resolve(surface.mcp_scope.as_deref(), name);
+        if let Some(refusal) = surface.refusal_for_tool(name, rq.schema_name, &rq.args, resolved.as_ref().map(|tool| tool.spec())) {
             return Err(refusal);
         }
         if USER_PROMPT_TOOLS.contains(&name) {
@@ -359,7 +360,8 @@ impl ToolPolicy {
         }
         let account = bound.as_ref().map(|bound| bound.label.as_str()).or_else(|| rq.account.filter(|_| call_name == name));
 
-        let kind = rq.tools.resolve(rq.surface.mcp_scope.as_deref(), &call_name).and_then(|tool| tool.outbound_kind(&call_args));
+        let called = if call_name == name { resolved } else { rq.tools.resolve(rq.surface.mcp_scope.as_deref(), &call_name) };
+        let kind = called.and_then(|tool| tool.outbound_kind(&call_args));
         let cx = GateCx {
             facts: rq.facts,
             settings: rq.settings,
@@ -1275,5 +1277,112 @@ mod tests {
         let err = h.run(&h.policy(None), &bot(), "github", comment_args()).await.expect_err("timeout");
         assert!(err.message_for_model.contains("approval timed out"));
         assert_eq!(h.store.audit()[0].decision, "timeout");
+    }
+
+    /// A registry that resolves a name to the tool of that name, else to the tool that has it as an alias, as the
+    /// production resolver (`McpAwareResolver`) does.
+    struct Registry(Vec<Arc<dyn Tool>>);
+
+    impl ToolResolver for Registry {
+        fn resolve(&self, _scope: Option<&str>, name: &str) -> Option<Arc<dyn Tool>> {
+            let named = self.0.iter().find(|tool| tool.spec().name == name);
+            named.or_else(|| self.0.iter().find(|tool| tool.spec().aliases.iter().any(|alias| alias == name))).cloned()
+        }
+    }
+
+    fn registry() -> Registry {
+        let spec = ToolSpec {
+            name: "run".into(),
+            title: None,
+            trigger: None,
+            public: false,
+            aliases: vec!["terminal".into()],
+            description: String::new(),
+            input_schema: json!({}),
+            annotations: ToolAnnotations::default(),
+            parallel_safe: true,
+            exclusive_with: Vec::new(),
+        };
+        let run: Arc<dyn Tool> = Arc::new(TestTool { spec, kind: None });
+        let edit: Arc<dyn Tool> = Arc::new(crate::fs::EditTool::new());
+        let patch: Arc<dyn Tool> = Arc::new(crate::fs::ApplyPatchTool::new());
+        let write: Arc<dyn Tool> = Arc::new(crate::fs::WriteTool::new());
+        Registry(vec![edit, patch, write, run])
+    }
+
+    async fn authorize_in(h: &Harness, policy: &ToolPolicy, tools: &Registry, surface: &SessionSurface, name: &str) -> Result<Authorized, ToolError> {
+        policy
+            .authorize(AuthorizeRequest {
+                call_id: &ToolCallId::from("call-1"),
+                thread_id: &ThreadId::from("thread-1"),
+                name,
+                args: json!({}),
+                cwd: Path::new("work"),
+                facts: &bot(),
+                surface,
+                schema_name: None,
+                settings: PolicySettings::default(),
+                account: None,
+                session_grants: &h.grants,
+                tools,
+                approvals: &h.gate,
+                cancel: &h.cancel,
+            })
+            .await
+    }
+
+    /// A session denied the file-writing tools (a `noFileEdits` agent's, here on the call bridge) refuses each of them under
+    /// every name it answers to: `write`, `create_file`, `str_replace`.
+    #[tokio::test]
+    async fn a_denied_tool_is_refused_under_every_name_it_answers_to() {
+        let h = Harness::new(Tools::default());
+        let policy = h.policy(allow_hook());
+        let tools = registry();
+        let denied = crate::policy::surface::file_write_tool_names(&tools.0);
+        assert_eq!(denied, ["edit", "apply_patch", "write"]);
+        let header = json!({ "disallowedTools": denied, "toolExposureMode": "bridge-v1", "owner": "agent" });
+        let surface = SessionSurface::from_header(header.as_object().expect("header"), Vec::new());
+        assert!(surface.bridge);
+        // The refusal names the tool and the agent's own restriction: no setting the user could turn back on is behind it.
+        for (name, tool) in [
+            ("write", "write"),
+            ("create_file", "write"),
+            ("createfile", "write"),
+            ("edit", "edit"),
+            ("str_replace", "edit"),
+            ("str_replace_editor", "edit"),
+            ("search_replace", "edit"),
+            ("apply_patch", "apply_patch"),
+        ] {
+            let refused = authorize_in(&h, &policy, &tools, &surface, name).await.expect_err(name);
+            assert_eq!(
+                refused.message_for_model,
+                format!(
+                    "Error: tool \"{tool}\" is not available to this agent: its definition allows no file edits. Do not write the files another way; report what should change."
+                ),
+                "{name}"
+            );
+        }
+        assert!(h.asks().is_empty(), "refused before any approval");
+    }
+
+    /// The judgement by the resolved tool changes nothing for a session that denies nothing, and an alias that is another
+    /// tool's name (`terminal` of the `run` adapter) does not make the adapter that tool.
+    #[test]
+    fn judging_the_resolved_tool_changes_nothing_without_a_denial_and_never_judges_an_alias_as_a_tool() {
+        let tools = registry();
+        let open = SessionSurface { bridge: true, agent_owned: true, ..SessionSurface::default() };
+        for name in ["write", "create_file", "edit", "str_replace", "apply_patch", "run", "terminal", "read", "agent"] {
+            let resolved = tools.resolve(None, name);
+            assert_eq!(
+                open.refusal_for_tool(name, None, &Value::Null, resolved.as_ref().map(|tool| tool.spec())).map(|error| error.message_for_model),
+                open.refusal_for_call(name, None, &Value::Null).map(|error| error.message_for_model),
+                "{name}"
+            );
+        }
+        let no_terminal = SessionSurface { disallowed: vec!["terminal".into()], ..SessionSurface::default() };
+        let run = tools.resolve(None, "run");
+        assert!(no_terminal.refusal_for_tool("run", None, &Value::Null, run.as_ref().map(|tool| tool.spec())).is_none());
+        assert!(no_terminal.refusal_for_call("terminal", None, &Value::Null).is_some());
     }
 }

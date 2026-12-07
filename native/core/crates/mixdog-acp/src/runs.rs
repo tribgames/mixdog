@@ -16,7 +16,6 @@ use mixdog_core_run::run_host::progress::RunProgress;
 use mixdog_core_session::session::RunOutcome;
 use mixdog_core_session::session::transcript_writer::TurnTranscript;
 use mixdog_protocol::ThreadId;
-use mixdog_protocol::TurnError;
 use mixdog_protocol::TurnId;
 use mixdog_store::schema::record::Header;
 use mixdog_store::schema::record::HeaderChange;
@@ -58,8 +57,8 @@ pub struct Stored {
 #[async_trait]
 pub trait Conversation: Send + Sync {
     /// Summarizes the conversation with Mixdog's own compaction, makes the summary the session's stored context and
-    /// returns it as text; `None` for a session with no earlier conversation. `Err` tells why no summary was made.
-    async fn hand_over(&self) -> Result<Option<String>, String>;
+    /// returns it as a structured handoff; `None` for a session with no earlier conversation. `Err` tells why no summary was made.
+    async fn hand_over(&self) -> Result<Option<mixdog_agent::compact::fresh::Handoff>, String>;
 
     /// Whether [`Self::hand_over`] has a summary to make now, which takes a model request: `false` for a session with no
     /// earlier conversation, or one whose earlier summary is handed over as it stands.
@@ -82,24 +81,31 @@ pub trait Conversation: Send + Sync {
 
     /// The session's own compaction of the conversation it holds, as a manual Compact makes it: Mixdog's summary
     /// becomes the stored context, then the header stops naming the agent's session, and the summary is returned as
-    /// text for the session the agent starts next. `None` for a session with nothing to compact; on error, the header
-    /// keeps naming the agent's session.
-    async fn compact(&self) -> Result<Option<String>, String> {
+    /// a structured handoff for the session the agent starts next. `None` for a session with nothing to compact; on error,
+    /// the header keeps naming the agent's session.
+    async fn compact(&self) -> Result<Option<mixdog_agent::compact::fresh::Handoff>, String> {
         self.hand_over().await
     }
 
     /// Compacts the live in-progress conversation mid-turn (including work committed during this turn), stores
     /// Mixdog's summary as the session's context, then leaves the agent's session behind, and returns the summary as
-    /// text for the fresh agent session. On error, the agent's session is left intact.
-    async fn compact_mid_turn(&self, _effective_window: Option<u64>) -> Result<Option<String>, String> {
+    /// a structured handoff for the fresh agent session. On error, the agent's session is left intact.
+    async fn compact_mid_turn(&self, _effective_window: Option<u64>) -> Result<Option<mixdog_agent::compact::fresh::Handoff>, String> {
         self.compact().await
+    }
+
+    /// Whether the conversation holds a standing stored summary that has not yet been delivered
+    /// to an agent session (so the next turn must never skip it by reopening an older session).
+    fn has_undelivered_summary(&self) -> bool {
+        false
     }
 
     /// Mixdog's prompt for the session as the last summary [`Self::compact`], [`Self::compact_mid_turn`] or
     /// [`Self::hand_over`] stored rebuilt it: the prompt the next turn is asked with, which the agent's session that goes
-    /// on from the summary is opened under. `None` while no stored summary rebuilt it.
-    fn rebuilt_prompt(&self) -> Option<Option<String>> {
-        None
+    /// on from the summary is opened under. `Ok(None)` while no stored summary rebuilt it; `Err` when rebuilding failed
+    /// after the compaction was stored so the turn must fail without sending a request under pre-compaction rules.
+    fn rebuilt_prompt(&self) -> Result<Option<Option<String>>, String> {
+        Ok(None)
     }
 
     /// The session's folder as it stands now, which a workspace move during the turn changed: the folder the agent's
@@ -111,9 +117,11 @@ pub trait Conversation: Send + Sync {
 
 /// What the agent's session that goes on from a summary is opened under, the prompt and the folder the next turn is
 /// asked with: Mixdog's prompt as the summary rebuilt it, else `rules`, in the session's folder as it stands now, else
-/// `cwd`. Its tools are the ones the session lists when it opens, which the summary's fold left.
-fn after_summary(conversation: &dyn Conversation, rules: Option<String>, cwd: AbsPath) -> (Option<String>, AbsPath) {
-    (conversation.rebuilt_prompt().unwrap_or(rules), conversation.live_cwd().unwrap_or(cwd))
+/// `cwd`. Fails if rebuilding the prompt after storing the compaction failed. Its tools are the ones the session lists
+/// when it opens, which the summary's fold left.
+fn after_summary(conversation: &dyn Conversation, rules: Option<String>, cwd: AbsPath) -> Result<(Option<String>, AbsPath), String> {
+    let rules = conversation.rebuilt_prompt()?.unwrap_or(rules);
+    Ok((rules, conversation.live_cwd().unwrap_or(cwd)))
 }
 
 /// The token occupancy at which Mixdog compacts an ACP session: the session's own automatic compaction trigger on the
@@ -124,6 +132,35 @@ pub(crate) fn effective_compaction_trigger(conversation: &dyn Conversation, effe
         return None;
     }
     conversation.auto_compaction_trigger(effective_window).map(|trigger| trigger.max(1))
+}
+
+/// Token headroom reserved for one next ACP tool round before the session reaches `trigger`, derived from the agent's
+/// shared inline batch budget (`tool_history_budget(effective_window)`). Rolling over once projected occupancy plus
+/// this reserve reaches `trigger` lets Mixdog compact at the last quiet point before the next round could cross the
+/// external agent's own checkpoint ceiling.
+pub(crate) fn next_round_reserve(effective_window: u64, trigger: u64) -> u64 {
+    crate::mcp::batch_inline_token_budget(effective_window).min(trigger.saturating_sub(1))
+}
+
+/// Resolves the agent's effective context window once across preset quirks, reported/header windows, and user-selected
+/// window cap.
+pub(crate) fn resolve_effective_context_window(
+    quirks: &crate::preset::Quirks,
+    model: &str,
+    active_model: Option<&str>,
+    reported_window: Option<u64>,
+    selected_window: Option<u64>,
+) -> Option<u64> {
+    let selected = selected_window.filter(|window| *window > 0);
+    let raw_window = reported_window
+        .filter(|window| *window > 0)
+        .or_else(|| active_model.and_then(|active| quirks.context_window_cap(active)))
+        .or_else(|| quirks.context_window_cap(model))
+        .or(quirks.default_context_window_cap)
+        .or(selected)
+        .filter(|window| *window > 0)?;
+    let capped = quirks.effective_context_window_for(model, active_model, raw_window);
+    Some(selected.map_or(capped, |window| window.min(capped)))
 }
 
 fn header_positive_u64(header: &Header, key: &str) -> Option<u64> {
@@ -217,8 +254,36 @@ impl Attachments for NoAttachments {
     }
 }
 
-fn failed(message: String, reason: &str) -> RunOutcome {
-    RunOutcome::Failed(TurnError { message, data: json!({ "reason": reason }), provider_error: None })
+fn failed_coded(provider: &str, message: String, reason: &str, notice: mixdog_agent::env::NoticePayload) -> RunOutcome {
+    let mut data = json!({ "reason": reason });
+    mixdog_core_session::session::failure_record::attach_failure_notice(&mut data, &notice);
+    RunOutcome::Failed(mixdog_core_session::session::failure_record::classified_turn_error(message, provider, data))
+}
+
+pub(crate) fn save_error_message(subject: &str, err: &mixdog_core_session::session::run::RunError) -> String {
+    match err {
+        mixdog_core_session::session::run::RunError::Closed => format!("{subject} could not be saved because the session closed."),
+        mixdog_core_session::session::run::RunError::NotApplied => format!("{subject} could not be saved."),
+        mixdog_core_session::session::run::RunError::Cancelled => format!("{subject} was cancelled before it could be saved."),
+    }
+}
+
+pub(crate) fn save_error_notice(subject: &str, err: &mixdog_core_session::session::run::RunError) -> mixdog_agent::env::NoticePayload {
+    let subject_key = match subject {
+        "The turn's final reply" => "final_reply",
+        "The continuation prompt's dispatch intent" => "dispatch_intent",
+        _ => "reply",
+    };
+    let cause = match err {
+        mixdog_core_session::session::run::RunError::Closed => "closed",
+        mixdog_core_session::session::run::RunError::NotApplied => "not_applied",
+        mixdog_core_session::session::run::RunError::Cancelled => "cancelled",
+    };
+    mixdog_agent::env::NoticePayload::new("acp-save-failed").param("subject", subject_key).param("cause", cause)
+}
+
+pub(crate) fn save_failed_end(subject: &str, err: &mixdog_core_session::session::run::RunError) -> TurnEnd {
+    TurnEnd::Failed { message: save_error_message(subject, err), code: None, reported: false, notice: Some(save_error_notice(subject, err)) }
 }
 
 /// The input row's text: its content, a string or its text parts.
@@ -277,12 +342,17 @@ impl LeftOut {
     pub(crate) async fn notify(&self, surface: &dyn TurnSurface, label: &str, supports_images: bool) {
         if self.images > 0 {
             let why = if supports_images { "could not be read".to_owned() } else { format!("{label} takes no images") };
-            let _ = surface.notice(format!("{} image(s) of this message were not sent to {label}: {why}.", self.images), true).await;
+            let payload = mixdog_agent::env::NoticePayload::new("acp-images-not-sent")
+                .param("count", self.images.to_string())
+                .param("agent", label)
+                .param("reason", if supports_images { "unreadable" } else { "unsupported" });
+            let _ = surface.coded_notice(format!("{} image(s) of this message were not sent to {label}: {why}.", self.images), true, payload).await;
         }
         if !self.files.is_empty() {
             let named = self.files.iter().map(|name| format!("\"{name}\"")).collect::<Vec<_>>().join(", ");
             let notice = format!("Not sent to {label} (not readable where the session keeps its attachments): {named}.");
-            let _ = surface.notice(notice, true).await;
+            let payload = mixdog_agent::env::NoticePayload::new("acp-files-not-sent").param("agent", label).param("files", named);
+            let _ = surface.coded_notice(notice, true, payload).await;
         }
     }
 }
@@ -377,6 +447,44 @@ fn has_candidate_parts(input: &Value, images: bool) -> bool {
     })
 }
 
+/// Formats a single queued [`SteerInput`] as ACP prompt blocks for `_session/steering`: never truncates
+/// typed text, preserves attachment blocks, and keeps runtime notices / task notifications labelled.
+/// Returns `None` when `_session/steering` cannot carry the entry in full (e.g. an image for an agent
+/// without image support, an unreadable file, or a linked attachment path requiring session allow-listing),
+/// so the entry stays queued for turn-end `session/prompt` delivery instead.
+pub(crate) async fn steer_prompt_blocks(
+    steer: &mixdog_core_session::session::SteerInput,
+    capabilities: (bool, bool),
+    attachments: &dyn Attachments,
+) -> Option<Vec<Value>> {
+    let is_typed = steer.mode == mixdog_agent::env::SteerMode::Prompt
+        && steer.transcript_meta.as_ref().and_then(|meta| meta.get(mixdog_agent::message_row::TYPED)) == Some(&Value::Bool(true));
+    let label = if steer.mode == mixdog_agent::env::SteerMode::TaskNotification {
+        Some("[Background task notification — from the runtime, not the user]")
+    } else if !is_typed {
+        Some("[Runtime notice — from the runtime, not the user]")
+    } else {
+        None
+    };
+    let input = match (&steer.content, label) {
+        (Value::String(text), Some(label)) => json!({ "role": "user", "content": format!("{label}\n{text}") }),
+        (Value::String(text), None) => json!({ "role": "user", "content": text }),
+        (Value::Array(items), Some(label)) => {
+            let mut parts = Vec::with_capacity(items.len() + 1);
+            parts.push(json!({ "type": "text", "text": label }));
+            parts.extend(items.iter().cloned());
+            json!({ "role": "user", "content": parts })
+        }
+        (Value::Array(items), None) => json!({ "role": "user", "content": items }),
+        _ => json!({ "role": "user", "content": "" }),
+    };
+    let (blocks, left_out, attached) = prompt_blocks(&input, capabilities, attachments).await;
+    if blocks.is_empty() || left_out.images > 0 || !left_out.files.is_empty() || !attached.is_empty() {
+        return None;
+    }
+    Some(blocks)
+}
+
 /// The input row as the blocks of a prompt: its text parts as text, its images as image blocks where the agent takes
 /// them (`images`), its files as [`file_block`] makes them. Also returns the non-text/file attachment blocks separately
 /// so a mid-turn rollover can resend the turn's attachments to the fresh session, along with what was left out and any
@@ -396,12 +504,28 @@ async fn prompt_blocks_with_attachments_and_limit(
     max_embedded_bytes: usize,
 ) -> (Vec<Value>, Vec<Value>, LeftOut, Vec<String>) {
     let text = |text: &str| json!({ "type": "text", "text": text });
+    let delivery_tag = input.pointer("/meta/deliveryIds").and_then(Value::as_array).and_then(|ids| {
+        let qids: Vec<mixdog_core_api::ids::QueuedId> =
+            ids.iter().filter_map(Value::as_str).filter(|id| !id.is_empty()).map(mixdog_core_api::ids::QueuedId::from).collect();
+        crate::mcp::delivery_tag(&qids)
+    });
     let parts = match input.get("content") {
         Some(Value::Array(parts)) => parts,
-        Some(Value::String(content)) => return (vec![text(content)], Vec::new(), LeftOut::default(), Vec::new()),
+        Some(Value::String(content)) => {
+            let rendered = match delivery_tag {
+                Some(tag) if !content.is_empty() => format!("{tag}\n{content}"),
+                _ => content.clone(),
+            };
+            return (vec![text(&rendered)], Vec::new(), LeftOut::default(), Vec::new());
+        }
         _ => return (vec![text("")], Vec::new(), LeftOut::default(), Vec::new()),
     };
     let (mut blocks, mut attachment_blocks, mut left_out, mut attached) = (Vec::new(), Vec::new(), LeftOut::default(), Vec::new());
+    if let Some(tag) = delivery_tag
+        && !parts.is_empty()
+    {
+        blocks.push(text(&tag));
+    }
     for part in parts {
         let kind = part.get("type").and_then(Value::as_str);
         let mime = ["mimeType", "mediaType"].iter().find_map(|key| part.get(*key).and_then(Value::as_str).filter(|mime| !mime.is_empty()));
@@ -466,7 +590,7 @@ pub(crate) async fn prompt_blocks_with_text_limit(
 /// session opened and recorded, its model chosen, and the input sent as a prompt, or, for the wake an agent's own
 /// reply asked for, that reply shown. Every wait in it ends with the turn's cancel or the agent's exit.
 pub async fn serve(agents: &Arc<Agents>, preset: &AgentPreset, request: TurnRequest, surface: Arc<dyn TurnSurface>, context: TurnContext) -> TurnEnd {
-    serve_with_refusal(agents, preset, request, surface, context).await.0
+    Box::pin(serve_with_refusal(agents, preset, request, surface, context)).await.0
 }
 
 /// Wraps a [`TurnSurface`] to record whether the turn emitted any visible output.
@@ -519,6 +643,14 @@ impl TurnSurface for TrackedSurface {
     async fn notice(&self, text: String, warn: bool) -> Result<(), mixdog_core_session::session::run::RunError> {
         self.inner.notice(text, warn).await
     }
+    async fn coded_notice(
+        &self,
+        text: String,
+        warn: bool,
+        notice: mixdog_agent::env::NoticePayload,
+    ) -> Result<(), mixdog_core_session::session::run::RunError> {
+        self.inner.coded_notice(text, warn, notice).await
+    }
     async fn context_update(&self, usage: crate::surface::TurnUsage) -> Result<(), mixdog_core_session::session::run::RunError> {
         self.inner.context_update(usage).await
     }
@@ -546,17 +678,6 @@ impl TurnSurface for TrackedSurface {
     fn call_epoch(&self) -> u64 {
         self.inner.call_epoch()
     }
-    async fn peek_steers(&self) -> Result<Vec<crate::surface::SteerDelivery>, mixdog_core_session::session::run::RunError> {
-        self.inner.peek_steers().await
-    }
-    async fn commit_steers(
-        &self,
-        queued_ids: Vec<mixdog_core_api::ids::QueuedId>,
-        now_ms: i64,
-        cancel: CancellationToken,
-    ) -> Result<Vec<crate::surface::SteerDelivery>, mixdog_core_session::session::run::RunError> {
-        self.inner.commit_steers(queued_ids, now_ms, cancel).await
-    }
     fn closing(&self) -> Arc<dyn TurnSurface> {
         Arc::new(Self { inner: self.inner.closing(), output_produced: self.output_produced.clone() })
     }
@@ -572,6 +693,9 @@ fn clone_turn_context(base: &TurnContext, record: Option<HeaderChange>, mid_turn
         progress: base.progress.clone(),
         calls: base.calls.clone(),
         on_tool_result: base.on_tool_result.clone(),
+        prompt_permit: None,
+        steer_port: base.steer_port.clone(),
+        send_now: base.send_now.clone(),
         record,
         selected_window: base.selected_window,
         attachments: base.attachments.clone(),
@@ -614,15 +738,11 @@ fn pre_turn_compaction_due(
     let cliff_due = last_context_tokens.map(|used| used + sending).and_then(|used| {
         let running = agents.running(thread).filter(|session| session.preset.id == preset.id);
         let active_model = running.as_ref().and_then(|session| session.models().current);
-        let raw_window = header_window
-            .or_else(|| agents.reported_window(preset, &context.model))
-            .or_else(|| active_model.as_deref().and_then(|model| preset.quirks.context_window_cap(model)))
-            .or_else(|| preset.quirks.context_window_cap(&context.model))
-            .or(preset.quirks.default_context_window_cap)?;
-        let capped = preset.quirks.effective_context_window_for(&context.model, active_model.as_deref(), raw_window);
-        let effective = context.selected_window.map_or(capped, |selected| selected.min(capped));
+        let known_window = header_window.or_else(|| agents.reported_window(preset, &context.model));
+        let effective = resolve_effective_context_window(&preset.quirks, &context.model, active_model.as_deref(), known_window, context.selected_window)?;
         let trigger = effective_compaction_trigger(conversation, effective)?;
-        (used >= trigger).then_some(Due { used, trigger })
+        let reserve = next_round_reserve(effective, trigger);
+        (used.saturating_add(reserve) >= trigger).then_some(Due { used, trigger })
     });
     match (policy_due, cliff_due) {
         (Some(a), Some(b)) => Some(if b.trigger < a.trigger { b } else { a }),
@@ -631,7 +751,16 @@ fn pre_turn_compaction_due(
     }
 }
 
-fn failed_compaction_continuation_prompt(withheld: Vec<crate::turn::WithheldToolResult>) -> Vec<Value> {
+/// Whether `session` actually connected to Mixdog's MCP tool server and was given an
+/// archive-reading tool (`read` or `grep`) that `calls` can execute.
+fn session_can_read_archive(session: &crate::session::AgentSession, calls: Option<&mixdog_agent::handed::HandedCalls>) -> bool {
+    let Some(calls) = calls else {
+        return false;
+    };
+    session.tools_connected() && (calls.has_tool("read") || calls.has_tool("grep"))
+}
+
+fn same_session_continuation_prompt(withheld: Vec<crate::turn::WithheldToolResult>, runtime_note: &str) -> Vec<Value> {
     let mut blocks = Vec::new();
     for result in withheld {
         let heading = if result.is_error {
@@ -652,11 +781,22 @@ fn failed_compaction_continuation_prompt(withheld: Vec<crate::turn::WithheldTool
             blocks.extend(result.content);
         }
     }
-    blocks.push(json!({
-        "type": "text",
-        "text": "[mixdog-runtime] Mixdog could not compact the session context mid-turn. Continue the in-progress turn in this session without repeating already-completed work."
-    }));
+    blocks.push(json!({ "type": "text", "text": runtime_note }));
     blocks
+}
+
+fn failed_compaction_continuation_prompt(withheld: Vec<crate::turn::WithheldToolResult>) -> Vec<Value> {
+    same_session_continuation_prompt(
+        withheld,
+        "[mixdog-runtime] Mixdog could not compact the session context mid-turn. Continue the in-progress turn in this session without repeating already-completed work.",
+    )
+}
+
+fn withdrawn_compaction_continuation_prompt(withheld: Vec<crate::turn::WithheldToolResult>) -> Vec<Value> {
+    same_session_continuation_prompt(
+        withheld,
+        "[mixdog-runtime] The session context is already below the compaction trigger. Continue the in-progress turn in this session without repeating already-completed work.",
+    )
 }
 
 async fn serve_with_refusal(
@@ -691,8 +831,8 @@ async fn serve_with_refusal(
         };
         return (crate::turn::run(&session, surface, Ask::Reply, context).await, false);
     }
-    let Begun { mut session, mut session_use, mut prompt, mut record, attached, attachment_blocks, mut compaction_failed, rolled_over } =
-        match begin(agents, preset, request, &surface, &context).await {
+    let Begun { mut session, mut session_use, mut prompt, mut record, attached, mut attachment_blocks, mut compaction_failed, rolled_over } =
+        match Box::pin(begin(agents, preset, request, &surface, &context)).await {
             Ok(begun) => begun,
             // The turn ended before the agent was asked anything: what the agent queued for it is answered here, whatever
             // step of the start it ended at.
@@ -710,163 +850,71 @@ async fn serve_with_refusal(
     let model = context.model.clone();
     let mut accumulated_tool_calls: u64 = 0;
     let mut after_rollover = rolled_over;
+    // The tool calls the agent's current session ran in this turn: none after a rollover is a fresh session.
+    let mut calls_since_open: u64 = 0;
     let mut needs_settle: bool;
     let left_behind = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let caller_owns_defer = context.defer_final.is_some();
     let defer_slot = context.defer_final.clone().unwrap_or_else(|| Arc::new(std::sync::Mutex::new(None)));
+    let mut prompt_permit = context.prompt_permit.take();
     let end = loop {
         let reports = session.reported_context_reports();
         let compaction = (!compaction_failed).then(|| mid_turn_compaction_for(&conversation, after_rollover, &left_behind));
         let mut segment_context = clone_turn_context(&context, record.take(), compaction);
         segment_context.defer_final = Some(defer_slot.clone());
+        segment_context.prompt_permit = prompt_permit.take();
         let segment_end = crate::turn::run(&session, surface.clone(), Ask::Prompt(prompt), segment_context).await;
         // Only a window the agent reported in this turn is the turn's model's.
         if let Some(reported) = session.context_use().filter(|_| session.reported_context_reports() > reports) {
             let capped = preset.quirks.effective_context_window_for(&model, session.models().current.as_deref(), reported.size);
             agents.window_reported(preset, &model, capped).await;
         }
-        match segment_end {
+        enum Rollover {
+            Threshold { due: Due, effective_window: u64, withheld_tool_results: Vec<crate::turn::WithheldToolResult> },
+            Overflow { message: String, due: Due, effective_window: Option<u64> },
+        }
+        let rollover = match segment_end {
             TurnEnd::CompactNeeded { due, effective_window, tool_calls, withheld_tool_results } => {
                 accumulated_tool_calls += tool_calls;
+                calls_since_open += tool_calls;
                 needs_settle = true;
-                let _ = surface.stage("compacting").await;
-                let began = (context.now_ms)();
-                let made = tokio::select! {
-                    biased;
-                    () = context.cancel.cancelled() => {
-                        drop(session_use.take());
-                        if preset.scope == ProcessScope::Shared {
-                            agents.abandon_shared(preset, &session.session_id);
-                        }
-                        agents.end_process(&thread);
-                        break TurnEnd::Interrupted;
-                    }
-                    made = conversation.compact_mid_turn(Some(effective_window)) => made,
-                };
-                let _ = surface.stage("requesting").await;
-                let summary = match made {
-                    Ok(Some(summary)) => {
-                        mixdog_rt::turn_trace!(
-                            "[acp] session={} mixdog compaction mid-turn: {} at {} of trigger {} tokens (window {}), left agent session {} in {}ms",
-                            thread.as_str(),
-                            preset.id,
-                            due.used,
-                            due.trigger,
-                            effective_window,
-                            session.session_id,
-                            (context.now_ms)() - began
-                        );
-                        let _ = surface.compact_event(pass(due, (context.now_ms)() - began, CompactStatus::Compacted)).await;
-                        summary
-                    }
-                    Ok(None) => {
-                        tracing::warn!(
-                            "[acp] {}'s context reached the mid-turn compaction trigger ({} of {} tokens) with nothing to compact; continuing on agent session {}",
-                            preset.id,
-                            due.used,
-                            due.trigger,
-                            session.session_id
-                        );
-                        let _ = surface.compact_event(pass(due, (context.now_ms)() - began, CompactStatus::NoChange)).await;
-                        if context.cancel.is_cancelled() {
-                            break TurnEnd::Interrupted;
-                        }
-                        compaction_failed = true;
-                        prompt = failed_compaction_continuation_prompt(withheld_tool_results);
-                        continue;
-                    }
-                    Err(why) => {
-                        tracing::warn!(
-                            "[acp] {}'s context reached the mid-turn compaction trigger ({} of {} tokens) and was not summarized: {why}; continuing on agent session {}",
-                            preset.id,
-                            due.used,
-                            due.trigger,
-                            session.session_id
-                        );
-                        let _ = surface.compact_event(pass(due, (context.now_ms)() - began, CompactStatus::Failed)).await;
-                        let _ = surface
-                            .notice(
-                                format!(
-                                    "Mixdog could not summarize the conversation mid-turn for {} ({why}); continuing in the current session.",
-                                    preset.label
-                                ),
-                                true,
-                            )
-                            .await;
-                        if context.cancel.is_cancelled() {
-                            break TurnEnd::Interrupted;
-                        }
-                        compaction_failed = true;
-                        prompt = failed_compaction_continuation_prompt(withheld_tool_results);
-                        continue;
-                    }
-                };
-                after_rollover = true;
-                let held = session.hold_server();
-                drop(session_use.take());
-                if preset.scope == ProcessScope::Shared {
-                    agents.abandon_shared(preset, &session.session_id);
+                if context.cancel.is_cancelled() {
+                    break TurnEnd::Interrupted;
                 }
-                agents.end_process(&thread);
-                let (rules, cwd) = after_summary(conversation.as_ref(), session.rules.clone(), session.cwd.clone());
-                let (new_session, new_use) = tokio::select! {
-                    biased;
-                    () = context.cancel.cancelled() => {
-                        drop(held);
-                        break TurnEnd::Interrupted;
-                    }
-                    opened = agents.open_session(&thread, preset, cwd, None, rules) => match opened {
-                        Ok(opened) => opened,
-                        Err(refusal) => {
-                            drop(held);
-                            break TurnEnd::Failed {
-                                message: refusal.message(preset),
-                                code: refusal.signed_out().then_some(AUTH_REQUIRED),
-                                reported: false,
-                            };
-                        }
-                    },
-                };
-                drop(held);
-                if context.model != DEFAULT_MODEL {
-                    let agent_model = crate::tiers::agent_model(&new_session.models(), &preset.quirks.effort_tiers, &context.model, context.effort.as_deref());
-                    let selected = tokio::select! {
-                        biased;
-                        () = context.cancel.cancelled() => {
-                            drop(new_use);
-                            cancel_started_session(agents, preset, &thread, &new_session.session_id, None, &surface).await;
-                            break TurnEnd::Interrupted;
-                        }
-                        selected = new_session.select_model(&agent_model) => selected,
-                    };
-                    if let Err(fault) = selected {
-                        drop(new_use);
-                        if preset.scope == ProcessScope::Shared {
-                            agents.abandon_shared(preset, &new_session.session_id);
-                        }
-                        agents.end_process(&thread);
-                        break TurnEnd::Failed { message: Refusal::Fault(fault).message(preset), code: None, reported: false };
-                    }
+                Rollover::Threshold { due, effective_window, withheld_tool_results }
+            }
+            TurnEnd::ContextOverflow { message, used, effective_window, tool_calls } => {
+                accumulated_tool_calls += tool_calls;
+                calls_since_open += tool_calls;
+                needs_settle = true;
+                if context.cancel.is_cancelled() {
+                    break TurnEnd::Interrupted;
                 }
-                for path in &attached {
-                    new_session.allow_attached(path);
+                // A session that holds only the handoff and still overflows is not helped by another summary.
+                if (after_rollover && calls_since_open == 0) || compaction_failed {
+                    break TurnEnd::ContextOverflow { message, used, effective_window, tool_calls: accumulated_tool_calls };
                 }
-                let lead = format!(
-                    "# The conversation before this session\nThis session continues a conversation held in Mixdog. Mixdog summarized it; take what follows as what was said and done before the continuation below.\n\n{summary}"
-                );
-                let continuation = "[mixdog-runtime] Mixdog compacted the session context mid-turn and started this fresh session. Continue the in-progress turn from the summary above without repeating already-completed work.";
-                let mut next_prompt: Vec<Value> =
-                    new_session.take_unsent_prompt().into_iter().chain([lead]).map(|text| json!({ "type": "text", "text": text })).collect();
-                next_prompt.extend(attachment_blocks.iter().cloned());
-                next_prompt.push(json!({ "type": "text", "text": continuation }));
-                let next_record = {
-                    let value = json!({ "agent": preset.id, "sessionId": new_session.session_id, "prompt": new_session.prompt });
-                    HeaderChange { set: std::iter::once((SESSION_KEY.to_owned(), value)).collect(), unset: Vec::new(), patch: Default::default() }
-                };
-                session = new_session;
-                session_use = new_use;
-                prompt = next_prompt;
-                record = Some(next_record);
+                let resolved_window = effective_window.or_else(|| {
+                    resolve_effective_context_window(
+                        &preset.quirks,
+                        &model,
+                        session.models().current.as_deref(),
+                        agents.reported_window(preset, &model),
+                        context.selected_window,
+                    )
+                });
+                let trigger = resolved_window.and_then(|window| effective_compaction_trigger(conversation.as_ref(), window)).unwrap_or(used);
+                Rollover::Overflow { message, due: Due { used, trigger }, effective_window: resolved_window }
+            }
+            TurnEnd::CompactionWithdrawn { tool_calls, withheld_tool_results } => {
+                accumulated_tool_calls += tool_calls;
+                calls_since_open += tool_calls;
+                needs_settle = true;
+                if context.cancel.is_cancelled() {
+                    break TurnEnd::Interrupted;
+                }
+                prompt = withdrawn_compaction_continuation_prompt(withheld_tool_results);
+                continue;
             }
             TurnEnd::Completed { text, stop_reason, tool_calls } => {
                 needs_settle = false;
@@ -876,9 +924,225 @@ async fn serve_with_refusal(
                 needs_settle = false;
                 break other;
             }
+        };
+        let (due, window_arg) = match &rollover {
+            Rollover::Threshold { due, effective_window, .. } => (*due, Some(*effective_window)),
+            Rollover::Overflow { due, effective_window, .. } => (*due, *effective_window),
+        };
+        let _ = surface.stage("compacting").await;
+        let began = (context.now_ms)();
+        // Run summarization on its own task so an ACP-backed compactor does not nest a second full turn on the active
+        // turn's worker stack.
+        let mut compact_task = mixdog_rt::spawn(
+            "acp.compact.mid_turn",
+            mixdog_rt::TaskClass::Work,
+            mixdog_rt::carry_task_locals({
+                let conversation = conversation.clone();
+                async move { conversation.compact_mid_turn(window_arg).await }
+            }),
+        );
+        let made = tokio::select! {
+            biased;
+            () = context.cancel.cancelled() => {
+                compact_task.abort();
+                drop(session_use.take());
+                if preset.scope == ProcessScope::Shared {
+                    agents.abandon_shared(preset, &session.session_id);
+                }
+                agents.end_process(&thread);
+                break TurnEnd::Interrupted;
+            }
+            joined = &mut compact_task => match joined {
+                Ok(made) => made,
+                Err(error) => Err(format!("mid-turn compaction task failed: {error}")),
+            },
+        };
+        let _ = surface.stage("requesting").await;
+        let summary = match made {
+            Ok(Some(summary)) => {
+                let kind = match &rollover {
+                    Rollover::Threshold { .. } => "mid-turn",
+                    Rollover::Overflow { .. } => "overflow-recovery",
+                };
+                mixdog_rt::turn_trace!(
+                    "[acp] session={} mixdog compaction {}: {} at {} of trigger {} tokens (window {}), left agent session {} in {}ms",
+                    thread.as_str(),
+                    kind,
+                    preset.id,
+                    due.used,
+                    due.trigger,
+                    window_arg.unwrap_or(0),
+                    session.session_id,
+                    (context.now_ms)() - began
+                );
+                let _ = surface.compact_event(pass(due, (context.now_ms)() - began, CompactStatus::Compacted)).await;
+                summary
+            }
+            Ok(None) => {
+                let _ = surface.compact_event(pass(due, (context.now_ms)() - began, CompactStatus::NoChange)).await;
+                if context.cancel.is_cancelled() {
+                    break TurnEnd::Interrupted;
+                }
+                match rollover {
+                    Rollover::Threshold { withheld_tool_results, .. } => {
+                        tracing::warn!(
+                            "[acp] {}'s context reached the mid-turn compaction trigger ({} of {} tokens) with nothing to compact; continuing on agent session {}",
+                            preset.id,
+                            due.used,
+                            due.trigger,
+                            session.session_id
+                        );
+                        compaction_failed = true;
+                        prompt = failed_compaction_continuation_prompt(withheld_tool_results);
+                        continue;
+                    }
+                    Rollover::Overflow { message, due, effective_window } => {
+                        tracing::warn!("[acp] {} overflowed context on agent session {} with nothing to compact; failing turn", preset.id, session.session_id);
+                        break TurnEnd::ContextOverflow { message, used: due.used, effective_window, tool_calls: accumulated_tool_calls };
+                    }
+                }
+            }
+            Err(why) => {
+                let _ = surface.compact_event(pass(due, (context.now_ms)() - began, CompactStatus::Failed)).await;
+                if context.cancel.is_cancelled() {
+                    break TurnEnd::Interrupted;
+                }
+                match rollover {
+                    Rollover::Threshold { withheld_tool_results, .. } => {
+                        tracing::warn!(
+                            "[acp] {}'s context reached the mid-turn compaction trigger ({} of {} tokens) and was not summarized: {why}; continuing on agent session {}",
+                            preset.id,
+                            due.used,
+                            due.trigger,
+                            session.session_id
+                        );
+                        let reason = mixdog_core_session::session::failure_record::classify_notice_reason(&why);
+                        let text = match mixdog_core_session::session::failure_record::notice_reason_english(reason) {
+                            Some(short) => format!(
+                                "Mixdog could not summarize the conversation mid-turn for {} ({short}); continuing in the current session.",
+                                preset.label
+                            ),
+                            None => format!("Mixdog could not summarize the conversation mid-turn for {}; continuing in the current session.", preset.label),
+                        };
+                        let payload = mixdog_agent::env::NoticePayload::new("acp-mid-turn-summary-failed")
+                            .param("agent", preset.label.as_str())
+                            .param("reason", reason)
+                            .detail(why);
+                        let _ = surface.coded_notice(text, true, payload).await;
+                        compaction_failed = true;
+                        prompt = failed_compaction_continuation_prompt(withheld_tool_results);
+                        continue;
+                    }
+                    Rollover::Overflow { message, due, effective_window } => {
+                        tracing::warn!(
+                            "[acp] {} overflowed context on agent session {} and could not be summarized ({why}); failing turn",
+                            preset.id,
+                            session.session_id
+                        );
+                        let reason = mixdog_core_session::session::failure_record::classify_notice_reason(&why);
+                        let text = match mixdog_core_session::session::failure_record::notice_reason_english(reason) {
+                            Some(short) => {
+                                format!("Mixdog could not summarize the conversation after {} overflowed its context ({short}).", preset.label)
+                            }
+                            None => format!("Mixdog could not summarize the conversation after {} overflowed its context.", preset.label),
+                        };
+                        let payload = mixdog_agent::env::NoticePayload::new("acp-overflow-summary-failed")
+                            .param("agent", preset.label.as_str())
+                            .param("reason", reason)
+                            .detail(why);
+                        let _ = surface.coded_notice(text, true, payload).await;
+                        break TurnEnd::ContextOverflow { message, used: due.used, effective_window, tool_calls: accumulated_tool_calls };
+                    }
+                }
+            }
+        };
+        after_rollover = true;
+        calls_since_open = 0;
+        attachment_blocks.extend(session.take_steered_attachments());
+        let held = session.hold_server();
+        drop(session_use.take());
+        if preset.scope == ProcessScope::Shared {
+            agents.abandon_shared(preset, &session.session_id);
         }
+        agents.end_process(&thread);
+        let (rules, cwd) = match after_summary(conversation.as_ref(), session.rules.clone(), session.cwd.clone()) {
+            Ok(next) => next,
+            Err(why) => {
+                drop(held);
+                break TurnEnd::Failed {
+                    message: why.clone(),
+                    code: None,
+                    reported: false,
+                    notice: Some(mixdog_agent::env::NoticePayload::new("acp-prompt-rebuild-failed").detail(why)),
+                };
+            }
+        };
+        let (new_session, new_use) = tokio::select! {
+            biased;
+            () = context.cancel.cancelled() => {
+                drop(held);
+                break TurnEnd::Interrupted;
+            }
+            opened = agents.open_session(&thread, preset, cwd, None, rules) => match opened {
+                Ok(opened) => opened,
+                Err(refusal) => {
+                    drop(held);
+                    break refusal.into_turn_end(preset);
+                }
+            },
+        };
+        drop(held);
+        if context.model != DEFAULT_MODEL {
+            let provider_effort = agents.provider_effort(&preset.provider);
+            let agent_model = crate::tiers::agent_model_for(
+                &new_session.models(),
+                &preset.quirks.effort_tiers,
+                &context.model,
+                context.effort.as_deref(),
+                provider_effort.as_deref(),
+            );
+            let selected = tokio::select! {
+                biased;
+                () = context.cancel.cancelled() => {
+                    drop(new_use);
+                    cancel_started_session(agents, preset, &thread, &new_session.session_id, None, &surface).await;
+                    break TurnEnd::Interrupted;
+                }
+                selected = new_session.select_model(&agent_model) => selected,
+            };
+            if let Err(fault) = selected {
+                drop(new_use);
+                if preset.scope == ProcessScope::Shared {
+                    agents.abandon_shared(preset, &new_session.session_id);
+                }
+                agents.end_process(&thread);
+                break Refusal::Fault(fault).into_turn_end(preset);
+            }
+        }
+        for path in &attached {
+            new_session.allow_attached(path);
+        }
+        let archive_accessible = session_can_read_archive(&new_session, context.calls.as_deref());
+        let lead = summary.render_lead(archive_accessible);
+        let continuation = mixdog_agent::compact::fresh::active_turn_continuation_text(archive_accessible);
+        let mut next_prompt: Vec<Value> =
+            new_session.take_unsent_prompt().into_iter().chain([lead]).map(|text| json!({ "type": "text", "text": text })).collect();
+        next_prompt.extend(attachment_blocks.iter().cloned());
+        next_prompt.push(json!({ "type": "text", "text": continuation }));
+        let next_record = {
+            let value = json!({ "agent": preset.id, "sessionId": new_session.session_id, "prompt": new_session.prompt });
+            HeaderChange { set: std::iter::once((SESSION_KEY.to_owned(), value)).collect(), unset: Vec::new(), patch: Default::default() }
+        };
+        session = new_session;
+        session_use = new_use;
+        // What was left behind is the session this rollover just ended.
+        left_behind.store(false, std::sync::atomic::Ordering::SeqCst);
+        prompt = next_prompt;
+        record = Some(next_record);
     };
     drop(session_use);
+    // What was steered into this turn is this turn's: a later turn's rollover does not send it.
+    drop(session.take_steered_attachments());
     let mut end = end;
     let take_deferred = || defer_slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
     // The agent connects to the session's tool server while it opens the session, or after it when that attempt took
@@ -896,19 +1160,21 @@ async fn serve_with_refusal(
                     needs_settle = true;
                 }
                 Err(err) => {
-                    end = TurnEnd::Failed { message: format!("The turn's final reply could not be saved: {err:?}"), code: None, reported: false };
+                    end = save_failed_end("The turn's final reply", &err);
                     needs_settle = true;
                 }
             }
         }
         if matches!(end, TurnEnd::Completed { .. }) {
+            let payload = mixdog_agent::env::NoticePayload::new("acp-tools-unconnected").param("agent", preset.label.as_str());
             let _ = surface
-                .notice(
+                .coded_notice(
                     format!(
                         "{} did not take Mixdog's tools: it never connected to the session's tool server, and works with its own tools only.",
                         preset.label
                     ),
                     true,
+                    payload,
                 )
                 .await;
         }
@@ -923,7 +1189,7 @@ async fn serve_with_refusal(
                         needs_settle = true;
                     }
                     Err(err) => {
-                        end = TurnEnd::Failed { message: format!("The turn's final reply could not be saved: {err:?}"), code: None, reported: false };
+                        end = save_failed_end("The turn's final reply", &err);
                         needs_settle = true;
                     }
                 }
@@ -963,7 +1229,10 @@ async fn account_learned(agents: &Agents, preset: &AgentPreset, end: &TurnEnd) {
     match end {
         TurnEnd::Refused { message } => agents.refused(preset, message).await,
         TurnEnd::Completed { .. } => agents.answered(preset).await,
-        TurnEnd::Failed { message, code: Some(AUTH_REQUIRED), .. } => agents.signed_out(preset, message.clone()).await,
+        TurnEnd::Failed { message, code: Some(AUTH_REQUIRED), notice, .. } => {
+            let cause = notice.as_ref().and_then(|n| n.detail.as_deref()).unwrap_or(message.as_str());
+            agents.signed_out(preset, cause.to_owned()).await;
+        }
         _ => {}
     }
 }
@@ -1018,18 +1287,26 @@ async fn begin(
     let TurnRequest { thread, mut cwd, stored, mut rules, input, conversation, attachments, last_context_tokens, context_window } = request;
     let refused = |refusal: Refusal| {
         let eligible = !matches!(refusal, Refusal::Closed);
-        (TurnEnd::Failed { message: refusal.message(preset), code: refusal.signed_out().then_some(AUTH_REQUIRED), reported: false }, eligible)
+        (refusal.into_turn_end(preset), eligible)
     };
     // A model of another preset of the agent is never asked of this one: the route goes nowhere until it names that preset.
-    if let Some(why) = agents.refuses_model(preset, &context.model) {
-        return Err((TurnEnd::Failed { message: why, code: None, reported: false }, true));
+    if let Some((why, payload)) = agents.refuses_model_notice(preset, &context.model) {
+        return Err((TurnEnd::Failed { message: why, code: None, reported: false, notice: Some(payload) }, true));
     }
     // Reject prompts with no sendable candidate parts before compaction, opening a new session, or running handover.
     let known_images = agents.running(&thread).filter(|running| running.preset.id == preset.id).is_none_or(|running| running.images);
     if !has_candidate_parts(&input, known_images) {
         let (_, left_out, _) = prompt_blocks(&input, (known_images, false), attachments.as_ref()).await;
         left_out.notify(surface.as_ref(), &preset.label, known_images).await;
-        return Err((TurnEnd::Failed { message: format!("Nothing of this message could be sent to {}.", preset.label), code: None, reported: false }, false));
+        return Err((
+            TurnEnd::Failed {
+                message: format!("Nothing of this message could be sent to {}.", preset.label),
+                code: None,
+                reported: false,
+                notice: Some(mixdog_agent::env::NoticePayload::new("acp-nothing-sendable").param("agent", preset.label.as_str())),
+            },
+            false,
+        ));
     }
     // The session compacts where a provider's does: before the request is sent, once the context the last turn left
     // has reached the session's trigger. The agent owns the context, so the
@@ -1056,15 +1333,27 @@ async fn begin(
         // compaction it stores, and the loop's marker of the pass, which the session shows where the loop's would be.
         let _ = surface.stage("compacting").await;
         let began = (context.now_ms)();
+        let mut compact_task = mixdog_rt::spawn(
+            "acp.compact.pre_turn",
+            mixdog_rt::TaskClass::Work,
+            mixdog_rt::carry_task_locals({
+                let conversation = conversation.clone();
+                async move { conversation.compact().await }
+            }),
+        );
         let made = tokio::select! {
             biased;
             // The process holds the session the compaction was leaving behind: it ends with the stop, as the session
             // is not to be continued past a compaction that may have been stored.
             () = context.cancel.cancelled() => {
+                compact_task.abort();
                 agents.end_process(&thread);
                 return Err((TurnEnd::Interrupted, false));
             }
-            made = conversation.compact() => made,
+            joined = &mut compact_task => match joined {
+                Ok(made) => made,
+                Err(error) => Err(format!("pre-turn compaction task failed: {error}")),
+            },
         };
         let _ = surface.stage("requesting").await;
         match made {
@@ -1080,7 +1369,29 @@ async fn begin(
                 let _ = surface.compact_event(pass(due, (context.now_ms)() - began, CompactStatus::Compacted)).await;
                 compacted = Some(summary);
                 stored = None;
-                (rules, cwd) = after_summary(conversation.as_ref(), rules, cwd);
+                match after_summary(conversation.as_ref(), rules, cwd) {
+                    Ok((rebuilt, moved)) => {
+                        rules = rebuilt;
+                        cwd = moved;
+                    }
+                    Err(why) => {
+                        if preset.scope == ProcessScope::Shared
+                            && let Some(running) = agents.running(&thread)
+                        {
+                            agents.abandon_shared(preset, &running.session_id);
+                        }
+                        agents.end_process(&thread);
+                        return Err((
+                            TurnEnd::Failed {
+                                message: why.clone(),
+                                code: None,
+                                reported: false,
+                                notice: Some(mixdog_agent::env::NoticePayload::new("acp-prompt-rebuild-failed").detail(why)),
+                            },
+                            false,
+                        ));
+                    }
+                }
             }
             Ok(None) => {
                 compaction_failed = true;
@@ -1096,6 +1407,17 @@ async fn begin(
                 compaction_failed = true;
             }
         }
+    }
+    // Never skip a standing stored summary by reopening an older agent session: clear the stale
+    // `SESSION_KEY` before opening so the turn opens fresh and hands over the stored summary.
+    if stored.is_some() && conversation.has_undelivered_summary() {
+        if preset.scope == ProcessScope::Shared
+            && let Some(stored) = stored.as_ref()
+        {
+            agents.abandon_shared(preset, &stored.session_id);
+        }
+        unset_session(surface).await;
+        stored = None;
     }
     let rolled_over = compacted.is_some();
     // The shared server the ended session ran on serves the session opened next on it, with no close in between.
@@ -1172,7 +1494,15 @@ async fn begin(
             session.close().await;
             agents.end_process(&thread);
         }
-        return Err((TurnEnd::Failed { message: format!("Nothing of this message could be sent to {}.", preset.label), code: None, reported: false }, false));
+        return Err((
+            TurnEnd::Failed {
+                message: format!("Nothing of this message could be sent to {}.", preset.label),
+                code: None,
+                reported: false,
+                notice: Some(mixdog_agent::env::NoticePayload::new("acp-nothing-sendable").param("agent", preset.label.as_str())),
+            },
+            false,
+        ));
     }
     // What rides the prompt ahead of the user's own blocks.
     let mut lead: Vec<String> = Vec::new();
@@ -1211,19 +1541,42 @@ async fn begin(
         };
         match handed {
             Ok(Some(summary)) => {
-                lead.push(format!(
-                    "# The conversation before this session\nThis session continues a conversation held in Mixdog. Mixdog summarized it; take what follows as what was said and done before the request below.\n\n{summary}"
-                ));
                 // An automatic compaction shows as a provider's does, by the divider of what it stored;
                 // a fresh hand-over emits no notice, only a restarted session that could not be reopened does.
                 if !automatic && session.restarted {
                     let notice = format!("{} could not reopen its earlier session: the conversation above was summarized for the new one.", preset.label);
-                    let _ = surface.notice(notice, false).await;
+                    let payload = mixdog_agent::env::NoticePayload::new("acp-session-reopened-summarized").param("agent", preset.label.as_str());
+                    let _ = surface.coded_notice(notice, false, payload).await;
                 }
                 // The summary's fold may have moved the prompt or the tools the session was opened with, and the session's
                 // folder may have moved while it was made: the session, which holds nothing yet, is opened again under what
                 // the next turn is asked with, which goes on in it.
-                let (rebuilt, moved) = after_summary(conversation.as_ref(), session.rules.clone(), session.cwd.clone());
+                let (rebuilt, moved) = match after_summary(conversation.as_ref(), session.rules.clone(), session.cwd.clone()) {
+                    Ok(next) => next,
+                    Err(why) => {
+                        drop(session_use);
+                        let _ = session.close().await;
+                        if preset.scope == ProcessScope::Shared {
+                            agents.abandon_shared(preset, &session.session_id);
+                            if let Some(stored) = stored.as_ref() {
+                                agents.abandon_shared(preset, &stored.session_id);
+                            }
+                        }
+                        if stored.is_some() {
+                            unset_session(surface).await;
+                        }
+                        agents.end_process(&thread);
+                        return Err((
+                            TurnEnd::Failed {
+                                message: why.clone(),
+                                code: None,
+                                reported: false,
+                                notice: Some(mixdog_agent::env::NoticePayload::new("acp-prompt-rebuild-failed").detail(why)),
+                            },
+                            false,
+                        ));
+                    }
+                };
                 // The comparison reads the session's tools as they stand now: a stop ends that wait as it ends the close's.
                 let goes_on = tokio::select! {
                     biased;
@@ -1265,13 +1618,23 @@ async fn begin(
                         preset.id
                     );
                 }
+                let archive_accessible = session_can_read_archive(&session, context.calls.as_deref());
+                lead.push(summary.render_lead(archive_accessible));
             }
             Ok(None) => {}
             Err(why) => {
                 drop(session_use);
                 agents.end_process(&thread);
+                let reason = mixdog_core_session::session::failure_record::classify_notice_reason(&why);
+                let payload =
+                    mixdog_agent::env::NoticePayload::new("acp-summary-failed").param("agent", preset.label.as_str()).param("reason", reason).detail(&why);
                 return Err((
-                    TurnEnd::Failed { message: format!("The conversation could not be summarized for {}: {why}", preset.label), code: None, reported: false },
+                    TurnEnd::Failed {
+                        message: format!("The conversation could not be summarized for {}: {why}", preset.label),
+                        code: None,
+                        reported: false,
+                        notice: Some(payload),
+                    },
                     false,
                 ));
             }
@@ -1285,7 +1648,14 @@ async fn begin(
     });
     if context.model != DEFAULT_MODEL {
         // The route names the model; the agent's own id of it at the route's effort is what is run.
-        let model = crate::tiers::agent_model(&session.models(), &preset.quirks.effort_tiers, &context.model, context.effort.as_deref());
+        let provider_effort = agents.provider_effort(&preset.provider);
+        let model = crate::tiers::agent_model_for(
+            &session.models(),
+            &preset.quirks.effort_tiers,
+            &context.model,
+            context.effort.as_deref(),
+            provider_effort.as_deref(),
+        );
         let selected = tokio::select! {
             biased;
             // A request the agent never answers leaves its process in a state nobody knows: it is not kept.
@@ -1330,6 +1700,12 @@ pub struct AgentTurn {
     pub attachments: Arc<dyn Attachments>,
     /// The hook of the job that owns a sub-agent's turn: told each tool result the turn gains.
     pub on_tool_result: Option<crate::turn::ToolResultHook>,
+    /// Reserved terminal-steer permit handed to the ACP prompt writer.
+    pub prompt_permit: Option<crate::turn::PromptSteerHandoff>,
+    /// Optional run port for ACP send-now (`turn/steer` -> prioritize) and capability-gated `_session/steering`.
+    pub steer_port: Option<mixdog_core_session::session::RunPort>,
+    /// Optional slot populated when ACP send-now cancels the running prompt so the outer loop sends the entry alone.
+    pub send_now: Option<Arc<std::sync::Mutex<Option<mixdog_core_api::ids::QueuedId>>>>,
     /// Set once the turn emits any visible output (text, reasoning, tool call, image card, or visible row).
     pub output_produced: Option<Arc<std::sync::atomic::AtomicBool>>,
     /// Slot for an outer turn loop that decides after this round whether the turn continues or ends.
@@ -1367,11 +1743,19 @@ pub async fn drive(agents: &Arc<Agents>, preset: &AgentPreset, now_ms: Arc<dyn F
         conversation,
         attachments,
         on_tool_result,
+        prompt_permit,
+        steer_port,
+        send_now,
         output_produced,
         defer_final,
     } = turn;
     let Some(cwd) = header.get("cwd").and_then(Value::as_str).and_then(AbsPath::new) else {
-        return failed("The session has no working folder to start the agent in.".to_owned(), "acpAgent");
+        return failed_coded(
+            &preset.provider,
+            "The session has no working folder to start the agent in.".to_owned(),
+            "acpAgent",
+            mixdog_agent::env::NoticePayload::new("acp-no-working-folder"),
+        );
     };
     let thread_id = thread.clone();
     let pictures = Pictures { keep: attachments.clone(), files: agents.parts.files.clone(), homes: agent_homes(agents, preset) };
@@ -1387,7 +1771,17 @@ pub async fn drive(agents: &Arc<Agents>, preset: &AgentPreset, now_ms: Arc<dyn F
         context_window: header_context_window(&header),
     };
     let model = header.get("model").and_then(Value::as_str).unwrap_or(DEFAULT_MODEL).to_owned();
-    let effort = header.get("effort").and_then(Value::as_str).filter(|effort| !effort.is_empty()).map(str::to_owned);
+    let effort = if header.contains_key("effort") {
+        header.get("effort").and_then(Value::as_str).map(mixdog_js::js_trim).filter(|effort| !effort.is_empty()).map(str::to_owned)
+    } else {
+        header
+            .get("preset")
+            .and_then(|preset| preset.get("effort"))
+            .and_then(Value::as_str)
+            .map(mixdog_js::js_trim)
+            .filter(|effort| !effort.is_empty())
+            .map(str::to_owned)
+    };
     let clock = now_ms.clone();
     let selected_window = header.get("selectedContextWindow").and_then(Value::as_u64).filter(|window| *window > 0);
     let context = TurnContext {
@@ -1399,6 +1793,9 @@ pub async fn drive(agents: &Arc<Agents>, preset: &AgentPreset, now_ms: Arc<dyn F
         progress,
         calls,
         on_tool_result,
+        prompt_permit,
+        steer_port,
+        send_now,
         record: None,
         selected_window,
         attachments: Some(attachments),
@@ -1411,7 +1808,7 @@ pub async fn drive(agents: &Arc<Agents>, preset: &AgentPreset, now_ms: Arc<dyn F
     };
     let stop = context.cancel.clone();
     match serve_with_refusal(agents, preset, request, surface, context).await {
-        (TurnEnd::Failed { message, code, reported }, pre_prompt_refusal) => {
+        (TurnEnd::Failed { message, code, reported, notice }, pre_prompt_refusal) => {
             // Only what the agent itself reported for the prompt is the account's quota speaking; a lost session is not.
             let current = agents.running(&thread_id).and_then(|session| session.models().current);
             let now_ms = clock();
@@ -1421,11 +1818,14 @@ pub async fn drive(agents: &Arc<Agents>, preset: &AgentPreset, now_ms: Arc<dyn F
                 now_ms,
                 stop: &stop,
             });
-            let data = if pre_prompt_refusal {
+            let mut data = if pre_prompt_refusal {
                 json!({ "reason": "acpAgent", "code": code, "prePromptRefusal": true })
             } else {
                 json!({ "reason": "acpAgent", "code": code })
             };
+            if let Some(notice) = notice.as_ref() {
+                mixdog_core_session::session::failure_record::attach_failure_notice(&mut data, notice);
+            }
             RunOutcome::Failed(agents.failure(preset, message, code, data, check).await)
         }
         (end, _) => outcome(&preset.provider, end, transcript.as_ref()),
@@ -1580,7 +1980,8 @@ pub async fn ask_once<'a>(
     let session = owned.session().clone();
     let answered = async {
         if model != DEFAULT_MODEL {
-            let model = crate::tiers::agent_model(&session.models(), &preset.quirks.effort_tiers, model, effort);
+            let provider_effort = agents.provider_effort(&preset.provider);
+            let model = crate::tiers::agent_model_for(&session.models(), &preset.quirks.effort_tiers, model, effort, provider_effort.as_deref());
             session.select_model(&model).await.map_err(|fault| Refusal::Fault(fault).message(preset))?;
         }
         let surface = Unshown::default();
@@ -1594,6 +1995,9 @@ pub async fn ask_once<'a>(
             progress: None,
             calls: None,
             on_tool_result: None,
+            prompt_permit: None,
+            steer_port: None,
+            send_now: None,
             record: None,
             selected_window: None,
             attachments: None,
@@ -1615,8 +2019,10 @@ pub async fn ask_once<'a>(
                     Ok(Answered { text, stop_reason, usage })
                 }
             }
-            TurnEnd::Interrupted | TurnEnd::CompactNeeded { .. } => Err(format!("{} stopped before it answered.", preset.label)),
-            TurnEnd::Failed { message, .. } | TurnEnd::Refused { message } => Err(message),
+            TurnEnd::Interrupted | TurnEnd::CompactNeeded { .. } | TurnEnd::CompactionWithdrawn { .. } => {
+                Err(format!("{} stopped before it answered.", preset.label))
+            }
+            TurnEnd::Failed { message, .. } | TurnEnd::Refused { message } | TurnEnd::ContextOverflow { message, .. } => Err(message),
         }
     }
     .await;
@@ -1649,10 +2055,24 @@ fn outcome(provider: &str, end: TurnEnd, transcript: Option<&TurnTranscript>) ->
                 stop_reason,
             }))
         }
-        TurnEnd::Interrupted | TurnEnd::CompactNeeded { .. } => RunOutcome::Interrupted,
-        TurnEnd::Failed { message, code, .. } => {
-            RunOutcome::Failed(TurnError { message, data: json!({ "reason": "acpAgent", "code": code }), provider_error: None })
+        TurnEnd::Interrupted | TurnEnd::CompactNeeded { .. } | TurnEnd::CompactionWithdrawn { .. } => RunOutcome::Interrupted,
+        TurnEnd::Failed { message, code, notice, .. } => {
+            let mut data = json!({ "reason": "acpAgent", "code": code });
+            if let Some(notice) = notice.as_ref() {
+                mixdog_core_session::session::failure_record::attach_failure_notice(&mut data, notice);
+            }
+            let err = if code == Some(crate::agents::AUTH_REQUIRED) {
+                mixdog_core_session::session::failure_record::auth_turn_error(message, provider, data)
+            } else {
+                mixdog_core_session::session::failure_record::classified_turn_error(message, provider, data)
+            };
+            RunOutcome::Failed(err)
         }
+        TurnEnd::ContextOverflow { message, .. } => RunOutcome::Failed(mixdog_core_session::session::failure_record::context_overflow_turn_error(
+            message,
+            provider,
+            json!({ "reason": "acpAgent", "code": Option::<i64>::None }),
+        )),
         TurnEnd::Refused { message } => {
             RunOutcome::Failed(mixdog_core_session::session::failure_record::auth_turn_error(message, provider, json!({ "reason": "acpAgentAccount" })))
         }
@@ -1739,7 +2159,7 @@ mod output_tracking_tests {
 
     #[async_trait]
     impl Conversation for TriggerConversation {
-        async fn hand_over(&self) -> Result<Option<String>, String> {
+        async fn hand_over(&self) -> Result<Option<mixdog_agent::compact::fresh::Handoff>, String> {
             Ok(None)
         }
 

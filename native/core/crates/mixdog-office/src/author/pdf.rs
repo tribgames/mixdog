@@ -65,17 +65,19 @@ fn html_failed_result(target: &str, error: Option<&Value>, elapsed: Option<&Valu
 
 /// Designed pages through the deck's frame: measured on the sheet, gated, audited, and read into a receipt. A gate that holds
 /// is the answer to return; otherwise the audit and receipt ride on to the printed PDF.
+#[allow(clippy::too_many_arguments)]
 async fn frame_designed_pages_in<H: AuthorHost>(
     host: &H,
     html: &str,
     target: &str,
+    pictures: &Path,
     deck: &Path,
     brief: &Value,
     args: &Value,
     call: &AuthorCall<'_>,
     prior_audit: Option<Value>,
 ) -> Result<Frame, AuthorError> {
-    let run = host.run_pptx_html(html, deck, Path::new(target), call.signal, true).await?;
+    let run = host.run_pptx_html(html, deck, Path::new(target), pictures, call.signal, true).await?;
     throw_if_authoring_cancelled(call.signal, None)?;
     if run.get("ok") != Some(&Value::Bool(true)) {
         return Ok(Frame::Refused(html_failed_result(target, run.get("error"), run.get("elapsedMs"))));
@@ -117,10 +119,12 @@ fn brief_design_issues(document: Option<&Value>, brief: &Value) -> Vec<Value> {
 
 /// `frameDesignedPages`: the frame runs on a working deck in a folder of its own beside the target, released and removed once
 /// it was read.
+#[allow(clippy::too_many_arguments)]
 async fn frame_designed_pages<H: AuthorHost>(
     host: &H,
     html: &str,
     target: &str,
+    pictures: &Path,
     brief: &Value,
     args: &Value,
     call: &AuthorCall<'_>,
@@ -129,7 +133,7 @@ async fn frame_designed_pages<H: AuthorHost>(
     let folder = Path::new(target).parent().filter(|parent| !parent.as_os_str().is_empty()).map_or_else(|| PathBuf::from("."), Path::to_path_buf);
     let scratch = host.make_directory(&folder, ".mixdog-pdf-frame-").await?;
     let deck = scratch.join("frame.pptx");
-    let framed = frame_designed_pages_in(host, html, target, &deck, brief, args, call, prior_audit).await;
+    let framed = frame_designed_pages_in(host, html, target, pictures, &deck, brief, args, call, prior_audit).await;
     let _ = release_existing_session(host, &deck.to_string_lossy(), None).await;
     host.remove_dir_all(&scratch).await;
     framed
@@ -188,6 +192,7 @@ async fn stage_print_and_land<H: AuthorHost>(
     target: &str,
     staging: &Path,
     html_source: &Path,
+    pictures: &Path,
     brief: &Value,
     frame: bool,
     target_existed: bool,
@@ -197,7 +202,7 @@ async fn stage_print_and_land<H: AuthorHost>(
     let signal = call.signal;
     throw_if_authoring_cancelled(signal, None)?;
     if frame {
-        match frame_designed_pages(host, html, target, brief, args, call, prior_audit).await? {
+        match frame_designed_pages(host, html, target, pictures, brief, args, call, prior_audit).await? {
             Frame::Refused(answer) => return Ok(Printed::Refused(answer)),
             Frame::Read(read) => *framed = Some(read),
         }
@@ -333,7 +338,7 @@ fn printed_result(
 }
 
 /// The `author` action for a `.pdf` target (`authorPdf`).
-pub async fn author_pdf<H: AuthorHost>(host: &H, args: &Value, call: &AuthorCall<'_>) -> Result<Value, AuthorError> {
+pub async fn author_pdf<H: AuthorHost>(host: &H, args: &Value, call: &AuthorCall<'_>, pictures: &Path) -> Result<Value, AuthorError> {
     let target = full_path(&requested_path(args), call.cwd)?;
     // Without a script the PDF is authored again from the HTML kept beside it, so a fix is an edit to that file rather than the
     // whole document sent again.
@@ -360,7 +365,8 @@ pub async fn author_pdf<H: AuthorHost>(host: &H, args: &Value, call: &AuthorCall
     let frame = has_slide_sections(&html);
     let prior_audit = held.as_ref().and_then(|held| lock(held).caches.inline_audit.clone()).filter(mixdog_office_base::values::truthy);
     let mut framed: Option<Box<Framed>> = None;
-    let outcome = stage_print_and_land(host, call, args, &html, &target, &staging, &html_source, &brief, frame, target_existed, &mut framed, prior_audit).await;
+    let outcome =
+        stage_print_and_land(host, call, args, &html, &target, &staging, &html_source, pictures, &brief, frame, target_existed, &mut framed, prior_audit).await;
     release_staging_target(host, &staging).await;
     let (run, session) = match outcome? {
         Printed::Refused(answer) => return Ok(answer),

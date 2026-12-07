@@ -225,10 +225,17 @@ fn tree_bytes(path: &Path) -> u64 {
 
 fn strip_verbatim(path: PathBuf) -> PathBuf {
     let text = path.to_string_lossy().into_owned();
-    match text.strip_prefix(r"\\?\") {
+    let stripped = text.strip_prefix(r"\\?\").or_else(|| text.strip_prefix(r"\??\"));
+    match stripped {
         Some(rest) if !rest.starts_with("UNC") => PathBuf::from(rest),
         _ => path,
     }
+}
+
+fn normalize_link_target(path: PathBuf) -> String {
+    let stripped = strip_verbatim(path);
+    let canon = std::fs::canonicalize(&stripped).map(strip_verbatim).unwrap_or(stripped);
+    crate::locks::path_key(&canon)
 }
 
 fn plan_entry(root: &Path, rel: &str, link: bool, line: usize, items: &mut Vec<PlannedItem>, warnings: &mut Vec<String>) -> Result<u64, ScmFailure> {
@@ -370,20 +377,114 @@ fn copy_tree(source: &Path, dest: &Path) -> std::io::Result<()> {
     }
 }
 
-/// Removes the links this worktree made, never traversing their targets. Copies stay (they
-/// live inside the checkout and go with it). Returns the links that could not be removed.
+#[cfg(windows)]
+fn same_hard_link(a: &Path, b: &Path) -> bool {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::BY_HANDLE_FILE_INFORMATION;
+    use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+    use windows_sys::Win32::Storage::FileSystem::FILE_READ_ATTRIBUTES;
+    use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_DELETE;
+    use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
+    use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_WRITE;
+    use windows_sys::Win32::Storage::FileSystem::GetFileInformationByHandle;
+
+    fn file_id(path: &Path) -> Option<(u32, u32, u32)> {
+        let meta = std::fs::symlink_metadata(path).ok()?;
+        if !meta.is_file() || meta.file_type().is_symlink() || is_junction(&meta) {
+            return None;
+        }
+        let file = std::fs::OpenOptions::new()
+            .access_mode(FILE_READ_ATTRIBUTES)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)
+            .ok()?;
+        // SAFETY: `file` holds a live OS handle for the call and `info` is zero-initialized.
+        unsafe {
+            let mut info: BY_HANDLE_FILE_INFORMATION = std::mem::zeroed();
+            if GetFileInformationByHandle(file.as_raw_handle(), &mut info) == 0 {
+                return None;
+            }
+            Some((info.dwVolumeSerialNumber, info.nFileIndexHigh, info.nFileIndexLow))
+        }
+    }
+
+    matches!((file_id(a), file_id(b)), (Some(id_a), Some(id_b)) if id_a == id_b)
+}
+
+#[cfg(unix)]
+fn same_hard_link(a: &Path, b: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let (Ok(ma), Ok(mb)) = (std::fs::symlink_metadata(a), std::fs::symlink_metadata(b)) else {
+        return false;
+    };
+    ma.is_file() && !ma.file_type().is_symlink() && mb.is_file() && !mb.file_type().is_symlink() && ma.dev() == mb.dev() && ma.ino() == mb.ino()
+}
+
+/// Returns `true` only when `item` (a recorded `mode == "link"` include) still exists on disk as
+/// the original link pointing at its recorded `source` (same hard-linked file identity for
+/// `link_type == "hard"`, or symlink/junction whose target matches `source`). A regular file that
+/// replaced a symlink/junction or an editor's atomic save over a hard link returns `false`.
+pub(crate) fn is_original_include_link(item: &IncludeItem) -> bool {
+    if item.mode != "link" {
+        return false;
+    }
+    let path = Path::new(&item.path);
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return false;
+    };
+    if item.link_type.as_deref() == Some("hard") {
+        let Some(source) = item.source.as_deref() else {
+            return false;
+        };
+        return same_hard_link(path, Path::new(source));
+    }
+    if !meta.file_type().is_symlink() && !is_junction(&meta) {
+        return false;
+    }
+    if let Some(source) = item.source.as_deref() {
+        let Ok(raw_target) = std::fs::read_link(path) else {
+            return false;
+        };
+        let resolved = if raw_target.is_absolute() { raw_target } else { path.parent().map_or_else(|| raw_target.clone(), |parent| parent.join(&raw_target)) };
+        return normalize_link_target(resolved) == normalize_link_target(PathBuf::from(source));
+    }
+    true
+}
+
+/// Returns `true` when a recorded `mode == "link"` include path still exists on disk but is no
+/// longer the original link to its recorded source (e.g., replaced with a standalone regular file
+/// or a different link). A deleted link path leaves nothing of the worker's own and returns
+/// `false`.
+pub(crate) fn has_replaced_include_link(item: &IncludeItem) -> bool {
+    if item.mode != "link" {
+        return false;
+    }
+    match std::fs::symlink_metadata(Path::new(&item.path)) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+        Err(_) => true,
+        Ok(_) => !is_original_include_link(item),
+    }
+}
+
+/// Removes the links this worktree made, never traversing their targets and never unlinking a
+/// regular file that is not still the original hard link to its recorded source. Copies stay
+/// (they live inside the checkout and go with it). Returns the links that could not be removed.
 pub fn remove_include_links(items: &[IncludeItem]) -> Vec<String> {
     let mut remaining = Vec::new();
     for item in items.iter().filter(|i| i.mode == "link") {
         let path = Path::new(&item.path);
         let Ok(meta) = std::fs::symlink_metadata(path) else { continue };
-        // A hard-linked file is a regular file: unlinking it drops only this name.
-        if !meta.file_type().is_symlink() && !meta.is_file() && !is_junction(&meta) {
-            continue;
-        }
-        let removed = std::fs::remove_file(path).or_else(|_| std::fs::remove_dir(path));
-        if removed.is_err() {
-            remaining.push(item.path.clone());
+        if meta.file_type().is_symlink() || is_junction(&meta) {
+            let removed = std::fs::remove_file(path).or_else(|_| std::fs::remove_dir(path));
+            if removed.is_err() {
+                remaining.push(item.path.clone());
+            }
+        } else if item.link_type.as_deref() == Some("hard") && is_original_include_link(item) {
+            if std::fs::remove_file(path).is_err() {
+                remaining.push(item.path.clone());
+            }
         }
     }
     remaining

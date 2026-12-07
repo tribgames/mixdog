@@ -43,7 +43,7 @@ const BASELINE_VERSION: u64 = 1;
 /// Largest before-state kept as bytes: the review reads current files up to the same bound.
 pub(super) const BASELINE_FILE_MAX_BYTES: usize = 1024 * 1024;
 const MAX_BLOB_BYTES_PER_SESSION: u64 = 64 * 1024 * 1024;
-const MAX_FILES_PER_SESSION: usize = 4096;
+pub(super) const MAX_FILES_PER_SESSION: usize = 4096;
 const MAX_RENAME_EVENTS: usize = MAX_FILES_PER_SESSION;
 const MAX_BASELINE_SESSIONS: usize = 512;
 const MAX_OWNER_RECORDS: usize = 4096;
@@ -377,6 +377,8 @@ fn baseline_entry(side: &Side, before: &ReviewContent, at: f64) -> Made {
             let status = if reason.as_deref() == Some("binary") { "omitted-binary" } else { "omitted-oversized" };
             Made { entry: base("present", status, *size), bytes: None }
         }
+        // A link has no text baseline; it is stored under a status every build reads.
+        ReviewContent::Symlink(target) => Made { entry: base("present", "omitted-binary", target.len() as u64), bytes: None },
         ReviewContent::Bytes(bytes) => {
             let sha = digest(bytes);
             if bytes.len() > BASELINE_FILE_MAX_BYTES {

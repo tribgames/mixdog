@@ -80,6 +80,9 @@ pub struct TurnPlan {
     pub skill_selection: Option<String>,
     /// The surface hands off only (`sessionSurface.canonical`).
     pub canonical: bool,
+    /// True when the worker runs in an isolated disposable worktree (or is confined to one): its
+    /// unmerged edits stay out of the owner's turn review until Lead integrates them.
+    pub isolated: bool,
 }
 
 pub struct TurnRunner {
@@ -209,8 +212,12 @@ impl TurnRunner {
         };
         let on_submitted = job.map(|job| {
             let (job, session_id) = (job.clone(), plan.session_id.clone());
-            Arc::new(move |turn: &str| job.set_turn(Some(JobTurn { session_id: session_id.clone(), turn_id: turn.to_owned() })))
-                as Arc<dyn Fn(&str) + Send + Sync>
+            Arc::new(move |turn: &str| {
+                if let Some(prov) = job.board().provenance() {
+                    prov.bind_live_turn(&session_id, turn, job.task_id());
+                }
+                job.set_turn(Some(JobTurn { session_id: session_id.clone(), turn_id: turn.to_owned() }));
+            }) as Arc<dyn Fn(&str) + Send + Sync>
         });
         let request = TurnRequest {
             kind: plan.kind,
@@ -227,6 +234,7 @@ impl TurnRunner {
                 on_terminal_result,
                 on_submitted,
                 on_stage,
+                parent_task_id: job.map(|j| j.task_id().to_owned()),
             },
             slot: job.and_then(|j| j.slot()),
             cancel: cancel.clone(),
@@ -235,6 +243,9 @@ impl TurnRunner {
         let ran = self.sessions.run_turn(request).await;
         // The turn is over: the job has nothing on the session from here.
         if let Some(job) = job {
+            if let (Some(prov), Some(submitted_turn)) = (job.board().provenance(), job.turns().borrow().clone()) {
+                prov.unbind_live_turn(&submitted_turn.session_id, &submitted_turn.turn_id, job.task_id());
+            }
             job.set_turn(None);
         }
         let mut failure = match ran {
@@ -249,12 +260,15 @@ impl TurnRunner {
                 }
                 // An abnormal-empty finish is thrown, so the failure path below (and the finally
                 // reconcile, as `failed`) render the accurate reason.
-                let Some(error) = value.error.clone() else { return Ok(value) };
-                *status = FinalStatus::Error;
-                if let Some(job) = job {
-                    job.set_terminal_value(value);
+                if let Some(error) = value.error.clone() {
+                    *status = FinalStatus::Error;
+                    if let Some(job) = job {
+                        job.set_terminal_value(value);
+                    }
+                    TurnError::new(error)
+                } else {
+                    return Ok(value);
                 }
-                TurnError::new(error)
             }
             Err(error) => error,
         };
@@ -310,8 +324,9 @@ impl TurnRunner {
         let _held = self.turns.hold(&plan.session_id).await;
         let claim = self.turns.claim(&plan.session_id, job.clone());
         let spawn = plan.kind == TurnKind::Spawn;
-        // A send's follow-up is reviewed like a spawn's: its edits join the owner's turn review.
-        let review = Some({
+        // A send's follow-up is reviewed like a spawn's: its edits join the owner's turn review,
+        // except for isolated workers whose disposable-worktree edits land on Lead only on integrate.
+        let review = (!plan.isolated).then(|| {
             Arc::new(TurnReview::begin(
                 &*self.reviews,
                 [

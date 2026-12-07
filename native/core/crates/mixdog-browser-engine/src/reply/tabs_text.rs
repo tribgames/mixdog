@@ -1,4 +1,4 @@
-use mixdog_app_protocol::v2::browser_engine::PageDescriptor;
+use mixdog_app_protocol_host::v2::browser_engine::PageDescriptor;
 use mixdog_browser_policy::redaction::redact_browser_text;
 use mixdog_browser_policy::redaction::redact_url;
 

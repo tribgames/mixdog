@@ -321,10 +321,10 @@ async fn render_authored_deck<H: AuthorHost>(
 }
 
 /// What an HTML deck's render adds: the comparison images and the drift of the render against the HTML.
-async fn compare_with_html<H: AuthorHost>(host: &H, target: &str, run: &Value, result: &mut Map<String, Value>) -> Result<(), AuthorError> {
+async fn compare_with_html<H: AuthorHost>(host: &H, target: &str, pictures: &Path, run: &Value, result: &mut Map<String, Value>) -> Result<(), AuthorError> {
     let images: Vec<Value> = result.get("render").and_then(|render| render.get("images")).and_then(Value::as_array).cloned().unwrap_or_default();
     let shots = run.get("htmlShots").cloned().unwrap_or(Value::Null);
-    let compare = host.write_html_comparisons(Path::new(target), &shots, &images).await?;
+    let compare = host.write_html_comparisons(Path::new(target), pictures, &shots, &images).await?;
     let drift = host.measure_html_drift(&shots, run.get("htmlText").unwrap_or(&Value::Null), &images).await?;
     let drift_notes = describe_drift(&drift);
     if let Some(Value::Object(render)) = result.get_mut("render") {
@@ -386,12 +386,14 @@ fn describe_drift(drift: &Value) -> String {
     format!("{drifted}{unread}")
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn finish_authored_deck<H: AuthorHost>(
     host: &H,
     handle: &SessionHandle,
     args: &Value,
     call: &AuthorCall<'_>,
     target: &str,
+    pictures: &Path,
     run: &Value,
     landed: &Landed,
 ) -> Result<Value, AuthorError> {
@@ -412,7 +414,10 @@ async fn finish_authored_deck<H: AuthorHost>(
     let has_shots = run.get("htmlShots").and_then(Value::as_array).is_some_and(|shots| !shots.is_empty());
     let has_images = result.get("render").and_then(|render| render.get("images")).and_then(Value::as_array).is_some_and(|images| !images.is_empty());
     if has_shots && has_images {
-        compare_with_html(host, target, run, &mut result).await?;
+        compare_with_html(host, target, pictures, run, &mut result).await?;
+        if result.get("render").and_then(|render| render.get("compare")).and_then(Value::as_array).is_some_and(|compare| !compare.is_empty()) {
+            super::retain_session_pictures(host, handle, pictures).await;
+        }
     }
     Ok(Value::Object(result))
 }
@@ -460,6 +465,7 @@ async fn stage_and_land<H: AuthorHost>(
     mode: &str,
     target: &str,
     staging: &Path,
+    pictures: &Path,
     reusable: Option<&SessionHandle>,
     keep_staging: &mut bool,
 ) -> Result<Staged, AuthorError> {
@@ -467,7 +473,7 @@ async fn stage_and_land<H: AuthorHost>(
     throw_if_authoring_cancelled(signal, None)?;
     let target_path = Path::new(target);
     let run = if html {
-        host.run_pptx_html(script, staging, target_path, signal, false).await?
+        host.run_pptx_html(script, staging, target_path, pictures, signal, false).await?
     } else {
         host.run_pptx_script(script, staging, target_path.parent().unwrap_or_else(|| Path::new(""))).await?
     };
@@ -500,7 +506,7 @@ async fn stage_and_land<H: AuthorHost>(
 }
 
 /// The `author` action for a `.pptx` target (`authorPptx`).
-pub async fn author_pptx<H: AuthorHost>(host: &H, args: &Value, call: &AuthorCall<'_>) -> Result<Value, AuthorError> {
+pub async fn author_pptx<H: AuthorHost>(host: &H, args: &Value, call: &AuthorCall<'_>, pictures: &Path) -> Result<Value, AuthorError> {
     let (target, mode) = resolve_author_target(args, call.cwd)?;
     // Without a script the deck is authored again from the HTML kept beside it, as a PDF or Word document is: a fix is an edit
     // to that file, not the whole deck sent again.
@@ -519,7 +525,7 @@ pub async fn author_pptx<H: AuthorHost>(host: &H, args: &Value, call: &AuthorCal
     let html = opens_with_markup(&script);
     let brief = parse_authoring_brief(&if html { html_brief_script(&script) } else { script.clone() });
     let mut keep_staging = false;
-    let outcome = stage_and_land(host, call, args, &script, html, &brief, &mode, &target, &staging, reusable.as_ref(), &mut keep_staging).await;
+    let outcome = stage_and_land(host, call, args, &script, html, &brief, &mode, &target, &staging, pictures, reusable.as_ref(), &mut keep_staging).await;
     // A refused or cancelled call discards the stage; a failed replacement that is not a cancellation leaves the valid deck
     // recoverable.
     let keep = keep_staging && !call.signal.is_some_and(CancellationToken::is_cancelled) && matches!(&outcome, Err(error) if !error.is_abort());
@@ -540,7 +546,7 @@ pub async fn author_pptx<H: AuthorHost>(host: &H, args: &Value, call: &AuthorCal
             session.caches.inline_audit = Some(prior);
         }
     }
-    let mut result = finish_authored_deck(host, &handle, args, call, &target, &run, &landed).await?;
+    let mut result = finish_authored_deck(host, &handle, args, call, &target, pictures, &run, &landed).await?;
     if let (Some(edits), Value::Object(fields)) = (replaced_edits, &mut result) {
         fields.insert("replacedEdits".into(), edits);
     }

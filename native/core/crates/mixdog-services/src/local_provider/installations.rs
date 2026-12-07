@@ -19,6 +19,39 @@ pub type Completion = watch::Receiver<Option<Result<Value, String>>>;
 /// Claims the commit point after the operation succeeds, unless Stop won.
 pub(super) type BeginCommit = Box<dyn FnOnce() -> bool + Send>;
 
+/// Maximum progress percentage reported while an installation is still in flight;
+/// `100` is reserved for the terminal `"complete"` transition.
+pub(super) const IN_PROGRESS_PERCENT_CAP: i64 = 99;
+
+/// Clamps a finite in-flight percentage into `[0.0, IN_PROGRESS_PERCENT_CAP]`.
+pub(super) fn clamp_in_progress_percent(percent: f64) -> Option<f64> {
+    percent.is_finite().then(|| percent.clamp(0.0, IN_PROGRESS_PERCENT_CAP as f64))
+}
+
+/// Computes the rounded in-flight percentage for `received` of `total` bytes, capped below
+/// `100%`, or `None` when `total <= 0`.
+pub(super) fn progress_percent(received: i64, total: i64) -> Option<i64> {
+    if total <= 0 {
+        return None;
+    }
+    clamp_in_progress_percent(((received.max(0) as f64 / total as f64) * 100.0).round()).map(|p| p as i64)
+}
+
+/// Builds one in-flight `"runtime"` progress update map using the shared 99% cap.
+pub(super) fn runtime_progress(stage: &str, received: Option<i64>, total: Option<i64>, percent: Option<i64>) -> Map<String, Value> {
+    let mut m = Map::new();
+    m.insert("phase".into(), json!("runtime"));
+    m.insert("stage".into(), json!(stage));
+    if let Some(received) = received {
+        m.insert("receivedBytes".into(), json!(received));
+    }
+    if let Some(total) = total {
+        m.insert("totalBytes".into(), json!(total));
+    }
+    m.insert("percent".into(), json!(percent.map(|p| p.clamp(0, IN_PROGRESS_PERCENT_CAP))));
+    m
+}
+
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum InstallError {
     #[error("jobId is required.")]
@@ -35,6 +68,7 @@ struct Entry {
     status: Map<String, Value>,
     running: bool,
     committing: bool,
+    kind: &'static str,
     cancel: CancellationToken,
     /// This installation's one result channel. A waiter subscribes (and the operation settles it)
     /// under the `entries` lock, so a waiter is bound to exactly the installation it joined and
@@ -80,7 +114,55 @@ impl Installations {
         self.track_with_commit(phase, model_id, |progress, cancel, _| operation(progress, cancel))
     }
 
+    pub(super) fn active_job(&self, phase: &str, model_id: Option<&str>) -> Option<(Value, &'static str, Completion)> {
+        let key = key(phase, model_id);
+        self.entries.lock().unwrap().get(&key).filter(|e| e.running).map(|e| (Value::Object(e.status.clone()), e.kind, e.done.subscribe()))
+    }
+
+    pub(super) fn cancelling_job(&self, phase: &str, model_id: Option<&str>) -> Option<Completion> {
+        let key = key(phase, model_id);
+        self.entries.lock().unwrap().get(&key).filter(|e| e.running && e.cancel.is_cancelled()).map(|e| e.done.subscribe())
+    }
+
+    pub(super) fn active_job_id_of_kind(&self, phase: &str, model_id: Option<&str>, kind: &str) -> Option<String> {
+        let key = key(phase, model_id);
+        self.entries
+            .lock()
+            .unwrap()
+            .get(&key)
+            .filter(|e| e.running && e.kind == kind)
+            .and_then(|e| e.status.get("jobId").and_then(Value::as_str).map(str::to_owned))
+    }
+
+    pub(super) fn paused_kind(&self, phase: &str, model_id: Option<&str>) -> Option<&'static str> {
+        let key = key(phase, model_id);
+        self.entries
+            .lock()
+            .unwrap()
+            .get(&key)
+            .filter(|e| !e.running && e.status.get("state").and_then(Value::as_str) == Some("paused") && !e.kind.is_empty())
+            .map(|e| e.kind)
+    }
+
     pub(super) fn track_with_commit<F, Fut>(self: &Arc<Self>, phase: &str, model_id: Option<&str>, operation: F) -> (Value, Completion)
+    where
+        F: FnOnce(Progress, CancellationToken, BeginCommit) -> Fut + Send + 'static,
+        Fut: Future<Output = Result<Value, String>> + Send + 'static,
+    {
+        self.track_kind_with_commit(phase, model_id, "", false, operation).expect("reject_other_kind is false")
+    }
+
+    /// Starts or joins the tracked job for `(phase, model_id)`. When `reject_other_kind` is true
+    /// and a running job with a different `kind` already occupies the slot, returns
+    /// `Err((existing_snapshot, existing_kind, existing_completion))` instead of joining it.
+    pub(super) fn track_kind_with_commit<F, Fut>(
+        self: &Arc<Self>,
+        phase: &str,
+        model_id: Option<&str>,
+        kind: &'static str,
+        reject_other_kind: bool,
+        operation: F,
+    ) -> Result<(Value, Completion), (Value, &'static str, Completion)>
     where
         F: FnOnce(Progress, CancellationToken, BeginCommit) -> Fut + Send + 'static,
         Fut: Future<Output = Result<Value, String>> + Send + 'static,
@@ -90,11 +172,14 @@ impl Installations {
         let (cancel, snapshot) = {
             let mut entries = self.entries.lock().unwrap();
             if let Some(existing) = entries.get(&key).filter(|e| e.running) {
+                if reject_other_kind && (existing.kind != kind || existing.cancel.is_cancelled()) {
+                    return Err((Value::Object(existing.status.clone()), existing.kind, existing.done.subscribe()));
+                }
                 // Share the running work: the joiner waits on that installation's own channel.
-                return (Value::Object(existing.status.clone()), existing.done.subscribe());
+                return Ok((Value::Object(existing.status.clone()), existing.done.subscribe()));
             }
             let cancel = CancellationToken::new();
-            let status = Map::from_iter([
+            let mut status = Map::from_iter([
                 ("jobId".to_owned(), json!(uuid::Uuid::new_v4().to_string())),
                 ("phase".into(), json!(phase)),
                 ("modelId".into(), json!(model_id)),
@@ -102,8 +187,11 @@ impl Installations {
                 ("stage".into(), json!("preparing")),
                 ("percent".into(), Value::Null),
             ]);
+            if !kind.is_empty() {
+                status.insert("kind".into(), json!(kind));
+            }
             let snapshot = Value::Object(status.clone());
-            entries.insert(key.clone(), Entry { status, running: true, committing: false, cancel: cancel.clone(), done: tx });
+            entries.insert(key.clone(), Entry { status, running: true, committing: false, kind, cancel: cancel.clone(), done: tx });
             (cancel, snapshot)
         };
         self.signal.notify();
@@ -111,7 +199,7 @@ impl Installations {
         let progress: Progress = {
             let (this, key) = (this.clone(), key.clone());
             Arc::new(move |mut update| {
-                let percent = update.get("percent").and_then(Value::as_f64).filter(|p| p.is_finite()).map(|p| p.min(99.0));
+                let percent = update.get("percent").and_then(Value::as_f64).and_then(clamp_in_progress_percent);
                 update.insert("percent".into(), json!(percent));
                 this.publish(&key, update);
             })
@@ -151,7 +239,7 @@ impl Installations {
             }
             this.signal.notify();
         });
-        (snapshot, rx)
+        Ok((snapshot, rx))
     }
 
     /// Pauses a running installation; the status then reads `cancelling` until it settles.

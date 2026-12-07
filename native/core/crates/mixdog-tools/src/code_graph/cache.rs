@@ -1312,6 +1312,7 @@ impl GraphCache {
             && hints.iter().all(|(identity, revision)| base.receipts.get(identity) == Some(revision))
             && base.is_fresh()
         {
+            base.adopt_dir_snapshot(dir_snapshot);
             note(|t| t.retained = Some(true));
             return (Ok(base.clone()), true, 0);
         }
@@ -1361,6 +1362,7 @@ impl GraphCache {
             && hints.iter().all(|(identity, revision)| base.receipts.get(identity) == Some(revision))
             && base.is_fresh()
         {
+            base.adopt_dir_snapshot(dir_snapshot);
             note(|t| t.retained = Some(true));
             return (ledger_rev, Ok(base.clone()), true, 0);
         }

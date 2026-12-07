@@ -24,7 +24,11 @@ static ELAPSED_MARKER: LazyLock<JsRegex> = LazyLock::new(|| JsRegex::new_static(
 static QUEUED_HEAD: LazyLock<JsRegex> = LazyLock::new(|| JsRegex::new_static(r"^queued\b", "i"));
 
 /// `shellResultStatus`: the status the result's leading block reports, lower case; empty when it reports none.
+/// `outcome-unknown` is read from the envelope alone: a command's own output may say "status: outcome unknown".
 pub fn shell_result_status(value: &str) -> String {
+    if tool_result_envelope_status(value) == "outcome-unknown" {
+        return "outcome-unknown".to_owned();
+    }
     SHELL_STATUS.captures(&leading_result_block(value)).and_then(|found| found.get(1).map(js_to_lowercase)).unwrap_or_default()
 }
 
@@ -63,7 +67,7 @@ pub fn derive_tool_outcome_tone(input: &OutcomeToneInput) -> &'static str {
         return "running";
     }
     let status = normalize_terminal_status(input.terminal_status);
-    if status == "cancelled" || status == "denied" {
+    if status == "cancelled" || status == "denied" || status == "outcome-unknown" {
         return "warning";
     }
     let count = number_or(input.group_count, 1.0).max(1.0);
@@ -92,13 +96,14 @@ pub fn display_terminal_status(value: &str) -> &'static str {
         "failed" => "Failed",
         "cancelled" => "Cancelled",
         "denied" => "Denied",
+        "outcome-unknown" => "Interrupted",
         _ => "",
     }
 }
 
 /// The words a bare status detail can be, lower case.
 fn is_bare_status_word(text: &str) -> bool {
-    matches!(js_to_lowercase(text).as_str(), "running" | "finished" | "failed" | "cancelled" | "denied")
+    matches!(js_to_lowercase(text).as_str(), "running" | "finished" | "failed" | "cancelled" | "denied" | "outcome unknown")
 }
 
 /// `resultTerminalStatus`.
@@ -198,6 +203,9 @@ mod tests {
         assert_eq!(merge_terminal_detail("failed", "boom"), "Failed \u{b7} boom");
         assert_eq!(merge_terminal_detail("failed", "Failed"), "Failed");
         assert_eq!(merge_terminal_detail("cancelled", "Failed"), "Cancelled");
+        assert_eq!(merge_terminal_detail("outcome-unknown", ""), "Interrupted");
+        assert_eq!(merge_terminal_detail("outcome-unknown", "Interrupted"), "Interrupted");
+        assert_eq!(merge_terminal_detail("outcome-unknown", "Failed"), "Interrupted");
         assert_eq!(merge_terminal_detail("completed", "3 files"), "3 files");
         assert_eq!(merge_terminal_detail("running", "queued job"), "queued job");
         assert_eq!(merge_terminal_detail("exit", ""), "Exited");
@@ -221,6 +229,8 @@ mod tests {
         assert_eq!(strip_leading_status_marker_from_text("[status: done]\nbody"), "body");
         assert_eq!(strip_leading_status_marker_from_text("body\n[status: done]"), "body\n[status: done]");
         assert_eq!(shell_result_status("status: Failed\n\nstatus: running"), "failed");
+        assert_eq!(shell_result_status("[status: outcome-unknown]\nNo result was saved."), "outcome-unknown");
+        assert_eq!(shell_result_status("Service status: outcome unknown\nexit 0"), "");
         assert_eq!(shell_result_elapsed("[elapsed: 12000 ms]\nx"), "12s");
         assert_eq!(shell_result_elapsed("[elapsed: 900 ms]"), "");
         let tone = |status: &'static str, call: f64, exit: f64, count: f64| {
@@ -237,6 +247,8 @@ mod tests {
         assert_eq!(tone("completed", 1.0, 0.0, 1.0), "error");
         assert_eq!(tone("completed", 1.0, 0.0, 3.0), "warning");
         assert_eq!(tone("cancelled", 1.0, 0.0, 1.0), "warning");
+        assert_eq!(tone("outcome-unknown", 1.0, 0.0, 1.0), "warning");
+        assert_eq!(tone("outcome-unknown", 0.0, 0.0, 1.0), "warning");
         assert_eq!(tone("completed", 0.0, 2.0, 2.0), "warning");
     }
 }

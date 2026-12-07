@@ -1075,6 +1075,7 @@ impl DefaultProviderBuilder {
             "xai" => (CompatProfile::xai(), self.key_source(name, cfg), None),
             "deepseek" => (CompatProfile::deepseek(), self.key_source(name, cfg), None),
             "openrouter" => (CompatProfile::openrouter(), self.key_source(name, cfg), None),
+            "stepfun" => (CompatProfile::stepfun(), self.key_source(name, cfg), None),
             "mimo-oauth" => (CompatProfile::mimo_oauth(), Arc::new(MimoKey { file: self.file(name)?, http: self.env.http.clone() }), None),
             "command-code-oauth" => (CompatProfile::command_code_oauth(), Arc::new(FileKey { file: self.file(name)?, provider: "command-code-oauth" }), None),
             "muse-code-oauth" => (CompatProfile::muse_code_oauth(), Arc::new(FileKey { file: self.file(name)?, provider: "muse-code-oauth" }), None),
@@ -1186,7 +1187,7 @@ impl DefaultProviderBuilder {
                     vec![(Wire::Responses, responses()), (Wire::Messages, Arc::new(messages)), (Wire::Gemini, gemini)];
                 (engines, WirePick::Routed, true)
             }
-            // MiMo is reached over Chat only.
+            // MiMo and StepFun are reached over Chat only.
             _ => return Ok(account),
         };
         let gateway = GatewayAdapter::new(account, engines, pick).with_messages_ceiling(self.messages_ceiling(name, rows));
@@ -1652,7 +1653,7 @@ impl DefaultProviderBuilder {
             "gemini" => self.build_gemini(name, cfg).await,
             "vertex-ai" => self.build_vertex(name, cfg).await,
             "antigravity-oauth" => self.build_antigravity(name).await,
-            "xai" | "deepseek" | "openrouter" | "mimo-oauth" | "command-code-oauth" | "muse-code-oauth" | "opencode-go-oauth" => {
+            "xai" | "deepseek" | "openrouter" | "stepfun" | "mimo-oauth" | "command-code-oauth" | "muse-code-oauth" | "opencode-go-oauth" => {
                 self.build_compat(name, cfg).await
             }
             "grok-oauth" => {
@@ -1938,6 +1939,7 @@ pub fn buildable_names() -> HashSet<&'static str> {
         "xai",
         "deepseek",
         "openrouter",
+        "stepfun",
         "mimo-oauth",
         "command-code-oauth",
         "muse-code-oauth",

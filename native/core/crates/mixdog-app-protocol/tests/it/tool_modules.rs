@@ -6,8 +6,12 @@ use mixdog_protocol::AutoEffortBase;
 use mixdog_protocol::InstructionFilesMode;
 use mixdog_protocol::LocalGitUnavailableCode;
 use mixdog_protocol::LocalInference;
+use mixdog_protocol::LocalInstallKind;
 use mixdog_protocol::LocalInstallState;
 use mixdog_protocol::LocalProviderModule;
+use mixdog_protocol::LocalRuntimeUpdateErrorCode;
+use mixdog_protocol::LocalRuntimeUpdateOperation;
+use mixdog_protocol::LocalRuntimeUpdateState;
 use mixdog_protocol::ToolModuleSettings;
 use serde_json::Value;
 use serde_json::json;
@@ -136,16 +140,23 @@ fn a_models_latest_request_is_running_complete_or_failed() {
 #[test]
 fn installations_keep_their_state_job_id_and_paused_byte_counts() {
     let installations = json!([
-        { "jobId": "j1", "phase": "runtime", "modelId": null, "state": "complete", "stage": "complete", "percent": 100, "updatedAt": 5 },
+        { "jobId": "j1", "phase": "runtime", "kind": "pinned_install", "modelId": null, "state": "complete", "stage": "complete", "percent": 100, "updatedAt": 5 },
         { "jobId": "j2", "phase": "model", "modelId": "x", "state": "failed", "stage": "preparing", "percent": null, "updatedAt": 6, "error": "download failed" },
         { "phase": "model", "modelId": "y", "state": "paused", "stage": "paused", "percent": 40.5, "receivedBytes": 4, "totalBytes": 10 },
+        { "jobId": "j3", "phase": "runtime", "kind": "user_update", "modelId": null, "state": "paused", "stage": "paused", "percent": 50, "updatedAt": 7 },
+        { "phase": "runtime", "kind": "pin_migration", "modelId": null, "state": "paused", "stage": "paused", "percent": 25, "receivedBytes": 2, "totalBytes": 8 },
     ]);
     let typed = round_trip(&settings(provider(installations, json!([]))));
     let jobs = typed.local_provider.installations;
     assert_eq!(jobs[0].model_id, Some(None), "a modelId written as null stays null");
+    assert_eq!(jobs[0].kind, Some(LocalInstallKind::PinnedInstall));
     assert_eq!(jobs[1].state, LocalInstallState::Failed);
+    assert_eq!(jobs[1].kind, None);
     assert_eq!(jobs[2].job_id, None, "a paused partial download found on disk has no job");
+    assert_eq!(jobs[2].kind, None);
     assert_eq!((jobs[2].received_bytes, jobs[2].total_bytes), (Some(4), Some(10)));
+    assert_eq!(jobs[3].kind, Some(LocalInstallKind::UserUpdate));
+    assert_eq!(jobs[4].kind, Some(LocalInstallKind::PinMigration));
 }
 
 #[test]
@@ -156,4 +167,99 @@ fn a_server_that_exited_reports_how_it_ended() {
     let typed: LocalProviderModule = serde_json::from_value(value.clone()).unwrap();
     assert_eq!(canon(&serde_json::to_value(&typed).unwrap()), canon(&value));
     assert_eq!(typed.last_exit.unwrap().signal.as_deref(), Some("SIGKILL"));
+}
+
+#[test]
+fn local_runtime_round_trips_update_state_pin_and_all_closed_error_codes() {
+    let operations = [
+        ("check", LocalRuntimeUpdateOperation::Check),
+        ("install", LocalRuntimeUpdateOperation::Install),
+        ("update", LocalRuntimeUpdateOperation::Update),
+        ("pin_migration", LocalRuntimeUpdateOperation::PinMigration),
+        ("revert", LocalRuntimeUpdateOperation::Revert),
+    ];
+    for (idx, (wire, expected)) in [
+        ("no_asset_for_platform", LocalRuntimeUpdateErrorCode::NoAssetForPlatform),
+        ("hash_mismatch", LocalRuntimeUpdateErrorCode::HashMismatch),
+        ("extract_failed", LocalRuntimeUpdateErrorCode::ExtractFailed),
+        ("smoke_check_failed", LocalRuntimeUpdateErrorCode::SmokeCheckFailed),
+        ("download_failed", LocalRuntimeUpdateErrorCode::DownloadFailed),
+        ("busy", LocalRuntimeUpdateErrorCode::Busy),
+        ("nothing_to_revert", LocalRuntimeUpdateErrorCode::NothingToRevert),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (op_wire, expected_op) = operations[idx % operations.len()];
+        assert_eq!(expected.as_str(), wire);
+        assert_eq!(expected_op.as_str(), op_wire);
+        let mut lp = provider(json!([]), json!([]));
+        lp["runtime"] = json!({
+            "installed": true,
+            "version": "b12977",
+            "pinnedVersion": "b12977",
+            "appliedPin": "b12977",
+            "release": "v1.1.1",
+            "previousVersion": "b10621",
+            "canRevert": true,
+            "downloadBytes": 375_547_503u64,
+            "source": "https://github.com/ggml-org/llama.cpp",
+            "license": "MIT",
+            "backend": "CUDA 12.4",
+            "update": {
+                "state": "failed",
+                "checkedAt": 1_700_000_000_000i64,
+                "available": true,
+                "latestVersion": "b13000",
+                "latestRelease": "v1.1.2",
+                "downloadBytes": 380_000_000u64,
+                "totalBytes": 771_443_627u64,
+                "reusedAssets": ["cudart-llama-bin-win-cuda-12.4-x64.zip"],
+                "lastError": { "code": wire, "operation": op_wire, "detail": "failed detail" }
+            }
+        });
+        let typed = round_trip(&settings(lp));
+        let rt = typed.local_provider.runtime;
+        assert_eq!(rt.pinned_version.as_deref(), Some("b12977"));
+        assert_eq!(rt.applied_pin, Some(Some("b12977".into())));
+        assert_eq!(rt.release, Some(Some("v1.1.1".into())));
+        assert_eq!(rt.previous_version, Some(Some("b10621".into())));
+        assert_eq!(rt.can_revert, Some(true));
+        let update = rt.update.expect("runtime update");
+        assert_eq!(update.state, LocalRuntimeUpdateState::Failed);
+        let last_error = update.last_error.expect("lastError");
+        assert_eq!(last_error.code, expected);
+        assert_eq!(last_error.operation, expected_op);
+    }
+    let mut lp = provider(json!([]), json!([]));
+    lp["runtime"] = json!({
+        "installed": true,
+        "version": "b12977",
+        "pinnedVersion": "b12977",
+        "appliedPin": null,
+        "release": null,
+        "previousVersion": null,
+        "canRevert": false,
+        "downloadBytes": 0,
+        "source": "s",
+        "license": "MIT",
+        "backend": "CUDA 12.4",
+        "update": {
+            "state": "up_to_date",
+            "checkedAt": null,
+            "available": false,
+            "latestVersion": null,
+            "latestRelease": null,
+            "downloadBytes": null,
+            "totalBytes": null,
+            "reusedAssets": [],
+            "lastError": null
+        }
+    });
+    let typed = round_trip(&settings(lp));
+    let rt = typed.local_provider.runtime;
+    assert_eq!(rt.applied_pin, Some(None));
+    assert_eq!(rt.release, Some(None));
+    assert_eq!(rt.previous_version, Some(None));
+    assert_eq!(rt.update.unwrap().state, LocalRuntimeUpdateState::UpToDate);
 }

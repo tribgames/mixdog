@@ -63,8 +63,8 @@ struct Scripted;
 impl EngineProcess for Scripted {
     fn recognize<'a>(&'a self, image: Image, _with_words: bool, _cancel: &'a CancellationToken) -> BoxFuture<'a, Result<Recognition, String>> {
         Box::pin(async move {
-            let Image::Path(path) = image else { return Err("a file is expected".to_owned()) };
-            let decoded = mixdog_raster::Image::decode(&mixdog_testkit::read(&path)).map_err(|error| error.to_string())?;
+            let Image::Bytes(bytes) = image;
+            let decoded = mixdog_raster::Image::decode(&bytes).map_err(|error| error.to_string())?;
             let (w, h) = (f64::from(decoded.width()), f64::from(decoded.height()));
             let tsv = format!(
                 "{HEADER}{}{}{}",
@@ -90,8 +90,8 @@ impl EngineStarter for ScriptedStarter {
     }
 }
 
-fn scanned() -> PathBuf {
-    let directory = std::env::temp_dir().join(format!("mixdog-office-pdf-ocr-{}", std::process::id()));
+fn scanned(name: &str) -> PathBuf {
+    let directory = std::env::temp_dir().join(format!("mixdog-office-pdf-ocr-{name}-{}", std::process::id()));
     mixdog_testkit::create_dir_all(&directory);
     let path = directory.join("scan.pdf");
     // The page has no text of its own, as a scan has none.
@@ -99,19 +99,45 @@ fn scanned() -> PathBuf {
     path
 }
 
-#[test]
-fn recognised_words_are_placed_where_the_image_has_them_and_the_saved_page_can_be_read_as_text() {
-    let path = scanned();
-    let before = mixdog_testkit::read(&path);
-    let context = OcrContext {
+fn scripted_context(data_dir: PathBuf) -> OcrContext {
+    OcrContext {
         lanes: mixdog_rt::testing::tokens(),
         registry: Arc::new(Registry::new()),
         note: Arc::new(NoNote),
         engines: Arc::new(OcrEngines::new(Arc::new(ScriptedStarter))),
-        data_dir: path.with_file_name("data"),
-    };
+        data_dir,
+    }
+}
+
+fn run_ocr(context: &OcrContext, path: &Path) {
     let runtime = tokio::runtime::Builder::new_current_thread().enable_time().build().expect("runtime");
-    runtime.block_on(ocr_pdf(&context, &path, &json!({}), None)).expect("recognised");
+    runtime.block_on(ocr_pdf(context, path, &json!({}), None)).expect("recognised");
+}
+
+#[test]
+fn an_ocr_edit_creates_and_removes_nothing_beside_the_pdf() {
+    let path = scanned("beside");
+    let directory = path.parent().expect("folder").to_path_buf();
+    // The user's own file under the name a page image beside the PDF would take.
+    let mine = directory.join("scan-page-1.png");
+    mixdog_testkit::write(&mine, b"mine");
+    let names = || {
+        let mut names: Vec<_> = std::fs::read_dir(&directory).expect("listed").map(|entry| entry.expect("entry").file_name()).collect();
+        names.sort();
+        names
+    };
+    let before = names();
+    run_ocr(&scripted_context(std::env::temp_dir().join(format!("mixdog-office-pdf-ocr-data-{}", std::process::id()))), &path);
+    assert_eq!(mixdog_testkit::read(&mine), b"mine", "the user's file beside the PDF is left alone");
+    assert_eq!(names(), before, "nothing is created or removed beside the PDF");
+    mixdog_testkit::remove_dir_all(&directory);
+}
+
+#[test]
+fn recognised_words_are_placed_where_the_image_has_them_and_the_saved_page_can_be_read_as_text() {
+    let path = scanned("layer");
+    let before = mixdog_testkit::read(&path);
+    run_ocr(&scripted_context(path.with_file_name("data")), &path);
     let after = mixdog_testkit::read(&path);
     assert_ne!(before, after, "the text layer was written");
     let layout = extract_pdf_text_layout(&Unlaned, PdfSource::Bytes(&after), &LayoutOptions { shapes: false, ..LayoutOptions::default() }).expect("layout");

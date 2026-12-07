@@ -636,14 +636,7 @@ impl ProviderAdapter for CompatAdapter {
     /// `stream: false` and no `stream_options`; an answer with a choice is the turn, anything else fails the re-issue.
     async fn recover_spent(&self, request: Arc<ModelRequest>) -> Result<Box<dyn ModelStream>, ProviderError> {
         let failed = || ProviderError::new(ErrorKind::Transient, DeliveryState::Accepted);
-        let request = match &self.configured_effort {
-            Some(effort) if request.options.effort.is_none() => {
-                let mut owned = (*request).clone();
-                owned.options.effort = Some(effort.clone());
-                Arc::new(owned)
-            }
-            _ => request,
-        };
+        let request = self.with_default_effort(request);
         let mut wire = self.codec.encode(&request)?;
         // Only the Chat Completions send has this recovery (`sendCompatChat`).
         if !wire.url.ends_with("/chat/completions") {
@@ -694,6 +687,9 @@ impl CompatAdapter {
     }
 
     pub(crate) fn with_default_effort(&self, request: Arc<ModelRequest>) -> Arc<ModelRequest> {
+        if matches!(self.id.as_str(), "xai" | "xai-api") && super::profile::xai_rejects_effort(&request.model) {
+            return request;
+        }
         match &self.configured_effort {
             Some(effort) if request.options.effort.is_none() => {
                 let mut owned = (*request).clone();

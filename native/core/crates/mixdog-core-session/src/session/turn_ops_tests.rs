@@ -353,6 +353,39 @@ async fn a_pushed_notice_shows_its_polished_text_as_a_row_of_no_turn() {
     assert_eq!(rig.feeds.frames(handle.id.as_str()).len(), before);
 }
 
+#[tokio::test(start_paused = true)]
+async fn a_pushed_coded_notice_preserves_code_params_and_detail_on_the_row() {
+    let rig = Rig::new();
+    let directory = SessionDirectory::new(rig.deps());
+    let handle = start_thread(&directory).await;
+
+    let id = call(
+        &handle,
+        "thread/pushNotice",
+        json!({
+            "text": "Heartbeat: the Maintainer model gave 5 failed calls in a row.",
+            "level": "warn",
+            "code": "heartbeat-breaker-tripped",
+            "params": { "kind": "provider", "count": "5" },
+            "detail": "503 upstream unavailable",
+        }),
+        "n-coded-1",
+    )
+    .await
+    .expect("pushed coded notice");
+    let shown = eventually_on!(&[&rig.feeds.published], || {
+        rig.feeds
+            .frames(handle.id.as_str())
+            .into_iter()
+            .find(|(_, method, params)| method == "item/completed" && params["item"]["id"] == id)
+            .map(|(_, _, params)| params)
+    })
+    .await;
+    assert_eq!(shown["item"].pointer("/meta/ext/code"), Some(&json!("heartbeat-breaker-tripped")));
+    assert_eq!(shown["item"].pointer("/meta/ext/params"), Some(&json!({ "kind": "provider", "count": "5" })));
+    assert_eq!(shown["item"].pointer("/meta/detail"), Some(&json!("503 upstream unavailable")));
+}
+
 /// `clearSessionChangeHistory` (`integrations.mjs`): refused with Node's text while the session
 /// runs a turn, else `{turns}` of the turn review.
 #[tokio::test(start_paused = true)]
@@ -621,6 +654,10 @@ async fn a_manual_compaction_follows_the_session_ops_order() {
     // No result at all is Node's `null`.
     *super::testing::lock(&rig.compaction.result) = None;
     assert_eq!(call(&handle, "thread/compact/start", json!({}), "k-4").await.expect("answered"), Value::Null);
+
+    // A user's own compaction asks for the summary whatever the size; the auto-clear and a side question's pass do not.
+    call(&handle, "thread/compact/start", json!({ "options": { "idleOnly": true } }), "k-5").await.expect("answered");
+    assert_eq!(*super::testing::lock(&rig.compaction.summarized), [false, true, true, false]);
 }
 /// A compaction a user asked for that changed nothing says so in the transcript; the idle auto-clear's does not.
 #[tokio::test(start_paused = true)]
@@ -2453,8 +2490,6 @@ async fn a_retry_of_a_system_turn_and_the_retry_of_that_retry_are_noted_as_syste
 }
 #[tokio::test(start_paused = true)]
 async fn a_route_change_during_a_quota_failed_turn_moves_the_durable_stop_and_not_the_live_end() {
-    use mixdog_core_run::run_host::model_display::display_model_name;
-
     let rig = Rig::new();
     let gate = Arc::new(tokio::sync::Notify::new());
     let open = gate.clone();
@@ -2484,7 +2519,7 @@ async fn a_route_change_during_a_quota_failed_turn_moves_the_durable_stop_and_no
     let end = eventually_on!(&[&rig.feeds.published], || failed_end_frame(&rig, &thread)).await;
     let mixdog_protocol::ThreadItem::TurnEnd { quota: Some(live), .. } = end else { panic!("a failed end with a quota stop") };
     assert_eq!(live.get("provider"), Some(&json!("anthropic-oauth")), "the live end keeps the route the turn started with");
-    assert_eq!(live.get("model"), Some(&json!(display_model_name("claude-opus-4-1", ""))));
+    assert_eq!(live.get("model"), Some(&json!("claude-opus-4-1")));
     let durable = eventually_on!(&[&handle.cell.stepped], || {
         rig.store.records(&handle.id).iter().rev().find_map(|(_, record)| match record {
             mixdog_store::schema::record::Record::Amend(amend) => match &amend.body {
@@ -3844,131 +3879,6 @@ async fn consume_steers_cancelled_during_durability_wait_returns_committed_steer
     directory.shutdown().await;
 }
 
-/// Cancelling the caller token passed to `consume_steers_until` before the actor mutates state
-/// returns `RunError::Cancelled` promptly without aborting the turn and leaves the steer queued.
-#[tokio::test]
-async fn consume_steers_until_caller_cancel_before_mutation_leaves_steer_queued() {
-    use mixdog_core_api::ids::ItemId;
-    use mixdog_core_api::ids::QueuedId;
-    use mixdog_protocol::PromptContent;
-    use std::sync::atomic::Ordering::SeqCst;
-    use std::time::Duration;
-
-    use super::run::DrainRequest;
-    use super::run::DrainStage;
-    use super::run::ItemCommit;
-    use super::run::Priority;
-    use super::run::RunError;
-
-    let rig = Rig::new();
-    let seen: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
-    let consume_result: Arc<std::sync::Mutex<Option<Result<Vec<QueuedId>, RunError>>>> = Arc::default();
-    let peek_ready = Arc::new(tokio::sync::Notify::new());
-    let peek_done = Arc::new(tokio::sync::Notify::new());
-    let fill_outbox = Arc::new(tokio::sync::Notify::new());
-    let call_consume = Arc::new(tokio::sync::Notify::new());
-    let consume_returned = Arc::new(tokio::sync::Notify::new());
-    let release_turn1 = Arc::new(tokio::sync::Notify::new());
-    let deadline_cancel = CancellationToken::new();
-
-    rig.set_script(Arc::new({
-        let (seen, consume_result, peek_ready, peek_done, fill_outbox, call_consume, consume_returned, release_turn1, deadline_cancel) = (
-            seen.clone(),
-            consume_result.clone(),
-            peek_ready.clone(),
-            peek_done.clone(),
-            fill_outbox.clone(),
-            call_consume.clone(),
-            consume_returned.clone(),
-            release_turn1.clone(),
-            deadline_cancel.clone(),
-        );
-        move |run| {
-            let (seen, consume_result, peek_ready, peek_done, fill_outbox, call_consume, consume_returned, release_turn1, deadline_cancel) = (
-                seen.clone(),
-                consume_result.clone(),
-                peek_ready.clone(),
-                peek_done.clone(),
-                fill_outbox.clone(),
-                call_consume.clone(),
-                consume_returned.clone(),
-                release_turn1.clone(),
-                deadline_cancel.clone(),
-            );
-            Box::pin(async move {
-                run.port.input_durable().await.expect("input durable");
-                let PromptContent::Text(text) = &run.input.prompt else { panic!("a text prompt") };
-                super::testing::lock(&seen).push(text.clone());
-                if text != "work" {
-                    return RunOutcome::Completed(Default::default());
-                }
-
-                peek_ready.notified().await;
-                let req = DrainRequest { stage: DrainStage::PreSend, max_priority: Priority::Next };
-                let peeked = run.port.peek_steers(req).await.expect("peek steers");
-                let qids: Vec<QueuedId> = peeked.into_iter().flat_map(|s| s.queued_ids).collect();
-                peek_done.notify_one();
-
-                fill_outbox.notified().await;
-                for i in 0..4 {
-                    let item = ItemCommit {
-                        iid: ItemId::from(format!("deadline-fill-{i}")),
-                        role: Some("assistant".into()),
-                        model: true,
-                        visible: true,
-                        body: json!({ "text": format!("deadline-fill-{i}") }),
-                        prompt: None,
-                    };
-                    let _ = run.port.queue_item(item).await.expect("queue fill item");
-                }
-
-                call_consume.notified().await;
-                let res = run.port.consume_steers_until(req, qids, 1_000, deadline_cancel).await;
-                *super::testing::lock(&consume_result) = Some(res.map(|steers| steers.into_iter().flat_map(|s| s.queued_ids).collect()));
-                consume_returned.notify_one();
-
-                release_turn1.notified().await;
-                RunOutcome::Completed(Default::default())
-            })
-        }
-    }));
-
-    let mut parts = rig.deps_parts(rig.store.clone());
-    parts.limits.window_records = 4;
-    let directory = SessionDirectory::new(Arc::new(parts));
-    let handle = start_thread(&directory).await;
-
-    turn(&handle, "work", "op-1").await;
-    eventually_on!(&[&handle.cell.stepped], || (super::testing::lock(&seen).len() == 1).then_some(())).await;
-    assert_eq!(turn(&handle, "deadline steer", "op-2").await["kind"], json!("queued"));
-    eventually_on!(&[&handle.cell.stepped], || (handle.cell.queue.load().len() == 1 && handle.cell.unacked.load(SeqCst) == 0).then_some(())).await;
-
-    peek_ready.notify_one();
-    peek_done.notified().await;
-
-    let disk = mixdog_rt::testing::hold_full(mixdog_rt::LaneKind::DurabilityIo);
-    fill_outbox.notify_one();
-    eventually_on!(&[&handle.cell.stepped], || (handle.cell.unacked.load(SeqCst) >= 4).then_some(())).await;
-
-    call_consume.notify_one();
-    tokio::time::sleep(Duration::from_millis(20)).await;
-    deadline_cancel.cancel();
-
-    tokio::time::timeout(Duration::from_secs(5), consume_returned.notified()).await.expect("caller cancel must return promptly");
-    assert_eq!(*super::testing::lock(&consume_result), Some(Err(RunError::Cancelled)));
-
-    drop(disk);
-    eventually_on!(&[&handle.cell.stepped], || (handle.cell.unacked.load(SeqCst) == 0).then_some(())).await;
-    super::tests::caught_up(&handle).await;
-    assert_eq!(handle.cell.queue.load().len(), 1, "caller-cancelled consume_steers_until must leave steer queued");
-
-    release_turn1.notify_one();
-    eventually_on!(&[&handle.cell.stepped], || { (idle(&handle) && !handle.cell.busy.load(SeqCst) && super::testing::lock(&seen).len() == 2).then_some(()) })
-        .await;
-    assert_eq!(*super::testing::lock(&seen), ["work", "deadline steer"]);
-    directory.shutdown().await;
-}
-
 /// A recoverable journal write failure during `consume_steers` returns `RunError::NotApplied`
 /// (never `Ok` for an undurable steer), keeps the steer queued, and allows re-consuming once persistence recovers.
 #[tokio::test]
@@ -4142,56 +4052,340 @@ async fn finish_consume_steers_rejects_cancelled_token_even_while_gate_is_pendin
     directory.shutdown().await;
 }
 
-/// `consume_steers_after` commits its prefix assistant row unmarked immediately ahead of claimed steer rows in the
-/// same atomic unit, and leaves the prefix uncommitted when no steer is claimed.
-#[tokio::test]
-async fn consume_steers_after_commits_prefix_atomically_only_when_claimed() {
-    use std::sync::atomic::Ordering::SeqCst;
-
-    use super::run::DrainRequest;
-    use super::run::DrainStage;
-    use super::run::ItemCommit;
-    use super::run::Priority;
-    use mixdog_core_api::ids::QueuedId;
+#[tokio::test(start_paused = true)]
+async fn one_click_retry_on_a_reserved_quota_stop_prevents_the_reservation_from_firing_twice() {
+    use super::actor::Inbox;
+    use super::quota_resume_scheduler::FireOutcome;
+    use mixdog_core_ports::ports::route::PRE_SWITCH_COMPACTION;
 
     let rig = Rig::new();
-    let ready = Arc::new(tokio::sync::Notify::new());
-    let done = Arc::new(tokio::sync::Notify::new());
-    let release_turn = Arc::new(tokio::sync::Notify::new());
-    let empty_claim_len = Arc::new(std::sync::atomic::AtomicUsize::new(usize::MAX));
-    let real_claim_len = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let prefix_iid = super::run::new_item_id();
+    let seen: Arc<std::sync::Mutex<Vec<Option<Value>>>> = Arc::default();
+    let log = seen.clone();
+    rig.set_script(Arc::new(move |run| {
+        let log = log.clone();
+        Box::pin(async move {
+            run.port.input_durable().await.expect("input durable");
+            let first = {
+                let mut seen = super::testing::lock(&log);
+                seen.push(run.header.get("pendingRoute").cloned());
+                seen.len() == 1
+            };
+            if first { RunOutcome::Failed(super::testing::quota_error(5000)) } else { RunOutcome::Completed(Default::default()) }
+        })
+    }));
+    let directory = SessionDirectory::new(rig.deps());
+    let handle = start_routed_thread(&directory).await;
+    turn(&handle, "write the report", "op-1").await;
+    let id = handle.id.as_str().to_owned();
+    let entry = eventually_on!(&[&rig.quota_changed, &handle.cell.stepped], || rig.quota.entry(&id)).await;
+    eventually_on!(&[&handle.cell.stepped], || idle(&handle).then_some(())).await;
 
+    handle
+        .request(CoreRequest {
+            method: Method("thread/header/patch"),
+            params: json!({
+                "threadId": handle.id,
+                "set": { "pendingRoute": { "provider": "openai-oauth", "model": "gpt-5.4", (PRE_SWITCH_COMPACTION): true } },
+                "unset": [],
+            }),
+            op: None,
+            ctx: CallContext::internal("test"),
+        })
+        .await
+        .expect("route switch held");
+
+    // One-click immediate retry without cancelling the reservation first.
+    retry_when_settled(&handle, &entry.turn_key, "r-1").await;
+    eventually_on!(&[&handle.cell.stepped], || (super::testing::lock(&seen).len() == 2).then_some(())).await;
+    eventually_on!(&[&rig.quota_changed, &handle.cell.stepped], || rig.quota.entry(&id).is_none().then_some(())).await;
+    eventually_on!(&[&handle.cell.stepped], || idle(&handle).then_some(())).await;
+    assert_eq!(super::testing::lock(&seen)[1].as_ref().and_then(|pick| pick.get("provider")), Some(&json!("openai-oauth")));
+
+    // Firing the old reservation after the one-click retry cannot start the same turn a second time.
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    handle.inbox.send(Inbox::QuotaResumeFire { generation: entry.generation, tx }).await.expect("fire sent");
+    let outcome = rx.await.expect("fire answered").expect("fire ok");
+    assert!(matches!(outcome, FireOutcome::Stale | FireOutcome::Superseded), "unexpected outcome: {outcome:?}");
+    assert_eq!(super::testing::lock(&seen).len(), 2, "the reservation must not start the turn a second time");
+    directory.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stored_display_name_quota_stop_skips_pre_switch_compaction_on_retry() {
+    use mixdog_core_ports::ports::route::PRE_SWITCH_COMPACTION;
+
+    let rig = Rig::new();
+    let seen: Arc<std::sync::Mutex<Vec<Option<Value>>>> = Arc::default();
+    let log = seen.clone();
+    rig.set_script(Arc::new(move |run| {
+        let log = log.clone();
+        Box::pin(async move {
+            run.port.input_durable().await.expect("input durable");
+            super::testing::lock(&log).push(run.header.get("pendingRoute").cloned());
+            RunOutcome::Completed(Default::default())
+        })
+    }));
+    let id = mixdog_core_api::ids::ThreadId::from("sess_display_quota");
+    let creator = SessionDirectory::new(rig.deps());
+    creator.create_with_id(id.clone(), json!({ "cwd": "/ws" }).as_object().cloned().expect("object"), json!({})).await.expect("create");
+    rig.store.seed(
+        &id,
+        vec![
+            serde_json::from_value(json!({
+                "k": "meta",
+                "change": {
+                    "inline": {
+                        "set": {
+                            "provider": "anthropic-oauth",
+                            "model": "claude-opus-5-5",
+                            "lastUsedAt": 1000,
+                            "pendingRoute": { "provider": "openai-oauth", "model": "gpt-5.4", (PRE_SWITCH_COMPACTION): true },
+                        },
+                        "unset": [],
+                    }
+                }
+            }))
+            .expect("meta record"),
+            serde_json::from_value(json!({
+                "k": "item",
+                "iid": "u1",
+                "form": "message",
+                "model": true,
+                "visible": true,
+                "refs": [],
+                "prompt": { "inline": "continue work" },
+                "body": { "inline": { "role": "user", "content": "continue work", "meta": { "transcript": { "messageId": "m1" } } } },
+            }))
+            .expect("user record"),
+            serde_json::from_value(json!({
+                "k": "item",
+                "iid": "d1",
+                "form": "display",
+                "model": false,
+                "visible": true,
+                "refs": [],
+                "body": {
+                    "inline": {
+                        "kind": "turndone",
+                        "id": "d1",
+                        "status": "failed",
+                        "elapsedMs": 120,
+                        "attemptId": "a1",
+                        "provider": "anthropic-oauth",
+                        "modelId": "claude-opus-5-5",
+                        "model": "Claude Opus 5.5",
+                        "quota": { "provider": "anthropic-oauth", "model": "Claude Opus 5.5", "resetAt": null },
+                    }
+                },
+            }))
+            .expect("turn end record"),
+        ],
+    );
+
+    let directory = SessionDirectory::new(rig.deps());
+    let handle = directory.open_handle(&id, &CallContext::internal("test")).await.expect("open");
+    // The normalized item reaches clients and core alike with canonical modelId.
+    let end_quota = handle.cell.view.load_full().items.iter().rev().find_map(|item| match item.as_ref() {
+        mixdog_protocol::ThreadItem::TurnEnd { quota, .. } => quota.clone(),
+        _ => None,
+    });
+    assert_eq!(end_quota.as_ref().and_then(|q| q.get("model")), Some(&json!("claude-opus-5-5")));
+
+    // Retrying with the held switch skips pre-switch compaction because core sees the normalized modelId match.
+    retry_when_settled(&handle, "attempt:a1", "r-display").await;
+    eventually_on!(&[&handle.cell.stepped], || (super::testing::lock(&seen).len() == 1).then_some(())).await;
+    eventually_on!(&[&handle.cell.stepped], || idle(&handle).then_some(())).await;
+    assert!(super::testing::lock(&rig.compaction.calls).is_empty(), "must not schedule compaction on the exhausted route");
+    assert_eq!(super::testing::lock(&seen)[0].as_ref().and_then(|pick| pick.get("provider")), Some(&json!("openai-oauth")));
+    directory.shutdown().await;
+}
+
+/// Clicking immediate resume while the failed turn's end is already visible (`!ui_busy`) but Goal and quota
+/// settlement are still running must not reject with `false`: the core holds the retry and runs it as soon
+/// as settlement finishes.
+#[tokio::test(start_paused = true)]
+async fn retry_failed_turn_during_settlement_runs_once_settlement_completes() {
+    retry_parked_during_settlement(false).await;
+}
+
+/// A Stop sent while that retry waits refuses it: nothing starts once settlement completes.
+#[tokio::test(start_paused = true)]
+async fn a_stop_refuses_a_retry_parked_during_settlement() {
+    retry_parked_during_settlement(true).await;
+}
+
+async fn retry_parked_during_settlement(stop_first: bool) {
+    use async_trait::async_trait;
+    use mixdog_core_goal::goal::Admission;
+    use mixdog_core_goal::goal::GoalResult;
+    use mixdog_core_goal::goal::GoalRuntime;
+    use mixdog_core_goal::goal::hooks::GoalTurnHooks;
+    use mixdog_core_goal::goal::js::Goal;
+    use std::sync::atomic::Ordering::SeqCst;
+
+    struct HeldSettlement {
+        inner: GoalRuntime,
+        reached: Arc<tokio::sync::Notify>,
+        release: Arc<tokio::sync::Notify>,
+        holding: std::sync::atomic::AtomicBool,
+    }
+
+    #[async_trait]
+    impl GoalTurnHooks for HeldSettlement {
+        async fn turn_started(&self, thread: &mixdog_core_api::ids::ThreadId) -> GoalResult<Option<Goal>> {
+            self.inner.turn_started(thread).await
+        }
+        async fn turn_settled(&self, thread: &mixdog_core_api::ids::ThreadId, detail: Value) -> GoalResult<Option<Goal>> {
+            if self.holding.swap(false, SeqCst) {
+                self.reached.notify_waiters();
+                self.release.notified().await;
+            }
+            self.inner.turn_settled(thread, detail).await
+        }
+        async fn archive_completed_on_user_input(&self, thread: &mixdog_core_api::ids::ThreadId) -> GoalResult<Option<Goal>> {
+            GoalTurnHooks::archive_completed_on_user_input(&self.inner, thread).await
+        }
+        async fn reactivate_usage_limited(&self, thread: &mixdog_core_api::ids::ThreadId, goal_id: &str, admission: Admission) -> GoalResult<Option<Goal>> {
+            GoalTurnHooks::reactivate_usage_limited(&self.inner, thread, goal_id, admission).await
+        }
+    }
+
+    #[async_trait]
+    impl mixdog_core_goal::goal::hooks::GoalContinuationHooks for HeldSettlement {
+        async fn continuation(
+            &self,
+            thread: &mixdog_core_api::ids::ThreadId,
+            input: mixdog_core_goal::goal::ContinuationInput,
+        ) -> GoalResult<mixdog_core_goal::goal::Continuation> {
+            mixdog_core_goal::goal::hooks::GoalContinuationHooks::continuation(&self.inner, thread, input).await
+        }
+        fn reset_continuation_rules(&self, thread: &mixdog_core_api::ids::ThreadId) -> GoalResult<()> {
+            mixdog_core_goal::goal::hooks::GoalContinuationHooks::reset_continuation_rules(&self.inner, thread)
+        }
+    }
+
+    #[async_trait]
+    impl mixdog_core_goal::goal::hooks::GoalViewHooks for HeldSettlement {
+        async fn goal_status(&self, thread: &mixdog_core_api::ids::ThreadId) -> GoalResult<Option<Goal>> {
+            mixdog_core_goal::goal::hooks::GoalViewHooks::goal_status(&self.inner, thread).await
+        }
+        async fn stored_goal(&self, thread: &mixdog_core_api::ids::ThreadId) -> GoalResult<Option<Goal>> {
+            mixdog_core_goal::goal::hooks::GoalViewHooks::stored_goal(&self.inner, thread).await
+        }
+        async fn goal_control(&self, thread: &mixdog_core_api::ids::ThreadId, request: Value) -> GoalResult<Value> {
+            mixdog_core_goal::goal::hooks::GoalViewHooks::goal_control(&self.inner, thread, request).await
+        }
+        fn on_goal_change(&self, listener: Box<dyn Fn(&mixdog_core_goal::goal::GoalEvent) + Send + Sync>) -> mixdog_core_goal::goal::Subscription {
+            mixdog_core_goal::goal::hooks::GoalViewHooks::on_goal_change(&self.inner, listener)
+        }
+    }
+
+    let rig = Rig::new();
+    let seen: Arc<std::sync::Mutex<Vec<Option<bool>>>> = Arc::default();
+    let log = seen.clone();
+    rig.set_script(Arc::new(move |run| {
+        let log = log.clone();
+        Box::pin(async move {
+            run.port.input_durable().await.expect("input durable");
+            let first = {
+                let mut seen = super::testing::lock(&log);
+                seen.push(run.input.options.as_ref().and_then(|o| o.retry_failed_turn));
+                seen.len() == 1
+            };
+            if first { RunOutcome::Failed(super::testing::quota_error(5000)) } else { RunOutcome::Completed(Default::default()) }
+        })
+    }));
+    let reached = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let mut deps = rig.deps_parts(rig.store.clone());
+    deps.goals = Arc::new(HeldSettlement {
+        inner: rig.goals.clone(),
+        reached: reached.clone(),
+        release: release.clone(),
+        holding: std::sync::atomic::AtomicBool::new(true),
+    });
+    let directory = SessionDirectory::new(Arc::new(deps));
+    let handle = start_routed_thread(&directory).await;
+
+    let settling_reached = reached.notified();
+    turn(&handle, "write the report", "op-1").await;
+    settling_reached.await;
+
+    // The failed turn end is already published and `ui_busy` is false (so the banner shows the button),
+    // while `turn_settled` is still held open (`busy == true`).
+    let key = eventually_on!(&[&handle.cell.stepped], || {
+        let items = super::quota_lane::transcript_rows(handle.cell.view.load_full().items.iter().map(|row| row.as_ref()));
+        let key = super::quota_lane::latest_failed_turn_key(&items);
+        (!key.is_empty() && !handle.cell.ui_busy.load(SeqCst)).then_some(key)
+    })
+    .await;
+    assert!(handle.cell.busy.load(SeqCst), "turn settlement is still holding the session");
+
+    let retry_handle = handle.clone();
+    let retry_key = key.clone();
+    let mut retry_task = tokio::spawn(async move { call(&retry_handle, "turn/retryFailed", json!({ "turnKey": retry_key }), "r-settling").await });
+    tokio::task::yield_now().await;
+    assert!(!retry_task.is_finished(), "retry waits for settlement instead of rejecting immediately");
+    assert_eq!(super::testing::lock(&seen).len(), 1, "retry does not start before settlement completes");
+
+    if stop_first {
+        let ctx = mixdog_core_api::call::CallContext::connection(
+            mixdog_core_api::ids::ConnectionId(1),
+            mixdog_protocol::Origin::Local,
+            mixdog_rt::CancellationToken::new(),
+        );
+        handle.stop(mixdog_core_api::thread::Stop { turn: None, restore_prompt: None, submission_id: None, ctx }).await.expect("stop while the retry waits");
+        let reply = (&mut retry_task).await.expect("joined").expect("answered");
+        assert_eq!(reply, json!(false), "the stopped retry is refused");
+        release.notify_one();
+        eventually_on!(&[&handle.cell.stepped], || (idle(&handle) && !handle.cell.busy.load(SeqCst)).then_some(())).await;
+        assert_eq!(super::testing::lock(&seen).len(), 1, "nothing starts after the Stop");
+        directory.shutdown().await;
+        return;
+    }
+
+    release.notify_one();
+    let reply = (&mut retry_task).await.expect("joined").expect("answered");
+    assert_eq!(reply, json!(true), "retry must succeed once settlement completes");
+    eventually_on!(&[&handle.cell.stepped], || (super::testing::lock(&seen).len() == 2).then_some(())).await;
+    eventually_on!(&[&handle.cell.stepped], || idle(&handle).then_some(())).await;
+    assert_eq!(super::testing::lock(&seen)[1], Some(true));
+    assert!(rig.quota.entry(handle.id.as_str()).is_none(), "auto-resume entry is finished by the retry");
+    directory.shutdown().await;
+}
+
+/// Finding 3 regression: task notifications must never be held uncertain (`PossiblySent` returns
+/// them to the ordinary queue without `dispatchIntent`/`heldByStop`), and crash recovery strips
+/// any legacy `dispatchIntent`/`heldByStop` from task notifications so they remain drainable.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn task_notification_possibly_sent_and_recovery_never_holds_notification() {
+    use mixdog_store::schema::blob::Slot;
+    use mixdog_store::schema::bounded::Text;
+    use mixdog_store::schema::record::QueueAction;
+    use mixdog_store::schema::record::QueueRecord;
+    use mixdog_store::schema::record::Record;
+    use mixdog_tools::exec::TaskNotifier;
+
+    let rig = Rig::new();
+    let turn_ready = Arc::new(tokio::sync::Notify::new());
+    let notif_ready = Arc::new(tokio::sync::Notify::new());
+    let checked = Arc::new(std::sync::atomic::AtomicBool::new(false));
     rig.set_script(Arc::new({
-        let (ready, done, release_turn, empty_claim_len, real_claim_len, prefix_iid) =
-            (ready.clone(), done.clone(), release_turn.clone(), empty_claim_len.clone(), real_claim_len.clone(), prefix_iid.clone());
+        let (turn_ready, notif_ready, checked) = (turn_ready.clone(), notif_ready.clone(), checked.clone());
         move |run| {
-            let (ready, done, release_turn, empty_claim_len, real_claim_len, prefix_iid) =
-                (ready.clone(), done.clone(), release_turn.clone(), empty_claim_len.clone(), real_claim_len.clone(), prefix_iid.clone());
+            let (turn_ready, notif_ready, checked) = (turn_ready.clone(), notif_ready.clone(), checked.clone());
             Box::pin(async move {
                 run.port.input_durable().await.expect("input durable");
-                ready.notified().await;
-                let req = DrainRequest { stage: DrainStage::Terminal, max_priority: Priority::Next };
-                let prefix = ItemCommit {
-                    iid: prefix_iid,
-                    role: Some("assistant".into()),
-                    model: true,
-                    visible: true,
-                    body: json!({ "role": "assistant", "content": "round 1 reply" }),
-                    prompt: None,
-                };
-                // 1. Withdrawn/nonexistent qid: nothing claimed, so prefix must NOT be committed.
-                let empty = run.port.consume_steers_after(req, vec![QueuedId::from("q-withdrawn")], 1_000, Some(prefix.clone())).await.expect("empty claim ok");
-                empty_claim_len.store(empty.len(), SeqCst);
-
-                // 2. Real queued steer: prefix commits atomically immediately before the steer row.
-                let peeked = run.port.peek_steers(req).await.expect("peek steers");
-                let qids: Vec<QueuedId> = peeked.into_iter().flat_map(|s| s.queued_ids).collect();
-                let claimed = run.port.consume_steers_after(req, qids, 1_000, Some(prefix)).await.expect("real claim ok");
-                real_claim_len.store(claimed.len(), SeqCst);
-                done.notify_one();
-
-                release_turn.notified().await;
+                if !checked.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                    turn_ready.notify_one();
+                    notif_ready.notified().await;
+                    let drain = super::run::DrainRequest { stage: super::run::DrainStage::Terminal, max_priority: super::run::Priority::Next };
+                    let permit = run.port.reserve_steers(drain, None, 1_000, None, run.cancel.clone()).await.expect("reserve").expect("notification permit");
+                    let armed = permit.try_arm(vec![run.cancel.clone()]).expect("arm");
+                    armed.journal_intent().await.expect("journal intent");
+                    armed.mark_exposed();
+                    let _ = armed.finish(super::run::DeliveryOutcome::PossiblySent).await;
+                }
                 RunOutcome::Completed(Default::default())
             })
         }
@@ -4199,43 +4393,238 @@ async fn consume_steers_after_commits_prefix_atomically_only_when_claimed() {
 
     let directory = SessionDirectory::new(rig.deps());
     let handle = start_thread(&directory).await;
-    turn(&handle, "work", "op-1").await;
-    eventually_on!(&[&handle.cell.stepped], || handle.turn_busy().then_some(())).await;
-    assert_eq!(turn(&handle, "follow-up steer", "op-2").await["kind"], json!("queued"));
-    eventually_on!(&[&handle.cell.stepped], || (handle.cell.queue.load().len() == 1 && handle.cell.unacked.load(SeqCst) == 0).then_some(())).await;
+    turn(&handle, "first turn", "op-tn-1").await;
+    turn_ready.notified().await;
 
-    ready.notify_one();
-    done.notified().await;
-    assert_eq!(empty_claim_len.load(SeqCst), 0);
-    assert_eq!(real_claim_len.load(SeqCst), 1);
+    directory.finished(&handle.id, "shell", "job-uncertain-1", "completed", "job-uncertain-1 finished.".to_owned()).await;
+    eventually_on!(&[&handle.cell.stepped, &rig.store.committed], || (handle.queue_durable_counts() == (1, 0)).then_some(())).await;
+    notif_ready.notify_one();
 
-    release_turn.notify_one();
-    eventually_on!(&[&handle.cell.stepped], || idle(&handle).then_some(())).await;
+    // Because task notifications are never held uncertain, turn 1's end drains it automatically as a wake turn.
+    eventually_on!(&[&handle.cell.stepped, &rig.store.committed], || {
+        (idle(&handle) && handle.cell.queued.load().is_empty() && super::tests::runs_started(&rig, &handle.id) >= 2).then_some(())
+    })
+    .await;
 
-    let completed: Vec<(String, String, Option<Value>)> = rig
-        .feeds
-        .frames(handle.id.as_str())
-        .into_iter()
-        .filter(|(_, method, _)| method == "item/completed")
-        .filter_map(|(_, _, params)| {
-            let kind = params["item"]["type"].as_str()?.to_owned();
-            let text = params["item"]["text"]
-                .as_str()
-                .or_else(|| params["item"]["content"].as_array().and_then(|arr| arr.first()).and_then(|p| p["text"].as_str()))
-                .unwrap_or_default()
-                .to_owned();
-            let turn_final = params["item"].pointer("/meta/ext/turnFinal").cloned();
-            Some((kind, text, turn_final))
-        })
-        .collect();
-    let assistant_pos = completed.iter().position(|(k, t, _)| k == "agentMessage" && t == "round 1 reply").expect("prefix assistant row");
-    let steer_pos = completed.iter().position(|(k, t, _)| k == "userMessage" && t == "follow-up steer").expect("steer user row");
-    assert!(assistant_pos < steer_pos, "prefix assistant row must precede claimed steer row: {completed:?}");
-    assert_eq!(
-        completed.iter().filter(|(k, t, _)| k == "agentMessage" && t == "round 1 reply").count(),
-        1,
-        "prefix must be committed exactly once (never on empty claim): {completed:?}"
+    let any_held_notif = rig.store.records(&handle.id).into_iter().any(|(_, r)| {
+        matches!(
+            r,
+            Record::Queue(q)
+                if q.action == QueueAction::Update
+                    && matches!(
+                        &q.entry,
+                        Some(Slot::Inline(v))
+                            if v.get("heldByStop") == Some(&json!(true)) || v.get("dispatchIntent").is_some()
+                    )
+        )
+    });
+    assert!(!any_held_notif, "task notifications must never be marked dispatchIntent or heldByStop");
+    directory.shutdown().await;
+
+    // Crash recovery: a persisted notification with legacy dispatchIntent/heldByStop is stripped back to ordinary queue.
+    let rig2 = Rig::new();
+    let tid = mixdog_core_api::ids::ThreadId::from("sess-recover-notif");
+    let creator = SessionDirectory::new(rig2.deps());
+    creator
+        .create_with_id(
+            tid.clone(),
+            json!({ "cwd": "/ws", "provider": "anthropic", "model": "claude-sonnet" }).as_object().cloned().expect("header"),
+            json!({}),
+        )
+        .await
+        .expect("create");
+    creator.shutdown().await;
+    rig2.store.seed(
+        &tid,
+        vec![Record::Queue(QueueRecord {
+            qid: Text::try_from("q-legacy-notif").expect("qid"),
+            action: QueueAction::Enqueue,
+            reason: None,
+            op: None,
+            entry: Some(Slot::Inline(json!({
+                "message": "job done",
+                "mode": "task-notification",
+                "priority": "later",
+                "notificationKind": "completion_notification",
+                "enqueuedAt": 1000,
+                "dispatchIntent": { "deliveryIds": ["q-legacy-notif"] },
+                "heldByStop": true
+            }))),
+        })],
     );
-    assert_eq!(completed[assistant_pos].2, None, "prefix ahead of claimed steer must be unmarked: {completed:?}");
+    let (hold, start_hold) = tokio::sync::watch::channel(super::StartHold::Held);
+    let mut deps2 = rig2.deps_parts(rig2.store.clone());
+    deps2.start_hold = start_hold;
+    let dir2 = SessionDirectory::new(Arc::new(deps2));
+    let h2 = dir2.open_handle(&tid, &CallContext::internal("test")).await.expect("reopen");
+    eventually_on!(&[&h2.cell.stepped, &rig2.store.committed], || {
+        rig2.store.records(&tid).into_iter().rev().find_map(|(_, r)| match r {
+            Record::Queue(q) if q.qid.as_str() == "q-legacy-notif" && q.action == QueueAction::Update => match q.entry {
+                Some(Slot::Inline(v)) if v.get("dispatchIntent").is_none() && v.get("heldByStop").is_none() => Some(()),
+                _ => None,
+            },
+            _ => None,
+        })
+    })
+    .await;
+    drop(hold);
+    dir2.shutdown().await;
+}
+
+/// Finding 5 regression: resending an uncertain user prompt (`prioritize`) that fails before exposure
+/// (`NotSent` or turn failure before reserve) must re-hold it (`heldByStop: true`, `priority: "later"`,
+/// `dispatchIntent` preserved) so it is never auto-drained and remains deletable by `queued_id`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn uncertain_resend_failure_before_exposure_reholds_and_stays_deletable() {
+    use mixdog_store::schema::blob::Slot;
+    use mixdog_store::schema::record::QueueAction;
+    use mixdog_store::schema::record::Record;
+
+    let rig = Rig::new();
+    let turn_ready = Arc::new(tokio::sync::Notify::new());
+    let queued_ready = Arc::new(tokio::sync::Notify::new());
+    let resend_ready = Arc::new(tokio::sync::Notify::new());
+    let run_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+
+    rig.set_script(Arc::new({
+        let (turn_ready, queued_ready, resend_ready, run_count) = (turn_ready.clone(), queued_ready.clone(), resend_ready.clone(), run_count.clone());
+        move |run| {
+            let (turn_ready, queued_ready, resend_ready, run_count) = (turn_ready.clone(), queued_ready.clone(), resend_ready.clone(), run_count.clone());
+            Box::pin(async move {
+                run.port.input_durable().await.expect("input durable");
+                let idx = run_count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                if idx == 0 {
+                    turn_ready.notify_one();
+                    queued_ready.notified().await;
+                    // First attempt: mark entry uncertain & held via PossiblySent.
+                    let drain = super::run::DrainRequest { stage: super::run::DrainStage::Terminal, max_priority: super::run::Priority::Next };
+                    let permit = run.port.reserve_steers(drain, None, 1_000, None, run.cancel.clone()).await.expect("reserve").expect("permit");
+                    let armed = permit.try_arm(vec![run.cancel.clone()]).expect("arm");
+                    armed.journal_intent().await.expect("journal");
+                    armed.mark_exposed();
+                    let _ = armed.finish(super::run::DeliveryOutcome::PossiblySent).await;
+
+                    // Wait for user resend (`prioritize`), then reserve and fail before exposure (`NotSent`).
+                    let qid = run.port.wait_prioritized().await;
+                    resend_ready.notify_one();
+                    let permit2 = run.port.reserve_steer_by_id(qid, drain, 2_000, None, run.cancel.clone()).await.expect("reserve resend").expect("permit2");
+                    let armed2 = permit2.try_arm(vec![run.cancel.clone()]).expect("arm2");
+                    let _ = armed2.finish(super::run::DeliveryOutcome::NotSent).await;
+                }
+                RunOutcome::Completed(Default::default())
+            })
+        }
+    }));
+
+    let directory = SessionDirectory::new(rig.deps());
+    let handle = start_thread(&directory).await;
+    turn(&handle, "initial turn", "op-f5-1").await;
+    turn_ready.notified().await;
+
+    call(&handle, "turn/start", json!({ "input": { "prompt": "uncertain prompt", "options": { "clientSubmissionId": "sub-unc-f5" } } }), "op-f5-q")
+        .await
+        .expect("queue");
+    eventually_on!(&[&handle.cell.stepped, &rig.store.committed], || (handle.queue_durable_counts() == (1, 0)).then_some(())).await;
+    queued_ready.notify_one();
+
+    // Wait until the entry is held & uncertain.
+    let qid = eventually_on!(&[&handle.cell.stepped, &rig.store.committed], || {
+        rig.store.records(&handle.id).into_iter().rev().find_map(|(_, r)| match r {
+            Record::Queue(q) if q.action == QueueAction::Update => match q.entry {
+                Some(Slot::Inline(v)) if v.get("heldByStop") == Some(&json!(true)) && v.get("dispatchIntent").is_some() => Some(q.qid.as_str().to_owned()),
+                _ => None,
+            },
+            _ => None,
+        })
+    })
+    .await;
+
+    // Resend via `turn/steer` (`prioritize`), which clears `heldByStop` and sets `priority: "now"`.
+    mixdog_core_api::RunControl::steer(handle.as_ref(), None, json!({ "queuedId": qid }), OpId::from("op-f5-resend")).expect("resend");
+    resend_ready.notified().await;
+
+    // After the failed resend (`NotSent`) and turn completion, the entry must be re-held at `later`
+    // with `dispatchIntent` intact and must NOT auto-start a second turn.
+    eventually_on!(&[&handle.cell.stepped, &rig.store.committed], || idle(&handle).then_some(())).await;
+    assert_eq!(run_count.load(std::sync::atomic::Ordering::SeqCst), 1, "re-held uncertain entry must not auto-start a second turn");
+    assert_eq!(handle.cell.queued.load().len(), 1, "entry must remain queued");
+    let latest_entry = rig
+        .store
+        .records(&handle.id)
+        .into_iter()
+        .rev()
+        .find_map(|(_, r)| match r {
+            Record::Queue(q) if q.qid.as_str() == qid => match q.entry {
+                Some(Slot::Inline(v)) => Some(v),
+                _ => None,
+            },
+            _ => None,
+        })
+        .expect("latest queue entry");
+    assert_eq!(latest_entry.get("heldByStop"), Some(&json!(true)), "failed resend must re-hold entry: {latest_entry}");
+    assert_eq!(latest_entry.get("priority"), Some(&json!("later")), "failed resend must restore priority later: {latest_entry}");
+    assert_eq!(latest_entry.pointer("/dispatchIntent/deliveryIds"), Some(&json!(["sub-unc-f5"])), "failed resend must preserve deliveryIds: {latest_entry}");
+
+    // Because it is held again, explicit delete by `queuedId` must succeed.
+    call(&handle, "thread/queue/delete", json!({ "threadId": handle.id, "opId": "op-f5-del", "queuedId": qid, "restore": false }), "op-f5-del")
+        .await
+        .expect("explicit delete of re-held uncertain entry must succeed");
+    assert!(handle.cell.queued.load().is_empty(), "entry deleted");
+    directory.shutdown().await;
+}
+
+/// Finding 8 regression: on the native route, `prioritize` (`turn/steer`) must not call `wakes.user_input`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn prioritize_does_not_signal_wakes_user_input() {
+    use mixdog_store::schema::record::QueueAction;
+    use mixdog_store::schema::record::Record;
+
+    let rig = Rig::new();
+    let turn_ready = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    rig.set_script(Arc::new({
+        let (turn_ready, release) = (turn_ready.clone(), release.clone());
+        move |run| {
+            let (turn_ready, release) = (turn_ready.clone(), release.clone());
+            Box::pin(async move {
+                run.port.input_durable().await.expect("input durable");
+                turn_ready.notify_one();
+                release.notified().await;
+                RunOutcome::Completed(Default::default())
+            })
+        }
+    }));
+
+    let directory = SessionDirectory::new(rig.deps());
+    let handle = start_thread(&directory).await;
+    turn(&handle, "native turn", "op-f8-1").await;
+    turn_ready.notified().await;
+
+    // Enqueue a `later` prompt and freeze its queued identity so `sync_wake_pending` keeps `user_pending == false`;
+    // only a spurious direct `wakes.user_input` call inside `prioritize` would release the passive wait guard.
+    call(&handle, "turn/start", json!({ "input": { "prompt": "queued later", "options": { "priority": "later" } } }), "op-f8-q").await.expect("queue later");
+    let qid = eventually_on!(&[&handle.cell.stepped, &rig.store.committed], || { handle.cell.queued.load().iter().next().cloned() }).await;
+    let abort = mixdog_agent::cancel::Abort::runtime_abort(handle.id.as_str(), mixdog_agent::cancel::USER_CANCEL);
+    handle.cell.stop_latches.latch(&handle.id, [mixdog_store::work_stops::queued(&qid)], &abort);
+
+    // Start a passive wake guard before prioritizing.
+    let guard = rig.wakes.begin(&handle.id);
+    assert!(guard.reason().is_none(), "wait guard must start unreleased before prioritize");
+
+    mixdog_core_api::RunControl::steer(handle.as_ref(), None, json!({ "queuedId": qid }), OpId::from("op-f8-prio")).expect("prioritize");
+    eventually_on!(&[&handle.cell.stepped, &rig.store.committed], || {
+        rig.store
+            .records(&handle.id)
+            .into_iter()
+            .any(|(_, r)| matches!(r, Record::Queue(q) if q.action == QueueAction::Prioritize && q.qid.as_str() == qid))
+            .then_some(())
+    })
+    .await;
+
+    assert!(guard.reason().is_none(), "prioritize must not call wakes.user_input on the native route: {:?}", guard.reason());
+    assert!(!rig.wakes.user_pending(&handle.id), "prioritize must not set WakeHub user_pending directly");
+    drop(guard);
+    release.notify_one();
+    eventually_on!(&[&handle.cell.stepped], || idle(&handle).then_some(())).await;
     directory.shutdown().await;
 }

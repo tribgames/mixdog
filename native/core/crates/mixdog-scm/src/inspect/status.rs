@@ -65,6 +65,8 @@ pub struct GitStatusJson {
     pub upstream: bool,
     pub upstream_name: String,
     pub remote: bool,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub remote_name: String,
     pub remote_url: String,
     pub ahead: u64,
     pub behind: u64,
@@ -378,12 +380,89 @@ pub fn not_a_repository() -> GitStatusJson {
     GitStatusJson::default()
 }
 
+fn escape_ere(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for ch in value.chars() {
+        if matches!(ch, '\\' | '.' | '^' | '$' | '*' | '+' | '?' | '(' | ')' | '[' | ']' | '{' | '}' | '|') {
+            out.push('\\');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+async fn branch_configured_remote(
+    git: &Git,
+    cancel: &CancellationToken,
+    cwd: &Path,
+    branch: &str,
+    remote_names: &[String],
+    options: &RunOptions,
+) -> Result<Option<String>, ScmFailure> {
+    let pattern = format!(r"^branch\.{}\.(pushremote|remote)$", escape_ere(branch));
+    let out = git.outcome(cancel, cwd, &["--no-optional-locks", "config", "--get-regexp", "-z", &pattern], options).await?;
+    if !out.success() {
+        return Ok(None);
+    }
+    let text = out.stdout_text();
+    let push_key = format!("branch.{branch}.pushremote");
+    let remote_key = format!("branch.{branch}.remote");
+    let mut push_remote = None;
+    let mut branch_remote = None;
+    for record in nul_records(&text) {
+        let Some((key, value)) = record.split_once('\n') else {
+            continue;
+        };
+        let value = value.trim();
+        if key == push_key {
+            push_remote = Some(value);
+        } else if key == remote_key {
+            branch_remote = Some(value);
+        }
+    }
+    for candidate in [push_remote, branch_remote].into_iter().flatten() {
+        if !candidate.is_empty() && remote_names.iter().any(|name| name == candidate) {
+            return Ok(Some(candidate.to_owned()));
+        }
+    }
+    Ok(None)
+}
+
+async fn resolve_status_remote_name(
+    git: &Git,
+    cancel: &CancellationToken,
+    cwd: &Path,
+    parsed: &Parsed,
+    remote_names: &[String],
+    options: &RunOptions,
+) -> Result<String, ScmFailure> {
+    match remote_names {
+        [] => return Ok(String::new()),
+        [only] => return Ok(only.clone()),
+        _ => {}
+    }
+    if !parsed.upstream_name.is_empty() {
+        let matched = remote_names.iter().filter(|name| parsed.upstream_name.starts_with(&format!("{name}/"))).max_by_key(|name| name.len());
+        if let Some(name) = matched {
+            return Ok(name.clone());
+        }
+    }
+    if parsed.branch != "(detached)"
+        && !parsed.branch.is_empty()
+        && let Some(configured) = branch_configured_remote(git, cancel, cwd, &parsed.branch, remote_names, options).await?
+    {
+        return Ok(configured);
+    }
+    Ok(String::new())
+}
+
 /// The desktop's `GitStatusResult` of a parsed scan (git-status.ts `readGitStatus`'s last lines), with the branch and upstream
 /// the inspector's view takes from the same scan.
 pub(crate) fn fold(
     root: String,
     parsed: Parsed,
     remote_names: &[String],
+    remote_name: String,
     remote_url: String,
     operation: Option<RepoOperation>,
 ) -> (GitStatusJson, Option<String>, Option<Upstream>) {
@@ -405,6 +484,7 @@ pub(crate) fn fold(
         upstream: upstream.is_some(),
         upstream_name: parsed.upstream_name,
         remote: !remote_names.is_empty(),
+        remote_name,
         remote_url,
         ahead: parsed.ahead,
         behind: parsed.behind,
@@ -812,10 +892,11 @@ pub async fn scan(
     let staged = parse_numstat(&staged);
     let unstaged = parse_numstat(&unstaged);
     let (remote_names, remote_url) = remotes;
+    let remote_name = resolve_status_remote_name(git, cancel, &root, &parsed, &remote_names, &read).await?;
     let git_dir = identity.git_dir.clone();
     let operation = on_lane(lane, cancel, move || operation_in_progress(&git_dir)).await?;
     count_line_stats(lane, cancel, &root, &mut parsed.files, &staged, &unstaged, line_stats).await?;
-    let (json, branch, upstream) = fold(path_text(&root), parsed, &remote_names, remote_url, operation);
+    let (json, branch, upstream) = fold(path_text(&root), parsed, &remote_names, remote_name, remote_url, operation);
     let entries = json.files.iter().map(entry_view).collect();
     Ok(StatusScan { json, head, operation, branch, upstream, entries })
 }
@@ -923,5 +1004,6 @@ pub async fn node_status(
         }
     }
     let (names, url) = remotes;
-    Ok(fold(root, parsed, &names, url, operation).0)
+    let remote_name = resolve_status_remote_name(git, cancel, cwd, &parsed, &names, &read).await?;
+    Ok(fold(root, parsed, &names, remote_name, url, operation).0)
 }

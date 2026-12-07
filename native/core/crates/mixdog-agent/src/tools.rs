@@ -867,12 +867,6 @@ fn tool_batch(iteration: u32, calls: &[ToolCall]) -> ToolBatch {
 }
 pub(crate) type CallFuture = Pin<Box<dyn Future<Output = (usize, Executed)> + Send>>;
 
-/// `isSleepLikeToolCall` (`session/loop/tool-phase.mjs:18`): a sleep tool (any server or namespace
-/// prefix) grants the drain after its batch the `later` priority. A constant of the loop.
-pub(crate) fn is_sleep_like(name: &str) -> bool {
-    let name = name.to_lowercase();
-    name == "sleep" || name.ends_with("/sleep") || name.ends_with(".sleep")
-}
 #[cfg(test)]
 #[path = "tools_browser_media_tests.rs"]
 mod browser_media_tests;
@@ -895,16 +889,6 @@ mod tests {
             })
             .collect();
         assert_eq!(sizes, [(Some(1280), Some(720)), (None, None)]);
-    }
-
-    #[test]
-    fn a_sleep_tool_with_any_prefix_grants_the_later_flush() {
-        for name in ["sleep", "Sleep", "srv/sleep", "ns.SLEEP"] {
-            assert!(super::is_sleep_like(name), "{name}");
-        }
-        for name in ["sleeper", "asleep", "sleep_now", "bash"] {
-            assert!(!super::is_sleep_like(name), "{name}");
-        }
     }
 
     use super::*;
@@ -1943,6 +1927,8 @@ fn tool_context(
             outside_context: env.outside,
             answer_by: *env.answer_by.lock().unwrap_or_else(std::sync::PoisonError::into_inner),
             computer_coordinate_space: env.computer_coordinate_space,
+            parent_task_id: None,
+            defer_edit_syntax_check: spec.name == "edit",
         },
         review: env.tool_env.review.clone(),
     }
@@ -2229,7 +2215,6 @@ impl Run {
         let tools_ended_ms = self.env.clock.now_ms();
         let elapsed_ms = u64::try_from(tools_ended_ms - tools_started_ms).unwrap_or(0);
         self.last_tool_batch_ended_ms = Some(tools_ended_ms);
-        self.last_batch_later = calls.iter().any(|call| is_sleep_like(&call.name));
         self.tool_batch_just_completed = true;
         self.note_tool_batch_completed(&calls, &response.content, results_from).await?;
         self.mark_step_effort(&calls, results_from);

@@ -61,7 +61,16 @@ mod tests {
         assert!(late.bind(Arc::new(Says("second"))).is_err(), "a second bind is refused");
         let (thread, call, cwd, cancel) = (ThreadId::from("t"), ToolCallId::from("c"), AbsPath::new(std::env::temp_dir()).unwrap(), CancellationToken::new());
         let reply = late
-            .execute(AgentRequest { thread: &thread, call: &call, args: serde_json::json!({}), attachment_parts: Vec::new(), cwd: &cwd, cancel: &cancel })
+            .execute(AgentRequest {
+                thread: &thread,
+                turn: None,
+                call: &call,
+                parent_task_id: None,
+                args: serde_json::json!({}),
+                attachment_parts: Vec::new(),
+                cwd: &cwd,
+                cancel: &cancel,
+            })
             .await;
         assert_eq!(reply.unwrap(), AgentReply::Text("first".into()));
     }

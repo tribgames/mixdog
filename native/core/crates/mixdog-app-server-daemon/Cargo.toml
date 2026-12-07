@@ -25,6 +25,8 @@ mixdog-app-protocol = { workspace = true }
 mixdog-app-server = { workspace = true }
 mixdog-app-server-transport = { workspace = true }
 mixdog-app-server-client = { workspace = true }
+mixdog-daemon-lifecycle = { workspace = true }
+mixdog-daemon-domain-hosts = { workspace = true }
 # The OS process table the verdicts read, and the crash captures' directory, exit words and retention, which the launcher
 # that starts a core keeps with the same implementation.
 mixdog-launch = { workspace = true }
@@ -108,6 +110,7 @@ windows-sys = { workspace = true, features = [
 ] }
 
 [dev-dependencies]
+mixdog-daemon-lifecycle = { workspace = true, features = ["test-support"] }
 mixdog-testkit = { workspace = true }
 # The credential-read counter (`mixdog_ai::work`) seen from a crate that only depends on the crates that read: the
 # `credential_reads_tests` integration test. Only this crate's test builds turn the features on.

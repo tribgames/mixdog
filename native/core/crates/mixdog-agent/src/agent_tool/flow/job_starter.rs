@@ -34,6 +34,12 @@ pub struct StartContext {
     pub hop: Option<serde_json::Value>,
     /// The model's tool call that starts the job; its result message carries the job's id.
     pub tool_call_id: Option<String>,
+    /// Origin turn id on the caller's thread.
+    pub turn_id: Option<String>,
+    /// Parent task id when launched inside a worker turn.
+    pub parent_task_id: Option<String>,
+    /// True when this job creates and owns its worker session (`spawn`); false for sends/wakes to an existing worker.
+    pub owns_worker_session: bool,
 }
 
 pub struct JobStarter {
@@ -126,6 +132,46 @@ impl JobStarter {
         self.board.clone()
     }
 
+    pub fn provenance(&self) -> Option<Arc<dyn mixdog_core_api::work_provenance::WorkProvenance>> {
+        self.board.provenance()
+    }
+
+    fn build_provenance(
+        prov: &dyn mixdog_core_api::work_provenance::WorkProvenance,
+        task_id: &str,
+        operation: &str,
+        label: Option<String>,
+        origin_thread: &str,
+        context: &StartContext,
+        worker_session_id: Option<String>,
+        admitted_at_ms: u64,
+    ) -> mixdog_core_api::work_provenance::LaunchProvenance {
+        let turn_id = non_empty(&context.turn_id);
+        let parent_task_id = non_empty(&context.parent_task_id).or_else(|| turn_id.as_deref().and_then(|turn| prov.parent_task_for_turn(origin_thread, turn)));
+        mixdog_core_api::work_provenance::LaunchProvenance {
+            task_id: task_id.to_owned(),
+            kind: mixdog_core_api::work_provenance::WorkKind::AgentTask,
+            origin_thread: origin_thread.to_owned(),
+            turn_id,
+            tool_call_id: non_empty(&context.tool_call_id),
+            parent_task_id,
+            operation: Some(operation.to_owned()),
+            label,
+            worker_session_id,
+            worker_turn_id: None,
+            queued_id: None,
+            owns_worker_session: context.owns_worker_session,
+            promoted: false,
+            has_survivors: false,
+            host_pid: std::process::id(),
+            runtime_id: prov.runtime_id().to_owned(),
+            state: mixdog_core_api::work_provenance::WorkState::Admitted,
+            admitted_at_ms,
+            settled_at_ms: None,
+            completion_qid: None,
+        }
+    }
+
     /// `startJob`: registers the job and runs `run` as its work once the agent lane admits it.
     /// What `run` returns completes the job; its failure fails it; a job cancelled before its
     /// work starts runs nothing.
@@ -134,8 +180,54 @@ impl JobStarter {
         F: FnOnce(Arc<JobHandle>, NotifyContext) -> Fut + Send + 'static,
         Fut: Future<Output = Result<Option<WorkerResult>, String>> + Send + 'static,
     {
+        self.start_job_inner(operation, meta, context, false, run).map(|(job, published, _)| {
+            let _ = published.send(true);
+            job
+        })
+    }
+
+    /// Async admission-fenced `start_job`: persists durable launch provenance BEFORE execution
+    /// can begin (and before returning the job handle / tool result). Refuses and cancels cleanly
+    /// if a scoped cancellation fence covers the origin turn or an ancestor task, or if durable
+    /// persistence fails.
+    pub async fn start_job_admitted<F, Fut>(&self, operation: &str, meta: JobMeta, context: StartContext, run: F) -> Result<Arc<JobHandle>, String>
+    where
+        F: FnOnce(Arc<JobHandle>, NotifyContext) -> Fut + Send + 'static,
+        Fut: Future<Output = Result<Option<WorkerResult>, String>> + Send + 'static,
+    {
+        let (job, published, pending_record) = self.start_job_inner(operation, meta, context, true, run)?;
+        if let (Some(prov), Some(record)) = (self.board.provenance(), pending_record)
+            && let Err(error) = prov.admit(record).await
+        {
+            self.board.cancel(job.task_id(), &error.to_string(), crate::agent_tool::board::CancelNotice::Never);
+            drop(published);
+            return Err(error.to_string());
+        }
+        let _ = published.send(true);
+        Ok(job)
+    }
+
+    fn start_job_inner<F, Fut>(
+        &self,
+        operation: &str,
+        meta: JobMeta,
+        context: StartContext,
+        pre_admit: bool,
+        run: F,
+    ) -> Result<(Arc<JobHandle>, tokio::sync::oneshot::Sender<bool>, Option<mixdog_core_api::work_provenance::LaunchProvenance>), String>
+    where
+        F: FnOnce(Arc<JobHandle>, NotifyContext) -> Fut + Send + 'static,
+        Fut: Future<Output = Result<Option<WorkerResult>, String>> + Send + 'static,
+    {
         let caller = non_empty(&context.caller_session_id);
         let owner = non_empty(&context.owner_session_id).or_else(|| caller.clone());
+        let origin_thread = caller.clone().or_else(|| owner.clone());
+        let provenance = self.board.provenance();
+        if let (Some(prov), Some(origin)) = (provenance.as_deref(), origin_thread.as_deref()) {
+            let turn_id = non_empty(&context.turn_id);
+            let parent_task_id = non_empty(&context.parent_task_id);
+            prov.check_admission(origin, turn_id.as_deref(), parent_task_id.as_deref()).map_err(|error| error.to_string())?;
+        }
         let notify = NotifyContext {
             caller_session_id: caller.clone(),
             owner_session_id: owner.clone(),
@@ -144,17 +236,25 @@ impl JobStarter {
         };
         let label =
             meta.tag.clone().filter(|t| !t.is_empty()).or_else(|| meta.session_id.clone().filter(|s| !s.is_empty())).unwrap_or_else(|| operation.to_owned());
+        let agent_label = meta.agent.clone().filter(|a| !a.is_empty()).or_else(|| meta.tag.clone().filter(|t| !t.is_empty()));
         let admission_cancel = Cancel::new();
         let session = meta.session_id.clone().filter(|s| !s.is_empty());
         let handle: Arc<OnceLock<Arc<JobHandle>>> = Arc::default();
         let cancel = cancel_hook(admission_cancel.clone(), self.status_changed.clone());
-        let (published, announced) = tokio::sync::oneshot::channel::<()>();
+        let (published, announced) = tokio::sync::oneshot::channel::<bool>();
+        let pending_prov: Arc<OnceLock<mixdog_core_api::work_provenance::LaunchProvenance>> = Arc::default();
         let id = {
             let (board, admission, status_changed, handle) = (self.board.clone(), self.admission.clone(), self.status_changed.clone(), handle.clone());
             let sessions = self.sessions.clone();
             let (label, owner_key) = (label.clone(), owner.clone().or_else(|| notify.client_host_pid.map(|p| p.to_string())));
             let notify_for_run = notify.clone();
             let operation_for_run = operation.to_owned();
+            let agent_label_for_run = agent_label.clone();
+            let prov_for_run = provenance.clone();
+            let origin_for_run = origin_thread.clone();
+            let ctx_for_run = context.clone();
+            let session_for_run = session.clone();
+            let pending_prov_for_run = pending_prov.clone();
             self.board.start(
                 NewJob {
                     task_id: None,
@@ -170,11 +270,36 @@ impl JobStarter {
                     render: None,
                 },
                 move |id| {
-                    let job = Arc::new(JobHandle::new(board, id.clone(), operation_for_run, notify_for_run.client_host_pid));
+                    let job = Arc::new(JobHandle::new(board.clone(), id.clone(), operation_for_run.clone(), notify_for_run.client_host_pid));
                     job.set_cancel(admission_cancel.clone());
                     let _ = handle.set(job.clone());
+                    let record = prov_for_run.as_deref().zip(origin_for_run.as_deref()).map(|(prov, origin)| {
+                        let admitted_at_ms = job.snapshot().map(|s| s.started_ms.max(0) as u64).unwrap_or(0);
+                        Self::build_provenance(
+                            prov,
+                            &id,
+                            &operation_for_run,
+                            agent_label_for_run.clone(),
+                            origin,
+                            &ctx_for_run,
+                            session_for_run,
+                            admitted_at_ms,
+                        )
+                    });
+                    if pre_admit && let Some(rec) = record.clone() {
+                        let _ = pending_prov_for_run.set(rec);
+                    }
                     async move {
-                        let _ = announced.await;
+                        if !matches!(announced.await, Ok(true)) {
+                            return Ok(None);
+                        }
+                        if !pre_admit
+                            && let (Some(prov), Some(rec)) = (prov_for_run.as_deref(), record)
+                            && let Err(error) = prov.admit(rec).await
+                        {
+                            board.cancel(&id, &error.to_string(), crate::agent_tool::board::CancelNotice::Never);
+                            return Err(error.to_string());
+                        }
                         let lease = admission.acquire(&label, owner_key.as_deref(), &admission_cancel).await?;
                         job.set_slot(lease.yielder());
                         job.set_stage(super::stages::TurnStage::Admitted);
@@ -205,7 +330,6 @@ impl JobStarter {
             self.starts.record(&call, &id);
         }
         (self.status_changed)();
-        let _ = published.send(());
-        Ok(job)
+        Ok((job, published, pending_prov.get().cloned()))
     }
 }

@@ -603,7 +603,7 @@ impl Worktrees {
         }
     }
 
-    async fn read_include_entries(&self, top_level: &Path, cancel: &CancellationToken) -> Result<Vec<include::IncludeEntry>, ScmFailure> {
+    pub(crate) async fn read_include_entries(&self, top_level: &Path, cancel: &CancellationToken) -> Result<Vec<include::IncludeEntry>, ScmFailure> {
         let file = top_level.join(include::INCLUDE_FILE);
         let text = on_lane(self.scm.lane, cancel, move || match std::fs::read_to_string(file) {
             Ok(text) => Ok(text),

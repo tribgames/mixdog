@@ -384,7 +384,10 @@ impl RunObserver for PortObserver {
                 self.sink.jobs.settle(segments, reasoning);
             }
             RunEvent::Stage(Stage::Notice { message, tone }) => {
-                let _ = self.out.send(Shown::Notice(message, tone));
+                let _ = self.out.send(Shown::Notice(message, tone, None));
+            }
+            RunEvent::Stage(Stage::CodedNotice { message, tone, notice }) => {
+                let _ = self.out.send(Shown::Notice(message, tone, Some(notice)));
             }
             RunEvent::Usage { iteration, usage, delta } => {
                 self.end_reasoning();

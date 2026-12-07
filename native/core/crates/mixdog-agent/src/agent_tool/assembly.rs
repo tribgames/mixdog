@@ -24,6 +24,7 @@ use super::flow::turn::TurnRunner;
 use super::flow::worker_turns::TurnOwner;
 use super::flow::world::{SendWorld, SpawnAdmission, SpawnWorld};
 use super::host::{CallerScopes, Environment, Registry, Sessions, TerminalTrace};
+use super::isolation::IsolationPort;
 use super::model_select::ModelCatalog;
 use super::views::{JobViews, Workers};
 use crate::env::Clock;
@@ -63,6 +64,8 @@ pub struct AgentParts {
     pub errors: Arc<dyn ErrorText>,
     pub default_cwd: String,
     pub mcp_scope_id: Option<String>,
+    /// Isolated worker checkout and Lead-only single-patch integration engine.
+    pub isolation: Option<Arc<dyn IsolationPort>>,
 }
 
 /// The assembled agent tool and the parts other composers share.
@@ -108,27 +111,31 @@ pub fn assemble(parts: AgentParts) -> Assembled {
         errors,
         default_cwd,
         mcp_scope_id,
+        isolation,
     } = parts;
     super::flow::seams::bind_call_starts(starts.clone());
     let early = Arc::new(EarlyNotice::new(owner_notify, clock.clone()));
     let runner = Arc::new(TurnRunner::new(turn_sessions.clone(), turns.clone(), reviews, events, inbox, early));
     let starter = Arc::new(JobStarter::new(board.clone(), sessions.clone(), turn_sessions, admission, starts, status_changed.clone()));
     let views = Arc::new(JobViews::new(board.clone(), registry.clone(), workers, clock.clone()));
-    let spawn = Arc::new(SpawnFlowImpl::new(SpawnFlowDeps {
-        world: spawn_world,
-        admission: spawn_admission,
-        registry: registry.clone(),
-        sessions: sessions.clone(),
-        env: env.clone(),
-        board: board.clone(),
-        views: views.clone(),
-        starter: starter.clone(),
-        runner: runner.clone(),
-        clock,
-        status_changed,
-        default_cwd: default_cwd.clone(),
-        mcp_scope_id,
-    }));
+    let spawn = Arc::new(
+        SpawnFlowImpl::new(SpawnFlowDeps {
+            world: spawn_world,
+            admission: spawn_admission,
+            registry: registry.clone(),
+            sessions: sessions.clone(),
+            env: env.clone(),
+            board: board.clone(),
+            views: views.clone(),
+            starter: starter.clone(),
+            runner: runner.clone(),
+            clock,
+            status_changed,
+            default_cwd: default_cwd.clone(),
+            mcp_scope_id,
+        })
+        .with_isolation(isolation.clone()),
+    );
     let send = Arc::new(
         SendFlowImpl::new(SendFlowDeps {
             world: send_world,
@@ -142,19 +149,22 @@ pub fn assemble(parts: AgentParts) -> Assembled {
         })
         .with_sessions(sessions.clone()),
     );
-    let runtime = Arc::new(AgentRuntime::new(AgentDeps {
-        registry,
-        send_flow: Arc::new(send.clone()),
-        spawn_flow: Arc::new(spawn.clone()),
-        terminal_trace,
-        sessions,
-        tasks: Arc::new(board.clone()),
-        views: views.clone(),
-        env,
-        catalog,
-        default_cwd,
-        scopes,
-        errors,
-    }));
+    let runtime = Arc::new(
+        AgentRuntime::new(AgentDeps {
+            registry,
+            send_flow: Arc::new(send.clone()),
+            spawn_flow: Arc::new(spawn.clone()),
+            terminal_trace,
+            sessions,
+            tasks: Arc::new(board.clone()),
+            views: views.clone(),
+            env,
+            catalog,
+            default_cwd,
+            scopes,
+            errors,
+        })
+        .with_isolation(isolation),
+    );
     Assembled { runtime, spawn, send, board, views }
 }

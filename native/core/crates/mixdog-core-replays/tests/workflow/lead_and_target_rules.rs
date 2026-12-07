@@ -72,6 +72,7 @@ fn surface(world: &World) -> RunWorkflowSurface {
         tool_profile: ToolProfile::Interactive,
         standalone: Vec::new(),
         agent_tools: Vec::new(),
+        file_write_tools: Vec::new(),
     })
 }
 

@@ -682,9 +682,13 @@ fn check_budget_range(model: &str, control: &ThinkingControl, budget: i64) -> Re
 }
 
 fn max_output_tokens(options: &RequestOptions) -> Option<u32> {
-    match (options.max_output_tokens_override, options.model_max_output_tokens) {
+    let limit = match (options.max_output_tokens_override, options.model_max_output_tokens) {
         (Some(requested), Some(ceiling)) => Some(requested.min(ceiling)),
         (requested, ceiling) => requested.or(ceiling),
+    };
+    match (limit, options.max_output_tokens_at_most.filter(|n| *n > 0)) {
+        (Some(n), Some(bound)) => Some(n.min(bound)),
+        (limit, _) => limit,
     }
 }
 
@@ -764,7 +768,8 @@ pub fn build_request(request: &ModelRequest, dialect: &Dialect, traits: &dyn Mod
 
 #[allow(clippy::result_large_err, reason = "Keep the canonical structured failure by value and preserve this contract without an extra boxing allocation")]
 fn claude_generation(request: &ModelRequest, contents: &mut Vec<Value>) -> Result<Map<String, Value>, ProviderError> {
-    let cap = request.options.model_max_output_tokens.filter(|n| *n > 0).unwrap_or(CLAUDE_MAX_OUTPUT_TOKENS);
+    let base = request.options.model_max_output_tokens.filter(|n| *n > 0).unwrap_or(CLAUDE_MAX_OUTPUT_TOKENS);
+    let cap = request.options.max_output_tokens_at_most.filter(|n| *n > 0).map_or(base, |bound| base.min(bound));
     let thinking = claude_thinking_config(&request.options, cap)?;
     let thinks = thinking.contains_key("thinkingLevel")
         || thinking.contains_key("thinkingBudget")
@@ -968,5 +973,97 @@ mod tests {
         assert_eq!(body["generationConfig"], json!({"thinkingConfig": {"includeThoughts": true, "thinkingLevel": "high"}, "maxOutputTokens": 8192}));
         request.options.effort = Some("extreme".into());
         assert_eq!(build_request(&request, &dialect(), &AllGemini).unwrap_err().kind, ErrorKind::InvalidRequest);
+    }
+
+    #[test]
+    fn title_call_on_antigravity_claude_keeps_head_max_output_tokens_and_summary_at_most_narrows_it() {
+        // The Claude bridge is taken only on a family-gated dialect.
+        let claude = Dialect { family_gated: true, ..dialect() };
+        // Title call (128-token override, no at_most) must keep HEAD's 64,000 cap on Antigravity Claude even with thinkingBudget >= 1024.
+        let title = ModelRequest {
+            model: "claude-sonnet-4-6".into(),
+            messages: vec![msg(Role::User, "Summarize this title")],
+            tools: vec![],
+            options: RequestOptions {
+                effort: Some("low".into()),
+                max_output_tokens_override: Some(128),
+                model_parameters: Some(json!({ "thinkingBudget": 2048 })),
+                ..RequestOptions::default()
+            },
+        };
+        let title_body = build_request(&title, &claude, &AllGemini).unwrap();
+        assert_eq!(title_body["generationConfig"]["maxOutputTokens"], CLAUDE_MAX_OUTPUT_TOKENS);
+        assert_eq!(title_body["generationConfig"]["thinkingConfig"]["thinkingBudget"], 2048);
+
+        // Isolated summary's narrow-only `max_output_tokens_at_most` narrows Antigravity Claude when smaller, never raises it.
+        let summary_narrowed = ModelRequest {
+            model: "claude-sonnet-4-6".into(),
+            messages: vec![msg(Role::User, "hi")],
+            tools: vec![],
+            options: RequestOptions { max_output_tokens_at_most: Some(40_000), ..RequestOptions::default() },
+        };
+        assert_eq!(build_request(&summary_narrowed, &claude, &AllGemini).unwrap()["generationConfig"]["maxOutputTokens"], 40_000);
+        let summary_wider = ModelRequest {
+            model: "claude-sonnet-4-6".into(),
+            messages: vec![msg(Role::User, "hi")],
+            tools: vec![],
+            options: RequestOptions { max_output_tokens_at_most: Some(120_000), ..RequestOptions::default() },
+        };
+        assert_eq!(build_request(&summary_wider, &claude, &AllGemini).unwrap()["generationConfig"]["maxOutputTokens"], CLAUDE_MAX_OUTPUT_TOKENS);
+
+        // Direct Gemini with no model_max_output_tokens still omits maxOutputTokens when only at_most is set.
+        let gemini = ModelRequest {
+            model: "gemini-2.5-pro".into(),
+            messages: vec![msg(Role::User, "hi")],
+            tools: vec![],
+            options: RequestOptions { max_output_tokens_at_most: Some(40_000), ..RequestOptions::default() },
+        };
+        assert!(build_request(&gemini, &dialect(), &AllGemini).unwrap().pointer("/generationConfig/maxOutputTokens").is_none());
+    }
+
+    #[test]
+    fn budget_only_gemini_2_5_sends_no_fixed_budget_by_default_and_maps_explicit_level() {
+        let traits = super::super::traits::CatalogGoogleTraits(Vec::new());
+        let meta = json!({
+            "id": "gemini-2.5-pro",
+            "provider": "gemini",
+            "reasoningOptions": [{ "type": "effort", "values": ["minimal", "low", "medium", "high"] }]
+        });
+        let default_effort = crate::effort::resolve_route_effort(&crate::effort::EffortResolveInput {
+            provider: "gemini",
+            model: "gemini-2.5-pro",
+            model_meta: Some(&meta),
+            ..crate::effort::EffortResolveInput::default()
+        });
+        assert_eq!(default_effort, None, "budget-only Gemini 2.5 Pro must resolve to no default effort");
+
+        let unchosen = ModelRequest {
+            model: "gemini-2.5-pro".into(),
+            messages: vec![msg(Role::User, "hi")],
+            tools: vec![],
+            options: RequestOptions { effort: default_effort, ..RequestOptions::default() },
+        };
+        let body = build_request(&unchosen, &dialect(), &traits).unwrap();
+        assert!(
+            body.pointer("/generationConfig/thinkingConfig/thinkingBudget").is_none(),
+            "unchosen Gemini 2.5 Pro must not send a fixed thinkingBudget: {body}"
+        );
+
+        let chosen_effort = crate::effort::resolve_route_effort(&crate::effort::EffortResolveInput {
+            provider: "gemini",
+            model: "gemini-2.5-pro",
+            route_effort: Some("medium"),
+            model_meta: Some(&meta),
+            ..crate::effort::EffortResolveInput::default()
+        });
+        assert_eq!(chosen_effort.as_deref(), Some("medium"));
+        let chosen = ModelRequest {
+            model: "gemini-2.5-pro".into(),
+            messages: vec![msg(Role::User, "hi")],
+            tools: vec![],
+            options: RequestOptions { effort: chosen_effort, ..RequestOptions::default() },
+        };
+        let chosen_body = build_request(&chosen, &dialect(), &traits).unwrap();
+        assert_eq!(chosen_body["generationConfig"]["thinkingConfig"]["thinkingBudget"], json!(8192));
     }
 }

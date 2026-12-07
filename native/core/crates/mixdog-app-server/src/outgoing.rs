@@ -318,13 +318,6 @@ impl Outgoing {
         let Some(pending) = shard.get_mut(id) else {
             return;
         };
-        // Paired phones receive session marks, never the PC's browser card. An undelivered
-        // request also cannot be answered through owner_for_response.
-        if pending.req.method == mixdog_core_api::domain::approval::ApprovalKind::Browser.method()
-            && conn.session().is_some_and(|session| session.origin == mixdog_protocol::Origin::Relay)
-        {
-            return;
-        }
         if pending.delivered.contains(&conn.id) || !conn.is_eligible(&pending.thread_feed, &pending.surface_feed) {
             return;
         }

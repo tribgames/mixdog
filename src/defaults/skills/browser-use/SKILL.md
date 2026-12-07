@@ -205,11 +205,30 @@ Use `wait` with a concrete condition (`text`, `textGone`, `url` substring) or `e
 - A refused or restricted action stays refused; do not reach the same effect
   through another page, tool, or `evaluate`.
 - Tool-side confirmation does not replace the user's approved scope, and its
-  absence is not approval. Ordinary sessions submit, post and upload without a
-  card. A bot's own chat asks before a form submit (`submit`, Enter), a click
-  on a send/post control, or an upload, unless that bot already holds an
-  "always allow" for it; schedule and webhook runs never ask, though the bot's
-  block still refuses. A denial dispatches nothing.
+  absence is not approval. Payment attempts — activating an order-commit control
+  (e.g. "Place your order", "Complete purchase", "Pay $50", "Pay NZD 49.00",
+  "Pay 10.00", "결제하기", "주문하기", "바로 결제", "지금 결제", "49,000원 결제")
+  with or without visible card evidence, activating a card-page pay control
+  alongside visible card/processor evidence (in the same form or elsewhere on
+  the page, including Enter in a field whose form submits that control), or a
+  failed payment check on a probed
+  step — always ask once in every session (ordinary and Lead sessions included),
+  cannot be remembered, and are refused in schedule/webhook runs.
+  Non-pay submits inside a card form ("Apply coupon", "Update shipping",
+  "Continue to review") and checkout-entry buttons ("Check out", "Proceed to
+  checkout", "Buy now",
+  "장바구니", "주문서 작성") do not count as payments even when card fields or a
+  PayPal/Stripe frame are visible (unless the label also commits, e.g.
+  "Checkout and pay $25", "장바구니 결제하기"), and completion/status labels
+  ("결제 완료", "주문 완료", "구매 확정") or non-primary clicks (right/middle) are
+  not payment attempts. Otherwise, ordinary sessions
+  submit, post and upload without a card; a bot's own chat runs structurally
+  risk-free form submits without a card (unless blocked) and asks before risky
+  or uncertain submits, clicks on send/post controls, or uploads unless covered
+  by a standing or session allowance (unconfirmed receivers ask once and cannot
+  be remembered). Schedule and webhook runs skip non-payment cards unless the
+  owning bot blocks the action, the owner is unknown, or the action is listed in
+  `MIXDOG_BROWSER_CONFIRM_ACTIONS`. A denial dispatches nothing.
   `MIXDOG_BROWSER_CONFIRM_ACTIONS` and `MIXDOG_BROWSER_DENY_ACTIONS` optionally
   name comma-separated public actions (or `*`) the desktop app confirms once or
   refuses; denial takes precedence.

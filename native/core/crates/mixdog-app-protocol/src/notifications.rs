@@ -133,6 +133,24 @@ pub struct LoginUpdatedParams {
     pub state: JsonValue,
 }
 
+/// `voice/transcription/progress`: liveness signal while `voice/transcribeAudio` is running on the host.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "codegen", derive(schemars::JsonSchema, ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct VoiceTranscriptionProgressParams {
+    pub phase: String,
+}
+
+/// `voice/transcription/cancel`: caller cancelled its in-flight `voice/transcribeAudio` request.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "codegen", derive(schemars::JsonSchema, ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "codegen", ts(optional_fields))]
+pub struct VoiceTranscriptionCancelParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub take_id: Option<String>,
+}
+
 crate::notification_definitions! {
     enum ServerNotification;
     table SERVER_NOTIFICATIONS;
@@ -176,6 +194,9 @@ crate::notification_definitions! {
     ThreadWorkspaceUpdated => "thread/workspace/updated" (ThreadSectionParams<Option<JsonValue>>) @thread,
     ThreadApprovalsUpdated => "thread/approvals/updated" (ThreadSectionParams<ThreadApprovals>) @thread,
     ThreadPromptRestore => "thread/promptRestore" (ThreadSectionParams<Option<PromptRestore>>) @thread,
+    ThreadPendingUndoUpdated => "thread/pendingUndo/updated" (ThreadSectionParams<Option<PendingUndoState>>) @thread,
+    /// Section `undoScope`: what an undo preview's token covers on the thread moved.
+    ThreadUndoScopeUpdated => "thread/undoScope/updated" (ThreadSectionParams<String>) @thread,
     ThreadProviderAccountChanged => "thread/providerAccount/changed" (ThreadSectionParams<Option<ProviderAccountChange>>) @thread,
     ThreadPromptHistoryUpdated => "thread/promptHistory/updated" (ThreadSectionParams<PromptHistoryChange>) @thread,
     ThreadRemoteUpdated => "thread/remote/updated" (ThreadSectionParams<bool>) @thread,
@@ -216,6 +237,8 @@ crate::notification_definitions! {
     ConnectionsSignIn => "connections/signIn" (ConnectionsSignInParams) @connection,
     /// To each Desktop window, never a paired phone: a setup status read any of them may claim.
     SetupHostRequest => "setup/hostRequest" (SetupHostRequestParams) @connection,
+    /// The host is actively transcribing the caller's audio (`voice/transcribeAudio` in flight).
+    VoiceTranscriptionProgress => "voice/transcription/progress" (VoiceTranscriptionProgressParams) @connection,
     // ---- app feed (P §6.2, DS §2.4)
     AppSnapshot => "app/snapshot" (AppSnapshotParams) @app,
     ThreadStarted => "thread/started" (ThreadStartedParams) @app,
@@ -426,10 +449,6 @@ pub enum ClientNotification {
     #[serde(rename = "ui/newTab/created")]
     #[cfg_attr(feature = "codegen", ts(rename = "ui/newTab/created"))]
     UiNewTabCreated(crate::v2::host::UiNewTabCreatedParams),
-    /// A pane shows the terminal of a `ui/openRequested` terminal open.
-    #[serde(rename = "ui/terminalRun/claimed")]
-    #[cfg_attr(feature = "codegen", ts(rename = "ui/terminalRun/claimed"))]
-    UiTerminalRunClaimed(crate::v2::host::UiTerminalRunClaimedParams),
     /// The sessions the user is looking at (the desktop notifier's `isSessionOnScreen`).
     #[serde(rename = "ui/screenSessions/changed")]
     #[cfg_attr(feature = "codegen", ts(rename = "ui/screenSessions/changed"))]
@@ -442,6 +461,10 @@ pub enum ClientNotification {
     #[serde(rename = "setup/declined")]
     #[cfg_attr(feature = "codegen", ts(rename = "setup/declined"))]
     SetupDeclined(crate::v2::thread::SetupDeclinedParams),
+    /// Caller cancelled its in-flight `voice/transcribeAudio` request.
+    #[serde(rename = "voice/transcription/cancel")]
+    #[cfg_attr(feature = "codegen", ts(rename = "voice/transcription/cancel"))]
+    VoiceTranscriptionCancel(VoiceTranscriptionCancelParams),
 }
 
 pub static CLIENT_NOTIFICATIONS: &[crate::common::NotificationSpec] = &[
@@ -471,10 +494,10 @@ pub static CLIENT_NOTIFICATIONS: &[crate::common::NotificationSpec] = &[
     crate::common::NotificationSpec { method: "model/proxy/heartbeat", params: "ModelProxyHeartbeatParams", delivery: None },
     crate::common::NotificationSpec { method: "modelProxy/cancel", params: "ModelProxyRunCancelParams", delivery: None },
     crate::common::NotificationSpec { method: "ui/newTab/created", params: "UiNewTabCreatedParams", delivery: None },
-    crate::common::NotificationSpec { method: "ui/terminalRun/claimed", params: "UiTerminalRunClaimedParams", delivery: None },
     crate::common::NotificationSpec { method: "ui/screenSessions/changed", params: "UiScreenSessionsChangedParams", delivery: None },
     crate::common::NotificationSpec { method: "remote/connectionTimeline", params: "RemoteConnectionTimelineParams", delivery: None },
     crate::common::NotificationSpec { method: "setup/declined", params: "SetupDeclinedParams", delivery: None },
+    crate::common::NotificationSpec { method: "voice/transcription/cancel", params: "VoiceTranscriptionCancelParams", delivery: None },
 ];
 
 impl ClientNotification {

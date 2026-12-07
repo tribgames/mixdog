@@ -36,6 +36,7 @@ pub mod state_rebuild;
 pub mod summary;
 pub mod title;
 pub mod user_message_kind;
+pub mod work_provenance;
 pub mod work_stops;
 pub mod worker;
 

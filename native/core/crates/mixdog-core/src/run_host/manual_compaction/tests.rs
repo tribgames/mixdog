@@ -32,8 +32,17 @@ fn a_header_change_names_what_was_set_and_what_went() {
 fn a_manual_pass_on_an_agents_session_summarizes_whatever_the_stored_rows_measure() {
     let held =
         json!({ "acpSession": { "sessionId": "s-1" }, "compaction": { "timeoutMs": 9, "conversationThresholdTokens": 20000 } }).as_object().cloned().unwrap();
-    let header = pass_header(&held);
+    let header = pass_header(&held, false);
     assert_eq!(header["compaction"], json!({ "timeoutMs": 9, "conversationThresholdTokens": 1 }));
     let own = json!({ "compaction": { "conversationThresholdTokens": 20000 } }).as_object().cloned().unwrap();
-    assert_eq!(pass_header(&own), own);
+    assert_eq!(pass_header(&own, false), own);
+}
+
+/// A user's own compaction summarizes a conversation under the threshold too: left to the rows-only pass it keeps every row.
+#[test]
+fn a_users_own_compaction_summarizes_whatever_the_conversation_measures() {
+    let own = json!({ "compaction": { "conversationThresholdTokens": 20000 } }).as_object().cloned().unwrap();
+    assert_eq!(pass_header(&own, true)["compaction"], json!({ "conversationThresholdTokens": 1 }));
+    let unset = Header::new();
+    assert_eq!(pass_header(&unset, true)["compaction"], json!({ "conversationThresholdTokens": 1 }));
 }

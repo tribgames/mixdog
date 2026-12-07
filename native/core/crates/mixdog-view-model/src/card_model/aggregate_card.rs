@@ -62,12 +62,18 @@ fn aggregate_label(base: &CardBase) -> String {
 /// `deriveAggregateCardModel`.
 pub fn derive_aggregate_card_model(base: &CardBase) -> Value {
     let detail_text = if base.has_result { safe_inline_text(base.rt.as_deref().unwrap_or_default()) } else { String::new() };
-    let failed_or_completed = if base.is_error || base.failed_count > 0.0 { "failed" } else { "completed" };
+    let fallback_status = if base.is_error || base.failed_count > 0.0 {
+        "failed"
+    } else if base.unknown_count > 0.0 {
+        "outcome-unknown"
+    } else {
+        "completed"
+    };
     let terminal_status = if base.pending {
         "running"
     } else {
         match result_terminal_status(base.rt.as_deref().unwrap_or_default()) {
-            "" => failed_or_completed,
+            "" => fallback_status,
             reported => reported,
         }
     };
@@ -140,6 +146,9 @@ mod tests {
         let failed = model_of(json!({ "aggregate": true, "result": "", "count": 2, "errorCount": 1 }));
         assert_eq!(failed["terminalStatus"], json!("failed"));
         assert_eq!(failed["detailLine"], json!("Failed"));
+        let unknown = model_of(json!({ "aggregate": true, "result": "1 Ok · 1 Interrupted", "count": 2, "unknownCount": 1 }));
+        assert_eq!(unknown["terminalStatus"], json!("outcome-unknown"));
+        assert_eq!(unknown["detailLine"], json!("1 Ok · 1 Interrupted"));
     }
 
     #[test]

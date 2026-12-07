@@ -144,8 +144,9 @@ pub(super) enum Plan {
 
 /// `setRoute(opts)` of `createRouteWrite`: the options the selection carries, the selection
 /// itself, and a session-only request completed against the `selected` (live) route.
+#[cfg(test)]
 pub(super) fn plan(selection: &Obj, selected: &Obj) -> Plan {
-    plan_with(selection, selected, true)
+    plan_with(selection, selected, false)
 }
 
 pub(super) fn plan_with(selection: &Obj, selected: &Obj, legacy_switch_on: bool) -> Plan {

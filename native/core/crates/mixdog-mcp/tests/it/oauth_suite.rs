@@ -932,7 +932,8 @@ async fn a_sign_in_of_an_account_removed_while_its_server_answers_starts_no_auth
     let begin = with_request_scope(Some("a".to_owned()), runtime.glue.begin_login("home", &options));
     let (began, ()) = tokio::join!(mixdog_rt::time::timeout(std::time::Duration::from_secs(20), begin), remove);
     let refused = began.expect("the sign-in ends in 20 s").expect_err("no sign-in of an account that is gone");
-    assert_eq!(refused, "MCP server not configured: home");
+    assert_eq!(refused.message, "MCP server not configured: home");
+    assert_eq!(refused.code, Some(mixdog_mcp::mcp_error_codes::McpErrorCode::NotConfigured));
     assert_eq!(runtime.shared.lock().unwrap().registrations, registered, "no authorization server was asked for a client");
     runtime.glue.hub().close_all().await;
 }

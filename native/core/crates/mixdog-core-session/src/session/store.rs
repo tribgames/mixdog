@@ -114,48 +114,85 @@ enum Projecting {
     },
 }
 
+const OUTSTANDING_STRIPES: usize = 64;
+
+struct OutstandingState {
+    in_flight: std::collections::HashMap<String, std::collections::VecDeque<u64>>,
+    /// Per-stripe highest projection/hold number settled so far (fixed size, never grows with session count).
+    settled_floor: [u64; OUTSTANDING_STRIPES],
+}
+
+impl Default for OutstandingState {
+    fn default() -> Self {
+        Self { in_flight: std::collections::HashMap::new(), settled_floor: [0; OUTSTANDING_STRIPES] }
+    }
+}
+
 /// What the index has not answered yet, by session: the numbers of the projections of its log sent and not answered, and of
 /// the hold a rewrite of its log queued and did not release, oldest first. A read of a thread waits for its own alone
 /// ([`Projector::taken_of`]): the writes of other sessions queued at the index writer ahead of them are no part of its answer.
 #[derive(Default)]
-struct Outstanding(std::sync::Mutex<std::collections::HashMap<String, std::collections::VecDeque<u64>>>);
+struct Outstanding(std::sync::Mutex<OutstandingState>);
 
 impl Outstanding {
-    fn lock(&self) -> std::sync::MutexGuard<'_, std::collections::HashMap<String, std::collections::VecDeque<u64>>> {
+    fn stripe(session: &str) -> usize {
+        use std::hash::Hash;
+        use std::hash::Hasher;
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        session.hash(&mut hasher);
+        (hasher.finish() as usize) % OUTSTANDING_STRIPES
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, OutstandingState> {
         self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// The next number of `sent`, outstanding for `session`. Taken under the lock: each session's numbers are in order.
     fn add(&self, session: &str, sent: &std::sync::atomic::AtomicU64) -> u64 {
-        let mut by_session = self.lock();
+        let mut state = self.lock();
         let number = sent.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
-        by_session.entry(session.to_owned()).or_default().push_back(number);
+        state.in_flight.entry(session.to_owned()).or_default().push_back(number);
         number
     }
 
     fn remove(&self, session: &str, number: u64) {
-        let mut by_session = self.lock();
-        if let Some(numbers) = by_session.get_mut(session) {
+        let mut state = self.lock();
+        if let Some(numbers) = state.in_flight.get_mut(session) {
             numbers.retain(|outstanding| *outstanding != number);
             if numbers.is_empty() {
-                by_session.remove(session);
+                state.in_flight.remove(session);
             }
         }
+        let stripe = Self::stripe(session);
+        state.settled_floor[stripe] = state.settled_floor[stripe].max(number);
     }
 
     /// The newest number outstanding for each of `sessions` that has one.
     fn newest<'a, S: AsRef<str>>(&self, sessions: &'a [S]) -> Vec<(&'a str, u64)> {
-        let by_session = self.lock();
+        let state = self.lock();
         sessions
             .iter()
-            .filter_map(|session| by_session.get(session.as_ref()).and_then(|numbers| numbers.back()).map(|newest| (session.as_ref(), *newest)))
+            .filter_map(|session| state.in_flight.get(session.as_ref()).and_then(|numbers| numbers.back()).map(|newest| (session.as_ref(), *newest)))
             .collect()
     }
 
     /// Whether a session of `marks` still has one numbered at or below its mark.
     fn through(&self, marks: &[(&str, u64)]) -> bool {
-        let by_session = self.lock();
-        marks.iter().any(|(session, number)| by_session.get(*session).and_then(|numbers| numbers.front()).is_some_and(|oldest| oldest <= number))
+        let state = self.lock();
+        marks.iter().any(|(session, number)| state.in_flight.get(*session).and_then(|numbers| numbers.front()).is_some_and(|oldest| oldest <= number))
+    }
+
+    /// Per-session settled projection watermarks when none of `sessions` has an in-flight projection or hold.
+    fn settled_watermarks(&self, sessions: &[String]) -> Option<Vec<u64>> {
+        let state = self.lock();
+        let mut out = Vec::with_capacity(sessions.len());
+        for session in sessions {
+            if state.in_flight.contains_key(session) {
+                return None;
+            }
+            out.push(state.settled_floor[Self::stripe(session)]);
+        }
+        Some(out)
     }
 }
 
@@ -1544,6 +1581,11 @@ impl Projector {
     /// How many projections the index has answered, taken or not.
     fn settled(&self) -> u64 {
         *self.settled.borrow()
+    }
+
+    /// Per-session settled projection watermarks when none of `sessions` has a projection or hold in flight.
+    fn settled_watermarks(&self, sessions: &[String]) -> Option<Vec<u64>> {
+        self.outstanding.settled_watermarks(sessions)
     }
 
     /// Resolves once the index has answered a projection after `mark` ([`settled`](Self::settled)); an error when the
@@ -3084,6 +3126,103 @@ impl StoreThreads {
         }
     }
 
+    fn undo_stored_row(
+        &self,
+        lane: &InLane<InteractiveIo>,
+        id: &ThreadId,
+        row: &mixdog_store::sqlite::rewind::UndoHistoryRow,
+    ) -> Result<super::seams::StoredUndoRow, CoreError> {
+        let record = self.history_item(lane, id, &row.row)?;
+        Ok(super::seams::StoredUndoRow {
+            level: row.level,
+            session: ThreadId::from(row.row.session.clone()),
+            ordinal: row.row.ordinal,
+            visible: row.visible,
+            archived: row.row.archived,
+            amend_ordinal: row.row.amend.map(|(pos, _)| pos.ordinal),
+            amend_count: row.row.amends.len(),
+            record,
+        })
+    }
+
+    fn pending_queue_match(&self, lane: &InLane<InteractiveIo>, id: &ThreadId, fold: &Fold, shown: &str, ids: &[String]) -> Result<Option<String>, CoreError> {
+        if fold.queue.is_empty() || shown.is_empty() {
+            return Ok(None);
+        }
+        let dir = self.dir(id.as_str());
+        for entry in &fold.queue {
+            if entry.qid == shown || ids.iter().any(|candidate| candidate == &entry.qid) {
+                return Ok(Some(entry.qid.clone()));
+            }
+            if let Ok(Record::Queue(queue)) = self.frame_at(lane, id, &dir, entry.current())
+                && let Some(slot) = &queue.entry
+                && let Ok(Slot::Inline(body)) = self.resolve(lane, slot)
+            {
+                let sub = body.pointer("/options/clientSubmissionId").and_then(Value::as_str).map(mixdog_js::js_trim).filter(|s| !s.is_empty());
+                if sub.is_some_and(|sub| sub == shown || ids.iter().any(|candidate| candidate == sub)) {
+                    return Ok(Some(entry.qid.clone()));
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    /// Hidden-row-inclusive undo snapshot across the full stored lineage, independent of visible-only
+    /// transcript reads.
+    fn read_undo_history(&self, lane: &InLane<InteractiveIo>, id: &ThreadId, shown: &str) -> Result<super::seams::StoredUndoRead, CoreError> {
+        self.wait(lane, self.projector.caught_up_of(id.as_str()))?;
+        let _gate = self.read_gate(id)?;
+        let opened = self.open(lane, id)?;
+        let lineage = self.lineage(lane, &opened.fold)?;
+        if lineage.len() > 1 {
+            let ancestors: Vec<&str> = lineage[1..].iter().map(|level| level.session.as_str()).collect();
+            self.wait(lane, self.projector.caught_up_all(&ancestors))?;
+        }
+        let cut = opened.fold.base_cut;
+        let lineage_ids: Vec<(ThreadId, Option<u64>)> = lineage.iter().map(|level| (ThreadId::from(level.session.clone()), level.end)).collect();
+        let (ids, alias) = match super::reads::history_cursor_iid(shown) {
+            Some(iid) => (vec![iid.to_owned()], ""),
+            None => (anchor_iids(shown), shown),
+        };
+        let Some(snap) = self.index.undo_snapshot_on_lane(lane, &lineage, cut, &ids, alias).map_err(|e| internal("undo-read", &e))? else {
+            let target = match self.pending_queue_match(lane, id, &opened.fold, shown, &ids)? {
+                Some(qid) => super::seams::StoredUndoTarget::PendingQueue { qid },
+                None => super::seams::StoredUndoTarget::NotFound,
+            };
+            return Ok(super::seams::StoredUndoRead {
+                history_rev: opened.fold.history_rev,
+                base_cut: cut,
+                observed_tail_ordinal: opened.fold.next_ordinal,
+                lineage: lineage_ids,
+                target,
+            });
+        };
+        if snap.history_rev != opened.fold.history_rev {
+            return Err(super::actor::history_conflict());
+        }
+        let mut suffix = Vec::with_capacity(snap.suffix.len());
+        for row in &snap.suffix {
+            suffix.push(self.undo_stored_row(lane, id, row)?);
+        }
+        let target_row = match suffix.first() {
+            Some(first) if first.level == snap.target.row.level && first.ordinal == snap.target.row.row.ordinal => first.clone(),
+            _ => self.undo_stored_row(lane, id, &snap.target.row)?,
+        };
+        Ok(super::seams::StoredUndoRead {
+            history_rev: snap.history_rev,
+            base_cut: cut,
+            observed_tail_ordinal: snap.observed_tail_ordinal.max(opened.fold.next_ordinal),
+            lineage: lineage_ids,
+            target: super::seams::StoredUndoTarget::Found {
+                row: target_row,
+                prompt_text: snap.target.prompt_text,
+                has_earlier_turn_message: snap.target.has_earlier_turn_message,
+                cut: snap.cut,
+                suffix,
+            },
+        })
+    }
+
     fn history_with_decor(
         &self,
         lane: &InLane<InteractiveIo>,
@@ -3217,6 +3356,57 @@ impl StoreThreads {
         Ok(item)
     }
 
+    /// Whether one candidate row is a qualifying user message, reading only its frame (and any
+    /// live amends) without reading `prompt` or `model_switches`. An out-of-line `user` model
+    /// message (`Slot::Blob`, over 256 KiB) counts as written without resolving the blob.
+    fn history_user_message_matches(
+        &self,
+        lane: &InLane<InteractiveIo>,
+        id: &ThreadId,
+        row: &mixdog_store::sqlite::UserCandidateRow,
+        predicate: &mut dyn FnMut(&Value) -> bool,
+    ) -> Result<bool, CoreError> {
+        #[cfg(any(test, feature = "test-support"))]
+        mixdog_store::read_count::add(id.as_str(), 1);
+        let dir = self.dir(&row.session);
+        let Record::Item(item) = log::read_frame(lane, &dir, row.pos, row.frame_len).map_err(|e| Self::read_error(id, e))? else {
+            return Err(unexpected("item"));
+        };
+        let is_model_user = item.model && item.role.as_ref().is_some_and(|role| role.as_str() == "user");
+        let mut extensions = Vec::new();
+        let mut replaced = None;
+        for &(pos, len) in row.amends.iter().rev() {
+            let Record::Amend(amend) = log::read_frame(lane, &dir, pos, len).map_err(|e| Self::read_error(id, e))? else {
+                return Err(unexpected("amend"));
+            };
+            if is_model_user && matches!(amend.body, Slot::Blob(_)) {
+                return Ok(true);
+            }
+            match self.resolve(lane, &amend.body)? {
+                Slot::Inline(body) if super::transcript::is_extension(&body) => extensions.push(body),
+                body => {
+                    replaced = Some(body);
+                    break;
+                }
+            }
+        }
+        let slot = replaced.unwrap_or(item.body);
+        if is_model_user && matches!(slot, Slot::Blob(_)) {
+            return Ok(true);
+        }
+        let body = match self.resolve(lane, &slot)? {
+            Slot::Inline(body) => body,
+            Slot::Blob(_) => return Err(unexpected("item body")),
+        };
+        let body = if extensions.is_empty() {
+            body
+        } else {
+            extensions.reverse();
+            super::transcript::amended_body(item.iid.as_str(), body, &extensions)
+        };
+        Ok(predicate(&body))
+    }
+
     fn window_dividers(
         &self,
         lane: &InLane<InteractiveIo>,
@@ -3336,13 +3526,27 @@ impl StoreThreads {
         use super::seams::PageAt;
         use super::seams::PageRead;
         ctl.check()?;
-        let Some(_gate) = self.try_read_gate(id)? else {
+        let Some(gate) = self.try_read_gate(id)? else {
             return Ok(PageRead::Held(HeldBy::Rewrite));
         };
+        let rewrite = *gate;
         // Taken before the log and the index are read: a projection the index has not answered by now is answered past it.
         let mark = self.projector.settled();
         let shape = self.shape(lane, id)?;
         let (lineage, cut, rev) = (&shape.lineage, shape.base_cut, shape.history_rev);
+        let snapshot = || -> Option<super::seams::PageWatermark> {
+            if shape.logs.is_empty() || shape.logs.len() != lineage.len() {
+                return None;
+            }
+            let projected = self.projector.settled_watermarks(&shape.logs)?;
+            let mut logs = Vec::with_capacity(shape.logs.len());
+            for ((session, level), projected) in shape.logs.iter().zip(lineage.iter()).zip(projected) {
+                let log_epoch = mixdog_store::log_epoch::settled(session)?;
+                logs.push(super::seams::LineageWatermark { session: session.clone(), end: level.end, log_epoch, projected });
+            }
+            Some(super::seams::PageWatermark { rewrite, rev, base_cut: cut, lineage: logs })
+        };
+        let watermark_before = snapshot();
         // The page is of revision `rev` with the cut of `shape` when the logs were at rest as they were read, the index
         // was at `rev` before its first read and after its last (its revision only grows) and nothing reshaped the logs
         // meanwhile: a rewind moves the shape's version before it writes, and holds it unsettled until its frames are
@@ -3443,6 +3647,7 @@ impl StoreThreads {
         if let Some(held) = moved()? {
             return Ok(held);
         }
+        let watermark = watermark_before.filter(|before| snapshot().as_ref() == Some(before));
         // The index rows are newest first; the records oldest first.
         let ordinals = marks.iter().rev().map(|row| row.ordinal).collect();
         let boundaries = found
@@ -3454,7 +3659,7 @@ impl StoreThreads {
                 model_switches: divider.model_switches,
             })
             .collect();
-        Ok(PageRead::Rows(super::seams::PageRows { rev, records, decor, ordinals, reaches_start, reaches_end, named, boundaries }))
+        Ok(PageRead::Rows(super::seams::PageRows { rev, records, decor, ordinals, reaches_start, reaches_end, named, boundaries, watermark }))
     }
 }
 
@@ -3649,6 +3854,47 @@ impl ThreadStore for StoreThreads {
     fn history_rows(&self, lane: &InLane<InteractiveIo>, id: &ThreadId) -> Result<(u64, Vec<ItemRecord>), CoreError> {
         let (rev, rows, _) = self.history_tail(lane, id, usize::MAX)?;
         Ok((rev, rows))
+    }
+
+    fn any_user_message(&self, lane: &InLane<InteractiveIo>, id: &ThreadId, predicate: &mut dyn FnMut(&Value) -> bool) -> Result<bool, CoreError> {
+        self.wait(lane, self.projector.caught_up_of(id.as_str()))?;
+        let _gate = self.read_gate(id)?;
+        'read: loop {
+            let opened = self.open(lane, id)?;
+            let lineage = self.lineage(lane, &opened.fold)?;
+            let mut cursor = None;
+            let mut step = 0usize;
+            loop {
+                // Start with 1-row steps so a match on turn 0 or after a greeting never scans later
+                // history; ramp up only if a session holds many non-qualifying user rows in a row.
+                let limit = match step {
+                    0 | 1 => 1,
+                    2 => 8,
+                    _ => 32,
+                };
+                let (rows, next) = match self.index.user_candidates_after_on_lane(lane, &lineage, opened.fold.base_cut, cursor, limit) {
+                    Ok(page) => page,
+                    Err(DbError::CursorStale) => continue 'read,
+                    Err(e) => return Err(internal("history", &e)),
+                };
+                for row in &rows {
+                    if self.history_user_message_matches(lane, id, row, predicate)? {
+                        return Ok(true);
+                    }
+                }
+                match next {
+                    Some(next) => {
+                        cursor = Some(next);
+                        step += 1;
+                    }
+                    None => return Ok(false),
+                }
+            }
+        }
+    }
+
+    fn undo_history(&self, lane: &InLane<InteractiveIo>, id: &ThreadId, shown: &str) -> Result<super::seams::StoredUndoRead, CoreError> {
+        self.read_undo_history(lane, id, shown)
     }
 
     fn history_tail(&self, lane: &InLane<InteractiveIo>, id: &ThreadId, want: usize) -> Result<(u64, Vec<ItemRecord>, bool), CoreError> {

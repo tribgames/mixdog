@@ -2,9 +2,9 @@
 //! of a dialog that blocks the page, the notice of a dialog the host dismissed unseen, and the `status` report. Answering a dialog
 //! is a host call (`host/browser/page/dialog/answer`), made by the action that owns it.
 
-use mixdog_app_protocol::v2::browser_engine::BrowserDismissedDialog;
-use mixdog_app_protocol::v2::browser_engine::BrowserPendingDialog;
-use mixdog_app_protocol::v2::browser_engine::PageFacts;
+use mixdog_app_protocol_host::v2::browser_engine::BrowserDismissedDialog;
+use mixdog_app_protocol_host::v2::browser_engine::BrowserPendingDialog;
+use mixdog_app_protocol_host::v2::browser_engine::PageFacts;
 use mixdog_browser_policy::redaction::redact_browser_text;
 use mixdog_browser_policy::redaction::redact_url;
 

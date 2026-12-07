@@ -19,9 +19,9 @@ use std::sync::Arc;
 use std::sync::Mutex;
 
 use async_trait::async_trait;
-use mixdog_app_protocol::v2::browser_engine::HostBrowserEventsParams;
-use mixdog_app_protocol::v2::browser_engine::HostBrowserPageFactsParams;
-use mixdog_app_protocol::v2::browser_engine::HostBrowserUserInputParams;
+use mixdog_app_protocol_host::v2::browser_engine::HostBrowserEventsParams;
+use mixdog_app_protocol_host::v2::browser_engine::HostBrowserPageFactsParams;
+use mixdog_app_protocol_host::v2::browser_engine::HostBrowserUserInputParams;
 use mixdog_rt::CancellationToken;
 use serde_json::Value;
 use serde_json::json;
@@ -261,10 +261,10 @@ pub fn page_facts(page_id: &str, seq: u64) -> Value {
 mod tests {
     use super::*;
     use crate::port::BrowserHost;
-    use mixdog_app_protocol::v2::browser_engine::HostBrowserLeaseReleaseParams;
-    use mixdog_app_protocol::v2::browser_engine::HostBrowserPageStopParams;
-    use mixdog_app_protocol::v2::browser_engine::HostBrowserPagesListParams;
-    use mixdog_app_protocol::v2::browser_engine::HostBrowserSnapshotParams;
+    use mixdog_app_protocol_host::v2::browser_engine::HostBrowserLeaseReleaseParams;
+    use mixdog_app_protocol_host::v2::browser_engine::HostBrowserPageStopParams;
+    use mixdog_app_protocol_host::v2::browser_engine::HostBrowserPagesListParams;
+    use mixdog_app_protocol_host::v2::browser_engine::HostBrowserSnapshotParams;
 
     fn token() -> CancellationToken {
         CancellationToken::new()

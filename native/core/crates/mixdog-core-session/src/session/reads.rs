@@ -183,6 +183,13 @@ async fn display_rows(
     .await
 }
 
+/// One boundary record of a [`Window`]: its record id and (when the store numbers records) its ordinal.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Edge {
+    pub iid: String,
+    pub ordinal: Option<u64>,
+}
+
 /// The rows of one stored page ([`ThreadStore::history_page`]), oldest first.
 pub(super) struct Window {
     pub rev: u64,
@@ -201,6 +208,59 @@ pub(super) struct Window {
     pub iids: Vec<String>,
     /// The compaction boundaries of a page of occurrences, oldest first ([`PageRows::boundaries`](super::seams::PageRows)).
     pub boundaries: Vec<super::seams::PageBoundary>,
+    /// The oldest and newest stored records in this window (including records that emitted no shown rows).
+    pub oldest_edge: Option<Edge>,
+    pub newest_edge: Option<Edge>,
+    /// Row ranges in `rows` emitted by the oldest and newest stored records.
+    pub first_rows: std::ops::Range<usize>,
+    pub last_rows: std::ops::Range<usize>,
+    /// Serialized dividers from leading zero-row records before the first shown row in `rows`.
+    pub leading_dividers: Vec<Value>,
+    /// Serialized dividers contributed by `RowDecor` on the oldest record (when it emitted shown rows) and any
+    /// immediately following zero-row records: excludes any `dividersAfter` already stored on that record itself so
+    /// ascending joins never duplicate stored metadata.
+    pub boundary_dividers: Vec<Value>,
+    /// Exact snapshot watermark the store served this window from (`PageRows::watermark`); `None` when a write or
+    /// projection overlapped the read or the store cannot prove snapshot identity, so this window is never joined
+    /// incrementally.
+    pub watermark: Option<super::seams::PageWatermark>,
+}
+
+impl Window {
+    /// Prepends an adjacent older window whose newest record matches `self.oldest_edge`, dropping that duplicate
+    /// boundary record from `older` and carrying any leading dividers onto the preceding shown row.
+    fn prepend_older(&mut self, mut older: Window) {
+        older.rows.truncate(older.last_rows.start);
+        let added = older.rows.len();
+        if let Some((host, _)) = older.rows.last_mut() {
+            attach_dividers(host, std::mem::take(&mut self.leading_dividers));
+            self.leading_dividers = older.leading_dividers;
+        } else {
+            older.leading_dividers.extend(std::mem::take(&mut self.leading_dividers));
+            self.leading_dividers = older.leading_dividers;
+        }
+        older.rows.append(&mut self.rows);
+        self.rows = older.rows;
+        self.named_rows = (self.named_rows.start + added)..(self.named_rows.end + added);
+        self.reaches_start = older.reaches_start;
+        self.oldest_edge = older.oldest_edge;
+    }
+
+    /// Appends an adjacent newer window whose oldest record matches `self.newest_edge`, transferring only the
+    /// dividers contributed by `newer` past that boundary record onto `self`'s last shown row before dropping the
+    /// duplicate boundary rows.
+    fn append_newer(&mut self, mut newer: Window) {
+        let drop_prefix = newer.first_rows.end;
+        let carried = if drop_prefix > 0 { newer.boundary_dividers } else { newer.leading_dividers };
+        if let Some((host, _)) = self.rows.last_mut() {
+            attach_dividers(host, carried);
+        } else {
+            self.leading_dividers.extend(carried);
+        }
+        self.rows.extend(newer.rows.drain(drop_prefix..));
+        self.reaches_end = newer.reaches_end;
+        self.newest_edge = newer.newest_edge;
+    }
 }
 
 /// [`ThreadStore::history_page`] with its records shown as rows; `None` when the store cannot place the page. The wait for
@@ -403,11 +463,37 @@ async fn page_shown(
         let mut units = Vec::new();
         let mut iids = Vec::new();
         let mut named_rows = 0..0;
+        let mut first_rows = 0..0;
+        let mut last_rows = 0..0;
+        let mut leading_dividers = Vec::new();
+        let mut boundary_dividers = Vec::new();
         let last = read.records.len().saturating_sub(1);
+        let edge = |at: usize| {
+            read.records
+                .get(at)
+                .filter(|record| !record.iid.as_str().is_empty())
+                .map(|record| Edge { iid: record.iid.as_str().to_owned(), ordinal: read.ordinals.get(at).copied() })
+        };
+        let oldest_edge = edge(0);
+        let newest_edge = (!read.records.is_empty()).then(|| edge(last)).flatten();
         for (at, record) in read.records.iter().enumerate() {
             job.check()?;
             let from = rows.len();
-            decorate(&mut rows, transcript.rows_as(lane, record, end_of(&read.decor, at)), read.decor.get(at));
+            let decor = read.decor.get(at);
+            decorate(&mut rows, transcript.rows_as(lane, record, end_of(&read.decor, at)), decor);
+            if at == 0 {
+                first_rows = from..rows.len();
+            }
+            if at == last {
+                last_rows = from..rows.len();
+            }
+            if let Some(decor) = decor.filter(|d| !d.dividers_after.is_empty()) {
+                if rows.is_empty() && !(back && at == last) {
+                    append_divider_values(&mut leading_dividers, &decor.dividers_after);
+                } else if !first_rows.is_empty() && rows.len() == first_rows.end {
+                    append_divider_values(&mut boundary_dividers, &decor.dividers_after);
+                }
+            }
             if let Some(ordinal) = read.ordinals.get(at).filter(|_| rows.len() > from) {
                 units.push((*ordinal, from..rows.len()));
                 iids.push(record.iid.as_str().to_owned());
@@ -429,7 +515,25 @@ async fn page_shown(
         job.trace.enter(Stage::Queue);
         let (reaches_start, reaches_end) = (read.reaches_start, read.reaches_end);
         let boundaries = read.boundaries;
-        Ok::<_, CoreError>(Window { rev: read.rev, rows, units, named_rows, reaches_start, reaches_end, named: read.named, iids, boundaries })
+        let watermark = read.watermark;
+        Ok::<_, CoreError>(Window {
+            rev: read.rev,
+            rows,
+            units,
+            named_rows,
+            reaches_start,
+            reaches_end,
+            named: read.named,
+            iids,
+            boundaries,
+            oldest_edge,
+            newest_edge,
+            first_rows,
+            last_rows,
+            leading_dividers,
+            boundary_dividers,
+            watermark,
+        })
     });
     Ok(Some(shown.await??))
 }
@@ -438,6 +542,27 @@ async fn page_shown(
 /// its model-switch rows), as the restored window shows them between its rows. A page's rows are the records' own, so a
 /// divider is no row of a page (a cursor names a stored row) and rides the row it follows.
 pub(super) const DIVIDERS_AFTER: &str = "dividersAfter";
+
+fn append_divider_values(out: &mut Vec<Value>, dividers: &[super::seams::WindowDivider]) {
+    for divider in dividers {
+        let items = std::iter::once(super::transcript::divider_item(&divider.cid, divider.at))
+            .chain(super::transcript::divider_model_switches(&divider.cid, &divider.model_switches));
+        out.extend(items.map(|item| serde_json::to_value(item).expect("thread items serialize")));
+    }
+}
+
+fn attach_dividers(host: &mut ThreadItem, dividers: Vec<Value>) {
+    if dividers.is_empty() {
+        return;
+    }
+    let ext = &mut super::view::meta_mut(host).ext;
+    let mut after = match ext.shift_remove(DIVIDERS_AFTER) {
+        Some(Value::Array(after)) => after,
+        _ => Vec::new(),
+    };
+    after.extend(dividers);
+    ext.insert(DIVIDERS_AFTER.into(), Value::Array(after));
+}
 
 /// A record's `rows` added to the rows `shown` before it, with what its page shows beyond them: `archived` on each row a
 /// compaction took out of the context, and the dividers that follow the record after the newest row shown up to it: its
@@ -454,17 +579,9 @@ pub(super) fn decorate(shown: &mut Vec<(ThreadItem, usize)>, mut rows: Vec<(Thre
     }
     shown.extend(rows);
     let Some((host, _)) = shown.last_mut().filter(|_| !decor.dividers_after.is_empty()) else { return };
-    let ext = &mut super::view::meta_mut(host).ext;
-    let mut after = match ext.shift_remove(DIVIDERS_AFTER) {
-        Some(Value::Array(after)) => after,
-        _ => Vec::new(),
-    };
-    for divider in &decor.dividers_after {
-        let items = std::iter::once(super::transcript::divider_item(&divider.cid, divider.at))
-            .chain(super::transcript::divider_model_switches(&divider.cid, &divider.model_switches));
-        after.extend(items.map(|item| serde_json::to_value(item).expect("thread items serialize")));
-    }
-    ext.insert(DIVIDERS_AFTER.into(), Value::Array(after));
+    let mut dividers = Vec::new();
+    append_divider_values(&mut dividers, &decor.dividers_after);
+    attach_dividers(host, dividers);
 }
 
 /// [`decorate`] over the records of a page, oldest first: each record's `rows` are asked for with where its turn stores
@@ -611,6 +728,101 @@ fn asked(p: &ThreadItemsListParams) -> String {
 /// at most twice the rows before it and a page at the end only these.
 const FIRST_TAIL_ROWS: usize = 128;
 
+fn anchor_valid(w: &Window, anchor: &str, exact: bool) -> bool {
+    let Some(at) = anchor_position(w.rows.iter().map(|(item, _)| item), anchor, exact).filter(|at| w.named_rows.contains(at)) else {
+        return false;
+    };
+    !(w.named > 1 && (exact || displayed_id(&w.rows[at].0) != anchor))
+}
+
+enum WalkStep {
+    Window(Window),
+    Unplaced,
+}
+
+/// Incremental fetch walk for `thread/items/list`: keeps fetched rows and continues from the boundary record in the
+/// walk's direction (`PageAt::Before` when `older`, `PageAt::After` otherwise), falling back to doubling from `start`
+/// only when a store cannot place the continuation anchor or its boundary record is ambiguous.
+struct PageWalk {
+    start: PageAt,
+    older: bool,
+    first: usize,
+    step: usize,
+    total: usize,
+    can_continue: bool,
+    held: Option<Window>,
+}
+
+impl PageWalk {
+    fn new(start: PageAt, older: bool, first: usize, can_continue: bool) -> Self {
+        Self { start, older, first, step: first, total: first, can_continue, held: None }
+    }
+
+    async fn next<F, Fut>(&mut self, fetch: &mut F) -> Result<WalkStep, CoreError>
+    where
+        F: FnMut(PageAt, usize) -> Fut,
+        Fut: std::future::Future<Output = Result<Option<Window>, CoreError>>,
+    {
+        loop {
+            let next_at = match (&self.held, self.can_continue, self.older) {
+                (Some(held), true, true) if held.watermark.is_some() => held.oldest_edge.as_ref().map(|e| PageAt::Before(record_position(&e.iid))),
+                (Some(held), true, false) if held.watermark.is_some() => held.newest_edge.as_ref().map(|e| PageAt::After(record_position(&e.iid))),
+                _ => None,
+            };
+            let (at, ask, continuing) = match next_at {
+                Some(at) => (at, self.step, true),
+                None => {
+                    self.held = None;
+                    (self.start.clone(), self.total, false)
+                }
+            };
+            let Some(w) = fetch(at, ask).await? else {
+                if continuing {
+                    self.can_continue = false;
+                    self.held = None;
+                    continue;
+                }
+                return Ok(WalkStep::Unplaced);
+            };
+            let w = if continuing {
+                let mut held = self.held.take().expect("continuing holds a window");
+                if w.rev != held.rev || w.watermark != held.watermark {
+                    // `total` keeps growing across restarts, so writes landing between every pair of chunks still end.
+                    self.step = self.first;
+                    continue;
+                }
+                let aligned = w.named == 1
+                    && if self.older {
+                        w.newest_edge.is_some() && w.newest_edge == held.oldest_edge
+                    } else {
+                        w.oldest_edge.is_some() && w.oldest_edge == held.newest_edge
+                    };
+                if !aligned {
+                    self.can_continue = false;
+                    continue;
+                }
+                if self.older {
+                    held.prepend_older(w);
+                } else {
+                    held.append_newer(w);
+                }
+                held
+            } else {
+                w
+            };
+            if continuing {
+                self.step = self.step.saturating_mul(2);
+            }
+            self.total = self.total.saturating_mul(2);
+            return Ok(WalkStep::Window(w));
+        }
+    }
+
+    fn keep(&mut self, w: Window) {
+        self.held = Some(w);
+    }
+}
+
 /// `thread/items/list` from the stored rows its page shows: `fetch(at, n)` answers `n` stored records at a place of the
 /// history ([`page`]), or `None` when the store cannot place them.
 ///
@@ -643,36 +855,34 @@ where
     };
     // A turn's rows are counted among that turn's only, which the rows around a place do not show.
     if let Some(place) = place.filter(|_| p.turn_id.is_none()) {
-        let mut want = first;
-        while let Some(w) = fetch(place.clone(), want).await? {
-            if let Some(anchor) = anchor {
-                // The index names candidates; the rows decide. A row outside the cursor's own record that shows its id
-                // first, or none that does, is a history the index did not describe whole: the whole history answers.
-                let Some(at) = anchor_position(w.rows.iter().map(|(item, _)| item), anchor, exact).filter(|at| w.named_rows.contains(at)) else {
-                    break;
-                };
-                // With several rows the id can name, a row's submission id takes it before another row's item id does.
-                if w.named > 1 && (exact || displayed_id(&w.rows[at].0) != anchor) {
-                    break;
-                }
+        let mut walk = PageWalk::new(place, older, first, true);
+        while let WalkStep::Window(w) = walk.next(&mut fetch).await? {
+            if let Some(anchor) = anchor
+                && !anchor_valid(&w, anchor, exact)
+            {
+                break;
             }
             let reach = Reach { start: w.reaches_start, end: w.reaches_end, anchored: anchor.is_some() };
             if let Some(reply) = items_window_in(id, w.rev, &w.rows, reach, p)? {
                 return Ok(reply);
             }
-            want = want.saturating_mul(2);
+            if if older { w.reaches_start } else { w.reaches_end } {
+                break;
+            }
+            walk.keep(w);
         }
     }
     // A cursor's row is otherwise only known from the whole history; the page of the newest rows reads as few as it needs.
-    let mut want = if p.cursor.is_some() { usize::MAX } else { first };
+    let start = if p.cursor.is_some() { usize::MAX } else { first };
+    let mut walk = PageWalk::new(PageAt::Newest, true, start, p.cursor.is_none());
     loop {
-        let Some(w) = fetch(PageAt::Newest, want).await? else {
+        let WalkStep::Window(w) = walk.next(&mut fetch).await? else {
             return Err(CoreError::Internal { incident_id: "session-reads: the store placed no newest rows".into() });
         };
         if let Some(reply) = items_window(id, w.rev, &w.rows, w.reaches_start, p)? {
             return Ok(reply);
         }
-        want = want.saturating_mul(2);
+        walk.keep(w);
     }
 }
 

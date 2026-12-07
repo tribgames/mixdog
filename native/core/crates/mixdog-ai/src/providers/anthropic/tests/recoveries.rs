@@ -166,7 +166,15 @@ async fn an_unknown_model_404_refreshes_the_catalog_and_replays_on_the_family_s_
     let notices: Vec<_> = asked.options.send_identity.take_stages().into_iter().filter(|(stage, _)| *stage == "notice").collect();
     assert_eq!(
         notices,
-        vec![("notice", Some(serde_json::json!({ "tone": "info", "message": "claude-sonnet-4-6 is no longer offered — continuing on claude-sonnet-4-7" })))]
+        vec![(
+            "notice",
+            Some(serde_json::json!({
+                "tone": "info",
+                "message": "claude-sonnet-4-6 is no longer offered — continuing on claude-sonnet-4-7",
+                "code": "provider-model-substituted",
+                "params": { "from": "claude-sonnet-4-6", "to": "claude-sonnet-4-7" },
+            }))
+        )]
     );
     let sent = http.sent();
     assert_eq!(sent.len(), 3, "the refused request, the catalog read, the replay");

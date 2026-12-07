@@ -1,7 +1,3 @@
-//! A change of the saved `autoClear` reaches the cache options of the loaded Lead sessions the same way (`change.autoClear` of
-//! `config-change-effects.mjs` -> `refreshLiveSessionsCacheOpts`); a session installed later takes it at install
-//! (`ConfigSeams::synced_cache_opts`).
-//!
 //! The live sessions follow the saved compaction settings when the config changes: Node's
 //! `adoptFullConfig` -> `syncSessionCompaction(getSession(), adopted)` (`config-lifecycle.mjs`), run
 //! by a config reload and by a settings save, and only when the stored settings changed
@@ -38,29 +34,6 @@ pub fn sync_change(header: &Header, saved: &Value) -> HeaderChange {
     HeaderChange { set, unset: Vec::new(), patch: Default::default() }
 }
 
-/// The saved `autoClear` section, as the route change reads it (`route_surface`'s `auto_clear`): Null when none is stored.
-fn saved_auto_clear(config: &Config) -> Value {
-    config.agent().get("autoClear").cloned().unwrap_or(Value::Null)
-}
-
-/// The header change `refreshSessionProviderCacheOpts` makes for a thread on the saved `autoClear`: none for a session
-/// Node leaves alone.
-pub fn cache_opts_change(header: &Header, auto_clear: &Value) -> HeaderChange {
-    let mut set = Map::new();
-    if let Some(opts) = super::session_cache_opts::refreshed_cache_opts(header, auto_clear) {
-        set.insert("providerCacheOpts".into(), opts);
-    }
-    HeaderChange { set, unset: Vec::new(), patch: Default::default() }
-}
-
-/// Re-derives every loaded thread's cache options from `auto_clear` (`refreshLiveSessionsProviderCacheOpts`).
-async fn refresh_loaded(updates: &dyn HeaderUpdates, loaded: &(dyn Fn() -> Vec<ThreadId> + Send + Sync), auto_clear: &Value) {
-    for thread in loaded() {
-        let auto_clear = auto_clear.clone();
-        let _ = updates.update_header(&thread, Box::new(move |header| cache_opts_change(header, &auto_clear))).await;
-    }
-}
-
 /// Syncs every loaded thread with `saved`.
 async fn sync_loaded(updates: &dyn HeaderUpdates, loaded: &(dyn Fn() -> Vec<ThreadId> + Send + Sync), saved: &Value) {
     for thread in loaded() {
@@ -79,18 +52,11 @@ pub async fn follow(config: Config, injected: bool, updates: Arc<dyn HeaderUpdat
     let mut changes = config.changes();
     // `loadedSnapshot`: the stored settings the sessions were last synced from.
     let mut seen = saved_compaction(&config);
-    // `configChangeSnapshot().autoClear`: the section the live Lead sessions' cache options were last derived from.
-    let mut seen_auto_clear = saved_auto_clear(&config);
     while changes.changed().await.is_ok() {
         let now = saved_compaction(&config);
         if now != seen {
             sync_loaded(&*updates, &*loaded, &now).await;
             seen = now;
-        }
-        let auto_clear = saved_auto_clear(&config);
-        if auto_clear != seen_auto_clear {
-            refresh_loaded(&*updates, &*loaded, &auto_clear).await;
-            seen_auto_clear = auto_clear;
         }
     }
 }
@@ -166,30 +132,6 @@ mod tests {
         store.headers.lock().expect("store").get(thread)?.get("compaction").cloned()
     }
 
-    async fn save_auto_clear(config: &Config, section: Value) {
-        config
-            .update(move |doc| {
-                doc.insert("agent".into(), json!({ "autoClear": section }));
-                Ok(())
-            })
-            .await
-            .expect("saved");
-    }
-
-    fn lead_header(opts: Value, overridden: bool) -> Header {
-        let mut header = Header::default();
-        for (key, value) in
-            [("id", json!("sess_1")), ("provider", json!("anthropic-oauth")), ("providerCacheOpts", opts), ("providerCacheOptsOverride", json!(overridden))]
-        {
-            header.insert(key.into(), value);
-        }
-        header
-    }
-
-    fn messages_ttl(store: &Store, thread: &ThreadId) -> Option<Value> {
-        store.headers.lock().expect("store").get(thread)?.get("providerCacheOpts")?.get("cacheStrategy")?.get("messages").cloned()
-    }
-
     async fn open_config() -> (tempfile::TempDir, Config) {
         let dir = tempfile::tempdir().expect("dir");
         let tokens = mixdog_rt::testing::tokens();
@@ -220,36 +162,6 @@ mod tests {
         save_compaction(&config, json!({ "auto": false })).await;
         assert!(futures::poll!(follower.as_mut()).is_pending());
         assert_eq!(compaction_of(&store, &thread), Some(json!({ "auto": true, "marker": 1 })), "an unchanged section is not adopted again ({before:?})");
-    }
-    /// Turning auto-clear off, or saving an idle window of an hour or more, moves a loaded Lead session's cache TTL on the next request
-    /// (the header the request reads); a session with its own policy keeps it.
-    #[tokio::test(start_paused = true)]
-    async fn a_saved_auto_clear_change_reaches_a_loaded_lead_sessions_cache_options() {
-        let (_dir, config) = open_config().await;
-        let store = Arc::new(Store::default());
-        let held = json!({ "cacheStrategy": { "tools": "none", "system": "1h", "tier3": "1h", "messages": "5m" } });
-        let (lead, other) = (ThreadId::from("lead"), ThreadId::from("pinned"));
-        store.headers.lock().expect("store").insert(lead.clone(), lead_header(held.clone(), false));
-        store.headers.lock().expect("store").insert(other.clone(), lead_header(held, true));
-        let loaded: Arc<dyn Fn() -> Vec<ThreadId> + Send + Sync> = {
-            let ids = vec![lead.clone(), other.clone()];
-            Arc::new(move || ids.clone())
-        };
-        let mut follower = std::pin::pin!(follow(config.clone(), false, store.clone(), loaded));
-        assert!(futures::poll!(follower.as_mut()).is_pending());
-        for (section, want) in [
-            (json!({ "enabled": false }), "1h"),
-            (json!({ "enabled": true, "idleMs": 600_000 }), "5m"),
-            (json!({ "enabled": true, "idleMs": 3_600_000 }), "1h"),
-        ] {
-            save_auto_clear(&config, section).await;
-            assert!(futures::poll!(follower.as_mut()).is_pending());
-            // `MIXDOG_CACHE_MESSAGES_TTL` overrides the saved window for every session that has a tail (a machine may set it).
-            let forced = std::env::var("MIXDOG_CACHE_MESSAGES_TTL").unwrap_or_default();
-            let want = if matches!(forced.trim(), "1h" | "5m" | "none") { forced.trim() } else { want };
-            assert_eq!(messages_ttl(&store, &lead), Some(json!(want)));
-            assert_eq!(messages_ttl(&store, &other), Some(json!("5m")), "an explicit policy is kept");
-        }
     }
     /// A headless caller's injected config is never reloaded, so its sessions are never followed.
     #[tokio::test(start_paused = true)]

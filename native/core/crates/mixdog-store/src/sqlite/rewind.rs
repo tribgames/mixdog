@@ -9,12 +9,17 @@ use rusqlite::OptionalExtension;
 use rusqlite::params;
 
 use super::DbError;
+use super::HistoryRow;
 use super::LineageLevel;
 use super::SqliteStore;
+use super::amend_bound;
+use super::clamp_i64;
 use super::counted;
 use super::history_rev_on;
+use super::history_row;
 use super::level_bounds;
 use super::levels;
+use super::row_frame;
 
 /// A prompt a rewind can name: its record's place in the lineage and the text the rewind hands back.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -35,8 +40,50 @@ pub struct RewindCut {
     pub messages: u64,
 }
 
+/// One live history row in an undo suffix, including hidden (`visible = false`) rows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UndoHistoryRow {
+    /// The lineage level whose log holds the record (0: the thread's own).
+    pub level: usize,
+    /// Whether the row is visible in normal transcript reads (`history.visible = 1`).
+    pub visible: bool,
+    pub row: HistoryRow,
+}
+
+/// The resolved live target row for an undo read, before session-level eligibility checks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UndoTargetRow {
+    pub row: UndoHistoryRow,
+    /// Live prompt occurrence text from `prompt_occurrences`, when this row has one.
+    pub prompt_text: Option<String>,
+    /// True when an earlier live model message row already exists for this row's turn.
+    pub has_earlier_turn_message: bool,
+}
+
+/// Consistent index snapshot for an undo read: target row, full live suffix (visible and hidden)
+/// from the target ordinal to the end of history across the lineage, cut counts, history revision,
+/// and observed tail ordinal (`sessions.projected_ordinal`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UndoIndexSnapshot {
+    pub history_rev: u64,
+    pub observed_tail_ordinal: u64,
+    pub target: UndoTargetRow,
+    pub cut: RewindCut,
+    /// Every live history row from `target.row.row.ordinal` through the end of the lineage,
+    /// oldest first, including hidden (`visible = false`) rows.
+    pub suffix: Vec<UndoHistoryRow>,
+}
+
 const TARGET: &str = "SELECT p.ordinal, h.iid, p.text";
 const LIVE: &str = "h.ordinal < ?2 AND h.visible = 1 AND (h.superseded_rev IS NULL OR h.superseded_rev >= ?3)";
+const UNDO_ROW_COLS: &str = "h.ordinal, h.iid, h.turn, h.form, h.model, h.file_no, h.frame_offset, h.frame_len,
+       am.ordinal, am.file_no, am.frame_offset, am.frame_len,
+       h.facets, h.end_form, h.visible";
+const UNDO_AMEND_JOIN: &str = "LEFT JOIN amends am ON am.session = h.session AND am.ordinal = (
+       SELECT max(x.ordinal) FROM amends x
+       WHERE x.session = h.session AND x.target_ordinal = h.ordinal
+         AND x.ordinal < ?5 AND (x.superseded_rev IS NULL OR x.superseded_rev >= ?5)
+     )";
 
 fn bound(value: u64) -> i64 {
     value.min(i64::MAX as u64) as i64
@@ -44,6 +91,126 @@ fn bound(value: u64) -> i64 {
 
 fn target(level: usize) -> impl Fn(&rusqlite::Row<'_>) -> rusqlite::Result<RewindTarget> {
     move |row| Ok(RewindTarget { level, ordinal: row.get::<_, i64>(0)? as u64, iid: row.get(1)?, text: row.get(2)? })
+}
+
+fn history_state_on(c: &Connection, lineage: &[LineageLevel]) -> rusqlite::Result<(u64, u64)> {
+    let (rev, projected): (i64, i64) = c
+        .prepare_cached("SELECT history_rev, projected_ordinal FROM sessions WHERE id = ?1")?
+        .query_row([&lineage[0].session], |r| Ok((r.get(0)?, r.get(1)?)))
+        .optional()?
+        .unwrap_or((0, 0));
+    Ok((rev as u64, projected as u64))
+}
+
+fn undo_target_on(
+    c: &Connection,
+    lineage: &[LineageLevel],
+    cut: Option<u64>,
+    ids: &[String],
+    alias: &str,
+    compactions: &mut crate::archive_index::Compactions<'_>,
+) -> Result<Option<(UndoHistoryRow, Option<String>)>, DbError> {
+    // Matches live rows regardless of `h.visible` and regardless of `prompt_occurrences` so the
+    // session layer can classify hidden wakes, mid-turn steers, room rows, and synthetic prompts.
+    let by_alias = format!(
+        "SELECT {UNDO_ROW_COLS}, p.text
+         FROM history_alias a
+         CROSS JOIN history h ON h.session = a.session AND h.ordinal = a.ordinal
+         {UNDO_AMEND_JOIN}
+         LEFT JOIN prompt_occurrences p ON p.session = h.session AND p.ordinal = h.ordinal
+           AND (p.superseded_rev IS NULL OR p.superseded_rev >= ?3)
+         WHERE a.session = ?1 AND a.alias = ?4 AND h.ordinal < ?2
+           AND (h.superseded_rev IS NULL OR h.superseded_rev >= ?3)
+         ORDER BY h.ordinal ASC LIMIT 1"
+    );
+    let by_iid = format!(
+        "SELECT {UNDO_ROW_COLS}, p.text
+         FROM history h INDEXED BY history_iid
+         {UNDO_AMEND_JOIN}
+         LEFT JOIN prompt_occurrences p ON p.session = h.session AND p.ordinal = h.ordinal
+           AND (p.superseded_rev IS NULL OR p.superseded_rev >= ?3)
+         WHERE h.session = ?1 AND h.iid = ?4 AND h.ordinal < ?2
+           AND (h.superseded_rev IS NULL OR h.superseded_rev >= ?3)
+         ORDER BY h.ordinal ASC LIMIT 1"
+    );
+    let names: Vec<(&str, &str)> = Some((by_alias.as_str(), alias))
+        .filter(|(_, alias)| !alias.is_empty())
+        .into_iter()
+        .chain(ids.iter().map(|id| (by_iid.as_str(), id.as_str())))
+        .collect();
+    for (sql, name) in names {
+        for level in (0..lineage.len()).rev() {
+            let (below, floor) = level_bounds(lineage, cut, level, u64::MAX);
+            let amend_cap = amend_bound(lineage, cut, level);
+            let mut stmt = c.prepare_cached(sql)?;
+            let mut rows = stmt.query(params![lineage[level].session, bound(below), floor, name, amend_cap])?;
+            if let Some(r) = rows.next()? {
+                let (frame, _) = row_frame(r)?;
+                let visible = r.get::<_, i64>(14)? != 0;
+                let prompt_text: Option<String> = r.get(15)?;
+                let row = history_row(c, lineage, level, floor, amend_cap, compactions, r, frame)?;
+                return Ok(Some((UndoHistoryRow { level, visible, row }, prompt_text)));
+            }
+        }
+    }
+    Ok(None)
+}
+
+fn has_earlier_turn_message_on(c: &Connection, lineage: &[LineageLevel], cut: Option<u64>, target: &UndoHistoryRow) -> Result<bool, DbError> {
+    let Some(turn) = target.row.turn.as_deref().filter(|t| !t.is_empty()) else {
+        return Ok(false);
+    };
+    const EARLIER_SQL: &str = "SELECT 1 FROM history h INDEXED BY history_turn
+         WHERE h.session = ?1 AND h.turn = ?2 AND h.ordinal < ?3 AND h.model = 1 AND h.form = 0
+           AND (h.superseded_rev IS NULL OR h.superseded_rev >= ?4)
+         LIMIT 1";
+    for level in (target.level..lineage.len()).rev() {
+        let (level_below, floor) = level_bounds(lineage, cut, level, u64::MAX);
+        let below = if level == target.level { level_below.min(target.row.ordinal) } else { level_below };
+        let exists =
+            c.prepare_cached(EARLIER_SQL)?.query_row(params![lineage[level].session, turn, bound(below), floor], |_| Ok(true)).optional()?.unwrap_or(false);
+        if exists {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn undo_suffix_on(
+    c: &Connection,
+    lineage: &[LineageLevel],
+    cut: Option<u64>,
+    start_level: usize,
+    start_ordinal: u64,
+    compactions: &mut crate::archive_index::Compactions<'_>,
+) -> Result<Vec<UndoHistoryRow>, DbError> {
+    // Deliberately omits `h.visible = 1` so hidden wake turns and other hidden rows are included.
+    let sql = format!(
+        "SELECT {UNDO_ROW_COLS}
+         FROM history h
+         {UNDO_AMEND_JOIN}
+         WHERE h.session = ?1 AND h.ordinal >= ?2 AND h.ordinal < ?3
+           AND (h.superseded_rev IS NULL OR h.superseded_rev >= ?4)
+         ORDER BY h.ordinal ASC"
+    );
+    let mut out = Vec::new();
+    for level in (0..=start_level).rev() {
+        let from = if level == start_level { start_ordinal } else { 0 };
+        let (below, floor) = level_bounds(lineage, cut, level, u64::MAX);
+        if below <= from {
+            continue;
+        }
+        let amend_cap = amend_bound(lineage, cut, level);
+        let mut stmt = c.prepare_cached(&sql)?;
+        let mut rows = stmt.query(params![lineage[level].session, clamp_i64(from), bound(below), floor, amend_cap])?;
+        while let Some(r) = rows.next()? {
+            let (frame, _) = row_frame(r)?;
+            let visible = r.get::<_, i64>(14)? != 0;
+            let row = history_row(c, lineage, level, floor, amend_cap, compactions, r, frame)?;
+            out.push(UndoHistoryRow { level, visible, row });
+        }
+    }
+    Ok(out)
 }
 
 /// The live prompts of the lineage older than `before`, newest first, at most `limit`.
@@ -149,6 +316,38 @@ impl SqliteStore {
                 let Some(target) = target_on(c, lineage, cut, ids, alias)? else { return Ok(None) };
                 let removed = cut_on(c, lineage, cut, target.ordinal)?;
                 Ok(Some((history_rev_on(c, lineage)?, target, removed)))
+            })
+        })
+    }
+
+    /// Resolve `alias` or one of `ids` across `lineage` against all live history rows (visible and
+    /// hidden), and return the complete live suffix from that row to the end of history (visible
+    /// and hidden) together with cut counts, `history_rev`, and observed tail ordinal.
+    pub fn undo_snapshot_on_lane(
+        &self,
+        _lane: &InLane<InteractiveIo>,
+        lineage: &[LineageLevel],
+        cut: Option<u64>,
+        ids: &[String],
+        alias: &str,
+    ) -> Result<Option<UndoIndexSnapshot>, DbError> {
+        self.with_of(&levels(lineage), |c| {
+            counted(c, lineage, |c| {
+                let mut compactions = crate::archive_index::Compactions::new(c, lineage, cut);
+                let Some((row, prompt_text)) = undo_target_on(c, lineage, cut, ids, alias, &mut compactions)? else {
+                    return Ok(None);
+                };
+                let (history_rev, observed_tail_ordinal) = history_state_on(c, lineage)?;
+                let has_earlier_turn_message = has_earlier_turn_message_on(c, lineage, cut, &row)?;
+                let cut_counts = cut_on(c, lineage, cut, row.row.ordinal)?;
+                let suffix = undo_suffix_on(c, lineage, cut, row.level, row.row.ordinal, &mut compactions)?;
+                Ok(Some(UndoIndexSnapshot {
+                    history_rev,
+                    observed_tail_ordinal,
+                    target: UndoTargetRow { row, prompt_text, has_earlier_turn_message },
+                    cut: cut_counts,
+                    suffix,
+                }))
             })
         })
     }

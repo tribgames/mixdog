@@ -1461,6 +1461,13 @@
             "null"
           ]
         },
+        "inlineOnly": {
+          "description": "Never spill to the blob store; return inline bytes only (ephemeral approval card snapshots).",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "pageId": {
           "type": "string"
         },
@@ -3306,6 +3313,15 @@
           "format": "uint32",
           "minimum": 0.0,
           "type": "integer"
+        },
+        "maxOutputTokensAtMost": {
+          "description": "A bound that only narrows the limit the PC would send; a peer that predates it sends none.",
+          "format": "uint32",
+          "minimum": 0.0,
+          "type": [
+            "integer",
+            "null"
+          ]
         },
         "maxOutputTokensOverride": {
           "format": "uint32",

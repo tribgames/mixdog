@@ -502,6 +502,519 @@ pub(crate) fn changed(
     }
 }
 
+/// Why a requested user-message position is not eligible as an "undo to this point" target.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum UndoIneligibleReason {
+    /// No live committed history row or pending queue entry matches the position.
+    NotFound,
+    /// The position names a pending (not yet delivered) queue entry.
+    PendingQueue,
+    /// The row is not a user prompt message (e.g. assistant, tool, or display row).
+    NotUserPrompt,
+    /// The row is not a visible committed prompt with a live `prompt_occurrences` entry.
+    NoLiveOccurrence,
+    /// The row has no turn or is not the first model message of its turn.
+    NotTurnStart,
+    /// The row is a mid-turn steer (`meta.source == "steering"`).
+    MidTurnSteer,
+    /// The row is a synthetic desktop git request (`\u{2063}git-request:<action>\u{2063}`).
+    SyntheticGitRequest,
+    /// The row is a group-room message row (`meta.source == "agent-room"` / `meta.room.kind`).
+    RoomRow,
+    /// The row is a completion wake or runtime/goal/schedule trigger row.
+    Wake,
+    /// The row is agent-, bot-, or routine-authored.
+    AgentAuthored,
+    /// The row is marked internal/synthetic or is not an actual human instruction.
+    Synthetic,
+}
+
+/// The canonical prompt occurrence targeted by an eligible undo read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct UndoPromptOccurrence {
+    /// Lineage level (`0`: the queried thread; `> 0`: an ancestor base thread).
+    pub level: usize,
+    /// The thread whose log holds this prompt record.
+    pub owner: ThreadId,
+    pub ordinal: u64,
+    pub iid: mixdog_core_api::ids::ItemId,
+    pub turn_id: mixdog_core_api::ids::TurnId,
+    /// Canonical prompt text from `prompt_occurrences`.
+    pub text: String,
+    /// Canonical transcript position (`h1:0:<iid>`).
+    pub position: String,
+    /// True when compaction archived this prompt out of the model context (still live in history).
+    pub archived: bool,
+}
+
+/// Positive proof that a turn in the undo suffix never opened a turn review.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum UndoNoReviewProof {
+    /// Wake turn whose input row did not pre-stamp `checkpointId` (`actor.rs:6284-6291`) and whose
+    /// settled `turndone` row (excluding crash-recovery `cause: "restart"`) has no `checkpointId`
+    /// (`actor/run_end.rs:236-241`).
+    WakeSettledWithoutCheckpoint,
+    /// Turn had no user input row and no `checkpointId` stamped on any row.
+    NoInputOrCheckpoint,
+}
+
+/// Turn-review checkpoint ownership for one distinct turn in the undo suffix.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum UndoTurnReview {
+    /// The turn's review checkpoint id and the thread that owns that checkpoint (for a turn from a
+    /// forked ancestor, the ancestor thread rather than the queried child thread).
+    Checkpoint { checkpoint_id: String, owner: ThreadId },
+    /// Positive proof that the turn never opened a review.
+    NoReview(UndoNoReviewProof),
+}
+
+/// One distinct turn in the live suffix from the target prompt to the end of history.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct UndoSuffixTurn {
+    pub turn_id: mixdog_core_api::ids::TurnId,
+    pub level: usize,
+    pub owner: ThreadId,
+    pub first_ordinal: u64,
+    pub last_ordinal: u64,
+    pub wake: bool,
+    pub hidden_input: bool,
+    pub review: UndoTurnReview,
+}
+
+/// Revision-bound scope token committing to `history_rev`, lineage, target/cut, observed tail,
+/// full live suffix (including hidden rows), and per-turn review scope.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct UndoScopeToken(String);
+
+impl UndoScopeToken {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// The complete read-side result for an eligible "undo to this point" target.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct UndoScope {
+    pub thread_id: ThreadId,
+    pub history_rev: u64,
+    pub observed_tail_ordinal: u64,
+    pub occurrence: UndoPromptOccurrence,
+    pub cut_ordinal: u64,
+    pub cut: mixdog_store::sqlite::rewind::RewindCut,
+    pub turns: Vec<UndoSuffixTurn>,
+    pub token: UndoScopeToken,
+}
+
+/// Result of reading the undo scope for a thread and user-message position.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum UndoRead {
+    Eligible(UndoScope),
+    Ineligible(UndoIneligibleReason),
+}
+
+/// Derive a turn's default checkpoint id: its trimmed `clientSubmissionId` when present,
+/// otherwise the input message's item id.
+pub(crate) fn derive_turn_checkpoint_id<'a>(client_submission_id: Option<&'a str>, input_iid: &'a str) -> Option<&'a str> {
+    client_submission_id.map(mixdog_js::js_trim).filter(|s| !s.is_empty()).or_else(|| {
+        let iid = mixdog_js::js_trim(input_iid);
+        (!iid.is_empty()).then_some(iid)
+    })
+}
+
+/// Typed `meta.transcript.sender` values stamped by agent/bot writers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TranscriptSenderKind {
+    Bot,
+    Lead,
+}
+
+impl TranscriptSenderKind {
+    fn parse(raw: &str) -> Option<Self> {
+        match mixdog_js::js_trim(raw).to_ascii_lowercase().as_str() {
+            "bot" => Some(Self::Bot),
+            "lead" => Some(Self::Lead),
+            _ => None,
+        }
+    }
+}
+
+fn trimmed_nonempty(s: Option<&str>) -> Option<String> {
+    s.map(mixdog_js::js_trim).filter(|s| !s.is_empty()).map(str::to_owned)
+}
+
+fn body_of(row: &super::seams::StoredUndoRow) -> &Value {
+    match &row.record.body {
+        mixdog_store::schema::blob::Slot::Inline(v) => v,
+        mixdog_store::schema::blob::Slot::Blob(_) => &Value::Null,
+    }
+}
+
+fn has_git_request_marker(text: &str) -> bool {
+    let trimmed = mixdog_js::js_trim_start(text);
+    let Some(rest) = trimmed.strip_prefix("\u{2063}git-request:") else {
+        return false;
+    };
+    let Some((action, _)) = rest.split_once('\u{2063}') else {
+        return false;
+    };
+    !action.is_empty() && !action.contains('\n')
+}
+
+fn is_synthetic_git_request(body: &Value, prompt_text: Option<&str>) -> bool {
+    if prompt_text.is_some_and(has_git_request_marker) {
+        return true;
+    }
+    if body.pointer("/meta/transcript/displayText").and_then(Value::as_str).is_some_and(has_git_request_marker) {
+        return true;
+    }
+    let content_text = mixdog_store::session_text::session_message_text(body.get("content").unwrap_or(&Value::Null));
+    has_git_request_marker(&content_text)
+}
+
+fn is_wake_turn_input(body: &Value) -> bool {
+    mixdog_protocol::message_class::meta_source(body) == Some("task-notification") || body.pointer("/meta/transcript/consumedExecutionIds").is_some()
+}
+
+fn is_wake_target(body: &Value) -> bool {
+    is_wake_turn_input(body)
+        || mixdog_protocol::message_class::is_goal_prompt(body)
+        || mixdog_protocol::message_class::meta_source(body) == Some("schedule-result")
+}
+
+fn is_agent_authored(body: &Value) -> bool {
+    use mixdog_protocol::message_class::js::truthy;
+
+    let Some(transcript) = body.pointer("/meta/transcript").and_then(Value::as_object) else {
+        return false;
+    };
+    if truthy(transcript.get("fromAgent")) || truthy(transcript.get("routineTrigger")) || truthy(transcript.get("roomRow")) {
+        return true;
+    }
+    if transcript.get("sender").and_then(Value::as_str).and_then(TranscriptSenderKind::parse).is_some() {
+        return true;
+    }
+    if transcript.get("hop").and_then(Value::as_u64).is_some_and(|hop| hop > 0) {
+        return true;
+    }
+    if transcript.get("botChain").and_then(Value::as_array).is_some_and(|chain| !chain.is_empty()) {
+        return true;
+    }
+    false
+}
+
+fn check_undo_eligibility(
+    row: &super::seams::StoredUndoRow,
+    prompt_text: Option<&str>,
+    has_earlier_turn_message: bool,
+) -> Result<(mixdog_core_api::ids::TurnId, String), UndoIneligibleReason> {
+    use mixdog_protocol::message_class::{is_room_row, is_typed, meta_source};
+    use mixdog_store::schema::record::Form;
+
+    let body = body_of(row);
+    if row.record.form != Form::Message
+        || !row.record.model
+        || row.record.role.as_ref().map(|r| r.as_str()) != Some("user")
+        || body.get("role").and_then(Value::as_str) != Some("user")
+    {
+        return Err(UndoIneligibleReason::NotUserPrompt);
+    }
+    if is_room_row(body) || meta_source(body) == Some("agent-room") {
+        return Err(UndoIneligibleReason::RoomRow);
+    }
+    if is_wake_target(body) {
+        return Err(UndoIneligibleReason::Wake);
+    }
+    if meta_source(body) == Some("steering") {
+        return Err(UndoIneligibleReason::MidTurnSteer);
+    }
+    if is_agent_authored(body) {
+        return Err(UndoIneligibleReason::AgentAuthored);
+    }
+    if is_synthetic_git_request(body, prompt_text) {
+        return Err(UndoIneligibleReason::SyntheticGitRequest);
+    }
+    if body.get("internal") == Some(&Value::Bool(true))
+        || body.get("synthetic") == Some(&Value::Bool(true))
+        || body.pointer("/meta/synthetic") == Some(&Value::Bool(true))
+    {
+        return Err(UndoIneligibleReason::Synthetic);
+    }
+    if let Some(src) = meta_source(body)
+        && src != "import"
+    {
+        return Err(UndoIneligibleReason::Synthetic);
+    }
+    let display_text = trimmed_nonempty(body.pointer("/meta/transcript/displayText").and_then(Value::as_str));
+    if !is_typed(body) && !mixdog_store::user_message_kind::is_actual_user_instruction_message(body) {
+        let valid_display_only = display_text.as_deref().is_some_and(|text| {
+            !mixdog_protocol::text_class::is_internal_transcript_display_text(text) && !mixdog_store::user_message_kind::is_protected_context_user_message(body)
+        });
+        if !valid_display_only {
+            return Err(UndoIneligibleReason::Synthetic);
+        }
+    }
+    let Some(text) = prompt_text.filter(|_| row.visible) else {
+        return Err(UndoIneligibleReason::NoLiveOccurrence);
+    };
+    let Some(turn) = row.record.turn.as_ref().map(|t| t.as_str()).filter(|t| !t.is_empty()) else {
+        return Err(UndoIneligibleReason::NotTurnStart);
+    };
+    if has_earlier_turn_message {
+        return Err(UndoIneligibleReason::NotTurnStart);
+    }
+    Ok((mixdog_core_api::ids::TurnId::from(turn.to_owned()), text.to_owned()))
+}
+
+/// Derive a suffix turn's review checkpoint id and owning thread matching `actor.rs:6274-6286`
+/// and `actor/run_end.rs:236-241`, or prove that the turn never opened a review.
+fn resolve_turn_review(owner: &ThreadId, rows: &[&super::seams::StoredUndoRow]) -> (bool, bool, UndoTurnReview) {
+    use mixdog_store::schema::record::Form;
+
+    let input =
+        rows.iter().copied().find(|row| row.record.form == Form::Message && row.record.model && row.record.role.as_ref().map(|r| r.as_str()) == Some("user"));
+    let hidden_input = input.is_some_and(|row| !row.visible);
+    let wake = input.is_some_and(|row| is_wake_turn_input(body_of(row)));
+
+    // 1. Explicit `checkpointId` on a `turndone` display row (including wake turns whose review
+    //    opened) or on the turn's message rows.
+    let turndone_checkpoint = rows.iter().rev().find_map(|row| {
+        let body = body_of(row);
+        (row.record.form == Form::Display && body.get("kind").and_then(Value::as_str) == Some("turndone"))
+            .then(|| trimmed_nonempty(body.get("checkpointId").and_then(Value::as_str)))
+            .flatten()
+    });
+    let explicit = turndone_checkpoint
+        .or_else(|| input.and_then(|row| trimmed_nonempty(body_of(row).pointer("/meta/transcript/checkpointId").and_then(Value::as_str))))
+        .or_else(|| rows.iter().find_map(|row| trimmed_nonempty(body_of(row).pointer("/meta/transcript/checkpointId").and_then(Value::as_str))));
+    if let Some(checkpoint_id) = explicit {
+        return (wake, hidden_input, UndoTurnReview::Checkpoint { checkpoint_id, owner: owner.clone() });
+    }
+
+    // 2. Wake turns skip pre-stamping, and turn end always stamps `checkpointId` onto `turndone`
+    //    whenever a review opened. A settled non-restart `turndone` row without `checkpointId`
+    //    proves no review opened.
+    let settled_non_restart_turndone = rows.iter().any(|row| {
+        let body = body_of(row);
+        row.record.form == Form::Display
+            && body.get("kind").and_then(Value::as_str) == Some("turndone")
+            && body.get("cause").and_then(Value::as_str) != Some(mixdog_protocol::message_class::RESTART_CAUSE)
+    });
+    if wake && settled_non_restart_turndone {
+        return (wake, hidden_input, UndoTurnReview::NoReview(UndoNoReviewProof::WakeSettledWithoutCheckpoint));
+    }
+
+    // 3. Shared fallback derivation (`derive_turn_checkpoint_id`): `clientSubmissionId`, else `input_iid`.
+    if let Some(input) = input {
+        let derived =
+            derive_turn_checkpoint_id(body_of(input).pointer("/meta/transcript/clientSubmissionId").and_then(Value::as_str), input.record.iid.as_str());
+        if let Some(checkpoint_id) = derived {
+            return (wake, hidden_input, UndoTurnReview::Checkpoint { checkpoint_id: checkpoint_id.to_owned(), owner: owner.clone() });
+        }
+    }
+
+    (wake, hidden_input, UndoTurnReview::NoReview(UndoNoReviewProof::NoInputOrCheckpoint))
+}
+
+fn collect_suffix_turns(suffix: &[super::seams::StoredUndoRow]) -> Vec<UndoSuffixTurn> {
+    let mut order: Vec<(String, String)> = Vec::new();
+    let mut grouped: HashMap<(String, String), Vec<&super::seams::StoredUndoRow>> = HashMap::new();
+    for row in suffix {
+        let Some(turn) = row.record.turn.as_ref().map(|t| t.as_str()).filter(|t| !t.is_empty()) else {
+            continue;
+        };
+        let key = (row.session.as_str().to_owned(), turn.to_owned());
+        if !grouped.contains_key(&key) {
+            order.push(key.clone());
+        }
+        grouped.entry(key).or_default().push(row);
+    }
+    order
+        .into_iter()
+        .filter_map(|key| {
+            let rows = grouped.remove(&key)?;
+            let first = rows.first()?;
+            let last = rows.last()?;
+            let owner = first.session.clone();
+            let (wake, hidden_input, review) = resolve_turn_review(&owner, &rows);
+            Some(UndoSuffixTurn {
+                turn_id: mixdog_core_api::ids::TurnId::from(key.1),
+                level: first.level,
+                owner,
+                first_ordinal: first.ordinal,
+                last_ordinal: last.ordinal,
+                wake,
+                hidden_input,
+                review,
+            })
+        })
+        .collect()
+}
+
+fn compute_undo_scope_token(
+    thread_id: &ThreadId,
+    stored: &super::seams::StoredUndoRead,
+    occurrence: &UndoPromptOccurrence,
+    cut_ordinal: u64,
+    cut: mixdog_store::sqlite::rewind::RewindCut,
+    suffix: &[super::seams::StoredUndoRow],
+    turns: &[UndoSuffixTurn],
+) -> UndoScopeToken {
+    use sha2::Digest;
+
+    let mut h = sha2::Sha256::new();
+    let put_u64 = |h: &mut sha2::Sha256, v: u64| h.update(v.to_le_bytes());
+    let put_bool = |h: &mut sha2::Sha256, v: bool| h.update([u8::from(v)]);
+    let put_str = |h: &mut sha2::Sha256, s: &str| {
+        h.update((s.len() as u64).to_le_bytes());
+        h.update(s.as_bytes());
+    };
+    let put_opt_u64 = |h: &mut sha2::Sha256, v: Option<u64>| match v {
+        Some(n) => {
+            h.update([1]);
+            h.update(n.to_le_bytes());
+        }
+        None => h.update([0]),
+    };
+    let put_opt_str = |h: &mut sha2::Sha256, v: Option<&str>| match v {
+        Some(s) => {
+            h.update([1]);
+            h.update((s.len() as u64).to_le_bytes());
+            h.update(s.as_bytes());
+        }
+        None => h.update([0]),
+    };
+
+    put_str(&mut h, "undo-scope:v1");
+    put_str(&mut h, thread_id.as_str());
+    put_u64(&mut h, stored.history_rev);
+    put_opt_u64(&mut h, stored.base_cut);
+    put_u64(&mut h, stored.observed_tail_ordinal);
+
+    put_u64(&mut h, stored.lineage.len() as u64);
+    for (session, end) in &stored.lineage {
+        put_str(&mut h, session.as_str());
+        put_opt_u64(&mut h, *end);
+    }
+
+    put_u64(&mut h, occurrence.level as u64);
+    put_str(&mut h, occurrence.owner.as_str());
+    put_u64(&mut h, occurrence.ordinal);
+    put_str(&mut h, occurrence.iid.as_str());
+    put_str(&mut h, occurrence.turn_id.as_str());
+    put_bool(&mut h, occurrence.archived);
+    put_str(&mut h, &occurrence.text);
+
+    put_u64(&mut h, cut_ordinal);
+    put_u64(&mut h, cut.removed);
+    put_u64(&mut h, cut.messages);
+
+    put_u64(&mut h, suffix.len() as u64);
+    for row in suffix {
+        put_u64(&mut h, row.level as u64);
+        put_str(&mut h, row.session.as_str());
+        put_u64(&mut h, row.ordinal);
+        put_str(&mut h, row.record.iid.as_str());
+        put_opt_str(&mut h, row.record.turn.as_ref().map(|t| t.as_str()));
+        put_bool(&mut h, row.record.form == mixdog_store::schema::record::Form::Display);
+        put_bool(&mut h, row.record.model);
+        put_bool(&mut h, row.visible);
+        put_bool(&mut h, row.archived);
+        put_opt_u64(&mut h, row.amend_ordinal);
+        put_u64(&mut h, row.amend_count as u64);
+    }
+
+    put_u64(&mut h, turns.len() as u64);
+    for turn in turns {
+        put_str(&mut h, turn.turn_id.as_str());
+        put_u64(&mut h, turn.level as u64);
+        put_str(&mut h, turn.owner.as_str());
+        put_u64(&mut h, turn.first_ordinal);
+        put_u64(&mut h, turn.last_ordinal);
+        put_bool(&mut h, turn.wake);
+        put_bool(&mut h, turn.hidden_input);
+        match &turn.review {
+            UndoTurnReview::Checkpoint { checkpoint_id, owner } => {
+                h.update([1]);
+                put_str(&mut h, checkpoint_id);
+                put_str(&mut h, owner.as_str());
+            }
+            UndoTurnReview::NoReview(proof) => {
+                h.update([2]);
+                let tag = match proof {
+                    UndoNoReviewProof::WakeSettledWithoutCheckpoint => 1u8,
+                    UndoNoReviewProof::NoInputOrCheckpoint => 2u8,
+                };
+                h.update([tag]);
+            }
+        }
+    }
+
+    UndoScopeToken(format!("undo-scope:v1:{:x}", h.finalize()))
+}
+
+fn classify_undo_read(thread: &ThreadId, stored: super::seams::StoredUndoRead) -> UndoRead {
+    use super::seams::StoredUndoTarget;
+
+    match &stored.target {
+        StoredUndoTarget::NotFound => UndoRead::Ineligible(UndoIneligibleReason::NotFound),
+        StoredUndoTarget::PendingQueue { .. } => UndoRead::Ineligible(UndoIneligibleReason::PendingQueue),
+        StoredUndoTarget::Found { row, prompt_text, has_earlier_turn_message, cut, suffix } => {
+            let (turn_id, text) = match check_undo_eligibility(row, prompt_text.as_deref(), *has_earlier_turn_message) {
+                Ok(ok) => ok,
+                Err(reason) => return UndoRead::Ineligible(reason),
+            };
+            let occurrence = UndoPromptOccurrence {
+                level: row.level,
+                owner: row.session.clone(),
+                ordinal: row.ordinal,
+                iid: mixdog_core_api::ids::ItemId::from(row.record.iid.as_str().to_owned()),
+                turn_id,
+                text,
+                position: reads::record_position(row.record.iid.as_str()),
+                archived: row.archived,
+            };
+            let cut_ordinal = occurrence.ordinal;
+            let turns = collect_suffix_turns(suffix);
+            let token = compute_undo_scope_token(thread, &stored, &occurrence, cut_ordinal, *cut, suffix, &turns);
+            UndoRead::Eligible(UndoScope {
+                thread_id: thread.clone(),
+                history_rev: stored.history_rev,
+                observed_tail_ordinal: stored.observed_tail_ordinal,
+                occurrence,
+                cut_ordinal,
+                cut: *cut,
+                turns,
+                token,
+            })
+        }
+    }
+}
+
+/// Read the undo scope for `(thread, position)` using `deps`, waiting out any rewrite hold first.
+/// Exposed for `SessionActor` / `SessionHandle` callers without editing actor or handle files.
+pub(crate) async fn read_undo_scope(
+    deps: &Arc<SessionDeps>,
+    thread: &ThreadId,
+    position: &str,
+    cancel: &mixdog_rt::CancellationToken,
+) -> Result<UndoRead, CoreError> {
+    deps.store.unheld(thread).await;
+    read_undo_scope_on(&deps.store, deps.lanes, thread, position, cancel).await
+}
+
+/// Read the undo scope for `(thread, position)` directly against a [`super::seams::ThreadStore`].
+pub(crate) async fn read_undo_scope_on(
+    store: &Arc<dyn super::seams::ThreadStore>,
+    lanes: super::SessionLanes,
+    thread: &ThreadId,
+    position: &str,
+    cancel: &mixdog_rt::CancellationToken,
+) -> Result<UndoRead, CoreError> {
+    let (store, thread_id, shown) = (store.clone(), thread.clone(), position.to_owned());
+    let stored = mixdog_core_base::support::on_lane_wait(lanes.io, cancel, move |lane| store.undo_history(lane, &thread_id, &shown)).await??;
+    Ok(classify_undo_read(thread, stored))
+}
+
 impl SessionHandle {
     /// The prompt a client's id names in the stored history, with the id the transcript ends with after a rewind to
     /// it; `None` when no live prompt is named.

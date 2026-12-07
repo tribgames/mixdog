@@ -20,9 +20,8 @@ partial: true
   destructive-action confirmations; quote needed error text exactly.
 
 Layout (GitHub-flavored Markdown, `$$…$$` for display math): the content picks
-the format at every depth; depth sets only how much is said. There is no fixed
-template: a reply's shape follows what it says, so consecutive replies look
-different when their content differs.
+the format at every depth; depth sets only how much is said. Consecutive
+replies look different when their content differs.
 
 - An explanation, a single answer, or a cause and its effect is short prose.
 - Items that share two or more attributes (status of several tasks, options

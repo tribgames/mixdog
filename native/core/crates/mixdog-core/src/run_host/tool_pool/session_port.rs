@@ -269,10 +269,10 @@ pub(super) async fn directory_call(directory: &SessionDirectory, thread: &Thread
 /// The Settings switch of AI session titles (`rt.config?.aiSessionTitles !== false`).
 pub trait AiTitleSetting: Send + Sync {
     fn enabled(&self) -> bool;
-    /// Legacy Auto effort feature switch (`modules.autoEffort.enabled !== false`) for converting
-    /// pre-update session headers that lack explicit `effortAuto`.
+    /// Legacy Auto effort feature switch (`modules.autoEffort.enabled == true`) for converting
+    /// pre-update session headers that carry legacy `autoEffort`.
     fn legacy_auto_effort(&self) -> bool {
-        true
+        false
     }
 }
 

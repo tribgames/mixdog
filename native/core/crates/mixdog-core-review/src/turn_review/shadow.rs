@@ -54,15 +54,15 @@ type R<T> = Result<T, String>;
 const COMMAND_MAX_BYTES: u64 = 8 * 1024 * 1024;
 const PATCH_OUTPUT_SLACK_BYTES: u64 = 64 * 1024;
 const PATCH_BATCH_FILES: usize = 32;
-pub(super) const MAX_UNTRACKED_FILE_BYTES: usize = 2 * 1024 * 1024;
+pub(super) const MAX_UNTRACKED_FILE_BYTES: usize = 10 * 1024 * 1024;
 const MAX_TOOL_BASELINE_BYTES: usize = PATCH_EDIT_MAX_BYTES;
 const SHADOW_GC_PRUNE: &str = "7.days.ago";
 const SHADOW_GC_DELAY: std::time::Duration = std::time::Duration::from_secs(60);
 const REMOVED_CODE: &str = "TURN_WORKTREE_SNAPSHOT_REMOVED";
 
-/// `pathKey` of this module: forward slashes, folded on Windows.
+/// `pathKey` of this module: forward slashes and folded on Windows; verbatim on Unix.
 pub(super) fn shadow_key(value: &str) -> String {
-    let text = clean(value).replace('\\', "/");
+    let text = super::patch::normalize_sep(clean(value));
     if cfg!(windows) { text.to_lowercase() } else { text }
 }
 
@@ -97,14 +97,33 @@ pub(super) fn safe_relative_path(root: &str, value: &str) -> R<String> {
     }
     let full = nodepath::resolve_host(&[root, requested]);
     let rel = nodepath::relative_host(root, &full);
-    if rel.is_empty() || rel == "." || nodepath::is_absolute_host(&rel) || nodepath::split_segments(&rel).contains(&"..") {
+    let norm = super::patch::normalize_sep(&rel);
+    if norm.is_empty() || norm == "." || nodepath::is_absolute_host(&rel) || norm.split('/').any(|s| s == "..") {
         return Err("turn review file path is outside the worktree".into());
     }
-    Ok(rel.replace('\\', "/"))
+    Ok(norm)
+}
+
+/// Parse a NUL-separated Git path listing without trimming or lossy UTF-8 decoding.
+/// Valid UTF-8 paths are returned verbatim; non-UTF-8 byte slices are returned separately so
+/// recovery reports them honestly as not covered instead of silently skipping or corrupting names.
+pub(super) fn nul_list_strict(bytes: &[u8]) -> (Vec<String>, Vec<Vec<u8>>) {
+    let mut utf8 = Vec::new();
+    let mut non_utf8 = Vec::new();
+    for raw in bytes.split(|b| *b == 0) {
+        if raw.is_empty() {
+            continue;
+        }
+        match std::str::from_utf8(raw) {
+            Ok(s) => utf8.push(s.to_owned()),
+            Err(_) => non_utf8.push(raw.to_vec()),
+        }
+    }
+    (utf8, non_utf8)
 }
 
 pub(super) fn nul_list(bytes: &[u8]) -> Vec<String> {
-    String::from_utf8_lossy(bytes).split('\0').map(|v| v.trim().to_owned()).filter(|v| !v.is_empty()).collect()
+    nul_list_strict(bytes).0
 }
 
 fn literal_pathspec(path: &str) -> String {
@@ -153,6 +172,9 @@ struct RootState {
     change_stamp: u64,
     capture_seq: u64,
     last_capture: Option<Capture>,
+    last_excluded: std::collections::HashMap<String, super::ports::ExcludedPathEntry>,
+    last_non_utf8: Vec<Vec<u8>>,
+    last_stat_dirty_tracked: Vec<String>,
     forgotten: bool,
 }
 
@@ -367,7 +389,13 @@ impl ShadowRepos {
     /// `repositoryRoot(worktree)`.
     pub(super) async fn repository_root(&self, worktree: &str) -> Option<String> {
         let cwd = nodepath::resolve_host(&[if clean(worktree).is_empty() { "." } else { clean(worktree) }]);
-        let out = self.shared.git.run(&cwd, &["rev-parse".to_owned(), "--show-toplevel".to_owned()], Vec::new()).await.ok()?;
+        let opts = GitOptions { extra_env: vec![("GIT_OPTIONAL_LOCKS".to_owned(), "0".to_owned())], ..GitOptions::default() };
+        let out = self
+            .shared
+            .git
+            .run_with(&cwd, &["--no-optional-locks".to_owned(), "rev-parse".to_owned(), "--show-toplevel".to_owned()], Vec::new(), &opts)
+            .await
+            .ok()?;
         if out.code != 0 {
             return None;
         }
@@ -488,6 +516,435 @@ impl ShadowRepos {
         }
         (removed, kept)
     }
+
+    /// Inspect `baseline_tree` of `worktree`'s shadow repository for `candidates` (`(rel_path, exists_on_disk)`).
+    /// Compare `baseline_tree` and `current_tree` in `worktree`'s shadow repository via
+    /// `diff-tree -r --no-renames -z`, preserving exact untrimmed native paths. Strictly read-only.
+    pub(super) async fn diff_trees_raw(&self, worktree: &str, baseline_tree: &str, current_tree: &str) -> Option<Vec<super::ports::ShadowDiffEntry>> {
+        if clean(baseline_tree).is_empty() || clean(current_tree).is_empty() || baseline_tree == current_tree {
+            return Some(Vec::new());
+        }
+        let root_path = self.repository_root(worktree).await?;
+        let root = self.state_for_root(&root_path);
+        let _guard = root.lock().await;
+        if root.st().forgotten || !root.exists(&root.git_dir.join("config")).await {
+            return None;
+        }
+        let opts = GitOptions { extra_env: vec![("GIT_OPTIONAL_LOCKS".to_owned(), "0".to_owned())], ..GitOptions::default() };
+        let mut args = vec!["--no-optional-locks".to_owned()];
+        args.extend(root.shadow_args(&["diff-tree", "-r", "--no-renames", "-z", baseline_tree, current_tree], None).ok()?);
+        let out = root.run_args(args, Vec::new(), &opts, true).await.ok()?;
+        if out.code != 0 {
+            return None;
+        }
+        let mut fields = out.stdout.split(|b| *b == 0);
+        let mut entries = Vec::new();
+        while let Some(meta) = fields.next() {
+            if meta.is_empty() {
+                continue;
+            }
+            let Some(path_bytes) = fields.next() else {
+                break;
+            };
+            if path_bytes.is_empty() {
+                continue;
+            }
+            let meta_str = String::from_utf8_lossy(meta);
+            let meta_str = meta_str.strip_prefix(':').unwrap_or(&meta_str);
+            let parts: Vec<&str> = meta_str.split_whitespace().collect();
+            if parts.len() < 5 {
+                continue;
+            }
+            let norm_mode = |m: &str| (m != "000000").then(|| m.to_owned());
+            let norm_oid = |o: &str| (!o.chars().all(|c| c == '0')).then(|| o.to_owned());
+            let rel_path = std::str::from_utf8(path_bytes).ok().map(str::to_owned);
+            entries.push(super::ports::ShadowDiffEntry {
+                raw_path: path_bytes.to_vec(),
+                rel_path,
+                status: parts[4].chars().next().map(|c| c.to_string()).unwrap_or_else(|| "M".to_owned()),
+                old_mode: norm_mode(parts[0]),
+                new_mode: norm_mode(parts[1]),
+                old_oid: norm_oid(parts[2]),
+                new_oid: norm_oid(parts[3]),
+            });
+        }
+        Some(entries)
+    }
+
+    /// Read a blob from `tree` in `worktree`'s shadow repository with checkout filters applied
+    /// (`cat-file --filters <tree>:<rel_path>`). Strictly read-only, optional locks off.
+    pub(super) async fn read_shadow_blob_filtered(&self, worktree: &str, tree: &str, rel_path: &str, max_bytes: u64) -> Option<Vec<u8>> {
+        if clean(tree).is_empty() || rel_path.is_empty() {
+            return None;
+        }
+        let root_path = self.repository_root(worktree).await?;
+        let root = self.state_for_root(&root_path);
+        let _guard = root.lock().await;
+        if root.st().forgotten || !root.exists(&root.git_dir.join("config")).await {
+            return None;
+        }
+        let opts = GitOptions {
+            max_bytes: Some(max_bytes.saturating_add(1)),
+            extra_env: vec![("GIT_OPTIONAL_LOCKS".to_owned(), "0".to_owned())],
+            ..GitOptions::default()
+        };
+        let spec = format!("{tree}:{rel_path}");
+        let mut args = vec!["--no-optional-locks".to_owned()];
+        args.extend(root.shadow_args(&["cat-file", "--filters", &spec], None).ok()?);
+        let out = root.run_args(args, Vec::new(), &opts, true).await.ok()?;
+        if out.code != 0 || out.stdout.len() as u64 > max_bytes {
+            return None;
+        }
+        Some(out.stdout)
+    }
+
+    /// Read raw blob bytes from `tree` in `worktree`'s shadow repository without checkout/smudge
+    /// filters (`cat-file blob <tree>:<rel_path>`). Strictly read-only, optional locks off.
+    pub(super) async fn read_shadow_blob_raw(&self, worktree: &str, tree: &str, rel_path: &str, max_bytes: u64) -> Option<Vec<u8>> {
+        if clean(tree).is_empty() || rel_path.is_empty() {
+            return None;
+        }
+        let root_path = self.repository_root(worktree).await?;
+        let root = self.state_for_root(&root_path);
+        let _guard = root.lock().await;
+        if root.st().forgotten || !root.exists(&root.git_dir.join("config")).await {
+            return None;
+        }
+        let opts = GitOptions {
+            max_bytes: Some(max_bytes.saturating_add(1)),
+            extra_env: vec![("GIT_OPTIONAL_LOCKS".to_owned(), "0".to_owned())],
+            ..GitOptions::default()
+        };
+        let spec = format!("{tree}:{rel_path}");
+        let mut args = vec!["--no-optional-locks".to_owned()];
+        args.extend(root.shadow_args(&["cat-file", "blob", &spec], None).ok()?);
+        let out = root.run_args(args, Vec::new(), &opts, true).await.ok()?;
+        if out.code != 0 || out.stdout.len() as u64 > max_bytes {
+            return None;
+        }
+        Some(out.stdout)
+    }
+
+    /// List dirty tracked and untracked non-ignored paths in `worktree` at turn start, strictly
+    /// read-only against the user's repository (`--no-optional-locks`, `GIT_OPTIONAL_LOCKS=0`).
+    pub(super) async fn dirty_and_untracked_paths(&self, worktree: &str) -> Option<super::ports::StartDirtyScan> {
+        let root_path = self.repository_root(worktree).await?;
+        let root = self.state_for_root(&root_path);
+        let opts = GitOptions { extra_env: vec![("GIT_OPTIONAL_LOCKS".to_owned(), "0".to_owned())], ..GitOptions::default() };
+        let status_args: Vec<String> =
+            ["--no-optional-locks", "-c", "core.quotepath=false", "status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames"]
+                .into_iter()
+                .map(str::to_owned)
+                .collect();
+        let tracked_args: Vec<String> =
+            ["--no-optional-locks", "-c", "core.quotepath=false", "ls-files", "--cached", "-z"].into_iter().map(str::to_owned).collect();
+        let (status_out, tracked_out) =
+            tokio::join!(root.run_args(status_args, Vec::new(), &opts, true), root.run_args(tracked_args, Vec::new(), &opts, true),);
+        let status_out = status_out.ok()?;
+        if status_out.code != 0 {
+            return None;
+        }
+        let mut dirty_or_untracked = Vec::new();
+        let mut seen = HashSet::new();
+        let mut iter = status_out.stdout.split(|b| *b == 0);
+        while let Some(entry) = iter.next() {
+            if entry.len() <= 3 {
+                continue;
+            }
+            let x = entry[0];
+            let y = entry[1];
+            let is_rename = matches!(x, b'R' | b'C') || matches!(y, b'R' | b'C');
+            let orig_path = if is_rename { iter.next() } else { None };
+            let _ = orig_path;
+            // Ignored or deleted on disk (`D`) has nothing to copy from the working tree.
+            if (x == b'!' && y == b'!') || y == b'D' || (x == b'D' && y == b' ') {
+                continue;
+            }
+            let raw_path = &entry[3..];
+            if raw_path.is_empty() || raw_path.ends_with(b"/") {
+                continue;
+            }
+            if seen.insert(raw_path.to_vec()) {
+                let utf8 = std::str::from_utf8(raw_path).ok().map(str::to_owned);
+                dirty_or_untracked.push((raw_path.to_vec(), utf8));
+            }
+        }
+        let tracked_keys = match tracked_out {
+            Ok(out) if out.code == 0 => nul_list(&out.stdout).into_iter().map(|p| shadow_key(&p)).collect(),
+            _ => root.source_tracked(),
+        };
+        Some(super::ports::StartDirtyScan { dirty_or_untracked, tracked_keys })
+    }
+
+    /// Evaluate whether `paths` were ignored by all `.gitignore` files (root and nested
+    /// `sub/.gitignore`) present in `tree`, plus the source repository's `info/exclude`, using a
+    /// temporary scratch workspace under `tmp_base`. Strictly read-only on the user's `.git`.
+    /// Returns `None` on failure (fail-closed).
+    pub(super) async fn check_paths_ignored_in_tree(
+        &self,
+        worktree: &str,
+        tree: &str,
+        tmp_base: &Path,
+        paths: &[String],
+        _max_file_bytes: u64,
+        _max_out_bytes: u64,
+    ) -> Option<HashSet<String>> {
+        if paths.is_empty() {
+            return Some(HashSet::new());
+        }
+        if clean(tree).is_empty() {
+            return None;
+        }
+        let root_path = self.repository_root(worktree).await?;
+        let root = self.state_for_root(&root_path);
+        let _guard = root.lock().await;
+        if root.st().forgotten || !root.exists(&root.git_dir.join("config")).await {
+            return None;
+        }
+
+        // List every `.gitignore` blob (root or nested) in `tree`.
+        let opts = GitOptions { extra_env: vec![("GIT_OPTIONAL_LOCKS".to_owned(), "0".to_owned())], ..GitOptions::default() };
+        let mut ls_args = vec!["--no-optional-locks".to_owned()];
+        ls_args.extend(root.shadow_args(&["ls-tree", "-r", "-z", tree], None).ok()?);
+        let ls_out = root.run_args(ls_args, Vec::new(), &opts, true).await.ok()?;
+        if ls_out.code != 0 {
+            return None;
+        }
+        let mut gitignore_entries: Vec<(String, String)> = Vec::new();
+        for entry in ls_out.stdout.split(|b| *b == 0) {
+            let Some(tab) = entry.iter().position(|b| *b == b'\t') else {
+                continue;
+            };
+            let Ok(rel) = std::str::from_utf8(&entry[tab + 1..]) else {
+                continue;
+            };
+            if rel != ".gitignore" && !rel.ends_with("/.gitignore") {
+                continue;
+            }
+            let header = std::str::from_utf8(&entry[..tab]).unwrap_or("");
+            let mut parts = header.split_whitespace();
+            let _mode = parts.next();
+            let kind = parts.next();
+            let oid = parts.next();
+            if kind == Some("blob")
+                && let Some(oid) = oid
+            {
+                gitignore_entries.push((rel.to_owned(), oid.to_owned()));
+            }
+        }
+
+        let seq = self.shared.temp_seq.fetch_add(1, Ordering::SeqCst) + 1;
+        let scratch = tmp_base.join(format!("check-ignore-{}-{seq}", std::process::id()));
+        let scratch_git = scratch.join(".git");
+        let scratch_wt = scratch.join("wt");
+        let exclude_src = root.source_git_paths().await.ok().and_then(|p| p.exclude);
+
+        // Read every `.gitignore` blob from the shadow object store (no arbitrary size cap).
+        let mut gitignore_files: Vec<(String, Vec<u8>)> = Vec::with_capacity(gitignore_entries.len());
+        for (rel, oid) in gitignore_entries {
+            let mut cat_args = vec!["--no-optional-locks".to_owned()];
+            cat_args.extend(root.shadow_args(&["cat-file", "blob", &oid], None).ok()?);
+            let out = root.run_args(cat_args, Vec::new(), &opts, true).await.ok()?;
+            if out.code != 0 {
+                return None;
+            }
+            gitignore_files.push((rel, out.stdout));
+        }
+
+        // Materialize minimal `.git` + `.gitignore` tree in scratch dir.
+        let scratch_create = scratch.clone();
+        let scratch_git_create = scratch_git.clone();
+        let scratch_wt_create = scratch_wt.clone();
+        let exclude_src_move = exclude_src.clone();
+        let prep_ok: Arc<AtomicBool> = Arc::new(AtomicBool::new(false));
+        let prep_flag = Arc::clone(&prep_ok);
+        let _ = self
+            .shared
+            .disk
+            .blocking(
+                None,
+                Box::new(move |_| {
+                    let res = (|| -> std::io::Result<()> {
+                        std::fs::create_dir_all(scratch_git_create.join("info"))?;
+                        std::fs::create_dir_all(scratch_git_create.join("objects"))?;
+                        std::fs::create_dir_all(scratch_git_create.join("refs"))?;
+                        std::fs::write(scratch_git_create.join("HEAD"), b"ref: refs/heads/main\n")?;
+                        std::fs::write(
+                            scratch_git_create.join("config"),
+                            b"[core]\n\trepositoryformatversion = 0\n\tfilemode = false\n\tbare = false\n\tlongpaths = true\n",
+                        )?;
+                        if let Some(ref src) = exclude_src_move
+                            && let Ok(bytes) = std::fs::read(src)
+                        {
+                            let _ = std::fs::write(scratch_git_create.join("info").join("exclude"), bytes);
+                        }
+                        std::fs::create_dir_all(&scratch_wt_create)?;
+                        for (rel, bytes) in gitignore_files {
+                            if super::recovery_fs::validate_native_rel_path(&rel).is_err() {
+                                continue;
+                            }
+                            let dst = scratch_wt_create.join(&rel);
+                            if let Some(parent) = dst.parent() {
+                                std::fs::create_dir_all(parent)?;
+                            }
+                            std::fs::write(&dst, bytes)?;
+                        }
+                        Ok(())
+                    })();
+                    if res.is_ok() {
+                        prep_flag.store(true, Ordering::SeqCst);
+                    } else {
+                        let _ = std::fs::remove_dir_all(&scratch_create);
+                    }
+                }),
+            )
+            .await;
+
+        if !prep_ok.load(Ordering::SeqCst) {
+            return None;
+        }
+
+        let mut input = Vec::new();
+        for p in paths {
+            input.extend_from_slice(p.as_bytes());
+            input.push(0);
+        }
+        let args = vec![
+            "--no-optional-locks".to_owned(),
+            "--git-dir".to_owned(),
+            scratch_git.to_string_lossy().into_owned(),
+            "--work-tree".to_owned(),
+            scratch_wt.to_string_lossy().into_owned(),
+            "check-ignore".to_owned(),
+            "--no-index".to_owned(),
+            "-z".to_owned(),
+            "--stdin".to_owned(),
+        ];
+        let run_res = self.shared.git.run_with(&scratch_wt.to_string_lossy(), &args, input, &opts).await;
+
+        let scratch_rm = scratch.clone();
+        let _ = self
+            .shared
+            .disk
+            .blocking(
+                None,
+                Box::new(move |_| {
+                    let _ = std::fs::remove_dir_all(&scratch_rm);
+                }),
+            )
+            .await;
+
+        let out = run_res.ok()?;
+        if out.code != 0 && out.code != 1 {
+            return None;
+        }
+        let matched = out
+            .stdout
+            .split(|b| *b == 0)
+            .filter(|s| !s.is_empty())
+            .filter_map(|s| std::str::from_utf8(s).ok())
+            .map(|p| if cfg!(windows) { p.to_lowercase() } else { p.to_owned() })
+            .collect();
+        Some(matched)
+    }
+
+    /// Detect tracked paths whose on-disk bytes may have changed only in line endings (LF ↔ CRLF)
+    /// when `core.autocrlf`/`core.eol` or `.gitattributes` caused `diff_trees_raw` to see equal
+    /// normalized Git blobs. Compares the shadow index's cached `(size, mtime)` against live
+    /// `lstat` so untouched files are skipped without reading their contents.
+    pub(super) async fn raw_eol_changed_tracked_paths(&self, worktree: &str) -> Vec<String> {
+        let Some(root_path) = self.repository_root(worktree).await else {
+            return Vec::new();
+        };
+        let root = self.state_for_root(&root_path);
+        let _guard = root.lock().await;
+        if root.st().forgotten || !root.exists(&root.git_dir.join("config")).await {
+            return Vec::new();
+        }
+        let has_eol_cfg = !root.st().line_ending_args.is_empty() || root.exists(&Path::new(&root.root).join(".gitattributes")).await;
+        if !has_eol_cfg {
+            return Vec::new();
+        }
+
+        let opts = GitOptions { extra_env: vec![("GIT_OPTIONAL_LOCKS".to_owned(), "0".to_owned())], ..GitOptions::default() };
+        let args: Vec<String> = ["--no-optional-locks", "-c", "core.quotepath=false", "ls-files", "--debug"].into_iter().map(str::to_owned).collect();
+        let Ok(out) = root.run_args(args, Vec::new(), &opts, true).await else {
+            return Vec::new();
+        };
+        if out.code != 0 {
+            return Vec::new();
+        }
+
+        // Parse `<path>\n  ctime: ...\n  mtime: <sec>:<nsec>\n  ...  size: <bytes>\n` blocks.
+        let mut entries: Vec<(String, u64, Option<(i64, u32)>)> = Vec::new();
+        let text = String::from_utf8_lossy(&out.stdout);
+        let mut cur_path: Option<String> = None;
+        let mut cur_size: Option<u64> = None;
+        let mut cur_mtime: Option<(i64, u32)> = None;
+        for line in text.lines() {
+            if !line.starts_with(' ') && !line.starts_with('\t') {
+                if let (Some(p), Some(sz)) = (cur_path.take(), cur_size.take()) {
+                    entries.push((p, sz, cur_mtime.take()));
+                }
+                let p = line.trim_end_matches('\r');
+                cur_path = (!p.is_empty()).then(|| p.to_owned());
+                cur_size = None;
+                cur_mtime = None;
+            } else {
+                let trimmed = line.trim();
+                if let Some(rest) = trimmed.strip_prefix("size:") {
+                    cur_size = rest.trim().parse::<u64>().ok();
+                } else if let Some(rest) = trimmed.strip_prefix("mtime:") {
+                    let mut parts = rest.trim().split(':');
+                    if let Some(sec) = parts.next().and_then(|s| s.parse::<i64>().ok()) {
+                        let nsec = parts.next().and_then(|s| s.parse::<u32>().ok()).unwrap_or(0);
+                        cur_mtime = Some((sec, nsec));
+                    }
+                }
+            }
+        }
+        if let (Some(p), Some(sz)) = (cur_path, cur_size) {
+            entries.push((p, sz, cur_mtime));
+        }
+        if entries.is_empty() {
+            return Vec::new();
+        }
+
+        let root_dir = PathBuf::from(&root.root);
+        let found: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let found_out = Arc::clone(&found);
+        let _ = self
+            .shared
+            .disk
+            .blocking_read(Box::new(move |_| {
+                let mut changed = Vec::new();
+                for (rel, idx_size, idx_mtime) in entries {
+                    mixdog_rt::job_progress();
+                    let full = root_dir.join(&rel);
+                    let Ok(meta) = std::fs::symlink_metadata(&full) else {
+                        continue;
+                    };
+                    if !meta.file_type().is_file() {
+                        continue;
+                    }
+                    let disk_size = meta.len();
+                    let disk_mtime =
+                        meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| (d.as_secs() as i64, d.subsec_nanos()));
+                    let size_changed = disk_size != idx_size;
+                    let mtime_changed = matches!(
+                        (idx_mtime, disk_mtime),
+                        (Some((isec, insec)), Some((dsec, dnsec))) if isec > 0 && (isec != dsec || (insec > 0 && insec != dnsec))
+                    );
+                    if size_changed || mtime_changed {
+                        changed.push(rel);
+                    }
+                }
+                *found_out.lock().unwrap_or_else(|e| e.into_inner()) = changed;
+            }))
+            .await;
+        let out = found.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        out
+    }
 }
 
 /// Indexes of the roots a path lies under or contains.
@@ -600,11 +1057,27 @@ impl Root {
     }
 
     pub(super) async fn plain_run(&self, args: &[&str], input: Vec<u8>, allow_failure: bool) -> R<GitRun> {
-        self.run_args(args.iter().map(|a| (*a).to_owned()).collect(), input, &GitOptions::default(), allow_failure).await
+        let mut full = Vec::with_capacity(args.len() + 1);
+        full.push("--no-optional-locks".to_owned());
+        full.extend(args.iter().map(|a| (*a).to_owned()));
+        let opts = GitOptions { extra_env: vec![("GIT_OPTIONAL_LOCKS".to_owned(), "0".to_owned())], ..GitOptions::default() };
+        self.run_args(full, input, &opts, allow_failure).await
     }
 
     pub(super) fn source_tracked(&self) -> HashSet<String> {
         self.st().source_tracked.clone()
+    }
+
+    pub(super) fn last_excluded(&self) -> std::collections::HashMap<String, super::ports::ExcludedPathEntry> {
+        self.st().last_excluded.clone()
+    }
+
+    pub(super) fn last_non_utf8(&self) -> Vec<Vec<u8>> {
+        self.st().last_non_utf8.clone()
+    }
+
+    pub(super) fn last_stat_dirty_tracked(&self) -> Vec<String> {
+        self.st().last_stat_dirty_tracked.clone()
     }
 
     /// `assertStateLive`.
@@ -643,7 +1116,10 @@ impl Root {
     }
 
     async fn plain_git(&self, args: &[&str], allow_failure: bool) -> R<GitRun> {
-        self.run_args(args.iter().map(|a| (*a).to_owned()).collect(), Vec::new(), &GitOptions::default(), allow_failure).await
+        if args.first().copied() == Some("init") {
+            return self.run_args(args.iter().map(|a| (*a).to_owned()).collect(), Vec::new(), &GitOptions::default(), allow_failure).await;
+        }
+        self.plain_run(args, Vec::new(), allow_failure).await
     }
 
     async fn exists(&self, path: &Path) -> bool {
@@ -822,6 +1298,23 @@ impl Root {
         exclude?;
         self.st().line_ending_args = line_ending;
         self.refresh_source_tracked(true).await?;
+        // Scratch indexes of a process that ended midway; none of this one's exists before the first use.
+        let dir = self.git_dir.clone();
+        let _ = self
+            .disk()
+            .blocking(
+                None,
+                Box::new(move |_| {
+                    for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+                        let name = entry.file_name();
+                        let name = name.to_string_lossy();
+                        if name.starts_with("index.capture-") || name.starts_with("index.baseline-") {
+                            let _ = std::fs::remove_file(entry.path());
+                        }
+                    }
+                }),
+            )
+            .await;
         self.reset_shadow_index().await?;
         self.st().initialized = true;
         Ok(())
@@ -850,21 +1343,31 @@ impl Root {
             self.disk().rename(&temporary, &target).await.map_err(|e| e.to_string())?;
             return Ok(());
         }
+        // No index file is an empty index.
         let _ = self.disk().remove(&target).await;
-        self.shadow(&["read-tree", "--empty"], Vec::new()).await?;
         Ok(())
     }
 
-    /// `changedWorktreePaths`: the paths a capture must add, and the large untracked ones it leaves out.
-    async fn changed_worktree_paths(&self) -> R<(Vec<String>, Vec<String>)> {
+    /// `changedWorktreePaths`: the paths a capture must add, the tracked paths `diff-files` saw
+    /// as stat-dirty (before `git add` refreshes the shadow index), the large untracked ones it
+    /// leaves out (with their `lstat` stamp so untouched pre-existing large files are skipped at
+    /// seal), and any non-UTF-8 paths encountered (reported honestly as not covered).
+    async fn changed_worktree_paths(&self) -> R<(Vec<String>, Vec<String>, Vec<(String, Option<(u64, f64, f64)>)>, Vec<Vec<u8>>)> {
         self.refresh_source_tracked(false).await?;
         let (tracked, untracked) = tokio::join!(
             self.shadow(&["diff-files", "--name-only", "-z", "--", "."], Vec::new()),
             self.shadow(&["ls-files", "--others", "--exclude-standard", "-z", "--", "."], Vec::new())
         );
-        let (tracked, untracked) = (nul_list(&tracked?.stdout), nul_list(&untracked?.stdout));
+        let (tracked, mut non_utf8) = nul_list_strict(&tracked?.stdout);
+        let (untracked, non_utf8_u) = nul_list_strict(&untracked?.stdout);
+        for raw in non_utf8_u {
+            if !non_utf8.contains(&raw) {
+                non_utf8.push(raw);
+            }
+        }
         let source_tracked = self.st().source_tracked.clone();
         let source_tracked_paths: Vec<String> = tracked.iter().filter(|v| source_tracked.contains(&shadow_key(v))).cloned().collect();
+        let stat_dirty_tracked = source_tracked_paths.clone();
         let shadow_tracked: HashSet<String> = tracked.iter().map(|v| shadow_key(v)).collect();
         let mut changed_untracked: Vec<String> = Vec::new();
         let mut seen = HashSet::new();
@@ -880,7 +1383,9 @@ impl Root {
             let stats = futures::future::join_all(fulls.iter().map(|full| self.disk().lstat(full))).await;
             for (rel, stat) in chunk.iter().zip(stats) {
                 match stat {
-                    Ok(Some(stat)) if stat.is_file && stat.size as usize > MAX_UNTRACKED_FILE_BYTES => excluded.push(rel.clone()),
+                    Ok(Some(stat)) if stat.is_file && stat.size as usize > MAX_UNTRACKED_FILE_BYTES => {
+                        excluded.push((rel.clone(), Some((stat.size, stat.mtime_ms, stat.change_ms))));
+                    }
                     Ok(Some(_)) => allowed.push(rel.clone()),
                     // A previously indexed untracked path was deleted: include the deletion.
                     _ => {
@@ -898,7 +1403,65 @@ impl Root {
                 paths.push(p);
             }
         }
-        Ok((paths, excluded))
+        Ok((paths, stat_dirty_tracked, excluded, non_utf8))
+    }
+
+    /// A shadow command over `index` in place of the repository's own index file.
+    async fn shadow_at(&self, index: &Path, args: &[&str], input: Vec<u8>, allow_failure: bool) -> R<GitRun> {
+        let options = GitOptions { index_file: Some(index.to_path_buf()), ..GitOptions::default() };
+        self.run_args(self.shadow_args(args, None)?, input, &options, allow_failure).await
+    }
+
+    /// The paths `index` holds, keyed; `None` when it cannot be listed.
+    async fn index_keys(&self, index: &Path) -> Option<HashSet<String>> {
+        let out = self.shadow_at(index, &["ls-files", "--cached", "-z"], Vec::new(), false).await.ok()?;
+        Some(nul_list_strict(&out.stdout).0.iter().map(|p| shadow_key(p)).collect())
+    }
+
+    /// Adds `paths` to `index`, past any file Git cannot read, and records as `Excluded`
+    /// exactly the paths the index then lacks. A path gone from both the disk and the index since
+    /// it was listed stops the whole add: the rest is added without it. The number of Git
+    /// processes is fixed whatever fails, the whole command included.
+    async fn add_paths(&self, index: &Path, paths: &[String], excluded_map: &mut std::collections::HashMap<String, super::ports::ExcludedPathEntry>) {
+        // Literal: a file name is never pathspec magic.
+        const ADD: [&str; 8] =
+            ["--literal-pathspecs", "add", "--ignore-errors", "--force", "--all", "--sparse", "--pathspec-from-file=-", "--pathspec-file-nul"];
+        if paths.is_empty() {
+            return;
+        }
+        let Err(err) = self.shadow_at(index, &ADD, format!("{}\0", paths.join("\0")).into_bytes(), false).await else { return };
+        // `Err`: a path that cannot be inspected is not known to be gone.
+        let mut on_disk = Vec::with_capacity(paths.len());
+        for chunk in paths.chunks(16) {
+            let fulls: Vec<PathBuf> = chunk.iter().map(|rel| PathBuf::from(nodepath::resolve_host(&[&self.root, rel]))).collect();
+            on_disk.extend(futures::future::join_all(fulls.iter().map(|full| self.disk().lstat(full))).await);
+        }
+        let mut indexed = self.index_keys(index).await;
+        if let Some(have) = &indexed {
+            let matching: Vec<&str> =
+                paths.iter().zip(&on_disk).filter(|(p, stat)| !matches!(stat, Ok(None)) || have.contains(&shadow_key(p))).map(|(p, _)| p.as_str()).collect();
+            if !matching.is_empty() && matching.len() < paths.len() {
+                let _ = self.shadow_at(index, &ADD, format!("{}\0", matching.join("\0")).into_bytes(), true).await;
+                indexed = self.index_keys(index).await;
+            }
+        }
+        let stale = self.shadow_at(index, &["diff-files", "--name-only", "-z", "--", "."], Vec::new(), false).await.ok();
+        let stale: Option<HashSet<String>> = stale.map(|out| nul_list_strict(&out.stdout).0.iter().map(|p| shadow_key(p)).collect());
+        for (p, stat) in paths.iter().zip(on_disk) {
+            let key = shadow_key(p);
+            // An index that cannot be asked holds nothing that is known to be current.
+            let lacking = match (&indexed, &stale) {
+                (Some(indexed), Some(stale)) => stale.contains(&key) || (!matches!(stat, Ok(None)) && !indexed.contains(&key)),
+                _ => true,
+            };
+            if lacking {
+                let stamp = stat.ok().flatten().map(|s| (s.size, s.mtime_ms, s.change_ms));
+                excluded_map.insert(
+                    p.clone(),
+                    super::ports::ExcludedPathEntry { reason: mixdog_core_api::turn_review::RecoveryExcludedReason::Unreadable, detail: err.clone(), stamp },
+                );
+            }
+        }
     }
 
     /// `captureTreeUnlocked`: the tree of the worktree now (the caller holds the lock). `after`: a
@@ -922,7 +1485,7 @@ impl Root {
             state.capture_seq
         };
         let stamp = self.st().change_stamp;
-        let (mut paths, excluded_untracked) = self.changed_worktree_paths().await?;
+        let (mut paths, stat_dirty_tracked, excluded_untracked, non_utf8) = self.changed_worktree_paths().await?;
         for rel in tool_paths {
             match self.disk().lstat(Path::new(&nodepath::resolve_host(&[&self.root, rel]))).await {
                 Ok(Some(stat)) if stat.is_file || stat.is_symlink => paths.push(rel.clone()),
@@ -930,33 +1493,67 @@ impl Root {
                 Err(e) => return Err(e.to_string()),
             }
         }
-        if !paths.is_empty() {
-            let mut unique = Vec::new();
-            let mut seen = HashSet::new();
-            for p in paths {
-                if seen.insert(p.clone()) {
-                    unique.push(p);
-                }
+        let mut excluded_map: std::collections::HashMap<String, super::ports::ExcludedPathEntry> = std::collections::HashMap::new();
+        for (rel, st_stamp) in &excluded_untracked {
+            excluded_map.insert(
+                rel.clone(),
+                super::ports::ExcludedPathEntry {
+                    reason: mixdog_core_api::turn_review::RecoveryExcludedReason::OverSizeLimit,
+                    detail: format!("untracked file exceeded {} bytes limit", MAX_UNTRACKED_FILE_BYTES),
+                    stamp: *st_stamp,
+                },
+            );
+        }
+        let mut unique = Vec::new();
+        let mut seen = HashSet::new();
+        for p in paths {
+            if seen.insert(p.clone()) {
+                unique.push(p);
             }
-            let input = format!("{}\0", unique.join("\0")).into_bytes();
-            self.shadow(&["add", "--force", "--all", "--sparse", "--pathspec-from-file=-", "--pathspec-file-nul"], input).await?;
         }
-        let excluded: Vec<String> = excluded_untracked.into_iter().filter(|rel| !tool_paths.contains(rel)).collect();
-        if !excluded.is_empty() {
-            // A small untracked file may already live in the persistent shadow index; one that grew
-            // past the bound loses only its index entry.
-            let input = format!("{}\0", excluded.join("\0")).into_bytes();
-            self.shadow(&["update-index", "--force-remove", "-z", "--stdin"], input).await?;
+        let excluded: Vec<String> = excluded_untracked.into_iter().map(|(rel, _)| rel).filter(|rel| !tool_paths.contains(rel)).collect();
+        // Every write goes to a copy of the index that then takes its place: a Git process killed
+        // midway leaves its lock beside the copy, never beside the index the next capture reads.
+        let store = self.git_dir.join("index");
+        let work = self.git_dir.join(format!("index.capture-{}-{}", std::process::id(), self.repos.temp_seq.fetch_add(1, Ordering::SeqCst) + 1));
+        let written = async {
+            if self.exists(&store).await {
+                self.disk().copy_file(&store, &work).await.map_err(|e| e.to_string())?;
+            }
+            self.add_paths(&work, &unique, &mut excluded_map).await;
+            if !excluded.is_empty() {
+                // A small untracked file may already live in the persistent shadow index; one that grew
+                // past the bound loses only its index entry.
+                let input = format!("{}\0", excluded.join("\0")).into_bytes();
+                self.shadow_at(&work, &["update-index", "--force-remove", "-z", "--stdin"], input, false).await?;
+            }
+            let tree = clean(&String::from_utf8_lossy(&self.shadow_at(&work, &["write-tree"], Vec::new(), false).await?.stdout)).to_owned();
+            self.disk().rename(&work, &store).await.map_err(|e| e.to_string())?;
+            Ok::<_, String>(tree)
         }
-        let tree = clean(&String::from_utf8_lossy(&self.shadow(&["write-tree"], Vec::new()).await?.stdout)).to_owned();
-        self.st().last_capture = Some(Capture { seq, stamp, explicit: tool_paths.clone(), tree: tree.clone() });
+        .await;
+        if written.is_err() {
+            let _ = self.disk().remove(&work).await;
+        }
+        let mut lock = work.into_os_string();
+        lock.push(".lock");
+        let _ = self.disk().remove(Path::new(&lock)).await;
+        let tree = written?;
+        let mut st = self.st();
+        st.last_excluded = excluded_map;
+        st.last_non_utf8 = non_utf8;
+        st.last_stat_dirty_tracked = stat_dirty_tracked;
+        st.last_capture = Some(Capture { seq, stamp, explicit: tool_paths.clone(), tree: tree.clone() });
         Ok(tree)
     }
 
     /// `recordedTreeUnlocked`: a collected or never-written baseline restores nothing.
     pub(super) async fn recorded_tree(&self, tree: &str) -> R<bool> {
         self.ensure_state().await?;
-        let out = self.run_args(self.shadow_args(&["cat-file", "-t", tree], None)?, Vec::new(), &GitOptions::default(), true).await?;
+        let mut args = vec!["--no-optional-locks".to_owned()];
+        args.extend(self.shadow_args(&["cat-file", "-t", tree], None)?);
+        let opts = GitOptions { extra_env: vec![("GIT_OPTIONAL_LOCKS".to_owned(), "0".to_owned())], ..GitOptions::default() };
+        let out = self.run_args(args, Vec::new(), &opts, true).await?;
         Ok(out.code == 0 && clean(&String::from_utf8_lossy(&out.stdout)) == "tree")
     }
 
@@ -1252,7 +1849,10 @@ fn parse_name_status(text: &str) -> IndexMap<String, NameStatus> {
         if new.is_empty() {
             continue;
         }
-        out.insert(shadow_key(new), NameStatus { path: new.replace('\\', "/"), old_path: renamed.then(|| old.replace('\\', "/")), status: code.to_string() });
+        out.insert(
+            shadow_key(new),
+            NameStatus { path: super::patch::normalize_sep(new), old_path: renamed.then(|| super::patch::normalize_sep(old)), status: code.to_string() },
+        );
     }
     out
 }
@@ -1283,8 +1883,8 @@ fn parse_numstat(text: &str) -> IndexMap<String, NumStat> {
         out.insert(
             shadow_key(&path),
             NumStat {
-                path: path.replace('\\', "/"),
-                old_path: old_path.filter(|p| !p.is_empty()).map(|p| p.replace('\\', "/")),
+                path: super::patch::normalize_sep(&path),
+                old_path: old_path.filter(|p| !p.is_empty()).map(|p| super::patch::normalize_sep(&p)),
                 additions: count(added_raw),
                 deletions: count(deleted_raw),
                 binary: added_raw == "-" || deleted_raw == "-",
@@ -1327,7 +1927,7 @@ fn review_files(statuses: &IndexMap<String, NameStatus>, stats: &IndexMap<String
             file
         })
         .collect();
-    files.sort_by(|a, b| mixdog_js::locale_compare(a["path"].as_str().unwrap_or(""), b["path"].as_str().unwrap_or("")));
+    files.sort_by(|a, b| super::patch::cmp_change_path(a["path"].as_str().unwrap_or(""), b["path"].as_str().unwrap_or("")));
     files
 }
 
@@ -1359,6 +1959,7 @@ pub(super) fn pending_content(before: &ReviewContent) -> (Option<Vec<u8>>, Optio
         ReviewContent::Absent => (None, None),
         ReviewContent::Bytes(bytes) if bytes.len() <= MAX_TOOL_BASELINE_BYTES => (Some(bytes.to_vec()), None),
         ReviewContent::Bytes(bytes) => (None, Some(bytes.len() as u64)),
+        ReviewContent::Symlink(target) => (None, Some(target.len() as u64)),
         ReviewContent::Omitted { size, .. } => (None, Some(*size)),
     }
 }

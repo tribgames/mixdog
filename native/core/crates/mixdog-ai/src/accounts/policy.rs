@@ -5,6 +5,7 @@
 
 use std::collections::HashSet;
 
+use mixdog_core_api::domain::provider::QuotaLimitScope;
 use mixdog_js::js_trim;
 use mixdog_js::js_trim_start;
 
@@ -407,6 +408,286 @@ pub fn account_exhausted_for_model_only(row: &Account, now: i64, model: &str, us
     account_exhausted(row, now, model, use_credits) && matches!(account_limit(row, now, use_credits), Some(Limit::Model(_)))
 }
 
+/// What a named rate-limit claim (`five_hour`, `seven_day`, `seven_day_opus`, ...) covers on the
+/// provider: whole account for shared windows, or a single model family for family claims.
+pub fn claim_limit_scope(limit: &str) -> Option<QuotaLimitScope> {
+    let label = claim_label(js_trim(limit))?;
+    match family_of_label(&label) {
+        Some(family) => Some(QuotaLimitScope::Model { models: vec![family.to_ascii_lowercase()], except: Vec::new() }),
+        None => Some(QuotaLimitScope::Account),
+    }
+}
+
+fn lower_tokens(tokens: &[String]) -> Vec<String> {
+    let mut out = Vec::with_capacity(tokens.len());
+    for token in tokens {
+        let lower = js_trim(token).to_ascii_lowercase();
+        if !lower.is_empty() && !out.contains(&lower) {
+            out.push(lower);
+        }
+    }
+    out
+}
+
+fn window_limit_scope(window: &Window) -> QuotaLimitScope {
+    match window_scope(window) {
+        None => QuotaLimitScope::Account,
+        Some(Scope::Models(models)) => QuotaLimitScope::Model { models: lower_tokens(&models), except: Vec::new() },
+        Some(Scope::ModelsExcept(models, except)) => QuotaLimitScope::Model { models: lower_tokens(&models), except: lower_tokens(except) },
+        Some(Scope::Except(except)) => QuotaLimitScope::Model { models: Vec::new(), except: lower_tokens(except) },
+    }
+}
+
+pub fn scope_covers(scope: &QuotaLimitScope, model: &str) -> bool {
+    match scope {
+        QuotaLimitScope::Account => true,
+        QuotaLimitScope::Model { models, except } => match (models.is_empty(), except.is_empty()) {
+            (true, true) => true,
+            (false, true) => names_model(model, models),
+            (false, false) => names_model(model, models) && !names_model(model, except),
+            (true, false) => !names_model(model, except),
+        },
+        QuotaLimitScope::All { scopes } => scopes.iter().all(|s| scope_covers(s, model)),
+        QuotaLimitScope::Any { scopes } => scopes.iter().any(|s| scope_covers(s, model)),
+    }
+}
+
+fn dedup_extend(into: &mut Vec<String>, extra: Vec<String>) {
+    for token in extra {
+        if !into.contains(&token) {
+            into.push(token);
+        }
+    }
+}
+
+fn same_tokens(a: &[String], b: &[String]) -> bool {
+    a.len() == b.len() && a.iter().all(|token| b.contains(token))
+}
+
+fn try_union_models(m1: &[String], e1: &[String], m2: &[String], e2: &[String]) -> Option<QuotaLimitScope> {
+    match (m1.is_empty(), m2.is_empty()) {
+        (true, true) => same_tokens(e1, e2)
+            .then(|| if e1.is_empty() { QuotaLimitScope::Account } else { QuotaLimitScope::Model { models: Vec::new(), except: e1.to_vec() } }),
+        (true, false) => (e2.is_empty() && e1.iter().all(|t| names_model(t, m2))).then_some(QuotaLimitScope::Account),
+        (false, true) => (e1.is_empty() && e2.iter().all(|t| names_model(t, m1))).then_some(QuotaLimitScope::Account),
+        (false, false) => {
+            let mut models = m1.to_vec();
+            dedup_extend(&mut models, m2.to_vec());
+            if e1.is_empty() && e2.is_empty() {
+                Some(QuotaLimitScope::Model { models, except: Vec::new() })
+            } else if same_tokens(e1, e2) {
+                Some(QuotaLimitScope::Model { models, except: e1.to_vec() })
+            } else if (e2.is_empty() && e1.iter().all(|t| names_model(t, m2))) || (e1.is_empty() && e2.iter().all(|t| names_model(t, m1))) {
+                Some(QuotaLimitScope::Model { models, except: Vec::new() })
+            } else {
+                None
+            }
+        }
+    }
+}
+
+fn try_intersect_models(m1: &[String], e1: &[String], m2: &[String], e2: &[String]) -> Option<QuotaLimitScope> {
+    let mut except = e1.to_vec();
+    dedup_extend(&mut except, e2.to_vec());
+    match (m1.is_empty(), m2.is_empty()) {
+        (true, true) => {
+            if except.is_empty() {
+                Some(QuotaLimitScope::Account)
+            } else {
+                Some(QuotaLimitScope::Model { models: Vec::new(), except })
+            }
+        }
+        (true, false) => Some(QuotaLimitScope::Model { models: m2.to_vec(), except }),
+        (false, true) => Some(QuotaLimitScope::Model { models: m1.to_vec(), except }),
+        (false, false) => {
+            if m1.iter().all(|t| names_model(t, m2)) {
+                Some(QuotaLimitScope::Model { models: m1.to_vec(), except })
+            } else if m2.iter().all(|t| names_model(t, m1)) {
+                Some(QuotaLimitScope::Model { models: m2.to_vec(), except })
+            } else {
+                None
+            }
+        }
+    }
+}
+
+fn flatten_any(scope: QuotaLimitScope, out: &mut Vec<QuotaLimitScope>) {
+    match scope {
+        QuotaLimitScope::Any { scopes } => {
+            for inner in scopes {
+                flatten_any(inner, out);
+            }
+        }
+        other => out.push(other),
+    }
+}
+
+fn flatten_all(scope: QuotaLimitScope, out: &mut Vec<QuotaLimitScope>) {
+    match scope {
+        QuotaLimitScope::All { scopes } => {
+            for inner in scopes {
+                flatten_all(inner, out);
+            }
+        }
+        other => out.push(other),
+    }
+}
+
+fn union_scope(a: QuotaLimitScope, b: QuotaLimitScope) -> QuotaLimitScope {
+    if matches!(a, QuotaLimitScope::Account) || matches!(b, QuotaLimitScope::Account) {
+        return QuotaLimitScope::Account;
+    }
+    let mut flat = Vec::new();
+    flatten_any(a, &mut flat);
+    flatten_any(b, &mut flat);
+    let mut acc: Vec<QuotaLimitScope> = Vec::new();
+    for item in flat {
+        if matches!(item, QuotaLimitScope::Account) {
+            return QuotaLimitScope::Account;
+        }
+        let mut current = item;
+        loop {
+            let mut merged_at = None;
+            if let QuotaLimitScope::Model { models: m2, except: e2 } = &current {
+                for (index, existing) in acc.iter().enumerate() {
+                    if let QuotaLimitScope::Model { models: m1, except: e1 } = existing
+                        && let Some(merged) = try_union_models(m1, e1, m2, e2)
+                    {
+                        merged_at = Some((index, merged));
+                        break;
+                    }
+                }
+            }
+            match merged_at {
+                Some((_, QuotaLimitScope::Account)) => return QuotaLimitScope::Account,
+                Some((index, merged)) => {
+                    acc.remove(index);
+                    current = merged;
+                }
+                None => break,
+            }
+        }
+        if !acc.contains(&current) {
+            acc.push(current);
+        }
+    }
+    match <[_; 1]>::try_from(acc) {
+        Ok([only]) => only,
+        Err(scopes) => QuotaLimitScope::Any { scopes },
+    }
+}
+
+fn intersect_scope(a: QuotaLimitScope, b: QuotaLimitScope) -> QuotaLimitScope {
+    if matches!(a, QuotaLimitScope::Account) {
+        return b;
+    }
+    if matches!(b, QuotaLimitScope::Account) {
+        return a;
+    }
+    let mut flat = Vec::new();
+    flatten_all(a, &mut flat);
+    flatten_all(b, &mut flat);
+    let mut acc: Vec<QuotaLimitScope> = Vec::new();
+    for item in flat {
+        if matches!(item, QuotaLimitScope::Account) {
+            continue;
+        }
+        let mut current = item;
+        loop {
+            let mut merged_at = None;
+            if let QuotaLimitScope::Model { models: m2, except: e2 } = &current {
+                for (index, existing) in acc.iter().enumerate() {
+                    if let QuotaLimitScope::Model { models: m1, except: e1 } = existing
+                        && let Some(merged) = try_intersect_models(m1, e1, m2, e2)
+                    {
+                        merged_at = Some((index, merged));
+                        break;
+                    }
+                }
+            }
+            match merged_at {
+                Some((index, merged)) => {
+                    acc.remove(index);
+                    current = merged;
+                }
+                None => break,
+            }
+        }
+        if !matches!(current, QuotaLimitScope::Account) && !acc.contains(&current) {
+            acc.push(current);
+        }
+    }
+    if acc.is_empty() {
+        QuotaLimitScope::Account
+    } else {
+        match <[_; 1]>::try_from(acc) {
+            Ok([only]) => only,
+            Err(scopes) => QuotaLimitScope::All { scopes },
+        }
+    }
+}
+
+fn account_exhausted_scope(row: &Account, now: i64, model: &str, use_credits: bool) -> Option<QuotaLimitScope> {
+    if !account_exhausted(row, now, model, use_credits) {
+        return None;
+    }
+    let covered = credits_cover_windows(row, use_credits);
+    let mut scope: Option<QuotaLimitScope> = None;
+    let mut add = |next: QuotaLimitScope| {
+        scope = Some(match scope.take() {
+            Some(existing) => union_scope(existing, next),
+            None => next,
+        });
+    };
+    for block in row.blocks() {
+        if block.blocked_until <= now {
+            continue;
+        }
+        if is_auth_block(&block) {
+            add(match auth_block_model(&block) {
+                Some(m) => QuotaLimitScope::Model { models: vec![m.to_ascii_lowercase()], except: Vec::new() },
+                None => QuotaLimitScope::Account,
+            });
+            continue;
+        }
+        let windows = block_windows(&row.usage, &block);
+        if !windows.is_empty() {
+            for window in windows {
+                if !display_only(window) {
+                    add(window_limit_scope(window));
+                }
+            }
+        } else if let Some(claimed) = block.blocked_limit.as_deref().and_then(claim_limit_scope) {
+            add(claimed);
+        } else {
+            add(QuotaLimitScope::Account);
+        }
+    }
+    for window in windows_of(&row.usage) {
+        if (!covered || window_without_credits(window)) && !display_only(window) && window_full(row, window, now) {
+            add(window_limit_scope(window));
+        }
+    }
+    scope
+}
+
+/// What the active quota limits holding `rows` exhausted for `model` cover across the pool:
+/// `Account` when every account's limit covers every model on the provider, or `Model` when at
+/// least one account leaves models outside that scope usable.
+pub fn accounts_limit_scope(rows: &[Account], now: i64, model: &str, use_credits: bool) -> Option<QuotaLimitScope> {
+    let mut combined: Option<QuotaLimitScope> = None;
+    for row in rows {
+        let Some(scope) = account_exhausted_scope(row, now, model, use_credits) else {
+            continue;
+        };
+        combined = Some(match combined {
+            Some(existing) => intersect_scope(existing, scope),
+            None => scope,
+        });
+    }
+    combined
+}
+
 /// Whether a reading taken at `checked_at` may still steer a decision.
 pub fn quota_reading_fresh(checked_at: i64, now: i64) -> bool {
     checked_at > 0 && now - checked_at <= USAGE_EVIDENCE_MAX_AGE_MS
@@ -697,5 +978,98 @@ mod tests {
         assert_eq!(choose_account(&pool, &none, NOW, "claude-opus-4", None).map(|r| r.id.as_str()), Some("a"));
         let excluded_a: HashSet<String> = ["a".to_owned()].into();
         assert!(choose_account(&pool, &excluded_a, NOW, "claude-opus-4", None).is_none());
+    }
+
+    #[test]
+    fn accounts_limit_scope_distinguishes_shared_and_model_scoped_windows() {
+        let shared = row("a", vec![win("5H", 100.0, Some(NOW + 60_000))], NOW);
+        assert_eq!(accounts_limit_scope(std::slice::from_ref(&shared), NOW, "claude-opus-4", false), Some(QuotaLimitScope::Account));
+
+        let opus_only = row("b", vec![win("5H", 10.0, None), win("7D Opus", 100.0, Some(NOW + 60_000))], NOW);
+        assert_eq!(
+            accounts_limit_scope(std::slice::from_ref(&opus_only), NOW, "claude-opus-4", false),
+            Some(QuotaLimitScope::Model { models: vec!["opus".into()], except: Vec::new() })
+        );
+
+        let both = row("c", vec![win("5H", 100.0, Some(NOW + 60_000)), win("7D Opus", 100.0, Some(NOW + 60_000))], NOW);
+        assert_eq!(accounts_limit_scope(std::slice::from_ref(&both), NOW, "claude-opus-4", false), Some(QuotaLimitScope::Account));
+
+        // Across two accounts, if one hits 5H and the other hits only 7D Opus, the second still serves Sonnet.
+        assert_eq!(
+            accounts_limit_scope(&[shared.clone(), opus_only], NOW, "claude-opus-4", false),
+            Some(QuotaLimitScope::Model { models: vec!["opus".into()], except: Vec::new() })
+        );
+
+        // Codex: shared 5H with an `except` spark bucket leaves spark outside the limit until spark is full too.
+        let codex_main = Window {
+            label: "5H".into(),
+            used_pct: Some(100.0),
+            reset_at: Some(NOW + 60_000),
+            except: Some(vec!["gpt-5-codex-spark".into()]),
+            ..Window::default()
+        };
+        let codex_spark = Window {
+            label: "5H Spark".into(),
+            used_pct: Some(5.0),
+            reset_at: Some(NOW + 60_000),
+            models: Some(vec!["gpt-5-codex-spark".into()]),
+            ..Window::default()
+        };
+        let codex_acct = row("d", vec![codex_main.clone(), codex_spark], NOW);
+        assert_eq!(
+            accounts_limit_scope(std::slice::from_ref(&codex_acct), NOW, "gpt-5.4", false),
+            Some(QuotaLimitScope::Model { models: Vec::new(), except: vec!["gpt-5-codex-spark".into()] })
+        );
+        let codex_spark_full = Window {
+            label: "5H Spark".into(),
+            used_pct: Some(100.0),
+            reset_at: Some(NOW + 60_000),
+            models: Some(vec!["gpt-5-codex-spark".into()]),
+            ..Window::default()
+        };
+        let codex_all_full = row("e", vec![codex_main, codex_spark_full], NOW);
+        assert_eq!(accounts_limit_scope(std::slice::from_ref(&codex_all_full), NOW, "gpt-5.4", false), Some(QuotaLimitScope::Account));
+
+        // Claim-only blocks without usage readings keep their claim's scope.
+        assert_eq!(claim_limit_scope("five_hour"), Some(QuotaLimitScope::Account));
+        assert_eq!(claim_limit_scope("seven_day_opus"), Some(QuotaLimitScope::Model { models: vec!["opus".into()], except: Vec::new() }));
+        assert_eq!(claim_limit_scope("unknown"), None);
+    }
+
+    #[test]
+    fn pooled_antigravity_gemini_and_argon_scopes_leave_flash_usable() {
+        // Account A reports a full Gemini bucket with no separate Argon bucket (covers both Argon and Flash).
+        let gemini_full =
+            Window { label: "5H".into(), used_pct: Some(100.0), reset_at: Some(NOW + 60_000), models: Some(vec!["gemini".into()]), ..Window::default() };
+        let acct_a = row("a", vec![gemini_full], NOW);
+
+        // Account B reports a separate Argon bucket full while its Gemini bucket has headroom.
+        let gemini_room = Window {
+            label: "5H".into(),
+            used_pct: Some(20.0),
+            reset_at: Some(NOW + 60_000),
+            models: Some(vec!["gemini".into()]),
+            except: Some(vec!["argon".into()]),
+            ..Window::default()
+        };
+        let argon_full =
+            Window { label: "7D Argon".into(), used_pct: Some(100.0), reset_at: Some(NOW + 120_000), models: Some(vec!["argon".into()]), ..Window::default() };
+        let acct_b = row("b", vec![gemini_room, argon_full], NOW);
+
+        assert!(account_exhausted(&acct_a, NOW, "gemini-4-argon", false));
+        assert!(account_exhausted(&acct_b, NOW, "gemini-4-argon", false));
+        assert!(!account_exhausted(&acct_b, NOW, "gemini-3.8-flash", false));
+
+        let scope = accounts_limit_scope(&[acct_a, acct_b], NOW, "gemini-4-argon", false).expect("pool scope");
+        assert!(scope_covers(&scope, "gemini-4-argon"), "both accounts block gemini-4-argon: {scope:?}");
+        assert!(!scope_covers(&scope, "gemini-3.8-flash"), "account B can still serve Flash: {scope:?}");
+        assert!(!scope_covers(&scope, "claude-sonnet-4"), "both accounts can serve Claude: {scope:?}");
+
+        // Anthropic shared 5H across accounts stays account-wide so Opus -> Sonnet remains blocked.
+        let anth_a = row("anth-a", vec![win("5H", 100.0, Some(NOW + 60_000))], NOW);
+        let anth_b = row("anth-b", vec![win("5H", 100.0, Some(NOW + 90_000))], NOW);
+        let shared_scope = accounts_limit_scope(&[anth_a, anth_b], NOW, "claude-opus-4", false).expect("shared scope");
+        assert_eq!(shared_scope, QuotaLimitScope::Account);
+        assert!(scope_covers(&shared_scope, "claude-sonnet-4"));
     }
 }

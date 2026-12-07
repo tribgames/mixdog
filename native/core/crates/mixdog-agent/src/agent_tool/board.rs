@@ -200,8 +200,10 @@ impl JobSnapshot {
 enum CancelState {
     Pending,
     PendingPartialOnly,
+    Delivering,
     Silent,
     Delivered,
+    Undeliverable,
 }
 
 struct Record {
@@ -216,7 +218,16 @@ struct Record {
     error: Option<String>,
     notified: bool,
     notified_with_body: bool,
+    notice_delivered: bool,
     acknowledged: bool,
+    /// True while a `JobBoard::start` run future is still active and may still call `reconcile`.
+    run_active: bool,
+    /// Number of hand-offs currently awaiting the notifier.
+    delivering_count: u32,
+    /// A hand-off was declined by the notifier and no newer attempt has started since.
+    delivery_declined: bool,
+    /// `notify_locked` had no notify session or no notifier (neither can change later).
+    unroutable: bool,
     /// `callerSessionId || routingSessionId`: the scope key.
     session_id: Option<String>,
     host_pid: Option<u64>,
@@ -390,6 +401,10 @@ struct Outgoing {
     status: String,
     text: String,
     hop: u32,
+    has_body: bool,
+    for_cancel: bool,
+    owner_session: String,
+    worker_session: Option<String>,
 }
 
 #[derive(Default)]
@@ -397,6 +412,41 @@ struct State {
     tasks: Vec<Record>,
     seq: u64,
     lost: Lost,
+    /// Sessions whose latest pruned job had already delivered its result, so a pool row still
+    /// visible after board TTL eviction stays delivered until a new run starts.
+    evicted_delivered: std::collections::HashSet<String>,
+}
+
+fn is_record_delivered(task: &Record) -> bool {
+    if task.status == "running" {
+        return false;
+    }
+    if task.acknowledged {
+        return true;
+    }
+    if task.status == "cancelled" {
+        return !matches!(
+            task.cancel_state,
+            Some(CancelState::Pending | CancelState::PendingPartialOnly | CancelState::Delivering | CancelState::Undeliverable)
+        );
+    }
+    task.notice_delivered
+}
+
+fn is_record_undeliverable(task: &Record) -> bool {
+    if !is_terminal(&task.status) || is_record_delivered(task) {
+        return false;
+    }
+    if task.delivering_count > 0 {
+        return false;
+    }
+    if task.unroutable {
+        return true;
+    }
+    if task.status == "cancelled" {
+        return task.cancel_state == Some(CancelState::Undeliverable);
+    }
+    task.delivery_declined && !task.run_active
 }
 
 /// `lostResults` (`close-flow.mjs`): the agents (session id, and the owner's tag) whose undelivered job was pruned, each
@@ -413,17 +463,19 @@ struct Lost {
 /// The eviction listener of `close-flow.mjs`: a pruned job marks its agent lost unless its result was delivered
 /// (`cancelled`, or its completion went out with the body or was read); a later delivered one supersedes an earlier lost.
 /// A job pruned before it had a session marks nothing: no agent of it is there to ask about.
-fn note_evicted(lost: &mut Lost, task: &Record) {
+fn note_evicted(lost: &mut Lost, evicted_delivered: &mut std::collections::HashSet<String>, task: &Record) {
     let Some(session) = task.meta.session_id.clone().filter(|s| !s.is_empty()) else { return };
-    let delivered = task.status == "cancelled" || task.notified_with_body || task.acknowledged;
+    let delivered = is_record_delivered(task);
     let owner = owner_of(task);
     let tag = task.meta.tag.clone().filter(|t| !t.is_empty() && !task.tag_superseded).map(|tag| (owner.clone(), tag));
     if delivered {
+        evicted_delivered.insert(session.clone());
         lost.sessions.retain(|(_, lost)| *lost != session);
         if let Some(key) = tag {
             lost.tags.remove(&key);
         }
     } else {
+        evicted_delivered.remove(&session);
         if let Some(key) = tag {
             lost.tags.insert(key, session.clone());
         }
@@ -452,25 +504,56 @@ struct Inner {
     on_change: Option<NameListener>,
     command_settled: OnceLock<NameListener>,
     error_text: OnceLock<Arc<dyn ErrorText>>,
-    /// Woken after every row change, for [`JobBoard::wait_terminal`].
+    provenance: Mutex<Option<Arc<dyn mixdog_core_api::work_provenance::WorkProvenance>>>,
+    /// Woken after every row change, for [`JobBoard::wait_terminal`] and [`JobBoard::wait_settled`].
     changed: tokio::sync::Notify,
     state: Mutex<State>,
-    /// The completions handed to the notifier that it has not taken yet, as (session, task id). Locked under `state`.
-    /// A row can be pruned while its completion is still on its way to the owner.
-    delivering: Mutex<Vec<(String, String)>>,
+    /// The completions handed to the notifier that it has not taken yet, as (notify session, task id, worker session).
+    /// Locked under `state`. A row can be pruned while its completion is still on its way to the owner.
+    delivering: Mutex<Vec<(String, String, Option<String>)>>,
 }
 
-/// One entry of `Inner::delivering`, taken out when the notifier took the completion (or its task ended without).
+/// One in-flight delivery: settles the record and removes its `Inner::delivering` entry when the
+/// notifier finishes, or treats the hand-off as declined if the task unwinds or is dropped.
 struct Delivering {
-    inner: Arc<Inner>,
-    entry: (String, String),
+    board: JobBoard,
+    out: Outgoing,
+    finished: bool,
+}
+
+impl Delivering {
+    fn complete(mut self, delivered: bool) {
+        self.finished = true;
+        self.board.finish_delivery(&self.out, delivered);
+    }
 }
 
 impl Drop for Delivering {
     fn drop(&mut self) {
-        let mut delivering = self.inner.delivering.lock().unwrap_or_else(|p| p.into_inner());
-        if let Some(at) = delivering.iter().position(|entry| *entry == self.entry) {
-            delivering.swap_remove(at);
+        if !self.finished {
+            self.board.finish_delivery(&self.out, false);
+        }
+    }
+}
+
+/// Clears `run_active` when a `JobBoard::start` future finishes (even if cancelled/dropped).
+struct RunGuard {
+    board: JobBoard,
+    task_id: String,
+    finished: bool,
+}
+
+impl RunGuard {
+    fn complete(mut self) {
+        self.finished = true;
+        self.board.finish_run(&self.task_id);
+    }
+}
+
+impl Drop for RunGuard {
+    fn drop(&mut self) {
+        if !self.finished {
+            self.board.finish_run(&self.task_id);
         }
     }
 }
@@ -482,6 +565,8 @@ struct Effects {
     changed: Vec<String>,
     /// Directories whose work just ended.
     settled: Vec<String>,
+    /// Durable launch provenance terminal settlements `(task_id, state, settled_at_ms)`.
+    settled_provenance: Vec<(String, mixdog_core_api::work_provenance::WorkState, u64)>,
 }
 
 #[derive(Clone)]
@@ -511,10 +596,48 @@ impl JobBoard {
                 on_change,
                 command_settled: OnceLock::new(),
                 error_text: OnceLock::new(),
+                provenance: Mutex::new(None),
                 changed: tokio::sync::Notify::new(),
                 state: Mutex::new(State::default()),
                 delivering: Mutex::new(Vec::new()),
             }),
+        }
+    }
+
+    /// Attaches the durable launch provenance store for completion-wake suppression and terminal
+    /// settlement tracking.
+    pub fn set_provenance(&self, provenance: Arc<dyn mixdog_core_api::work_provenance::WorkProvenance>) {
+        *self.inner.provenance.lock().unwrap_or_else(|p| p.into_inner()) = Some(provenance);
+    }
+
+    pub fn provenance(&self) -> Option<Arc<dyn mixdog_core_api::work_provenance::WorkProvenance>> {
+        self.inner.provenance.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
+    /// True if `task_id` is currently tracked on the board and either non-terminal or its run
+    /// future has not yet exited (`run_active`).
+    pub fn is_active(&self, task_id: &str) -> bool {
+        let state = self.lock();
+        state.tasks.iter().find(|t| t.task_id == js_trim(task_id)).is_some_and(|t| !is_terminal(&t.status) || t.run_active)
+    }
+
+    /// Resolves with the row once it is terminal AND its run future has actually exited
+    /// (`!run_active`). Unlike `wait_terminal`, a cancellation stop receipt alone does not satisfy
+    /// this barrier until the underlying worker run exits.
+    pub async fn wait_settled(&self, task_id: &str) -> Option<JobSnapshot> {
+        loop {
+            let woken = self.inner.changed.notified();
+            tokio::pin!(woken);
+            woken.as_mut().enable();
+            let (row, active) = {
+                let state = self.lock();
+                let task = state.tasks.iter().find(|t| t.task_id == task_id)?;
+                (Self::snapshot(task), task.run_active)
+            };
+            if is_terminal(&row.status) && !active {
+                return Some(row);
+            }
+            woken.await;
         }
     }
 
@@ -571,27 +694,132 @@ impl JobBoard {
                 listener(cwd);
             }
         }
+        if !effects.settled_provenance.is_empty()
+            && let Some(prov) = self.provenance()
+        {
+            for (task_id, work_state, settled_ms) in effects.settled_provenance {
+                let prov = prov.clone();
+                drop(mixdog_rt::spawn("agent-job-provenance-settle", TaskClass::Work, async move {
+                    prov.mark_settled(&task_id, work_state, settled_ms).await;
+                }));
+            }
+        }
         let surface = self.inner.kind.surface();
         for out in effects.send {
-            let delivering = Delivering { inner: self.inner.clone(), entry: (out.session.clone(), out.task_id.clone()) };
+            let delivering = Delivering { board: self.clone(), out, finished: false };
             let Some(notifier) = self.inner.notifier.clone() else { continue };
             drop(mixdog_rt::spawn("agent-job-notify", TaskClass::Work, async move {
-                let _delivering = delivering;
-                notifier.finished_at_hop(&ThreadId::from(out.session.as_str()), surface, &out.task_id, &out.status, out.text, out.hop).await;
+                let delivered = notifier
+                    .finished_at_hop(
+                        &ThreadId::from(delivering.out.session.as_str()),
+                        surface,
+                        &delivering.out.task_id,
+                        &delivering.out.status,
+                        delivering.out.text.clone(),
+                        delivering.out.hop,
+                    )
+                    .await;
+                delivering.complete(delivered);
             }));
         }
+    }
+
+    fn finish_delivery(&self, out: &Outgoing, delivered: bool) {
+        let changed = {
+            let mut state = self.lock();
+            {
+                let mut delivering = self.inner.delivering.lock().unwrap_or_else(|p| p.into_inner());
+                let target = (out.session.clone(), out.task_id.clone(), out.worker_session.clone());
+                if let Some(at) = delivering.iter().position(|entry| *entry == target) {
+                    delivering.swap_remove(at);
+                }
+            }
+            if let Some(task) = state.tasks.iter_mut().find(|t| t.task_id == out.task_id) {
+                let was_delivered = is_record_delivered(task);
+                let was_undeliverable = is_record_undeliverable(task);
+                task.delivering_count = task.delivering_count.saturating_sub(1);
+                if delivered {
+                    task.notice_delivered = true;
+                    if out.for_cancel && task.cancel_state == Some(CancelState::Delivering) {
+                        task.cancel_state = Some(CancelState::Delivered);
+                    }
+                    task.delivery_declined = false;
+                } else {
+                    if out.has_body && !task.acknowledged && !task.notice_delivered {
+                        task.notified_with_body = false;
+                    }
+                    if !task.acknowledged && !task.notice_delivered && !task.notified_with_body {
+                        task.notified = false;
+                    }
+                    if out.for_cancel && task.cancel_state == Some(CancelState::Delivering) {
+                        task.cancel_state = Some(CancelState::Undeliverable);
+                    } else if !task.acknowledged && !task.notice_delivered {
+                        task.delivery_declined = true;
+                    }
+                }
+                ((!was_delivered && is_record_delivered(task)) || (was_undeliverable != is_record_undeliverable(task)))
+                    .then(|| task.session_id.clone().unwrap_or_default())
+            } else if delivered {
+                if let Some(worker_session) = out.worker_session.as_deref().filter(|s| !s.is_empty()) {
+                    let has_active = state.tasks.iter().any(|t| t.meta.session_id.as_deref() == Some(worker_session));
+                    if !has_active {
+                        state.evicted_delivered.insert(worker_session.to_owned());
+                        state.lost.sessions.retain(|(_, lost)| lost != worker_session);
+                        state.lost.tags.retain(|_, lost| lost != worker_session);
+                        Some(out.owner_session.clone())
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            } else {
+                let worker_active = out
+                    .worker_session
+                    .as_deref()
+                    .filter(|s| !s.is_empty())
+                    .is_some_and(|w| state.tasks.iter().any(|t| t.meta.session_id.as_deref() == Some(w)) || state.evicted_delivered.contains(w));
+                (!worker_active && !out.owner_session.is_empty()).then(|| out.owner_session.clone())
+            }
+        };
+        if let Some(owner) = changed {
+            self.inner.changed.notify_waiters();
+            if let Some(on_change) = &self.inner.on_change {
+                on_change(&owner);
+            }
+        }
+    }
+
+    fn finish_run(&self, task_id: &str) {
+        let mut effects = Effects::default();
+        let now = self.now().max(0) as u64;
+        {
+            let mut state = self.lock();
+            if let Some(task) = state.tasks.iter_mut().find(|t| t.task_id == task_id) {
+                let was_undeliverable = is_record_undeliverable(task);
+                task.run_active = false;
+                if task.status == "cancelled" {
+                    let settled_ms = task.finished_ms.map(|ms| ms.max(0) as u64).unwrap_or(now);
+                    effects.settled_provenance.push((task.task_id.clone(), mixdog_core_api::work_provenance::WorkState::Cancelled, settled_ms));
+                }
+                if !was_undeliverable && is_record_undeliverable(task) {
+                    effects.changed.push(task.session_id.clone().unwrap_or_default());
+                }
+            }
+        }
+        self.run(effects);
     }
 
     /// `pruneTasks`: rows finished more than the TTL ago (all rows when `force`) inside `scope`,
     /// then the oldest finished rows beyond the cap.
     fn prune(&self, state: &mut State, scope: &Scope, force: bool) {
         let now = self.now();
-        let State { tasks, lost, .. } = state;
+        let State { tasks, lost, evicted_delivered, .. } = state;
         tasks.retain(|t| {
             let expired = force || t.finished_ms.is_some_and(|f| f > 0 && now - f > TASK_TTL_MS);
             let evict = expired && matches_scope(t, scope, true);
             if evict {
-                note_evicted(lost, t);
+                note_evicted(lost, evicted_delivered, t);
             }
             !evict
         });
@@ -605,11 +833,11 @@ impl JobBoard {
             if state.tasks.len() <= MAX_TASKS {
                 break;
             }
-            let State { tasks, lost, .. } = state;
+            let State { tasks, lost, evicted_delivered, .. } = state;
             tasks.retain(|t| {
                 let evict = t.task_id == id;
                 if evict {
-                    note_evicted(lost, t);
+                    note_evicted(lost, evicted_delivered, t);
                 }
                 !evict
             });
@@ -637,6 +865,10 @@ impl JobBoard {
     }
 
     pub fn register(&self, job: NewJob) -> Result<String, String> {
+        self.register_with(job, false)
+    }
+
+    fn register_with(&self, job: NewJob, run_active: bool) -> Result<String, String> {
         let mut state = self.lock();
         self.prune(&mut state, &Scope::default(), false);
         let id = self.allocate_id(&mut state, job.task_id.as_deref())?;
@@ -647,6 +879,9 @@ impl JobBoard {
         };
         let session_id = job.owner.caller_session_id.clone().filter(|s| !s.is_empty());
         let notify_session = session_id.clone().or_else(|| job.owner.owner_session_id.clone().filter(|s| !s.is_empty()));
+        if let Some(worker_session) = job.meta.session_id.as_deref().map(js_trim).filter(|s| !s.is_empty()) {
+            state.evicted_delivered.remove(worker_session);
+        }
         state.tasks.push(Record {
             task_id: id.clone(),
             operation: if job.operation.is_empty() { "run".to_owned() } else { job.operation },
@@ -659,7 +894,12 @@ impl JobBoard {
             error: None,
             notified: false,
             notified_with_body: false,
+            notice_delivered: false,
             acknowledged: false,
+            run_active,
+            delivering_count: 0,
+            delivery_declined: false,
+            unroutable: false,
             session_id: session_id.clone(),
             host_pid: job.owner.host_pid.filter(|p| *p > 0),
             notify_session,
@@ -690,11 +930,12 @@ impl JobBoard {
         F: FnOnce(String) -> Fut,
         Fut: Future<Output = Result<Option<TaskResult>, String>> + Send + 'static,
     {
-        let task_id = self.register(job)?;
+        let task_id = self.register_with(job, true)?;
         let board = self.clone();
         let id = task_id.clone();
         let run = run(task_id.clone());
         drop(mixdog_rt::spawn("agent-job", TaskClass::Work, async move {
+            let guard = RunGuard { board: board.clone(), task_id: id.clone(), finished: false };
             match run.await {
                 Ok(result) => {
                     board.complete(&id, Completion { result, terminal_reason: Some("run-resolved".to_owned()), ..Completion::new("completed") });
@@ -708,6 +949,7 @@ impl JobBoard {
                     }
                 }
             }
+            guard.complete();
         }));
         Ok(task_id)
     }
@@ -752,7 +994,7 @@ impl JobBoard {
         let holds = |held: &Option<String>| held.as_deref() == Some(session_id);
         let state = self.lock();
         let delivering = self.inner.delivering.lock().unwrap_or_else(|p| p.into_inner());
-        let sent = delivering.iter().filter(|(session, _)| session == session_id).map(|(_, task)| task.clone());
+        let sent = delivering.iter().filter(|(session, _, _)| session == session_id).map(|(_, task, _)| task.clone());
         state.tasks.iter().filter(|t| holds(&t.notify_session) || holds(&t.session_id)).map(|t| t.task_id.clone()).chain(sent).collect()
     }
 
@@ -835,8 +1077,61 @@ impl JobBoard {
                 !state.lost.sessions.iter().any(|(_, lost)| lost == session_id)
                     && !(!tag.is_empty() && state.lost.tags.contains_key(&(js_trim(owner).to_owned(), tag.to_owned())))
             }
-            Some(task) if task.status == "running" => false,
-            Some(task) => task.status == "cancelled" || task.notified_with_body || task.acknowledged,
+            Some(task) => is_record_delivered(task),
+        }
+    }
+
+    fn latest_for_session<'a>(tasks: &'a [Record], session_id: &str, task_id: Option<&str>) -> Option<&'a Record> {
+        let mut latest: Option<&Record> = None;
+        for task in tasks {
+            let matches_session = !session_id.is_empty() && task.meta.session_id.as_deref() == Some(session_id);
+            let matches_task = task_id.is_some_and(|tid| task.task_id == tid);
+            if (matches_session || matches_task) && latest.is_none_or(|held| task.started_ms >= held.started_ms) {
+                latest = Some(task);
+            }
+        }
+        latest
+    }
+
+    /// Whether the latest job on the board for `session_id` (or `task_id` before session binding)
+    /// has delivered its completion (`cancelled`, completion notice delivered, or `acknowledged`).
+    /// A running job (including a re-run) or an unnotified/in-flight completion is undelivered.
+    pub fn session_delivered(&self, session_id: &str, task_id: Option<&str>) -> bool {
+        let session_id = js_trim(session_id);
+        let task_id = task_id.map(js_trim).filter(|id| !id.is_empty());
+        if session_id.is_empty() && task_id.is_none() {
+            return false;
+        }
+        let mut state = self.lock();
+        self.prune(&mut state, &Scope::default(), false);
+        match Self::latest_for_session(&state.tasks, session_id, task_id) {
+            Some(task) => is_record_delivered(task),
+            None => !session_id.is_empty() && state.evicted_delivered.contains(session_id),
+        }
+    }
+
+    /// Whether no completion notice is pending for `session_id` (or `task_id`) and none will ever
+    /// be sent — leaving `session_delivered` to mean actually delivered.
+    pub fn session_undeliverable(&self, session_id: &str, task_id: Option<&str>) -> bool {
+        let session_id = js_trim(session_id);
+        let task_id = task_id.map(js_trim).filter(|id| !id.is_empty());
+        if session_id.is_empty() && task_id.is_none() {
+            return false;
+        }
+        let mut state = self.lock();
+        self.prune(&mut state, &Scope::default(), false);
+        match Self::latest_for_session(&state.tasks, session_id, task_id) {
+            Some(task) => is_record_undeliverable(task),
+            None => {
+                if !session_id.is_empty() && state.evicted_delivered.contains(session_id) {
+                    return false;
+                }
+                let delivering = self.inner.delivering.lock().unwrap_or_else(|p| p.into_inner());
+                let in_flight = delivering
+                    .iter()
+                    .any(|(_, tid, worker)| task_id.is_some_and(|id| id == tid) || (!session_id.is_empty() && worker.as_deref() == Some(session_id)));
+                !in_flight
+            }
         }
     }
 
@@ -844,6 +1139,9 @@ impl JobBoard {
     /// more, nor by `owner`'s `tag` (either may be empty).
     pub fn forget_lost(&self, session_id: &str, tag: &str, owner: &str) {
         let mut state = self.lock();
+        if !session_id.is_empty() {
+            state.evicted_delivered.remove(session_id);
+        }
         let Lost { sessions, tags } = &mut state.lost;
         if !session_id.is_empty() {
             sessions.retain(|(of, lost)| lost != session_id && of != session_id);
@@ -886,10 +1184,15 @@ impl JobBoard {
         let Some(task) = state.tasks.iter_mut().find(|t| t.task_id == task_id) else { return };
         let tag = task.meta.tag.clone();
         update(&mut task.meta);
+        let worker_session = task.meta.session_id.as_deref().map(js_trim).filter(|s| !s.is_empty()).map(str::to_owned);
         if let Some(label) = task.meta.tag.clone().filter(|t| !t.is_empty()).or_else(|| task.meta.session_id.clone().filter(|s| !s.is_empty())) {
             task.label = Some(label);
         }
-        if task.meta.tag != tag {
+        let tag_changed = task.meta.tag != tag;
+        if let Some(worker_session) = worker_session {
+            state.evicted_delivered.remove(&worker_session);
+        }
+        if tag_changed {
             claim_tag(&mut state, task_id);
         }
     }
@@ -914,19 +1217,54 @@ impl JobBoard {
         if !is_terminal(&task.status) || task.acknowledged {
             return false;
         }
-        if matches!(task.cancel_state, Some(CancelState::Pending | CancelState::PendingPartialOnly | CancelState::Silent)) {
+        if matches!(task.cancel_state, Some(CancelState::Pending | CancelState::PendingPartialOnly | CancelState::Silent | CancelState::Undeliverable)) {
             return false;
         }
         let has_body = !body_of(task).is_empty();
         if task.notified_with_body || (task.notified && !has_body) {
             return false;
         }
-        let (Some(session), Some(_)) = (task.notify_session.clone(), &self.inner.notifier) else { return false };
-        self.inner.delivering.lock().unwrap_or_else(|p| p.into_inner()).push((session.clone(), task.task_id.clone()));
+        let (Some(session), Some(_)) = (task.notify_session.clone(), &self.inner.notifier) else {
+            task.unroutable = true;
+            if task.status == "cancelled" {
+                task.cancel_state = Some(CancelState::Undeliverable);
+            }
+            return false;
+        };
+        if let Some(prov) = self.provenance()
+            && prov.is_completion_suppressed(&session, Some(&task.task_id), None)
+        {
+            task.acknowledged = true;
+            task.notified = true;
+            task.notified_with_body = true;
+            if task.status == "cancelled" {
+                task.cancel_state = Some(CancelState::Silent);
+            }
+            return false;
+        }
+        let worker_session = task.meta.session_id.as_deref().map(js_trim).filter(|s| !s.is_empty()).map(str::to_owned);
+        self.inner.delivering.lock().unwrap_or_else(|p| p.into_inner()).push((session.clone(), task.task_id.clone(), worker_session.clone()));
         let text = notification_of(self.inner.kind, task);
-        effects.send.push(Outgoing { session, task_id: task.task_id.clone(), status: task.status.clone(), text, hop: task.hop });
+        let for_cancel = task.status == "cancelled";
+        let owner_session = task.session_id.clone().unwrap_or_default();
+        effects.send.push(Outgoing {
+            session,
+            task_id: task.task_id.clone(),
+            status: task.status.clone(),
+            text,
+            hop: task.hop,
+            has_body,
+            for_cancel,
+            owner_session,
+            worker_session,
+        });
         task.notified = true;
         task.notified_with_body |= has_body;
+        task.delivery_declined = false;
+        task.delivering_count += 1;
+        if for_cancel {
+            task.cancel_state = Some(CancelState::Delivering);
+        }
         true
     }
 
@@ -935,7 +1273,17 @@ impl JobBoard {
             return false;
         }
         task.status = normalize_status(&completion.status);
-        task.finished_ms = Some(self.now());
+        let finished_ms = self.now();
+        task.finished_ms = Some(finished_ms);
+        let work_state = match task.status.as_str() {
+            "completed" => Some(mixdog_core_api::work_provenance::WorkState::Completed),
+            "failed" => Some(mixdog_core_api::work_provenance::WorkState::Failed),
+            "cancelled" if !task.run_active => Some(mixdog_core_api::work_provenance::WorkState::Cancelled),
+            _ => None,
+        };
+        if let Some(ws) = work_state {
+            effects.settled_provenance.push((task.task_id.clone(), ws, finished_ms.max(0) as u64));
+        }
         if completion.terminal_reason.is_some() {
             task.terminal_reason = completion.terminal_reason;
         }
@@ -998,7 +1346,11 @@ impl JobBoard {
             let Some(task) = state.tasks.iter_mut().find(|t| t.task_id == task_id) else { return };
             if is_terminal(&task.status) {
                 if !task.notified_with_body {
+                    let was_undeliverable = is_record_undeliverable(task);
                     self.notify_locked(task, &mut effects);
+                    if was_undeliverable != is_record_undeliverable(task) {
+                        effects.changed.push(task.session_id.clone().unwrap_or_default());
+                    }
                 }
             } else {
                 let terminal_reason = completion.terminal_reason.clone().or_else(|| Some("reconciled".to_owned()));
@@ -1010,10 +1362,21 @@ impl JobBoard {
 
     /// A terminal read is the consumer's ACK: the completion is not announced again.
     pub fn acknowledge(&self, task_id: &str) {
-        if let Some(task) = self.lock().tasks.iter_mut().find(|t| t.task_id == task_id).filter(|t| is_terminal(&t.status)) {
-            task.acknowledged = true;
-            task.notified = true;
-            task.notified_with_body = true;
+        let changed = {
+            let mut state = self.lock();
+            state.tasks.iter_mut().find(|t| t.task_id == task_id && is_terminal(&t.status)).and_then(|task| {
+                let was_delivered = is_record_delivered(task);
+                task.acknowledged = true;
+                task.notified = true;
+                task.notified_with_body = true;
+                task.notice_delivered = true;
+                task.unroutable = false;
+                task.delivery_declined = false;
+                (!was_delivered).then(|| task.session_id.clone().unwrap_or_default())
+            })
+        };
+        if let Some(owner) = changed {
+            self.run(Effects { changed: vec![owner], ..Effects::default() });
         }
     }
 
@@ -1033,12 +1396,30 @@ impl JobBoard {
         let sent = {
             let mut state = self.lock();
             let Some(task) = state.tasks.iter_mut().find(|t| t.task_id == task_id) else { return false };
-            if task.cancel_state == Some(CancelState::PendingPartialOnly) && !has_cancel_output(self.inner.kind, task) {
+            let was_delivered = is_record_delivered(task);
+            let was_undeliverable = is_record_undeliverable(task);
+            let sent = if task.cancel_state == Some(CancelState::PendingPartialOnly) && !has_cancel_output(self.inner.kind, task) {
                 Self::resolve_pending(task, CancelState::Silent);
                 false
+            } else if Self::resolve_pending(task, CancelState::Delivering) {
+                if self.notify_locked(task, &mut effects) {
+                    true
+                } else {
+                    if task.acknowledged {
+                        task.cancel_state = Some(CancelState::Silent);
+                    } else if self.inner.notifier.is_none() || task.notify_session.is_none() {
+                        task.unroutable = true;
+                        task.cancel_state = Some(CancelState::Undeliverable);
+                    }
+                    false
+                }
             } else {
-                Self::resolve_pending(task, CancelState::Delivered) && self.notify_locked(task, &mut effects)
+                false
+            };
+            if (!was_delivered && is_record_delivered(task)) || (!was_undeliverable && is_record_undeliverable(task)) {
+                effects.changed.push(task.session_id.clone().unwrap_or_default());
             }
+            sent
         };
         self.run(effects);
         sent
@@ -1059,6 +1440,7 @@ impl JobBoard {
         };
         let execution = options.execution_session_id.as_deref().map(js_trim).filter(|s| !s.is_empty());
         let mut running = Vec::new();
+        let mut silenced = Vec::new();
         {
             let mut state = self.lock();
             for task in state.tasks.iter_mut() {
@@ -1076,12 +1458,18 @@ impl JobBoard {
                 }
                 if is_terminal(&task.status) {
                     if options.notice == CancelNotice::Never {
-                        Self::resolve_pending(task, CancelState::Silent);
+                        let was_delivered = is_record_delivered(task);
+                        if Self::resolve_pending(task, CancelState::Silent) && !was_delivered && is_record_delivered(task) {
+                            silenced.push(task.session_id.clone().unwrap_or_default());
+                        }
                     }
                     continue;
                 }
                 running.push(task.task_id.clone());
             }
+        }
+        if !silenced.is_empty() {
+            self.run(Effects { changed: silenced, ..Effects::default() });
         }
         for id in &running {
             let _ = self.cancel_with(id, &reason, options.notice, options.terminal_reason.clone(), None);
@@ -1102,32 +1490,44 @@ impl JobBoard {
         let selected = |task: &&mut Record| task.task_id == task_id && scope.is_none_or(|scope| matches_scope(task, scope, true));
         let mut effects = Effects::default();
         // The row reads cancelled before its run is stopped: a run that wakes to the stop settles as cancelled.
+        let mut already_settled = None;
         let (hook, operation) = {
             let mut state = self.lock();
             let task = state.tasks.iter_mut().find(selected)?;
             if is_terminal(&task.status) {
                 if notice == CancelNotice::Never {
-                    Self::resolve_pending(task, CancelState::Silent);
+                    let was_delivered = is_record_delivered(task);
+                    if Self::resolve_pending(task, CancelState::Silent) && !was_delivered && is_record_delivered(task) {
+                        effects.changed.push(task.session_id.clone().unwrap_or_default());
+                    }
                 }
-                return Some(AgentTaskCancellation::AlreadySettled { status: task.status.clone() });
-            }
-            let completion =
-                Completion { error: Some(reason.to_owned()), notify: notice == CancelNotice::Now, terminal_reason, ..Completion::new("cancelled") };
-            self.complete_locked(task, completion, &mut effects);
-            if task.notify_on_cancel && notice != CancelNotice::Now && task.cancel_state.is_none() {
-                if notice == CancelNotice::Never {
-                    task.cancel_state = Some(CancelState::Silent);
-                } else {
-                    task.cancel_state = Some(if notice == CancelNotice::PartialOnly { CancelState::PendingPartialOnly } else { CancelState::Pending });
-                    let board = self.clone();
-                    let id = task.task_id.clone();
-                    task.cancel_timer = Some(mixdog_rt::ticker().register(Instant::now() + CANCEL_NOTIFY_GRACE, move || {
-                        board.deliver_cancelled(&id);
-                    }));
+                already_settled = Some(AgentTaskCancellation::AlreadySettled { status: task.status.clone() });
+                (None, String::new())
+            } else {
+                let completion =
+                    Completion { error: Some(reason.to_owned()), notify: notice == CancelNotice::Now, terminal_reason, ..Completion::new("cancelled") };
+                self.complete_locked(task, completion, &mut effects);
+                if task.notify_on_cancel && notice != CancelNotice::Now && task.cancel_state.is_none() {
+                    if notice == CancelNotice::Never {
+                        task.cancel_state = Some(CancelState::Silent);
+                    } else {
+                        task.cancel_state = Some(if notice == CancelNotice::PartialOnly { CancelState::PendingPartialOnly } else { CancelState::Pending });
+                        let board = self.clone();
+                        let id = task.task_id.clone();
+                        task.cancel_timer = Some(mixdog_rt::ticker().register(Instant::now() + CANCEL_NOTIFY_GRACE, move || {
+                            board.deliver_cancelled(&id);
+                        }));
+                    }
                 }
+                (task.cancel.clone(), task.operation.clone())
             }
-            (task.cancel.clone(), task.operation.clone())
         };
+        if let Some(settled) = already_settled {
+            if !effects.changed.is_empty() {
+                self.run(effects);
+            }
+            return Some(settled);
+        }
         if let Some(hook) = hook {
             hook();
         }
@@ -1158,6 +1558,9 @@ impl Tasks for JobBoard {
     }
     fn get(&self, task_id: &str, scope: &Scope) -> Option<TaskFacts> {
         JobBoard::get(self, task_id, scope).map(|t| TaskFacts { task_id: t.task_id, session_id: t.meta.session_id, tag: t.meta.tag })
+    }
+    fn is_active(&self, task_id: &str) -> bool {
+        JobBoard::is_active(self, task_id)
     }
     fn cancel(&self, task_id: &str, reason: &str) {
         JobBoard::cancel(self, task_id, reason, CancelNotice::Default);

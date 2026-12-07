@@ -263,6 +263,13 @@ impl SessionActor {
         };
         // `turn/takeover` is decided whole in one step, and writes on the control reserve as a Stop does.
         if req.method.as_str() == "turn/takeover" {
+            if self.pending_undo_blocking() {
+                return fail(
+                    super::super::undo::undo_error(mixdog_protocol::UndoErrorCode::UndoPending, "An undo operation is pending on this thread."),
+                    tx,
+                    &mut self.ops,
+                );
+            }
             self.take_over(req, tx);
             return Ok(());
         }
@@ -353,11 +360,18 @@ impl SessionActor {
         }
         // `restoreQueued` of an entry that is not queued (it started, or was taken) answers
         // `count: 0` and the composer's own text, not an error.
-        if req.method.as_str() == "thread/queue/delete"
-            && let Some(reply) = self.restore_miss(&req)
-        {
-            self.answer_op(&req, tx, reply);
-            return Ok(());
+        if req.method.as_str() == "thread/queue/delete" {
+            if self.pending_undo_blocking() {
+                return fail(
+                    super::super::undo::undo_error(mixdog_protocol::UndoErrorCode::UndoPending, "An undo operation is pending on this thread."),
+                    tx,
+                    &mut self.ops,
+                );
+            }
+            if let Some(reply) = self.restore_miss(&req) {
+                self.answer_op(&req, tx, reply);
+                return Ok(());
+            }
         }
         // A retried submission joins the original (`drain-enqueue.mjs:37`): an idempotent success, not a second prompt. Its
         // receipt is the first committed acceptance of the id: the actor's own, a pending send's answer (joined, success or
@@ -515,6 +529,9 @@ impl SessionActor {
     }
 
     pub(super) fn turn_start(&mut self, req: &CoreRequest) -> Result<Plan, CoreError> {
+        if self.pending_undo_blocking() {
+            return Err(super::super::undo::undo_error(mixdog_protocol::UndoErrorCode::UndoPending, "An undo operation is pending on this thread."));
+        }
         let mut params: TurnStartParams = parse(&req.params, "TurnStartParams")?;
         mixdog_app_protocol::boundary::validate::normalize::turn_input(&mut params.input);
         // An owner's retry of a submission a user Stop froze is not a new user action: it never runs that work again.
@@ -550,6 +567,7 @@ impl SessionActor {
             }
             StartHold::Held | StartHold::Open => {}
         }
+        self.clear_settled_pending_undo(&req.ctx.caller);
         // The device that sent a user prompt rides it (`transcriptMeta.device`, stamped by the host in Node).
         let submitter = match req.ctx.caller {
             Caller::Connection(connection) => Some(Submitter {
@@ -632,6 +650,10 @@ impl SessionActor {
         if typed {
             entry[mixdog_agent::message_row::TYPED] = json!(true);
         }
+        entry["queuedAtOrdinal"] = json!(self.acked_end);
+        if let Some(run) = &self.run {
+            entry["queuedDuringTurn"] = json!(run.turn.as_str());
+        }
         let record = Record::Queue(QueueRecord {
             qid: id(&qid),
             action: QueueAction::Enqueue,
@@ -641,8 +663,11 @@ impl SessionActor {
         });
         let display = Display::Queued(self.deps.transcript.queued(&qid, &entry));
         let records = vec![(record, Class::Normal, display, Vec::new())];
-        // New input ends the running turn's passive `task wait` / shell hold, as today.
-        self.deps.wakes.user_input(&self.id);
+        // New input deliverable to the running turn ends its passive `task wait` / shell hold;
+        // `later` prompts wait for the turn to end.
+        if within_priority(&entry, Priority::Next) {
+            self.deps.wakes.user_input(&self.id);
+        }
         Ok(Plan { kind: PlanKind::Records(records, Vec::new()), value, after: None, prompt: user_prompt })
     }
 
@@ -673,15 +698,48 @@ impl SessionActor {
         entry
     }
 
+    /// Queued entries available for untargeted restore (excluding entries reserved in-flight or
+    /// marked delivery-uncertain by a durable dispatch intent).
+    fn deletable_queue(&self) -> Vec<super::super::state::Queued> {
+        self.projected
+            .queue
+            .iter()
+            .filter(|q| !self.sending_steers.contains_key(&q.qid) && !super::super::control::is_delivery_uncertain(&q.entry))
+            .cloned()
+            .collect()
+    }
+
+    /// Queued entries available when the user explicitly names a `queued_id` to remove or restore:
+    /// allows removing held unknown-outcome entries once no longer in-flight while still excluding
+    /// in-flight or unheld uncertain entries.
+    fn deletable_queue_for(&self, named: bool) -> Vec<super::super::state::Queued> {
+        if !named {
+            return self.deletable_queue();
+        }
+        self.projected
+            .queue
+            .iter()
+            .filter(|q| {
+                !self.sending_steers.contains_key(&q.qid)
+                    && (!super::super::control::is_delivery_uncertain(&q.entry) || super::super::control::is_held_by_stop(&q.entry))
+            })
+            .cloned()
+            .collect()
+    }
+
     /// The `restoreQueued` reply of a hand-back whose entry is not in the queue; `None` for any
     /// other request (a malformed one fails in [`Self::queue_delete`]).
     fn restore_miss(&self, req: &CoreRequest) -> Option<Value> {
         let params: ThreadQueueDeleteParams = parse(&req.params, "ThreadQueueDeleteParams").ok()?;
-        let taken = restore_taken(&self.projected.queue, params.queued_id.as_ref().map(QueuedId::as_str));
+        let deletable = self.deletable_queue_for(params.queued_id.is_some());
+        let taken = restore_taken(&deletable, params.queued_id.as_ref().map(QueuedId::as_str));
         (params.restore && taken.is_empty()).then(|| restored_reply(&[], params.current_text.as_deref()))
     }
 
     fn queue_delete(&mut self, req: &CoreRequest) -> Result<Plan, CoreError> {
+        if self.pending_undo_blocking() {
+            return Err(super::super::undo::undo_error(mixdog_protocol::UndoErrorCode::UndoPending, "An undo operation is pending on this thread."));
+        }
         let params: ThreadQueueDeleteParams = parse(&req.params, "ThreadQueueDeleteParams")?;
         // A hand-back without an id takes every queued entry back, as `restoreQueued('', '')` does; a delete
         // names its entry.
@@ -690,7 +748,8 @@ impl SessionActor {
             (None, true) => None,
             (None, false) => return Err(invalid("queuedId", "a queued entry id")),
         };
-        let queued = restore_taken(&self.projected.queue, wanted);
+        let deletable = self.deletable_queue_for(wanted.is_some());
+        let queued = restore_taken(&deletable, wanted);
         if queued.is_empty() {
             let queued_id = params.queued_id.clone().ok_or_else(|| invalid("queuedId", "a queued entry id"))?;
             return Err(CoreError::QueuedEntryNotFound { thread_id: self.id.clone(), queued_id });
@@ -770,7 +829,7 @@ impl SessionActor {
     }
 
     /// The `meta` record that takes the external agent's session out of the header, or `None` when it holds none.
-    fn agent_session_reset(&self) -> Option<Record> {
+    pub(super) fn agent_session_reset(&self) -> Option<Record> {
         let key = crate::session::turn_ops::AGENT_SESSION;
         self.projected
             .header
@@ -780,9 +839,10 @@ impl SessionActor {
 
     /// What [`Inbox::ForkPlan`] answers.
     pub(super) fn fork_plan(&self, idle: bool) -> Result<ForkSource, CoreError> {
-        // The fork is a conversation of its own: the external agent's session stays the source's.
+        // The fork is a conversation of its own: the external agent's session and any pending undo stay the source's.
         let mut header = Header::clone(&self.acked.header);
         header.shift_remove(crate::session::turn_ops::AGENT_SESSION);
+        header.shift_remove(super::super::undo::PENDING_UNDO_KEY);
         self.history_revision(idle).map(|revision| ForkSource {
             revision,
             header,
@@ -822,6 +882,10 @@ impl SessionActor {
     }
 
     pub(super) fn rewind(&mut self, req: &CoreRequest) -> Result<Plan, CoreError> {
+        if self.pending_undo_blocking() {
+            return Err(super::super::undo::undo_error(mixdog_protocol::UndoErrorCode::UndoPending, "An undo operation is pending on this thread."));
+        }
+        self.clear_settled_pending_undo_force();
         let _: ThreadRewindParams = parse(&req.params, "ThreadRewindParams")?;
         self.history_revision(true)?;
         // The target as the stored history resolved it (the handle's read, however old the prompt), valid for the
@@ -853,6 +917,10 @@ impl SessionActor {
     }
 
     pub(super) fn clear(&mut self, req: &CoreRequest) -> Result<Plan, CoreError> {
+        if self.pending_undo_blocking() {
+            return Err(super::super::undo::undo_error(mixdog_protocol::UndoErrorCode::UndoPending, "An undo operation is pending on this thread."));
+        }
+        self.clear_settled_pending_undo_force();
         let _: ThreadOpParams = parse(&req.params, "ThreadOpParams")?;
         let value = json!({});
         let to_ordinal = self.acked.lineage_start;

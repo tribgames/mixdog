@@ -145,10 +145,23 @@ struct CutTurn {
 
 /// Starts one turn over `script`; each attempt `holds` names holds its last event until its notice is given.
 async fn start_cut_turn(script: Vec<(Vec<StreamEvent>, Option<CutFault>)>, holds: Vec<(usize, Arc<tokio::sync::Notify>)>) -> CutTurn {
+    let mut policy = RetryPolicy::codex_default();
+    let mixdog_core_api::domain::retry::Backoff::Ladder(steps) = &mut policy.transport.schedule.backoff else {
+        panic!("codex_default transport row uses a ladder");
+    };
+    steps.fill(std::time::Duration::ZERO);
+    start_cut_turn_with_policy(script, holds, policy).await
+}
+
+async fn start_cut_turn_with_policy(
+    script: Vec<(Vec<StreamEvent>, Option<CutFault>)>,
+    holds: Vec<(usize, Arc<tokio::sync::Notify>)>,
+    policy: RetryPolicy,
+) -> CutTurn {
     let provider = Arc::new(CutScripted {
         id: ProviderId::from("anthropic"),
         codec: anthropic_codec(),
-        policy: RetryPolicy::codex_default(),
+        policy,
         keepalive: KeepaliveSchedule::SPEC,
         script: Mutex::new(script.into()),
         requests: Mutex::new(Vec::new()),
@@ -565,12 +578,13 @@ async fn a_settle_ends_the_blank_text_the_cut_attempt_showed() {
 /// nothing: the question goes back to the composer, and no row of the turn is left as an answer.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_stop_in_the_backoff_keeps_none_of_the_settled_attempt_as_an_answer() {
-    let turn = start_cut_turn(
+    let turn = start_cut_turn_with_policy(
         vec![
             (vec![StreamEvent::ProgressDelta("thinking it over".into())], Some(CutFault::stream_with_thinking())),
             (vec![StreamEvent::TextDelta("never".into()), done()], None),
         ],
         Vec::new(),
+        RetryPolicy::codex_default(),
     )
     .await;
     let (rig, id) = (&turn.rig, &turn.id);
@@ -621,12 +635,13 @@ async fn a_stop_in_the_backoff_keeps_none_of_the_settled_attempt_as_an_answer() 
 async fn a_stop_while_the_settle_is_on_its_way_keeps_the_question_it_did_not_hand_back() {
     let (held, go) = (Arc::new(tokio::sync::Notify::new()), Arc::new(tokio::sync::Notify::new()));
     SETTLE_HOLDS.lock().unwrap().push(("weighing the stop".to_owned(), held.clone(), go.clone()));
-    let turn = start_cut_turn(
+    let turn = start_cut_turn_with_policy(
         vec![
             (vec![StreamEvent::ProgressDelta("weighing the stop".into())], Some(CutFault::stream_with_thinking())),
             (vec![StreamEvent::TextDelta("never".into()), done()], None),
         ],
         Vec::new(),
+        RetryPolicy::codex_default(),
     )
     .await;
     let (rig, id) = (&turn.rig, &turn.id);

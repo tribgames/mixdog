@@ -55,6 +55,7 @@ fn row_of(provider: &str) -> Option<Row> {
         "command-code-oauth" => Row { relay: true, limits_authoritative: true, ..BASE },
         "cursor-oauth" | "devin-oauth" | "cursor-api" | "opencode-go" => Row { relay: true, ..BASE },
         "opencode-go-oauth" => Row { models_dev: Some("opencode-go"), relay: true, limits_authoritative: true, ..BASE },
+        "stepfun" => Row { models_dev: Some("stepfun-ai-step-plan"), ..BASE },
         _ => return None,
     };
     Some(row)
@@ -98,9 +99,9 @@ pub static PRICING_OVERRIDES: LazyLock<Value> = LazyLock::new(|| {
         r#"{
   "gemini-3-flash": {"litellm_provider": "gemini", "input_cost_per_token": 5e-7, "output_cost_per_token": 3e-6, "cache_read_input_token_cost": 5e-8, "mode": "chat", "supports_vision": true, "supports_function_calling": true, "supports_prompt_caching": true},
   "gemini-3.1-pro": {"litellm_provider": "gemini", "input_cost_per_token": 2e-6, "input_cost_per_token_above_200k_tokens": 4e-6, "output_cost_per_token": 1.2e-5, "output_cost_per_token_above_200k_tokens": 1.8e-5, "cache_read_input_token_cost": 2e-7, "cache_read_input_token_cost_above_200k_tokens": 4e-7, "mode": "chat", "supports_vision": true, "supports_function_calling": true, "supports_prompt_caching": true},
-  "gemini-4-neon": {"litellm_provider": "gemini", "max_input_tokens": 256000, "max_output_tokens": 65536, "mode": "chat", "supports_vision": true, "supports_function_calling": true, "supports_prompt_caching": true},
-  "gemini-4-argon": {"litellm_provider": "gemini", "max_input_tokens": 256000, "max_output_tokens": 65536, "mode": "chat", "supports_vision": true, "supports_function_calling": true, "supports_prompt_caching": true},
-  "gemini-4-hydrogen": {"litellm_provider": "gemini", "max_input_tokens": 256000, "max_output_tokens": 65536, "mode": "chat", "supports_vision": true, "supports_function_calling": true, "supports_prompt_caching": true},
+  "gemini-4-neon": {"litellm_provider": "gemini", "max_output_tokens": 65536, "mode": "chat", "supports_vision": true, "supports_function_calling": true, "supports_prompt_caching": true},
+  "gemini-4-argon": {"litellm_provider": "gemini", "max_output_tokens": 65536, "mode": "chat", "supports_vision": true, "supports_function_calling": true, "supports_prompt_caching": true},
+  "gemini-4-hydrogen": {"litellm_provider": "gemini", "max_output_tokens": 65536, "mode": "chat", "supports_vision": true, "supports_function_calling": true, "supports_prompt_caching": true},
   "deepseek-flash": {"litellm_provider": "deepseek", "input_cost_per_token": 3e-7, "output_cost_per_token": 1.2e-6, "cache_read_input_token_cost": 6e-9, "off_peak_multiplier": 0.5, "max_input_tokens": 1000000, "max_output_tokens": 384000, "mode": "chat", "supports_vision": true, "supports_function_calling": true, "supports_prompt_caching": true},
   "deepseek-v4-flash": {"litellm_provider": "deepseek", "input_cost_per_token": 3e-7, "output_cost_per_token": 1.2e-6, "cache_read_input_token_cost": 6e-9, "off_peak_multiplier": 0.5, "max_input_tokens": 1000000, "max_output_tokens": 384000, "mode": "chat", "supports_function_calling": true, "supports_prompt_caching": true},
   "deepseek-v4-pro": {"litellm_provider": "deepseek", "input_cost_per_token": 1.32e-6, "output_cost_per_token": 3.96e-6, "cache_read_input_token_cost": 4.4e-8, "off_peak_multiplier": 0.5, "max_input_tokens": 1000000, "max_output_tokens": 384000, "mode": "chat", "supports_function_calling": true, "supports_prompt_caching": true}
@@ -144,8 +145,9 @@ pub fn priced_variant(provider: &str, id: &str) -> Option<Variant> {
     Some(Variant { base: id[..id.len().min(version)].into(), rate_multiplier: 1.0, row_multiplier: None })
 }
 
-/// Actual usable context window cap for Antigravity ACP models and `gemini-4-*` models, reflecting the real
-/// server-side limits (256,000 for Gemini/Claude on Antigravity ACP and `gemini-4-*`; 128,000 for `gpt-oss-*`).
+/// Actual usable context window cap of a model served through Antigravity, reflecting its server-side limits
+/// (256,000 for Gemini/Claude on Antigravity ACP and for `gemini-4-*` on the Antigravity login; 128,000 for
+/// `gpt-oss-*`). The Gemini API itself serves the window its model list reports.
 pub fn guess_context_window(model: &str, provider: &str) -> Option<u64> {
     let m = mixdog_js::js_trim(model).to_ascii_lowercase();
     let p = mixdog_js::js_trim(provider).to_ascii_lowercase();
@@ -161,7 +163,7 @@ pub fn guess_context_window(model: &str, provider: &str) -> Option<u64> {
             return Some(256_000);
         }
     }
-    if m.starts_with("gemini-4-") {
+    if p == "antigravity-oauth" && m.starts_with("gemini-4-") {
         return Some(256_000);
     }
     None
@@ -343,4 +345,17 @@ pub const ANTIGRAVITY_FALLBACK: [(&str, Option<&str>, &[&str]); 7] = [
 /// `ANTIGRAVITY_PRICING_ALIASES`.
 pub fn antigravity_pricing_alias(id: &str) -> &str {
     if id == "claude-opus-4-6-thinking" { "claude-opus-4-6" } else { id }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stepfun_maps_to_the_default_step_plan_models_dev_catalog() {
+        let entry = provider_catalog_entry("stepfun").expect("stepfun catalog entry");
+        assert_eq!(entry.models_dev, "stepfun-ai-step-plan");
+        assert!(entry.same_endpoint);
+        assert!(!entry.relay);
+    }
 }

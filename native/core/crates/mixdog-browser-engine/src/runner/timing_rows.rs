@@ -1,7 +1,7 @@
 use std::future::Future;
 use std::sync::Mutex;
 
-use mixdog_app_protocol::v2::browser_engine::BrowserInputTiming;
+use mixdog_app_protocol_host::v2::browser_engine::BrowserInputTiming;
 use mixdog_browser_policy::timing::Collector;
 use mixdog_browser_policy::timing::CommandTiming;
 use mixdog_browser_policy::timing::HostPhaseTimes;

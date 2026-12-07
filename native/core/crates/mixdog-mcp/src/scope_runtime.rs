@@ -711,6 +711,27 @@ impl ScopeRuntime {
         self.release_scopes(owner, false);
     }
 
+    /// Releases one scope by id without closing its owner (used when a freshly minted scope is
+    /// discarded before adoption). The runtime scope is never removed.
+    pub fn release_scope(&self, scope: &str) {
+        let key = normalize_scope(Some(scope));
+        if key == self.hub.runtime_scope() {
+            return;
+        }
+        let retired = {
+            let mut table = lock(&self.table);
+            table.cells.remove(&key).map(|cell| {
+                let servers = self.hub.retire_scope(&cell.scope);
+                (cell, servers)
+            })
+        };
+        if let Some((cell, servers)) = retired {
+            cell.ready.send_replace(true);
+            cell.pending.send_modify(|_| {});
+            drop(mixdog_rt::spawn("mcp.scope.release", TaskClass::Work, close_retired(servers)));
+        }
+    }
+
     fn release_scopes(&self, owner: &str, close_owner: bool) {
         let retired: Vec<(Arc<Cell>, Vec<Arc<McpServer>>)> = {
             let mut table = lock(&self.table);

@@ -10,9 +10,9 @@ pub enum InventoryList {
     Operations,
     /// The 61 DesktopService methods.
     Services,
-    /// The 190 phone methods.
+    /// The 193 phone methods.
     Remote,
-    /// The 308 session actions.
+    /// The 314 session actions.
     Actions,
 }
 
@@ -333,6 +333,9 @@ pub static INVENTORY: &[(InventoryList, &str, Target)] = &[
     (InventoryList::Remote, "deleteSession", Target::Method("thread/delete")),
     (InventoryList::Remote, "prefetchSession", Target::Method("thread/read")),
     (InventoryList::Remote, "readTranscriptHistory", Target::Method("thread/items/list")),
+    (InventoryList::Remote, "previewUndo", Target::Method("thread/undo/preview")),
+    (InventoryList::Remote, "undoToPoint", Target::Method("thread/undo")),
+    (InventoryList::Remote, "abandonUndo", Target::Method("thread/undo/abandon")),
     (InventoryList::Remote, "submitNewTask", Target::Method("thread/start")),
     (InventoryList::Remote, "submitToSession", Target::Methods(&["turn/start", "room/send"])),
     (InventoryList::Remote, "abortSession", Target::Method("turn/interrupt")),
@@ -545,6 +548,7 @@ pub static INVENTORY: &[(InventoryList, &str, Target)] = &[
     (InventoryList::Actions, "searchLocalProviderModels", Target::Method("localProvider/searchLocalProviderModels")),
     (InventoryList::Actions, "inspectHuggingFaceModel", Target::Method("localProvider/inspectHuggingFaceModel")),
     (InventoryList::Actions, "getLocalProviderModelDetails", Target::Method("localProvider/getLocalProviderModelDetails")),
+    (InventoryList::Actions, "checkLocalProviderRuntimeUpdate", Target::Method("localProvider/checkLocalProviderRuntimeUpdate")),
     (InventoryList::Actions, "getSessionReviewDiff", Target::Method("review/diff/get")),
     (InventoryList::Actions, "getSessionReviewFilePatch", Target::Method("review/diff/get")),
     (InventoryList::Actions, "getSessionUsage", Target::Method("thread/getSessionUsage")),
@@ -681,6 +685,9 @@ pub static INVENTORY: &[(InventoryList, &str, Target)] = &[
     (InventoryList::Actions, "revertTurnChanges", Target::Method("thread/revertTurnChanges")),
     (InventoryList::Actions, "reapplyTurnChanges", Target::Method("thread/reapplyTurnChanges")),
     (InventoryList::Actions, "clearSessionChangeHistory", Target::Method("thread/clearSessionChangeHistory")),
+    (InventoryList::Actions, "previewUndo", Target::Method("thread/undo/preview")),
+    (InventoryList::Actions, "undoToPoint", Target::Method("thread/undo")),
+    (InventoryList::Actions, "abandonUndo", Target::Method("thread/undo/abandon")),
     (InventoryList::Actions, "rewindToItem", Target::Method("thread/rewind")),
     (InventoryList::Actions, "runDoctor", Target::Method("diagnostics/runDoctor")),
     (InventoryList::Actions, "runScheduleNow", Target::Method("channel/runScheduleNow")),
@@ -732,6 +739,8 @@ pub static INVENTORY: &[(InventoryList, &str, Target)] = &[
     (InventoryList::Actions, "registerHuggingFaceModel", Target::Method("localProvider/registerHuggingFaceModel")),
     (InventoryList::Actions, "startLocalProviderModelMaintenance", Target::Method("localProvider/startLocalProviderModelMaintenance")),
     (InventoryList::Actions, "deleteLocalProviderModel", Target::Method("localProvider/deleteLocalProviderModel")),
+    (InventoryList::Actions, "installLocalProviderRuntimeUpdate", Target::Method("localProvider/installLocalProviderRuntimeUpdate")),
+    (InventoryList::Actions, "revertLocalProviderRuntime", Target::Method("localProvider/revertLocalProviderRuntime")),
     (InventoryList::Actions, "setMediaDefault", Target::Method("media/setMediaDefault")),
     (InventoryList::Actions, "setMediaPin", Target::Method("media/setMediaPin")),
     (InventoryList::Actions, "setDreaminaConnector", Target::Method("media/setDreaminaConnector")),

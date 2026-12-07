@@ -341,8 +341,9 @@ fn assert_pairs(body: &serde_json::Value) {
 #[tokio::test]
 async fn a_compacted_round_with_signed_thinking_is_a_request_anthropic_accepts() {
     let mut rows = signed_round();
-    // The earlier step's result is large, so the execution is archived and the prefix is rewritten.
-    rows[2]["content"] = serde_json::json!("first ".repeat(20_000));
+    // The latest step's result is large, so the execution is archived and the prefix is rewritten while the
+    // earlier signed step stays verbatim in the tail.
+    rows[4]["content"] = serde_json::json!("second ".repeat(20_000));
     let compacted = compact_active_turn(&rows, 40_000).await;
     let body = wire_of(&compacted);
     assert!(!body.to_string().contains("signature"), "{body}");
@@ -622,4 +623,322 @@ async fn a_second_compaction_with_empty_prefix_strips_the_old_todo_state() {
     let latest = stripped.messages.last().expect("latest");
     assert!(!latest.text().contains("<todo_state>"), "todo_state stripped: {}", latest.text());
     assert!(latest.text().contains("<goal_state>ship it</goal_state>"), "goal_state preserved: {}", latest.text());
+}
+
+#[tokio::test]
+async fn shared_handoff_lead_and_active_turn_continuation_match_ordinary_wording() {
+    use mixdog_agent::compact::fresh::SUMMARY_PREFIX;
+    use mixdog_agent::compact::fresh::active_turn_continuation_text;
+    use mixdog_agent::compact::fresh::handoff_lead;
+    use mixdog_agent::message::AgentMessage;
+    use serde_json::json;
+
+    let told_compacted = format!(
+        "## User\n{SUMMARY_PREFIX}\nmessages=6 sha256=0123456789abcdef roles=user:1, assistant:2, tool:2\n\nSummary body.\n\n## User\nFix src/lib.rs\n\n## Assistant\n[tool call] read({{\"file_path\":\"src/lib.rs\"}})\n\n## Tool result (read)\nfn ok() {{}}"
+    );
+    let from_told = handoff_lead(&told_compacted);
+    assert!(from_told.starts_with(SUMMARY_PREFIX), "{from_told}");
+    assert_eq!(from_told.matches(SUMMARY_PREFIX).count(), 1, "must not duplicate SUMMARY_PREFIX: {from_told}");
+    assert!(!from_told.starts_with("## User\n"), "redundant leading User heading stripped: {from_told}");
+    assert!(
+        from_told.contains("## User\nFix src/lib.rs") && from_told.contains("[tool call] read(") && from_told.contains("## Tool result (read)"),
+        "{from_told}"
+    );
+
+    let direct = format!("{SUMMARY_PREFIX}\nmessages=2 sha256=abcdef0123456789 roles=user:1, assistant:1\n\nBody.");
+    assert_eq!(handoff_lead(&direct), direct);
+
+    let with_ref_prefix = format!(
+        "## User\n<system-reminder>\n# Reference files\n- README.md\n</system-reminder>\n\n## User\n{SUMMARY_PREFIX}\nmessages=2 sha256=abcdef0123456789 roles=user:1, assistant:1\n\nBody."
+    );
+    let from_ref = handoff_lead(&with_ref_prefix);
+    assert_eq!(from_ref, with_ref_prefix);
+    assert_eq!(from_ref.matches(SUMMARY_PREFIX).count(), 1);
+
+    let bare = handoff_lead("## User\nearlier talk");
+    assert_eq!(bare, format!("{SUMMARY_PREFIX}\n\n## User\nearlier talk"));
+    assert_eq!(handoff_lead("   "), SUMMARY_PREFIX);
+
+    // Verify active_turn_continuation_text(true) is byte-for-byte identical to what the ordinary path emits.
+    let owner = replay_owner();
+    let meter = MessageMeter { media: &TextOnly, replay_owner: &owner };
+    let archive = PreviewArchive { session: "shared-wording".into() };
+    let ctx = FreshContext {
+        tail: TailContext { meter: &meter, rows: &Rows, archive: &archive, redactor: &compact_support::NoRedaction, preview: true },
+        attachments: &NoAttachments,
+    };
+    let messages = vec![
+        AgentMessage::user("fix lib.rs".to_owned()),
+        AgentMessage::assistant(
+            String::new(),
+            vec![mixdog_core_api::domain::provider::ToolCall {
+                id: "c1".into(),
+                name: "read".into(),
+                arguments: json!({ "file_path": "src/lib.rs" }),
+                native_type: None,
+            }],
+        ),
+        AgentMessage::tool_text("c1", "fn ok() {}".to_owned(), mixdog_agent::message::ToolKind::Normal),
+    ];
+    let ordinary = fresh_context_compact_messages(
+        &ctx,
+        &messages,
+        100_000,
+        &FreshOptions { force: true, active_turn: true, handoff_text: "Summary body.".into(), context_window: 500_000, ..Default::default() },
+    )
+    .await
+    .unwrap();
+    let ordinary_cont =
+        ordinary.messages.iter().find(|m| m.source == Some(mixdog_agent::message::Source::ActiveTurnContinuation)).expect("ordinary active-turn continuation");
+    assert_eq!(ordinary_cont.text(), active_turn_continuation_text(true));
+
+    let without_archive = active_turn_continuation_text(false);
+    assert!(without_archive.contains("<active-turn-continuation>"), "{without_archive}");
+    assert!(without_archive.contains("A plan is not evidence that a tool succeeded; use the recorded outcomes."), "{without_archive}");
+    assert!(without_archive.contains("Continue from that state without repeating progress messages or completed tool calls."), "{without_archive}");
+    assert!(without_archive.contains("Use tools only for incomplete or failed work."), "{without_archive}");
+    assert!(!without_archive.contains("execution archive"), "archive clause must be omitted when archive is unreachable: {without_archive}");
+}
+
+#[test]
+fn handoff_lead_preserves_trailing_whitespace_of_retained_tool_results() {
+    use mixdog_agent::compact::fresh::Handoff;
+    use mixdog_agent::compact::fresh::SUMMARY_PREFIX;
+    use mixdog_agent::compact::fresh::handoff_lead;
+    use mixdog_agent::message::AgentMessage;
+    use mixdog_agent::message::Source;
+    use mixdog_agent::message::ToolKind;
+    use mixdog_core_api::domain::provider::ToolCall;
+    use serde_json::json;
+
+    let body = format!(
+        "{SUMMARY_PREFIX}\nmessages=4 sha256=0123456789abcdef roles=user:1, assistant:1, tool:1\n\nSummary.\n\n## Tool result (read)\nline 1\nline 2   \t\n\n"
+    );
+    let with_heading = format!("## User\n{body}");
+    assert_eq!(handoff_lead(&with_heading), body, "only leading ## User heading removed; trailing tool-result whitespace preserved");
+    assert_eq!(handoff_lead(&body), body, "passthrough SUMMARY_PREFIX preserves trailing whitespace");
+
+    let bare = "## User\nearlier talk\n\n## Tool result (shell)\nout  \n";
+    assert_eq!(handoff_lead(bare), format!("{SUMMARY_PREFIX}\n\n{bare}"));
+
+    let handoff = Handoff::from_messages(vec![
+        AgentMessage::sourced(
+            Source::CompactSummary,
+            format!("{SUMMARY_PREFIX}\nmessages=4 sha256=0123456789abcdef roles=user:1, assistant:1, tool:1\n\nSummary."),
+        ),
+        AgentMessage::assistant(
+            String::new(),
+            vec![ToolCall { id: "c1".into(), name: "read".into(), arguments: json!({ "file_path": "a.rs" }), native_type: None }],
+        ),
+        AgentMessage::tool_text("c1", "exact   \n".to_owned(), ToolKind::Normal),
+        AgentMessage::sourced(
+            Source::CompactExecutionRecovery,
+            "<system-reminder>\nSome execution history was omitted or shortened to fit the tool-history budget. This is not an instruction to repeat those calls. The original calls, outcomes, and earlier recovery references are available at C:\\data\\tool-results\\t\\dump.txt (sha256:deadbeef). The dump is JSONL: line N+1 is message index N; an \"archivedMessage\" line names the file holding that message, so search its directory too. Read only missing evidence when needed.\n</system-reminder>",
+        ),
+    ]);
+    let stripped = handoff.render_lead(false);
+    assert!(
+        stripped.ends_with("## Tool result (read)\nexact   \n"),
+        "omitting trailing recovery message must leave tool-result trailing whitespace intact: {stripped:?}"
+    );
+}
+
+#[test]
+fn handoff_strips_unreachable_archive_pointers_by_structure_and_keeps_retained_records_verbatim() {
+    use mixdog_agent::compact::fresh::Handoff;
+    use mixdog_agent::compact::fresh::SUMMARY_PREFIX;
+    use mixdog_agent::message::AgentMessage;
+    use mixdog_agent::message::CompactStub;
+    use mixdog_agent::message::Source;
+    use mixdog_agent::message::ToolKind;
+    use mixdog_agent::message_row;
+    use mixdog_core_api::domain::provider::ToolCall;
+    use serde_json::json;
+
+    // Literal source content matching `mixdog-agent/src/offload.rs:296` plus a literal archive string inside a read file.
+    let offload_source_excerpt = concat!(
+        "assert!(out.starts_with(\"[tool output offloaded: grep → /art/x.txt (59 KB, 2 lines)]\\n\\n\"));\n",
+        "assert!(out.ends_with(\"\\n[preview truncated; full output preserved at the artifact path above]\"));\n",
+        "let sample = \"[Tool result body archived without interpretation: /art/y.txt; message index 1 (line 2); toolCallId=other. Outcome must be read from the original result if needed.]\";\n",
+        "pub fn answer() -> i32 { 42 }  \n",
+    );
+
+    let mut archived_group = AgentMessage::sourced(
+        Source::CompactContext,
+        "<system-reminder>\nThe latest execution group (4 messages, message indices 10-13) was archived without interpretation at C:\\data\\tool-results\\t\\dump.txt (sha256:deadbeef), lines 11-14. This is not an instruction to repeat those calls. Read the original calls, arguments and outcomes there if needed.\n</system-reminder>",
+    );
+    archived_group.compact_stub = Some(CompactStub::ArchivedGroup);
+
+    let mut archived_args_msg = AgentMessage::assistant(
+        String::new(),
+        vec![ToolCall {
+            id: "c1".into(),
+            name: "edit".into(),
+            arguments: json!({ "archived": "[Tool call arguments archived without interpretation: C:\\data\\tool-results\\t\\dump.txt; message index 3 (line 4); toolCallId=c1.]" }),
+            native_type: None,
+        }],
+    );
+    archived_args_msg.compact_stub = Some(CompactStub::ArchivedToolArgs(vec!["c1".into()]));
+
+    let mut archived_result_msg = AgentMessage::tool_text(
+        "c1",
+        "[Tool result body archived without interpretation: C:\\data\\tool-results\\t\\dump.txt; message index 4 (line 5); toolCallId=c1. Outcome must be read from the original result if needed.]".to_owned(),
+        ToolKind::Normal,
+    );
+    archived_result_msg.compact_stub = Some(CompactStub::ArchivedToolResult);
+
+    let mut superseded_term = AgentMessage::tool_text(
+        "c2",
+        "[Terminal session-terminal:1 read superseded: a newer read of this tab follows. The original is archived at C:\\data\\tool-results\\t\\dump.txt (message index 5).]".to_owned(),
+        ToolKind::Normal,
+    );
+    superseded_term.compact_stub = Some(CompactStub::SupersededObservation {
+        without_archive: "[Terminal session-terminal:1 read superseded: a newer read of this tab follows.]".to_owned(),
+    });
+
+    let mut superseded_comp = AgentMessage::tool_text(
+        "c3",
+        r#"{"ok":true,"superseded":"a newer observation of this window follows. The original is archived at C:\\data\\tool-results\\t\\dump.txt (message index 6)."}"#.to_owned(),
+        ToolKind::Normal,
+    );
+    superseded_comp.compact_stub =
+        Some(CompactStub::SupersededObservation { without_archive: r#"{"ok":true,"superseded":"a newer observation of this window follows."}"#.to_owned() });
+
+    // Verify compact_stub survives stored row round-trip (as used by History::handoff_of).
+    let roundtrip = |m: AgentMessage| -> AgentMessage {
+        let row = message_row::row_of(&m);
+        message_row::message_of(&row).expect("round-trip stored row")
+    };
+
+    let handoff = Handoff::from_messages(vec![
+        AgentMessage::sourced(
+            Source::CompactSummary,
+            format!("{SUMMARY_PREFIX}\nmessages=12 sha256=0123456789abcdef roles=user:2, assistant:5, tool:5\n\nSummary body."),
+        ),
+        {
+            let mut ack = AgentMessage::assistant(".", Vec::new());
+            ack.source = Some(Source::ContextAck);
+            ack
+        },
+        AgentMessage::sourced(
+            Source::CompactExecutionRecovery,
+            "<system-reminder>\nSome execution history was omitted or shortened to fit the tool-history budget. This is not an instruction to repeat those calls. The original calls, outcomes, and earlier recovery references are available at C:\\data\\tool-results\\t\\dump.txt (sha256:deadbeef). The dump is JSONL: line N+1 is message index N; an \"archivedMessage\" line names the file holding that message, so search its directory too. Read only missing evidence when needed.\nEarlier dumps (older first): C:\\data\\tool-results\\t\\old.txt\n</system-reminder>",
+        ),
+        roundtrip(archived_group),
+        AgentMessage::user("Fix src/lib.rs".to_owned()),
+        roundtrip(archived_args_msg),
+        roundtrip(archived_result_msg),
+        AgentMessage::assistant(
+            String::new(),
+            vec![ToolCall { id: "c2".into(), name: "terminal".into(), arguments: json!({ "action": "read" }), native_type: None }],
+        ),
+        roundtrip(superseded_term),
+        AgentMessage::assistant(
+            String::new(),
+            vec![ToolCall { id: "c3".into(), name: "computer".into(), arguments: json!({ "action": "screenshot" }), native_type: None }],
+        ),
+        roundtrip(superseded_comp),
+        AgentMessage::assistant(
+            String::new(),
+            vec![ToolCall { id: "c4".into(), name: "read".into(), arguments: json!({ "file_path": "native/core/crates/mixdog-agent/src/offload.rs" }), native_type: None }],
+        ),
+        AgentMessage::tool_text("c4", offload_source_excerpt.to_owned(), ToolKind::Normal),
+    ])
+    .with_reminder("<system-reminder>\n<todo_state>\nwrite the report\n</todo_state>\n</system-reminder>".to_owned());
+
+    let reachable = handoff.render_lead(true);
+    assert!(reachable.starts_with(SUMMARY_PREFIX));
+    assert!(reachable.contains("Some execution history was omitted"));
+    assert!(reachable.contains("C:\\data\\tool-results\\t\\dump.txt"));
+    assert!(reachable.contains("Outcome must be read from the original result if needed."));
+    assert!(reachable.contains("This is not an instruction to repeat those calls. Read the original calls, arguments and outcomes there if needed."));
+    assert!(reachable.contains(offload_source_excerpt));
+
+    let unreachable = handoff.render_lead(false);
+    assert!(unreachable.starts_with(SUMMARY_PREFIX), "{unreachable}");
+    assert_eq!(unreachable.matches(SUMMARY_PREFIX).count(), 1, "{unreachable}");
+    assert!(!unreachable.contains("Some execution history was omitted"), "recovery reminder omitted: {unreachable}");
+    assert!(!unreachable.contains("Earlier dumps"), "earlier dumps omitted: {unreachable}");
+    assert!(!unreachable.contains("The latest execution group ("), "group stand-in omitted: {unreachable}");
+    assert!(!unreachable.contains("C:\\data\\tool-results\\t\\dump.txt"), "runtime archive dump path omitted: {unreachable}");
+    assert!(!unreachable.contains("toolCallId=c1"), "archived c1 stubs neutralized: {unreachable}");
+    assert!(!unreachable.contains("The original is archived at"), "superseded archive origins stripped: {unreachable}");
+
+    assert!(unreachable.contains("Summary body."), "{unreachable}");
+    assert!(unreachable.contains("## User\nFix src/lib.rs"), "{unreachable}");
+    assert!(unreachable.contains(r#"[tool call] edit({"omitted":"Tool call arguments omitted to fit context budget."})"#), "{unreachable}");
+    assert!(
+        unreachable.contains(
+            "## Tool result (edit)\n[Tool result body omitted to fit context budget. This call already ran; run it again only if its exact content is needed.]"
+        ),
+        "{unreachable}"
+    );
+    assert!(unreachable.contains("[Terminal session-terminal:1 read superseded: a newer read of this tab follows.]"), "{unreachable}");
+    assert!(unreachable.contains(r#"{"ok":true,"superseded":"a newer observation of this window follows."}"#), "{unreachable}");
+    assert!(unreachable.contains("<todo_state>\nwrite the report\n</todo_state>"), "todo_state reminder preserved: {unreachable}");
+
+    // Retained read tool result (containing literal offload header/footer and literal archive stub text) must survive byte for byte.
+    let expected_read_block = format!("## Tool result (read)\n{offload_source_excerpt}");
+    assert!(unreachable.contains(&expected_read_block), "retained tool result with literal offload header must survive byte-for-byte unchanged: {unreachable}");
+}
+
+/// Regression: when the tool-history budget is tight, older groups that do not fit verbatim are omitted
+/// instead of turned into hollow stubs, and the latest group archives only the oversized outlier(s) so
+/// its other recent reads stay verbatim; archived stubs never invite re-reading.
+#[tokio::test]
+async fn execution_tail_keeps_recent_reads_verbatim_skips_older_stubs_and_never_invites_reread() {
+    use mixdog_agent::compact::execution_tail::{TailOptions, build_execution_tail};
+    use mixdog_agent::compact::fresh::Handoff;
+
+    let owner = replay_owner();
+    let meter = MessageMeter { media: &TextOnly, replay_owner: &owner };
+    let written = Written(std::sync::Mutex::new(Vec::new()));
+    let ctx = TailContext { meter: &meter, rows: &Rows, archive: &written, redactor: &compact_support::NoRedaction, preview: false };
+
+    // Older group: a large read (~2,100 tokens) that cannot fit verbatim in the 2,000-token budget.
+    let old_read = format!("OLDER_READ_FINDING\n{}", "old line of code\n".repeat(500));
+    // Latest group: one huge outlier (~16k tokens) + one moderate recent read (~900 tokens, > ARCHIVE_THRESHOLD_TOKENS=512).
+    let huge_read = format!("HUGE_OUTLIER_START\n{}", "huge dump line 0123456789abcdef\n".repeat(2_000));
+    let recent_read = format!("RECENT_VERBATIM_READ_FINDING\n{}", "recent context line 123456\n".repeat(130));
+
+    let messages: Vec<_> = [
+        serde_json::json!({ "role": "user", "content": "Fix the bug" }),
+        serde_json::json!({ "role": "assistant", "content": "", "toolCalls": [{ "id": "old1", "name": "read", "arguments": { "file_path": "src/old.rs" } }] }),
+        serde_json::json!({ "role": "tool", "toolCallId": "old1", "content": old_read }),
+        serde_json::json!({
+            "role": "assistant",
+            "content": "",
+            "toolCalls": [
+                { "id": "big1", "name": "read", "arguments": { "file_path": "src/huge.rs" } },
+                { "id": "rec1", "name": "read", "arguments": { "file_path": "src/recent.rs" } }
+            ]
+        }),
+        serde_json::json!({ "role": "tool", "toolCallId": "big1", "content": huge_read }),
+        serde_json::json!({ "role": "tool", "toolCallId": "rec1", "content": recent_read }),
+    ]
+    .iter()
+    .map(node_message)
+    .collect();
+
+    // Context window 40_000 -> tool-history budget ~4,000 tokens: fits recovery + archived big1 + verbatim rec1,
+    // but neither huge_read verbatim nor old_read verbatim.
+    let out = build_execution_tail(&ctx, &messages, &TailOptions { context_window: 40_000, preserve_conversation: false }).await.expect("tail builds");
+    assert_eq!(out.retained_groups, 1, "older non-fitting group must be omitted, not stubbed");
+    assert_eq!(out.omitted_groups, 1);
+
+    let tool_rows: Vec<(&str, String)> = out.messages.iter().filter_map(|m| m.tool_call_id().map(|id| (id, m.text()))).collect();
+    assert!(!tool_rows.iter().any(|(id, _)| *id == "old1"), "older group must not enter tail as a stub: {tool_rows:?}");
+    let (_, big_text) = tool_rows.iter().find(|(id, _)| *id == "big1").expect("big1 retained as stub");
+    assert!(big_text.contains("archived without interpretation"), "the outlier is the one result archived: {big_text}");
+    let (_, rec_text) = tool_rows.iter().find(|(id, _)| *id == "rec1").expect("rec1 retained verbatim");
+    assert!(rec_text.contains("RECENT_VERBATIM_READ_FINDING"), "moderate recent read in latest group must stay verbatim: {rec_text}");
+    assert!(!rec_text.contains("archived without interpretation"), "moderate recent read must not be archived: {rec_text}");
+
+    let handoff = Handoff::from_messages(out.messages);
+    for accessible in [true, false] {
+        let rendered = handoff.render_body(accessible);
+        assert!(rendered.contains("RECENT_VERBATIM_READ_FINDING"), "accessible={accessible}: {rendered}");
+        assert_eq!(rendered.contains("Outcome must be read from the original result if needed."), accessible, "accessible={accessible}: {rendered}");
+        assert_eq!(rendered.contains("run it again only if its exact content is needed"), !accessible, "accessible={accessible}: {rendered}");
+    }
 }

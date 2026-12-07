@@ -131,6 +131,9 @@ fn change(display: &str, before: ReviewContent, after: ReviewContent) -> Tracked
         new_display_path: None,
         before,
         after,
+        before_mode: None,
+        after_mode: None,
+        created_dirs: Vec::new(),
         additions: None,
         deletions: None,
     }

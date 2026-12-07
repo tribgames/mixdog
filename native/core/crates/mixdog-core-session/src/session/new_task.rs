@@ -372,7 +372,7 @@ mod normalised_request_tests {
 #[allow(clippy::disallowed_methods, reason = "a test build's crash point reads its variable and ends the process")]
 pub(super) fn crash_gate(point: &str) {
     if std::env::var("MIXDOG_NEW_TASK_CRASH_AT").is_ok_and(|at| at == point) {
-        std::process::abort();
+        mixdog_rt::kill_self();
     }
 }
 #[cfg(feature = "crash-gates")]

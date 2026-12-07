@@ -29,15 +29,18 @@ impl SessionActor {
     /// or failed it: taken in that same pass. Whether it was.
     pub(super) fn take_landed_end(&mut self) -> bool {
         let landed = self.producers.places.is_empty() && self.end_parked() && self.run.as_ref().is_some_and(|run| *run.input.borrow() != InputState::Pending);
-        if landed && let Some((turn, outcome)) = self.ended_run.take() {
-            self.run_ended(turn, outcome);
+        if landed && let Some((turn, outcome, changes)) = self.ended_run.take() {
+            self.run_ended(turn, outcome, changes);
         }
         landed
     }
 
-    pub(super) fn run_ended(&mut self, turn: TurnId, outcome: RunOutcome) {
+    pub(super) fn run_ended(&mut self, turn: TurnId, outcome: RunOutcome, changes: Option<mixdog_protocol::TurnEndChanges>) {
         // The run's task is over: it runs nothing more a latch would have to abort.
+        // Ending run latches does not settle an active steer attempt; unarmed permits are revoked
+        // atomically and armed writers are signaled to finish or abort.
         self.cell.stop_latches.end(&self.id, &turn);
+        self.signal_attempts_stop_or_end(&turn);
         self.arm_rest();
         // The loop reads the control lane before the producer lane, so the end can overtake output the
         // run sent before it (a delta has no ack). Node's stream callback arms the warm
@@ -53,7 +56,7 @@ impl SessionActor {
         if !self.producers.places.is_empty() && self.active(&turn) {
             #[cfg(any(test, feature = "test-support"))]
             self.ledger(format!("run:end-parked:{}", turn.as_str()));
-            self.ended_run = Some((turn, outcome));
+            self.ended_run = Some((turn, outcome, changes));
             return;
         }
         // A Stop that hands the prompt back takes the prompt's row out of the session, which only a durable row can be: a run that
@@ -62,12 +65,13 @@ impl SessionActor {
         if matches!(outcome, RunOutcome::Interrupted)
             && self.run.as_ref().is_some_and(|run| run.turn == turn && *run.input.borrow() == InputState::Pending && run.prompt.snapshot().reclaim.is_some())
         {
-            self.ended_run = Some((turn, outcome));
+            self.ended_run = Some((turn, outcome, changes));
             return;
         }
         let Some(mut slot) = self.run.take_if(|run| run.turn == turn) else {
             return;
         };
+        self.cell.retain_detached_tools(turn.clone(), slot.cancel.in_flight_tools().clone());
         self.reset_wake_state();
         // A first title still waiting on the turn's output is released by its settling.
         slot.shown.send_replace(true);
@@ -159,7 +163,7 @@ impl SessionActor {
         self.deps.code_graph_prewarm.turn_settled();
         // An ended turn has no working messages left (`liveTurnMessages` ends with the turn).
         self.cell.turn_messages.send_replace(Default::default());
-        self.steer_marked.clear();
+        self.steer_marked.retain(|qid| self.sending_steers.contains_key(qid.as_str()));
         self.abort_ended = Default::default();
         // Every row the turn took a queued copy into is committed by now: an id still held is of a row that never showed.
         self.suppressed.clear();
@@ -214,7 +218,25 @@ impl SessionActor {
         let settle = super::super::goal_lane::settle_detail(status, error, slot.automatic, slot.tool_calls);
         // The next turn waits for the settlement, as Node's queue drains after `runTurn` returns.
         self.settling = true;
+        self.settling_turn = Some(turn.clone());
         self.settling_wake = slot.wake;
+        if slot.start_failed {
+            self.skip_drain_after_settle = true;
+        } else if !self.shutting_down {
+            let user_cancel = matches!(
+                slot.cancel.close_reason(),
+                mixdog_agent::interrupt::AbortReason::CliAbort
+                    | mixdog_agent::interrupt::AbortReason::UserCancel
+                    | mixdog_agent::interrupt::AbortReason::TurnAbort
+                    | mixdog_agent::interrupt::AbortReason::UserCancelKeepPrompt
+                    | mixdog_agent::interrupt::AbortReason::Unnamed
+            );
+            if matches!(outcome, RunOutcome::Interrupted) && slot.interrupt_end.is_none() && user_cancel {
+                let _ = self.hold_user_later_prompts();
+            } else if matches!(outcome, RunOutcome::Failed(_) | RunOutcome::Interrupted) {
+                self.rehold_uncertain_prompts();
+            }
+        }
         // Stamp the turn's review checkpoint when its input row did not pre-stamp one (notably a
         // completion wake, which only receives a `checkpointId` once `review.start` actually ran).
         if slot.transcript.get("checkpointId").is_none()
@@ -222,6 +244,15 @@ impl SessionActor {
         {
             slot.transcript["checkpointId"] = json!(checkpoint);
         }
+        let changes = changes.or_else(|| {
+            slot.transcript
+                .get("checkpointId")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|cp| !cp.is_empty())
+                .and_then(|cp| self.late_turn_changes.remove(cp))
+                .flatten()
+        });
         match error {
             Some(error) => {
                 // `transcriptMeta` carries the turn's `completionVerb` (`beginTurn`), which the failure's end and completion name.
@@ -236,6 +267,7 @@ impl SessionActor {
                     started_at: slot.started_at,
                     transcript: &transcript,
                     live: &mut slot.live,
+                    changes: changes.as_ref(),
                 };
                 self.close_failed(&turn, failed, settle);
             }
@@ -247,7 +279,14 @@ impl SessionActor {
                 };
                 // `completeTurn`: a refusal is told to the user before the turn's end row.
                 if matches!(&outcome, RunOutcome::Completed(result) if result.termination == Some(mixdog_agent::response::Termination::Refusal)) {
-                    self.run_shown(turn.clone(), RunShown::Notice { text: REFUSAL_NOTICE.to_owned(), tone: mixdog_agent::env::Tone::Warn });
+                    self.run_shown(
+                        turn.clone(),
+                        RunShown::Notice {
+                            text: REFUSAL_NOTICE.to_owned(),
+                            tone: mixdog_agent::env::Tone::Warn,
+                            notice: Some(mixdog_agent::env::NoticePayload::new("safety-refusal")),
+                        },
+                    );
                 }
                 if let Some((status, result)) = ended {
                     let done = DoneClose {
@@ -261,6 +300,7 @@ impl SessionActor {
                         started_at: slot.started_at,
                         transcript: &slot.transcript,
                         live: &mut slot.live,
+                        changes: changes.as_ref(),
                     };
                     self.close_done(&turn, done);
                 }
@@ -431,9 +471,9 @@ impl SessionActor {
             route: super::super::failure_record::Route { provider: &provider, model: &model },
         };
         // The live end is built on the route the turn started with, the durable completion on the session's route now:
-        // a quota stop names `route.provider`/`route.model` (`routeMeta.model` is the display name of the model id).
-        let model_name = failed.route_meta.get("model").and_then(Value::as_str).unwrap_or_default();
-        let live_route = super::super::failure_record::Route { provider: failed.start_provider, model: model_name };
+        // a quota stop names `route.provider`/`route.model` by model id (`routeMeta.model` is its display name).
+        let model_id = failed.route_meta.get("modelId").or_else(|| failed.route_meta.get("model")).and_then(Value::as_str).unwrap_or_default();
+        let live_route = super::super::failure_record::Route { provider: failed.start_provider, model: model_id };
         let records =
             (super::super::failure_record::failure_record(failed.error, &live_route), super::super::failure_record::failure_record(failed.error, &facts.route));
         let (live_record, record) = match records {
@@ -446,12 +486,17 @@ impl SessionActor {
         super::super::failure_record::log_failure("ask-error", self.id.as_str(), turn.as_str(), failed.error, &facts.route);
         // `failTurn` (`turn.mjs:570`): the failure's text is a toast of the transcript's owner, besides the end.
         let detail = live_record.get("detail").and_then(Value::as_str).map(super::super::live_rows::polish_notice_text).unwrap_or_default();
-        self.push_toast(&detail, "error", Some("transcript"), Vec::new());
+        let failure_notice = failed
+            .error
+            .data
+            .get(super::super::failure_record::FAILURE_NOTICE_KEY)
+            .and_then(|v| serde_json::from_value::<mixdog_agent::env::NoticePayload>(v.clone()).ok());
+        self.push_toast_with(&detail, "error", Some("transcript"), failure_notice.as_ref(), Vec::new());
         // A refused start left nothing of the turn in the log: it stores no end, and settles no quota on one.
         if failed.refused {
             return self.settle_goal(settle);
         }
-        let row = super::super::live_end::live_end_row(failed.live, &facts, failed.route_meta, "failed", None, &live_record, &new_id());
+        let row = super::super::live_end::live_end_row(failed.live, &facts, failed.route_meta, "failed", None, &live_record, failed.changes, &new_id());
         // The completion on the last message is what a retry reads; the turn's end is the record written here. The two
         // are one unit: an end is stored only with the completion it stands on.
         self.outbox.begin_unit(false);
@@ -537,6 +582,7 @@ impl SessionActor {
             done.status,
             reply.as_ref().map(|(id, _)| id.as_str()),
             &serde_json::Map::new(),
+            done.changes,
             &new_id(),
         );
         // A turn the user's message took over says so on its end, live and read back alike, whatever its input row shows.

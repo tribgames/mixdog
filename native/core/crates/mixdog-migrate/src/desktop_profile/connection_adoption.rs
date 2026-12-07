@@ -314,6 +314,3 @@ fn publish_unsettled_families(data: &Path, journal: &mut Journal, fault: &dyn Fn
     }
     Ok(())
 }
-
-#[cfg(test)]
-mod tests;

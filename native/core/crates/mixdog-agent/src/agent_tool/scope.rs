@@ -48,6 +48,10 @@ pub struct Caller {
     pub cwd: String,
     /// The model's tool call that makes this request; the jobs it starts are named on its result.
     pub tool_call_id: Option<String>,
+    /// The origin turn on the caller's thread that issued this tool call.
+    pub turn_id: Option<String>,
+    /// Parent background/agent task id when this request originates inside a delegated worker turn.
+    pub parent_task_id: Option<String>,
     /// The bot-chain hop of the turn making the call (`turnHopOf`); 0 outside a bot chain.
     pub hop: u32,
 }
@@ -66,6 +70,8 @@ pub struct SessionFacts {
     pub agent: String,
     pub cwd: String,
     pub owner: Owner,
+    pub isolated_worktree_root: Option<String>,
+    pub isolated_worker_id: Option<String>,
 }
 
 /// A row that names a tag: a worker row, a reap tombstone or a stored session record.

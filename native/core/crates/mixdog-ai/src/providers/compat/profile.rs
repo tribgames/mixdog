@@ -358,6 +358,9 @@ pub struct ListingRules {
     /// The roster is read by the generic class's `fetchCompatModelItems`: the bearer, the client's default headers,
     /// then the fetch's own `accept` (the other gateways read it with `fetchRoster`, `accept` first).
     pub plain_fetch: bool,
+    /// The listed rows carry the profile's seed facts (a listing that states no effort levels of its own);
+    /// elsewhere the seeds stay the codec's.
+    pub lists_seeds: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -385,6 +388,7 @@ impl ListingRules {
         shape: ListingShape::Compat,
         caches_model_info: true,
         plain_fetch: false,
+        lists_seeds: false,
     };
 }
 
@@ -403,6 +407,11 @@ const XAI_NO_EFFORT: &[SeedModel] = &[
 
 const fn no_effort(id: &'static str) -> SeedModel {
     SeedModel { id, mode: None, supports_reasoning: Some(false), reasoning_levels: &[], output_tokens: None }
+}
+
+/// Whether `model` is one of the first Grok generations that reject `reasoning_effort` outright.
+pub(crate) fn xai_rejects_effort(model: &str) -> bool {
+    !model.is_empty() && XAI_NO_EFFORT.iter().any(|seed| seed.id.eq_ignore_ascii_case(model))
 }
 
 const MUSE_FIVE_LEVELS: &[&str] = &["minimal", "low", "medium", "high", "xhigh"];
@@ -425,6 +434,22 @@ const MUSE_SEEDS: &[SeedModel] = &[
 const MIMO_AUDIO: &[SeedModel] = &[
     SeedModel { id: "mimo-v2.5-tts", mode: Some("audio"), supports_reasoning: None, reasoning_levels: &[], output_tokens: None },
     SeedModel { id: "mimo-v2-asr", mode: Some("audio"), supports_reasoning: None, reasoning_levels: &[], output_tokens: None },
+];
+
+const STEPFUN_TWO_LEVELS: &[&str] = &["low", "high"];
+const STEPFUN_THREE_LEVELS: &[&str] = &["low", "medium", "high"];
+const STEPFUN_FIVE_LEVELS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
+
+const fn stepfun_seed(id: &'static str, reasoning_levels: &'static [&'static str], output_tokens: Option<u32>) -> SeedModel {
+    SeedModel { id, mode: None, supports_reasoning: Some(true), reasoning_levels, output_tokens }
+}
+
+/// Documented StepFun reasoning ladders and output caps (`/v1/models` omits them).
+const STEPFUN_SEEDS: &[SeedModel] = &[
+    stepfun_seed("step-5", STEPFUN_FIVE_LEVELS, Some(65_536)),
+    stepfun_seed("step-5-preview", STEPFUN_THREE_LEVELS, Some(65_536)),
+    stepfun_seed("step-3.7-flash", STEPFUN_THREE_LEVELS, None),
+    stepfun_seed("step-3.5-flash-2603", STEPFUN_TWO_LEVELS, None),
 ];
 
 impl CompatProfile {
@@ -512,6 +537,24 @@ impl CompatProfile {
             credential: CredentialKind::StaticKey { reauth_on_401: false },
             seed_models: &[],
             listing: ListingRules { plain_fetch: true, ..ListingRules::COMPAT },
+            retry: retry::unprofiled,
+        }
+    }
+
+    pub fn stepfun() -> Self {
+        Self {
+            id: "stepfun",
+            base_url: "https://api.stepfun.ai/step_plan/v1",
+            default_model: "step-5",
+            default_wire: Wire::Chat,
+            responses: ResponsesShape::Gateway,
+            wires: WireOffer::CHAT_ONLY,
+            headers: &[],
+            chat: ChatDialect { reasoning_shape: Some(ReasoningShape::ReadOnly), effort: EffortDialect::Declared, ..ChatDialect::PLAIN },
+            credential: CredentialKind::StaticKey { reauth_on_401: false },
+            seed_models: STEPFUN_SEEDS,
+            // The roster also lists speech and transcription models (`stepaudio-*`), served on other endpoints.
+            listing: ListingRules { plain_fetch: true, lists_seeds: true, drop_id_containing: &["stepaudio"], ..ListingRules::COMPAT },
             retry: retry::unprofiled,
         }
     }

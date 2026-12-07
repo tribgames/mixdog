@@ -333,7 +333,7 @@ fn parse_feedback(body: &str) -> Feedback {
 /// The live bubble's lines for one feedback block.
 fn render_feedback(Feedback { pins, choices, tweak_sets }: &Feedback) -> String {
     let mut lines: Vec<String> =
-        pins.iter().map(|p| format!("📌 {} · {} — {}", p.n, p.label, WHITESPACE_RUN.replace_all_with(&p.note, |_| " ".to_owned()))).collect();
+        pins.iter().map(|p| format!("#{} · {} — {}", p.n, p.label, WHITESPACE_RUN.replace_all_with(&p.note, |_| " ".to_owned()))).collect();
     if !choices.is_empty() {
         let picks: Vec<String> = choices
             .iter()
@@ -538,6 +538,6 @@ mod tests {
     #[test]
     fn feedback_blocks_show_the_live_lines() {
         let text = "before\n<visualize_feedback>\npin 1 · Header\n  note: make it\n    bigger\nchoices:\n  · group: \"Theme\" → choice: \"dark\" (\"Dark mode\")\ntweaks (tab):\n    gap (px): 8 (was 4)\n</visualize_feedback>";
-        assert_eq!(show(json!(text), Vec::new()), "before\n📌 1 · Header — make it bigger\n☑ Theme: Dark mode\n🎚 gap: 8 (was 4)");
+        assert_eq!(show(json!(text), Vec::new()), "before\n#1 · Header — make it bigger\n☑ Theme: Dark mode\n🎚 gap: 8 (was 4)");
     }
 }

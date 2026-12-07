@@ -163,6 +163,9 @@ impl super::ThreadStore for HeldStore {
     ) -> Result<(u64, Vec<mixdog_store::schema::record::ItemRecord>), CoreError> {
         self.store.history_rows(lane, id)
     }
+    fn undo_history(&self, lane: &mixdog_rt::InLane<mixdog_rt::InteractiveIo>, id: &ThreadId, shown: &str) -> Result<super::seams::StoredUndoRead, CoreError> {
+        self.store.undo_history(lane, id, shown)
+    }
     fn thread_op(&self, lane: &mixdog_rt::InLane<mixdog_rt::InteractiveIo>, id: &ThreadId, op: &str) -> Result<Option<super::seams::StoredOp>, CoreError> {
         self.store.thread_op(lane, id, op)
     }

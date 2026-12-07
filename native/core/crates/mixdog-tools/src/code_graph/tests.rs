@@ -3120,3 +3120,246 @@ fn indexed_edges_and_fast_verify_track_reexport_changes_and_match_fresh_build() 
         assert_eq!(r, f, "v9 reload must match fresh build for {query}");
     }
 }
+
+#[test]
+fn many_ignored_source_files_still_retain_dir_snapshot_and_avoid_full_walks() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("many-ignored");
+    fs::create_dir_all(root.join(".git")).unwrap();
+    fs::write(root.join("package.json"), "{}\n").unwrap();
+    fs::write(root.join(".gitignore"), "*.gen.mjs\n").unwrap();
+    for d in 0..20 {
+        let dir = root.join(format!("d_{d:02}"));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("real.mjs"), format!("export const real_{d} = {d};\n")).unwrap();
+        for i in 0..60 {
+            fs::write(dir.join(format!("ign_{i:02}.gen.mjs")), format!("export const ign_{d}_{i} = {i};\n")).unwrap();
+        }
+    }
+    let root = root.canonicalize().unwrap();
+    let (_dir, cache) = no_cache();
+
+    let g1 = cache.graph(&root, &[]).unwrap();
+    assert_eq!(g1.nodes.len(), 20);
+    assert!(g1.has_dir_snapshot(), "snapshot must be kept even when ignored source files exceed max(indexed, 1024)");
+    let snap_bytes_before = g1.dir_snapshot_heap_bytes();
+
+    let walks_before = super::graph::FULL_WALKS.with(std::cell::Cell::get);
+    for _ in 0..3 {
+        let g = cache.graph(&root, &[]).unwrap();
+        assert!(std::sync::Arc::ptr_eq(&g1.graph, &g.graph));
+    }
+    assert_eq!(super::graph::FULL_WALKS.with(std::cell::Cell::get) - walks_before, 0, "warm calls must not repeat full walks");
+
+    // Modifying an existing ignored file in place must keep the fast path (0 full walks).
+    fs::write(root.join("d_00/ign_00.gen.mjs"), "export const ign_modified = 999;\n").unwrap();
+    let g1_ign_edit = cache.graph(&root, &[]).unwrap();
+    assert!(std::sync::Arc::ptr_eq(&g1.graph, &g1_ign_edit.graph));
+    assert_eq!(super::graph::FULL_WALKS.with(std::cell::Cell::get) - walks_before, 0);
+
+    // Adding an unknown eligible file (ignored or real) must go to a full filtered walk — never assumed ignored.
+    for i in 0..100 {
+        fs::write(root.join(format!("d_00/more_{i:03}.gen.mjs")), format!("export const more_{i} = {i};\n")).unwrap();
+    }
+    fs::write(root.join("d_00/extra.gen.mjs"), "export const extraIgn = 1;\n").unwrap();
+    fs::write(root.join("d_00/extra.mjs"), "export const extraReal = 2;\n").unwrap();
+    let g2 = cache.graph(&root, &[]).unwrap();
+    assert_eq!(super::graph::FULL_WALKS.with(std::cell::Cell::get) - walks_before, 1, "unknown eligible files must trigger one full filtered walk");
+    assert!(g2.node("d_00/extra.mjs").is_some());
+    assert!(g2.node("d_00/extra.gen.mjs").is_none());
+    // Per-directory digest keeps snapshot memory O(visited dirs): 101 more ignored files add 0 bytes.
+    assert_eq!(g2.dir_snapshot_heap_bytes(), snap_bytes_before, "snapshot heap size must not grow with ignored-file count");
+
+    // Once refreshed, subsequent warm calls stay fast again (0 full walks).
+    let walks_after_refresh = super::graph::FULL_WALKS.with(std::cell::Cell::get);
+    let g2_warm = cache.graph(&root, &[]).unwrap();
+    assert!(std::sync::Arc::ptr_eq(&g2.graph, &g2_warm.graph));
+    assert_eq!(super::graph::FULL_WALKS.with(std::cell::Cell::get) - walks_after_refresh, 0);
+
+    // Editing .gitignore must still invalidate and expose newly un-ignored files.
+    fs::write(root.join(".gitignore"), "# unignored\n").unwrap();
+    let g3 = cache.graph(&root, &[]).unwrap();
+    assert!(g3.node("d_00/extra.gen.mjs").is_some(), ".gitignore edit must take effect on the next call");
+}
+
+#[test]
+fn format_references_stops_at_scan_cap_without_chunk_overshoot_and_builds_only_page_entries() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("refs-cap-window");
+    fs::create_dir_all(root.join("src")).unwrap();
+    fs::write(root.join("package.json"), "{}\n").unwrap();
+
+    let mut big = String::from("export const capSym = 1;\nexport function useBig() {\n  let s = 0;\n");
+    for _ in 0..2010 {
+        big.push_str("  s += capSym;\n");
+    }
+    big.push_str("  return s;\n}\n");
+    fs::write(root.join("src/a_000.mjs"), big).unwrap();
+    for i in 1..=100 {
+        fs::write(root.join(format!("src/b_{i:03}.mjs")), "import { capSym } from './a_000.mjs';\nexport const v = capSym + 1;\n").unwrap();
+    }
+    let root = root.canonicalize().unwrap();
+    let (_dir, cache) = no_cache();
+    let g = cache.graph(&root, &[]).unwrap();
+
+    let (p1, s1) = super::refs::format_references_with_stats(&g.graph, "capSym", None, super::refs::Scope::default(), 20, 1);
+    assert_eq!(s1.files_read, 1, "must stop at scan cap without reading 63 extra files in a 64-file chunk");
+    assert_eq!(s1.entries_built, 20, "must build only the requested page's entries, not all 2000");
+    assert!(p1.contains("... +1980+ more references (mentions capped at 2000; narrow files or pass page:2)"), "{p1}");
+
+    let (p2, s2) = super::refs::format_references_with_stats(&g.graph, "capSym", None, super::refs::Scope::default(), 20, 2);
+    assert_eq!(s2.files_read, 1);
+    assert_eq!(s2.entries_built, 20);
+    assert!(p2.contains("# references page 2, items 21-40 of 2000+"), "{p2}");
+
+    // Page past scan_cap must report past-the-end without underflow or materializing entries.
+    let (p_past, s_past) = super::refs::format_references_with_stats(&g.graph, "capSym", None, super::refs::Scope::default(), 20, 150);
+    assert_eq!(s_past.entries_built, 0);
+    assert!(p_past.contains("page 150 is past the end; total 2000+ references, last page is 100"), "{p_past}");
+
+    // Regression for unsorted-branch cutoff when page_entries.len() == end:
+    // files B.mjs, a.mjs, a2.mjs with 1 hit each, limit: 2, on 1-, 2-, and 4-thread pools.
+    // PathBuf order is [B.mjs, a.mjs, a2.mjs], while HEAD's name_cmp order is [a.mjs, a2.mjs, B.mjs].
+    let tmp2 = tempfile::tempdir().unwrap();
+    let root2 = tmp2.path().join("refs-mixed-cutoff");
+    fs::create_dir_all(root2.join("src")).unwrap();
+    fs::write(root2.join("package.json"), "{}\n").unwrap();
+    fs::write(root2.join("src/B.mjs"), "export function mixSym() {}\nexport function u1() {\n  return mixSym();\n}\n").unwrap();
+    fs::write(root2.join("src/a.mjs"), "import { mixSym } from './B.mjs';\nexport function u2() {\n  return mixSym();\n}\n").unwrap();
+    fs::write(root2.join("src/a2.mjs"), "import { mixSym } from './B.mjs';\nexport function u3() {\n  return mixSym();\n}\n").unwrap();
+    let root2 = root2.canonicalize().unwrap();
+    let (_d2, cache2) = no_cache();
+    let g2 = cache2.graph(&root2, &[]).unwrap();
+
+    for threads in [1usize, 2usize, 4usize] {
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build().unwrap();
+        let (m1, m2, m3) = pool.install(|| {
+            let p1 = super::refs::format_references(&g2.graph, "mixSym", None, super::refs::Scope::default(), 2, 1);
+            let p2 = super::refs::format_references(&g2.graph, "mixSym", None, super::refs::Scope::default(), 2, 2);
+            let p3 = super::refs::format_references(&g2.graph, "mixSym", None, super::refs::Scope::default(), 2, 3);
+            (p1, p2, p3)
+        });
+        let lines1: Vec<&str> = m1.lines().collect();
+        assert!(lines1[0].starts_with("src/a.mjs:"), "threads={threads}: {m1}");
+        assert!(lines1[1].starts_with("src/a2.mjs:"), "threads={threads}: {m1}");
+        assert!(m1.contains("+1 more references (pass page:2"), "threads={threads}: {m1}");
+        assert!(m2.contains("# references page 2, items 3-3 of 3") && m2.contains("src/B.mjs:"), "threads={threads}: {m2}");
+        assert!(m3.contains("page 3 is past the end; total 3 references, last page is 2"), "threads={threads}: {m3}");
+    }
+}
+
+#[test]
+fn unchanged_full_walk_adopts_fresh_snapshot_after_ignored_file_removal_and_gitignore_comment_edit() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("adopt-snapshot");
+    let deep = root.join("a/b/c/d");
+    let nested = root.join("nested_pkg");
+    fs::create_dir_all(root.join(".git")).unwrap();
+    fs::create_dir_all(&deep).unwrap();
+    fs::create_dir_all(&nested).unwrap();
+    fs::write(root.join("package.json"), "{}\n").unwrap();
+    fs::write(root.join(".gitignore"), "*.gen.mjs\n").unwrap();
+    // Place files past depth 3 (outside shallow manifest `Observation::Entries` depth) so
+    // ignored-file removal leaves `base.is_fresh()` true and exercises the unchanged-base branch.
+    fs::write(deep.join("a.mjs"), "export const aVal = 1;\n").unwrap();
+    fs::write(deep.join("b.mjs"), "export const bVal = 2;\n").unwrap();
+    fs::write(deep.join("ign_1.gen.mjs"), "export const ign1 = 1;\n").unwrap();
+    fs::write(deep.join("ign_2.gen.mjs"), "export const ign2 = 2;\n").unwrap();
+    fs::write(nested.join("package.json"), "{}\n").unwrap();
+    fs::write(nested.join("inner.mjs"), "export const inner = 1;\n").unwrap();
+
+    let root = root.canonicalize().unwrap();
+    let nested = nested.canonicalize().unwrap();
+    let (_dir, cache) = no_cache();
+
+    // Whole-root path (`reconcile_over_meta`):
+    let g1 = cache.graph(&root, &[]).unwrap();
+    assert!(g1.has_dir_snapshot());
+    assert!(g1.node("a/b/c/d/a.mjs").is_some());
+    assert!(g1.node("a/b/c/d/b.mjs").is_some());
+
+    // 1. Removing an ignored eligible file triggers 1 full walk, retains `base`, and adopts the
+    //    fresh snapshot so subsequent warm calls do 0 full walks.
+    fs::remove_file(root.join("a/b/c/d/ign_1.gen.mjs")).unwrap();
+    let fw0 = super::graph::FULL_WALKS.with(std::cell::Cell::get);
+    let g_rm = cache.graph(&root, &[]).unwrap();
+    assert_eq!(super::graph::FULL_WALKS.with(std::cell::Cell::get) - fw0, 1);
+    assert!(std::sync::Arc::ptr_eq(&g1.graph, &g_rm.graph));
+    for _ in 0..2 {
+        let g_warm = cache.graph(&root, &[]).unwrap();
+        assert!(std::sync::Arc::ptr_eq(&g1.graph, &g_warm.graph));
+    }
+    assert_eq!(super::graph::FULL_WALKS.with(std::cell::Cell::get) - fw0, 1, "warm calls after ignored-file removal must not repeat full walks");
+
+    // 2. An ignored eligible file growing past MAX_FILE_BYTES triggers 1 full walk and adopts the
+    //    fresh snapshot so following warm calls do 0 full walks.
+    fs::write(root.join("a/b/c/d/ign_2.gen.mjs"), format!("export const bigIgn = 1;\n// {}\n", "x".repeat(mixdog_graph::MAX_FILE_BYTES as usize + 64)))
+        .unwrap();
+    let fw1 = super::graph::FULL_WALKS.with(std::cell::Cell::get);
+    let g_grow = cache.graph(&root, &[]).unwrap();
+    assert_eq!(super::graph::FULL_WALKS.with(std::cell::Cell::get) - fw1, 1);
+    assert!(std::sync::Arc::ptr_eq(&g1.graph, &g_grow.graph));
+    let g_grow_warm = cache.graph(&root, &[]).unwrap();
+    assert!(std::sync::Arc::ptr_eq(&g1.graph, &g_grow_warm.graph));
+    assert_eq!(super::graph::FULL_WALKS.with(std::cell::Cell::get) - fw1, 1, "warm calls after ignored file exceeds MAX_FILE_BYTES must not repeat full walks");
+
+    // 3. A comment-only `.gitignore` edit triggers 1 full walk, retains `base`, and adopts the
+    //    fresh snapshot so following warm calls do 0 full walks.
+    fs::write(root.join(".gitignore"), "*.gen.mjs\n# comment-only edit\n").unwrap();
+    let fw2 = super::graph::FULL_WALKS.with(std::cell::Cell::get);
+    let g_gi = cache.graph(&root, &[]).unwrap();
+    assert_eq!(super::graph::FULL_WALKS.with(std::cell::Cell::get) - fw2, 1);
+    assert!(std::sync::Arc::ptr_eq(&g1.graph, &g_gi.graph));
+    for _ in 0..2 {
+        let g_warm = cache.graph(&root, &[]).unwrap();
+        assert!(std::sync::Arc::ptr_eq(&g1.graph, &g_warm.graph));
+    }
+    assert_eq!(super::graph::FULL_WALKS.with(std::cell::Cell::get) - fw2, 1, "warm calls after comment-only .gitignore edit must not repeat full walks");
+
+    // 4. After adopting the fresh snapshot, a changed, added, or removed indexed file is still seen.
+    fs::write(root.join("a/b/c/d/a.mjs"), "export const aValUpdated = 99;\n").unwrap();
+    let fw3 = super::graph::FULL_WALKS.with(std::cell::Cell::get);
+    let g_edit = cache.graph(&root, &[]).unwrap();
+    assert_eq!(super::graph::FULL_WALKS.with(std::cell::Cell::get) - fw3, 0, "in-place edit uses fast verify");
+    assert!(g_edit.node("a/b/c/d/a.mjs").unwrap().symbols.iter().any(|s| s.name == "aValUpdated"));
+
+    fs::write(root.join("a/b/c/d/c.mjs"), "export const cVal = 3;\n").unwrap();
+    let g_add = cache.graph(&root, &[]).unwrap();
+    assert!(g_add.node("a/b/c/d/c.mjs").is_some(), "added indexed file must be seen");
+
+    fs::remove_file(root.join("a/b/c/d/b.mjs")).unwrap();
+    let g_del = cache.graph(&root, &[]).unwrap();
+    assert!(g_del.node("a/b/c/d/b.mjs").is_none(), "removed indexed file must be seen");
+
+    // Scoped path (`reconcile_scoped`, excluding `nested`):
+    fs::write(root.join("a/b/c/d/scoped_ign.gen.mjs"), "export const scIgn = 1;\n").unwrap();
+    let gs1 = cache.graph(&root, std::slice::from_ref(&nested)).unwrap();
+    assert!(gs1.has_dir_snapshot());
+    assert!(gs1.node("nested_pkg/inner.mjs").is_none());
+
+    fs::remove_file(root.join("a/b/c/d/scoped_ign.gen.mjs")).unwrap();
+    let fw_s0 = super::graph::FULL_WALKS.with(std::cell::Cell::get);
+    let gs_rm = cache.graph(&root, std::slice::from_ref(&nested)).unwrap();
+    assert_eq!(super::graph::FULL_WALKS.with(std::cell::Cell::get) - fw_s0, 1);
+    assert!(std::sync::Arc::ptr_eq(&gs1.graph, &gs_rm.graph));
+    let gs_rm_warm = cache.graph(&root, std::slice::from_ref(&nested)).unwrap();
+    assert!(std::sync::Arc::ptr_eq(&gs1.graph, &gs_rm_warm.graph));
+    assert_eq!(super::graph::FULL_WALKS.with(std::cell::Cell::get) - fw_s0, 1, "scoped warm calls after ignored-file removal must not repeat full walks");
+
+    fs::write(root.join(".gitignore"), "*.gen.mjs\n# scoped comment edit\n").unwrap();
+    let fw_s1 = super::graph::FULL_WALKS.with(std::cell::Cell::get);
+    let gs_gi = cache.graph(&root, std::slice::from_ref(&nested)).unwrap();
+    assert_eq!(super::graph::FULL_WALKS.with(std::cell::Cell::get) - fw_s1, 1);
+    assert!(std::sync::Arc::ptr_eq(&gs1.graph, &gs_gi.graph));
+    let gs_gi_warm = cache.graph(&root, std::slice::from_ref(&nested)).unwrap();
+    assert!(std::sync::Arc::ptr_eq(&gs1.graph, &gs_gi_warm.graph));
+    assert_eq!(
+        super::graph::FULL_WALKS.with(std::cell::Cell::get) - fw_s1,
+        1,
+        "scoped warm calls after comment-only .gitignore edit must not repeat full walks"
+    );
+
+    fs::write(root.join("a/b/c/d/c.mjs"), "export const cValUpdated = 4;\n").unwrap();
+    let gs_edit = cache.graph(&root, std::slice::from_ref(&nested)).unwrap();
+    assert!(gs_edit.node("a/b/c/d/c.mjs").unwrap().symbols.iter().any(|s| s.name == "cValUpdated"));
+}

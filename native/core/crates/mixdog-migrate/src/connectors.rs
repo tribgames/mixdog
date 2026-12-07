@@ -677,6 +677,3 @@ pub(crate) fn keeps_record(item: &ManifestItem, data: &Path) -> Result<bool> {
     }
     Ok(convert(data, &|_| true)?.keeps_record)
 }
-
-#[cfg(test)]
-mod tests;

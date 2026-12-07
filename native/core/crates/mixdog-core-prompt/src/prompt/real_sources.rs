@@ -363,21 +363,71 @@ impl<'a> RealSources<'a> {
         }
     }
 
-    /// The instruction files `kinds` name, in the home folder and in `cwd`, with the root each must stay inside.
+    /// The instruction files `kinds` name, in the home folder and along the path from the git root (or `cwd`) down to
+    /// `cwd`, with the root each must stay inside.
     fn instruction_candidates(&self, kinds: &[&str], cwd: Option<&str>) -> Vec<(PathBuf, Option<PathBuf>)> {
+        if kinds.is_empty() {
+            return Vec::new();
+        }
         let file = |kind: &str| if kind == "agents" { "AGENTS.md" } else { "CLAUDE.md" };
         let global_dir = |kind: &str| if kind == "agents" { ".codex" } else { ".claude" };
         let mut candidates: Vec<(PathBuf, Option<PathBuf>)> = Vec::new();
+        let mut seen_paths: HashSet<String> = HashSet::new();
+        let mut push = |path: PathBuf, root: Option<PathBuf>| {
+            if seen_paths.insert(path_dedup_key(&path)) {
+                candidates.push((path, root));
+            }
+        };
         if !self.host.home_dir.as_os_str().is_empty() {
             let home = std::path::absolute(self.host.home_dir).unwrap_or_else(|_| self.host.home_dir.to_path_buf());
-            candidates.extend(kinds.iter().map(|kind| (home.join(global_dir(kind)).join(file(kind)), None)));
+            for kind in kinds {
+                push(home.join(global_dir(kind)).join(file(kind)), None);
+            }
         }
         if let Some(cwd) = cwd.filter(|cwd| !cwd.is_empty()) {
-            let root = std::path::absolute(cwd).unwrap_or_else(|_| PathBuf::from(cwd));
-            candidates.extend(kinds.iter().map(|kind| (root.join(file(kind)), Some(root.clone()))));
+            let cwd_abs = std::path::absolute(cwd).unwrap_or_else(|_| PathBuf::from(cwd));
+            let repo_root = self.files.repository_root(&cwd_abs.to_string_lossy()).map(|(root, _)| root);
+            let (walk_root, dirs) = match repo_root.and_then(|root| ancestor_walk(&root, &cwd_abs).map(|dirs| (root, dirs))) {
+                Some((root, dirs)) => (root, dirs),
+                None => (cwd_abs.clone(), vec![cwd_abs]),
+            };
+            for dir in dirs {
+                for kind in kinds {
+                    push(dir.join(file(kind)), Some(walk_root.clone()));
+                }
+            }
         }
         candidates
     }
+}
+
+fn path_dedup_key(path: &Path) -> String {
+    let text = path.to_string_lossy();
+    if cfg!(windows) { text.to_lowercase() } else { text.into_owned() }
+}
+
+/// Directories from `root` down to `cwd`, inclusive (root first, `cwd` last). `None` if `cwd` is not under `root`.
+fn ancestor_walk(root: &Path, cwd: &Path) -> Option<Vec<PathBuf>> {
+    let rel = cwd.strip_prefix(root).ok()?;
+    let mut steps: Vec<&std::ffi::OsStr> = Vec::new();
+    for component in rel.components() {
+        match component {
+            std::path::Component::Normal(part) => steps.push(part),
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                steps.pop()?;
+            }
+            std::path::Component::RootDir | std::path::Component::Prefix(_) => return None,
+        }
+    }
+    let mut dirs = Vec::with_capacity(steps.len() + 1);
+    let mut current = root.to_path_buf();
+    dirs.push(current.clone());
+    for part in steps {
+        current.push(part);
+        dirs.push(current.clone());
+    }
+    Some(dirs)
 }
 
 /// The role a section folder's entry defines and the file its text is in: a folder's `AGENT.md`, or a `.md` file itself.
@@ -807,7 +857,8 @@ impl PromptSources for RealSources<'_> {
         }
         let mut parts = vec![
             "# Instruction Files".to_owned(),
-            "The user's instruction files. Project files take precedence over global ones when they conflict.".to_owned(),
+            "The user's instruction files. Project files take precedence over global ones when they conflict. Each file applies to its folder's subtree, and the nearer one wins."
+                .to_owned(),
         ];
         parts.extend(sections);
         parts.join("\n\n")

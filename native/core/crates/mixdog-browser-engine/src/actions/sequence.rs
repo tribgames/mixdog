@@ -43,6 +43,10 @@ fn step_action(step: &Value) -> String {
 
 /// The command a step runs as: its own fields, the batch's tab and session, and the mark that it is a step.
 pub fn step_command(command: &Value, step: &Value, action: &str) -> Value {
+    step_command_at(command, step, action, None)
+}
+
+fn step_command_at(command: &Value, step: &Value, action: &str, index: Option<usize>) -> Value {
     let mut out: Map<String, Value> = step.as_object().cloned().unwrap_or_default();
     out.insert("action".to_string(), Value::String(action.to_string()));
     // A step never carries its own tab, background mark or session: the batch's, or none.
@@ -53,6 +57,17 @@ pub fn step_command(command: &Value, step: &Value, action: &str) -> Value {
         };
     }
     out.insert("internalStep".to_string(), Value::Bool(true));
+    out.shift_remove("_approvedStepKey");
+    out.shift_remove("_approvedStepBinding");
+    if let Some(idx) = index {
+        if let Some(entry) = command.get("_approvedSequenceSteps").and_then(Value::as_array).and_then(|arr| arr.get(idx)) {
+            if entry.is_object() {
+                out.insert("_approvedStepBinding".to_string(), entry.clone());
+            } else if let Some(key) = entry.as_str() {
+                out.insert("_approvedStepKey".to_string(), Value::String(key.to_owned()));
+            }
+        }
+    }
     if truthy(command.get("session_life")) {
         out.insert("session_life".to_string(), command["session_life"].clone());
     }
@@ -88,7 +103,7 @@ async fn run_one(cx: &ActionContext<'_>, runner: &dyn StepRunner, start: &Start,
         cx.page.restore_ref_set(refs.clone());
     }
     let number = u32::try_from(index + 1).unwrap_or(u32::MAX);
-    let result = runner.run_step(number, step_command(cx.command, step, action), cx.cancel).await?;
+    let result = runner.run_step(number, step_command_at(cx.command, step, action, Some(index)), cx.cancel).await?;
     match result.outcome {
         StepKind::Blocked | StepKind::Inconclusive => Err(ActionError::Failed(result.text)),
         StepKind::Completed => Ok(()),
@@ -132,7 +147,7 @@ mod tests {
     use std::collections::VecDeque;
     use std::sync::Mutex;
 
-    use mixdog_app_protocol::v2::browser_engine::PageFacts;
+    use mixdog_app_protocol_host::v2::browser_engine::PageFacts;
     use serde_json::json;
 
     use super::super::target::ActionPage;

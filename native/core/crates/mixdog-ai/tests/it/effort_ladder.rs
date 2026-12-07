@@ -7,6 +7,8 @@ use mixdog_ai::effort::RejectionEntry;
 use mixdog_ai::effort::clamp_effort_opts;
 use mixdog_ai::effort::coerce_effort_for;
 use mixdog_ai::effort::custom_levels;
+use mixdog_ai::effort::default_effort_for;
+use mixdog_ai::effort::default_effort_from_options;
 use mixdog_ai::effort::effort_items_for;
 use mixdog_ai::effort::effort_options_for;
 use mixdog_ai::effort::nearest_accepted_effort;
@@ -198,4 +200,119 @@ fn a_wire_that_accepts_only_some_levels_steps_a_level_it_does_not_accept_down_bu
         json!({"effort": "low"}),
         "no list, nothing lower: left as asked"
     );
+}
+
+#[test]
+fn default_effort_picks_high_clamped_to_nearest_supported_level_and_ignores_catalog_default() {
+    let gpt_sub = json!({ "id": "gpt-6.2-sol", "defaultEffort": "low", "reasoningLevels": ["low", "medium", "high", "xhigh"] });
+    assert_eq!(default_effort_for("openai-oauth", &gpt_sub, None).as_deref(), Some("high"));
+
+    let gpt_api = json!({ "id": "gpt-5.4", "reasoningLevels": ["none", "low", "medium", "high", "xhigh"] });
+    assert_eq!(default_effort_for("openai", &gpt_api, None).as_deref(), Some("high"));
+
+    let claude = json!({ "id": "claude-sonnet-4-6", "family": "sonnet" });
+    assert_eq!(default_effort_for("anthropic-oauth", &claude, None).as_deref(), Some("high"));
+
+    let haiku = json!({ "id": "claude-haiku-4-5", "family": "haiku" });
+    assert_eq!(default_effort_for("anthropic-oauth", &haiku, None), None);
+
+    let gemini = json!({ "id": "gemini-3.8-flash", "reasoningOptions": [{"type": "effort", "values": ["minimal", "low", "medium", "high"]}] });
+    assert_eq!(default_effort_for("google", &gemini, None).as_deref(), Some("high"));
+
+    assert_eq!(default_effort_from_options(&["low", "medium"]).as_deref(), Some("medium"));
+    assert_eq!(default_effort_from_options(&["xhigh", "max"]).as_deref(), Some("xhigh"));
+    assert_eq!(default_effort_from_options(&["medium", "xhigh"]).as_deref(), Some("medium"), "distance tie breaks lower");
+    assert_eq!(default_effort_from_options(&["none", "low"]).as_deref(), Some("low"));
+    assert_eq!(default_effort_from_options::<&str>(&[]), None);
+}
+
+#[test]
+fn thinking_level_parameter_acts_as_explicit_choice_for_resolution_and_route_state() {
+    let meta = json!({
+        "id": "gemini-3-flash-preview",
+        "provider": "gemini",
+        "reasoningOptions": [{ "type": "effort", "values": ["minimal", "low", "medium", "high"] }]
+    });
+    let params = json!({ "thinkingLevel": "low" });
+    let resolved = mixdog_ai::effort::resolve_route_effort(&mixdog_ai::effort::EffortResolveInput {
+        provider: "gemini",
+        model: "gemini-3-flash-preview",
+        model_meta: Some(&meta),
+        model_parameters: Some(&params),
+        ..mixdog_ai::effort::EffortResolveInput::default()
+    });
+    assert_eq!(resolved.as_deref(), Some("low"), "saved thinkingLevel is an explicit choice, not overridden by default high");
+
+    let config = serde_json::Map::new();
+    let target = json!({
+        "provider": "gemini",
+        "model": "gemini-3-flash-preview",
+        "modelParameters": { "thinkingLevel": "low" }
+    })
+    .as_object()
+    .cloned()
+    .unwrap();
+    let refreshed = mixdog_ai::service::admin_route::refresh_route_fields(&config, &target, Some(&meta), "gemini", None, &|_, _, _, _| false, &|_, _| None);
+    assert_eq!(refreshed["effectiveEffort"], json!("low"), "route state must display Low to match what Google sends");
+}
+
+#[test]
+fn web_search_model_row_ignores_main_saved_effort_and_matches_search_sender() {
+    struct StubFacts;
+    impl mixdog_ai::service::admin_models::HydrationFacts for StubFacts {
+        fn fast_capable(&self, _: &str, _: &Value) -> bool {
+            false
+        }
+        fn ultrafast_capable(&self, _: &str, _: &Value) -> bool {
+            false
+        }
+        fn effort_items(&self, provider: &str, row: &Value) -> Value {
+            Value::Array(
+                mixdog_ai::effort::effort_items_for(provider, row, None, None)
+                    .into_iter()
+                    .map(|item| json!({ "value": item.value, "label": item.label, "description": item.description }))
+                    .collect(),
+            )
+        }
+        fn effort_configuration_mode(&self, _: &str, _: &str, _: &Value) -> bool {
+            false
+        }
+        fn custom_auto_effort_capable(&self, _: &str, _: Option<&Value>, _: &Value) -> bool {
+            false
+        }
+        fn provider_config(&self, _: &str) -> serde_json::Map<String, Value> {
+            serde_json::Map::new()
+        }
+    }
+
+    let cfg = json!({
+        "modelSettings": {
+            "openai/gpt-5": { "effort": "low" }
+        }
+    })
+    .as_object()
+    .cloned()
+    .unwrap();
+    let row = json!({
+        "provider": "openai",
+        "id": "gpt-5",
+        "reasoningLevels": ["low", "medium", "high"]
+    });
+    let main_row = mixdog_ai::service::admin_models::hydrate_provider_model_row(&cfg, &row, &StubFacts);
+    assert_eq!(main_row["savedEffort"], json!("low"));
+    assert_eq!(main_row["resolvedEffort"], json!("high"), "the default a route with no effort sends; the saved choice stays beside it");
+
+    let search_row = mixdog_ai::service::admin_models::hydrate_web_search_model_row(&cfg, &row, &StubFacts);
+    assert_eq!(search_row["savedEffort"], Value::Null, "web search row must not inherit Main savedEffort");
+    assert_eq!(search_row["resolvedEffort"], json!("high"), "web search row must resolve to high matching search sender");
+
+    let cfg_with_provider = json!({
+        "modelSettings": { "openai/gpt-5": { "effort": "low" } },
+        "providers": { "openai": { "reasoningEffort": "medium" } }
+    })
+    .as_object()
+    .cloned()
+    .unwrap();
+    let search_provider_row = mixdog_ai::service::admin_models::hydrate_web_search_model_row(&cfg_with_provider, &row, &StubFacts);
+    assert_eq!(search_provider_row["resolvedEffort"], json!("medium"), "web search row still honors provider reasoningEffort");
 }

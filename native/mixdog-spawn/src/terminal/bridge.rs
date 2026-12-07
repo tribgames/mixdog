@@ -15,5 +15,6 @@ pub fn terminal_command_input(command: &str) -> String {
 pub trait TerminalBridgeHost: Send + Sync {
     /// The session's working directory, where its first terminal starts.
     async fn session_cwd(&self, session_id: &str) -> Option<String>;
-    async fn reveal(&self, session_id: &str, target: &SessionTab, tabs: &[SessionTab]) -> bool;
+    /// Announces the session's tabs to attached UIs so they adopt them quietly without opening the dock.
+    fn notify_run(&self, session_id: &str, target: &SessionTab, tabs: &[SessionTab]);
 }

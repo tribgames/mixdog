@@ -36,7 +36,7 @@ change timing, or diagnosing MCP, plugin, or built-in failures.
 - `set_recap_enabled` — Background memory cycles
 - `set_web_search_enabled` — Web Search tool exposure
 - `set_instruction_files` — Which user instruction files (AGENTS.md / CLAUDE.md) new sessions load: all, agents, claude, or off
-- `set_auto_effort_base` — The reasoning effort Auto works around: low, medium (default), or high
+- `set_auto_effort_base` — The reasoning effort Auto works around: low, medium, or high (default)
 - `set_builtin_enabled` — Git, Office, Code Tidy, Local Provider, Auto Effort, Browser, Computer, voice, Visualize, or Media generation enabled state
 - `install_builtin` — Git, Memory, Office, Code Tidy, Local Provider, Auto Effort, Browser, Computer, or voice preparation
 - `install_local_model` — Managed local model installation

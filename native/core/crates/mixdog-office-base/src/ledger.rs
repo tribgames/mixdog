@@ -49,18 +49,21 @@ pub struct FileChange {
     pub path: PathBuf,
     pub before: ChangeSide,
     pub after: ChangeSide,
+    pub before_mode: Option<u32>,
+    pub after_mode: Option<u32>,
 }
 
-/// A regular file's size and modification time.
+/// A regular file's size, modification time, and permission mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Stamp {
     size: u64,
     modified: Option<SystemTime>,
+    mode: Option<u32>,
 }
 
 fn file_stamp<P: ReadProof>(proof: &P, path: &Path) -> Option<Stamp> {
     let meta = mixdog_fsio::metadata(proof, path).ok().filter(std::fs::Metadata::is_file)?;
-    Some(Stamp { size: meta.len(), modified: meta.modified().ok() })
+    Some(Stamp { size: meta.len(), modified: meta.modified().ok(), mode: mixdog_core_api::turn_review::file_mode_from_permissions(&meta.permissions()) })
 }
 
 struct Noted {
@@ -186,14 +189,17 @@ mod tests {
         put(&work.join("new.docx"), b"created");
         put(&work.join("edit.docx"), b"edited");
         mixdog_fsio::remove_file(&Unlaned, work.join("gone.docx")).expect("remove");
+        let got = w.ledger.changes(&Unlaned);
+        assert_eq!(got.len(), 3);
+        assert_eq!((&got[0].path, &got[0].before, &got[0].after), (&work.join("new.docx"), &ChangeSide::Absent, &ChangeSide::Bytes(b"created".to_vec())));
+        assert!(got[0].before_mode.is_none() && got[0].after_mode.is_some());
         assert_eq!(
-            w.ledger.changes(&Unlaned),
-            vec![
-                FileChange { path: work.join("new.docx"), before: ChangeSide::Absent, after: ChangeSide::Bytes(b"created".to_vec()) },
-                FileChange { path: work.join("edit.docx"), before: ChangeSide::Bytes(b"old".to_vec()), after: ChangeSide::Bytes(b"edited".to_vec()) },
-                FileChange { path: work.join("gone.docx"), before: ChangeSide::Bytes(b"bye".to_vec()), after: ChangeSide::Absent },
-            ]
+            (&got[1].path, &got[1].before, &got[1].after),
+            (&work.join("edit.docx"), &ChangeSide::Bytes(b"old".to_vec()), &ChangeSide::Bytes(b"edited".to_vec()))
         );
+        assert!(got[1].before_mode.is_some() && got[1].after_mode.is_some());
+        assert_eq!((&got[2].path, &got[2].before, &got[2].after), (&work.join("gone.docx"), &ChangeSide::Bytes(b"bye".to_vec()), &ChangeSide::Absent));
+        assert!(got[2].before_mode.is_some() && got[2].after_mode.is_none());
     }
 
     #[test]
@@ -217,9 +223,11 @@ mod tests {
         w.ledger.note_write(&work.join("a.docx"));
         put(&work.join("a.docx"), b"three");
         w.ledger.note_write(Path::new("   "));
+        let got = w.ledger.changes(&Unlaned);
+        assert_eq!(got.len(), 1);
         assert_eq!(
-            w.ledger.changes(&Unlaned),
-            vec![FileChange { path: work.join("a.docx"), before: ChangeSide::Bytes(b"one".to_vec()), after: ChangeSide::Bytes(b"three".to_vec()) }]
+            (&got[0].path, &got[0].before, &got[0].after),
+            (&work.join("a.docx"), &ChangeSide::Bytes(b"one".to_vec()), &ChangeSide::Bytes(b"three".to_vec()))
         );
     }
 
@@ -292,12 +300,14 @@ mod tests {
             assert_eq!(changes[0].before, ChangeSide::Bytes(b"one".to_vec()));
             assert_eq!(changes[0].after, ChangeSide::Bytes(b"three".to_vec()));
         } else {
+            assert_eq!(changes.len(), 2);
             assert_eq!(
-                changes,
-                vec![
-                    FileChange { path: work.join("Case.docx"), before: ChangeSide::Bytes(b"one".to_vec()), after: ChangeSide::Bytes(b"two".to_vec()) },
-                    FileChange { path: work.join("CASE.DOCX"), before: ChangeSide::Absent, after: ChangeSide::Bytes(b"three".to_vec()) },
-                ]
+                (&changes[0].path, &changes[0].before, &changes[0].after),
+                (&work.join("Case.docx"), &ChangeSide::Bytes(b"one".to_vec()), &ChangeSide::Bytes(b"two".to_vec()))
+            );
+            assert_eq!(
+                (&changes[1].path, &changes[1].before, &changes[1].after),
+                (&work.join("CASE.DOCX"), &ChangeSide::Absent, &ChangeSide::Bytes(b"three".to_vec()))
             );
             return;
         }
@@ -396,7 +406,13 @@ impl CallLedger {
             {
                 continue;
             }
-            changes.push(FileChange { path: noted.full_path.clone(), before: noted.content.clone(), after });
+            changes.push(FileChange {
+                path: noted.full_path.clone(),
+                before: noted.content.clone(),
+                after,
+                before_mode: noted.stamp.and_then(|s| s.mode),
+                after_mode: stamp.and_then(|s| s.mode),
+            });
         }
         changes
     }

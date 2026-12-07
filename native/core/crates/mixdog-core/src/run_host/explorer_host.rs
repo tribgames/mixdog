@@ -256,18 +256,39 @@ impl HopHost for ExploreHopHost {
     }
 }
 
-fn request_for_explorer_route(fields: &Obj) -> RouteSwitchRequest {
+fn resolve_explorer_effort(
+    facts: &dyn RouteFacts,
+    provider: &str,
+    model: &str,
+    explicit: Option<&str>,
+    fast: bool,
+    model_parameters: Option<&Value>,
+) -> Option<String> {
+    let meta = (!provider.is_empty() && !model.is_empty()).then(|| facts.effort_meta(provider, model).unwrap_or_else(|| facts.model_meta(provider, model)));
+    let provider_effort = (!provider.is_empty()).then(|| facts.provider_effort(provider)).flatten();
+    let rejected = (!provider.is_empty() && !model.is_empty()).then(|| facts.effort_rejection(provider, model)).flatten();
+    mixdog_ai::effort::resolve_route_effort(&mixdog_ai::effort::EffortResolveInput {
+        provider,
+        model,
+        route_effort: explicit,
+        provider_effort: provider_effort.as_deref(),
+        model_meta: meta.as_ref(),
+        rejected: rejected.as_ref(),
+        fast,
+        model_parameters,
+        ..mixdog_ai::effort::EffortResolveInput::default()
+    })
+}
+
+fn request_for_explorer_route(facts: &dyn RouteFacts, fields: &Obj) -> RouteSwitchRequest {
     let provider = trimmed(fields.get("provider"));
-    let effort = trimmed(fields.get("effort"));
+    let model = trimmed(fields.get("model"));
+    let explicit = trimmed(fields.get("effort"));
     let fast = fields.get("fast") == Some(&Value::Bool(true));
     let raw_params = fields.get("modelParameters").filter(|p| p.is_object()).cloned();
+    let effort = resolve_explorer_effort(facts, &provider, &model, (!explicit.is_empty()).then_some(explicit.as_str()), fast, raw_params.as_ref());
     RouteSwitchRequest {
-        options: RequestOptions {
-            effort: (!effort.is_empty()).then_some(effort),
-            fast,
-            model_parameters: explorer_model_parameters(&provider, raw_params),
-            ..Default::default()
-        },
+        options: RequestOptions { effort, fast, model_parameters: explorer_model_parameters(&provider, raw_params), ..Default::default() },
         header: fields.clone(),
         ..Default::default()
     }
@@ -285,12 +306,16 @@ impl ExplorerHost for ConfigExplorerHost {
             self.facts.sender(Some(&Map::new()), "undefined").await?;
             return Err(not_ready("undefined"));
         };
+        let resolved_effort = |provider: &str, model: &str, explicit: Option<String>, fast: bool, params: Option<&Value>| -> Option<String> {
+            resolve_explorer_effort(&*self.facts, provider, model, explicit.as_deref(), fast, params)
+        };
         if route.fallbacks.is_empty() {
             let provider = self.resolve_provider(&config, &route.provider, &route.model).await?;
+            let effort = resolved_effort(&route.provider, &route.model, route.effort, route.fast, route.model_parameters.as_ref());
             return Ok(ExplorerRoute {
                 model: route.model,
                 provider,
-                effort: route.effort,
+                effort,
                 fast: route.fast,
                 model_parameters: route.model_parameters,
                 // The caller's thread: the explorer takes it from the call.
@@ -299,28 +324,37 @@ impl ExplorerHost for ConfigExplorerHost {
             });
         }
         let hop_host = Arc::new(ExploreHopHost::new(self.config.clone(), self.facts.clone(), &route));
-        let hop = Arc::new(RouteHop::new(hop_host.clone()).with_request_for_route(request_for_explorer_route));
+        let hop_facts = self.facts.clone();
+        let hop = Arc::new(RouteHop::new(hop_host.clone()).with_request_for_route(move |fields| request_for_explorer_route(&*hop_facts, fields)));
         match self.resolve_provider(&config, &route.provider, &route.model).await {
-            Ok(provider) => Ok(ExplorerRoute {
-                model: route.model,
-                provider,
-                effort: route.effort,
-                fast: route.fast,
-                model_parameters: route.model_parameters,
-                owner_session_id: None,
-                fallback: Some(hop as Arc<dyn RouteFallback>),
-            }),
+            Ok(provider) => {
+                let effort = resolved_effort(&route.provider, &route.model, route.effort, route.fast, route.model_parameters.as_ref());
+                Ok(ExplorerRoute {
+                    model: route.model,
+                    provider,
+                    effort,
+                    fast: route.fast,
+                    model_parameters: route.model_parameters,
+                    owner_session_id: None,
+                    fallback: Some(hop as Arc<dyn RouteFallback>),
+                })
+            }
             Err(primary_err) => match hop.unavailable(&primary_err).await? {
                 Some(provider) => {
                     let _ = hop.reconsider(None).await?;
                     let landed = hop_host.session().unwrap_or_default();
+                    let landed_provider = trimmed(landed.get("provider"));
+                    let landed_model = trimmed(landed.get("model"));
                     let effort = trimmed(landed.get("effort"));
+                    let landed_fast = landed.get("fast") == Some(&Value::Bool(true));
+                    let landed_params = landed.get("modelParameters").filter(|p| p.is_object()).cloned();
+                    let effort = resolved_effort(&landed_provider, &landed_model, (!effort.is_empty()).then_some(effort), landed_fast, landed_params.as_ref());
                     Ok(ExplorerRoute {
-                        model: trimmed(landed.get("model")),
+                        model: landed_model,
                         provider,
-                        effort: (!effort.is_empty()).then_some(effort),
-                        fast: landed.get("fast") == Some(&Value::Bool(true)),
-                        model_parameters: landed.get("modelParameters").filter(|p| p.is_object()).cloned(),
+                        effort,
+                        fast: landed_fast,
+                        model_parameters: landed_params,
                         owner_session_id: None,
                         fallback: Some(hop as Arc<dyn RouteFallback>),
                     })

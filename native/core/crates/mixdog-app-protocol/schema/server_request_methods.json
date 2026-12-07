@@ -2578,6 +2578,13 @@
             "null"
           ]
         },
+        "inlineOnly": {
+          "description": "Never spill to the blob store; return inline bytes only (ephemeral approval card snapshots).",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "pageId": {
           "type": "string"
         },
@@ -4894,6 +4901,12 @@
             "null"
           ]
         },
+        "favicon": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "loadId": {
           "description": "Changes when a document is loaded and stays when only the URL changed inside it (a pushState or hash navigation gives a new `document_id` and keeps this one); the console log and the failure list belong to it. Absent: the `document_id` stands for it.",
           "type": [
@@ -6472,6 +6485,16 @@
         "message": {
           "type": "string"
         },
+        "notice": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ProxyNoticePayload"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "warn": {
           "type": "boolean"
         }
@@ -6479,6 +6502,30 @@
       "required": [
         "message",
         "warn"
+      ],
+      "type": "object"
+    },
+    "ProxyNoticePayload": {
+      "description": "Structured localization payload carried on a display-only notice (`NoticePayload`).",
+      "properties": {
+        "code": {
+          "type": "string"
+        },
+        "detail": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "params": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object"
+        }
+      },
+      "required": [
+        "code"
       ],
       "type": "object"
     },
@@ -6519,6 +6566,15 @@
           "format": "uint32",
           "minimum": 0.0,
           "type": "integer"
+        },
+        "maxOutputTokensAtMost": {
+          "description": "A bound that only narrows the limit the PC would send; a peer that predates it sends none.",
+          "format": "uint32",
+          "minimum": 0.0,
+          "type": [
+            "integer",
+            "null"
+          ]
         },
         "maxOutputTokensOverride": {
           "format": "uint32",

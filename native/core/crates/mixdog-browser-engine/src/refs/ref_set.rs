@@ -4,8 +4,8 @@
 
 use std::collections::HashMap;
 
-use mixdog_app_protocol::v2::browser_engine::BrowserSnapshotElement;
-use mixdog_app_protocol::v2::browser_engine::BrowserSnapshotPayload;
+use mixdog_app_protocol_host::v2::browser_engine::BrowserSnapshotElement;
+use mixdog_app_protocol_host::v2::browser_engine::BrowserSnapshotPayload;
 
 /// What a secret field that holds a value is remembered as (a filling is still a change to report; the secret is not kept).
 const REDACTED_VALUE: &str = "[REDACTED]";

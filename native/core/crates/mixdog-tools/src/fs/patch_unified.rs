@@ -139,7 +139,9 @@ fn parse_git_header(line: &str) -> Option<(String, String)> {
         return Some((old, new));
     }
     if let Some(quote) = rest.find('"').filter(|q| *q > 0) {
-        let old = rest[..quote - 1].to_owned();
+        // The separator before the quote, whatever character it is.
+        let mut old = rest[..quote].to_owned();
+        old.pop();
         return Some((old, parse_quoted(&rest[quote..])?.0));
     }
     if rest.starts_with("a/") {
@@ -354,4 +356,20 @@ pub(super) fn parse_patch(text: &str) -> Result<Vec<UFile>, String> {
         parser.parse_index(&mut list)?;
     }
     Ok(list)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_git_header;
+
+    #[test]
+    fn a_quote_right_after_a_multi_byte_character_in_a_git_header_is_parsed_without_a_panic() {
+        // The byte before the first quote is the last byte of '모', not a separator.
+        let _ = parse_git_header("diff --git a/메모\"초안\".md b/메모\"초안\".md");
+    }
+
+    #[test]
+    fn an_unquoted_old_name_before_a_quoted_new_name_loses_only_its_separator() {
+        assert_eq!(parse_git_header("diff --git a/x.md \"b/y z.md\""), Some(("a/x.md".to_owned(), "b/y z.md".to_owned())));
+    }
 }

@@ -2,7 +2,7 @@ use std::future::Future;
 use std::pin::Pin;
 
 use async_trait::async_trait;
-use mixdog_app_protocol::v2::browser_engine::HostBrowserPageDialogAnswerParams;
+use mixdog_app_protocol_host::v2::browser_engine::HostBrowserPageDialogAnswerParams;
 use mixdog_rt::CancelView;
 use serde_json::Value;
 
@@ -127,8 +127,9 @@ pub async fn fill(context: &mut dyn FormContext) -> Result<ToolReply, RefError> 
         return after_edit(context, submit).await;
     }
     let fields: Vec<Value> = command.get("fields").and_then(Value::as_array).cloned().unwrap_or_default();
-    if command.get("sensitive") == Some(&Value::Bool(true)) {
-        remember_secrets(context, &command, &fields);
+    let cmd_sensitive = command.get("sensitive") == Some(&Value::Bool(true));
+    if cmd_sensitive || fields.iter().any(|field| field.get("sensitive") == Some(&Value::Bool(true))) {
+        remember_secrets(context, &command, &fields, cmd_sensitive);
     }
     if fields.is_empty() {
         fill_one_control(context, &command).await?;
@@ -154,17 +155,18 @@ async fn fill_stored_login(context: &mut dyn FormContext, account: &str) -> Resu
 }
 
 /// A code or secret the caller marked is registered before the page sees it, so no field, reply, snapshot or error of this
-/// session repeats it: the text, each field's, and for several fields the value they spell together in order (a code typed one
-/// character per box is that code; the registry searches replies only for a value long enough to search for).
-fn remember_secrets(context: &dyn FormContext, command: &Value, fields: &[Value]) {
+/// session repeats it: the text, each sensitive field's value, and for several fields under a sensitive command the value they
+/// spell together in order.
+fn remember_secrets(context: &dyn FormContext, command: &Value, fields: &[Value], cmd_sensitive: bool) {
     let actions = context.ref_actions();
     let entered: Vec<&str> = fields
         .iter()
+        .filter(|field| cmd_sensitive || field.get("sensitive") == Some(&Value::Bool(true)))
         .filter_map(|field| field.get("text").and_then(Value::as_str).or_else(|| field.get("value").and_then(Value::as_str)))
         .filter(|text| !text.is_empty())
         .collect();
-    let joined = (entered.len() > 1).then(|| entered.concat());
-    let marked = command.get("text").and_then(Value::as_str).into_iter().chain(entered).chain(joined.as_deref());
+    let joined = (cmd_sensitive && entered.len() > 1).then(|| entered.concat());
+    let marked = cmd_sensitive.then(|| command.get("text").and_then(Value::as_str)).flatten().into_iter().chain(entered).chain(joined.as_deref());
     for value in marked.filter(|value| !value.is_empty()) {
         (actions.remember_secret)(value);
     }
@@ -196,7 +198,7 @@ async fn fill_fields(context: &mut dyn FormContext, fields: &[Value]) -> Result<
     }
     // Targets are resolved against ONE fresh observation before any field changes; refs and targets cannot mix because that
     // observation would retire the caller's refs.
-    let targets: Vec<Value> = fields.iter().filter_map(|field| present(field, "target").cloned()).collect();
+    let targets: Vec<Value> = fields.iter().filter(|field| !truthy(field.get("ref"))).filter_map(|field| present(field, "target").cloned()).collect();
     if !targets.is_empty() && targets.len() != fields.len() {
         return Err(failed("fill.fields must address every item by ref or every item by target, not a mix"));
     }
@@ -261,8 +263,12 @@ pub async fn type_text(context: &mut dyn FormContext) -> Result<ToolReply, RefEr
         return Err(failed("type requires text"));
     };
     let actions = context.ref_actions();
+    if command.get("sensitive") == Some(&Value::Bool(true)) && !text.is_empty() {
+        (actions.remember_secret)(&text);
+    }
+    let submit_after = truthy(command.get("submit")) && !text.trim_end_matches('\r').ends_with('\n');
     context.mutate_ref(&ref_id, mutation(move |ref_id| async move { actions.type_ref(&ref_id, &text).await }), true).await?;
-    after_edit(context, truthy(command.get("submit"))).await
+    after_edit(context, submit_after).await
 }
 
 /// `select`: without values it lists the options and leaves the page exactly as it was; with values it chooses them.
@@ -572,6 +578,32 @@ mod tests {
         assert_eq!(type_text(&mut context).await.expect("typed").text, "decorated settled");
         assert_eq!(log.lock().expect("log")[0], "mutate p1-s2-e1 editable=true");
         host.finish().expect("focus, then one batch");
+    }
+
+    #[tokio::test]
+    async fn type_with_trailing_newline_and_submit_dispatches_enter_only_once() {
+        for text in ["123\n", "123\r\n"] {
+            let (mut context, host, _) = self::context(
+                json!({"ref": "p1-s2-e1", "text": text, "submit": true}),
+                vec![
+                    call(json!({})),
+                    batch_done().with_params(json!({"steps": [{"op": "press"}, {"op": "press", "key": "Backspace"}, {"op": "type", "text": text}]})),
+                ],
+            );
+            type_text(&mut context).await.expect("typed with trailing newline");
+            host.finish().expect("no second Enter from after_edit when text already ends with newline");
+        }
+        // Without a trailing '\n', submit: true still dispatches one Enter in after_edit.
+        let (mut context, host, _) = self::context(
+            json!({"ref": "p1-s2-e1", "text": "123", "submit": true}),
+            vec![
+                call(json!({})),
+                batch_done().with_params(json!({"steps": [{"op": "press"}, {"op": "press", "key": "Backspace"}, {"op": "type", "text": "123"}]})),
+                batch_done().with_params(json!({"steps": [{"op": "press", "key": "Enter"}]})),
+            ],
+        );
+        type_text(&mut context).await.expect("typed without trailing newline");
+        host.finish().expect("single Enter from after_edit");
     }
 
     #[tokio::test]

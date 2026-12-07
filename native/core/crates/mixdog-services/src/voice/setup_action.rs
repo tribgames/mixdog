@@ -41,7 +41,11 @@ mod tests {
 /// installs any missing whisper/ffmpeg component first).
 pub async fn set_voice_enabled(setup: &VoiceSetup, enabled: bool) -> Result<Value, PortError> {
     let result = setup.toggle(Some(enabled)).await;
-    let status = setup.status().await;
+    let status = setup.status().await.map_err(|err| {
+        let state = if enabled { "installed and enabled" } else { "disabled" };
+        let reason = result.notice_error().unwrap_or(err.detail);
+        PortError::Failed { capability: "voice".into(), message: format!("Voice did not reach the requested {state} state: {reason}") }
+    })?;
     if (status["enabled"] == true) != enabled || (enabled && status["installed"] != true) {
         let state = if enabled { "installed and enabled" } else { "disabled" };
         let reason = result.notice_error().map(|e| format!(": {e}")).unwrap_or_default();
@@ -54,5 +58,8 @@ pub async fn set_voice_enabled(setup: &VoiceSetup, enabled: bool) -> Result<Valu
 /// whether the state is the one asked for is the setup dispatcher's to judge.
 pub async fn voice_toggle_answer(setup: &VoiceSetup, enabled: bool) -> Value {
     let result = setup.toggle(Some(enabled)).await;
-    json!({"status": setup.status().await, "error": result.notice_error()})
+    match setup.status().await {
+        Ok(status) => json!({"status": status, "error": result.notice_error()}),
+        Err(err) => json!({"status": {"enabled": setup.is_enabled()}, "error": result.notice_error().unwrap_or(err.detail)}),
+    }
 }

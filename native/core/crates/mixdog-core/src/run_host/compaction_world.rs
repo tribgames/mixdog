@@ -408,7 +408,7 @@ pub(crate) mod tests {
     /// `acp-agent`, as the composition wraps them.
     pub(crate) fn route_facts(registry: Arc<ProviderRegistry>, catalog: Arc<CatalogService>, config: Config) -> Arc<dyn RouteFacts> {
         let readiness = mixdog_ai::catalog::ProviderReadiness::new(registry.clone(), catalog.clone());
-        Arc::new(OutsideAgent(Arc::new(CatalogFacts { catalog, readiness, registry, config })))
+        Arc::new(OutsideAgent(Arc::new(CatalogFacts { catalog, readiness, registry, config, unsupported: Arc::default() })))
     }
 
     /// [`route_facts`] over `registry`, with a cold catalog and an empty config, both in `dir`.
@@ -476,7 +476,8 @@ pub(crate) mod tests {
         assert!(routes("acp-agent").resolve(RouteStep::Maintainer).await.unwrap().is_none(), "no Maintainer route is configured");
         let route = routes("acp-agent").resolve(RouteStep::Session).await.unwrap().expect("the session's own route");
         assert_eq!((route.step, route.provider_name.as_str(), route.model.as_str()), (RouteStep::Session, "acp-agent", "m"));
-        let call = SummaryCall { model: route.model.clone(), max_output_tokens: None, fast: false, shape: CallShape::compaction() };
+        let call =
+            SummaryCall { model: route.model.clone(), max_output_tokens: None, max_output_tokens_at_most: None, fast: false, shape: CallShape::compaction() };
         let response = route.sender.send("SYSTEM", "PROMPT", &call).await.expect("the agent's answer");
         assert_eq!(response.text, "acp-agent|m|SYSTEM|PROMPT");
         assert_eq!(response.stop, Some(mixdog_core_api::domain::provider::StopReason::EndTurn));

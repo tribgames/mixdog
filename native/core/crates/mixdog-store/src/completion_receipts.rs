@@ -7,12 +7,18 @@ use sha2::{Digest, Sha256};
 use crate::schema::shared_header::HeaderMap;
 
 const RECEIPTS: &str = "completionReceipts";
+const QUEUE_ID_PREFIX: &str = "completion_";
 
 pub fn queue_id(execution: &str, text: &str) -> String {
     let execution = mixdog_js::js_trim(execution);
     let identity = if execution.is_empty() { format!("content:{text}") } else { format!("execution:{execution}") };
     let digest = Sha256::digest(identity.as_bytes());
-    format!("completion_{}", &format!("{digest:x}")[..24])
+    format!("{QUEUE_ID_PREFIX}{}", &format!("{digest:x}")[..24])
+}
+
+/// True when `qid` was minted by [`queue_id`] for a background completion wake.
+pub fn is_queue_id(qid: &str) -> bool {
+    qid.starts_with(QUEUE_ID_PREFIX)
 }
 
 pub fn contains<H: HeaderMap + ?Sized>(header: &H, qid: &str) -> bool {

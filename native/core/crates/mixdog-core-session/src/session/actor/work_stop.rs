@@ -221,7 +221,17 @@ impl SessionActor {
     }
 
     pub(super) fn stop_queued(&mut self, qid: &str, canceller: &str) -> Option<(Option<String>, StopWait)> {
-        let queued = self.projected.queue.iter().find(|queued| queued.qid == qid && !self.queued_frozen(queued)).cloned()?;
+        let queued = self
+            .projected
+            .queue
+            .iter()
+            .find(|queued| {
+                queued.qid == qid
+                    && !self.queued_frozen(queued)
+                    && !self.sending_steers.contains_key(&queued.qid)
+                    && !super::super::control::is_delivery_uncertain(&queued.entry)
+            })
+            .cloned()?;
         let submissions =
             queued.entry.pointer("/options/clientSubmissionId").and_then(Value::as_str).filter(|id| !id.is_empty()).map(str::to_owned).into_iter().collect();
         let device = queued.entry.pointer("/transcriptMeta/device").and_then(Value::as_str).filter(|device| !device.is_empty()).unwrap_or(canceller).to_owned();
@@ -247,8 +257,6 @@ impl SessionActor {
         self.retry_provenance = None;
         self.retry_prior = None;
         self.retry_hidden = false;
-        // Its dequeue shows on its own: the start it waited to show with is not coming.
-        self.outbox.unpair_pending();
         // A hand-back is offered in the session state for the device that sent the prompt; with nothing to rewind it is settled
         // then. A cancelled start is final now.
         if let Some(restore) = self.stops.owed(sid).filter(|owed| !owed.by_reply).map(|owed| owed.restore.clone()) {
@@ -264,7 +272,7 @@ impl SessionActor {
         for id in submissions.iter().filter(|id| !id.is_empty()) {
             let owns = |work: &WorkRef| work.submissions.iter().any(|owned| owned == id);
             if self.run.as_ref().is_some_and(|run| owns(&run.work)) && !self.end_parked() {
-                waits.push(self.stop_owned_by_run(id));
+                waits.extend(self.stop_owned_by_run(id));
                 continue;
             }
             if self.deferred_start.as_ref().is_some_and(|start| owns(&start.work)) {
@@ -279,15 +287,28 @@ impl SessionActor {
             {
                 let (_, wait) = self.record_stop(&work, None, None, None, false);
                 waits.push(wait);
-                // Its late read finishes the cancellation ([`Self::start_run_read`]); its dequeue shows on its own.
-                self.outbox.unpair_pending();
+                continue;
+            }
+            let sending_match = self.projected.queue.iter().any(|queued| {
+                self.sending_steers.contains_key(&queued.qid)
+                    && queued.entry.pointer("/options/clientSubmissionId").and_then(Value::as_str) == Some(id.as_str())
+            });
+            if sending_match {
+                if self.run.is_some() && !self.end_parked() {
+                    let (_, run_waits, _) = self.stop_active_run(Some(false), "", false);
+                    waits.extend(run_waits);
+                }
                 continue;
             }
             let qids: Vec<String> = self
                 .projected
                 .queue
                 .iter()
-                .filter(|queued| queued.entry.pointer("/options/clientSubmissionId").and_then(Value::as_str) == Some(id.as_str()))
+                .filter(|queued| {
+                    !self.sending_steers.contains_key(&queued.qid)
+                        && !super::super::control::is_delivery_uncertain(&queued.entry)
+                        && queued.entry.pointer("/options/clientSubmissionId").and_then(Value::as_str) == Some(id.as_str())
+                })
                 .map(|queued| queued.qid.clone())
                 .collect();
             let work = WorkRef { id: qids.first().cloned().unwrap_or_else(|| id.clone()), qids, submissions: vec![id.clone()], handback: None };
@@ -301,11 +322,11 @@ impl SessionActor {
         waits
     }
 
-    fn stop_owned_by_run(&mut self, id: &str) -> StopWait {
+    fn stop_owned_by_run(&mut self, id: &str) -> Vec<StopWait> {
         let run = self.run.as_ref().expect("a running turn");
         if run.injected.is_empty() {
-            let (_, wait, _) = self.stop_active_run(Some(false), "", false);
-            return wait;
+            let (_, waits, _) = self.stop_active_run(Some(false), "", false);
+            return waits;
         }
         let turn = run.turn.clone();
         let target = match run.injected.iter().find(|unit| unit.submissions.iter().any(|owned| owned == id)) {
@@ -323,10 +344,10 @@ impl SessionActor {
         if let Some(run) = self.run.as_mut() {
             run.stop.get_or_insert(sid);
         }
-        wait
+        vec![wait]
     }
 
-    fn steer_claim_identities(&self, qid: &str, entry: &Value) -> Option<Vec<String>> {
+    pub(super) fn steer_claim_identities(&self, qid: &str, entry: &Value) -> Option<Vec<String>> {
         if self.reserved_successor().as_deref() == Some(qid) {
             return None;
         }
@@ -364,15 +385,15 @@ impl SessionActor {
     /// A run whose end is in but parked behind a row being read, or behind the save of the prompt row it hands back
     /// ([`Self::run_ended`]): it is over, a Stop finds nothing to abort.
     pub(super) fn end_parked(&self) -> bool {
-        matches!((&self.ended_run, &self.run), (Some((ended, _)), Some(run)) if *ended == run.turn)
+        matches!((&self.ended_run, &self.run), (Some((ended, _, _)), Some(run)) if *ended == run.turn)
     }
 
     /// The Stop of the published run `turn` ([`Ctl::StopRun`]).
     pub(super) fn stop_run(&mut self, turn: &TurnId, named: bool, restore_prompt: Option<bool>, canceller: &str, unreadable: bool) -> RunStop {
         let running = self.run.as_ref().is_some_and(|run| &run.turn == turn) && !self.end_parked();
         if running {
-            let (decision, wait, sid) = self.stop_active_run(restore_prompt, canceller, unreadable);
-            return RunStop::Decided(decision, wait, sid);
+            let (decision, waits, sid) = self.stop_active_run(restore_prompt, canceller, unreadable);
+            return RunStop::Decided(decision, waits, sid);
         }
         if named && self.run.as_ref().is_none_or(|run| &run.turn != turn) {
             return RunStop::NotActive;
@@ -385,8 +406,8 @@ impl SessionActor {
         restore_prompt: Option<bool>,
         canceller: &str,
         unreadable: bool,
-    ) -> (super::super::stop::Decision, StopWait, Option<String>) {
-        let steering = self.projected.queue.iter().any(|queued| super::super::control::is_editable_entry(&queued.entry));
+    ) -> (super::super::stop::Decision, Vec<StopWait>, Option<String>) {
+        let steering = self.projected.queue.iter().any(|queued| !self.queued_stopped(queued) && super::super::control::is_steering_entry(&queued.entry));
         let run = self.run.as_ref().expect("a running turn");
         let turn = run.turn.clone();
         let decision = run.prompt.decide_and_record(restore_prompt, canceller, steering, unreadable);
@@ -415,6 +436,10 @@ impl SessionActor {
         // The canceller's own prompt travels in this Stop's reply; another device's goes through the session state.
         let by_reply = !decision.restore_text.is_empty();
         let (sid, wait) = self.record_stop(&work, Some(&turn), Some(&row), restore.as_ref(), by_reply);
+        let mut waits = vec![wait];
+        if decision.reason != super::super::stop::Reason::Interrupt {
+            waits.extend(self.hold_user_later_prompts());
+        }
         let id = self.owed_restore_id(&sid);
         if let Some(run) = self.run.as_mut() {
             run.stop.get_or_insert(sid);
@@ -425,7 +450,71 @@ impl SessionActor {
         if ends_run {
             self.patch_spinner([("stopping", json!(true))]);
         }
-        (decision, wait, id)
+        self.signal_attempts_stop_or_end(&turn);
+        (decision, waits, id)
+    }
+
+    /// Durably marks queued user "run after the task" (`later`, typed) entries as held by Stop so neither this
+    /// settlement nor a restart/eviction-reopen drains them automatically.
+    pub(super) fn hold_user_later_prompts(&mut self) -> Vec<StopWait> {
+        let targets: Vec<(String, Value)> = self
+            .projected
+            .queue
+            .iter()
+            .filter(|q| {
+                !self.queued_stopped(q)
+                    && !self.sending_steers.contains_key(&q.qid)
+                    && (super::super::control::is_user_later_entry(&q.entry)
+                        || (super::super::control::is_delivery_uncertain(&q.entry) && super::super::control::is_user_prompt_entry(&q.entry)))
+                    && !super::super::control::is_held_by_stop(&q.entry)
+            })
+            .map(|q| (q.qid.clone(), q.entry.clone()))
+            .collect();
+        let mut waits = Vec::with_capacity(targets.len());
+        for (qid, mut entry) in targets {
+            entry[super::super::control::HELD_BY_STOP] = json!(true);
+            if super::super::control::is_delivery_uncertain(&entry) && entry.get("priority").and_then(Value::as_str) != Some("later") {
+                entry["priority"] = json!("later");
+            }
+            let record = Record::Queue(QueueRecord { qid: id(&qid), action: QueueAction::Update, reason: None, op: None, entry: Some(Slot::Inline(entry)) });
+            let (ack, durable) = oneshot::channel();
+            self.accept_record(record, Class::Control, Display::None, Vec::new(), vec![Effect::MarkAck(ack)]);
+            let (tx, rx) = oneshot::channel();
+            tokio::spawn(async move {
+                let result = match durable.await {
+                    Ok(Ok(())) => Ok(()),
+                    _ => Err(coded("session", STOP_NOT_SAVED, "The stop was requested here, but holding the queued later message could not be saved.")),
+                };
+                let _ = tx.send(result);
+            });
+            waits.push(rx);
+        }
+        waits
+    }
+
+    /// Re-holds any unheld delivery-uncertain user prompts (e.g. a resend prioritized onto a turn
+    /// that failed or was interrupted before reserving it) so they never remain unheld at `now`.
+    pub(super) fn rehold_uncertain_prompts(&mut self) {
+        let targets: Vec<(String, Value)> = self
+            .projected
+            .queue
+            .iter()
+            .filter(|q| {
+                !self.queued_stopped(q)
+                    && !self.sending_steers.contains_key(&q.qid)
+                    && super::super::control::is_delivery_uncertain(&q.entry)
+                    && super::super::control::is_user_prompt_entry(&q.entry)
+                    && (!super::super::control::is_held_by_stop(&q.entry) || q.entry.get("priority").and_then(Value::as_str) != Some("later"))
+            })
+            .map(|q| (q.qid.clone(), q.entry.clone()))
+            .collect();
+        for (qid, mut entry) in targets {
+            entry[super::super::control::HELD_BY_STOP] = json!(true);
+            entry["priority"] = json!("later");
+            let display = Display::Queued(self.deps.transcript.queued(&qid, &entry));
+            let record = Record::Queue(QueueRecord { qid: id(&qid), action: QueueAction::Update, reason: None, op: None, entry: Some(Slot::Inline(entry)) });
+            self.accept_record(record, Class::Control, display, Vec::new(), Vec::new());
+        }
     }
 
     /// The spinner of the running `turn` reads stopping (`spinner.stopping`) when a Stop from outside the actor ended it
@@ -492,7 +581,14 @@ impl SessionActor {
         };
         // One takeover per turn: once one is decided for the named turn, interrupted or not, no other message takes it.
         let taken = self.cell.stop_latches.takeover(&self.id).is_some_and(|takeover| &takeover.turn == turn);
-        let message = self.projected.queue.iter().find(|queued| queued_is(&queued.qid, &queued.entry, named.as_str()) && !self.queued_frozen(queued)).cloned();
+        let message = self
+            .projected
+            .queue
+            .iter()
+            .find(|queued| {
+                queued_is(&queued.qid, &queued.entry, named.as_str()) && !self.queued_frozen(queued) && !self.sending_steers.contains_key(&queued.qid)
+            })
+            .cloned();
         let sendable = message.as_ref().filter(|queued| super::super::control::is_prioritizable_entry(&queued.entry));
         // A Stop that withdrew the message froze it under the id the request names (its queue id or its submission).
         let withdrawn = [work_stops::queued(named.as_str()), work_stops::submission(named.as_str())].iter().any(|identity| self.stopped_identity(identity));
@@ -574,9 +670,13 @@ impl SessionActor {
         // `prioritizeQueued`: the message goes to the front of the queue. The receipt rides this record, the takeover's last.
         let mut entry = queued.entry.clone();
         entry["priority"] = json!("now");
+        if let Some(obj) = entry.as_object_mut() {
+            obj.remove(super::super::control::HELD_BY_STOP);
+        }
+        let display = Display::Queued(self.deps.transcript.queued(&queued.qid, &entry));
         let record =
             Record::Queue(QueueRecord { qid: id(&queued.qid), action: QueueAction::Prioritize, reason: None, op: op_ref, entry: Some(Slot::Inline(entry)) });
-        self.accept_record(record, Class::Control, Display::None, Vec::new(), vec![Effect::Reply { op: Some(op), tx: Some(tx), value: receipt }]);
+        self.accept_record(record, Class::Control, display, Vec::new(), vec![Effect::Reply { op: Some(op), tx: Some(tx), value: receipt }]);
         if !interrupted {
             return;
         }
@@ -597,13 +697,14 @@ impl SessionActor {
             let facts = self.run.as_ref().map(|run| run.prompt.snapshot()).unwrap_or_default();
             let handback = facts.restorable && !facts.device.is_empty();
             let canceller = if handback { "stop-before-start" } else { "" };
-            let (_, wait, _) = self.stop_active_run(if handback { None } else { Some(false) }, canceller, false);
-            return BusyStop::Stopped(vec![wait]);
+            let (_, stop_waits, _) = self.stop_active_run(if handback { None } else { Some(false) }, canceller, false);
+            return BusyStop::Stopped(stop_waits);
         }
         if let Some(start) = self.deferred_start.take() {
             let restore = start.work.restore();
             let (sid, wait) = self.record_stop(&start.work, None, None, restore.as_ref(), false);
             waits.push(wait);
+            waits.extend(self.hold_user_later_prompts());
             self.finish_stopped_start(start.work, start.reply, &sid);
             stopped = true;
         } else if self.starting
@@ -612,8 +713,6 @@ impl SessionActor {
             let restore = work.restore();
             let (_, wait) = self.record_stop(&work, None, None, restore.as_ref(), false);
             waits.push(wait);
-            // The start shows no more: its dequeue goes out on its own, so the Stop's record is not held behind it.
-            self.outbox.unpair_pending();
             stopped = true;
         }
         if self.compactions > 0 || self.compaction_held() {
@@ -633,6 +732,12 @@ impl SessionActor {
                 self.advance_stop(&sid);
             }
             stopped = true;
+        }
+        if self.refuse_settling_retries() {
+            stopped = true;
+        }
+        if stopped {
+            waits.extend(self.hold_user_later_prompts());
         }
         match (stopped, self.goal_checking, self.quota_pending.is_some()) {
             (true, _, _) => BusyStop::Stopped(waits),

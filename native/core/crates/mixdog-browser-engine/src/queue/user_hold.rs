@@ -13,7 +13,7 @@ use std::time::UNIX_EPOCH;
 use mixdog_rt::CancelSource;
 use mixdog_rt::time::Instant;
 
-pub use mixdog_app_protocol::v2::browser_engine::HostBrowserUserInputParams as UserInputParams;
+pub use mixdog_app_protocol_host::v2::browser_engine::HostBrowserUserInputParams as UserInputParams;
 
 use super::key::QueueKey;
 use super::queue::QueueError;
@@ -146,7 +146,7 @@ impl Drop for AgentGuard {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mixdog_app_protocol::v2::browser_engine::BrowserUserInputReason;
+    use mixdog_app_protocol_host::v2::browser_engine::BrowserUserInputReason;
     use mixdog_rt::time;
 
     fn input(page: &str, held: bool, until: Option<i64>) -> UserInputParams {

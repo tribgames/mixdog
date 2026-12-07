@@ -32,6 +32,8 @@ pub struct ReviewChange {
     pub path: String,
     pub before: ReviewSide,
     pub after: ReviewSide,
+    pub before_mode: Option<u32>,
+    pub after_mode: Option<u32>,
 }
 
 /// The turn review's intake of tool writes (implemented by the thread layer).
@@ -63,7 +65,10 @@ fn side(side: WriteSide) -> ReviewSide {
 #[async_trait]
 impl OfficeWrites for TurnReviewWrites {
     async fn record(&self, thread: &ThreadId, call: &ToolCallId, writes: Vec<WriteReceipt>) {
-        let changes: Vec<ReviewChange> = writes.into_iter().map(|w| ReviewChange { path: w.path, before: side(w.before), after: side(w.after) }).collect();
+        let changes: Vec<ReviewChange> = writes
+            .into_iter()
+            .map(|w| ReviewChange { path: w.path, before: side(w.before), after: side(w.after), before_mode: w.before_mode, after_mode: w.after_mode })
+            .collect();
         if !changes.is_empty() {
             self.recorder.record(thread, call, changes).await;
         }
@@ -91,8 +96,20 @@ mod tests {
         let recorder = Arc::new(Recorded::default());
         let writes = TurnReviewWrites::new(recorder.clone());
         let receipts = vec![
-            WriteReceipt { path: "/a.docx".into(), before: WriteSide::Absent, after: WriteSide::Bytes(b"new".to_vec()) },
-            WriteReceipt { path: "/b.xlsx".into(), before: WriteSide::Bytes(b"old".to_vec()), after: WriteSide::Uncaptured { size: 7, reason: None } },
+            WriteReceipt {
+                path: "/a.docx".into(),
+                before: WriteSide::Absent,
+                after: WriteSide::Bytes(b"new".to_vec()),
+                before_mode: None,
+                after_mode: Some(0o644),
+            },
+            WriteReceipt {
+                path: "/b.xlsx".into(),
+                before: WriteSide::Bytes(b"old".to_vec()),
+                after: WriteSide::Uncaptured { size: 7, reason: None },
+                before_mode: Some(0o644),
+                after_mode: None,
+            },
         ];
         writes.record(&ThreadId::from("t1"), &ToolCallId::from("c1"), receipts).await;
 
@@ -101,8 +118,20 @@ mod tests {
         assert_eq!(
             got[0].2,
             vec![
-                ReviewChange { path: "/a.docx".into(), before: ReviewSide::Absent, after: ReviewSide::Bytes(b"new".to_vec()) },
-                ReviewChange { path: "/b.xlsx".into(), before: ReviewSide::Bytes(b"old".to_vec()), after: ReviewSide::Omitted { size: 7, reason: None } },
+                ReviewChange {
+                    path: "/a.docx".into(),
+                    before: ReviewSide::Absent,
+                    after: ReviewSide::Bytes(b"new".to_vec()),
+                    before_mode: None,
+                    after_mode: Some(0o644)
+                },
+                ReviewChange {
+                    path: "/b.xlsx".into(),
+                    before: ReviewSide::Bytes(b"old".to_vec()),
+                    after: ReviewSide::Omitted { size: 7, reason: None },
+                    before_mode: Some(0o644),
+                    after_mode: None,
+                },
             ]
         );
     }

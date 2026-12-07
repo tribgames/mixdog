@@ -205,6 +205,66 @@ pub enum TurnEndStatus {
     Cancelled,
 }
 
+/// One file's change kind in a turn-end change summary (`TurnEndChangeFile.status`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "codegen", derive(schemars::JsonSchema, ts_rs::TS))]
+pub enum TurnEndChangeStatus {
+    A,
+    M,
+    D,
+    R,
+}
+
+/// One file's current review state in a turn-end change summary (`TurnEndChangeFile.state`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "codegen", derive(schemars::JsonSchema, ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub enum TurnEndChangeState {
+    Applied,
+    Reverted,
+}
+
+/// One changed file carried on a sealed turn end (`TurnEndChanges.files`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "codegen", derive(schemars::JsonSchema, ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "codegen", ts(optional_fields))]
+pub struct TurnEndChangeFile {
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub old_path: Option<String>,
+    pub status: TurnEndChangeStatus,
+    #[cfg_attr(feature = "codegen", ts(type = "number"))]
+    pub additions: u64,
+    #[cfg_attr(feature = "codegen", ts(type = "number"))]
+    pub deletions: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub binary: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ignored: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outside: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outside_tools: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unmeasured: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<TurnEndChangeState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+/// Sealed changed-file list carried on `ThreadItem::TurnEnd`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "codegen", derive(schemars::JsonSchema, ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "codegen", ts(optional_fields))]
+pub struct TurnEndChanges {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root: Option<String>,
+    pub files: Vec<TurnEndChangeFile>,
+}
+
 /// One fallback route skipped before a turn failed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "codegen", derive(schemars::JsonSchema, ts_rs::TS))]
@@ -789,6 +849,9 @@ pub enum ThreadItem {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[cfg_attr(feature = "codegen", ts(optional))]
         skipped_fallbacks: Option<Vec<SkippedFallback>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "codegen", ts(optional))]
+        changes: Option<TurnEndChanges>,
         #[serde(default)]
         meta: ItemMeta,
     },

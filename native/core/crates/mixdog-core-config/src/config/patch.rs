@@ -420,8 +420,17 @@ pub(super) fn strip_agent_section_defaults(next: &mut Doc) {
         }
     }
     if let Some(Value::Object(modules)) = next.get("modules").cloned() {
-        let kept: Doc =
-            modules.iter().filter_map(|(name, entry)| without_defaults(entry, &serde_json::json!({ "enabled": true })).map(|e| (name.clone(), e))).collect();
+        // Keep `modules.autoEffort.enabled` whether true or false so an explicit choice survives default changes.
+        let kept: Doc = modules
+            .iter()
+            .filter_map(|(name, entry)| {
+                if name == "autoEffort" {
+                    (!entry.as_object().is_some_and(Map::is_empty)).then(|| (name.clone(), entry.clone()))
+                } else {
+                    without_defaults(entry, &serde_json::json!({ "enabled": true })).map(|e| (name.clone(), e))
+                }
+            })
+            .collect();
         if kept.is_empty() {
             next.shift_remove("modules");
         } else {

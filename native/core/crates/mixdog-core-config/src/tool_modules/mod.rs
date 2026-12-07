@@ -8,7 +8,7 @@
 //! installation and server status, effort-judge download, embedding readiness). A refresh
 //! publishes only when the value differs from the last one published.
 
-mod edit;
+pub(crate) mod edit;
 mod host;
 pub mod value;
 

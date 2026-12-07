@@ -86,6 +86,7 @@ pub(crate) enum Ctl {
     /// entries pushed into the active run's steer queue are taken.
     Prioritize {
         queued: QueuedId,
+        expected: Option<TurnId>,
     },
     /// A decision on a server request. `arbitrated`, when given, is answered once the actor took it (`true`: it resolved the
     /// request) or found the request resolved or resolving (`false`), or with why it is not a valid decision.
@@ -93,6 +94,7 @@ pub(crate) enum Ctl {
     RunEnded {
         turn: TurnId,
         outcome: RunOutcome,
+        changes: Option<mixdog_protocol::TurnEndChanges>,
     },
     /// The user's "Retry storage" (SM §8 `PendingRollback`).
     RetryStorage,
@@ -164,9 +166,10 @@ pub(crate) struct Takeover {
 /// What the actor answers a Stop of the published run ([`Ctl::StopRun`]).
 #[derive(Debug)]
 pub(crate) enum RunStop {
-    /// The run was stopped: the decision over its prompt, the waiter of the Stop's durable record, and the id of the hand-back the
-    /// Stop owes (a reply carrying the restored text names it, as the notification does).
-    Decided(super::stop::Decision, super::stop::StopWait, Option<String>),
+    /// The run was stopped: the decision over its prompt, the waiters of the Stop's durable records (including any
+    /// durable Stop-hold updates on queued `later` entries), and the id of the hand-back the Stop owes (a reply carrying
+    /// the restored text names it, as the notification does).
+    Decided(super::stop::Decision, Vec<super::stop::StopWait>, Option<String>),
     /// The named turn is not the one running.
     NotActive,
     /// The run had already ended: what the busy span held instead.
@@ -244,6 +247,46 @@ pub(crate) struct RoutineStart {
     pub done: tokio::sync::oneshot::Sender<RunOutcome>,
 }
 
+/// Event signals shared between [`ActiveRun`] and [`super::run::RunPort`] so an active outside-agent turn
+/// wakes immediately when a queued entry is prioritized (`turn/steer`) or becomes durable without polling.
+#[derive(Default)]
+pub(crate) struct RunSignals {
+    prioritized: Mutex<VecDeque<QueuedId>>,
+    prioritized_notify: tokio::sync::Notify,
+    queue_durable: tokio::sync::Notify,
+}
+
+impl RunSignals {
+    pub fn push_prioritized(&self, qid: QueuedId) {
+        lock(&self.prioritized).push_back(qid);
+        self.prioritized_notify.notify_waiters();
+    }
+
+    pub fn take_prioritized(&self) -> Option<QueuedId> {
+        lock(&self.prioritized).pop_front()
+    }
+
+    pub async fn wait_prioritized(&self) -> QueuedId {
+        loop {
+            let notified = self.prioritized_notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if let Some(qid) = self.take_prioritized() {
+                return qid;
+            }
+            notified.await;
+        }
+    }
+
+    pub fn notify_queue_durable(&self) {
+        self.queue_durable.notify_one();
+    }
+
+    pub fn queue_durable_notified(&self) -> tokio::sync::futures::Notified<'_> {
+        self.queue_durable.notified()
+    }
+}
+
 /// The active run as RT-C sees it.
 pub(crate) struct ActiveRun {
     pub turn: TurnId,
@@ -254,6 +297,7 @@ pub(crate) struct ActiveRun {
     /// The prompt that started the run: what a stop may hand back (`flags.activePromptRestore`).
     pub prompt: Arc<super::stop::PromptState>,
     pub unsaved_messages: std::sync::atomic::AtomicU64,
+    pub signals: Arc<RunSignals>,
 }
 
 /// Whether a thread, or the control start that becomes it, has not ended. Every end (a close of the thread's cell, an abandoned
@@ -352,6 +396,11 @@ pub(crate) struct ControlCell {
     /// The thread's [`Liveness`]: a control start's own when the thread was created from it. Every close below ends it.
     pub liveness: Arc<Liveness>,
     pub run: ArcSwapOption<ActiveRun>,
+    /// Detached in-flight tool trackers retained after a turn ended so undo and worker stop barriers
+    /// can wait for every tool call of an affected turn even after `cell.run` clears.
+    pub detached_tools: Mutex<Vec<(TurnId, mixdog_agent::cancel::InFlightTools)>>,
+    /// Parent `InFlightTools` trackers attached by active hidden-role dispatches on this session.
+    pub parent_tools: Mutex<(u64, Vec<(u64, mixdog_agent::cancel::InFlightTools)>)>,
     /// Pre-wait wake state owned by this session's actor and queried by `WakeHub`.
     pub wake: Mutex<SessionWake>,
     /// Queue entries that exist (projected).
@@ -417,6 +466,8 @@ pub(crate) struct ControlCell {
     pub turn_pending: std::sync::atomic::AtomicBool,
     /// The actor's `queue_holds_work()` after its last step: the queue holds runnable work, not only held completion notices.
     pub queue_holds_work: std::sync::atomic::AtomicBool,
+    /// True while a pending undo operation locks this thread against new mutations and deletes.
+    pub undo_blocking: std::sync::atomic::AtomicBool,
     /// Node's `state.busy` (a turn runs or starts) and `state.commandBusy` (a compaction runs), as
     /// the actor last stepped: what the desktop host counts as the session working.
     pub ui_busy: std::sync::atomic::AtomicBool,
@@ -436,9 +487,8 @@ pub(crate) struct ControlCell {
     /// What an archive preparation holding this thread checks at its commit: moved by every attach and by every step that moved
     /// what the preparation judged; held while a preparation holds the thread (the idle deadline leaves it loaded).
     pub retention: super::archive_trees::RetentionMark,
-    /// Woken after every step of the thread's actor, so a test waits on the thread's state by its
-    /// change (`eventually_on!`, and `SessionHandle::stepped` for the tests of other crates).
-    #[cfg(any(test, feature = "test-support"))]
+    /// Woken after every step of the thread's actor: an undo waits here for a worker's turn to leave, and a test
+    /// waits on the thread's state by its change (`eventually_on!`, `SessionHandle::stepped` in other crates).
     pub stepped: tokio::sync::Notify,
     /// The records the actor accepted that the store has not acknowledged, after its last step.
     #[cfg(any(test, feature = "test-support"))]
@@ -655,6 +705,48 @@ impl StopLatches {
         true
     }
 
+    /// Filters `entries` under the gate lock to those whose identities are not latched, registers their newly-added
+    /// identities on `turn`, and releases the lock immediately. Returns `(surviving_indices, newly_added_identities)`.
+    /// Nothing external runs while the gate lock is held.
+    pub fn claim_surviving(&self, thread: &ThreadId, turn: &TurnId, entries: &[Vec<String>]) -> (Vec<usize>, Vec<String>) {
+        let mut gates = lock(&self.0);
+        let surviving: Vec<usize> = match gates.get(thread.as_str()) {
+            None => (0..entries.len()).collect(),
+            Some(gate) => entries.iter().enumerate().filter(|(_, ids)| !ids.iter().any(|id| gate.latched.contains(id))).map(|(i, _)| i).collect(),
+        };
+        if surviving.is_empty() {
+            return (Vec::new(), Vec::new());
+        }
+        let mut added = Vec::new();
+        if let Some(gate) = gates.get_mut(thread.as_str())
+            && let Some((_, running, _)) = gate.running.iter_mut().find(|(running, _, _)| running == turn)
+        {
+            for &i in &surviving {
+                for id in &entries[i] {
+                    if running.insert(id.clone()) {
+                        added.push(id.clone());
+                    }
+                }
+            }
+        }
+        (surviving, added)
+    }
+
+    /// Removes `identities` previously added by [`Self::claim_surviving`] on `turn` when delivery did not occur.
+    pub fn unclaim(&self, thread: &ThreadId, turn: &TurnId, identities: &[String]) {
+        if identities.is_empty() {
+            return;
+        }
+        let mut gates = lock(&self.0);
+        if let Some(gate) = gates.get_mut(thread.as_str())
+            && let Some((_, running, _)) = gate.running.iter_mut().find(|(running, _, _)| running == turn)
+        {
+            for id in identities {
+                running.remove(id);
+            }
+        }
+    }
+
     /// Run `turn` ended.
     pub fn end(&self, thread: &ThreadId, turn: &TurnId) {
         let mut gates = lock(&self.0);
@@ -839,16 +931,77 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// `isQueuedEntryEditable` (`queue-helpers.mjs`): a prompt the user typed, as opposed to a task notification, a
-/// pending resume, a Goal entry or a meta entry.
-pub(super) fn is_editable_entry(entry: &Value) -> bool {
-    let mode = entry.get("mode").and_then(Value::as_str).unwrap_or("prompt");
-    mode != super::completions::MODE && mode != "pending-resume" && !super::goal_lane::is_goal_entry(entry) && entry.get("isMeta") != Some(&Value::Bool(true))
+/// Persisted dispatch-intent marker on a queued entry whose bytes are about to be exposed (or may have been exposed)
+/// to an external agent: makes the entry non-editable, delivery-uncertain work that recovery replays with the same
+/// delivery ids; cleared only on a proven pre-exposure `NotSent` failure for an entry that was not already uncertain.
+pub(super) const DISPATCH_INTENT: &str = "dispatchIntent";
+
+/// Whether `entry` carries a durable dispatch intent (delivery-uncertain, non-editable work).
+pub(super) fn is_delivery_uncertain(entry: &Value) -> bool {
+    entry.get(DISPATCH_INTENT).is_some_and(Value::is_object)
 }
 
-/// The entries `prioritizeQueued` selects: `isQueuedEntryEditable(entry) && !isSlashQueuedEntry(entry)`.
+/// Preserved delivery ids recorded by a durable dispatch intent on `entry`, if any.
+pub(super) fn dispatch_delivery_ids(entry: &Value) -> Option<Vec<mixdog_core_api::ids::QueuedId>> {
+    let ids: Vec<mixdog_core_api::ids::QueuedId> = entry
+        .get(DISPATCH_INTENT)?
+        .get("deliveryIds")?
+        .as_array()?
+        .iter()
+        .filter_map(Value::as_str)
+        .filter(|id| !id.is_empty())
+        .map(mixdog_core_api::ids::QueuedId::from)
+        .collect();
+    (!ids.is_empty()).then_some(ids)
+}
+
+/// A prompt the user typed (regardless of whether a dispatch intent has made it non-editable), as opposed to a task
+/// notification, a pending resume, a Goal entry or a meta entry.
+pub(super) fn is_user_prompt_entry(entry: &Value) -> bool {
+    let mode = entry.get("mode").and_then(Value::as_str).unwrap_or("prompt");
+    !super::completions::is_notification(entry)
+        && mode != "pending-resume"
+        && !super::goal_lane::is_goal_entry(entry)
+        && entry.get("isMeta") != Some(&Value::Bool(true))
+}
+
+/// `isQueuedEntryEditable` (`queue-helpers.mjs`): a prompt the user typed that is not delivery-uncertain, as opposed
+/// to a task notification, a pending resume, a Goal entry, a meta entry, or an entry with a durable dispatch intent.
+pub(super) fn is_editable_entry(entry: &Value) -> bool {
+    !is_delivery_uncertain(entry) && is_user_prompt_entry(entry)
+}
+
+/// The entries `prioritizeQueued` selects: any user prompt (including a held unknown-outcome entry
+/// that the user explicitly chooses to send again), excluding slash commands.
 pub(super) fn is_prioritizable_entry(entry: &Value) -> bool {
-    is_editable_entry(entry) && !super::pending::is_slash_entry(entry)
+    is_user_prompt_entry(entry) && !super::pending::is_slash_entry(entry)
+}
+
+/// Queued user prompts waiting to be inserted into the running turn (`now`/`next`, not slash commands,
+/// held entries, or `later`): only these turn a user Stop into an interrupt.
+pub(super) fn is_steering_entry(entry: &Value) -> bool {
+    is_editable_entry(entry)
+        && !super::pending::is_slash_entry(entry)
+        && !is_held_by_stop(entry)
+        && super::run::within_priority(entry, super::run::Priority::Next)
+}
+
+/// Persisted flag on a queued user `later` entry held by a user Stop (or an unknown-outcome prompt
+/// held until the user sends it again or removes it): no later turn's end or restart runs it unattended.
+pub(super) const HELD_BY_STOP: &str = "heldByStop";
+
+/// A user's "run after the task" submission (typed from a client composer at `later` priority, not a routine, room,
+/// completion, goal, or slash command): only these are held by a user Stop.
+pub(super) fn is_user_later_entry(entry: &Value) -> bool {
+    is_editable_entry(entry)
+        && !super::pending::is_slash_entry(entry)
+        && super::pending::typed_entry(entry)
+        && !super::run::within_priority(entry, super::run::Priority::Next)
+}
+
+/// Whether `entry` carries the durable Stop hold ([`HELD_BY_STOP`]).
+pub(super) fn is_held_by_stop(entry: &Value) -> bool {
+    entry.get(HELD_BY_STOP) == Some(&Value::Bool(true))
 }
 
 impl ControlCell {
@@ -868,7 +1021,7 @@ impl ControlCell {
     /// refuse it; the run stops at its next poll and its `run{interrupted}` record follows through the control
     /// reserve.
     pub fn interrupt(&self, turn: &TurnId, restore_prompt: Option<bool>) -> Result<Value, CoreError> {
-        let steering = self.queue.load().iter().any(|queued| is_editable_entry(&queued.entry));
+        let steering = self.queue.load().iter().any(|queued| is_steering_entry(&queued.entry));
         let name = if steering {
             "interrupt"
         } else if restore_prompt == Some(false) {
@@ -930,7 +1083,7 @@ impl ControlCell {
                 steers.push_back(queued.clone());
             }
         }
-        self.send(Ctl::Prioritize { queued: queued.clone() })?;
+        self.send(Ctl::Prioritize { queued: queued.clone(), expected: expected.cloned() })?;
         Ok(json!({ "accepted": true, "queuedId": queued }))
     }
 
@@ -960,6 +1113,84 @@ impl ControlCell {
     pub fn publish_run(&self, run: Option<Arc<ActiveRun>>) {
         self.run.store(run);
         self.live_changed();
+    }
+
+    pub fn retain_detached_tools(&self, turn: TurnId, tools: mixdog_agent::cancel::InFlightTools) {
+        let mut detached = lock(&self.detached_tools);
+        detached.retain(|(_, existing)| !existing.is_empty());
+        if !tools.is_empty() {
+            detached.push((turn, tools));
+        }
+    }
+
+    pub fn detached_tools_snapshot(&self) -> Vec<(TurnId, mixdog_agent::cancel::InFlightTools)> {
+        let mut detached = lock(&self.detached_tools);
+        detached.retain(|(_, existing)| !existing.is_empty());
+        detached.clone()
+    }
+
+    pub fn in_flight_tools_for_turn(&self, turn: &TurnId) -> Vec<mixdog_agent::cancel::InFlightTools> {
+        let mut out = Vec::new();
+        if let Some(run) = self.run.load().as_ref()
+            && run.turn == *turn
+        {
+            out.push(run.cancel.in_flight_tools().clone());
+        }
+        let mut detached = lock(&self.detached_tools);
+        detached.retain(|(_, existing)| !existing.is_empty());
+        for (tid, tools) in detached.iter() {
+            if tid == turn {
+                out.push(tools.clone());
+            }
+        }
+        out
+    }
+
+    pub fn has_in_flight_tools_for_turn(&self, turn: &TurnId) -> bool {
+        if let Some(run) = self.run.load().as_ref()
+            && run.turn == *turn
+            && !run.cancel.in_flight_tools().is_empty()
+        {
+            return true;
+        }
+        let mut detached = lock(&self.detached_tools);
+        detached.retain(|(_, existing)| !existing.is_empty());
+        detached.iter().any(|(tid, _)| tid == turn)
+    }
+
+    pub fn all_in_flight_tools(&self) -> Vec<(TurnId, mixdog_agent::cancel::InFlightTools)> {
+        let mut out = self.detached_tools_snapshot();
+        if let Some(run) = self.run.load().as_ref() {
+            out.push((run.turn.clone(), run.cancel.in_flight_tools().clone()));
+        }
+        out
+    }
+
+    pub fn attach_parent_tools(self: &Arc<Self>, tools: mixdog_agent::cancel::InFlightTools) -> ParentToolsGuard {
+        let mut state = lock(&self.parent_tools);
+        let token = state.0;
+        state.0 = state.0.wrapping_add(1);
+        state.1.push((token, tools));
+        ParentToolsGuard { cell: Arc::clone(self), token }
+    }
+
+    pub fn parent_tools_snapshot(&self) -> Vec<mixdog_agent::cancel::InFlightTools> {
+        lock(&self.parent_tools).1.iter().map(|(_, tools)| tools.clone()).collect()
+    }
+}
+
+/// Removes one attached parent `InFlightTools` entry from a child session's [`ControlCell`] on drop.
+pub(crate) struct ParentToolsGuard {
+    cell: Arc<ControlCell>,
+    token: u64,
+}
+
+impl Drop for ParentToolsGuard {
+    fn drop(&mut self) {
+        let mut state = lock(&self.cell.parent_tools);
+        if let Some(pos) = state.1.iter().position(|(id, _)| *id == self.token) {
+            state.1.swap_remove(pos);
+        }
     }
 }
 

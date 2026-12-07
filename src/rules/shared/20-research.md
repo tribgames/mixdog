@@ -2,6 +2,7 @@
 # Research
 
 <!-- tools: web_search -->
-- Current or non-Project facts: `web_search` before answering; memory may be
-  stale, so when unsure, search.
+- Changing or uncertain external facts (versions, prices, news, APIs):
+  supplied or local evidence when it is current for the question, else
+  `web_search` before answering.
 

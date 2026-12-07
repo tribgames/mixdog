@@ -642,7 +642,9 @@ impl Run {
         let mut settler = Settler { id: id.clone(), slot, ambiguous: false, finished };
         let mut gate = self.settle_gate.subscribe();
         let identity = self.trace_identity();
+        let in_flight = self.config.signal.as_ref().map(|signal| signal.track_tool_call(id.clone(), name.clone()));
         let handle = mixdog_rt::spawn("agent.eager", TaskClass::Work, async move {
+            let _in_flight = in_flight;
             let executed = match preceding.wait(&exec.name).await {
                 Some(text) => crate::tools::stamp_timing(Executed::skipped(&exec.id, text), queued_at, env.clock.as_ref()),
                 None => {
@@ -896,6 +898,7 @@ impl Run {
         let mut running: FuturesUnordered<CallFuture> = FuturesUnordered::new();
         let mut streamed: HashSet<usize> = HashSet::new();
         let mut prior_edits: HashMap<String, Vec<(usize, Arc<String>)>> = HashMap::new();
+        let mut batch_edit_syntax: Vec<(String, Option<Arc<String>>, usize, mixdog_core_api::domain::tool::EditSyntaxCheck)> = Vec::new();
         let mut edit_seq: usize = 0;
         let mut aborted = false;
         let (reach_tx, reach_rx) = tokio::sync::watch::channel(0usize);
@@ -954,15 +957,37 @@ impl Run {
                     if result.failed {
                         self.restore_failed_call_body(wire_calls, &wire_calls[recorded].id);
                     }
-                    if crate::barriers::is_edit(&calls[recorded].name) {
-                        edit_seq += 1;
+                    let is_edit_call = crate::barriers::is_edit(&calls[recorded].name);
+                    let has_syntax = result.output.as_ref().is_some_and(|o| o.edit_syntax.is_some());
+                    if is_edit_call || has_syntax {
                         let before = result.output.as_mut().and_then(|o| o.edit_before.take());
-                        let file_key = crate::barriers::edit_path_key(&calls[recorded].arguments, &cwd);
+                        let syntax = result.output.as_mut().and_then(|o| o.edit_syntax.take());
+                        let file_key = crate::barriers::edit_path_key(&calls[recorded].arguments, &cwd)
+                            .or_else(|| syntax.as_ref().map(|s| s.path.as_path().to_string_lossy().into_owned()));
+                        if is_edit_call {
+                            edit_seq += 1;
+                        }
                         if !result.failed {
-                            if let (Some(key), Some(before)) = (file_key, before) {
-                                prior_edits.entry(key).or_default().push((edit_seq, before));
+                            if let Some(key) = file_key {
+                                if is_edit_call && let Some(before_ref) = &before {
+                                    prior_edits.entry(key.clone()).or_default().push((edit_seq, Arc::clone(before_ref)));
+                                }
+                                match syntax {
+                                    Some(check) => {
+                                        if let Some((_, _, last_idx, last_check)) = batch_edit_syntax.iter_mut().find(|(k, ..)| k == &key) {
+                                            *last_idx = recorded;
+                                            *last_check = check;
+                                        } else {
+                                            batch_edit_syntax.push((key, before, recorded, check));
+                                        }
+                                    }
+                                    None => {
+                                        batch_edit_syntax.retain(|(k, ..)| k != &key);
+                                    }
+                                }
                             }
-                        } else if let Some(key) = file_key
+                        } else if is_edit_call
+                            && let Some(key) = file_key
                             && let Some(history) = prior_edits.get(&key)
                             && annotate_prior_edit_miss(&calls[recorded], &mut result.message, history)
                             && streamed.contains(&recorded)
@@ -1045,7 +1070,9 @@ impl Run {
                     let env = Arc::clone(&env);
                     let slot = self.eager_settles.get(&id).cloned();
                     let mut reach = reach_rx.clone();
+                    let in_flight = self.config.signal.as_ref().map(|signal| signal.track_tool_call(id.clone(), call.name.clone()));
                     running.push(Box::pin(async move {
+                        let _in_flight = in_flight;
                         let result = handle.await.unwrap_or_else(|_| Executed::error(&id, "Error: tool task failed".to_owned()));
                         let mut turn = None;
                         if group.is_some() {
@@ -1079,7 +1106,9 @@ impl Run {
                     }
                     let (observer, identity, id) = (Arc::clone(&self.env.observer), self.trace_identity(), call.id.clone());
                     let generation = observer.send_generation();
+                    let in_flight = self.config.signal.as_ref().map(|signal| signal.track_tool_call(id.clone(), call.name.clone()));
                     let task = mixdog_rt::spawn("agent.call", TaskClass::Work, async move {
+                        let _in_flight = in_flight;
                         let executed = run_one(call, call_env, execution_cwd, group, Some(batch_started_at)).await;
                         if announce && executed.cache_hit.is_none() {
                             mixdog_rt::turn_trace!("[turn] {identity} phase=tool-finished call={id} failed={} tool_ms={}", executed.failed, executed.tool_ms);
@@ -1128,6 +1157,26 @@ impl Run {
             return Err(AgentError::Aborted);
         }
         drop(running);
+
+        for (_, first_before, last_idx, check) in batch_edit_syntax {
+            // A later patch, write or command of the batch may have rewritten the file: `check.after` is no longer its text.
+            if (last_idx + 1..n).any(|k| !crate::barriers::is_edit(&calls[k].name) && invalidates_reuse(&calls[k].name, &calls[k].arguments)) {
+                continue;
+            }
+            if let Some(warning) =
+                mixdog_tools::fs::check_edit_syntax_on_durability(self.tool_env.io.durability, &self.cancel, check.path, check.shown, first_before, check.after)
+                    .await
+                && let Some(message) = staged[last_idx].as_mut()
+            {
+                if let Content::Text(text) = &message.message.content {
+                    let updated = if text.is_empty() { warning } else { format!("{text}\n{warning}") };
+                    message.message.content = Content::Text(updated.into());
+                }
+                if streamed.contains(&last_idx) {
+                    self.env.observer.early_result_replaced(self.env.observer.send_generation(), &calls[last_idx].id, Some(message.clone()));
+                }
+            }
+        }
 
         self.finalize_results(calls, &mut staged, &was_executed, &tool_ms, &mut intervals, (&mut writes, &outputs, &hits)).await;
         for message in staged.into_iter().flatten() {

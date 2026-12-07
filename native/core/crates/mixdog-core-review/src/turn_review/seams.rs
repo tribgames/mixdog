@@ -51,8 +51,16 @@ impl ToolReviewRecorder {
 #[async_trait]
 impl ReviewRecorder for ToolReviewRecorder {
     async fn record(&self, thread: &ThreadId, _call: &ToolCallId, changes: Vec<ReviewChange>) {
-        let changes = changes.into_iter().map(|c| CallChange { path: c.path, new_path: None, before: content(c.before), after: content(c.after) }).collect();
-        self.review.record_tool_changes(thread.as_str(), &self.cwd.cwd(thread), changes).await;
+        let changes = changes
+            .into_iter()
+            .map(|c| {
+                (
+                    CallChange { path: c.path, new_path: None, before: content(c.before), after: content(c.after) },
+                    mixdog_core_api::turn_review::CallChangeModes { before_mode: c.before_mode, after_mode: c.after_mode, created_dirs: Vec::new() },
+                )
+            })
+            .collect();
+        self.review.record_tool_changes_with_modes(thread.as_str(), &self.cwd.cwd(thread), changes).await;
     }
 }
 
@@ -109,14 +117,26 @@ mod tests {
 
         let recorder = ToolReviewRecorder::new(review.clone(), Arc::new(Cwd(ws.clone())));
         let path = format!("{ws}/a.docx");
-        let change = ReviewChange { path: path.clone(), before: ReviewSide::Absent, after: ReviewSide::Bytes(b"new\n".to_vec()) };
+        let change = ReviewChange {
+            path: path.clone(),
+            before: ReviewSide::Absent,
+            after: ReviewSide::Bytes(b"new\n".to_vec()),
+            before_mode: None,
+            after_mode: Some(0o644),
+        };
         recorder.record(&ThreadId::from("lead"), &ToolCallId::from("c1"), vec![change]).await;
         let reply = review.turn_review_diff(&ws, "lead", ReviewRead::default()).await;
         let files = reply["files"].as_array().unwrap();
         assert_eq!((files[0]["path"].as_str(), files[0]["status"].as_str()), (Some("a.docx"), Some("A")));
 
         let handle = AgentTurnReviews::new(review.clone()).begin("lead", "worker-1", "task", "worker");
-        let worker_change = ReviewChange { path: format!("{ws}/w.docx"), before: ReviewSide::Absent, after: ReviewSide::Bytes(b"w\n".to_vec()) };
+        let worker_change = ReviewChange {
+            path: format!("{ws}/w.docx"),
+            before: ReviewSide::Absent,
+            after: ReviewSide::Bytes(b"w\n".to_vec()),
+            before_mode: None,
+            after_mode: Some(0o644),
+        };
         recorder.record(&ThreadId::from("worker-1"), &ToolCallId::from("c2"), vec![worker_change]).await;
         handle.complete(Vec::new());
         let reply = review.turn_review_diff(&ws, "lead", ReviewRead::default()).await;

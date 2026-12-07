@@ -705,7 +705,7 @@ impl TerminalTabs {
             incarnation: self.spawned.fetch_add(1, Ordering::AcqRel) + 1,
             handle: handle.clone(),
             output: std::sync::OnceLock::new(),
-            shell: shell_label(&shell.path),
+            shell: shell.id.clone().filter(|id| !id.is_empty()).unwrap_or_else(|| shell_label(&shell.path)),
             cwd: request.cwd.clone().filter(|c| !c.is_empty()),
             state: Mutex::new(TabState {
                 buffer: ReplayBuffer::new(self.config.replay_limit, start),

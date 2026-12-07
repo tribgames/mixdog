@@ -29,8 +29,8 @@ use crate::tool_modules::Origin;
 use crate::tool_modules::adopt;
 use crate::workflow::ids::legacy_workflow_mode;
 use crate::workflow::ids::truthy;
-use crate::workflow::presets::default_maintenance_for;
-use crate::workflow::presets::default_presets_for;
+use crate::workflow::presets::default_maintenance;
+use crate::workflow::presets::default_presets;
 use crate::workflow::presets::normalize_preset;
 use crate::workflow::presets::redundant_generated;
 
@@ -38,7 +38,8 @@ type Doc = Map<String, Value>;
 
 pub(super) const DEFAULTS_VERSION_KEY: &str = "defaultsVersion";
 /// `DEFAULTS_VERSION` (`runtime/shared/config.mjs`).
-pub(super) const DEFAULTS_VERSION: f64 = 2.0;
+pub(super) const DEFAULTS_VERSION: f64 = 3.0;
+pub(super) const DEFAULTS_VERSION_INT: i64 = 3;
 /// `DEFAULT_OUTPUT_STYLE`.
 const DEFAULT_OUTPUT_STYLE: &str = "simple";
 /// `RETIRED_AGENT_IDS`: built-in agents that no longer ship.
@@ -317,9 +318,8 @@ pub(super) fn resolve_numeric_default(agent: &Doc) -> Doc {
         .and_then(Value::as_array)
         .map(|list| list.iter().filter_map(normalize_preset).filter(|preset| preset.get("id").and_then(Value::as_str) != Some("workflow-search")).collect())
         .unwrap_or_default();
-    let legacy_switch_on = mixdog_ai::service::admin_route::config_default_auto_effort(agent);
     let present: Vec<String> = presets.iter().map(preset_key).collect();
-    presets.extend(default_presets_for(legacy_switch_on).into_iter().filter(|shipped| !present.contains(&preset_key(shipped))));
+    presets.extend(default_presets().into_iter().filter(|shipped| !present.contains(&preset_key(shipped))));
     presets.retain(|preset| !redundant_generated(preset, ""));
     let mut next = agent.clone();
     if let Some(id) = presets.get(index as usize).and_then(|preset| preset.get("id")) {
@@ -332,9 +332,8 @@ pub(super) fn resolve_numeric_default(agent: &Doc) -> Doc {
 /// are not stored; the loader restores them.
 pub(super) fn strip_stored_route_defaults(agent: &Doc) -> Doc {
     let mut next = agent.clone();
-    let legacy_switch_on = mixdog_ai::service::admin_route::config_default_auto_effort(&next);
     if next.contains_key("presets") {
-        let shipped = default_presets_for(legacy_switch_on);
+        let shipped = default_presets();
         let delta: Vec<Value> = next
             .get("presets")
             .and_then(Value::as_array)
@@ -358,7 +357,7 @@ pub(super) fn strip_stored_route_defaults(agent: &Doc) -> Doc {
         }
     }
     if next.contains_key("maintenance") {
-        let defaults = default_maintenance_for(legacy_switch_on);
+        let defaults = default_maintenance();
         let delta: Doc = config_object(next.get("maintenance"))
             .into_iter()
             .filter(|(slot, route)| !defaults.get(slot).is_some_and(|default| js_deep_equal(route, default)))
@@ -428,6 +427,30 @@ pub(super) fn separate_defaults_in_config(root: &Doc, data_dir: &Path) -> Doc {
             strip_agent_section_defaults(&mut stripped);
             let separated = separate_stored_agent(&stripped);
             next.insert("agent".into(), Value::Object(separated));
+        }
+    }
+    if from < 3.0 && !root.is_empty() {
+        // Prior to v3, Auto effort defaulted to on and the writer stripped `enabled: true`,
+        // so an existing pre-v3 config with no key means Auto on. Materialize it once.
+        let mut agent = config_object(next.get("agent"));
+        let raw_entry = agent.get("modules").and_then(|modules| modules.get("autoEffort"));
+        let is_bool_shorthand = raw_entry.is_some_and(Value::is_boolean);
+        let explicit = raw_entry.and_then(|entry| match entry {
+            Value::Object(map) => map.get("enabled").and_then(Value::as_bool),
+            Value::Bool(flag) => Some(*flag),
+            _ => None,
+        });
+        match explicit {
+            Some(flag) => {
+                if is_bool_shorthand {
+                    crate::tool_modules::edit::set_module_enabled(&mut agent, "autoEffort", flag);
+                    next.insert("agent".into(), Value::Object(agent));
+                }
+            }
+            None => {
+                crate::tool_modules::edit::set_module_enabled(&mut agent, "autoEffort", true);
+                next.insert("agent".into(), Value::Object(agent));
+            }
         }
     }
     next
@@ -505,7 +528,7 @@ impl Shared {
                 if !js_deep_equal(&Value::Object(next.clone()), &Value::Object(base.clone())) {
                     backup(lane, &self.path, data_dir, now_ms)?;
                 }
-                next.insert(DEFAULTS_VERSION_KEY.into(), Value::from(2));
+                next.insert(DEFAULTS_VERSION_KEY.into(), Value::from(DEFAULTS_VERSION_INT));
             }
             if let Some(Value::Object(agent)) = next.get("agent") {
                 let catalog = super::storage::saved_catalog(data_dir).unwrap_or_default();

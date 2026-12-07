@@ -187,4 +187,42 @@ mod tests {
         let rows = show(json!({ "name": "read", "args": { "path": "a/very/long/path/to/some/file.rs" }, "result": "1\u{2192}x\n2\u{2192}y" }), 40);
         assert!(rows.iter().all(|row| mixdog_termtext::display_width(row) <= 40), "{rows:?}");
     }
+
+    #[test]
+    fn a_recovered_shell_card_renders_outcome_unknown_in_warning_tone() {
+        let note = "No result was saved before the restart. Changes may already have taken effect.";
+        let result = format!("[status: outcome-unknown]\n{note}");
+        let card = json!({
+            "name": "shell",
+            "args": { "command": "echo once >> a.txt" },
+            "result": result,
+            "isError": false,
+            "errorCount": 0,
+            "callErrorCount": 0,
+            "exitErrorCount": 0,
+            "count": 1,
+            "completedCount": 1
+        });
+        let ctx = CardCtx { columns: 120, now_ms: 20_000.0, max_render_lines: 600 };
+        let rendered = render_tool_card(&card, &ctx);
+        let warn_dot = crate::runs_to_ansi(&[(mixdog_tui_style::theme::TURN_MARKER.to_owned(), crate::themed(mixdog_tui_style::Key::Warning))]);
+        let err_dot = crate::runs_to_ansi(&[(mixdog_tui_style::theme::TURN_MARKER.to_owned(), crate::themed(mixdog_tui_style::Key::Error))]);
+        let ok_dot = crate::runs_to_ansi(&[(mixdog_tui_style::theme::TURN_MARKER.to_owned(), crate::themed(mixdog_tui_style::Key::Success))]);
+        assert!(rendered[1].0.starts_with(&warn_dot), "expected warning dot: {:?}", rendered[1].0);
+        assert!(!rendered[1].0.starts_with(&err_dot));
+        assert!(!rendered[1].0.starts_with(&ok_dot));
+
+        let collapsed: Vec<String> = rendered.iter().map(|line| strip_ansi(&line.0).trim_end().to_owned()).collect();
+        let joined = collapsed.join("\n");
+        assert!(collapsed[1].contains("Started 1 command"), "{collapsed:?}");
+        assert!(collapsed[2].contains("Interrupted"), "{collapsed:?}");
+        assert!(!joined.contains("Failed"), "{collapsed:?}");
+        assert!(!joined.contains("[status: outcome-unknown]"), "{collapsed:?}");
+
+        let mut expanded_card = card.clone();
+        expanded_card["expanded"] = json!(true);
+        let expanded = show(expanded_card, 120).join("\n");
+        assert!(expanded.contains(note), "{expanded}");
+        assert!(!expanded.contains("[status: outcome-unknown]"), "{expanded}");
+    }
 }

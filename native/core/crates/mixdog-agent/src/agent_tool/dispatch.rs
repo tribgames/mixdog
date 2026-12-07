@@ -14,6 +14,7 @@ use mixdog_tools::orch::agent::AgentRequest;
 use mixdog_tools::orch::agent::ClosedView;
 use mixdog_tools::orch::agent::HideFailed;
 use mixdog_tools::orch::agent::TaskResult;
+use mixdog_tools::orch::agent::validate_isolation_args;
 use mixdog_tools::orch::util::PortError;
 use serde_json::Value;
 use serde_json::json;
@@ -48,6 +49,7 @@ use super::host::TerminalTrace;
 use super::host::Topology;
 use super::host::TurnMark;
 use super::host::Views;
+use super::isolation::IsolationPort;
 use super::model_select::ModelCatalog;
 use super::model_select::resolve_requested_model;
 use super::resume::ResumeRequest;
@@ -104,6 +106,8 @@ pub struct AgentDeps {
 pub struct AgentRuntime {
     deps: AgentDeps,
     resume: TagResume,
+    isolation: Option<Arc<dyn IsolationPort>>,
+    copy_gate: super::isolation::CopyGate,
 }
 
 /// What an explicit-tag spawn resolved to.
@@ -306,12 +310,36 @@ pub struct CloseParts<'a> {
     pub tasks: &'a dyn Tasks,
 }
 
+/// Handles isolated copy cleanup when sessions close or are found gone: removes the whole copy
+/// only when unchanged from its baseline; otherwise drops only its build folder and keeps the
+/// checkout so unmerged edits are never lost. A copy is found by the session bound to it and never
+/// by a folder: a sub-agent works in its isolated parent's copy without owning it.
+async fn cleanup_isolated_sessions(isolation: Option<&dyn IsolationPort>, session_ids: &[String]) {
+    let Some(iso) = isolation else { return };
+    let cancel = CancellationToken::new();
+    for sid in session_ids.iter().filter(|sid| !sid.is_empty()) {
+        let _ = iso.remove_build_for_session(sid, &cancel).await;
+    }
+}
+
 /// `close` once the target resolved to a session (`close-flow.mjs`): the session, its statusline
 /// route and its tasks go, and unless `keep_row` (a process exit leaves the row for the next
 /// process) its worker rows with them. `agent close all` closes each worker of an owner through
 /// this too.
 pub async fn close_resolved(
     parts: CloseParts<'_>,
+    session_id: &str,
+    target: &str,
+    scope: &Scope,
+    task_id_out: Option<String>,
+    keep_row: bool,
+) -> Result<ClosedView, String> {
+    close_resolved_with_isolation(parts, None, session_id, target, scope, task_id_out, keep_row).await
+}
+
+pub async fn close_resolved_with_isolation(
+    parts: CloseParts<'_>,
+    isolation: Option<&dyn IsolationPort>,
     session_id: &str,
     target: &str,
     scope: &Scope,
@@ -342,6 +370,7 @@ pub async fn close_resolved(
                 tasks.cancel(id, CLOSE_REASON);
             }
         }
+        cleanup_isolated_sessions(isolation, &[session_id.to_owned()]).await;
         return Ok(ClosedView {
             closed: true,
             session_gone: true,
@@ -376,6 +405,10 @@ pub async fn close_resolved(
         hide_failed.extend(spared.into_iter().map(|Spared { session_id, reason }| HideFailed { session_id, reason }));
         hide_failed.extend(unstored.into_iter().map(|(session_id, reason)| HideFailed { session_id, reason: format!("its release was not stored: {reason}") }));
         hide_failed.extend(sessions.hide_sessions(&hides).await);
+        let mut removed_ids = Vec::with_capacity(1 + descendants.len());
+        removed_ids.push(session_id.to_owned());
+        removed_ids.extend(descendants.iter().cloned());
+        cleanup_isolated_sessions(isolation, &removed_ids).await;
     }
     if ok {
         tasks.forget_lost(session_id, row_tag, owner);
@@ -488,16 +521,32 @@ pub async fn cleanup_idle(
     (topology, recovered): (Topology, Recovered),
     cancel: CancellationToken,
 ) -> Result<CleanupReport, String> {
+    cleanup_idle_with_isolation(parts, None, scope, (topology, recovered), cancel).await
+}
+
+pub async fn cleanup_idle_with_isolation(
+    parts: CleanupParts,
+    isolation: Option<Arc<dyn IsolationPort>>,
+    scope: &Scope,
+    (topology, recovered): (Topology, Recovered),
+    cancel: CancellationToken,
+) -> Result<CleanupReport, String> {
     let scope = scope.clone();
     // The task owns what the scan recovered from before the plan is read: a caller that stops waiting leaves one announcement.
     let cleanup = async move {
         let plan = plan_cleanup(&parts, &scope, topology).await;
-        apply_cleanup(parts, plan, recovered, cancel).await
+        apply_cleanup(parts, isolation, plan, recovered, cancel).await
     };
     mixdog_rt::spawn("agent-cleanup", mixdog_rt::TaskClass::Work, cleanup).await.map_err(|error| format!("agent cleanup: {error}"))
 }
 
-async fn apply_cleanup(parts: CleanupParts, plan: CleanupPlan, recovered: Recovered, cancel: CancellationToken) -> CleanupReport {
+async fn apply_cleanup(
+    parts: CleanupParts,
+    isolation: Option<Arc<dyn IsolationPort>>,
+    plan: CleanupPlan,
+    recovered: Recovered,
+    cancel: CancellationToken,
+) -> CleanupReport {
     let CleanupParts { registry, sessions, tasks } = &parts;
     let Recovered { sessions: scanned, holds: scan_holds } = recovered;
     let held: Vec<String> = scanned
@@ -532,6 +581,7 @@ async fn apply_cleanup(parts: CleanupParts, plan: CleanupPlan, recovered: Recove
         report.tags_removed += u64::from(own_tag);
         registry.forget_terminal_session(Some(&tag), &id);
         tasks.forget_lost(&id, if own_tag { &tag } else { "" }, tag_owner(&row.owner, &plan.scope));
+        cleanup_isolated_sessions(isolation.as_deref(), std::slice::from_ref(&id)).await;
         removed.insert(id);
         report.gone_rows_cleared += 1;
     }
@@ -540,7 +590,7 @@ async fn apply_cleanup(parts: CleanupParts, plan: CleanupPlan, recovered: Recove
             report.cancelled = true;
             break;
         }
-        close_tree(&parts, &plan, tree, &cancel, &mut report, &mut removed).await;
+        close_tree(&parts, isolation.as_deref(), &plan, tree, &cancel, &mut report, &mut removed).await;
     }
     if !report.cancelled {
         let (hidden, failed) = hide_leftovers(&parts, &plan, &removed).await;
@@ -609,6 +659,7 @@ fn release_not_stored(tag: &str, session_id: &str, reason: &str) -> Value {
 /// closed, released and hidden, and the rest as they were.
 async fn close_tree(
     parts: &CleanupParts,
+    isolation: Option<&dyn IsolationPort>,
     plan: &CleanupPlan,
     tree: &Tree,
     cancel: &CancellationToken,
@@ -731,6 +782,7 @@ async fn close_tree(
     for (member, reason) in unstored {
         report.not_closed.push(release_not_stored(if member == root { &row.tag } else { "" }, &member, &reason));
     }
+    cleanup_isolated_sessions(isolation, &released).await;
     removed.extend(released);
     for failed in sessions.hide_sessions(&hides).await {
         report.not_hidden.push(json!({ "tag": tag_or_null(&row.tag), "sessionId": failed.session_id, "reason": failed.reason }));
@@ -777,7 +829,74 @@ pub(crate) fn error_line(presented: &str) -> String {
 impl AgentRuntime {
     pub fn new(deps: AgentDeps) -> Self {
         let resume = TagResume::new(Arc::clone(&deps.registry), Arc::clone(&deps.send_flow), Arc::clone(&deps.env), deps.default_cwd.clone());
-        Self { deps, resume }
+        Self { deps, resume, isolation: None, copy_gate: super::isolation::CopyGate::default() }
+    }
+
+    fn reserve_copy(&self, worker_id: &str, target_label: &str) -> Result<super::isolation::CopyReservation, String> {
+        self.copy_gate.reserve_integrate(worker_id, target_label)
+    }
+
+    fn admit_copy_use(&self, worker_id: &str) -> Result<super::isolation::CopyUseGuard, String> {
+        self.copy_gate.admit_use(worker_id)
+    }
+
+    async fn admit_session_copy_use(&self, session_id: &str, cwd: &str, cancel: &CancellationToken) -> Result<Option<super::isolation::CopyUseGuard>, String> {
+        let Some(iso) = self.isolation.as_ref() else {
+            return Ok(None);
+        };
+        let info = if !session_id.is_empty() { iso.worker_for_session(session_id, cancel).await } else { None };
+        let info = match info {
+            Some(w) => Some(w),
+            None if !cwd.is_empty() => iso.worker_for_cwd(cwd, "", cancel).await,
+            None => None,
+        };
+        if let Some(info) = info {
+            return Ok(Some(self.admit_copy_use(&info.worker_id)?));
+        }
+        Ok(None)
+    }
+
+    fn busy_copy_member(&self, tree: &[String], tag: Option<&str>, caller_scope: &Scope) -> Option<String> {
+        let tree_set: HashSet<&str> = tree.iter().map(String::as_str).collect();
+        for member in tree {
+            if self.deps.sessions.turn_in_flight(member) || self.deps.sessions.has_live_work(member) {
+                return Some(member.clone());
+            }
+            if let Some(row) = self.deps.registry.worker_row(member) {
+                let status = row.status.to_lowercase();
+                let stage = row.stage.to_lowercase();
+                if super::progress::is_active_stage(&stage)
+                    || super::progress::is_active_stage(&status)
+                    || matches!(status.as_str(), "running" | "starting" | "spawning" | "queued" | "pending")
+                {
+                    return Some(member.clone());
+                }
+            }
+        }
+        for task in self.deps.tasks.list(&Scope::default()) {
+            if !self.deps.tasks.is_active(&task.task_id) {
+                continue;
+            }
+            if let Some(sid) = task.session_id.as_deref()
+                && tree_set.contains(sid)
+            {
+                return Some(sid.to_owned());
+            }
+        }
+        if let Some(tag_name) = tag {
+            for task in self.deps.tasks.list(caller_scope) {
+                if self.deps.tasks.is_active(&task.task_id) && task.session_id.is_none() && task.tag.as_deref() == Some(tag_name) {
+                    return Some(task.task_id);
+                }
+            }
+        }
+        None
+    }
+
+    pub fn with_isolation(mut self, isolation: Option<Arc<dyn IsolationPort>>) -> Self {
+        self.resume.set_isolation(isolation.clone());
+        self.isolation = isolation;
+        self
     }
 
     fn spawn_result(job: Job) -> AgentReply {
@@ -824,7 +943,8 @@ impl AgentRuntime {
             "cleanup" => self.cleanup(args, &scope, rehydrated, cancel).await,
             "cancel" | "close" => Ok(AgentReply::Closed(self.close(args, caller, false).await?)),
             "send" => self.send(args, caller, &scope).await,
-            "spawn" => self.spawn(args, caller, &scope).await,
+            "spawn" => self.spawn(args, caller, &scope, cancel).await,
+            "integrate" => self.integrate(args, caller, cancel).await,
             other => Err(format!("agent: unknown type \"{other}\"")),
         }
     }
@@ -902,12 +1022,16 @@ impl AgentRuntime {
                     }
                 }
                 self.deps.tasks.forget_lost("", &target, tag_owner(&held, &scope));
+                if let Some(sid) = task_session.as_deref() {
+                    cleanup_isolated_sessions(self.isolation.as_deref(), &[sid.to_owned()]).await;
+                }
                 return Ok(ClosedView { closed: true, tag: Some(target), task_id: task_id_out, forgotten: true, ..ClosedView::default() });
             }
             return Err(format!("agent close: target \"{target}\" not found"));
         };
-        close_resolved(
+        close_resolved_with_isolation(
             CloseParts { registry: &*self.deps.registry, sessions: &*self.deps.sessions, tasks: &*self.deps.tasks },
+            self.isolation.as_deref(),
             &session_id,
             &target,
             &scope,
@@ -923,7 +1047,7 @@ impl AgentRuntime {
         let listed = registry.refresh_topology(rehydrated || wants_session_scan(args), scope).await?;
         let cleaned = self.deps.tasks.cleanup(scope, args.get("force") == Some(&Value::Bool(true)));
         let parts = CleanupParts { registry: Arc::clone(registry), sessions: Arc::clone(&self.deps.sessions), tasks: Arc::clone(&self.deps.tasks) };
-        let report = cleanup_idle(parts, scope, listed, cancel.clone()).await?;
+        let report = cleanup_idle_with_isolation(parts, self.isolation.clone(), scope, listed, cancel.clone()).await?;
         let mut reply = serde_json::Map::new();
         reply.insert("tasksRemoved".into(), json!(cleaned.removed));
         reply.insert("tagsRemoved".into(), json!(report.tags_removed));
@@ -949,12 +1073,13 @@ impl AgentRuntime {
         !session_id.is_empty() && self.deps.registry.worker_row(session_id).is_some_and(|row| row.failure_reason == COMPACT_FAILED_FAILURE)
     }
 
-    async fn prepare_send_for(&self, args: &Value, scope: &Scope) -> Result<super::host::Prepared, String> {
+    async fn prepare_send_for(&self, args: &Value, scope: &Scope) -> Result<(super::host::Prepared, Option<super::isolation::CopyUseGuard>), String> {
         let prepared = self.deps.send_flow.prepare_send(args, scope).await?;
         if self.compact_failed(&prepared.session_id) {
             return Err(format!("agent send: session \"{}\" is closed", prepared.session_id));
         }
-        Ok(prepared)
+        let copy_guard = self.admit_session_copy_use(&prepared.session_id, &prepared.session.cwd, &CancellationToken::new()).await?;
+        Ok((prepared, copy_guard))
     }
 
     async fn dispatch_prepared(&self, prepared: &super::host::Prepared, caller: &Caller, options: DispatchOptions) -> Result<AgentReply, String> {
@@ -965,7 +1090,7 @@ impl AgentRuntime {
 
     async fn send(&self, args: &Value, caller: &Caller, scope: &Scope) -> Result<AgentReply, String> {
         let attempt = async {
-            let prepared = self.prepare_send_for(args, scope).await?;
+            let (prepared, _copy_guard) = self.prepare_send_for(args, scope).await?;
             self.dispatch_prepared(&prepared, caller, DispatchOptions::default()).await
         }
         .await;
@@ -1023,7 +1148,7 @@ impl AgentRuntime {
                     Err(retry) if is_dead_target(&retry) => None,
                     Err(retry) => return Err(retry),
                 };
-                if let Some(prepared) = prepared {
+                if let Some((prepared, _copy_guard)) = prepared {
                     return self.dispatch_prepared(&prepared, caller, DispatchOptions::default()).await;
                 }
                 self.resume_or_respawn(error, &tag, args, caller).await
@@ -1039,8 +1164,9 @@ impl AgentRuntime {
             return Err(error);
         };
         if let Some(session_id) = [&inherited.session_id, &inherited.resume_session_id].into_iter().find(|id| self.compact_failed(id)) {
-            close_resolved(
+            close_resolved_with_isolation(
                 CloseParts { registry: &*self.deps.registry, sessions: &*self.deps.sessions, tasks: &*self.deps.tasks },
+                self.isolation.as_deref(),
                 session_id,
                 tag,
                 &caller.scope,
@@ -1049,6 +1175,7 @@ impl AgentRuntime {
             )
             .await?;
         } else {
+            let _copy_guard = self.admit_session_copy_use(&inherited.resume_session_id, &inherited.cwd, &CancellationToken::new()).await?;
             let resumed = self
                 .resume
                 .resume_tag(
@@ -1076,9 +1203,31 @@ impl AgentRuntime {
             map.shift_remove("message");
             map.shift_remove("file");
             map.insert("agent".into(), inherited.agent.into());
-            map.insert("cwd".into(), inherited.cwd.into());
+            map.insert("cwd".into(), inherited.cwd.clone().into());
         }
-        let job = self.deps.spawn_flow.start_deferred_spawn_job(&spawn_args, caller_cwd, caller, caller, SpawnOptions { respawned: true }).await?;
+        let (isolated, copy_guard) = match self.isolation.as_ref() {
+            Some(iso) if !inherited.cwd.is_empty() => {
+                let owner = caller.scope.caller_session_id.as_deref().unwrap_or_default();
+                match iso.worker_for_cwd(&inherited.cwd, owner, &CancellationToken::new()).await {
+                    Some(w) => {
+                        let guard = self.admit_copy_use(&w.worker_id)?;
+                        if iso.worker_for_cwd(&inherited.cwd, owner, &CancellationToken::new()).await.is_some_and(|cur| cur.worker_id == w.worker_id) {
+                            (Some(w), Some(guard))
+                        } else {
+                            drop(guard);
+                            (None, None)
+                        }
+                    }
+                    None => (None, None),
+                }
+            }
+            _ => (None, None),
+        };
+        let job = self
+            .deps
+            .spawn_flow
+            .start_deferred_spawn_job(&spawn_args, caller_cwd, caller, caller, SpawnOptions { respawned: true, isolated, copy_guard })
+            .await?;
         Ok(Self::spawn_result(job))
     }
 
@@ -1098,8 +1247,9 @@ impl AgentRuntime {
         };
         if let Some(live) = live {
             if self.compact_failed(&live.id) {
-                close_resolved(
+                close_resolved_with_isolation(
                     CloseParts { registry: &*self.deps.registry, sessions: &*self.deps.sessions, tasks: &*self.deps.tasks },
+                    self.isolation.as_deref(),
                     &live.id,
                     tag,
                     scope,
@@ -1120,15 +1270,34 @@ impl AgentRuntime {
             }
             // A spawn reuses a session only when the request fits it, as a resume does (`request_fits`): the tag is
             // taken, so a spawn that asks for another agent or directory is refused, not answered by this session.
+            if clean(args.get("isolation")) == "worktree" {
+                let cancel = CancellationToken::new();
+                let live_isolated = match self.isolation.as_ref() {
+                    Some(iso) => iso.worker_for_session(&live.id, &cancel).await.is_some(),
+                    None => false,
+                };
+                if !live_isolated {
+                    return Err(format!(
+                        "agent spawn: tag \"{tag}\" is already bound to a shared session in \"{}\"; close it first or use a new tag for isolation=\"worktree\"",
+                        live.cwd
+                    ));
+                }
+            }
             if !self.resume.request_fits(&live.agent, &live.cwd, args, caller_cwd) {
                 return Err(format!(
                     "agent spawn: tag \"{tag}\" is in use by agent \"{}\" in \"{}\"; use another tag for a different agent or directory, or close it first",
                     live.agent, live.cwd
                 ));
             }
+            let _copy_guard = self.admit_session_copy_use(&live.id, &live.cwd, &CancellationToken::new()).await?;
             let mut named = args.clone();
             named["tag"] = Value::String(tag.to_owned());
             let mut prepared = self.deps.send_flow.prepare_send(&named, scope).await?;
+            let _prepared_copy_guard = if prepared.session_id != live.id || prepared.session.cwd != live.cwd {
+                self.admit_session_copy_use(&prepared.session_id, &prepared.session.cwd, &CancellationToken::new()).await?
+            } else {
+                None
+            };
             self.deps.sessions.reveal_session(&prepared.session_id).await;
             self.deps.send_flow.adopt_caller(&prepared, caller).await?;
             prepared.route = requested_route(args);
@@ -1142,6 +1311,7 @@ impl AgentRuntime {
         }
         // Tombstone inheritance and resume never honor allTerminals/global scope.
         if let Some(tombstone) = registry.tag_tombstone_for_tag(tag, &caller.scope) {
+            let _copy_guard = self.admit_session_copy_use(&tombstone.session_id, &tombstone.cwd, &CancellationToken::new()).await?;
             let resumed = self
                 .resume
                 .resume_tag(
@@ -1173,6 +1343,7 @@ impl AgentRuntime {
             return Err(format!("agent spawn: tag \"{tag}\" belongs to another terminal"));
         }
         if let Some(record) = registry.last_tag_session(tag, &caller.scope).await {
+            let _copy_guard = self.admit_session_copy_use(&record.session_id, &record.cwd, &CancellationToken::new()).await?;
             let resumed = self
                 .resume
                 .resume_tag(
@@ -1189,12 +1360,14 @@ impl AgentRuntime {
         Ok(SpawnPlan::Fresh { args: args.clone(), respawned: false })
     }
 
-    async fn spawn(&self, request_args: &Value, caller: &Caller, scope: &Scope) -> Result<AgentReply, String> {
+    async fn spawn(&self, request_args: &Value, caller: &Caller, scope: &Scope, cancel: &CancellationToken) -> Result<AgentReply, String> {
+        validate_isolation_args("spawn", request_args).map_err(|(_, msg)| msg.to_owned())?;
+        let requested_isolation = clean(request_args.get("isolation"));
         // Resolve a user-pinned model before deferring, so a miss or an ambiguous name answers
         // this call instead of failing the background job.
         let (args, route_note) = resolve_requested_model(request_args, self.deps.catalog.as_deref()).await?;
         let tag = clean(args.get("tag"));
-        let (spawn_args, respawned) = if tag.is_empty() {
+        let (mut spawn_args, respawned) = if tag.is_empty() {
             (args, false)
         } else {
             // One decision at a time per owner's tag: a spawn queued behind a send or spawn that
@@ -1204,7 +1377,84 @@ impl AgentRuntime {
                 SpawnPlan::Fresh { args, respawned } => (args, respawned),
             }
         };
-        let mut job = self.deps.spawn_flow.start_deferred_spawn_job(&spawn_args, &caller.cwd, caller, caller, SpawnOptions { respawned }).await?;
+        let (isolated, copy_guard) = if requested_isolation == "worktree" {
+            let iso = self.isolation.as_ref().ok_or_else(|| "[internal] isolated workers are not configured on this runtime".to_owned())?;
+            if let Some(map) = spawn_args.as_object_mut() {
+                map.shift_remove("cwd");
+            }
+            let lead_cwd = self.deps.spawn_flow.active_lead_cwd(&caller.cwd, caller);
+            let owner_session_id = caller.scope.caller_session_id.as_deref().unwrap_or_default();
+            let caller_is_isolated = (!owner_session_id.is_empty() && iso.worker_for_session(owner_session_id, cancel).await.is_some())
+                || iso.worker_for_cwd(&lead_cwd, "", cancel).await.is_some();
+            if caller_is_isolated {
+                return Err(
+                    "agent spawn: an isolated worker or its sub-agent cannot spawn a nested isolation=\"worktree\" checkout; omit isolation to run confined to the parent copy"
+                        .into(),
+                );
+            }
+            // Same-tag isolated spawn after an un-integrated close continues in the tag's kept
+            // copy for the same repository instead of creating a second copy and stranding the first.
+            let existing = if !tag.is_empty() { iso.worker_for_tag(owner_session_id, &tag, &lead_cwd, cancel).await } else { None };
+            let (info, guard) = if let Some(existing) = existing {
+                let guard = self.admit_copy_use(&existing.worker_id)?;
+                if let Some(still_present) = iso.worker_for_tag(owner_session_id, &tag, &lead_cwd, cancel).await.filter(|w| w.worker_id == existing.worker_id) {
+                    (still_present, guard)
+                } else {
+                    drop(guard);
+                    let tag_hint = if !tag.is_empty() { tag.as_str() } else { spawn_args.get("agent").and_then(Value::as_str).unwrap_or("worker") };
+                    let created = iso.create_worker(&lead_cwd, owner_session_id, tag_hint, cancel).await.map_err(|e| e.display())?;
+                    let guard = self.admit_copy_use(&created.worker_id)?;
+                    (created, guard)
+                }
+            } else {
+                let tag_hint = if !tag.is_empty() { tag.as_str() } else { spawn_args.get("agent").and_then(Value::as_str).unwrap_or("worker") };
+                let created = iso.create_worker(&lead_cwd, owner_session_id, tag_hint, cancel).await.map_err(|e| e.display())?;
+                let guard = self.admit_copy_use(&created.worker_id)?;
+                (created, guard)
+            };
+            (Some(info), Some(guard))
+        } else if respawned {
+            let inherited_cwd = clean(spawn_args.get("cwd"));
+            match self.isolation.as_ref() {
+                Some(iso) if !inherited_cwd.is_empty() => {
+                    let owner = caller.scope.caller_session_id.as_deref().unwrap_or_default();
+                    match iso.worker_for_cwd(&inherited_cwd, owner, cancel).await {
+                        Some(w) => {
+                            let guard = self.admit_copy_use(&w.worker_id)?;
+                            if iso.worker_for_cwd(&inherited_cwd, owner, cancel).await.is_some_and(|cur| cur.worker_id == w.worker_id) {
+                                (Some(w), Some(guard))
+                            } else {
+                                drop(guard);
+                                (None, None)
+                            }
+                        }
+                        None => (None, None),
+                    }
+                }
+                _ => (None, None),
+            }
+        } else {
+            let caller_sid = caller.scope.caller_session_id.as_deref().unwrap_or_default();
+            let target_cwd = clean(spawn_args.get("cwd"));
+            let effective_cwd = if target_cwd.is_empty() { caller.cwd.as_str() } else { target_cwd.as_str() };
+            let guard = self.admit_session_copy_use(caller_sid, effective_cwd, cancel).await?;
+            (None, guard)
+        };
+        let cleanup_worker = isolated.as_ref().filter(|i| i.cleanup_on_failure).map(|i| i.worker_id.clone());
+        let mut job = match self
+            .deps
+            .spawn_flow
+            .start_deferred_spawn_job(&spawn_args, &caller.cwd, caller, caller, SpawnOptions { respawned, isolated, copy_guard })
+            .await
+        {
+            Ok(job) => job,
+            Err(err) => {
+                if let (Some(worker_id), Some(iso)) = (cleanup_worker, self.isolation.as_ref()) {
+                    let _ = iso.remove_worker(&worker_id, &CancellationToken::new()).await;
+                }
+                return Err(err);
+            }
+        };
         if !route_note.is_empty() {
             job.view.note = Some(match job.view.note.take().filter(|n| !n.is_empty()) {
                 Some(existing) => format!("{existing}; {route_note}"),
@@ -1212,6 +1462,139 @@ impl AgentRuntime {
             });
         }
         Ok(Self::spawn_result(job))
+    }
+
+    async fn integrate(&self, args: &Value, caller: &Caller, cancel: &CancellationToken) -> Result<AgentReply, String> {
+        validate_isolation_args("integrate", args).map_err(|(_, msg)| msg.to_owned())?;
+        let iso = self.isolation.as_ref().ok_or_else(|| "[internal] isolated worker integration is not configured on this runtime".to_owned())?;
+        let lead_cwd = self.deps.spawn_flow.active_lead_cwd(&caller.cwd, caller);
+        let owner_session_id = caller.scope.caller_session_id.as_deref().filter(|s| !s.is_empty());
+        let caller_is_isolated = match owner_session_id {
+            Some(owner) => iso.worker_for_session(owner, cancel).await.is_some(),
+            None => false,
+        } || iso.worker_for_cwd(&lead_cwd, "", cancel).await.is_some();
+        if caller_is_isolated {
+            return Err("agent integrate: only Lead may integrate isolated worker copies".into());
+        }
+
+        let scope = Scope::of(args, &caller.scope);
+        let task_id = clean(args.get("task_id"));
+        let explicit_tag = clean(args.get("tag"));
+        let explicit_session = clean(args.get("sessionId"));
+
+        let (worker, resolved_tag, resolved_session) = if !task_id.is_empty() {
+            let Some(task) = self.deps.tasks.get(&task_id, &caller.scope) else {
+                return Err(format!("agent integrate: task \"{task_id}\" not found"));
+            };
+            let task_tag = task.tag.clone().filter(|s| !s.is_empty());
+            let task_session = task.session_id.clone().filter(|s| !s.is_empty());
+            if !explicit_session.is_empty() && task_session.as_deref() != Some(explicit_session.as_str()) {
+                return Err(format!("agent integrate: task \"{task_id}\" does not belong to session \"{explicit_session}\""));
+            }
+            if !explicit_tag.is_empty() && task_tag.as_deref().is_some_and(|t| t != explicit_tag) {
+                return Err(format!("agent integrate: task \"{task_id}\" does not belong to tag \"{explicit_tag}\""));
+            }
+            if self.deps.tasks.is_active(&task_id) {
+                return Err(format!("agent integrate: task \"{task_id}\" is still running; wait for it to finish or cancel it before integrating"));
+            }
+            let Some(sid) = task_session else {
+                return Err(format!("agent integrate: task \"{task_id}\" has no bound worker session"));
+            };
+            let worker = iso
+                .worker_for_session(&sid, cancel)
+                .await
+                .ok_or_else(|| format!("agent integrate: no isolated worker copy found for task \"{task_id}\" (session \"{sid}\")"))?;
+            let tag = if !explicit_tag.is_empty() { Some(explicit_tag) } else { task_tag };
+            (worker, tag, Some(sid))
+        } else if !explicit_session.is_empty() {
+            let worker = iso
+                .worker_for_session(&explicit_session, cancel)
+                .await
+                .ok_or_else(|| format!("agent integrate: no isolated worker copy found for session \"{explicit_session}\""))?;
+            let tag = (!explicit_tag.is_empty()).then_some(explicit_tag);
+            (worker, tag, Some(explicit_session))
+        } else {
+            let registry = &self.deps.registry;
+            let live_sid =
+                registry.resolve_tag(&explicit_tag, &scope, ResolveOptions { scan_sessions: true, exclude_terminal_traces: true, skip_released: true }).await?;
+            let live = match live_sid.as_deref() {
+                Some(id) => registry.live_session(id).await,
+                None => None,
+            };
+            if let Some(live) = live {
+                let worker = iso
+                    .worker_for_session(&live.id, cancel)
+                    .await
+                    .ok_or_else(|| format!("agent integrate: live session \"{}\" for tag \"{explicit_tag}\" is not an isolated worker copy", live.id))?;
+                (worker, Some(explicit_tag), Some(live.id))
+            } else {
+                let mut sid = registry
+                    .resolve_tag(&explicit_tag, &scope, ResolveOptions { scan_sessions: true, exclude_terminal_traces: false, skip_released: false })
+                    .await?;
+                if sid.is_none() {
+                    sid = registry.tag_tombstone_for_tag(&explicit_tag, &caller.scope).map(|t| t.session_id).filter(|s| !s.is_empty());
+                }
+                if sid.is_none() {
+                    sid = registry.last_tag_session(&explicit_tag, &caller.scope).await.map(|r| r.session_id).filter(|s| !s.is_empty());
+                }
+                let worker = match sid.as_deref() {
+                    Some(s) => match iso.worker_for_session(s, cancel).await {
+                        Some(w) => Some(w),
+                        None if self.deps.sessions.session_gone(s).await => {
+                            iso.worker_for_tag(owner_session_id.unwrap_or_default(), &explicit_tag, &lead_cwd, cancel).await
+                        }
+                        None => None,
+                    },
+                    None => iso.worker_for_tag(owner_session_id.unwrap_or_default(), &explicit_tag, &lead_cwd, cancel).await,
+                };
+                let worker = worker.ok_or_else(|| format!("agent integrate: no isolated worker copy found for \"{explicit_tag}\""))?;
+                let effective_sid = worker.worker_session_id.clone().or(sid);
+                (worker, Some(explicit_tag), effective_sid)
+            }
+        };
+
+        let target_label = resolved_tag.as_deref().or(resolved_session.as_deref()).or((!task_id.is_empty()).then_some(task_id.as_str())).unwrap_or("worker");
+        let bound_sid = worker.worker_session_id.as_deref().or(resolved_session.as_deref());
+
+        // Hold the copy reservation and session-tree admission guard for the entire integrate so no
+        // queued turn, follow-up send/spawn, or descendant session can touch the copy until removal.
+        let _copy_reservation = self.reserve_copy(&worker.worker_id, target_label)?;
+        let (tree, _admission_guard) = match bound_sid {
+            Some(sid) => {
+                let (tree, guard) = self.deps.sessions.cancel_tree(sid).await?;
+                (tree, Some(guard))
+            }
+            None => (Vec::new(), None),
+        };
+        if let Some(busy_member) = self.busy_copy_member(&tree, resolved_tag.as_deref(), &caller.scope) {
+            return Err(format!(
+                "agent integrate: worker \"{target_label}\" (active or queued work in \"{busy_member}\") is still running; wait for it to finish or cancel it before integrating"
+            ));
+        }
+
+        let mut view = iso.integrate(&worker.worker_id, &lead_cwd, owner_session_id, cancel).await.map_err(|e| e.display())?;
+        if view.tag.is_none() {
+            view.tag = resolved_tag.clone();
+        }
+        if view.session_id.is_none() {
+            view.session_id = bound_sid.map(str::to_owned);
+        }
+        if view.copy_removed
+            && let Some(sid) = view.session_id.as_deref().or(bound_sid)
+            && self.deps.registry.live_session(sid).await.is_some()
+        {
+            let _ = close_resolved_with_isolation(
+                CloseParts { registry: &*self.deps.registry, sessions: &*self.deps.sessions, tasks: &*self.deps.tasks },
+                None,
+                sid,
+                target_label,
+                &scope,
+                None,
+                false,
+            )
+            .await;
+        }
+        Ok(AgentReply::Integrated(view))
     }
 }
 
@@ -1230,6 +1613,8 @@ impl AgentPort for AgentRuntime {
             scope: self.deps.scopes.scope_of(request.thread),
             cwd: request.cwd.as_path().to_string_lossy().into_owned(),
             tool_call_id: Some(request.call.as_str().to_owned()),
+            turn_id: request.turn.map(|t| t.as_str().to_owned()),
+            parent_task_id: request.parent_task_id.map(str::to_owned),
             hop: self.deps.scopes.turn_hop(request.thread),
         };
         // The resolved image, PDF and file parts ride in the call's arguments, where the spawn and

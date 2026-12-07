@@ -167,11 +167,13 @@ impl Exec {
         spawned.map_err(|error| spawn_failure(error, &program, timing))?;
         let events = self.processes.subscribe_holding(&handle, Some(0)).map_err(|error| spawn_failure(error, &program, timing))?;
         if let Some(input) = spec.stdin {
-            // A child that exits before reading its input reports through its exit status.
-            if !input.is_empty() {
-                let _ = self.processes.write_stdin(&handle, input).await;
-            }
-            let _ = self.processes.close_stdin(&handle);
+            // A child that exits before reading its input reports through its exit status. Input that did not all
+            // arrive is never closed as if it had: the child would run on a part of it.
+            let written = tokio::select! {
+                written = self.processes.write_stdin_whole(&handle, input) => written.is_ok(),
+                () = cancel.cancelled() => false,
+            };
+            let _ = if written { self.processes.close_stdin(&handle) } else { self.processes.kill(&handle) };
         }
         let drained = self.drain(&handle, events, cancel, deadline, spec.max_output, timing).await;
         let Drained { mut out, exit, cancelled, too_large, limit_reached } = drained;

@@ -79,6 +79,10 @@ pub struct ProviderFacts {
     pub protocol: Option<String>,
     /// `provider.getCachedModelInfo(model)`: the row a custom route declares its levels on.
     pub cached_model: Option<Value>,
+    /// Declared wire effort levels (e.g., from Anthropic `ModelCaps`) when no cached model row is present.
+    pub effort_levels: Option<Vec<String>>,
+    /// Stored endpoint effort rejection entry for `(provider, model)`, if any.
+    pub rejected: Option<mixdog_ai::effort::RejectionEntry>,
     pub gates: AnthropicEffortGates,
     /// The route's wire value for a session effort name: the identity for the official
     /// Responses routes, the row's own mapping for a custom one.
@@ -87,7 +91,15 @@ pub struct ProviderFacts {
 
 impl ProviderFacts {
     pub fn plain(config: Value) -> Self {
-        Self { config, protocol: None, cached_model: None, gates: AnthropicEffortGates::default(), wire: Arc::new(|e| Some(e.to_owned())) }
+        Self {
+            config,
+            protocol: None,
+            cached_model: None,
+            effort_levels: None,
+            rejected: None,
+            gates: AnthropicEffortGates::default(),
+            wire: Arc::new(|e| Some(e.to_owned())),
+        }
     }
 }
 
@@ -135,20 +147,31 @@ fn efforts_for(mode: EffortMode, provider: &str) -> &'static [&'static str] {
 }
 
 /// `normalizedEffort(provider, model, effort)`; `None` is Node's `null`.
-fn normalized_effort(provider: &str, effort: Option<&str>, gates: AnthropicEffortGates) -> Option<String> {
+fn normalized_effort(provider: &str, model: &str, effort: Option<&str>, model_parameters: &Value, facts: &ProviderFacts) -> Option<String> {
+    let provider_effort = facts.config.get("reasoningEffort").and_then(Value::as_str).map(mixdog_js::js_trim).filter(|e| !e.is_empty());
+    let synthesized_meta = facts.effort_levels.as_ref().map(|levels| mixdog_ai::effort::anthropic_ladder_row(model, levels.clone()));
+    let model_meta = synthesized_meta.as_ref().or(facts.cached_model.as_ref());
+    let raw = mixdog_ai::effort::resolve_route_effort(&mixdog_ai::effort::EffortResolveInput {
+        provider,
+        model,
+        route_effort: effort,
+        provider_effort,
+        model_meta,
+        rejected: facts.rejected.as_ref(),
+        model_parameters: model_parameters.is_object().then_some(model_parameters),
+        ..mixdog_ai::effort::EffortResolveInput::default()
+    })?;
     if provider == "anthropic" || provider == "anthropic-oauth" {
-        // `normalizeAnthropicEffortInput`
-        let raw = effort.filter(|e| !e.is_empty())?;
-        let mut level = mixdog_js::js_trim(raw).to_lowercase();
+        let mut level = mixdog_js::js_trim(&raw).to_lowercase();
         if level == "extra-high" || level == "very-high" {
             level = "xhigh".into();
         }
-        if (level == "xhigh" && !gates.xhigh) || (level == "max" && !gates.max) {
+        if (level == "xhigh" && !facts.gates.xhigh) || (level == "max" && !facts.gates.max) {
             return Some("high".into());
         }
         return ["low", "medium", "high", "xhigh", "max"].contains(&level.as_str()).then_some(level);
     }
-    let value = mixdog_js::js_trim(effort.filter(|e| !e.is_empty()).unwrap_or("medium")).to_lowercase();
+    let value = mixdog_js::js_trim(&raw).to_lowercase();
     Some(if value == "ultra" { "max".into() } else { value })
 }
 
@@ -173,7 +196,7 @@ pub fn prepare_turn_effort_configuration(
     codex_declared: &CodexDeclared,
 ) -> Option<EffortSnapshot> {
     let mode = turn_effort_configuration_mode(route, facts, unsupported, codex_declared)?;
-    let effort = normalized_effort(route.provider, turn_effort.or(route.effort), facts.gates)?;
+    let effort = normalized_effort(route.provider, route.model, turn_effort.or(route.effort), route.model_parameters, facts)?;
     if !efforts_for(mode, route.provider).contains(&effort.as_str()) {
         return None;
     }
@@ -289,14 +312,23 @@ fn messages_of(session: &Value) -> Vec<AgentMessage> {
         .collect()
 }
 
+/// The route's explicit effort: top-level `effort` when present, else `preset.effort` (matching
+/// `assemble::resolve_request_effort_with` and `admin_route::resolve_route_effort_state`).
+fn route_effort_of(updated: &Value) -> Option<&str> {
+    if updated.as_object().is_some_and(|map| map.contains_key("effort")) {
+        updated.get("effort").and_then(Value::as_str).map(mixdog_js::js_trim).filter(|e| !e.is_empty())
+    } else {
+        updated.get("preset").and_then(|preset| preset.get("effort")).and_then(Value::as_str).map(mixdog_js::js_trim).filter(|e| !e.is_empty())
+    }
+}
+
 impl HopWiring for RouteWirer {
     fn wiring(&self, updated: &Value, provider: &Arc<dyn ProviderAdapter>) -> (Option<EffortWiring>, Option<TextOnlyInput>) {
         let text = |key: &str| updated.get(key).and_then(Value::as_str).unwrap_or("");
         let (name, model) = (text("provider"), text("model"));
         let messages = messages_of(updated);
         let parameters = updated.get("modelParameters").filter(|p| !p.is_null()).cloned().unwrap_or_else(|| json!({}));
-        let route =
-            TurnRoute { provider: name, model, effort: updated.get("effort").and_then(Value::as_str), model_parameters: &parameters, messages: &messages };
+        let route = TurnRoute { provider: name, model, effort: route_effort_of(updated), model_parameters: &parameters, messages: &messages };
         let facts = self.source.facts(name, model, provider);
         let text_only = text_only_input(name, model, self.source.local_entry(model).as_ref(), self.source.runtime_tools(model), self.source.media(updated));
         let mut wired = wire_route(&route, &facts, None, provider, &self.unsupported, &*self.codex_declared, text_only);
@@ -367,5 +399,198 @@ mod tests {
         let route = TurnRoute { provider: "custom-x", model: "llama", effort: Some("high"), model_parameters: &parameters, messages: &[] };
         let snapshot = prepare_turn_effort_configuration(&route, &facts, None, &UnsupportedEfforts::default(), &|_| None).unwrap();
         assert_eq!((snapshot.mode, snapshot.effort.as_str()), (EffortMode::Custom, "high"));
+    }
+
+    #[test]
+    fn absent_effort_defaults_to_high_clamped_for_responses_and_anthropic() {
+        let parameters = json!({});
+        let unsupported = UnsupportedEfforts::default();
+
+        // OpenAI Responses with no effort defaults to high (not medium) even when catalog says low.
+        let oai_facts = ProviderFacts {
+            cached_model: Some(
+                json!({ "id": "gpt-6.2-sol", "provider": "openai-oauth", "defaultEffort": "low", "reasoningLevels": ["low", "medium", "high", "xhigh"] }),
+            ),
+            ..ProviderFacts::plain(json!({}))
+        };
+        let oai_route = TurnRoute { provider: "openai-oauth", model: "gpt-6.2-sol", effort: None, model_parameters: &parameters, messages: &[] };
+        let oai_snap = prepare_turn_effort_configuration(&oai_route, &oai_facts, None, &unsupported, &|_| Some(true)).unwrap();
+        assert_eq!((oai_snap.mode, oai_snap.effort.as_str()), (EffortMode::Responses, "high"));
+
+        // Model without high clamps to nearest supported level (medium).
+        let clamped_facts = ProviderFacts {
+            cached_model: Some(json!({ "id": "gpt-mini", "provider": "openai-oauth", "reasoningLevels": ["low", "medium"] })),
+            ..ProviderFacts::plain(json!({}))
+        };
+        let clamped_route = TurnRoute { provider: "openai-oauth", model: "gpt-mini", effort: None, model_parameters: &parameters, messages: &[] };
+        let clamped_snap = prepare_turn_effort_configuration(&clamped_route, &clamped_facts, None, &unsupported, &|_| Some(true)).unwrap();
+        assert_eq!(clamped_snap.effort.as_str(), "medium");
+
+        // Anthropic effort-update model (>= family floor) with no effort defaults to high.
+        let claude_facts = ProviderFacts {
+            cached_model: Some(json!({ "id": "claude-sonnet-5-5", "provider": "anthropic-oauth", "family": "sonnet" })),
+            ..ProviderFacts::plain(json!({}))
+        };
+        let claude_route = TurnRoute { provider: "anthropic-oauth", model: "claude-sonnet-5-5", effort: None, model_parameters: &parameters, messages: &[] };
+        let claude_snap = prepare_turn_effort_configuration(&claude_route, &claude_facts, None, &unsupported, &|_| None).unwrap();
+        assert_eq!((claude_snap.mode, claude_snap.effort.as_str()), (EffortMode::Anthropic, "high"));
+
+        // Resolved Anthropic model with an empty effort ladder (Haiku) yields no effort snapshot.
+        let haiku_facts = ProviderFacts {
+            cached_model: Some(json!({ "id": "claude-haiku-5-5", "provider": "anthropic-oauth", "family": "haiku" })),
+            ..ProviderFacts::plain(json!({}))
+        };
+        let haiku_route = TurnRoute { provider: "anthropic-oauth", model: "claude-haiku-5-5", effort: None, model_parameters: &parameters, messages: &[] };
+        assert!(prepare_turn_effort_configuration(&haiku_route, &haiku_facts, None, &unsupported, &|_| None).is_none());
+
+        // Explicit effort is never overridden.
+        let explicit_route = TurnRoute { provider: "openai-oauth", model: "gpt-6.2-sol", effort: Some("low"), model_parameters: &parameters, messages: &[] };
+        let explicit_snap = prepare_turn_effort_configuration(&explicit_route, &oai_facts, None, &unsupported, &|_| Some(true)).unwrap();
+        assert_eq!(explicit_snap.effort.as_str(), "low");
+    }
+
+    #[test]
+    fn without_cached_model_row_turn_effort_clamps_to_declared_levels_and_rejections() {
+        let parameters = json!({});
+        let unsupported = UnsupportedEfforts::default();
+
+        // No cached model row, Anthropic wire ladder offers only low/medium: clamps high to medium (matches send path).
+        let clamped_facts = ProviderFacts { cached_model: None, effort_levels: Some(vec!["low".into(), "medium".into()]), ..ProviderFacts::plain(json!({})) };
+        let claude_route = TurnRoute { provider: "anthropic-oauth", model: "claude-sonnet-5-5", effort: None, model_parameters: &parameters, messages: &[] };
+        let snap = prepare_turn_effort_configuration(&claude_route, &clamped_facts, None, &unsupported, &|_| None).unwrap();
+        assert_eq!(snap.effort.as_str(), "medium");
+
+        // No cached model row and empty declared ladder (e.g. Haiku): yields no effort snapshot (never unclamped high).
+        let empty_facts = ProviderFacts { cached_model: None, effort_levels: Some(Vec::new()), ..ProviderFacts::plain(json!({})) };
+        assert!(prepare_turn_effort_configuration(&claude_route, &empty_facts, None, &unsupported, &|_| None).is_none());
+
+        // Stored rejection of high steps down to medium even with no cached model row.
+        let rejected_facts = ProviderFacts {
+            cached_model: None,
+            effort_levels: Some(vec!["low".into(), "medium".into(), "high".into()]),
+            rejected: Some(mixdog_ai::effort::RejectionEntry { rejected: vec!["high".into()], allowed: Vec::new() }),
+            ..ProviderFacts::plain(json!({}))
+        };
+        let rejected_snap = prepare_turn_effort_configuration(&claude_route, &rejected_facts, None, &unsupported, &|_| None).unwrap();
+        assert_eq!(rejected_snap.effort.as_str(), "medium");
+
+        // Configured provider reasoningEffort wins over default when route effort is absent.
+        let provider_facts = ProviderFacts {
+            cached_model: None,
+            effort_levels: Some(vec!["low".into(), "medium".into(), "high".into()]),
+            ..ProviderFacts::plain(json!({ "reasoningEffort": "low" }))
+        };
+        let provider_snap = prepare_turn_effort_configuration(&claude_route, &provider_facts, None, &unsupported, &|_| None).unwrap();
+        assert_eq!(provider_snap.effort.as_str(), "low");
+    }
+
+    #[test]
+    fn route_wirer_seeds_effort_projection_from_preset_effort_when_top_level_effort_is_absent() {
+        struct StubSource;
+        impl WiringSource for StubSource {
+            fn facts(&self, _provider: &str, _model: &str, _adapter: &Arc<dyn ProviderAdapter>) -> ProviderFacts {
+                ProviderFacts {
+                    cached_model: Some(json!({
+                        "id": "gpt-6.2-sol",
+                        "provider": "openai-oauth",
+                        "reasoningLevels": ["low", "medium", "high", "xhigh"]
+                    })),
+                    ..ProviderFacts::plain(json!({}))
+                }
+            }
+            fn local_entry(&self, _: &str) -> Option<LocalEntry> {
+                None
+            }
+            fn runtime_tools(&self, _: &str) -> Option<bool> {
+                None
+            }
+            fn media(&self, _: &Value) -> Arc<dyn MediaText> {
+                struct NoMedia;
+                #[async_trait::async_trait]
+                impl MediaText for NoMedia {
+                    async fn prepare_pdf_text(
+                        &self,
+                        messages: Vec<mixdog_core_api::domain::provider::Message>,
+                    ) -> Result<Vec<mixdog_core_api::domain::provider::Message>, Box<mixdog_core_api::domain::provider::ProviderError>> {
+                        Ok(messages)
+                    }
+                    async fn prepare_for_route(
+                        &self,
+                        messages: Vec<mixdog_core_api::domain::provider::Message>,
+                        _: mixdog_core_api::domain::provider::MediaSupport,
+                    ) -> Result<Vec<mixdog_core_api::domain::provider::Message>, Box<mixdog_core_api::domain::provider::ProviderError>> {
+                        Ok(messages)
+                    }
+                    fn text_form(
+                        &self,
+                        _: &mixdog_core_api::domain::provider::ContentPart,
+                    ) -> Result<Option<String>, Box<mixdog_core_api::domain::provider::ProviderError>> {
+                        Ok(None)
+                    }
+                }
+                Arc::new(NoMedia)
+            }
+        }
+        struct NoCodec;
+        impl mixdog_core_api::domain::provider::WireCodec for NoCodec {
+            fn transport(&self) -> mixdog_core_api::domain::keepalive::TransportKind {
+                mixdog_core_api::domain::keepalive::TransportKind::Http1
+            }
+            fn encode(
+                &self,
+                _: &mixdog_core_api::domain::provider::ModelRequest,
+            ) -> Result<mixdog_core_api::domain::provider::WireRequest, mixdog_core_api::domain::provider::ProviderError> {
+                unreachable!()
+            }
+            fn decoder(&self, _: &mixdog_core_api::domain::provider::ModelRequest) -> Box<dyn mixdog_core_api::domain::provider::WireDecoder> {
+                unreachable!()
+            }
+            fn classify(&self, _: &mixdog_core_api::domain::provider::ErrorResponse) -> mixdog_core_api::domain::provider::ProviderError {
+                unreachable!()
+            }
+        }
+        struct NoAdapter {
+            id: mixdog_protocol::ProviderId,
+            policy: mixdog_core_api::domain::retry::RetryPolicy,
+            keepalive: mixdog_core_api::domain::keepalive::KeepaliveSchedule,
+        }
+        #[async_trait::async_trait]
+        impl ProviderAdapter for NoAdapter {
+            fn release_send(&self, _group: &str) {}
+            fn id(&self) -> &mixdog_protocol::ProviderId {
+                &self.id
+            }
+            fn codec(&self) -> &dyn mixdog_core_api::domain::provider::WireCodec {
+                &NoCodec
+            }
+            fn retry_policy(&self) -> &mixdog_core_api::domain::retry::RetryPolicy {
+                &self.policy
+            }
+            fn keepalive(&self) -> &mixdog_core_api::domain::keepalive::KeepaliveSchedule {
+                &self.keepalive
+            }
+            async fn attempt(
+                &self,
+                _: Arc<mixdog_core_api::domain::provider::ModelRequest>,
+            ) -> Result<Box<dyn mixdog_core_api::domain::provider::ModelStream>, mixdog_core_api::domain::provider::ProviderError> {
+                unreachable!()
+            }
+        }
+        let wirer = RouteWirer::new(Arc::new(StubSource), Arc::new(UnsupportedEfforts::default()), Arc::new(|_| Some(true)));
+        let adapter: Arc<dyn ProviderAdapter> = Arc::new(NoAdapter {
+            id: mixdog_protocol::ProviderId::from("openai-oauth"),
+            policy: mixdog_core_api::domain::retry::RetryPolicy::codex_default(),
+            keepalive: mixdog_core_api::domain::keepalive::KeepaliveSchedule::SPEC,
+        });
+        let updated = json!({
+            "provider": "openai-oauth",
+            "model": "gpt-6.2-sol",
+            "preset": { "id": "p1", "provider": "openai-oauth", "model": "gpt-6.2-sol", "effort": "low" },
+            "messages": []
+        });
+        let (effort_wiring, _) = wirer.wiring(&updated, &adapter);
+        let seed = effort_wiring.expect("update-capable GPT route has effort wiring").route.seed.expect("seed snapshot");
+        assert_eq!(seed.initial_effort, "low", "projection must seed from preset.effort, not default high");
+        assert_eq!(seed.effort, "low");
     }
 }

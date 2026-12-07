@@ -13,13 +13,13 @@
 
 use std::fmt;
 
-use mixdog_app_protocol::v2::browser_engine::BrowserSnapshotElement;
-use mixdog_app_protocol::v2::browser_engine::BrowserSnapshotMode;
-use mixdog_app_protocol::v2::browser_engine::HostBrowserPageEvalParams;
-use mixdog_app_protocol::v2::browser_engine::HostBrowserRefMintParams;
-use mixdog_app_protocol::v2::browser_engine::HostBrowserSnapshotParams;
-use mixdog_app_protocol::v2::browser_engine::HostBrowserSnapshotResult;
-use mixdog_app_protocol::v2::browser_engine::Precondition;
+use mixdog_app_protocol_host::v2::browser_engine::BrowserSnapshotElement;
+use mixdog_app_protocol_host::v2::browser_engine::BrowserSnapshotMode;
+use mixdog_app_protocol_host::v2::browser_engine::HostBrowserPageEvalParams;
+use mixdog_app_protocol_host::v2::browser_engine::HostBrowserRefMintParams;
+use mixdog_app_protocol_host::v2::browser_engine::HostBrowserSnapshotParams;
+use mixdog_app_protocol_host::v2::browser_engine::HostBrowserSnapshotResult;
+use mixdog_app_protocol_host::v2::browser_engine::Precondition;
 use mixdog_browser_policy::redaction::redact_browser_text;
 use mixdog_js::is_js_space;
 use mixdog_js::js_to_lowercase;

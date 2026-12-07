@@ -41,22 +41,24 @@ const MAX_RECORD_FILES: usize = 512;
 
 const CHANGES_VERSION: u64 = 1;
 // Byte budget of one session's change records; the oldest turns go first.
-const MAX_CHANGE_BYTES_PER_SESSION: usize = 32 * 1024 * 1024;
+pub(super) const MAX_CHANGE_BYTES_PER_SESSION: usize = 32 * 1024 * 1024;
 const MAX_CHANGE_RECORD_FILES: usize = 512;
 const CHANGE_RECORD_TTL_MS: f64 = 30.0 * 24.0 * 60.0 * 60.0 * 1000.0;
-const CHANGE_RECORDS_CACHE_SESSIONS: usize = 8;
-const CHANGE_RECORDS_CACHE_BYTES: u64 = 16 * 1024 * 1024;
-/// A session's parsed change records no read or write touched for this long leave memory; the file is read again.
-const CHANGE_RECORDS_CACHE_IDLE: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+// Pure LRU bounds on the in-memory byte-offset index cache (metadata only, never parsed patches).
+const CHANGE_INDEX_CACHE_SESSIONS: usize = 32;
+const CHANGE_INDEX_CACHE_BYTES: usize = 4 * 1024 * 1024;
 
 pub type Record = Obj;
 
 mod changes;
+mod scan;
 
 #[cfg(test)]
 pub(super) use changes::CHANGES_LOCK_WAIT;
 use changes::ChangeCache;
-pub use changes::SharedRecord;
+#[cfg(test)]
+pub(in crate::turn_review) use changes::ScanRaceHooks;
+pub(in crate::turn_review) use scan::RecordKind;
 
 fn root_key(value: &str) -> String {
     let trimmed = clean(value).trim_end_matches(['/', '\\']).to_owned();

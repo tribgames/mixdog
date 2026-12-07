@@ -25,6 +25,7 @@ mixdog-rt = { workspace = true }
 mixdog-scm = { workspace = true }
 mixdog-statefile = { workspace = true }
 mixdog-tools = { workspace = true }
+serde = { workspace = true }
 serde_json = { workspace = true }
 sha1 = { workspace = true }
 sha2 = { workspace = true }
@@ -34,12 +35,19 @@ mixdog-spawn = { workspace = true, features = ["core"], optional = true }
 tempfile = { workspace = true, optional = true }
 mixdog-workspace-hack = { version = "0.1", path = "../mixdog-workspace-hack" }
 
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem"] }
+
 [features]
 # The review's test seams (`#[cfg(any(test, feature = "test-support"))]`), for the tests of the crates that compose it.
 test-support = ["dep:mixdog-spawn", "dep:tempfile", "mixdog-rt/test-support", "mixdog-core-api/mock", "tokio/process"]
 
 [dev-dependencies]
 bytes = { workspace = true }
+gix = { workspace = true, features = ["index"] }
 mixdog-spawn = { workspace = true, features = ["core", "core-test", "lease-clock", "scripted-shell"] }
 tempfile = { workspace = true }
 mixdog-core-api = { workspace = true, features = ["mock"] }
@@ -74,3 +82,4 @@ mixdog-browser-engine = { workspace = true, features = ["test-support"] }
 mixdog-image-egress = { workspace = true, features = ["test-support"] }
 mixdog-imaging = { workspace = true, features = ["test-support"] }
 mixdog-graph-host = { workspace = true, features = ["test-support"] }
+fancy-regex = { workspace = true, features = ["probe"] }

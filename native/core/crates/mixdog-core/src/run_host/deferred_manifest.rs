@@ -203,8 +203,8 @@ fn title_case_server(server: &str) -> String {
 }
 
 /// A catalog connector's curated trigger; else the first sentence of the server's MCP
-/// instructions; else the leading description of its first described tool (name order); else its
-/// name. Derived lines are cut to 98 characters.
+/// instructions; else its tools' names (name order): one tool's description would stand for the
+/// whole server; else its name. Derived lines are cut to 98 characters.
 fn mcp_server_trigger(server: &str, tools: &[Value], instructions: &Value) -> String {
     let curated = connector_trigger(server);
     if !curated.is_empty() {
@@ -218,9 +218,15 @@ fn mcp_server_trigger(server: &str, tools: &[Value], instructions: &Value) -> St
     };
     let mut sorted: Vec<&Value> = tools.iter().collect();
     sorted.sort_by(|a, b| locale_compare(&text_of(a.get("name")), &text_of(b.get("name"))));
-    let described =
-        sorted.iter().map(|tool| first_sentence(&without_angle_brackets(&text_of(tool.get("description"))))).find(|s| !s.is_empty()).unwrap_or_default();
-    let derived = Some(first_sentence(&instruction)).filter(|s| !s.is_empty()).unwrap_or(described);
+    let prefix = format!("mcp__{server}__");
+    let names = sorted
+        .iter()
+        .map(|tool| text_of(tool.get("name")))
+        .map(|name| name.strip_prefix(&prefix).map(str::to_owned).unwrap_or(name))
+        .filter(|name| !name.is_empty())
+        .collect::<Vec<String>>()
+        .join(", ");
+    let derived = Some(first_sentence(&instruction)).filter(|s| !s.is_empty()).unwrap_or(names);
     if derived.is_empty() { format!("{} MCP server tools.", title_case_server(server)) } else { compact_manifest_text(&derived, 98) }
 }
 
@@ -407,4 +413,22 @@ pub fn apply_initial_manifest(session: &mut Value, pool: &[String], rebuild: boo
     mark_applied(session);
     touch(session);
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    /// Defect caught: a server with no curated line and no instructions was listed under its first tool's description.
+    #[test]
+    fn a_server_without_a_use_line_lists_its_tool_names() {
+        let tools = vec![
+            json!({ "name": "mcp__unity__manage_scene", "description": "Manage scenes." }),
+            json!({ "name": "mcp__unity__apply_text_edits", "description": "Apply small text edits to a C# script." }),
+        ];
+        let rows = mcp_server_lines(&[("unity".to_owned(), tools)], &Value::Null);
+        assert_eq!(rows, vec![("mcp__unity".to_owned(), "apply_text_edits, manage_scene".to_owned())]);
+    }
 }

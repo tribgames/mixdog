@@ -41,6 +41,7 @@ use serde_json::json;
 use crate::html_browser::AuthorLanes;
 use crate::html_browser::LAYOUT_TIMEOUT;
 use crate::html_browser::RunError;
+use crate::html_browser::call_picture;
 use crate::measure_deck::HTML_CANVAS;
 use crate::measure_deck::MeasureOptions;
 use crate::measure_deck::Prepare;
@@ -79,14 +80,14 @@ impl HtmlArtifacts {
         self.beside(".mixdog-source.html")
     }
 
-    /// `<deck>.mixdog-html-page-<n>.png`: the browser's picture of page `n` (1-based).
-    pub fn shot(&self, page: usize) -> PathBuf {
-        self.beside(&format!(".mixdog-html-page-{page}.png"))
+    /// `<deck>.mixdog-html-page-<n>.png` in the call's `pictures` folder: the browser's picture of page `n` (1-based).
+    pub fn shot(&self, pictures: &Path, page: usize) -> PathBuf {
+        call_picture(pictures, &self.target, &format!(".mixdog-html-page-{page}.png"))
     }
 
-    /// `<deck>.mixdog-compare-page-<n>.png`: the HTML and the render of page `n` side by side.
-    pub fn compare(&self, page: usize) -> PathBuf {
-        self.beside(&format!(".mixdog-compare-page-{page}.png"))
+    /// `<deck>.mixdog-compare-page-<n>.png` in the call's `pictures` folder: the HTML and the render of page `n` side by side.
+    pub fn compare(&self, pictures: &Path, page: usize) -> PathBuf {
+        call_picture(pictures, &self.target, &format!(".mixdog-compare-page-{page}.png"))
     }
 }
 
@@ -99,6 +100,8 @@ pub fn has_slide_sections(html: &str) -> bool {
 pub struct RunOptions<'a> {
     /// The deck the artifacts are kept beside.
     pub target: &'a Path,
+    /// The call's own picture folder (see [`call_picture`]): the pages' pictures go there.
+    pub pictures: &'a Path,
     pub timeout: Duration,
     pub cancel: CancellationToken,
     /// Names the canvas on the loaded page; the deck's 1920 x 1080 without it.
@@ -107,8 +110,8 @@ pub struct RunOptions<'a> {
 
 impl<'a> RunOptions<'a> {
     /// The options of a plain deck: the layout deadline, no cancellation and the deck's own canvas.
-    pub fn new(target: &'a Path) -> Self {
-        Self { target, timeout: LAYOUT_TIMEOUT, cancel: CancellationToken::new(), prepare: None }
+    pub fn new(target: &'a Path, pictures: &'a Path) -> Self {
+        Self { target, pictures, timeout: LAYOUT_TIMEOUT, cancel: CancellationToken::new(), prepare: None }
     }
 }
 
@@ -302,8 +305,8 @@ pub fn normalize_built_deck(bytes: Vec<u8>, output: &Path) -> Result<(Vec<u8>, u
     Ok((package_buffer(&package)?, result.removed))
 }
 
-/// Lays an HTML deck out in the shared render browser, writes it to `output` as native PowerPoint objects and keeps the
-/// browser's page images beside `options.target`.
+/// Lays an HTML deck out in the shared render browser, writes it to `output` as native PowerPoint objects, keeps the HTML
+/// source beside `options.target` and the browser's page images in `options.pictures`.
 ///
 /// Answers `{ ok: true, output, bytes, logs, kit: 'html', slideCount, normalizedParagraphs, htmlShots, htmlText,
 /// htmlSource, geometry, elapsedMs }`, or `{ ok: false, error: { message, line, excerpt }, logs, elapsedMs }` when the
@@ -321,7 +324,7 @@ pub async fn run_pptx_html_authoring(
     if !has_slide_sections(html) {
         return Err(RunError::Failed(NO_SLIDE_SECTIONS.to_owned()));
     }
-    let RunOptions { target, timeout, cancel, prepare } = options;
+    let RunOptions { target, pictures: picture_folder, timeout, cancel, prepare } = options;
     let started_at = Instant::now();
     let artifacts = html_artifacts(target);
     let lanes = AuthorLanes::new(tokens);
@@ -330,7 +333,7 @@ pub async fn run_pptx_html_authoring(
     }
     remove_file(&tokens, output).await?;
     let source = artifacts.source();
-    let shots = |page: usize| artifacts.shot(page);
+    let shots = |page: usize| artifacts.shot(picture_folder, page);
     let mut measuring = MeasureOptions::new(&source, &shots);
     measuring.timeout = timeout;
     measuring.cancel = cancel;
@@ -640,6 +643,7 @@ pub async fn write_html_comparisons(
     tokens: LaneTokens,
     note: &dyn WriteNote,
     target: &Path,
+    pictures: &Path,
     html_shots: &Value,
     rendered_images: &[Value],
 ) -> Result<Vec<Value>, String> {
@@ -659,7 +663,7 @@ pub async fn write_html_comparisons(
         let html = read_file(&tokens, Path::new(shot)).await?;
         let render = read_file(&tokens, Path::new(rendered)).await?;
         let png = lanes.compute(move || comparison_image(&html, &render)).await??;
-        let path = artifacts.compare(page as usize);
+        let path = artifacts.compare(pictures, page as usize);
         note.note_write(&path);
         lanes.write_file(&path, png).await?;
         pairs.push(json!({ "page": image["page"], "path": path.display().to_string() }));
@@ -687,11 +691,11 @@ mod tests {
     }
 
     #[test]
-    fn the_artifacts_are_named_beside_the_deck() {
+    fn the_source_is_named_beside_the_deck_and_a_page_picture_in_the_calls_folder() {
         let artifacts = html_artifacts(Path::new("/work/deck.pptx"));
         assert_eq!(artifacts.source(), PathBuf::from("/work/deck.pptx.mixdog-source.html"));
-        assert_eq!(artifacts.shot(2), PathBuf::from("/work/deck.pptx.mixdog-html-page-2.png"));
-        assert_eq!(artifacts.compare(3), PathBuf::from("/work/deck.pptx.mixdog-compare-page-3.png"));
+        assert_eq!(artifacts.shot(Path::new("/pictures"), 2), PathBuf::from("/pictures/deck.pptx.mixdog-html-page-2.png"));
+        assert_eq!(artifacts.compare(Path::new("/pictures"), 3), PathBuf::from("/pictures/deck.pptx.mixdog-compare-page-3.png"));
     }
 
     #[test]

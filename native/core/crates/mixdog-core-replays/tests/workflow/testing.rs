@@ -23,8 +23,8 @@ impl AgentEvidence for NoEvidence {
     async fn home_greeted(&self, _: &str) -> bool {
         false
     }
-    async fn home_chatted(&self, _: &str) -> bool {
-        false
+    async fn home_chatted(&self, _: &str) -> Result<bool, String> {
+        Ok(false)
     }
     async fn mixy_owns_routines(&self) -> Result<bool, String> {
         Ok(false)

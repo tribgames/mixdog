@@ -83,7 +83,7 @@ fn mechanisms(ehlo: &str) -> Vec<&'static str> {
     for line in ehlo.split('\n').map(|line| line.trim_end_matches('\r')).skip(1) {
         let line = line.trim_start_matches(|c: char| c.is_ascii_digit());
         let line = mixdog_js::js_trim(line.strip_prefix([' ', '-']).unwrap_or(line));
-        if line.len() > 4 && line[..4].eq_ignore_ascii_case("AUTH") && line[4..].starts_with(|c: char| c.is_whitespace() || c == '=') {
+        if line.len() > 4 && line.as_bytes()[..4].eq_ignore_ascii_case(b"AUTH") && line[4..].starts_with(|c: char| c.is_whitespace() || c == '=') {
             offered.extend(line[5..].split(|c: char| c.is_whitespace() || c == '=').filter(|m| !m.is_empty()).map(str::to_ascii_uppercase));
         }
     }

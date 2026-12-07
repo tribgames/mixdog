@@ -104,7 +104,7 @@ impl LocalModelSetupActions {
                         Some(_) => return Err(invalid("modelId", "runtime installation does not accept modelId.")),
                     }
                 };
-                service.begin_installation(&phase, model_id.as_deref()).map_err(provider_error)?;
+                service.begin_installation(&phase, model_id.as_deref()).await.map_err(provider_error)?;
                 let mut out = Map::new();
                 out.insert("background".into(), Value::Bool(true));
                 if let Value::Object(status) = service.settings_view().await.map_err(provider_error)? {

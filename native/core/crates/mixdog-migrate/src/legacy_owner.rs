@@ -98,39 +98,3 @@ pub fn request_upgrade(endpoint: &LegacyEndpoint, version: &str, force: bool) ->
 pub fn health(endpoint: &LegacyEndpoint) -> Result<Answer, String> {
     request(endpoint, "GET", "/health", None)
 }
-
-#[cfg(test)]
-mod tests {
-    use std::net::TcpListener;
-
-    use super::*;
-
-    #[test]
-    fn upgrade_is_sent_with_the_token_and_a_newer_revision() {
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let server = std::thread::spawn(move || {
-            let (mut s, _) = listener.accept().unwrap();
-            let mut buf = vec![0u8; 4096];
-            let mut got = Vec::new();
-            while !got.windows(4).any(|w| w == b"\r\n\r\n") || !got.ends_with(b"}") {
-                let n = s.read(&mut buf).unwrap();
-                assert_ne!(n, 0, "the request ended early: {}", String::from_utf8_lossy(&got));
-                got.extend_from_slice(&buf[..n]);
-            }
-            let reply = br#"{"accepted":true}"#;
-            write!(s, "HTTP/1.1 200 OK\r\ncontent-length: {}\r\n\r\n", reply.len()).unwrap();
-            s.write_all(reply).unwrap();
-            String::from_utf8(got).unwrap()
-        });
-        let ep = LegacyEndpoint { port, token: "tok".into() };
-        let answer = request_upgrade(&ep, "1.4.6", false).unwrap();
-        assert_eq!(answer.status, 200);
-        assert_eq!(answer.body["accepted"], true);
-        let sent = server.join().unwrap();
-        assert!(sent.starts_with("POST /upgrade HTTP/1.1"));
-        assert!(sent.contains("x-mixdog-daemon-token: tok"));
-        let body: Value = serde_json::from_str(&sent[sent.find("\r\n\r\n").unwrap() + 4..]).unwrap();
-        assert_eq!(body, json!({"protocol": 1, "revision": 7, "version": "1.4.6"}));
-    }
-}

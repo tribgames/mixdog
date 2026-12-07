@@ -75,6 +75,7 @@ mod tests {
             message_id: Some("m1".into()),
             originals_missing: 0,
             transcript_meta: None,
+            redelivery: false,
         };
         let entry = entry_of(input);
         assert_eq!(entry.mode, SteerMode::TaskNotification);

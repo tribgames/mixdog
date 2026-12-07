@@ -1,5 +1,5 @@
-use mixdog_app_protocol::v2::browser_engine::HostBrowserCdpSendParams;
-use mixdog_app_protocol::v2::browser_engine::PageFacts;
+use mixdog_app_protocol_host::v2::browser_engine::HostBrowserCdpSendParams;
+use mixdog_app_protocol_host::v2::browser_engine::PageFacts;
 use mixdog_js::js_trim;
 use mixdog_js::value_to_string;
 use serde_json::Value;

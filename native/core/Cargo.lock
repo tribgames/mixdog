@@ -4387,6 +4387,7 @@ dependencies = [
  "brotli",
  "bytes",
  "chrono",
+ "fancy-regex",
  "flate2",
  "futures",
  "h2",
@@ -4446,11 +4447,44 @@ name = "mixdog-app-protocol"
 version = "1.5.3"
 dependencies = [
  "mixdog-app-protocol",
+ "mixdog-app-protocol-host",
+ "mixdog-app-protocol-params",
+ "mixdog-app-wire",
  "mixdog-js",
  "mixdog-protocol",
  "mixdog-testkit",
  "mixdog-workspace-hack",
  "pretty_assertions",
+ "schemars 0.8.22",
+ "serde",
+ "serde_json",
+ "ts-rs",
+]
+
+[[package]]
+name = "mixdog-app-protocol-host"
+version = "1.5.3"
+dependencies = [
+ "mixdog-app-protocol-host",
+ "mixdog-app-wire",
+ "mixdog-js",
+ "mixdog-protocol",
+ "mixdog-workspace-hack",
+ "schemars 0.8.22",
+ "serde",
+ "serde_json",
+ "ts-rs",
+]
+
+[[package]]
+name = "mixdog-app-protocol-params"
+version = "1.5.3"
+dependencies = [
+ "mixdog-app-protocol-params",
+ "mixdog-app-wire",
+ "mixdog-js",
+ "mixdog-protocol",
+ "mixdog-workspace-hack",
  "schemars 0.8.22",
  "serde",
  "serde_json",
@@ -4568,6 +4602,8 @@ dependencies = [
  "mixdog-core-rooms",
  "mixdog-core-run",
  "mixdog-core-session",
+ "mixdog-daemon-domain-hosts",
+ "mixdog-daemon-lifecycle",
  "mixdog-exthost",
  "mixdog-fonts",
  "mixdog-fsio",
@@ -4636,6 +4672,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "mixdog-app-wire"
+version = "1.5.3"
+dependencies = [
+ "mixdog-app-wire",
+ "mixdog-js",
+ "mixdog-protocol",
+ "mixdog-workspace-hack",
+ "schemars 0.8.22",
+ "serde",
+ "serde_json",
+ "ts-rs",
+]
+
+[[package]]
 name = "mixdog-askpass"
 version = "1.5.3"
 
@@ -4646,9 +4696,10 @@ dependencies = [
  "async-trait",
  "base64 0.22.1",
  "bytes",
+ "fancy-regex",
  "icu_locale_core",
  "mixdog-ai",
- "mixdog-app-protocol",
+ "mixdog-app-protocol-host",
  "mixdog-browser-engine",
  "mixdog-browser-policy",
  "mixdog-core-api",
@@ -4729,6 +4780,7 @@ dependencies = [
  "mixdog-core-rooms",
  "mixdog-core-run",
  "mixdog-core-session",
+ "mixdog-daemon-lifecycle",
  "mixdog-exthost",
  "mixdog-exthost-worker",
  "mixdog-fsio",
@@ -4843,6 +4895,7 @@ dependencies = [
  "mixdog-core-config",
  "mixdog-core-domains",
  "mixdog-core-goal",
+ "mixdog-core-host-media",
  "mixdog-core-ports",
  "mixdog-core-prompt",
  "mixdog-core-review",
@@ -4944,7 +4997,7 @@ dependencies = [
  "async-trait",
  "base64 0.22.1",
  "bytes",
- "mixdog-app-protocol",
+ "mixdog-app-wire",
  "mixdog-core-api",
  "mixdog-image-egress",
  "mixdog-js",
@@ -4963,6 +5016,7 @@ version = "1.5.3"
 dependencies = [
  "async-trait",
  "bytes",
+ "fancy-regex",
  "futures",
  "libc",
  "mixdog-ai",
@@ -5103,6 +5157,7 @@ dependencies = [
 name = "mixdog-core-files"
 version = "1.5.3"
 dependencies = [
+ "fancy-regex",
  "mixdog-ai",
  "mixdog-core-api",
  "mixdog-fsio",
@@ -5126,6 +5181,7 @@ name = "mixdog-core-goal"
 version = "1.5.3"
 dependencies = [
  "async-trait",
+ "fancy-regex",
  "futures",
  "mixdog-ai",
  "mixdog-app-protocol",
@@ -5161,6 +5217,43 @@ dependencies = [
 ]
 
 [[package]]
+name = "mixdog-core-host-media"
+version = "1.5.3"
+dependencies = [
+ "async-trait",
+ "base64 0.22.1",
+ "fancy-regex",
+ "mixdog-agent",
+ "mixdog-ai",
+ "mixdog-browser-engine",
+ "mixdog-core-api",
+ "mixdog-core-base",
+ "mixdog-exthost",
+ "mixdog-fsio",
+ "mixdog-graph-host",
+ "mixdog-image-egress",
+ "mixdog-image-vault",
+ "mixdog-imaging",
+ "mixdog-js",
+ "mixdog-ooxml-text",
+ "mixdog-protocol",
+ "mixdog-rt",
+ "mixdog-scm",
+ "mixdog-secrets",
+ "mixdog-spawn",
+ "mixdog-statefile",
+ "mixdog-store",
+ "mixdog-tools",
+ "mixdog-workspace",
+ "mixdog-workspace-hack",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+]
+
+[[package]]
 name = "mixdog-core-ports"
 version = "1.5.3"
 dependencies = [
@@ -5168,7 +5261,7 @@ dependencies = [
  "fancy-regex",
  "mixdog-agent",
  "mixdog-ai",
- "mixdog-app-protocol",
+ "mixdog-app-protocol-params",
  "mixdog-browser-engine",
  "mixdog-core-api",
  "mixdog-core-base",
@@ -5311,9 +5404,12 @@ dependencies = [
  "async-trait",
  "base64 0.22.1",
  "bytes",
+ "fancy-regex",
  "flate2",
  "futures",
+ "gix",
  "indexmap",
+ "libc",
  "mixdog-agent",
  "mixdog-ai",
  "mixdog-app-protocol",
@@ -5336,12 +5432,14 @@ dependencies = [
  "mixdog-tools",
  "mixdog-workspace",
  "mixdog-workspace-hack",
+ "serde",
  "serde_json",
  "sha1",
  "sha2 0.10.9",
  "tempfile",
  "tokio",
  "tokio-util",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -5555,6 +5653,108 @@ dependencies = [
 ]
 
 [[package]]
+name = "mixdog-daemon-domain-hosts"
+version = "1.5.3"
+dependencies = [
+ "async-trait",
+ "bytes",
+ "fancy-regex",
+ "mixdog-acp",
+ "mixdog-agent",
+ "mixdog-ai",
+ "mixdog-app-protocol",
+ "mixdog-app-server",
+ "mixdog-app-server-client",
+ "mixdog-browser-engine",
+ "mixdog-connections",
+ "mixdog-core",
+ "mixdog-core-agents",
+ "mixdog-core-api",
+ "mixdog-core-base",
+ "mixdog-core-config",
+ "mixdog-core-domains",
+ "mixdog-core-goal",
+ "mixdog-core-review",
+ "mixdog-core-rooms",
+ "mixdog-core-run",
+ "mixdog-core-session",
+ "mixdog-exthost",
+ "mixdog-fonts",
+ "mixdog-fsio",
+ "mixdog-graph-host",
+ "mixdog-image-egress",
+ "mixdog-imaging",
+ "mixdog-js",
+ "mixdog-mcp",
+ "mixdog-migrate",
+ "mixdog-protocol",
+ "mixdog-rt",
+ "mixdog-scm",
+ "mixdog-secrets",
+ "mixdog-services",
+ "mixdog-spawn",
+ "mixdog-store",
+ "mixdog-tools",
+ "mixdog-trace",
+ "mixdog-workspace",
+ "mixdog-workspace-hack",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "mixdog-daemon-lifecycle"
+version = "1.5.3"
+dependencies = [
+ "arc-swap",
+ "base64 0.22.1",
+ "bytes",
+ "fancy-regex",
+ "libc",
+ "mixdog-agent",
+ "mixdog-ai",
+ "mixdog-app-protocol",
+ "mixdog-app-server-client",
+ "mixdog-app-server-transport",
+ "mixdog-browser-engine",
+ "mixdog-core-api",
+ "mixdog-core-base",
+ "mixdog-daemon-lifecycle",
+ "mixdog-exthost",
+ "mixdog-fsio",
+ "mixdog-graph-host",
+ "mixdog-image-egress",
+ "mixdog-imaging",
+ "mixdog-js",
+ "mixdog-launch",
+ "mixdog-protocol",
+ "mixdog-rt",
+ "mixdog-scm",
+ "mixdog-secrets",
+ "mixdog-spawn",
+ "mixdog-ssh",
+ "mixdog-statefile",
+ "mixdog-store",
+ "mixdog-tools",
+ "mixdog-workspace",
+ "mixdog-workspace-hack",
+ "notify",
+ "rand 0.9.5",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "mixdog-entry"
 version = "1.5.3"
 dependencies = [
@@ -5579,6 +5779,7 @@ dependencies = [
  "mixdog-core-rooms",
  "mixdog-core-run",
  "mixdog-core-session",
+ "mixdog-daemon-lifecycle",
  "mixdog-exthost",
  "mixdog-exthost-worker",
  "mixdog-fsio",
@@ -5625,6 +5826,7 @@ dependencies = [
  "async-trait",
  "base64 0.22.1",
  "bytes",
+ "fancy-regex",
  "libc",
  "mixdog-agent",
  "mixdog-ai",
@@ -5809,6 +6011,7 @@ name = "mixdog-image-vault"
 version = "1.5.3"
 dependencies = [
  "base64 0.22.1",
+ "fancy-regex",
  "mixdog-ai",
  "mixdog-core-api",
  "mixdog-core-base",
@@ -5901,6 +6104,7 @@ dependencies = [
  "mixdog-core-rooms",
  "mixdog-core-run",
  "mixdog-core-session",
+ "mixdog-daemon-lifecycle",
  "mixdog-exthost",
  "mixdog-fsio",
  "mixdog-graph-host",
@@ -6082,7 +6286,6 @@ dependencies = [
  "tempfile",
  "tokio",
  "uuid",
- "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -6090,6 +6293,7 @@ name = "mixdog-office"
 version = "1.5.3"
 dependencies = [
  "indexmap",
+ "libc",
  "mixdog-core-api",
  "mixdog-fonts",
  "mixdog-fsio",
@@ -6113,6 +6317,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -6151,7 +6356,9 @@ name = "mixdog-office-base"
 version = "1.5.3"
 dependencies = [
  "libc",
+ "mixdog-core-api",
  "mixdog-fsio",
+ "mixdog-image-egress",
  "mixdog-js",
  "mixdog-rt",
  "mixdog-statefile",
@@ -6206,6 +6413,7 @@ name = "mixdog-office-design"
 version = "1.5.3"
 dependencies = [
  "base64 0.22.1",
+ "mixdog-core-api",
  "mixdog-fsio",
  "mixdog-image-egress",
  "mixdog-imaging",
@@ -6230,6 +6438,7 @@ version = "1.5.3"
 dependencies = [
  "base64 0.22.1",
  "flate2",
+ "mixdog-core-api",
  "mixdog-fonts",
  "mixdog-fsio",
  "mixdog-image-egress",
@@ -6284,6 +6493,7 @@ dependencies = [
  "flate2",
  "icu_collator",
  "icu_locale_core",
+ "mixdog-core-api",
  "mixdog-fonts",
  "mixdog-fsio",
  "mixdog-image-egress",
@@ -6342,6 +6552,7 @@ dependencies = [
  "aes",
  "brotli",
  "flate2",
+ "mixdog-core-api",
  "mixdog-fonts",
  "mixdog-fsio",
  "mixdog-image-egress",
@@ -6522,6 +6733,7 @@ dependencies = [
  "mixdog-core-rooms",
  "mixdog-core-run",
  "mixdog-core-session",
+ "mixdog-daemon-lifecycle",
  "mixdog-exthost",
  "mixdog-fsio",
  "mixdog-graph-host",
@@ -6597,6 +6809,7 @@ version = "1.5.3"
 dependencies = [
  "async-trait",
  "bytes",
+ "fancy-regex",
  "futures",
  "gix",
  "indexmap",
@@ -6636,6 +6849,7 @@ name = "mixdog-search-host"
 version = "1.5.3"
 dependencies = [
  "async-trait",
+ "fancy-regex",
  "futures",
  "mixdog-ai",
  "mixdog-app-protocol",
@@ -6850,6 +7064,7 @@ version = "1.5.3"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
+ "fancy-regex",
  "hmac 0.12.1",
  "mixdog-ai",
  "mixdog-app-protocol",
@@ -6905,6 +7120,7 @@ dependencies = [
 name = "mixdog-store"
 version = "1.5.3"
 dependencies = [
+ "async-trait",
  "base64 0.22.1",
  "indexmap",
  "libc",
@@ -6985,6 +7201,7 @@ dependencies = [
  "dom_query",
  "dom_smoothie",
  "encoding_rs",
+ "fancy-regex",
  "flate2",
  "futures",
  "globset",
@@ -7078,6 +7295,7 @@ dependencies = [
  "mixdog-core-rooms",
  "mixdog-core-run",
  "mixdog-core-session",
+ "mixdog-daemon-lifecycle",
  "mixdog-exthost",
  "mixdog-exthost-worker",
  "mixdog-fsio",
@@ -7166,6 +7384,7 @@ dependencies = [
  "base64 0.22.1",
  "bytes",
  "crossbeam-channel",
+ "fancy-regex",
  "flate2",
  "grep",
  "http-body-util",
@@ -7305,7 +7524,6 @@ dependencies = [
  "tracing",
  "tracing-core",
  "tracing-log",
- "tracing-subscriber",
  "ttf-parser",
  "tungstenite",
  "typenum",
@@ -7337,7 +7555,9 @@ name = "mixdog-xlsx-formula"
 version = "1.5.3"
 dependencies = [
  "libc",
+ "mixdog-core-api",
  "mixdog-fsio",
+ "mixdog-image-egress",
  "mixdog-js",
  "mixdog-office-base",
  "mixdog-rt",

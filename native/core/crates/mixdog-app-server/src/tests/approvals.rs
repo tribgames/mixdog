@@ -128,24 +128,56 @@ async fn an_inbox_connection_gets_pending_requests_right_after_initialize() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_paired_phone_cannot_receive_or_answer_a_pc_browser_card() {
+async fn a_paired_phone_receives_and_answers_a_browser_card_and_gets_pending_ones_on_attach() {
     let rig = Rig::new();
     let owner = thread(&rig, "t1");
     let desktop = rig.ready(1, json!({ "approvalsInbox": true }));
     let phone = rig.connect(2, mixdog_protocol::Origin::Relay);
-    phone.initialize(VERSION, json!({ "approvalsInbox": true }));
+    phone.initialize(VERSION, json!({}));
     phone.drain();
     watch(&phone, 1, "t1").await;
     let method = Method("item/browser/requestApproval");
-    let mut req = pending("br1", "t1", "t1", 1);
-    req.method = method;
-    req.frame = Bytes::from(json!({ "id": "br1", "method": method.as_str(), "params": { "threadId": "t1" } }).to_string());
-    rig.outgoing.publish(req);
+    let browser_req = |id: &str, thread: &str, surface: &str, order: u64| {
+        let mut req = pending(id, thread, surface, order);
+        req.method = method;
+        req.frame = Bytes::from(json!({ "id": id, "method": method.as_str(), "params": { "threadId": thread, "surfaceThreadId": surface } }).to_string());
+        req
+    };
+    rig.outgoing.publish(browser_req("br1", "t1", "t1", 1));
     assert_eq!(ids(&control(desktop.drain())), ["br1"]);
-    assert!(control(phone.drain()).is_empty());
-    phone.send(json!({ "id": "br1", "result": { "approved": true } }));
+    assert_eq!(ids(&control(phone.drain())), ["br1"]);
+
+    phone.send(json!({ "id": "br1", "result": { "approved": true, "remember": "always" } }));
     settle().await;
-    assert!(owner.control_calls().is_empty());
+    assert_eq!(
+        owner.control_calls(),
+        [ControlCall::Decide(Decision {
+            request: ServerRequestId("br1".to_owned()),
+            connection: ConnectionId(2),
+            device: "test".to_owned(),
+            connection_kind: ConnectionKind::Desktop,
+            origin: mixdog_protocol::Origin::Relay,
+            result: json!({ "approved": true, "remember": "always" }),
+        })]
+    );
+
+    let resolved_frame =
+        Bytes::from(json!({ "method": "serverRequest/resolved", "params": { "requestId": "br1", "resolution": { "kind": "decided" } } }).to_string());
+    rig.outgoing.resolved(&ServerRequestId("br1".to_owned()), resolved_frame);
+    assert_eq!(resolved(desktop.drain()).len(), 1);
+    assert_eq!(resolved(phone.drain()).len(), 1);
+
+    // An approval raised before a phone connected (including a sub-agent's, shown on its root surface) is delivered on attach.
+    rig.outgoing.publish(browser_req("br2", "t1-sub", "t1", 2));
+    desktop.drain();
+    phone.drain();
+    let late_phone = rig.connect(3, mixdog_protocol::Origin::Relay);
+    late_phone.initialize(VERSION, json!({}));
+    late_phone.drain();
+    late_phone.request(1, "thread/resume", json!({ "threadId": "t1", "window": { "lastItems": 10 } }));
+    let control_frames = control(late_phone.frames(2).await);
+    assert_eq!(control_frames[0]["id"], json!(1), "the attach response goes first");
+    assert_eq!(ids(&control_frames[1..]), ["br2"], "pending browser approval arrives on attach");
 }
 
 #[tokio::test(start_paused = true)]

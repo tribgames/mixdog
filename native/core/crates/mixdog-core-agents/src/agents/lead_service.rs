@@ -29,6 +29,7 @@ use mixdog_core_base::rooms::ids::MIXY_AGENT_ID;
 use super::AgentDefinitions;
 use super::AgentHomeSessions;
 use super::AgentsError;
+use super::LeadStatus;
 use super::lead::AGENT_FILE;
 use super::lead::LeadAppearance;
 use super::lead::PERSONA_FILE;
@@ -146,11 +147,13 @@ pub struct DesktopLeadStatus {
     homes: AgentHomeSessions,
 }
 
+const STATUS_UNREADABLE: &str = "Mixy's status could not be read.";
+
 /// `resolveMixyCreated`: whether Mixy exists, and the `created` flag to persist when the profile has none yet (her home
 /// thread or evidence of her marks it created, so the answer is unchanged by the decision). Refused when `exists` could
 /// not be read: no answer, and nothing decided.
 fn mixy_decision(exists: Option<bool>, created: Option<bool>, existing: bool) -> Result<(bool, Option<bool>), CoreError> {
-    let Some(exists) = exists else { return Err(failed(DOMAIN, "Mixy's status could not be read.")) };
+    let Some(exists) = exists else { return Err(failed(DOMAIN, STATUS_UNREADABLE)) };
     Ok((exists, created.is_none().then_some(existing || exists)))
 }
 
@@ -161,22 +164,25 @@ impl DesktopLeadStatus {
 
     /// The raw status with `exists`, and `created` as the window shows it (the same fact).
     async fn resolved(&self) -> Result<Value, CoreError> {
-        let mut status = self.inner.status().await?;
-        let created = status.get("created").and_then(Value::as_bool);
-        let name = status.get("name").and_then(Value::as_str).unwrap_or_default().to_owned();
-        let chatted = status.get("homeChatted") == Some(&Value::Bool(true));
+        let (created, name, avatar) = self.agents.lead_manifest().await.map_err(refused)?;
         // `withMixyExists`: the one rule, unknown when it could not be read.
-        let exists = self.agents.mixy_exists_of(created, &name, chatted).await.ok();
+        let (exists, home_chatted) = match self.agents.resolve_mixy_exists(created, &name).await {
+            Ok((exists, home_chatted)) => (Some(exists), home_chatted),
+            Err(AgentsError::Evidence(_)) => (None, false),
+            Err(error) => return Err(refused(error)),
+        };
         let existing = if exists.is_some() && created.is_none() { self.homes.has_home(MIXY_AGENT_ID).await? } else { false };
         let (exists, persist) = mixy_decision(exists, created, existing)?;
         if let Some(created) = persist {
             self.agents.set_lead_created(&Value::Bool(created), &Value::Null).await.map_err(refused)?;
         }
-        if let Some(fields) = status.as_object_mut() {
+        let route = self.agents.mixy_route().await.map_err(refused)?;
+        let mut value = LeadStatus { created, name, avatar, home_chatted, route }.to_json();
+        if let Some(fields) = value.as_object_mut() {
             fields.insert("exists".to_owned(), Value::Bool(exists));
             fields.insert("created".to_owned(), Value::Bool(exists));
         }
-        Ok(status)
+        Ok(value)
     }
 }
 

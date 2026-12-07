@@ -54,6 +54,8 @@ pub struct SurfaceParts {
     pub standalone: Vec<Arc<dyn Tool>>,
     /// The names of the delegation tools (`agentToolNames`).
     pub agent_tools: Vec<String>,
+    /// The pool's file-writing tools (`file_write_tool_names`): what an agent whose definition says `noFileEdits` is denied.
+    pub file_write_tools: Vec<String>,
 }
 
 pub struct RunWorkflowSurface {
@@ -67,6 +69,7 @@ pub struct RunWorkflowSurface {
     tool_profile: ToolProfile,
     standalone: Vec<Arc<dyn Tool>>,
     agent_tools: HashSet<String>,
+    file_write_tools: Vec<String>,
 }
 
 impl RunWorkflowSurface {
@@ -83,6 +86,7 @@ impl RunWorkflowSurface {
             tool_profile: parts.tool_profile,
             standalone: parts.standalone,
             agent_tools: parts.agent_tools.into_iter().collect(),
+            file_write_tools: parts.file_write_tools,
         }
     }
 
@@ -109,11 +113,28 @@ impl RunWorkflowSurface {
             .map_err(|error| SurfaceFailure(format!("the delegatable agents could not be listed: {error}")))
     }
 
+    /// The gates for `session`: the settings' and the machine's, and the file-writing tools when the agent the session runs
+    /// as (its `agent`: a spawned worker's, a bot's home chat's or room seat's) says `noFileEdits`. Read from its definition
+    /// now, so every session of the agent follows the switch from its next turn.
     pub async fn feature_denied(&self, session: Option<&Header>) -> Result<Vec<String>, SurfaceFailure> {
         let facts = self.probes.read().await?;
         let config = adopted_stored_agent(&self.config.agent());
         let profile = session.and_then(header_tool_profile).unwrap_or(self.tool_profile);
-        Ok(feature_disallowed_tools(&config, &facts, &*self.env, profile))
+        let mut denied = feature_disallowed_tools(&config, &facts, &*self.env, profile);
+        if self.file_edits_denied(session).await? {
+            denied.extend(self.file_write_tools.iter().cloned());
+        }
+        Ok(denied)
+    }
+
+    async fn file_edits_denied(&self, session: Option<&Header>) -> Result<bool, SurfaceFailure> {
+        let Some(agent) = session.and_then(|header| header.get("agent")).and_then(Value::as_str).map(mixdog_js::js_trim).filter(|agent| !agent.is_empty())
+        else {
+            return Ok(false);
+        };
+        let definition =
+            self.agents.load(agent).await.map_err(|error| SurfaceFailure(format!("the definition of agent \"{agent}\" could not be read: {error}")))?;
+        Ok(definition.is_some_and(|definition| definition.no_file_edits))
     }
 
     /// The tools the user's settings switch off now, from the config as the runtime holds it, with every machine fact (git on PATH,

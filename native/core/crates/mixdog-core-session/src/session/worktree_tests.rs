@@ -24,7 +24,7 @@ use serde_json::Value;
 use super::*;
 
 pub fn git(cwd: &Path, args: &[&str]) -> String {
-    let out = std::process::Command::new("git")
+    let out = mixdog_scm::git_launch::std_command()
         .current_dir(cwd)
         .args(args)
         .env("GIT_AUTHOR_NAME", "t")
@@ -90,15 +90,168 @@ pub fn link_dir(target: &Path, link: &Path) {
     std::os::unix::fs::symlink(target, link).unwrap();
 }
 
+fn copy_tree_inner(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_tree_inner(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), &target).unwrap();
+        }
+    }
+}
+
+/// Refreshes `.git/index` v2/v3 stat metadata on a copied clean template repository without spawning `git`.
+fn refresh_copied_index(copied_repo: &Path) {
+    use sha1::Digest;
+    use sha1::Sha1;
+
+    let index_path = copied_repo.join(".git").join("index");
+    let Ok(mut buf) = std::fs::read(&index_path) else {
+        return;
+    };
+    if buf.len() < 32 || &buf[0..4] != b"DIRC" {
+        return;
+    }
+    let version = u32::from_be_bytes([buf[4], buf[5], buf[6], buf[7]]);
+    if version != 2 && version != 3 {
+        return;
+    }
+    let count = u32::from_be_bytes([buf[8], buf[9], buf[10], buf[11]]);
+    let body_end = buf.len() - 20;
+    let mut pos = 12usize;
+    for _ in 0..count {
+        let entry_start = pos;
+        if entry_start + 62 > body_end {
+            return;
+        }
+        let flags = u16::from_be_bytes([buf[entry_start + 60], buf[entry_start + 61]]);
+        let path_start = entry_start + 62 + if version >= 3 && (flags & 0x4000) != 0 { 2 } else { 0 };
+        if path_start >= body_end {
+            return;
+        }
+        let Some(rel_nul) = buf[path_start..body_end].iter().position(|&b| b == 0) else {
+            return;
+        };
+        if let Ok(rel) = std::str::from_utf8(&buf[path_start..path_start + rel_nul])
+            && let Ok(meta) = std::fs::symlink_metadata(copied_repo.join(rel))
+        {
+            let mtime = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or((0u32, 0u32), |d| (d.as_secs() as u32, d.subsec_nanos()));
+            #[cfg(unix)]
+            let ctime = {
+                use std::os::unix::fs::MetadataExt;
+                (meta.ctime() as u32, meta.ctime_nsec() as u32)
+            };
+            #[cfg(not(unix))]
+            let ctime =
+                meta.created().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(mtime, |d| (d.as_secs() as u32, d.subsec_nanos()));
+            buf[entry_start..entry_start + 4].copy_from_slice(&ctime.0.to_be_bytes());
+            buf[entry_start + 4..entry_start + 8].copy_from_slice(&ctime.1.to_be_bytes());
+            buf[entry_start + 8..entry_start + 12].copy_from_slice(&mtime.0.to_be_bytes());
+            buf[entry_start + 12..entry_start + 16].copy_from_slice(&mtime.1.to_be_bytes());
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt;
+                buf[entry_start + 16..entry_start + 20].copy_from_slice(&(meta.dev() as u32).to_be_bytes());
+                buf[entry_start + 20..entry_start + 24].copy_from_slice(&(meta.ino() as u32).to_be_bytes());
+                buf[entry_start + 28..entry_start + 32].copy_from_slice(&meta.uid().to_be_bytes());
+                buf[entry_start + 32..entry_start + 36].copy_from_slice(&meta.gid().to_be_bytes());
+            }
+            buf[entry_start + 36..entry_start + 40].copy_from_slice(&(meta.len() as u32).to_be_bytes());
+        }
+        let used = (path_start - entry_start) + rel_nul;
+        pos = entry_start + ((used + 8) & !7);
+    }
+    let digest = Sha1::digest(&buf[..body_end]);
+    buf[body_end..].copy_from_slice(&digest);
+    std::fs::write(&index_path, &buf).unwrap();
+}
+
+fn copy_tree(from: &Path, to: &Path) {
+    copy_tree_inner(from, to);
+    refresh_copied_index(to);
+}
+
+/// Builds a fixture template once per test binary under a cross-process file lock and renames it
+/// into place so parallel nextest processes share the setup instead of repeating `git init`/`commit`.
+fn cached_template(name: &str, ready: &str, build: impl FnOnce(&Path)) -> PathBuf {
+    let exe = std::env::current_exe().unwrap();
+    let meta = std::fs::metadata(&exe).unwrap();
+    let stamp = meta.modified().ok().and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos());
+    let key = format!("mixdog-core-session-{name}-{}-{stamp}", meta.len());
+    let template = std::env::temp_dir().join(&key);
+    if template.join(ready).exists() {
+        return template;
+    }
+    let lock_path = std::env::temp_dir().join(format!("{key}.lock"));
+    let lock = std::fs::OpenOptions::new().create(true).read(true).write(true).open(&lock_path).unwrap();
+    lock.lock().unwrap();
+    if template.join(ready).exists() {
+        return template;
+    }
+    let building = tempfile::Builder::new().tempdir_in(std::env::temp_dir()).unwrap();
+    build(building.path());
+    let staged = building.keep();
+    if std::fs::rename(&staged, &template).is_ok() {
+        return template;
+    }
+    if template.join(ready).exists() {
+        let _ = std::fs::remove_dir_all(&staged);
+        return template;
+    }
+    staged
+}
+
+fn empty_repo_template() -> PathBuf {
+    cached_template("empty-repo", "repo/.git/HEAD", |root| {
+        let repo = root.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        git(&repo, &["init", "-q"]);
+    })
+}
+
+fn one_commit_repo_template() -> PathBuf {
+    cached_template("one-commit-repo", "repo/.git/HEAD", |root| {
+        let repo = root.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        git(&repo, &["init", "-q", "-b", "main"]);
+        git(&repo, &["config", "core.autocrlf", "false"]);
+        std::fs::write(repo.join("f.txt"), "a\nb\nc\n").unwrap();
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-q", "-m", "init"]);
+    })
+}
+
+fn a_one_repo_template() -> PathBuf {
+    cached_template("a-one-repo", "repo/.git/HEAD", |root| {
+        let repo = root.join("repo");
+        copy_tree(&empty_repo_template().join("repo"), &repo);
+        std::fs::write(repo.join("a.txt"), "one\n").unwrap();
+        git(&repo, &["-c", "maintenance.auto=false", "add", "."]);
+        git(&repo, &["-c", "maintenance.auto=false", "commit", "-q", "-m", "init"]);
+    })
+}
+
+/// Copies a cached empty git repository (`git init -q`) into `dir`.
+pub(crate) fn copy_empty_repo(dir: &Path) {
+    copy_tree(&empty_repo_template().join("repo"), dir);
+}
+
+/// Copies a cached single-commit repository holding `a.txt` (`"one\n"`) into `dir`.
+pub(crate) fn copy_a_one_repo(dir: &Path) {
+    copy_tree(&a_one_repo_template().join("repo"), dir);
+}
+
 /// `dir/repo`: a repository on `main` whose one commit holds `f.txt`.
 pub fn repo_with_one_commit(dir: &Path) -> PathBuf {
     let repo = dir.join("repo");
-    std::fs::create_dir_all(&repo).unwrap();
-    git(&repo, &["init", "-q", "-b", "main"]);
-    git(&repo, &["config", "core.autocrlf", "false"]);
-    std::fs::write(repo.join("f.txt"), "a\nb\nc\n").unwrap();
-    git(&repo, &["add", "."]);
-    git(&repo, &["commit", "-q", "-m", "init"]);
+    copy_tree(&one_commit_repo_template().join("repo"), &repo);
     repo
 }
 
@@ -1105,5 +1258,163 @@ mod raw_git_worktree_guard_tests {
         let removed = parse(&call_git(&rig, "lead", &rig.repo, "c4", json!({"command": format!("git worktree remove -f {}", lead_snap_path.display())})).await);
         assert_eq!((&removed["ok"], &removed["removed"]), (&json!(true), &json!(true)), "{removed}");
         assert!(!lead_snap_path.exists());
+    }
+}
+
+#[cfg(test)]
+mod default_worktree_fallback_tests {
+    use mixdog_core_api::CoreError;
+    use mixdog_core_api::ids::ThreadId;
+    use mixdog_core_api::turn_review::AgentReview;
+    use mixdog_core_api::turn_review::CallChange;
+    use mixdog_core_api::turn_review::ChangesRead;
+    use mixdog_core_api::turn_review::Reply as ReviewReply;
+    use mixdog_core_api::turn_review::ReviewError;
+    use mixdog_core_api::turn_review::ReviewRead;
+    use mixdog_core_api::turn_review::TurnOpen;
+    use mixdog_core_api::turn_review::TurnReviewApi;
+    use mixdog_core_api::turn_review::TurnToken;
+
+    use super::*;
+
+    struct NoopReview;
+
+    #[async_trait]
+    impl TurnReviewApi for NoopReview {
+        async fn record_call(&self, _: &str, _: &str, _: &str, _: Vec<CallChange>) {}
+        async fn record_tool_changes(&self, _: &str, _: &str, _: Vec<CallChange>) {}
+        fn take_call_diff(&self, _: &str) -> Option<String> {
+            None
+        }
+        fn note_change(&self, _: Option<&[String]>) {}
+        async fn begin_turn(&self, _: &str, _: &str, _: TurnOpen) -> Option<TurnToken> {
+            None
+        }
+        fn close_turn(&self, _: &str, _: &str) {}
+        async fn complete_turn(&self, _: &str, _: Option<&TurnToken>) -> bool {
+            false
+        }
+        fn begin_agent_review(&self, _: &str, _: &str, _: &str, _: &str) -> Option<Box<dyn AgentReview>> {
+            None
+        }
+        fn forget_session(&self, _: &str) {}
+        async fn turn_review_diff(&self, _: &str, _: &str, _: ReviewRead) -> ReviewReply {
+            Default::default()
+        }
+        async fn turn_review_file_patch(&self, _: &str, _: &str, _: &str) -> ReviewReply {
+            Default::default()
+        }
+        async fn session_review_diff(&self, _: &str, _: &str) -> ReviewReply {
+            Default::default()
+        }
+        async fn session_review_file_patch(&self, _: &str, _: &str, _: &str, _: &str) -> ReviewReply {
+            Default::default()
+        }
+        async fn revert_turn_review(&self, _: &str, _: &str, _: &str) -> Result<ReviewReply, ReviewError> {
+            Ok(Default::default())
+        }
+        async fn revert_turn_review_file(&self, _: &str, _: &str, _: &str, _: &str) -> Result<ReviewReply, ReviewError> {
+            Ok(Default::default())
+        }
+        async fn turn_changes(&self, _: &str, _: ChangesRead) -> Result<ReviewReply, ReviewError> {
+            Ok(Default::default())
+        }
+        async fn revert_turn_changes(&self, _: &str, _: &str, _: Option<&str>, _: f64) -> Result<ReviewReply, ReviewError> {
+            Ok(Default::default())
+        }
+        async fn reapply_turn_changes(&self, _: &str, _: &str, _: Option<&str>, _: f64) -> Result<ReviewReply, ReviewError> {
+            Ok(Default::default())
+        }
+        async fn clear_change_history(&self, _: &str) -> Result<ReviewReply, ReviewError> {
+            Ok(Default::default())
+        }
+    }
+
+    struct WorktreeDefaultSettings;
+
+    #[async_trait]
+    impl SettingsSource for WorktreeDefaultSettings {
+        async fn worktree_settings(&self) -> WorktreeSettings {
+            WorktreeSettings { new_task_default: "worktree".into(), ..WorktreeSettings::default() }
+        }
+    }
+
+    #[tokio::test]
+    async fn enter_new_thread_worktree_default_falls_back_for_non_repo_and_refuses_bad_include() {
+        let rig = rig();
+        let cancel = CancellationToken::new();
+        let scopes = mixdog_core_base::support::testing::scopes(rig._dir.path(), "git").await;
+        let service = ThreadScmService::new(rig.ws.clone(), Arc::new(NoopReview), scopes);
+        let thread = ThreadId::from("lead");
+        let draft = json!({ "fromDefault": true });
+
+        // Non-repository folder: default mode falls back to running in the folder.
+        let plain = rig._dir.path().join("plain");
+        std::fs::create_dir_all(&plain).unwrap();
+        rig.state.lock().unwrap().cwd = plain.to_string_lossy().into_owned();
+        service.enter_new_thread_worktree(&thread, &draft, None, &cancel).await.expect("non-repo falls back");
+        assert_eq!(rig.state.lock().unwrap().workspace, None);
+
+        // Git repository with an invalid `.worktreeinclude` (overlapping explicit entries): refused.
+        std::fs::write(rig.repo.join(".worktreeinclude"), "copy a\ncopy a/b\n").unwrap();
+        rig.state.lock().unwrap().cwd = rig.repo.to_string_lossy().into_owned();
+        let err = service.enter_new_thread_worktree(&thread, &draft, None, &cancel).await.expect_err("bad .worktreeinclude must be refused");
+        match err {
+            CoreError::DomainError { code, detail, .. } => {
+                assert_eq!(code.as_deref(), Some(errors::WORKTREE_UNSUPPORTED_REPO));
+                assert!(
+                    matches!(
+                        detail.as_deref(),
+                        Some(DomainErrorDetail::WorktreeUnsupportedRepo { file: Some(file), line: Some(2), .. }) if file == ".worktreeinclude"
+                    ),
+                    "unexpected detail: {detail:?}"
+                );
+            }
+            other => panic!("expected DomainError, got {other:?}"),
+        }
+        assert_eq!(rig.state.lock().unwrap().workspace, None);
+    }
+
+    #[tokio::test]
+    async fn default_creation_intent_falls_back_for_non_repo_and_refuses_bad_include() {
+        let dir = real_tempdir();
+        let repo = repo_with_one_commit(dir.path());
+        let plain = dir.path().join("plain");
+        std::fs::create_dir_all(&plain).unwrap();
+        let data = dir.path().join("data");
+        let worktrees = Arc::new(store(local_processes(), &data));
+        let state = Arc::new(Mutex::new(HostState { cwd: plain.to_string_lossy().into_owned(), ..HostState::default() }));
+        let ws = SessionWorkspaces::new(
+            worktrees,
+            Arc::new(StoresLead),
+            Arc::new(std::collections::HashSet::new),
+            Arc::new(WorktreeDefaultSettings),
+            Arc::new(FakeHost { state: state.clone() }),
+            AdmissionGate::new(),
+        );
+        let cancel = CancellationToken::new();
+
+        // Non-repository folder: default creation intent falls back to running in the folder.
+        ws.register_creation_intent("lead", Some("default"), None).await;
+        let fallback = ws.prepare_turn_workspace("lead", TurnStart { submission_id: "sub1".into(), prompt: "hi".into(), confirm_large: false }, &cancel).await;
+        assert_eq!(fallback.expect("non-repo intent falls back"), None);
+
+        // Git repository with an invalid `.worktreeinclude`: default creation intent refuses.
+        std::fs::write(repo.join(".worktreeinclude"), "copy a\ncopy a/b\n").unwrap();
+        state.lock().unwrap().cwd = repo.to_string_lossy().into_owned();
+        ws.register_creation_intent("lead", Some("default"), None).await;
+        let err = ws
+            .prepare_turn_workspace("lead", TurnStart { submission_id: "sub2".into(), prompt: "hi".into(), confirm_large: false }, &cancel)
+            .await
+            .expect_err("bad .worktreeinclude intent must be refused");
+        assert_eq!(err.code(), Some(errors::WORKTREE_UNSUPPORTED_REPO));
+        assert!(
+            matches!(
+                err.detail(),
+                Some(DomainErrorDetail::WorktreeUnsupportedRepo { file: Some(file), line: Some(2), .. }) if file == ".worktreeinclude"
+            ),
+            "unexpected detail: {:?}",
+            err.detail()
+        );
     }
 }

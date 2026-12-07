@@ -17,6 +17,8 @@ struct Rig {
     routes: Mutex<HashMap<String, Arc<Row>>>,
     /// The settle identities the store fixed: session to `(turns, identity)`, shared by the rigs of one store.
     settled: Arc<Mutex<HashMap<String, (u64, Value)>>>,
+    delivered: HashSet<String>,
+    undeliverable: HashSet<String>,
 }
 
 #[async_trait]
@@ -69,6 +71,12 @@ impl PoolLive for Rig {
     }
     fn stall_warn_ms(&self, _: Option<&str>) -> f64 {
         90_000.0
+    }
+    fn delivered(&self, id: &str, _: Option<&str>) -> bool {
+        self.delivered.contains(id)
+    }
+    fn undeliverable(&self, id: &str, _: Option<&str>) -> bool {
+        self.undeliverable.contains(id)
     }
 }
 
@@ -385,4 +393,35 @@ async fn active_turn_keeps_its_origin_across_later_asks_and_replaces_only_settle
     let by_tag = |tag: &str| rows.iter().find(|row| row["tag"] == tag).unwrap()["turnStartedAt"].clone();
     assert_eq!(by_tag("active"), json!("2026-03-01T10:00:00.000Z"));
     assert_eq!(by_tag("woken"), json!("2026-03-01T10:00:02.000Z"));
+}
+
+#[tokio::test]
+async fn settled_child_row_publishes_undeliverable_separately_from_delivered() {
+    let mut rig = Rig::default();
+    let settled = |id: &str, tag: &str| {
+        let mut row = worker(id, tag, "completed");
+        row["finishedAt"] = json!(NOW - 1_000.0);
+        row
+    };
+    rig.workers = vec![
+        settled("s_delivered", "delivered"),
+        settled("s_undeliverable", "undeliverable"),
+        settled("s_pending", "pending"),
+        worker("s_running", "running", "running"),
+    ];
+    rig.running.insert("s_running".into());
+    rig.delivered.insert("s_delivered".into());
+    rig.undeliverable.insert("s_undeliverable".into());
+    rig.undeliverable.insert("s_running".into());
+
+    let rows = list(rig).await;
+    let row = |tag: &str| rows.iter().find(|r| r["tag"] == tag).unwrap();
+    assert_eq!(row("delivered").get("delivered"), Some(&json!(true)));
+    assert_eq!(row("delivered").get("undeliverable"), None);
+    assert_eq!(row("undeliverable").get("delivered"), None);
+    assert_eq!(row("undeliverable").get("undeliverable"), Some(&json!(true)));
+    assert_eq!(row("pending").get("delivered"), None);
+    assert_eq!(row("pending").get("undeliverable"), None);
+    assert_eq!(row("running").get("delivered"), None);
+    assert_eq!(row("running").get("undeliverable"), None);
 }

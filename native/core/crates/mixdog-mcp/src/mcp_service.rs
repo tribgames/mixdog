@@ -45,6 +45,8 @@ use crate::extension_service::ExtensionConfig;
 use crate::extension_service::ExtensionHost;
 use crate::extension_service::decorate_mcp;
 use crate::extension_service::find_registered_plugin;
+use crate::mcp_error_codes::McpErrorCode;
+use crate::mcp_error_codes::McpFailure;
 use crate::mcp_secrets::McpServerSecrets;
 use crate::mcp_secrets::oauth_credential_of;
 use crate::mcp_server_input::TIMEOUT_FIELD_GROUPS;
@@ -111,12 +113,21 @@ pub trait McpRuntime: Send + Sync {
     /// thread's session holds or inherited from the session that spawned it, else (no thread) the
     /// control session's. `Ok(None)`: it holds none, so nothing live is read. An `Err` read never ran.
     async fn scope_of_request(&self, thread: Option<&str>) -> Result<Option<String>, String>;
+    /// Ensures the named thread holds an open MCP scope for a reconnect, opening or rotating it if
+    /// needed, or fails with why no scope could be opened.
+    async fn ensure_thread_scope(&self, thread: &str) -> Result<Option<String>, String> {
+        self.scope_of_request(Some(thread)).await
+    }
+    /// Whether `scope` is still open in the MCP runtime.
+    fn is_scope_open(&self, _scope: &str) -> bool {
+        true
+    }
     /// `resolveMcpCatalog()`: the servers this runtime would connect, now.
     async fn catalog(&self) -> Catalog;
     ///`mcpStatus()`, undecorated.
     async fn status(&self) -> Value;
     /// `getMcpServerConfig(name)`.
-    async fn server_config(&self, name: &str) -> Result<Value, String>;
+    async fn server_config(&self, name: &str) -> Result<Value, Failure>;
     /// `pluginsStatus()`.
     async fn plugins_status(&self) -> Value;
     async fn await_keychain_prewarm(&self);
@@ -125,10 +136,10 @@ pub trait McpRuntime: Send + Sync {
     /// `getMcpServerOAuthState(cfg)`; `None` for a server that does not use OAuth sign-in.
     async fn oauth_state(&self, cfg: &Value) -> Option<OAuthState>;
     /// The interactive login flows (`mcp-oauth-login.mjs`).
-    async fn begin_login(&self, name: &str, options: &Value) -> Result<Value, String>;
-    async fn login_status(&self, flow_id: &str, options: &Value) -> Result<Value, String>;
-    async fn cancel_login(&self, flow_id: &str) -> Result<Value, String>;
-    async fn complete_login(&self, flow_id: &str, callback_url: &str) -> Result<Value, String>;
+    async fn begin_login(&self, name: &str, options: &Value) -> Result<Value, Failure>;
+    async fn login_status(&self, flow_id: &str, options: &Value) -> Result<Value, Failure>;
+    async fn cancel_login(&self, flow_id: &str) -> Result<Value, Failure>;
+    async fn complete_login(&self, flow_id: &str, callback_url: &str) -> Result<Value, Failure>;
     /// `oauthLogins.cancelServer(name, work)`: cancels the logins in flight for `name`; the guard
     /// holds off a new one until it is dropped.
     async fn guard_sign_out(&self, name: &str) -> Box<dyn Send>;
@@ -137,7 +148,7 @@ pub trait McpRuntime: Send + Sync {
     /// `forgetConnectorAccountHealth`.
     fn forget_account_health(&self, name: &str);
     /// `probeMcpServerAuth(probe)`.
-    async fn probe_auth(&self, probe: &Value) -> Result<Value, String>;
+    async fn probe_auth(&self, probe: &Value) -> Result<Value, Failure>;
     /// `getMcpTools()`: the MCP tool definitions of this runtime (`name`, `description`,
     /// `annotations`, and `mcpServerName` / `mcpToolName` when it knows them).
     fn tools(&self) -> Vec<Value>;
@@ -159,6 +170,10 @@ pub trait Incarnation: Send + Sync {
     /// `pushNotice(text, tone)` of this runtime: a toast of its session, published to its clients when this returns. A runtime
     /// that ended accepts it and shows it to no one. The error is the cause that dropped the toast from a live runtime.
     async fn toast(&self, text: &str, tone: &str) -> Result<(), String>;
+    /// `pushNotice(text, tone)` with structured localization metadata beside the English fallback text.
+    async fn coded_toast(&self, text: &str, tone: &str, _notice: mixdog_core_api::domain::provider::NoticePayload) -> Result<(), String> {
+        self.toast(text, tone).await
+    }
     /// This runtime ended (`entry.disposed`).
     fn disposed(&self) -> bool;
 }
@@ -166,14 +181,15 @@ pub trait Incarnation: Send + Sync {
 const SERVICE_CLOSED: &str = "session service is closed";
 const RUNTIME_DISPOSED: &str = "session runtime is disposed";
 
-type Failure = String;
+type Failure = McpFailure;
 
 fn field<'a>(value: &'a Value, key: &str) -> &'a Value {
     value.get(key).unwrap_or(&Value::Null)
 }
 
-fn domain_error(message: String) -> CoreError {
-    CoreError::DomainError { domain: "mcp".into(), code: None, message: Some(message.into()), detail: None }
+fn domain_error(failure: impl Into<McpFailure>) -> CoreError {
+    let failure = failure.into();
+    CoreError::DomainError { domain: "mcp".into(), code: failure.code.map(|code| code.as_str().into()), message: Some(failure.message.into()), detail: None }
 }
 
 /// A server a registered plugin provides.
@@ -237,21 +253,21 @@ impl McpService {
         &self,
         params: &Value,
         action: impl Future<Output = Result<Value, Failure>>,
-        notice: impl FnOnce(&Value) -> Option<String>,
+        notice: impl FnOnce(&Value) -> Option<(String, mixdog_core_api::domain::provider::NoticePayload)>,
     ) -> Result<Value, Failure> {
         if self.toasts.closed() {
-            return Err(SERVICE_CLOSED.to_owned());
+            return Err(McpFailure::coded(McpErrorCode::SessionUnavailable, SERVICE_CLOSED));
         }
         let session = params.get("threadId").and_then(Value::as_str).and_then(|thread| self.toasts.incarnation(thread));
         let result = action.await?;
-        if let (Some(session), Some(text)) = (&session, notice(&result)) {
-            session.toast(&text, "info").await?;
+        if let (Some(session), Some((text, payload))) = (&session, notice(&result)) {
+            session.coded_toast(&text, "info", payload).await?;
         }
         if self.toasts.closed() {
-            return Err(SERVICE_CLOSED.to_owned());
+            return Err(McpFailure::coded(McpErrorCode::SessionUnavailable, SERVICE_CLOSED));
         }
         if session.is_some_and(|session| session.disposed()) {
-            return Err(RUNTIME_DISPOSED.to_owned());
+            return Err(McpFailure::coded(McpErrorCode::SessionUnavailable, RUNTIME_DISPOSED));
         }
         Ok(result)
     }
@@ -263,7 +279,7 @@ impl McpService {
     async fn save_config(&self, before: &Value, after: Value) -> Result<(), Failure> {
         let before = before.as_object().cloned().unwrap_or_default();
         let after = after.as_object().cloned().unwrap_or_default();
-        self.config.save_agent(&before, &after).await
+        self.config.save_agent(&before, &after).await.map_err(McpFailure::plain)
     }
 
     /// The config with any adoptable plugin server copies already adopted, so every write also
@@ -310,9 +326,12 @@ impl McpService {
             return Ok(());
         }
         match plugin_server(&self.runtime.catalog().await, name) {
-            Some(owner) => Err(format!(
-                "MCP server \"{name}\" is provided by plugin \"{}\" (server \"{}\"); enable or disable it with set_mcp_enabled, or manage the plugin instead",
-                owner.owner_id, owner.owner_key
+            Some(owner) => Err(McpFailure::coded(
+                McpErrorCode::PluginManaged,
+                format!(
+                    "MCP server \"{name}\" is provided by plugin \"{}\" (server \"{}\"); enable or disable it with set_mcp_enabled, or manage the plugin instead",
+                    owner.owner_id, owner.owner_key
+                ),
             )),
             None => Ok(()),
         }
@@ -327,18 +346,35 @@ impl McpService {
         Ok(decorate_mcp(&self.runtime.status().await, &self.scopes(), &cwd))
     }
 
-    async fn reconnect_mcp(&self, name: Option<&str>) -> Result<Value, Failure> {
+    async fn reconnect_mcp(&self, thread: Option<&str>, name: Option<&str>) -> Result<Value, Failure> {
         self.runtime.await_keychain_prewarm().await;
         self.runtime.reload_full_config().await;
-        let requested = name.map(|n| clean(&json!(n))).unwrap_or_default();
-        // An account reconnects with its server.
-        let catalog = self.runtime.catalog().await;
-        let server_name = account_target(&catalog.servers, &requested).map_or(requested, |t| t.server_name);
-        if server_name.is_empty() {
-            return Ok(self.host.reconnect_all_mcp_and_announce().await);
+        let scope = match thread {
+            Some(thread) => self.runtime.ensure_thread_scope(thread).await?,
+            None => self.runtime.scope_of_request(None).await?,
+        };
+        let status = crate::scope_runtime::with_request_scope(scope.clone(), async {
+            let requested = name.map(|n| clean(&json!(n))).unwrap_or_default();
+            // An account reconnects with its server.
+            let catalog = self.runtime.catalog().await;
+            let server_name = account_target(&catalog.servers, &requested).map_or(requested, |t| t.server_name);
+            if server_name.is_empty() {
+                return Ok::<Value, Failure>(self.host.reconnect_all_mcp_and_announce().await);
+            }
+            let config = self.runtime.server_config(&server_name).await?;
+            Ok(self.host.reconnect_mcp_and_announce(Some(&server_name), config.get("enabled").and_then(Value::as_bool).unwrap_or(true), &[]).await)
+        })
+        .await?;
+        if let Some(thread) = thread
+            && let Some(scope) = scope.as_deref()
+            && !self.runtime.is_scope_open(scope)
+        {
+            return Err(McpFailure::coded(
+                McpErrorCode::ScopeClosed,
+                format!("cannot reconnect MCP: thread \"{thread}\" MCP scope was closed during reconnect"),
+            ));
         }
-        let config = self.runtime.server_config(&server_name).await?;
-        Ok(self.host.reconnect_mcp_and_announce(Some(&server_name), config.get("enabled").and_then(Value::as_bool).unwrap_or(true), &[]).await)
+        Ok(status)
     }
 
     // ── Adding ────────────────────────────────────────────────────────────────────────────
@@ -361,7 +397,9 @@ impl McpService {
     /// which is made when there is none. Resolves `{ name, account, status }`.
     async fn add_connector_account(&self, input: &Value, cancel: &mixdog_rt::CancellationToken) -> Result<Result<Value, Failure>, mixdog_rt::GateCancelled> {
         let wanted = text(field(input, "connector"));
-        let Some(entry) = connector(&wanted) else { return Ok(Err(format!("Unknown connector: {wanted}"))) };
+        let Some(entry) = connector(&wanted) else {
+            return Ok(Err(McpFailure::coded(McpErrorCode::UnknownConnector, format!("Unknown connector: {wanted}"))));
+        };
         self.adds
             .run(entry.id, cancel, async {
                 // Its name is picked from the servers the additions before it saved.
@@ -414,7 +452,7 @@ impl McpService {
         let connector_id = text(field(input, "connector"));
         if !connector_id.is_empty() {
             if connector(&connector_id).is_none() {
-                return Err(format!("Unknown connector: {connector_id}"));
+                return Err(McpFailure::coded(McpErrorCode::UnknownConnector, format!("Unknown connector: {connector_id}")));
             }
             server_config["connector"] = json!(connector_id);
         }
@@ -423,10 +461,13 @@ impl McpService {
             return self.join_connector_account(servers, &connector_id, &name, server_config, input).await;
         }
         if servers.contains_key(&name) || account_target(&servers, &name).is_some() {
-            return Err(name_taken_message(&servers, &name));
+            return Err(McpFailure::coded(McpErrorCode::NameTaken, name_taken_message(&servers, &name)));
         }
         if let Some(owned) = plugin_server(&self.runtime.catalog().await, &name) {
-            return Err(format!("MCP server already exists: {name} (provided by plugin \"{}\")", owned.owner_id));
+            return Err(McpFailure::coded(
+                McpErrorCode::PluginManaged,
+                format!("MCP server already exists: {name} (provided by plugin \"{}\")", owned.owner_id),
+            ));
         }
         self.secrets.store_oauth_client_secret(input, &server_config, &json!({})).await?;
         self.secrets.store_gmail_app_password(input, &server_config, true).await?;
@@ -467,7 +508,7 @@ impl McpService {
         if server_name.is_empty()
             && (servers.contains_key(name) || plugin_server(&self.runtime.catalog().await, name).is_some() || account_target(&servers, name).is_some())
         {
-            return Err(name_taken_message(&servers, name));
+            return Err(McpFailure::coded(McpErrorCode::NameTaken, name_taken_message(&servers, name)));
         }
         let account_name = if server_name.is_empty() { name.to_owned() } else { self.free_name(&servers, name).await };
         // A fresh identity: a conversation that used a removed account of this name never takes
@@ -588,7 +629,7 @@ impl McpService {
         let explicit = text(field(input, "originalName"));
         if !explicit.is_empty() && !servers.contains_key(&explicit) {
             self.refuse_plugin_server(&explicit).await?;
-            return Err(format!("MCP server not configured: {explicit}"));
+            return Err(McpFailure::coded(McpErrorCode::NotConfigured, format!("MCP server not configured: {explicit}")));
         }
         let bare = text(field(input, "name"));
         if explicit.is_empty() && !servers.contains_key(&bare) {
@@ -608,7 +649,7 @@ impl McpService {
         if name != original
             && (servers.contains_key(&name) || plugin_server(&self.runtime.catalog().await, &name).is_some() || account_target(&servers, &name).is_some())
         {
-            return Err(name_taken_message(&servers, &name));
+            return Err(McpFailure::coded(McpErrorCode::NameTaken, name_taken_message(&servers, &name)));
         }
         if !original.is_empty() && original != name {
             servers.shift_remove(&original);
@@ -676,7 +717,7 @@ impl McpService {
     async fn remove_mcp_server(&self, name: &str) -> Result<Value, Failure> {
         let server_name = text(&json!(name));
         if server_name.is_empty() {
-            return Err("MCP server name is required".to_owned());
+            return Err(McpFailure::coded(McpErrorCode::NameRequired, "MCP server name is required"));
         }
         let mut servers = self.user_servers().await;
         if let Some(target) = account_target(&servers, &server_name) {
@@ -684,7 +725,7 @@ impl McpService {
         }
         if !servers.contains_key(&server_name) {
             self.refuse_plugin_server(&server_name).await?;
-            return Err(format!("MCP server not configured: {server_name}"));
+            return Err(McpFailure::coded(McpErrorCode::NotConfigured, format!("MCP server not configured: {server_name}")));
         }
         let removed = servers.shift_remove(&server_name).unwrap_or(Value::Null);
         self.save_servers(servers).await?;
@@ -781,7 +822,7 @@ impl McpService {
         let held = account_target(&servers, &requested);
         let server_name = held.as_ref().map_or(requested.clone(), |h| h.server_name.clone());
         if server_name.is_empty() {
-            return Err("MCP server name is required".to_owned());
+            return Err(McpFailure::coded(McpErrorCode::NameRequired, "MCP server name is required"));
         }
         let want = enabled != &Value::Bool(false);
         let catalog = self.runtime.catalog().await;
@@ -796,10 +837,12 @@ impl McpService {
             .and_then(Value::as_array)
             .is_some_and(|rows| rows.iter().any(|s| field(s, "name") == &json!(server_name)));
         if !known {
-            return Err(format!("MCP server not configured: {server_name}"));
+            return Err(McpFailure::coded(McpErrorCode::NotConfigured, format!("MCP server not configured: {server_name}")));
         }
         let current = servers.get(&server_name).filter(|c| c.is_object()).cloned();
-        let Some(current) = current else { return Err(format!("MCP server not configured: {server_name}")) };
+        let Some(current) = current else {
+            return Err(McpFailure::coded(McpErrorCode::NotConfigured, format!("MCP server not configured: {server_name}")));
+        };
         if let Some(held) = &held
             && (want || server_name != requested)
         {
@@ -837,13 +880,16 @@ impl McpService {
             } else {
                 plugin
             });
-            return Err(format!("plugin not registered: {}", if shown.is_empty() { id } else { shown }));
+            return Err(McpFailure::coded(McpErrorCode::PluginNotRegistered, format!("plugin not registered: {}", if shown.is_empty() { id } else { shown })));
         };
         let servers: Vec<String> = field(row, "servers").as_array().map(|l| l.iter().map(text).collect()).unwrap_or_default();
         if servers.is_empty() {
             let detail: Vec<String> = field(row, "errors").as_array().map(|l| l.iter().map(|e| text(field(e, "message"))).collect()).unwrap_or_default();
             let detail = detail.join("; ");
-            return Err(format!("plugin declares no MCP servers{}", if detail.is_empty() { String::new() } else { format!(": {detail}") }));
+            return Err(McpFailure::coded(
+                McpErrorCode::PluginNoServers,
+                format!("plugin declares no MCP servers{}", if detail.is_empty() { String::new() } else { format!(": {detail}") }),
+            ));
         }
         let mut next = with_adopted_copies(&self.agent(), catalog.adoption.as_ref());
         for name in &servers {
@@ -878,14 +924,16 @@ impl McpService {
     async fn oauth_server_config(&self, name: &str) -> Result<(String, Value), Failure> {
         let server_name = text(&json!(name));
         if server_name.is_empty() {
-            return Err("MCP server name is required".to_owned());
+            return Err(McpFailure::coded(McpErrorCode::NameRequired, "MCP server name is required"));
         }
         self.runtime.await_keychain_prewarm().await;
         self.runtime.reload_full_config().await;
         let catalog = self.runtime.catalog().await;
-        let Some(cfg) = catalog.servers.get(&server_name) else { return Err(format!("MCP server not configured: {server_name}")) };
+        let Some(cfg) = catalog.servers.get(&server_name) else {
+            return Err(McpFailure::coded(McpErrorCode::NotConfigured, format!("MCP server not configured: {server_name}")));
+        };
         if self.runtime.oauth_state(cfg).await.is_none() {
-            return Err(format!("MCP server \"{server_name}\" does not use OAuth sign-in"));
+            return Err(McpFailure::coded(McpErrorCode::NoOAuth, format!("MCP server \"{server_name}\" does not use OAuth sign-in")));
         }
         Ok((server_name, cfg.clone()))
     }
@@ -895,14 +943,14 @@ impl McpService {
     async fn sign_in_account(&self, name: &str, every: bool) -> Result<Option<SignIn>, Failure> {
         let wanted = text(&json!(name));
         if wanted.is_empty() {
-            return Err("MCP server name is required".to_owned());
+            return Err(McpFailure::coded(McpErrorCode::NameRequired, "MCP server name is required"));
         }
         self.runtime.await_keychain_prewarm().await;
         self.runtime.reload_full_config().await;
         let servers = self.runtime.catalog().await.servers;
         if let Some(target) = account_target(&servers, &wanted) {
             if self.runtime.oauth_state(&target.account_cfg).await.is_none() {
-                return Err(format!("MCP server \"{wanted}\" does not use OAuth sign-in"));
+                return Err(McpFailure::coded(McpErrorCode::NoOAuth, format!("MCP server \"{wanted}\" does not use OAuth sign-in")));
             }
             let sign_out = vec![target.account_cfg.clone()];
             return Ok(Some(SignIn { server_name: target.server_name, cfg: target.cfg, account: Some(target.account), sign_out }));
@@ -925,9 +973,9 @@ impl McpService {
             return Ok(Some(SignIn { server_name: wanted, cfg, account, sign_out: sign_ins }));
         }
         Err(if sign_ins.is_empty() {
-            format!("MCP server \"{wanted}\" does not use OAuth sign-in")
+            McpFailure::coded(McpErrorCode::NoOAuth, format!("MCP server \"{wanted}\" does not use OAuth sign-in"))
         } else {
-            format!("MCP server \"{wanted}\" has several accounts; name the account to sign in")
+            McpFailure::coded(McpErrorCode::MultipleAccounts, format!("MCP server \"{wanted}\" has several accounts; name the account to sign in"))
         })
     }
 
@@ -935,12 +983,12 @@ impl McpService {
         let mut options = options.as_object().cloned().unwrap_or_default();
         if let Some(account) = self.sign_in_account(name, false).await? {
             if account.cfg.get("enabled") == Some(&Value::Bool(false)) {
-                return Err(format!("MCP server is disabled: {}", account.server_name));
+                return Err(McpFailure::coded(McpErrorCode::Disabled, format!("MCP server is disabled: {}", account.server_name)));
             }
             let account_name = account.account.as_ref().map(|a| text(field(a, "name"))).unwrap_or_default();
             // A switched-off account is neither connected nor signed in (`connectorLiveAccountServers`).
             if account.account.as_ref().is_some_and(|a| !crate::connector_model::account_enabled(a)) {
-                return Err(format!("MCP server is disabled: {account_name}"));
+                return Err(McpFailure::coded(McpErrorCode::Disabled, format!("MCP server is disabled: {account_name}")));
             }
             // Beside the stored sign-in, whatever the mode: the account's server keeps running meanwhile.
             options.insert("beside".to_owned(), json!(true));
@@ -949,11 +997,11 @@ impl McpService {
         options.shift_remove("beside");
         let (server_name, cfg) = self.oauth_server_config(name).await?;
         if cfg.get("enabled") == Some(&Value::Bool(false)) {
-            return Err(format!("MCP server is disabled: {server_name}"));
+            return Err(McpFailure::coded(McpErrorCode::Disabled, format!("MCP server is disabled: {server_name}")));
         }
         // `mode`: `connect`, `reauth` (repair the same connection) or `switch` (change account).
         if options.get("mode") == Some(&json!("switch")) && !self.runtime.oauth_state(&cfg).await.is_some_and(|s| s.signed_in) {
-            return Err(format!("MCP server \"{server_name}\" is not signed in"));
+            return Err(McpFailure::coded(McpErrorCode::NotSignedIn, format!("MCP server \"{server_name}\" is not signed in")));
         }
         self.runtime.begin_login(&server_name, &Value::Object(options)).await
     }
@@ -981,7 +1029,7 @@ impl McpService {
 
     async fn probe_mcp_server_auth(&self, cfg: &Value) -> Result<Value, Failure> {
         if !cfg.is_object() {
-            return Err("MCP server config is required".to_owned());
+            return Err(McpFailure::coded(McpErrorCode::InvalidConfig, "MCP server config is required"));
         }
         let mut probe = Map::new();
         for key in ["type", "url", "headers", "bearer_token_env_var", "env_http_headers"] {
@@ -990,7 +1038,7 @@ impl McpService {
             }
         }
         if !matches!(probe.get("type").and_then(Value::as_str), Some("http" | "sse")) {
-            return Err("type must be 'http' or 'sse'".to_owned());
+            return Err(McpFailure::coded(McpErrorCode::InvalidConfig, "type must be 'http' or 'sse'"));
         }
         self.runtime.probe_auth(&Value::Object(probe)).await
     }
@@ -1041,7 +1089,11 @@ impl DomainService for McpService {
     async fn call(&self, req: CoreRequest) -> Result<Reply, CoreError> {
         // The request addresses its session by `threadId` (absent: the control session), and what it
         // reads of the connected servers is that session's, as Node's calls read the calling runtime's.
-        let thread = req.params.get("threadId").and_then(Value::as_str).map(str::to_owned);
+        let thread = req.params.get("threadId").and_then(Value::as_str).map(mixdog_js::js_trim).filter(|id| !id.is_empty()).map(str::to_owned);
+        if req.method.as_str() == "mcp/reconnectMcp" {
+            let value = self.reconnect_mcp(thread.as_deref(), req.params.get("name").and_then(Value::as_str)).await;
+            return value.map(Reply::Value).map_err(domain_error);
+        }
         let scope = self.runtime.scope_of_request(thread.as_deref()).await.map_err(domain_error)?;
         let value = crate::scope_runtime::with_request_scope(scope, self.dispatch(&req)).await?;
         value.map(Reply::Value).map_err(domain_error)
@@ -1059,7 +1111,7 @@ impl McpService {
         let value = match req.method.as_str() {
             "mcp/mcpStatus" => self.mcp_status(p).await,
             "mcp/getMcpServerConfig" => self.runtime.server_config(&text(field(p, "name"))).await,
-            "mcp/reconnectMcp" => self.reconnect_mcp(p.get("name").and_then(Value::as_str)).await,
+            "mcp/reconnectMcp" => unreachable!("handled before scope resolution in DomainService::call"),
             "mcp/addMcpServer" => self.add_mcp_server(field(p, "input"), &req.ctx.cancel).await.map_err(|_| cancelled())?,
             "mcp/saveMcpServer" => self.save_mcp_server(field(p, "input")).await,
             "mcp/removeMcpServer" => self.remove_mcp_server(&text(field(p, "name"))).await,
@@ -1068,7 +1120,11 @@ impl McpService {
             // Only a start that waits for the browser is announced; one that stored tokens settled, or that failed, is not.
             "mcp/beginMcpOAuthLogin" => {
                 let started = |result: &Value| {
-                    (field(result, "state") == "pending").then(|| format!("mcp sign-in started: {}", mixdog_js::value_to_string(field(p, "name"))))
+                    (field(result, "state") == "pending").then(|| {
+                        let name = mixdog_js::value_to_string(field(p, "name"));
+                        let payload = mixdog_core_api::domain::provider::NoticePayload::new("mcp-sign-in-started").param("name", &name);
+                        (format!("mcp sign-in started: {name}"), payload)
+                    })
                 };
                 self.announced(p, self.begin_oauth_login(&text(field(p, "name")), field(p, "options")), started).await
             }
@@ -1076,7 +1132,11 @@ impl McpService {
             "mcp/cancelMcpOAuthLogin" => self.runtime.cancel_login(&text(field(p, "flowId"))).await,
             "mcp/completeMcpOAuthLogin" => self.runtime.complete_login(&text(field(p, "flowId")), &text(field(p, "callbackUrl"))).await,
             "mcp/signOutMcpServer" => {
-                let signed_out = |_: &Value| Some(format!("mcp signed out: {}", mixdog_js::value_to_string(field(p, "name"))));
+                let signed_out = |_: &Value| {
+                    let name = mixdog_js::value_to_string(field(p, "name"));
+                    let payload = mixdog_core_api::domain::provider::NoticePayload::new("mcp-signed-out").param("name", &name);
+                    Some((format!("mcp signed out: {name}"), payload))
+                };
                 self.announced(p, self.sign_out_mcp_server(&text(field(p, "name"))), signed_out).await
             }
             "mcp/probeMcpServerAuth" => self.probe_mcp_server_auth(field(p, "cfg")).await,

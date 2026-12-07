@@ -46,13 +46,27 @@ pub struct RunOptions<'a> {
     pub inherit_env: bool,
     pub input: Option<Vec<u8>>,
     pub timeout: Duration,
+    /// When non-zero, kills the child if it produces neither stdout nor stderr for this long.
+    pub idle_timeout: Duration,
+    /// Called whenever a non-empty stdout or stderr chunk arrives from the child.
+    pub on_output: Option<Arc<dyn Fn() + Send + Sync>>,
     pub cancel: Option<&'a CancellationToken>,
     pub max_capture: usize,
 }
 
 impl<'a> RunOptions<'a> {
     pub fn new(cwd: &'a Path) -> Self {
-        Self { cwd, env: None, inherit_env: false, input: None, timeout: DEFAULT_PROCESS_TIMEOUT, cancel: None, max_capture: MAX_CAPTURE_BYTES }
+        Self {
+            cwd,
+            env: None,
+            inherit_env: false,
+            input: None,
+            timeout: DEFAULT_PROCESS_TIMEOUT,
+            idle_timeout: Duration::ZERO,
+            on_output: None,
+            cancel: None,
+            max_capture: MAX_CAPTURE_BYTES,
+        }
     }
 }
 
@@ -466,6 +480,8 @@ async fn run_process(processes: &Arc<dyn ProcessManager>, lane: DurabilityIo, bi
     let mut output = CapturedOutput::new(options.max_capture);
     let mut exit = None;
     let mut killed = false;
+    let mut idle_timed_out = false;
+    let mut idle_deadline = (!options.idle_timeout.is_zero()).then(|| tokio::time::Instant::now() + options.idle_timeout);
     // The kill in flight. Dropping a JoinHandle detaches the task, it does not cancel it: a run that
     // ends first leaves the job to answer AlreadyExited (the handle is never reused). Only a runtime
     // shutdown cancels the task, which is why owner, not this task, guarantees the kill.
@@ -481,6 +497,17 @@ async fn run_process(processes: &Arc<dyn ProcessManager>, lane: DurabilityIo, bi
                 // refuses the job (full, wedged) or drops it never ran it, and the child would run on
                 // with nobody left to kill it, so the kill is then issued below, inline: a brief block
                 // beats a lost cancel (the lane-refusal rule: on_lane reports it as an error).
+                let (processes, handle) = (processes.clone(), handle.clone());
+                kill = Some(tokio::spawn(crate::lane::on_lane(lane, move || processes.kill(&handle))));
+            }
+            () = async {
+                match idle_deadline {
+                    Some(at) => mixdog_rt::time::sleep_until(at).await,
+                    None => std::future::pending().await,
+                }
+            }, if idle_deadline.is_some() && !killed => {
+                idle_timed_out = true;
+                killed = true;
                 let (processes, handle) = (processes.clone(), handle.clone());
                 kill = Some(tokio::spawn(crate::lane::on_lane(lane, move || processes.kill(&handle))));
             }
@@ -500,7 +527,17 @@ async fn run_process(processes: &Arc<dyn ProcessManager>, lane: DurabilityIo, bi
                 }
             }
             event = events.next() => match event {
-                Some(ProcessEvent::Output { stream, bytes, .. }) => output.push(stream, &bytes),
+                Some(ProcessEvent::Output { stream, bytes, .. }) => {
+                    if !bytes.is_empty() {
+                        if let Some(cb) = &options.on_output {
+                            cb();
+                        }
+                        if !options.idle_timeout.is_zero() {
+                            idle_deadline = Some(tokio::time::Instant::now() + options.idle_timeout);
+                        }
+                    }
+                    output.push(stream, &bytes);
+                }
                 Some(ProcessEvent::Exited { exit: done, .. }) => {
                     exit = Some(done);
                     owner.settled = true;
@@ -513,7 +550,7 @@ async fn run_process(processes: &Arc<dyn ProcessManager>, lane: DurabilityIo, bi
             },
         }
     }
-    let timed_out = exit.is_some_and(|e| e.killed == Some(KillReason::TimeLimit));
+    let timed_out = idle_timed_out || exit.is_some_and(|e| e.killed == Some(KillReason::TimeLimit));
     ProcessResult {
         code: match exit.map(|e| e.status) {
             Some(ExitStatus::Code(code)) => code,
@@ -524,7 +561,13 @@ async fn run_process(processes: &Arc<dyn ProcessManager>, lane: DurabilityIo, bi
         combined: String::from_utf8_lossy(&output.combined).into_owned(),
         timed_out,
         truncated: output.truncated,
-        error: if timed_out { format!("timed out after {}ms", options.timeout.as_millis()) } else { String::new() },
+        error: if idle_timed_out {
+            format!("no output for {}ms", options.idle_timeout.as_millis())
+        } else if timed_out {
+            format!("timed out after {}ms", options.timeout.as_millis())
+        } else {
+            String::new()
+        },
         error_code: String::new(),
     }
 }

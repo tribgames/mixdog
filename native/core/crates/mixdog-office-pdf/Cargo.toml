@@ -50,3 +50,4 @@ mixdog-js = { workspace = true, features = ["prefilter-probe"] }
 mixdog-office-com = { workspace = true, features = ["test-support"] }
 mixdog-image-egress = { workspace = true, features = ["test-support"] }
 mixdog-imaging = { workspace = true, features = ["test-support"] }
+mixdog-core-api = { workspace = true, features = ["mock"] }

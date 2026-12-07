@@ -14,6 +14,9 @@
 resolver = "3"
 members = [
     "crates/mixdog-protocol",
+    "crates/mixdog-app-wire",
+    "crates/mixdog-app-protocol-params",
+    "crates/mixdog-app-protocol-host",
     "crates/mixdog-app-protocol",
     "crates/mixdog-core-api",
     "crates/mixdog-rt",
@@ -57,10 +60,13 @@ members = [
     "crates/mixdog-core-session-replays",
     "crates/mixdog-acp",
     "crates/mixdog-core-prompt",
+    "crates/mixdog-core-host-media",
     "crates/mixdog-core",
     "crates/mixdog-core-replays",
     "crates/mixdog-app-server",
     "crates/mixdog-app-server-transport",
+    "crates/mixdog-daemon-lifecycle",
+    "crates/mixdog-daemon-domain-hosts",
     "crates/mixdog-app-server-daemon",
     "crates/mixdog-app-server-client",
     "crates/mixdog-askpass",
@@ -206,9 +212,16 @@ debug = false
 opt-level = 3
 debug-assertions = false
 
+# The statistical functions are certified interval arithmetic: unoptimised, their suite runs 4-8 times slower.
+[profile.dev.package.mixdog-xlsx-formula]
+opt-level = 3
+
 [workspace.dependencies]
 # Internal crates (layering: SPEC §3.2; protocol/api crates at the bottom).
 mixdog-protocol = { path = "crates/mixdog-protocol" }
+mixdog-app-wire = { path = "crates/mixdog-app-wire" }
+mixdog-app-protocol-params = { path = "crates/mixdog-app-protocol-params" }
+mixdog-app-protocol-host = { path = "crates/mixdog-app-protocol-host" }
 mixdog-app-protocol = { path = "crates/mixdog-app-protocol" }
 mixdog-core-api = { path = "crates/mixdog-core-api" }
 mixdog-rt = { path = "crates/mixdog-rt" }
@@ -257,9 +270,12 @@ mixdog-core-agents = { path = "crates/mixdog-core-agents" }
 mixdog-core-session = { path = "crates/mixdog-core-session" }
 mixdog-acp = { path = "crates/mixdog-acp" }
 mixdog-core-prompt = { path = "crates/mixdog-core-prompt" }
+mixdog-core-host-media = { path = "crates/mixdog-core-host-media" }
 mixdog-core = { path = "crates/mixdog-core" }
 mixdog-app-server = { path = "crates/mixdog-app-server" }
 mixdog-app-server-transport = { path = "crates/mixdog-app-server-transport" }
+mixdog-daemon-lifecycle = { path = "crates/mixdog-daemon-lifecycle" }
+mixdog-daemon-domain-hosts = { path = "crates/mixdog-daemon-domain-hosts" }
 mixdog-app-server-daemon = { path = "crates/mixdog-app-server-daemon" }
 mixdog-app-server-client = { path = "crates/mixdog-app-server-client" }
 # Wired by CORE-WIRE-G1 (s2b-scaffold); not members yet: their module files land in later waves (see members above).

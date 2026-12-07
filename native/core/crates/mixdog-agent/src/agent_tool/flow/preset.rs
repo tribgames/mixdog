@@ -31,12 +31,12 @@ fn anthropic_family_model(family: &str) -> String {
     }
 }
 
-/// Shipped default presets matching `mixdog-core-config::workflow::presets::default_presets_for`.
-fn shipped_default_presets(legacy_switch_on: bool) -> Vec<Value> {
+/// Shipped default presets matching `mixdog-core-config::workflow::presets::default_presets`.
+fn shipped_default_presets() -> Vec<Value> {
     let haiku = anthropic_family_model("haiku");
     let sonnet = anthropic_family_model("sonnet");
     let opus = anthropic_family_model("opus");
-    let effort_auto = mixdog_ai::effort::EffortAuto::default_for_new(legacy_switch_on).as_bool();
+    let effort_auto = mixdog_ai::effort::EffortAuto::default_for_new().as_bool();
     vec![
         serde_json::json!({ "id": "haiku", "name": "HAIKU", "type": "agent", "provider": "anthropic-oauth", "model": haiku, "effortAuto": effort_auto, "tools": "full" }),
         serde_json::json!({ "id": "sonnet-mid", "name": "SONNET MID", "type": "agent", "provider": "anthropic-oauth", "model": sonnet, "effort": "medium", "effortAuto": effort_auto, "tools": "full" }),
@@ -63,7 +63,7 @@ fn effective_presets(config: &Obj) -> Vec<Value> {
                 .map(|p| {
                     let mut cloned = p.clone();
                     if let Some(obj) = cloned.as_object_mut() {
-                        mixdog_ai::effort::EffortAuto::convert_on_load(obj, legacy_switch_on);
+                        mixdog_ai::effort::EffortAuto::resolve(obj, legacy_switch_on).write_to(obj);
                     }
                     cloned
                 })
@@ -71,7 +71,7 @@ fn effective_presets(config: &Obj) -> Vec<Value> {
         })
         .unwrap_or_default();
     let present: Vec<String> = presets.iter().map(|p| preset_key(Some(p))).collect();
-    presets.extend(shipped_default_presets(legacy_switch_on).into_iter().filter(|shipped| !present.contains(&preset_key(Some(shipped)))));
+    presets.extend(shipped_default_presets().into_iter().filter(|shipped| !present.contains(&preset_key(Some(shipped)))));
     presets
 }
 
@@ -161,7 +161,7 @@ fn resolve_stored_candidate(config: &Obj, candidate: &Value) -> Option<(Value, O
             let legacy_switch_on = mixdog_ai::service::admin_route::config_default_auto_effort(config);
             let mut converted = candidate.clone();
             if let Some(obj) = converted.as_object_mut() {
-                mixdog_ai::effort::EffortAuto::convert_on_load(obj, legacy_switch_on);
+                mixdog_ai::effort::EffortAuto::resolve(obj, legacy_switch_on).write_to(obj);
             }
             (converted, None)
         });
@@ -276,23 +276,62 @@ pub fn resolve_agent_spawn_preset(config: &Obj, args: &Value, candidates: &[Valu
         let asked_auto = args.as_object().and_then(|o| mixdog_ai::effort::EffortAuto::from_request(o, legacy_switch_on));
         let asked_fast = arg("fast").map(|f| f == &Value::Bool(true));
         let defaults = arg("modelDefaults");
-        let default_effort = Some(clean(defaults.and_then(|d| d.get("effort")))).filter(|e| !e.is_empty());
+        let offered = defaults.and_then(|d| d.get("efforts")).and_then(Value::as_array);
+        let fallback_default = Some(clean(defaults.and_then(|d| d.get("effort")))).filter(|e| !e.is_empty());
+        let default_effort = if defaults.and_then(|d| d.get("effortFromFallback")) == Some(&Value::Bool(true)) {
+            let provider_effort = mixdog_ai::effort::configured_provider_effort(config, &provider);
+            if let Some(offered) = offered {
+                let levels: Vec<&str> = offered.iter().filter_map(Value::as_str).collect();
+                let meta = serde_json::json!({ "id": model, "reasoningLevels": levels });
+                mixdog_ai::effort::resolve_route_effort(&mixdog_ai::effort::EffortResolveInput {
+                    provider: &provider,
+                    model: &model,
+                    provider_effort: provider_effort.as_deref(),
+                    model_meta: Some(&meta),
+                    ..mixdog_ai::effort::EffortResolveInput::default()
+                })
+            } else if let Some(configured) = provider_effort {
+                mixdog_ai::effort::resolve_route_effort(&mixdog_ai::effort::EffortResolveInput {
+                    provider: &provider,
+                    model: &model,
+                    provider_effort: Some(&configured),
+                    ..mixdog_ai::effort::EffortResolveInput::default()
+                })
+            } else {
+                fallback_default
+            }
+        } else {
+            fallback_default
+        };
         if let Some(route) = &agent_route
             && route["provider"] == provider.as_str()
             && route["model"] == model.as_str()
         {
             // The asked effort, else the agent's own, held to what the model offers (when the catalog said).
             let own = asked_effort.or_else(|| Some(clean(route.get("effort"))).filter(|e| !e.is_empty()));
-            let offered = defaults.and_then(|d| d.get("efforts")).and_then(Value::as_array);
             let effort = match (&own, offered) {
-                (Some(effort), Some(offered)) if !offered.iter().any(|o| *o == effort.as_str()) => default_effort,
+                (Some(effort), Some(offered)) if !offered.iter().any(|o| *o == effort.as_str()) => {
+                    if offered.is_empty() {
+                        let meta = serde_json::json!({ "id": model, "reasoningLevels": [] });
+                        mixdog_ai::effort::resolve_route_effort(&mixdog_ai::effort::EffortResolveInput {
+                            provider: &provider,
+                            model: &model,
+                            route_effort: Some(effort.as_str()),
+                            model_meta: Some(&meta),
+                            ..mixdog_ai::effort::EffortResolveInput::default()
+                        })
+                        .or(default_effort)
+                    } else {
+                        default_effort
+                    }
+                }
                 _ => own,
             };
             return Ok(agent_preset(route, &[], effort, asked_fast, asked_auto, true));
         }
         let direct_auto = asked_auto
             .or_else(|| defaults.and_then(mixdog_ai::effort::EffortAuto::read_explicit_value))
-            .unwrap_or_else(|| mixdog_ai::effort::EffortAuto::default_for_new(legacy_switch_on));
+            .unwrap_or_else(mixdog_ai::effort::EffortAuto::default_for_new);
         return Ok(direct_model_preset(args, provider, model, asked_effort.or(default_effort), asked_fast, direct_auto, defaults));
     }
 
@@ -530,21 +569,21 @@ mod auto_effort_tests {
     use serde_json::json;
 
     #[test]
-    fn shipped_presets_follow_legacy_switch_and_direct_spawns_respect_explicit_choice() {
+    fn shipped_presets_and_direct_spawns_default_to_manual_and_respect_explicit_choice() {
         let on = json!({ "modules": { "autoEffort": { "enabled": true } } }).as_object().cloned().unwrap();
         let off = json!({ "modules": { "autoEffort": { "enabled": false } } }).as_object().cloned().unwrap();
         for name in ["haiku", "sonnet-mid", "sonnet-high", "opus-mid", "opus-high", "opus-xhigh"] {
             let resolved_on = resolve_agent_spawn_preset(&on, &json!({ "preset": name }), &[]).expect(name);
-            assert_eq!(resolved_on.preset["effortAuto"], json!(true), "{name} takes creation default true when switch is on");
+            assert_eq!(resolved_on.preset["effortAuto"], json!(false), "{name} defaults to manual even when switch is on");
             assert!(resolved_on.preset.get("autoEffort").is_none());
 
             let resolved_off = resolve_agent_spawn_preset(&off, &json!({ "preset": name }), &[]).expect(name);
-            assert_eq!(resolved_off.preset["effortAuto"], json!(false), "{name} takes creation default false when switch is off");
+            assert_eq!(resolved_off.preset["effortAuto"], json!(false), "{name} defaults to manual when switch is off");
             assert!(resolved_off.preset.get("autoEffort").is_none());
         }
 
         let direct_default_on = resolve_agent_spawn_preset(&on, &json!({ "provider": "openai", "model": "gpt-5" }), &[]).unwrap();
-        assert_eq!(direct_default_on.preset["effortAuto"], json!(true));
+        assert_eq!(direct_default_on.preset["effortAuto"], json!(false));
         let direct_default_off = resolve_agent_spawn_preset(&off, &json!({ "provider": "openai", "model": "gpt-5" }), &[]).unwrap();
         assert_eq!(direct_default_off.preset["effortAuto"], json!(false));
 

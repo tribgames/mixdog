@@ -4,6 +4,7 @@
 //! read-only session, and the Lead-only control tools of an agent worker).
 //! The lists are today's, exactly.
 
+use std::sync::Arc;
 use std::sync::LazyLock;
 
 use serde_json::Map;
@@ -11,9 +12,11 @@ use serde_json::Value;
 
 use crate::exec::scan::JsRegex;
 use crate::exec::scan::cs;
+use mixdog_core_api::domain::tool::Tool;
 use mixdog_core_api::domain::tool::ToolAnnotations;
 use mixdog_core_api::domain::tool::ToolError;
 use mixdog_core_api::domain::tool::ToolErrorCode;
+use mixdog_core_api::domain::tool::ToolSpec;
 
 /// Tools a read-only session may call by name, whatever their annotations.
 pub const READONLY_TOOL_NAMES: [&str; 10] = ["read", "list", "grep", "find", "glob", "code_graph", "web_search", "web_fetch", "recall", "Skill"];
@@ -25,6 +28,16 @@ pub const READONLY_FS_TOOL_NAMES: [&str; 6] = ["code_graph", "find", "glob", "li
 /// not the `agentHidden` annotation (which marks more tools and leaves
 /// `agent` visible); the refusal is exactly these four.
 pub const AGENT_DENIED_TOOLS: [&str; 4] = ["agent", "ask_user", "handoff_user", "session"];
+
+/// The exclusion group the tools that write files share (`edit`, `apply_patch` and the unlisted `write`): what marks a
+/// tool as one that writes files.
+pub const FILE_WRITE_GROUP: &str = "fs-write";
+
+/// The own names of the tools of `pool` that write files (those of the [`FILE_WRITE_GROUP`]). A call by one of their
+/// aliases is judged by the name of the tool it resolves to ([`SessionSurface::refusal_for_tool`]).
+pub fn file_write_tool_names(pool: &[Arc<dyn Tool>]) -> Vec<String> {
+    pool.iter().filter(|tool| tool.spec().exclusive_with.iter().any(|group| group.0 == FILE_WRITE_GROUP)).map(|tool| tool.spec().name.clone()).collect()
+}
 
 /// Skill-list plumbing that runs in any read-only session.
 const INACTIVE_INFRA: [&str; 2] = ["skills_list", "skill_view"];
@@ -170,6 +183,13 @@ impl SessionSurface {
     /// [`Self::refusal`] for a call with its arguments (the compacted-patch
     /// check reads them). The order is Node's `preDispatchDenyForSession`.
     pub fn refusal_for_call(&self, name: &str, schema_name: Option<&str>, args: &Value) -> Option<ToolError> {
+        self.refusal_for_tool(name, schema_name, args, None)
+    }
+
+    /// [`Self::refusal_for_call`] for a call that runs `tool`: the session's denied tools are judged on the tool's own name
+    /// as well as the name it was called by, so a denied tool called by one of its aliases is denied too. Its aliases are not
+    /// judged themselves: one can be another tool's name (`terminal` of the `run` adapter), which a denial means.
+    pub fn refusal_for_tool(&self, name: &str, schema_name: Option<&str>, args: &Value, tool: Option<&ToolSpec>) -> Option<ToolError> {
         let schema = schema_name.unwrap_or(name);
         if self.bridge && name == BRIDGE_CALL_TOOL {
             return Some(refused(
@@ -193,11 +213,21 @@ impl SessionSurface {
                 ),
             ));
         }
-        if listed(&self.disallowed, schema) {
-            return Some(if listed(&self.feature_denied, schema) {
+        if let Some(denied) = std::iter::once(schema).chain(tool.map(|spec| spec.name.as_str())).find(|candidate| listed(&self.disallowed, candidate)) {
+            // No setting switches a file-writing tool off: a session without one runs as an agent whose definition
+            // allows no file edits.
+            let writes_files = tool.is_some_and(|spec| spec.name == denied && spec.exclusive_with.iter().any(|group| group.0 == FILE_WRITE_GROUP));
+            return Some(if writes_files {
+                refused(
+                    "agent-no-file-edits",
+                    format!(
+                        "Error: tool \"{denied}\" is not available to this agent: its definition allows no file edits. Do not write the files another way; report what should change."
+                    ),
+                )
+            } else if listed(&self.feature_denied, denied) {
                 refused(
                     "disabled-in-settings",
-                    format!("Error: tool \"{schema}\" is disabled in settings by the user. Do not retry unless the user turns it back on."),
+                    format!("Error: tool \"{denied}\" is disabled in settings by the user. Do not retry unless the user turns it back on."),
                 )
             } else {
                 refused("not-in-session", format!("Error: tool \"{name}\" is not available in this session."))

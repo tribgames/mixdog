@@ -1,9 +1,12 @@
 use std::sync::Arc;
 
 use mixdog_core_api::domain::process::ProcessManager;
+use mixdog_core_api::work_provenance::StopOutcome;
+use mixdog_core_api::work_provenance::WorkState;
 use mixdog_protocol::JsonValue;
 use mixdog_protocol::ThreadId;
 use mixdog_rt::TaskClass;
+use mixdog_spawn::tasks::TaskIncarnation;
 use mixdog_spawn::tasks::TaskRegistry;
 use mixdog_spawn::tasks::TaskRow;
 use mixdog_spawn::tasks::TaskStatus;
@@ -11,6 +14,7 @@ use serde_json::json;
 use tokio_util::sync::CancellationToken;
 
 use super::jobs::ExecRuntime;
+use super::jobs::JobOutputChunk;
 use super::task::CancelOutcome;
 use super::task::cancel_job;
 use super::task::send_kill;
@@ -37,15 +41,157 @@ impl ShellControl {
         &self.runtime.config.tasks
     }
 
+    pub fn runtime(&self) -> &Arc<ExecRuntime> {
+        &self.runtime
+    }
+
+    /// Scoped stop of one shell task (`task_id`) for turn-scoped undo: cancels queued or running
+    /// execution, awaits real exit and confirmed process-tree/survivor termination, and returns
+    /// an honest outcome (never treating absence from the live registry as proof of exit).
+    pub async fn stop_task_scoped(&self, task_id: &str, owner: &ThreadId, record_is_prior_runtime: bool) -> StopOutcome {
+        let id = mixdog_js::js_trim(task_id);
+        if id.is_empty() {
+            return StopOutcome::Unconfirmed { reason: "empty shell task_id".to_owned() };
+        }
+        if let Some(job) = self.runtime.get_by_id(id) {
+            if job.survivors {
+                match cancel_job(&self.runtime, &*self.processes, &job).await {
+                    CancelOutcome::Cancelled => {
+                        if let Some(watch) = &self.runtime.config.survivors
+                            && watch.survivors(&job.handle).is_some()
+                        {
+                            return StopOutcome::Unconfirmed { reason: format!("shell survivors for {id} still alive after cancel") };
+                        }
+                        if let Some(prov) = self.runtime.provenance() {
+                            prov.mark_settled(id, WorkState::Cancelled, self.runtime.now_ms()).await;
+                        }
+                        return StopOutcome::ConfirmedStopped;
+                    }
+                    CancelOutcome::Pending | CancelOutcome::Unconfirmed => {
+                        return StopOutcome::Unconfirmed { reason: format!("shell survivors for {id} could not be confirmed terminated") };
+                    }
+                    CancelOutcome::NotFound => {
+                        let still_live = self.runtime.config.survivors.as_ref().is_some_and(|w| w.survivors(&job.handle).is_some());
+                        if !job.is_running() && !job.termination_pending() && !still_live {
+                            if let Some(prov) = self.runtime.provenance() {
+                                prov.mark_settled(id, WorkState::Cancelled, self.runtime.now_ms()).await;
+                            }
+                            return StopOutcome::ConfirmedStopped;
+                        }
+                        return StopOutcome::Unconfirmed { reason: format!("shell survivors for {id} not confirmed stopped") };
+                    }
+                }
+            }
+            if job.is_running() {
+                match cancel_job(&self.runtime, &*self.processes, &job).await {
+                    CancelOutcome::Cancelled => {}
+                    CancelOutcome::Unconfirmed | CancelOutcome::Pending => {
+                        return StopOutcome::Unconfirmed { reason: format!("shell task {id} exit could not be confirmed") };
+                    }
+                    CancelOutcome::NotFound => {
+                        return StopOutcome::Unconfirmed { reason: format!("shell task {id} disappeared before exit confirmation") };
+                    }
+                }
+            }
+            // Even after the shell root exits, confirm no tracked or untracked surviving
+            // descendants remain in its process tree.
+            if let Some(replacement) = self.runtime.get_by_id(id)
+                && replacement.survivors
+            {
+                return Box::pin(self.stop_task_scoped(id, owner, false)).await;
+            }
+            if let Some(watch) = &self.runtime.config.survivors
+                && watch.survivors(&job.handle).is_some()
+            {
+                let killed = watch.kill(&job.handle).await;
+                if !killed || watch.survivors(&job.handle).is_some() {
+                    return StopOutcome::Unconfirmed { reason: format!("surviving descendants of shell task {id} remain alive") };
+                }
+            }
+            if let Some(prov) = self.runtime.provenance() {
+                prov.mark_settled(id, WorkState::Cancelled, self.runtime.now_ms()).await;
+            }
+            return StopOutcome::ConfirmedStopped;
+        }
+        // An active unconfirmed termination hold is never confirmed stopped.
+        if self.hold(id).is_some() {
+            return StopOutcome::Unconfirmed { reason: format!("shell task {id} has an active unconfirmed termination hold") };
+        }
+        // Not in live registry: check durable .owner.json record before classifying honestly.
+        if let Some(Some(_terminal)) = self.runtime.kept_status(owner, id, &CancellationToken::new()).await {
+            if let Some(prov) = self.runtime.provenance() {
+                prov.mark_settled(id, WorkState::Completed, self.runtime.now_ms()).await;
+            }
+            return StopOutcome::ConfirmedStopped;
+        }
+        if record_is_prior_runtime {
+            StopOutcome::UnavailableAfterRestart { reason: format!("shell task {id} was started before restart and has no confirmed terminal exit") }
+        } else {
+            StopOutcome::Unconfirmed { reason: format!("shell task {id} is absent from live registry with no confirmed terminal exit") }
+        }
+    }
+
+    /// Live running or termination-held background shell task ids owned by `owner`.
+    pub fn live_job_ids_for_owner(&self, owner: &ThreadId) -> Vec<String> {
+        let state = self.tasks().thread_state(owner.as_str());
+        state.jobs.into_iter().map(|row| row.task_id).collect()
+    }
+
+    /// Whether a shell job's completion notice was sent or its result was acknowledged.
+    pub fn is_delivered(&self, task_id: &str) -> bool {
+        self.runtime.is_delivered(task_id)
+    }
+
+    /// Whether no completion notice is pending for a shell job and none will ever be sent.
+    pub fn is_undeliverable(&self, task_id: &str) -> bool {
+        self.runtime.is_undeliverable(task_id)
+    }
+
+    /// Marks a shell job's completion notice as delivered once the owner's conversation took it,
+    /// acting only on `incarnation`. Returns `false` when a different incarnation now owns `task_id`.
+    pub fn mark_notice_sent(&self, task_id: &str, incarnation: TaskIncarnation) -> bool {
+        self.runtime.mark_notice_sent(task_id, incarnation)
+    }
+
+    /// Marks a shell job as undeliverable once its completion notice was refused with no retry,
+    /// acting only on `incarnation`.
+    pub fn mark_undeliverable(&self, task_id: &str, incarnation: TaskIncarnation) {
+        self.runtime.mark_undeliverable(task_id, incarnation);
+    }
+
+    /// Wakes whenever any shell job transitions to delivered.
+    pub fn delivered_updates(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.runtime.delivered_updates()
+    }
+
     /// The task row of a shell that is held with its termination unconfirmed (the termination
     /// holds `forceReleaseTerminationHold` looks up).
     pub fn hold(&self, task_id: &str) -> Option<TaskRow> {
         self.tasks().get(task_id).filter(|row| row.surface == "shell" && row.termination_unconfirmed)
     }
 
-    /// `hold.release()`: the job and its row go; its processes stay as they are.
-    pub fn release(&self, task_id: &str) {
-        self.runtime.release(task_id);
+    /// The task row and incarnation of a currently held shell, for authorization followed by
+    /// [`Self::release_tracked`].
+    pub fn hold_tracked(&self, task_id: &str) -> Option<(TaskRow, TaskIncarnation)> {
+        self.tasks().held_task(task_id)
+    }
+
+    /// Lets go of a previously authorized held shell only if its row still has `incarnation` and
+    /// is still held with unconfirmed termination. Returns `true` when that hold was released.
+    pub fn release_tracked(&self, task_id: &str, incarnation: TaskIncarnation) -> bool {
+        if !self.tasks().release_held_tracked(task_id, incarnation) {
+            return false;
+        }
+        self.runtime.remove_incarnation(task_id, incarnation);
+        true
+    }
+
+    /// `hold.release()`: the held job and its row go; its processes stay as they are.
+    /// Acts only on the currently held incarnation so a stale release cannot drop a same-id
+    /// non-held successor.
+    pub fn release(&self, task_id: &str) -> bool {
+        let Some((_, incarnation)) = self.hold_tracked(task_id) else { return false };
+        self.release_tracked(task_id, incarnation)
     }
 
     /// `sessionShellTasks`: the running background shells `owner` has, including a task whose
@@ -70,6 +216,17 @@ impl ShellControl {
     /// `listStoppableShellJobs`.
     pub fn list_stoppable(&self, owner: &ThreadId) -> Vec<StoppableJob> {
         self.owned_background(owner).into_iter().map(|row| StoppableJob { task_id: row.task_id, command: row.command }).collect()
+    }
+
+    /// Reads visible combined output of `owner`'s background shell job from `offset`, optionally
+    /// long-polling up to `wait_ms` while the job runs and has no new bytes yet.
+    pub async fn read_output(&self, owner: &ThreadId, task_id: &str, offset: u64, wait_ms: u32, cancel: &CancellationToken) -> JobOutputChunk {
+        self.runtime.output(owner, task_id, offset, wait_ms, cancel).await
+    }
+
+    /// Reads output of a live held job by id after workspace sight has been verified.
+    pub async fn read_held_output(&self, task_id: &str, offset: u64, wait_ms: u32, cancel: &CancellationToken) -> JobOutputChunk {
+        self.runtime.output_by_id(task_id, offset, wait_ms, cancel).await
     }
 
     /// `stopBackgroundShellJob`: `{stopped: true}` only when the job was actually cancelled. A job

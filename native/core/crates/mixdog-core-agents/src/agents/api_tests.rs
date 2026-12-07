@@ -258,6 +258,18 @@ async fn a_phone_cannot_create_a_standing_allow_over_remote_access() {
 }
 
 #[tokio::test]
+async fn browser_site_permission_cannot_be_blocked_but_can_be_allowed_and_reset_to_ask() {
+    let (_dir, service) = service().await;
+    let site = "browser_site:https://shop.example";
+    let refused = call(&service, "agent/setAgentPermission", json!({ "agentId": "ada", "action": site, "mode": "block" }), false).await.unwrap_err();
+    assert_eq!(message(refused), format!("{site} cannot be blocked"));
+    let allowed = call(&service, "agent/setAgentPermission", json!({ "agentId": "ada", "action": site, "mode": "allow" }), false).await.unwrap();
+    assert!(allowed.as_array().unwrap().iter().any(|row| row["action"] == site && row["mode"] == "allow"), "{allowed}");
+    let reset = call(&service, "agent/setAgentPermission", json!({ "agentId": "ada", "action": site, "mode": "ask" }), false).await.unwrap();
+    assert!(!reset.as_array().unwrap().iter().any(|row| row["action"] == site), "{reset}");
+}
+
+#[tokio::test]
 async fn a_phone_call_is_no_widen_whatever_options_it_sends_and_the_desktops_is_not() {
     let (_dir, service) = service().await;
     let widen = json!({ "agentId": "ada", "connectorId": "gmail", "toolName": "send", "permission": "auto", "options": { "noWiden": false } });

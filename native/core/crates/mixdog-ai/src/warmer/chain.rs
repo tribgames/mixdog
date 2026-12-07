@@ -38,6 +38,10 @@ pub trait WarmRequest: Send + Sync {
     fn sent_at(&self) -> f64;
     /// `opts.requestKind`.
     fn request_kind(&self) -> Option<&str>;
+    /// `opts.promptCacheScope`: `"shared"` marks an ephemeral one-shot/shared-prefix run.
+    fn prompt_cache_scope(&self) -> Option<&str> {
+        None
+    }
     fn cache_strategy(&self) -> Option<CacheStrategy>;
     /// `Number(opts.thinkingBudgetTokens)`, 0 when none.
     fn thinking_budget_tokens(&self) -> f64;
@@ -90,6 +94,9 @@ pub fn ineligibility(request: &dyn WarmRequest) -> Option<&'static str> {
     }
     if request.session_id().is_empty() {
         return Some("no session");
+    }
+    if request.prompt_cache_scope() == Some("shared") {
+        return Some("shared prompt cache scope");
     }
     if request.thinking_budget_tokens() > 0.0 {
         return Some("thinking budget derives from max_tokens");
@@ -397,6 +404,9 @@ impl Warmer {
     /// system-caused, sent by the main loop itself.
     fn real_activity(&self, session_id: &str, request: Option<&dyn WarmRequest>) -> bool {
         if self.state().turns.get(session_id).is_some_and(|t| t.kind == TurnKind::System) {
+            return false;
+        }
+        if request.and_then(|r| r.prompt_cache_scope()) == Some("shared") {
             return false;
         }
         request.and_then(|r| r.request_kind()).is_none_or(|kind| kind.is_empty() || kind == "turn")

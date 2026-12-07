@@ -435,27 +435,43 @@ impl super::ports::ReviewWorktrees for GatedWorktrees {
     fn canonical_path(&self, path: &str) -> String {
         self.inner.canonical_path(path)
     }
+    async fn review_signal_settled(&self) {
+        self.inner.review_signal_settled().await
+    }
+    async fn diff_trees_raw(&self, worktree: &str, baseline_tree: &str, current_tree: &str) -> Option<Vec<super::ports::ShadowDiffEntry>> {
+        self.inner.diff_trees_raw(worktree, baseline_tree, current_tree).await
+    }
+    async fn read_shadow_blob_filtered(&self, worktree: &str, tree: &str, rel_path: &str, max_bytes: u64) -> Option<Vec<u8>> {
+        self.inner.read_shadow_blob_filtered(worktree, tree, rel_path, max_bytes).await
+    }
+    async fn read_shadow_blob_raw(&self, worktree: &str, tree: &str, rel_path: &str, max_bytes: u64) -> Option<Vec<u8>> {
+        self.inner.read_shadow_blob_raw(worktree, tree, rel_path, max_bytes).await
+    }
+    async fn dirty_and_untracked_paths(&self, worktree: &str) -> Option<super::ports::StartDirtyScan> {
+        self.inner.dirty_and_untracked_paths(worktree).await
+    }
+    async fn check_paths_ignored_in_tree(
+        &self,
+        worktree: &str,
+        tree: &str,
+        tmp_base: &std::path::Path,
+        paths: &[String],
+        max_file_bytes: u64,
+        max_out_bytes: u64,
+    ) -> Option<std::collections::HashSet<String>> {
+        self.inner.check_paths_ignored_in_tree(worktree, tree, tmp_base, paths, max_file_bytes, max_out_bytes).await
+    }
+    async fn raw_eol_changed_tracked_paths(&self, worktree: &str) -> Vec<String> {
+        self.inner.raw_eol_changed_tracked_paths(worktree).await
+    }
 }
 
 fn gated_git_rig(gate_call: usize) -> (Rig, std::sync::Arc<GatedWorktrees>, std::sync::Arc<mixdog_scm::worktree::review_bases::CapturedBases>) {
     let dir = tempfile::tempdir().unwrap();
     let base = PathBuf::from(plain(&dir.path().canonicalize().unwrap()));
     let (ws, data) = (base.join("ws"), base.join("data"));
-    std::fs::create_dir_all(&ws).unwrap();
+    super::tests::copy_tree(&super::tests::seeded_git_repo_template("seeded-a-one", false, &[("a.txt", b"one\n")]).join("repo"), &ws);
     std::fs::create_dir_all(&data).unwrap();
-    let git = |args: &[&str]| {
-        let out = std::process::Command::new("git")
-            .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "maintenance.auto=false"])
-            .args(args)
-            .current_dir(&ws)
-            .output()
-            .unwrap();
-        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
-    };
-    git(&["init", "-q"]);
-    std::fs::write(ws.join("a.txt"), "one\n").unwrap();
-    git(&["add", "."]);
-    git(&["commit", "-q", "-m", "init"]);
 
     let tokens = mixdog_rt::testing::tokens();
     let processes = std::sync::Arc::new(mixdog_spawn::LocalProcessManager::new(tokens.spawn_io, mixdog_spawn::ProcessConfig::default()));
@@ -883,4 +899,139 @@ async fn worker_edit_in_another_folder_records_absolute_path_and_keeps_in_root_f
         !session_paths.contains(&"docs/preview.html"),
         "session review must not resolve legacy relative outside entry against lead root: {session_paths:?}"
     );
+}
+
+/// Files modified or created only through shell commands (never through file-tool `record_call` /
+/// `record_tool_changes`) are frozen from the turn's refreshed shadow snapshot into the sealed
+/// change record so `getTurnChanges` and turn-end summaries carry them and survive restarts.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn shell_only_worktree_changes_are_frozen_into_turn_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = PathBuf::from(plain(&dir.path().canonicalize().unwrap()));
+    let (ws, data) = (base.join("ws"), base.join("data"));
+    super::tests::copy_tree(&super::tests::seeded_git_repo_template("seeded-a-one-two", false, &[("a.txt", b"one\ntwo\n")]).join("repo"), &ws);
+    std::fs::create_dir_all(&data).unwrap();
+
+    let mut rig = Rig { _dir: dir, ws: ws.clone(), data: data.clone(), ws_text: plain(&ws), review: review_at(&data) };
+    rig.begin("cp-shell").await;
+    // Simulate shell-only writes directly on disk without calling `record_call` / `record_tool_changes`.
+    rig.write("a.txt", "one\ntwo\nthree\n");
+    rig.write("gen.txt", "generated\n");
+    rig.review.note_change(Some(&[rig.ws_text.clone()]));
+    rig.seal(1, "cp-shell").await;
+
+    let listed = rig.changes("cp-shell").await;
+    assert_eq!(listed["status"], "ready", "{listed:?}");
+    assert_eq!(files(&listed), [("a.txt".to_owned(), "M".to_owned(), json!([1, 0])), ("gen.txt".to_owned(), "A".to_owned(), json!([1, 0]))]);
+    assert_eq!(listed["canUndo"], json!(true), "shell-only changes are now undoable via snapshot-diff recovery: {listed:?}");
+    assert!(listed["notCoveredScopes"].is_array(), "{listed:?}");
+    for entry in listed["files"].as_array().unwrap() {
+        assert_eq!(entry["revertable"], json!(true), "{entry:?}");
+        assert_eq!(entry["outsideTools"], json!(true), "{entry:?}");
+    }
+
+    let with_patch = rig.review.turn_changes("s1", ChangesRead { checkpoint_id: "cp-shell".into(), patch: true, file: None }).await.unwrap();
+    let patch = with_patch["patch"].as_str().unwrap_or("");
+    assert!(patch.contains("+three") && patch.contains("+generated"), "viewPatch preserved: {patch}");
+
+    rig.restart().await;
+    let reloaded = rig.changes("cp-shell").await;
+    assert_eq!(reloaded["status"], "ready", "{reloaded:?}");
+    assert_eq!(files(&reloaded), files(&listed));
+
+    // Whole-turn Undo restores a.txt and removes shell-created gen.txt even after restart.
+    let rev = reloaded["revision"].as_f64().unwrap();
+    let undone = rig.review.revert_turn_changes("s1", "cp-shell", None, rev).await.unwrap();
+    assert_eq!(std::fs::read_to_string(rig.ws.join("a.txt")).unwrap(), "one\ntwo\n");
+    assert!(!rig.ws.join("gen.txt").exists(), "shell-created file must be removed by undo");
+    assert_eq!(undone["canUndo"], json!(false), "{undone:?}");
+    assert_eq!(undone["canReapply"], json!(true), "{undone:?}");
+    assert_eq!(undone["undoResult"]["status"], json!("complete"), "{undone:?}");
+}
+
+/// A turn with both a replayable tool edit and a shell-generated file lists both and undoes/reapplies
+/// both: the tool edit via replay patch and the shell file via snapshot-diff recovery.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn tool_edit_plus_shell_file_undoes_and_reapplies_both() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = PathBuf::from(plain(&dir.path().canonicalize().unwrap()));
+    let (ws, data) = (base.join("ws"), base.join("data"));
+    super::tests::copy_tree(&super::tests::seeded_git_repo_template("seeded-a-one", false, &[("a.txt", b"one\n")]).join("repo"), &ws);
+    std::fs::create_dir_all(&data).unwrap();
+
+    let rig = Rig { _dir: dir, ws: ws.clone(), data: data.clone(), ws_text: plain(&ws), review: review_at(&data) };
+    rig.begin("cp-mix").await;
+    // Replayable file-tool edit on a.txt.
+    let call = CallChange {
+        path: plain(&rig.ws.join("a.txt")),
+        new_path: None,
+        before: ReviewContent::bytes(b"one\n".to_vec()),
+        after: ReviewContent::bytes(b"one\ntwo\n".to_vec()),
+    };
+    rig.write("a.txt", "one\ntwo\n");
+    rig.review.record_call("call-1", "s1", &rig.ws_text, vec![call]).await;
+    // Shell-generated file directly on disk (never recorded by file tools).
+    rig.write("gen.txt", "from shell\n");
+    rig.review.note_change(Some(&[rig.ws_text.clone()]));
+    rig.seal(1, "cp-mix").await;
+
+    let listed = rig.changes("cp-mix").await;
+    assert_eq!(listed["status"], "ready", "{listed:?}");
+    assert_eq!(listed["canUndo"], json!(true), "{listed:?}");
+    assert_eq!(listed["canReapply"], json!(false), "{listed:?}");
+    assert_eq!(files(&listed), [("a.txt".to_owned(), "M".to_owned(), json!([1, 0])), ("gen.txt".to_owned(), "A".to_owned(), json!([1, 0]))]);
+    let list_files = listed["files"].as_array().unwrap();
+    assert_eq!(list_files[0]["revertable"], json!(true), "{list_files:?}");
+    assert!(list_files[0].get("outsideTools").is_none(), "{list_files:?}");
+    assert_eq!(list_files[1]["revertable"], json!(true), "{list_files:?}");
+    assert_eq!(list_files[1]["outsideTools"], json!(true), "{list_files:?}");
+
+    // Single-file patch lookup works for the shell-generated file too.
+    let gen_patch = rig.review.turn_changes("s1", ChangesRead { checkpoint_id: "cp-mix".into(), patch: true, file: Some("gen.txt".into()) }).await.unwrap();
+    assert!(gen_patch["patch"].as_str().unwrap_or("").contains("+from shell"), "{gen_patch:?}");
+
+    // Whole-turn Undo reverts BOTH the tool edit and the shell-created file.
+    let rev = listed["revision"].as_f64().unwrap();
+    let undone = rig.review.revert_turn_changes("s1", "cp-mix", None, rev).await.unwrap();
+    assert_eq!(std::fs::read_to_string(rig.ws.join("a.txt")).unwrap(), "one\n");
+    assert!(!rig.ws.join("gen.txt").exists(), "shell-created file must be removed on whole-turn undo");
+    assert_eq!(undone["canUndo"], json!(false), "{undone:?}");
+    assert_eq!(undone["canReapply"], json!(true), "{undone:?}");
+    assert_eq!(undone["undoResult"]["status"], json!("complete"), "{undone:?}");
+    assert_eq!(states(&undone), vec![("a.txt".to_owned(), "reverted".to_owned()), ("gen.txt".to_owned(), "reverted".to_owned())]);
+
+    // Whole-turn Reapply puts BOTH the tool edit and the shell-created file back exactly.
+    let rev2 = undone["revision"].as_f64().unwrap();
+    let reapplied = rig.review.reapply_turn_changes("s1", "cp-mix", None, rev2).await.unwrap();
+    assert_eq!(std::fs::read_to_string(rig.ws.join("a.txt")).unwrap(), "one\ntwo\n");
+    assert_eq!(std::fs::read_to_string(rig.ws.join("gen.txt")).unwrap(), "from shell\n");
+    assert_eq!(reapplied["canUndo"], json!(true), "{reapplied:?}");
+    assert_eq!(reapplied["canReapply"], json!(false), "{reapplied:?}");
+    assert_eq!(reapplied["undoResult"]["status"], json!("complete"), "{reapplied:?}");
+    assert_eq!(states(&reapplied), vec![("a.txt".to_owned(), "applied".to_owned()), ("gen.txt".to_owned(), "applied".to_owned())]);
+}
+
+/// Regression (Item 3): when two live sessions share one worktree, both trackers are contended and
+/// neither freeze claims snapshot-only files, matching pre-change contention behavior.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn contended_worktree_omits_snapshot_only_files_from_turn_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = PathBuf::from(plain(&dir.path().canonicalize().unwrap()));
+    let (ws, data) = (base.join("ws"), base.join("data"));
+    super::tests::copy_tree(&super::tests::seeded_git_repo_template("seeded-a-one", false, &[("a.txt", b"one\n")]).join("repo"), &ws);
+    std::fs::create_dir_all(&data).unwrap();
+
+    let rig = Rig { _dir: dir, ws: ws.clone(), data: data.clone(), ws_text: plain(&ws), review: review_at(&data) };
+    let t1 = rig.review.begin_turn(&rig.ws_text, "s1", TurnOpen { checkpoint_id: "cp1".into() }).await.unwrap();
+    let t2 = rig.review.begin_turn(&rig.ws_text, "s2", TurnOpen { checkpoint_id: "cp2".into() }).await.unwrap();
+    rig.write("shared.txt", "from outside\n");
+    rig.review.note_change(Some(&[rig.ws_text.clone()]));
+    rig.edit("s1", "tool.txt", Some("s1 tool\n")).await;
+    rig.review.complete_turn("s1", Some(&t1)).await;
+    rig.review.complete_turn("s2", Some(&t2)).await;
+
+    let c1 = rig.review.turn_changes("s1", ChangesRead { checkpoint_id: "cp1".into(), patch: false, file: None }).await.unwrap();
+    assert_eq!(files(&c1), [("tool.txt".to_owned(), "A".to_owned(), json!([1, 0]))]);
+    let c2 = rig.review.turn_changes("s2", ChangesRead { checkpoint_id: "cp2".into(), patch: false, file: None }).await.unwrap();
+    assert_eq!(c2["status"], json!("none"), "{c2:?}");
 }

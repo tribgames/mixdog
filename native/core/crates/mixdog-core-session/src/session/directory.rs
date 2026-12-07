@@ -193,12 +193,19 @@ const RESUMED_TOOLS_GUARD_KEYS: &[&str] = &[
     "mcpServerInstructions",
 ];
 
-struct ResumedToolsGuard(Arc<super::handle::ResumedToolsGate>);
+struct ResumedToolsGuard(Arc<super::handle::ResumedToolsGate>, u64);
 
 impl Drop for ResumedToolsGuard {
     fn drop(&mut self) {
-        self.0.finish();
+        self.0.finish_task(self.1);
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ResumedToolsMode {
+    None,
+    PendingOpen,
+    Armed,
 }
 
 /// Initial positioned tail built from the records already read during cold open.
@@ -585,6 +592,10 @@ pub(crate) struct DirInner {
     listed_reads: Mutex<HashMap<ListedKey, ListedRead>>,
     /// Creates in flight (`getSessionCreatePromise()`): the idle probes of the background warm-ups read it.
     creating: std::sync::atomic::AtomicUsize,
+    /// Durable launch provenance store for wake suppression and actor integration.
+    provenance: Mutex<Option<Arc<dyn mixdog_core_api::work_provenance::WorkProvenance>>>,
+    /// Turn-scoped undo work controller wired by the composition root.
+    undo_work: Mutex<Option<Arc<super::undo_work::UndoWorkController>>>,
     /// Creates begun, ever: an archive preparation that read its tree at one count and finds another at its commit knows a
     /// sub-agent session may have joined the tree.
     created: std::sync::atomic::AtomicU64,
@@ -678,6 +689,25 @@ impl SessionDirectory {
         Self { inner }
     }
 }
+
+struct SessionHeadRelease(SessionDirectory);
+
+#[async_trait]
+impl mixdog_workspace::release::FolderRelease for SessionHeadRelease {
+    fn name(&self) -> &str {
+        "session head watches"
+    }
+
+    async fn release_under(&self, root: &std::path::Path) -> Result<(), String> {
+        self.0.release_head_under(root).await
+    }
+
+    async fn restore_under(&self, root: &std::path::Path) {
+        for handle in self.0.loaded_handles() {
+            let _ = handle.inbox.send(Inbox::RestoreHeadUnder(root.to_path_buf())).await;
+        }
+    }
+}
 /// `CLOSE_ALL_DEADLINE_MS` (`teardown.mjs`).
 const CLOSE_ALL_DEADLINE: std::time::Duration = std::time::Duration::from_millis(5000);
 
@@ -708,22 +738,45 @@ where
 impl mixdog_tools::exec::TaskNotifier for SessionDirectory {
     /// `notifySessionCompletion`: the live session shows the completion's card as it arrives
     /// (its listeners), then it is queued for the model.
-    async fn finished(&self, owner: &ThreadId, surface: &str, task_id: &str, status: &str, notification: String) {
-        self.finished_at_hop(owner, surface, task_id, status, notification, 0).await;
+    async fn finished(&self, owner: &ThreadId, surface: &str, task_id: &str, status: &str, notification: String) -> bool {
+        self.finished_at_hop(owner, surface, task_id, status, notification, 0).await
     }
 
     /// The same, for a job the turn at bot-chain `hop` started: the card's meta and the queued entry carry the hop, and the
     /// completion returns at it (`toolCompletionMeta`, `ctx.hop`).
-    async fn finished_at_hop(&self, owner: &ThreadId, surface: &str, task_id: &str, status: &str, notification: String, hop: u32) {
+    async fn finished_at_hop(&self, owner: &ThreadId, surface: &str, task_id: &str, status: &str, notification: String, hop: u32) -> bool {
+        if !task_id.is_empty()
+            && let Some(prov) = self.provenance()
+            && prov.is_completion_suppressed(owner.as_str(), Some(task_id), None)
+        {
+            return false;
+        }
         let mut meta = json!({ "execution_surface": surface, "execution_id": task_id, "status": status });
         if hop > 0 {
             meta["hop"] = json!(hop);
         }
         self.show_completion(owner, notification.clone(), meta).await;
-        self.queue_notice(owner, surface, task_id, status, notification, None, None, hop).await;
+        self.queue_notice(owner, surface, task_id, status, notification, None, None, hop).await
     }
 }
 impl SessionDirectory {
+    /// Attaches the durable launch provenance store used to suppress discarded completion wakes.
+    pub fn set_provenance(&self, provenance: Arc<dyn mixdog_core_api::work_provenance::WorkProvenance>) {
+        *lock(&self.inner.provenance) = Some(provenance);
+    }
+
+    pub fn provenance(&self) -> Option<Arc<dyn mixdog_core_api::work_provenance::WorkProvenance>> {
+        lock(&self.inner.provenance).clone()
+    }
+
+    /// Attaches the turn-scoped undo work controller used by `thread/undo/preview` and `thread/undo`.
+    pub fn set_undo_work(&self, controller: Arc<super::undo_work::UndoWorkController>) {
+        *lock(&self.inner.undo_work) = Some(controller);
+    }
+
+    pub fn undo_work(&self) -> Option<Arc<super::undo_work::UndoWorkController>> {
+        lock(&self.inner.undo_work).clone()
+    }
     /// `enqueueCompletion`: the completion joins the owner's queue; a thread not loaded is
     /// opened for it (and, not live, is never woken by it).
     pub(crate) async fn queue_completion(&self, owner: &ThreadId, surface: &str, task_id: &str, status: &str, text: String) {
@@ -765,6 +818,15 @@ impl SessionDirectory {
         durable: Option<tokio::sync::oneshot::Sender<Result<(), super::run::RunError>>>,
         hop: u32,
     ) -> bool {
+        if !task_id.is_empty()
+            && let Some(prov) = self.provenance()
+            && prov.is_completion_suppressed(owner.as_str(), Some(task_id), None)
+        {
+            if let Some(tx) = durable {
+                let _ = tx.send(Ok(()));
+            }
+            return false;
+        }
         let msg = |live, durable| Inbox::TaskNotification {
             surface: surface.to_owned(),
             task_id: task_id.to_owned(),
@@ -836,15 +898,18 @@ impl DirInner {
     }
 
     /// A close of the thread of `cell` failed on a write (`SessionActor::close_undone`): while its slot is still this
-    /// thread's, the thread is open again, under the shard lock, and the session stays loaded. False when the directory
-    /// let it go (shutdown, a failed create).
-    pub(crate) fn reopen(&self, id: &ThreadId, cell: &Arc<ControlCell>) -> bool {
+    /// thread's, the thread is open again, under the shard lock, and the session stays loaded. `None` when the directory
+    /// let it go (shutdown, a failed create). Returns `Some(Some(gate))` when an uncompleted resumed-tools gate was re-armed.
+    pub(crate) fn reopen(&self, id: &ThreadId, cell: &Arc<ControlCell>) -> Option<Option<Arc<super::handle::ResumedToolsGate>>> {
         let shard = lock(self.shard(id));
-        let ours = matches!(shard.get(id), Some(Slot_::Loaded(h)) if Arc::ptr_eq(&h.cell, cell));
-        if ours {
-            cell.reopen();
+        match shard.get(id) {
+            Some(Slot_::Loaded(h)) if Arc::ptr_eq(&h.cell, cell) => {
+                cell.reopen();
+                let rearmed = h.resumed_tools.rearm_after_reopen().then(|| h.resumed_tools.clone());
+                Some(rearmed)
+            }
+            _ => None,
         }
-        ours
     }
 
     /// Holds the minted `id` of a control start ([`Starting`]).
@@ -874,7 +939,9 @@ impl DirInner {
                 if ours {
                     self.vacate(&mut shard, id);
                 }
-                result?.cell.close();
+                let handle = result?;
+                handle.resumed_tools.abort_unspawned();
+                handle.cell.close();
                 Err(CoreError::ThreadClosing { thread_id: id.clone() })
             }
         }
@@ -1265,7 +1332,14 @@ impl DirInner {
             let mut shard = lock(self.shard(id));
             self.admitting(id)?;
             match shard.get(id) {
-                Some(Slot_::Loaded(handle)) => return Ok(handle.clone()),
+                Some(Slot_::Loaded(handle)) => {
+                    let handle = handle.clone();
+                    drop(shard);
+                    if for_use {
+                        self.ensure_resumed_for_use(&handle);
+                    }
+                    return Ok(handle);
+                }
                 Some(Slot_::Loading(rx)) => (**rx).clone(),
                 // A control start's minted id has no thread yet.
                 Some(Slot_::Starting(_)) => return Err(CoreError::ThreadNotFound { thread_id: id.clone() }),
@@ -1278,20 +1352,9 @@ impl DirInner {
                     let thread = id.clone();
                     mixdog_rt::spawn("session-open", TaskClass::Work, async move {
                         let result = me.load_for_open(&thread, for_use).await;
-                        let open_snapshot = for_use.then(|| result.as_ref().ok().map(|handle| (handle.clone(), handle.cell.header.load_full()))).flatten();
                         let result = me.publish_opened(&thread, &opening, result);
-                        if let Some((handle, open_header)) = open_snapshot {
-                            if result.is_ok() {
-                                let guard = ResumedToolsGuard(handle.resumed_tools.clone());
-                                let resumed_tools = me.deps.resumed_tools.clone();
-                                drop(mixdog_rt::spawn("resume-tools", TaskClass::Work, async move {
-                                    let _guard = guard;
-                                    Self::refresh_resumed_tools(resumed_tools, handle, open_header).await;
-                                }));
-                            } else {
-                                handle.resumed_tools.cancel();
-                                handle.resumed_tools.finish();
-                            }
+                        if for_use && let Ok(handle) = &result {
+                            me.spawn_resumed_tools(handle.clone());
                         }
                         tx.send_replace(Some(result));
                     });
@@ -1299,13 +1362,44 @@ impl DirInner {
                 }
             }
         };
-        tokio::select! {
+        let loaded = tokio::select! {
             biased;
             _ = ctx.cancel.cancelled() => Err(CoreError::ConnectionClosed),
             result = rx.wait_for(Option::is_some) => match result {
                 Ok(value) => value.clone().expect("waited for Some"),
                 Err(_) => Err(CoreError::ThreadClosing { thread_id: id.clone() }),
             },
+        }?;
+        if for_use {
+            self.ensure_resumed_for_use(&loaded);
+        }
+        Ok(loaded)
+    }
+
+    fn spawn_resumed_tools(&self, handle: Arc<SessionHandle>) {
+        let (generation, cancel) = handle.resumed_tools.start_task();
+        let guard = ResumedToolsGuard(handle.resumed_tools.clone(), generation);
+        let resumed_tools = self.deps.resumed_tools.clone();
+        drop(mixdog_rt::spawn("resume-tools", TaskClass::Work, async move {
+            let _guard = guard;
+            Self::refresh_resumed_tools(resumed_tools, handle, generation, cancel).await;
+        }));
+    }
+
+    fn ensure_resumed_for_use(&self, handle: &Arc<SessionHandle>) {
+        if !handle.resumed_tools.try_promote(&handle.cell.closed) {
+            return;
+        }
+        self.deps.new_route.boot(&handle.id, &handle.cell.header.load_full());
+        let route = self.deps.new_route.clone();
+        let prepared = handle.id.clone();
+        drop(mixdog_rt::spawn("route-prepare", TaskClass::Work, async move { route.prepare(&prepared).await }));
+        self.spawn_resumed_tools(handle.clone());
+    }
+
+    pub(super) fn ensure_resumed_for_use_loaded(&self, id: &ThreadId, cell: &Arc<ControlCell>) {
+        if let Some(handle) = self.loaded(id).filter(|handle| Arc::ptr_eq(&handle.cell, cell)) {
+            self.ensure_resumed_for_use(&handle);
         }
     }
 
@@ -1333,66 +1427,168 @@ impl DirInner {
         result
     }
 
-    fn resumed_tools_header_moved(open_header: &Header, current: &Header) -> bool {
-        RESUMED_TOOLS_GUARD_KEYS.iter().any(|key| open_header.get(*key) != current.get(*key))
-    }
-
     /// Writes the opened thread's refreshed tool surface ([`super::ResumedTools`]) as one header
-    /// patch guarded against stale overwrites and teardown cancellation; a write that fails is
-    /// logged and the stored surface stays, as an unresolvable one does.
-    async fn refresh_resumed_tools(resumed_tools: Arc<dyn super::ResumedTools>, handle: Arc<SessionHandle>, open_header: Arc<Header>) {
-        if Self::resumed_tools_header_moved(&open_header, &handle.cell.header.load_full()) {
+    /// patch guarded against stale overwrites and teardown cancellation; on a conflict with a
+    /// concurrent header update, a freshly minted `mcpScopeId` is still adopted via a narrow CAS
+    /// only when `cwd` still matches the scope's folder (if `cwd` moved while refreshing, the
+    /// old-cwd scope is discarded and the refresh re-runs for the current `cwd`).
+    async fn refresh_resumed_tools(resumed_tools: Arc<dyn super::ResumedTools>, handle: Arc<SessionHandle>, generation: u64, cancel: CancellationToken) {
+        if !handle.resumed_tools.try_enter(generation, &cancel, &handle.cell.closed) {
             return;
         }
-        if !handle.resumed_tools.try_enter(&handle.cell.closed) {
-            return;
+        struct ScopeAdoptionGuard<'a> {
+            resumed_tools: &'a dyn super::ResumedTools,
+            scope: Option<String>,
         }
-        let cancel = handle.resumed_tools.token();
-        let change = tokio::select! {
-            biased;
-            _ = cancel.cancelled() => return,
-            change = resumed_tools.refreshed(&handle.id, &open_header) => change,
-        };
-        let Some(change) = change else { return };
-        if change.set.is_empty() && change.unset.is_empty() {
-            return;
-        }
-        if cancel.is_cancelled() || handle.cell.closed.load(std::sync::atomic::Ordering::SeqCst) {
-            return;
-        }
-        let mut expect = serde_json::Map::new();
-        for key in RESUMED_TOOLS_GUARD_KEYS {
-            expect.insert((*key).to_owned(), open_header.get(*key).cloned().unwrap_or(Value::Null));
-        }
-        for key in change.set.keys().chain(&change.unset) {
-            expect.entry(key.clone()).or_insert_with(|| open_header.get(key).cloned().unwrap_or(Value::Null));
-        }
-        let mut ctx = CallContext::internal("resume-tools");
-        ctx.cancel = cancel.clone();
-        let request = CoreRequest {
-            method: Method("thread/header/patch"),
-            params: json!({
-                "threadId": handle.id.as_str(),
-                "set": change.set,
-                "unset": change.unset,
-                "expect": expect,
-            }),
-            op: None,
-            ctx,
-        };
-        let reply = tokio::select! {
-            biased;
-            _ = cancel.cancelled() => return,
-            reply = mixdog_core_api::ThreadHandle::request(handle.as_ref(), request) => reply,
-        };
-        match reply {
-            Ok(Reply::Value(value)) if value.get("conflict").is_some() => {
-                tracing::debug!(thread = handle.id.as_str(), "skipped stale resumed-tools header patch after concurrent header update");
+        impl Drop for ScopeAdoptionGuard<'_> {
+            fn drop(&mut self) {
+                if let Some(scope) = self.scope.take() {
+                    self.resumed_tools.discard_scope(&scope);
+                }
             }
-            Ok(_) => {}
-            Err(CoreError::ThreadClosing { .. } | CoreError::Cancelled { .. }) => {}
-            Err(error) => {
-                tracing::warn!(?error, thread = handle.id.as_str(), "the resumed thread's tool surface was not written");
+        }
+        fn header_with_cwd(base: &Arc<mixdog_store::schema::record::Header>, cwd: Option<&Value>) -> Arc<mixdog_store::schema::record::Header> {
+            let mut next = (**base).clone();
+            match cwd {
+                Some(Value::Null) | None => {
+                    next.shift_remove("cwd");
+                }
+                Some(value) => {
+                    next.insert("cwd".to_owned(), value.clone());
+                }
+            }
+            Arc::new(next)
+        }
+        let mut open_header = handle.cell.header.load_full();
+        loop {
+            let change = tokio::select! {
+                biased;
+                _ = cancel.cancelled() => return,
+                change = resumed_tools.refreshed(&handle.id, &open_header) => change,
+            };
+            let Some(change) = change else {
+                if !cancel.is_cancelled() && !handle.cell.closed.load(std::sync::atomic::Ordering::SeqCst) {
+                    handle.resumed_tools.mark_completed(generation);
+                }
+                return;
+            };
+            let minted_scope = change
+                .set
+                .get("mcpScopeId")
+                .and_then(Value::as_str)
+                .filter(|scope| open_header.get("mcpScopeId").and_then(Value::as_str) != Some(*scope))
+                .map(str::to_owned);
+            let mut adoption = ScopeAdoptionGuard { resumed_tools: resumed_tools.as_ref(), scope: minted_scope };
+            if change.set.is_empty() && change.unset.is_empty() {
+                if !cancel.is_cancelled() && !handle.cell.closed.load(std::sync::atomic::Ordering::SeqCst) {
+                    handle.resumed_tools.mark_completed(generation);
+                }
+                return;
+            }
+            if cancel.is_cancelled() || handle.cell.closed.load(std::sync::atomic::Ordering::SeqCst) {
+                return;
+            }
+            let expected_scope = open_header.get("mcpScopeId").cloned().unwrap_or(Value::Null);
+            let expected_closed = open_header.get("closed").cloned().unwrap_or(Value::Null);
+            let expected_cwd = open_header.get("cwd").cloned().unwrap_or(Value::Null);
+            let mut expect = serde_json::Map::new();
+            for key in RESUMED_TOOLS_GUARD_KEYS {
+                expect.insert((*key).to_owned(), open_header.get(*key).cloned().unwrap_or(Value::Null));
+            }
+            for key in change.set.keys().chain(&change.unset) {
+                expect.entry(key.clone()).or_insert_with(|| open_header.get(key).cloned().unwrap_or(Value::Null));
+            }
+            let mut ctx = CallContext::internal("resume-tools");
+            ctx.cancel = cancel.clone();
+            let request = CoreRequest {
+                method: Method("thread/header/patch"),
+                params: json!({
+                    "threadId": handle.id.as_str(),
+                    "set": change.set,
+                    "unset": change.unset,
+                    "expect": expect,
+                }),
+                op: None,
+                ctx,
+            };
+            // Once sent, only the actor's answer says whether the header took the scope: leaving on a cancel here would
+            // release a scope the header already names.
+            match mixdog_core_api::ThreadHandle::request(handle.as_ref(), request).await {
+                Ok(Reply::Value(value)) if value.get("conflict").is_some() => {
+                    tracing::debug!(thread = handle.id.as_str(), "skipped stale resumed-tools header patch after concurrent header update");
+                    let Some(scope) = adoption.scope.clone() else {
+                        handle.resumed_tools.mark_completed(generation);
+                        return;
+                    };
+                    if cancel.is_cancelled() || handle.cell.closed.load(std::sync::atomic::Ordering::SeqCst) {
+                        return;
+                    }
+                    let conflict = value.get("conflict");
+                    if conflict.and_then(|c| c.get("closed")) == Some(&Value::Bool(true)) {
+                        return;
+                    }
+                    if conflict.and_then(|c| c.get("mcpScopeId")) != Some(&expected_scope) {
+                        // Another caller already updated `mcpScopeId`; drop the unused minted scope and mark done.
+                        handle.resumed_tools.mark_completed(generation);
+                        return;
+                    }
+                    if conflict.and_then(|c| c.get("cwd")) != Some(&expected_cwd) {
+                        // `cwd` moved while this scope was minted for the old folder; discard it and refresh for the current `cwd`.
+                        drop(adoption);
+                        open_header = header_with_cwd(&handle.cell.header.load_full(), conflict.and_then(|c| c.get("cwd")));
+                        continue;
+                    }
+                    let mut scope_expect = serde_json::Map::new();
+                    scope_expect.insert("mcpScopeId".to_owned(), expected_scope.clone());
+                    scope_expect.insert("closed".to_owned(), expected_closed);
+                    scope_expect.insert("cwd".to_owned(), expected_cwd.clone());
+                    let mut scope_ctx = CallContext::internal("resume-tools");
+                    scope_ctx.cancel = cancel.clone();
+                    let scope_request = CoreRequest {
+                        method: Method("thread/header/patch"),
+                        params: json!({
+                            "threadId": handle.id.as_str(),
+                            "set": { "mcpScopeId": scope },
+                            "unset": [],
+                            "expect": scope_expect,
+                        }),
+                        op: None,
+                        ctx: scope_ctx,
+                    };
+                    if let Ok(Reply::Value(v)) = mixdog_core_api::ThreadHandle::request(handle.as_ref(), scope_request).await
+                        && v.get("dropped").is_none()
+                    {
+                        let Some(scope_conflict) = v.get("conflict") else {
+                            adoption.scope = None;
+                            handle.resumed_tools.mark_completed(generation);
+                            return;
+                        };
+                        if scope_conflict.get("closed") == Some(&Value::Bool(true)) {
+                            return;
+                        }
+                        if scope_conflict.get("mcpScopeId") != Some(&expected_scope) {
+                            handle.resumed_tools.mark_completed(generation);
+                            return;
+                        }
+                        if scope_conflict.get("cwd") != Some(&expected_cwd) {
+                            drop(adoption);
+                            open_header = header_with_cwd(&handle.cell.header.load_full(), scope_conflict.get("cwd"));
+                            continue;
+                        }
+                    }
+                    return;
+                }
+                Ok(Reply::Value(value)) if value.get("dropped").is_some() => return,
+                Ok(_) => {
+                    adoption.scope = None;
+                    handle.resumed_tools.mark_completed(generation);
+                    return;
+                }
+                Err(CoreError::ThreadClosing { .. } | CoreError::Cancelled { .. }) => return,
+                Err(error) => {
+                    tracing::warn!(?error, thread = handle.id.as_str(), "the resumed thread's tool surface was not written");
+                    return;
+                }
             }
         }
     }
@@ -1458,7 +1654,7 @@ impl DirInner {
             opened.log,
             Init::Open { fenced, ready },
             opened.seeded_tail,
-            for_use,
+            if for_use { ResumedToolsMode::Armed } else { ResumedToolsMode::PendingOpen },
         );
         // The gate shuts before the actor can take a send; the history's images are imported in the background and it opens
         // when each has a verdict.
@@ -1522,7 +1718,7 @@ impl DirInner {
         log: LogInit,
         init: Init,
         seeded_tail: Option<SeededTail>,
-        arm_resumed_tools: bool,
+        resumed_tools_mode: ResumedToolsMode,
     ) -> (Arc<SessionHandle>, impl FnOnce() + use<>) {
         let deps = &self.deps;
         let limits = deps.limits;
@@ -1547,15 +1743,17 @@ impl DirInner {
         let cell = self.control_cell(&id, liveness, &state, view, surface.subscribe(), ctl_tx);
         let inbox = inbox_tx.downgrade();
         let resumed_tools = Arc::new(super::handle::ResumedToolsGate::default());
-        if arm_resumed_tools {
-            resumed_tools.begin();
+        match resumed_tools_mode {
+            ResumedToolsMode::Armed => resumed_tools.begin(),
+            ResumedToolsMode::PendingOpen => resumed_tools.mark_pending_open(),
+            ResumedToolsMode::None => {}
         }
         let handle = Arc::new(SessionHandle {
             id: id.clone(),
             control,
             cell: cell.clone(),
             feed: feed.clone(),
-            subscriptions: Arc::new(super::handle::CountedFeed::new(cell.clone(), feed.clone())),
+            subscriptions: Arc::new(super::handle::CountedFeed::new(cell.clone(), feed.clone(), self.deps.devices.clone())),
             inbox: inbox_tx,
             producers: prod_tx.clone(),
             lineage: lineage.clone(),
@@ -1600,7 +1798,7 @@ impl DirInner {
         if let Some(seed) = seeded_tail {
             actor.seed_tail(seed.units, seed.older);
         }
-        if arm_resumed_tools {
+        if resumed_tools_mode != ResumedToolsMode::None {
             actor.arm_resumed_tools(resumed_tools);
         }
         let launch = move || {
@@ -1644,6 +1842,8 @@ impl DirInner {
             thread: id.clone(),
             liveness,
             run: Default::default(),
+            detached_tools: Default::default(),
+            parent_tools: Default::default(),
             wake: Default::default(),
             turn_chain: Default::default(),
             queued: Default::default(),
@@ -1670,6 +1870,7 @@ impl DirInner {
             turn_held: Default::default(),
             turn_pending: Default::default(),
             queue_holds_work: Default::default(),
+            undo_blocking: Default::default(),
             ui_busy: Default::default(),
             compacting: Default::default(),
             live_rows: self.live_rows.clone(),
@@ -1681,7 +1882,6 @@ impl DirInner {
             gated: Default::default(),
             deferring: Default::default(),
             retention: Default::default(),
-            #[cfg(any(test, feature = "test-support"))]
             stepped: Default::default(),
             #[cfg(any(test, feature = "test-support"))]
             unacked: Default::default(),
@@ -1813,7 +2013,7 @@ impl DirInner {
                 LogInit::Create,
                 Init::Create { session, tx: Some(tx), value: json!({}), seed: spec.seed, settings: spec.settings, kept: spec.method.as_str() == "thread/fork" },
                 None,
-                false,
+                ResumedToolsMode::None,
             );
             shard.insert(id.clone(), Slot_::Loaded(handle.clone()));
             self.deps.store.retain(&id);
@@ -2322,6 +2522,8 @@ impl SessionDirectory {
             loads: Default::default(),
             listed_reads: Default::default(),
             creating: Default::default(),
+            provenance: Mutex::new(None),
+            undo_work: Mutex::new(None),
             created: Default::default(),
             created_links: Mutex::default(),
             gate: Default::default(),
@@ -2903,6 +3105,57 @@ impl SessionDirectory {
         self.inner.loaded(id).is_some_and(|handle| !handle.cell.closed.load(std::sync::atomic::Ordering::SeqCst))
     }
 
+    /// Folder-release hook that ends loaded sessions' HEAD watches under a removed project or worktree.
+    pub fn head_release(&self) -> Arc<dyn mixdog_workspace::release::FolderRelease> {
+        Arc::new(SessionHeadRelease(Self::over(self.inner.clone())))
+    }
+
+    /// Stops every loaded session's HEAD watch at or under `root` and waits for the shared HEAD watcher to close its OS handles.
+    pub async fn release_head_under(&self, root: &std::path::Path) -> Result<(), String> {
+        let handles = self.loaded_handles();
+        let cwds: Vec<String> = handles
+            .iter()
+            .filter_map(|handle| handle.header_snapshot().get("cwd").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned))
+            .collect();
+        let root_owned = root.to_path_buf();
+        let roots = {
+            let root = root_owned.clone();
+            let job = move |_: &mixdog_rt::InLane<mixdog_rt::InteractiveIo>| {
+                let resolved = mixdog_workspace::pathguard::resolved(&root);
+                let mut roots = vec![root.clone()];
+                if mixdog_workspace::pathguard::comparable(&resolved) != mixdog_workspace::pathguard::comparable(&root) {
+                    roots.push(resolved.clone());
+                }
+                for cwd in cwds {
+                    let cwd_path = std::path::Path::new(&cwd);
+                    if !roots.iter().any(|r| mixdog_workspace::pathguard::is_within(r, cwd_path)) {
+                        let real = mixdog_workspace::pathguard::resolved(cwd_path);
+                        if roots.iter().any(|r| mixdog_workspace::pathguard::is_within(r, &real)) {
+                            roots.push(cwd_path.to_path_buf());
+                        }
+                    }
+                }
+                roots
+            };
+            mixdog_rt::LaneToken::submit(self.inner.deps.lanes.io, &CancellationToken::new(), job)
+                .map_err(|error| error.to_string())?
+                .await
+                .map_err(|error| error.to_string())?
+        };
+        for handle in handles {
+            let (tx, rx) = oneshot::channel();
+            if handle.inbox.send(Inbox::ReleaseHeadUnder { roots: roots.clone(), tx }).await.is_ok() {
+                let _ = rx.await;
+            }
+        }
+        let job = move |_: &mixdog_rt::InLane<mixdog_rt::InteractiveIo>| mixdog_scm::head_watch::HeadWatchers::shared().release_under(&root_owned);
+        match mixdog_rt::LaneToken::submit(self.inner.deps.lanes.io, &CancellationToken::new(), job).map_err(|error| error.to_string())?.await {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(error)) => Err(error.message),
+            Err(error) => Err(error.to_string()),
+        }
+    }
+
     /// Replay-only (the core's `replay/storesSettled` control): the positions of every thread loaded now, taken here, without
     /// the actors — each one's durable records accepted ([`super::control::ControlCell::record_marks`]) and prompt-history
     /// appends pushed ([`super::control::ControlCell::prompt_marks`]). [`DurabilitySettling::wait`] then waits for each to be
@@ -3303,11 +3556,73 @@ impl SessionDirectory {
         self.inner.open(id, ctx).await
     }
 
+    /// Durably updates stored `TurnEnd.changes` for `checkpoint_id` on thread `id` (opening it if not
+    /// currently loaded) and notifies any live subscribers.
+    pub async fn update_turn_end_changes(&self, id: &ThreadId, checkpoint_id: String, changes: Option<mixdog_protocol::TurnEndChanges>) {
+        let handle = match self.inner.loaded(id) {
+            Some(handle) => Some(handle),
+            None => self.open_handle(id, &CallContext::internal("turn-changes-sync")).await.ok(),
+        };
+        if let Some(handle) = handle
+            && let Err(err) = handle.update_turn_end_changes(super::actor::TurnChangesPatch::Checkpoint { checkpoint_id, changes }).await
+        {
+            tracing::warn!(thread = %id, "turn-end changes amend failed: {err:?}");
+        }
+    }
+
     /// `materializeSession` (session-turns.mjs): the thread is opened under daemon ownership for a
     /// caller that starts work on it (a Goal recovery, a quota resume), as an admitted turn start;
     /// `threadClosing` while an idle delete holds the thread.
     pub async fn open_admitted(&self, id: &ThreadId, ctx: &CallContext) -> Result<Arc<SessionHandle>, CoreError> {
         let _admitted = self.inner.gate().enter(id).ok_or_else(|| CoreError::ThreadClosing { thread_id: id.clone() })?;
         self.inner.open(id, ctx).await
+    }
+
+    /// Assigns `scope` to `id`'s header via a narrow CAS when its `mcpScopeId` still matches
+    /// `expected` (opening the thread for use first if it is not loaded). Returns the `mcpScopeId`
+    /// the thread holds after the attempt, or an error if the thread is missing, closed, or the
+    /// update could not land.
+    pub async fn adopt_mcp_scope(&self, id: &ThreadId, expected: Option<&str>, scope: &str) -> Result<Option<String>, CoreError> {
+        let handle = match self.inner.loaded(id) {
+            Some(handle) => handle,
+            None => self.inner.open_with(id, &CallContext::internal("mcp-reconnect"), true).await?,
+        };
+        handle.resumed_tools_ready().await;
+        let header = handle.cell.header.load_full();
+        if header.get("closed") == Some(&Value::Bool(true)) || header.get("status").and_then(Value::as_str) == Some("closed") {
+            return Err(mixdog_core_base::support::failed("mcp", format!("thread \"{}\" is closed", id.as_str())));
+        }
+        let current_scope = header.get("mcpScopeId").and_then(Value::as_str).map(mixdog_js::js_trim).filter(|s| !s.is_empty());
+        if current_scope != expected {
+            return Ok(current_scope.map(str::to_owned));
+        }
+        let mut expect = serde_json::Map::new();
+        expect.insert("mcpScopeId".to_owned(), header.get("mcpScopeId").cloned().unwrap_or(Value::Null));
+        expect.insert("closed".to_owned(), header.get("closed").cloned().unwrap_or(Value::Null));
+        expect.insert("status".to_owned(), header.get("status").cloned().unwrap_or(Value::Null));
+        let request = CoreRequest {
+            method: Method("thread/header/patch"),
+            params: json!({
+                "threadId": id.as_str(),
+                "set": { "mcpScopeId": scope },
+                "unset": [],
+                "expect": expect,
+            }),
+            op: None,
+            ctx: CallContext::internal("mcp-reconnect"),
+        };
+        match mixdog_core_api::ThreadHandle::request(handle.as_ref(), request).await? {
+            Reply::Value(value) if value.get("conflict").is_some() => {
+                let latest = handle.cell.header.load_full();
+                if latest.get("closed") == Some(&Value::Bool(true)) || latest.get("status").and_then(Value::as_str) == Some("closed") {
+                    return Err(mixdog_core_base::support::failed("mcp", format!("thread \"{}\" is closed", id.as_str())));
+                }
+                Ok(latest.get("mcpScopeId").and_then(Value::as_str).map(mixdog_js::js_trim).filter(|s| !s.is_empty()).map(str::to_owned))
+            }
+            Reply::Value(value) if value.get("dropped").is_some() => {
+                Err(mixdog_core_base::support::failed("mcp", format!("thread \"{}\" header update was dropped", id.as_str())))
+            }
+            _ => Ok(Some(scope.to_owned())),
+        }
     }
 }

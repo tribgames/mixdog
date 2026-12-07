@@ -33,18 +33,20 @@ use crate::ThreadKind;
 mod hist;
 mod pool;
 mod priority;
-mod tasks;
+pub(crate) mod tasks;
 
 pub use hist::HistSummary;
 pub use pool::LaneSnapshot;
 pub use pool::job_progress;
 pub use priority::Priority;
+pub use tasks::ActivePoll;
 pub use tasks::PollViolation;
 pub use tasks::TaskSnapshot;
 
 use pool::LaneExec;
 use pool::apply_priority;
 pub(crate) use priority::start_thread;
+use tasks::ActivePolls;
 use tasks::TaskRegistry;
 
 const LANES: [LaneKind; 7] =
@@ -206,6 +208,8 @@ pub struct Executors {
     work_runtime: Option<Runtime>,
     lanes: Vec<LaneExec>,
     tasks: TaskRegistry,
+    control_polls: ActivePolls,
+    work_polls: ActivePolls,
     threads_entered: [AtomicU64; THREAD_KINDS.len()],
     priority_failures: Arc<AtomicU64>,
 }
@@ -264,9 +268,20 @@ impl Executors {
             work_runtime,
             lanes,
             tasks: TaskRegistry::new(),
+            control_polls: ActivePolls::new(),
+            work_polls: ActivePolls::new(),
             threads_entered: std::array::from_fn(|_| AtomicU64::new(0)),
             priority_failures,
         })
+    }
+
+    /// Workers of `class` currently inside `Future::poll`, longest-running first. Lock-free so
+    /// the stall monitor OS thread can read it while the runtime is wedged.
+    pub fn active_polls(&self, class: TaskClass) -> Vec<ActivePoll> {
+        match class {
+            TaskClass::Control => self.control_polls.snapshot(),
+            TaskClass::Work => self.work_polls.snapshot(),
+        }
     }
 
     /// Histograms and counters for the diagnostics method (kept in release builds).
@@ -328,6 +343,20 @@ impl Backend for Executors {
 
     fn record_poll(&self, task: &'static str, class: TaskClass, elapsed: Duration) {
         self.tasks.observe(task, class, elapsed);
+    }
+
+    fn begin_poll(&self, task: &'static str, class: TaskClass) -> bool {
+        match class {
+            TaskClass::Control => self.control_polls.begin(task, class),
+            TaskClass::Work => self.work_polls.begin(task, class),
+        }
+    }
+
+    fn end_poll(&self, class: TaskClass) {
+        match class {
+            TaskClass::Control => self.control_polls.end(class),
+            TaskClass::Work => self.work_polls.end(class),
+        }
     }
 
     fn submit(&self, job: QueuedJob) -> Result<(), LaneFull> {

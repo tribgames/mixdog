@@ -272,9 +272,12 @@ fn active_tool_schemas(catalog: &[Value], session: &Value, names: &[String]) -> 
     specs
 }
 
-/// The MCP servers `mcpStatus` names as still connecting (`disconnected`) and as `failed`, each
+/// The MCP servers `mcpStatus` names as still connecting (`pending`) and as `failed`, each
 /// sorted, once (`pendingAndFailedMcpServers`). A status that is not `{servers: [..]}` names none.
+/// When `scopeOpen` is explicitly `false`, the thread has no open MCP scope, so pending rows are
+/// omitted. Disconnected servers are not connecting and are kept distinct from `pending`.
 pub(super) fn pending_and_failed_mcp_servers(status: &Value) -> (Vec<String>, Vec<String>) {
+    let scope_closed = status.get("scopeOpen") == Some(&Value::Bool(false));
     let (mut pending, mut failed) = (Vec::new(), Vec::new());
     for row in status.get("servers").and_then(Value::as_array).into_iter().flatten() {
         let name = clean(row.get("name"));
@@ -282,7 +285,7 @@ pub(super) fn pending_and_failed_mcp_servers(status: &Value) -> (Vec<String>, Ve
             continue;
         }
         match row.get("status").and_then(Value::as_str) {
-            Some("disconnected") => insert(&mut pending, name),
+            Some("pending") if !scope_closed => insert(&mut pending, name),
             Some("failed") => insert(&mut failed, name),
             _ => {}
         }
@@ -387,6 +390,17 @@ pub(super) fn render_tool_search(
     }
     if !missing.is_empty() && !pending.is_empty() {
         notes.push("Some requested names may belong to an MCP server still connecting — retry next turn.".to_owned());
+    }
+    let has_disconnected = status
+        .get("servers")
+        .and_then(Value::as_array)
+        .is_some_and(|rows| rows.iter().any(|r| r.get("status").and_then(Value::as_str) == Some("disconnected")));
+    if !missing.is_empty() && has_disconnected {
+        if status.get("scopeOpen") == Some(&Value::Bool(false)) {
+            notes.push("This session has no open MCP scope; configured MCP servers are not connecting.".to_owned());
+        } else {
+            notes.push("Some requested names may belong to a disconnected MCP server; those tools are unavailable.".to_owned());
+        }
     }
     if !missing.is_empty() && !failed.is_empty() {
         notes.push("Some requested names may belong to a failed MCP server; those tools are unavailable.".to_owned());

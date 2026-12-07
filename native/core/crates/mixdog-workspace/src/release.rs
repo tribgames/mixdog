@@ -12,6 +12,8 @@ pub trait FolderRelease: Send + Sync {
     fn name(&self) -> &str;
     /// Lets go of everything held at or under `root`. A failure is reported, never swallowed.
     async fn release_under(&self, root: &Path) -> Result<(), String>;
+    /// `root` is a project again: what was let go of there and is still wanted is taken back.
+    async fn restore_under(&self, _root: &Path) {}
 }
 
 /// A hook that did not release.
@@ -45,6 +47,14 @@ impl FolderReleases {
             }
         }
         failures
+    }
+
+    /// Tells every hook that `root` is a project again.
+    pub async fn restore_under(&self, root: &Path) {
+        let hooks: Vec<_> = self.hooks.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+        for hook in hooks {
+            hook.restore_under(root).await;
+        }
     }
 }
 

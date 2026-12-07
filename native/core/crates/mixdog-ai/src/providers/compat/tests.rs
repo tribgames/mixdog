@@ -789,6 +789,50 @@ mod liveness {
         assert!(error.message.contains("has no available OpenCode Go models") && error.kind.is_deterministic(), "{}", error.message);
     }
 
+    #[tokio::test]
+    async fn stepfun_listing_seeds_effort_levels_for_the_picker_and_filters_non_chat_rows() {
+        use mixdog_core_api::domain::provider::ModelListing;
+
+        let listing = json!({
+            "data": [
+                { "id": "step-5" },
+                { "id": "step-5-preview" },
+                { "id": "step-3.7-flash" },
+                { "id": "stepaudio-2.5-tts" },
+                { "id": "stepaudio-2.5-asr" },
+            ]
+        });
+        let warm_dev = json!({
+            "stepfun-ai-step-plan": {
+                "models": {
+                    "step-5": { "id": "step-5", "name": "Step 5", "limit": { "context": 1_000_000 } },
+                }
+            }
+        });
+        for models_dev in [json!({}), warm_dev] {
+            let http = Arc::new(Scripted { status: 200, chunks: vec![serde_json::to_vec(&listing).unwrap()], sent: Mutex::new(Vec::new()) });
+            let profile = CompatProfile::stepfun();
+            let config = CompatConfig::for_profile(&profile);
+            let adapter = CompatAdapter::new(CompatChatCodec::new(profile, config), http, Some(Arc::new(Key("k"))))
+                .with_listing_lookup(crate::catalog::ListingLookup::with_models_dev(&models_dev));
+            let rows = adapter.list_models().await.unwrap();
+            let ids: Vec<&str> = rows.iter().map(|r| r.id.as_str()).collect();
+            assert_eq!(ids, ["step-5", "step-5-preview", "step-3.7-flash"], "speech and transcription rows never list");
+
+            let picker_efforts = |id: &str| {
+                let row = rows.iter().find(|r| r.id == id).unwrap().clone();
+                let stored = crate::catalog::stored_row(&"stepfun".into(), row);
+                crate::effort::effort_options_for("stepfun", &stored, None)
+            };
+            assert_eq!(picker_efforts("step-5"), ["low", "medium", "high", "xhigh", "max"]);
+            assert_eq!(picker_efforts("step-5-preview"), ["low", "medium", "high"]);
+            assert_eq!(picker_efforts("step-3.7-flash"), ["low", "medium", "high"]);
+            assert_eq!(rows.iter().find(|r| r.id == "step-5").unwrap().max_output_tokens, Some(65_536));
+        }
+
+        assert_eq!(crate::netproxy::diagnostics::provider_check_origin(&json!("stepfun"), &json!({})), "https://api.stepfun.ai");
+    }
+
     /// `if (!choice) return null`: a response without a choice fails the re-issue.
     #[tokio::test]
     async fn a_reissue_without_a_choice_fails() {
@@ -1043,4 +1087,22 @@ fn chat_and_responses_wires_send_model_max_output_tokens_and_prefer_recovery_ove
 
     assert!(encode(chat.as_ref(), RequestOptions::default()).get("max_tokens").is_none());
     assert!(encode(responses.as_ref(), RequestOptions::default()).get("max_output_tokens").is_none());
+
+    // `max_output_tokens_at_most` only narrows a limit the wire would already send; never raises or injects one.
+    let narrowed = RequestOptions { model_max_output_tokens: Some(12_000), max_output_tokens_at_most: Some(7_000), ..RequestOptions::default() };
+    assert_eq!(encode(chat.as_ref(), narrowed.clone())["max_tokens"], 7_000);
+    assert_eq!(encode(responses.as_ref(), narrowed)["max_output_tokens"], 7_000);
+
+    let wider = RequestOptions { model_max_output_tokens: Some(12_000), max_output_tokens_at_most: Some(50_000), ..RequestOptions::default() };
+    assert_eq!(encode(chat.as_ref(), wider.clone())["max_tokens"], 12_000);
+    assert_eq!(encode(responses.as_ref(), wider)["max_output_tokens"], 12_000);
+
+    let at_most_only = RequestOptions { max_output_tokens_at_most: Some(7_000), ..RequestOptions::default() };
+    assert!(encode(chat.as_ref(), at_most_only.clone()).get("max_tokens").is_none());
+    assert!(encode(responses.as_ref(), at_most_only).get("max_output_tokens").is_none());
+
+    let mimo = CompatChatCodec::new(CompatProfile::mimo_oauth(), CompatConfig::default());
+    assert_eq!(encode(&mimo, RequestOptions::default())["max_completion_tokens"], 128_000);
+    assert_eq!(encode(&mimo, RequestOptions { max_output_tokens_at_most: Some(68_000), ..RequestOptions::default() })["max_completion_tokens"], 68_000);
+    assert_eq!(encode(&mimo, RequestOptions { max_output_tokens_at_most: Some(200_000), ..RequestOptions::default() })["max_completion_tokens"], 128_000);
 }

@@ -145,6 +145,21 @@ pub fn base_branch_missing(branch: String) -> ScmFailure {
     )
 }
 
+/// Whether a worktree refusal means the folder itself cannot host managed worktrees (not a git
+/// repository, bare, or no commits yet), so a default-mode creation may fall back to the project
+/// folder. Other `WORKTREE_UNSUPPORTED_REPO` refusals carry specific detail fields (`file`,
+/// `line`, `rel`, `base_branch`, `branch`) and must fail the creation.
+pub fn is_unsupported_repo_fallback(code: Option<&str>, detail: Option<&DomainErrorDetail>) -> bool {
+    if code != Some(WORKTREE_UNSUPPORTED_REPO) {
+        return false;
+    }
+    match detail {
+        None => true,
+        Some(DomainErrorDetail::WorktreeUnsupportedRepo { project_path: _, file: None, line: None, rel: None, base_branch: None, branch: None }) => true,
+        Some(_) => false,
+    }
+}
+
 /// `settleSessionAttempts`: an earlier attempt of the session that blocks a new creation.
 pub fn session_attempt_conflict(message: &str, entry_id: String, remaining: Option<Vec<RemovalRemnant>>) -> ScmFailure {
     ScmFailure::coded_with_message(
@@ -511,6 +526,61 @@ mod tests {
                 assert_eq!(sessions.as_deref(), Some(&["s1".to_owned()][..]));
             }
             other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn unsupported_repo_fallback_allows_only_repository_level_refusals() {
+        let fallback_cases = [
+            unsupported_repo_text("/plain".into(), "The project folder is not a git repository."),
+            unsupported_repo_text("/bare".into(), "Bare repositories cannot host managed worktrees."),
+            unsupported_repo_text("/empty".into(), "The repository has no commits yet; commit once first."),
+            unsupported_repo(Some("/plain".into()), None),
+            coded_text(WORKTREE_UNSUPPORTED_REPO, "This repository does not support managed worktrees."),
+        ];
+        for failure in &fallback_cases {
+            assert!(is_unsupported_repo_fallback(failure.code(), failure.detail()), "expected fallback for {failure:?}");
+        }
+
+        let refused_cases = [
+            base_branch_missing("ghost".into()),
+            ScmFailure::coded(
+                WORKTREE_UNSUPPORTED_REPO,
+                DomainErrorDetail::WorktreeUnsupportedRepo {
+                    project_path: Some("/repo".into()),
+                    file: None,
+                    line: None,
+                    rel: None,
+                    base_branch: None,
+                    branch: Some("bad..ref".into()),
+                },
+            ),
+            ScmFailure::coded(
+                WORKTREE_UNSUPPORTED_REPO,
+                DomainErrorDetail::WorktreeUnsupportedRepo {
+                    project_path: None,
+                    file: Some(".worktreeinclude".into()),
+                    line: Some(2),
+                    rel: None,
+                    base_branch: None,
+                    branch: Some("\"a/b\" overlaps \"a\" (line 1)".into()),
+                },
+            ),
+            ScmFailure::coded(
+                WORKTREE_UNSUPPORTED_REPO,
+                DomainErrorDetail::WorktreeUnsupportedRepo {
+                    project_path: None,
+                    file: Some(".worktreeinclude".into()),
+                    line: None,
+                    rel: Some("node_modules".into()),
+                    base_branch: None,
+                    branch: Some("could not link node_modules (1)".into()),
+                },
+            ),
+            coded_text(WORKTREE_DIRTY, "uncommitted changes"),
+        ];
+        for failure in &refused_cases {
+            assert!(!is_unsupported_repo_fallback(failure.code(), failure.detail()), "expected refusal for {failure:?}");
         }
     }
 }

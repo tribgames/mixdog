@@ -12,7 +12,7 @@ use crate::engine::Scm;
 use crate::testing::TestProcesses;
 
 pub(crate) fn git(cwd: &Path, args: &[&str]) -> String {
-    let out = Command::new("git")
+    let out = crate::git_launch::std_command()
         .args(["-c", "core.autocrlf=false", "-c", "commit.gpgsign=false"])
         .args(args)
         .current_dir(cwd)
@@ -29,12 +29,20 @@ pub(crate) fn git(cwd: &Path, args: &[&str]) -> String {
 }
 
 /// Builds a fixture template once for every test process of a run under a name of its own and renames it into place,
-/// so every test process that finds it finds it whole.
+/// so every test process that finds it finds it whole. An OS file lock serializes first-time builds across parallel
+/// nextest processes so only one process pays the git setup cost.
 pub(crate) fn cached_template(name: &str, ready: &str, build: impl FnOnce(&std::path::Path)) -> std::path::PathBuf {
     let exe = std::env::current_exe().unwrap();
     let meta = std::fs::metadata(&exe).unwrap();
     let stamp = meta.modified().ok().and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos());
-    let template = std::env::temp_dir().join(format!("mixdog-scm-{name}-{}-{stamp}", meta.len()));
+    let key = format!("mixdog-scm-{name}-{}-{stamp}", meta.len());
+    let template = std::env::temp_dir().join(&key);
+    if template.join(ready).exists() {
+        return template;
+    }
+    let lock_path = std::env::temp_dir().join(format!("{key}.lock"));
+    let lock = std::fs::OpenOptions::new().create(true).read(true).write(true).open(&lock_path).unwrap();
+    lock.lock().unwrap();
     if template.join(ready).exists() {
         return template;
     }
@@ -45,7 +53,6 @@ pub(crate) fn cached_template(name: &str, ready: &str, build: impl FnOnce(&std::
         return template;
     }
     if template.join(ready).exists() {
-        // Another test process made it first.
         let _ = std::fs::remove_dir_all(&staged);
         return template;
     }
@@ -58,6 +65,14 @@ pub(crate) fn empty_repo_template() -> std::path::PathBuf {
         std::fs::create_dir_all(&repo).unwrap();
         git(&repo, &["init", "-q", "-b", "main"]);
         git(&repo, &["config", "core.autocrlf", "false"]);
+    })
+}
+
+pub(crate) fn bare_repo_template() -> std::path::PathBuf {
+    cached_template("bare-repo", "repo/HEAD", |root| {
+        let repo = root.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        git(&repo, &["init", "-q", "--bare"]);
     })
 }
 
@@ -92,6 +107,27 @@ pub(crate) fn copy_tree(from: &std::path::Path, to: &std::path::Path) {
     }
 }
 
+/// Refreshes stat metadata of entries that were stat-clean in `template_repo` so no later git read rewrites
+/// `.git/index` (which watchers report), without spawning `git update-index -q --refresh`.
+fn refresh_copied_index(template_repo: &std::path::Path, copied_repo: &std::path::Path) {
+    let mut index = gix::index::File::at(copied_repo.join(".git/index"), gix::hash::Kind::Sha1, false, gix::index::decode::Options::default()).unwrap();
+    let stat_opts = gix::index::entry::stat::Options::default();
+    for (entry, rel) in index.entries_mut_with_paths() {
+        let rel_str = std::str::from_utf8(rel.as_ref()).unwrap();
+        let was_clean = gix::index::fs::Metadata::from_path_no_follow(&template_repo.join(rel_str))
+            .ok()
+            .and_then(|meta| gix::index::entry::Stat::from_fs(&meta).ok())
+            .is_some_and(|tpl_stat| entry.stat.matches(&tpl_stat, stat_opts));
+        if was_clean
+            && let Ok(meta) = gix::index::fs::Metadata::from_path_no_follow(&copied_repo.join(rel_str))
+            && let Ok(new_stat) = gix::index::entry::Stat::from_fs(&meta)
+        {
+            entry.stat = new_stat;
+        }
+    }
+    index.write(gix::index::write::Options::default()).unwrap();
+}
+
 /// A temporary folder at its real path: the stores and the registry keep the real path of a folder, and a test names it through its own.
 pub(crate) fn real_tempdir() -> tempfile::TempDir {
     tempfile::Builder::new().tempdir_in(mixdog_workspace::pathguard::canonical(&std::env::temp_dir()).unwrap()).unwrap()
@@ -102,10 +138,9 @@ fn copy_fixture_from(template: &std::path::Path) -> (tempfile::TempDir, std::pat
     // The plain spelling of the folder, as git names it and as every caller of the core passes it (not the verbatim `\\?\` one).
     let canonical = std::fs::canonicalize(dir.path()).unwrap();
     let repo = std::path::PathBuf::from(canonical.to_string_lossy().trim_start_matches(r"\\?\")).join("repo");
-    copy_tree(&template.join("repo"), &repo);
-    // The copy's index holds the stat data of the files as the template had them: refreshed here as the build left it, so no
-    // later read of the repository rewrites the index (an index write is a change of the repository the watchers report).
-    git(&repo, &["update-index", "-q", "--refresh"]);
+    let template_repo = template.join("repo");
+    copy_tree(&template_repo, &repo);
+    refresh_copied_index(&template_repo, &repo);
     let head = std::fs::read_to_string(template.join("head")).unwrap().trim().to_owned();
     (dir, repo, head)
 }
@@ -186,7 +221,7 @@ async fn a_stage_by_another_process_inside_the_index_refresh_is_never_overwritte
     let (reached, release) = crate::commit_tx::commit_gate::arm(&git_dir);
     let competing = async {
         mixdog_rt::time::timeout(std::time::Duration::from_secs(60), reached.notified()).await.expect("the refresh never reached its gate");
-        let ran = Command::new("git").args(["add", "other.txt"]).current_dir(&repo).output().unwrap();
+        let ran = crate::git_launch::std_command().args(["add", "other.txt"]).current_dir(&repo).output().unwrap();
         release.notify_one();
         ran
     };
@@ -2211,10 +2246,10 @@ async fn a_dirty_repository_reads_its_status_branches_log_commit_and_diff() {
     assert_eq!(comparable(branches), serde_json::json!([branch("main", true), branch("feature", false)]));
 
     let log = scm.git_log(&repo, &cancel, "", 0, 40).await.unwrap();
-    let commit = |subject: &str, refs: &[&str], parents: usize| serde_json::json!({ "author": "Fixture", "branches": refs, "parents": vec!["<H40>"; parents], "pushed": false, "refs": refs, "remotes": [], "subject": subject, "tags": [] });
-    assert_eq!(comparable(log), serde_json::json!([commit("second: edit a", &["main", "feature"], 1), commit("first", &[], 0)]));
+    let commit = |subject: &str, refs: &[&str], parents: usize, is_head: bool| serde_json::json!({ "author": "Fixture", "branches": refs, "isHead": is_head, "parents": vec!["<H40>"; parents], "pushed": false, "refs": refs, "remotes": [], "subject": subject, "tags": [] });
+    assert_eq!(comparable(log), serde_json::json!([commit("second: edit a", &["main", "feature"], 1, true), commit("first", &[], 0, false)]));
     let filtered = scm.git_log(&repo, &cancel, "second", 0, 40).await.unwrap();
-    assert_eq!(comparable(filtered), serde_json::json!([commit("second: edit a", &["main", "feature"], 1)]));
+    assert_eq!(comparable(filtered), serde_json::json!([commit("second: edit a", &["main", "feature"], 1, true)]));
 
     let show = scm.git_show(&repo, &cancel, &head).await.unwrap();
     assert_eq!(
@@ -2483,11 +2518,9 @@ async fn a_taken_folder_reserves_the_next_free_name_once() {
 async fn inspecting_a_folder_that_cannot_host_worktrees_refuses_with_a_code_text_and_details() {
     let root = real_tempdir();
     let (plain, bare, empty) = (root.path().join("plain"), root.path().join("bare"), root.path().join("empty"));
-    for folder in [&plain, &bare, &empty] {
-        std::fs::create_dir_all(folder).unwrap();
-    }
-    git(&bare, &["init", "-q", "--bare"]);
-    git(&empty, &["init", "-q", "-b", "main"]);
+    std::fs::create_dir_all(&plain).unwrap();
+    copy_tree(&bare_repo_template().join("repo"), &bare);
+    copy_tree(&empty_repo_template().join("repo"), &empty);
     let refusal = |code: &str, message: &str, details: Value| serde_json::json!({ "code": code, "message": message, "details": details });
     let folder = serde_json::json!({ "projectPath": "<folder>" });
     assert_eq!(
@@ -2512,8 +2545,8 @@ async fn every_spelling_of_a_folder_resolves_to_its_one_canonical_path() {
     let verbatim = std::fs::canonicalize(scratch.path()).unwrap();
     let base = std::path::PathBuf::from(verbatim.to_string_lossy().trim_start_matches(r"\\?\")).join("Long Folder Name");
     let repo = base.join("repo");
+    copy_tree(&empty_repo_template().join("repo"), &repo);
     std::fs::create_dir_all(repo.join("sub")).unwrap();
-    git(&repo, &["init", "-q", "-b", "main"]);
     git(&repo, &["commit", "-q", "--allow-empty", "-m", "first"]);
     let linked_path = base.join("linked");
     git(&repo, &["worktree", "add", "-q", "-b", "side", linked_path.to_str().unwrap()]);
@@ -2632,4 +2665,252 @@ async fn a_reconcile_puts_back_an_interrupted_automatic_removal_and_never_resume
     assert!(std::path::Path::new(&second.path).exists());
     let record = worktrees.record(&cancel, &second.id).await.unwrap().unwrap();
     assert_eq!((record.state.as_str(), record.extra["removalIncomplete"]["reason"].as_str()), ("ready", Some("interrupted")));
+}
+
+#[tokio::test]
+async fn git_log_marks_only_head_when_another_branch_is_newer_or_filtered() {
+    let (_guard, repo, head_before) = clean_fixture_repo();
+    std::fs::write(repo.join("remote.txt"), "fetched\n").unwrap();
+    git(&repo, &["add", "remote.txt"]);
+    git(&repo, &["commit", "-q", "-m", "newer fetched commit"]);
+    let fetched = git(&repo, &["rev-parse", "HEAD"]);
+    git(&repo, &["update-ref", "refs/remotes/origin/main", &fetched]);
+    git(&repo, &["reset", "--hard", "-q", &head_before]);
+
+    let scm = scm();
+    let cancel = CancellationToken::new();
+    let log = scm.git_log(&repo, &cancel, "", 0, 40).await.unwrap();
+    let rows = log.as_array().unwrap();
+    assert_eq!(rows[0]["hash"].as_str(), Some(fetched.as_str()));
+    assert_eq!(rows[0]["isHead"].as_bool(), Some(false));
+    assert_eq!(rows[1]["hash"].as_str(), Some(head_before.as_str()));
+    assert_eq!(rows[1]["isHead"].as_bool(), Some(true));
+    assert_eq!(rows.iter().filter(|row| row["isHead"] == true).count(), 1);
+
+    let filtered = scm.git_log(&repo, &cancel, "first", 0, 40).await.unwrap();
+    let filtered_rows = filtered.as_array().unwrap();
+    assert_eq!(filtered_rows.len(), 1);
+    assert_eq!(filtered_rows[0]["subject"].as_str(), Some("first"));
+    assert_eq!(filtered_rows[0]["isHead"].as_bool(), Some(false));
+}
+
+#[tokio::test]
+async fn amend_paths_commits_only_checked_paths_and_leaves_unchecked_staged_changes() {
+    let (_guard, repo, head_before) = fixture_repo();
+    let parent_before = git(&repo, &["rev-parse", "HEAD^"]);
+    let scm = scm();
+    let cancel = CancellationToken::new();
+    let open = scm.open(&repo, &cancel).await.unwrap();
+
+    // a.txt is unstaged, new.txt is untracked, src/b.mjs is staged (unchecked).
+    let summary = open.amend("", Some(&["a.txt".into(), "new.txt".into()]), Some(&head_before)).await.unwrap();
+    assert!(summary.contains("second: edit a"), "{summary}");
+    let head_after = git(&repo, &["rev-parse", "HEAD"]);
+    assert_ne!(head_after, head_before);
+    assert_eq!(git(&repo, &["rev-parse", "HEAD^"]), parent_before);
+    assert_eq!(git(&repo, &["log", "-1", "--format=%s", "HEAD"]), "second: edit a");
+    assert!(git(&repo, &["show", "HEAD:a.txt"]).contains("five"));
+    assert!(git(&repo, &["show", "HEAD:new.txt"]).contains("untracked"));
+    assert!(git(&repo, &["show", "HEAD:src/b.mjs"]).contains("b = 1"));
+    assert_eq!(git(&repo, &["diff", "--cached", "--name-only"]), "src/b.mjs");
+    assert_eq!(git(&repo, &["diff", "--name-only"]), "");
+    assert_eq!(git(&repo, &["ls-files", "--others", "--exclude-standard"]), "");
+
+    // Rewording with no checked paths must not sweep staged src/b.mjs into the amended commit.
+    let reword = open.amend("reworded subject", Some(&[]), Some(&head_after)).await.unwrap();
+    assert!(reword.contains("reworded subject"), "{reword}");
+    assert_eq!(git(&repo, &["log", "-1", "--format=%s", "HEAD"]), "reworded subject");
+    assert!(git(&repo, &["show", "HEAD:src/b.mjs"]).contains("b = 1"));
+    assert_eq!(git(&repo, &["diff", "--cached", "--name-only"]), "src/b.mjs");
+}
+
+#[tokio::test]
+async fn push_resolves_configured_or_sole_remote_and_refuses_ambiguous_remotes() {
+    let (_guard, repo, head) = clean_fixture_repo();
+    let bare_upstream_dir = real_tempdir();
+    let bare_upstream = bare_upstream_dir.path().join("upstream.git");
+    copy_tree(&bare_repo_template().join("repo"), &bare_upstream);
+    let bare_fork_dir = real_tempdir();
+    let bare_fork = bare_fork_dir.path().join("fork.git");
+    copy_tree(&bare_repo_template().join("repo"), &bare_fork);
+
+    let scm = scm();
+    let cancel = CancellationToken::new();
+    let open = scm.open(&repo, &cancel).await.unwrap();
+
+    // No remotes configured.
+    let no_remote = open.push().await.unwrap_err();
+    assert_eq!(no_remote.code(), Some("NO_REMOTE"), "{no_remote:?}");
+
+    // Only one non-origin remote configured: push uses it and status reports it.
+    git(&repo, &["remote", "add", "upstream", bare_upstream.to_str().unwrap()]);
+    let sole_status = scm.git_status(&repo, &cancel).await.unwrap();
+    assert_eq!(sole_status["remoteName"].as_str(), Some("upstream"));
+    open.push().await.unwrap();
+    assert_eq!(git(&bare_upstream, &["rev-parse", "refs/heads/main"]), head);
+
+    // Two remotes on a fresh repo (avoids the 60s remote_metadata cache of `repo`):
+    // ambiguous push is refused and status reports no remoteName.
+    let (_guard_multi, multi_repo, multi_head) = clean_fixture_repo();
+    git(&multi_repo, &["remote", "add", "upstream", bare_upstream.to_str().unwrap()]);
+    git(&multi_repo, &["remote", "add", "fork", bare_fork.to_str().unwrap()]);
+    git(&multi_repo, &["checkout", "-q", "-b", "topic"]);
+    let multi_open = scm.open(&multi_repo, &cancel).await.unwrap();
+    let ambiguous_status = scm.git_status(&multi_repo, &cancel).await.unwrap();
+    assert!(ambiguous_status.get("remoteName").is_none(), "{ambiguous_status}");
+    let ambiguous = multi_open.push().await.unwrap_err();
+    assert_eq!(ambiguous.code(), Some("AMBIGUOUS_REMOTE"), "{ambiguous:?}");
+    let text = ambiguous.to_string();
+    assert!(text.contains("upstream") && text.contains("fork"), "{text}");
+
+    // Configuring branch.topic.remote disambiguates push and status.
+    git(&multi_repo, &["config", "branch.topic.remote", "fork"]);
+    let configured_status = scm.git_status(&multi_repo, &cancel).await.unwrap();
+    assert_eq!(configured_status["remoteName"].as_str(), Some("fork"));
+    multi_open.push().await.unwrap();
+    assert_eq!(git(&bare_fork, &["rev-parse", "refs/heads/topic"]), multi_head);
+}
+
+#[tokio::test]
+async fn push_new_branch_in_fork_repo_uses_origin_and_push_default_precedence() {
+    let (_guard, repo, head) = clean_fixture_repo();
+    let bare_origin_dir = real_tempdir();
+    let bare_origin = bare_origin_dir.path().join("origin.git");
+    copy_tree(&bare_repo_template().join("repo"), &bare_origin);
+    let bare_upstream_dir = real_tempdir();
+    let bare_upstream = bare_upstream_dir.path().join("upstream.git");
+    copy_tree(&bare_repo_template().join("repo"), &bare_upstream);
+
+    git(&repo, &["remote", "add", "origin", bare_origin.to_str().unwrap()]);
+    git(&repo, &["remote", "add", "upstream", bare_upstream.to_str().unwrap()]);
+
+    let scm = scm();
+    let cancel = CancellationToken::new();
+    let open = scm.open(&repo, &cancel).await.unwrap();
+
+    // Fork setup (origin + upstream), new branch without upstream: pushes to origin with tracking.
+    git(&repo, &["checkout", "-q", "-b", "feat-origin"]);
+    open.push().await.unwrap();
+    assert_eq!(git(&bare_origin, &["rev-parse", "refs/heads/feat-origin"]), head);
+    assert_eq!(git(&bare_upstream, &["branch", "--list", "feat-origin"]), "");
+    assert_eq!(git(&repo, &["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"]), "origin/feat-origin");
+
+    // remote.pushDefault takes precedence over branch.<name>.remote and origin.
+    git(&repo, &["checkout", "-q", "-b", "feat-default"]);
+    git(&repo, &["config", "branch.feat-default.remote", "origin"]);
+    git(&repo, &["config", "remote.pushDefault", "upstream"]);
+    open.push().await.unwrap();
+    assert_eq!(git(&bare_upstream, &["rev-parse", "refs/heads/feat-default"]), head);
+    assert_eq!(git(&bare_origin, &["branch", "--list", "feat-default"]), "");
+    assert_eq!(git(&repo, &["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"]), "upstream/feat-default");
+
+    // branch.<name>.pushRemote takes precedence over remote.pushDefault.
+    git(&repo, &["checkout", "-q", "-b", "feat-push-remote"]);
+    git(&repo, &["config", "branch.feat-push-remote.pushRemote", "origin"]);
+    open.push().await.unwrap();
+    assert_eq!(git(&bare_origin, &["rev-parse", "refs/heads/feat-push-remote"]), head);
+    assert_eq!(git(&bare_upstream, &["branch", "--list", "feat-push-remote"]), "");
+    assert_eq!(git(&repo, &["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"]), "origin/feat-push-remote");
+}
+
+#[tokio::test]
+async fn amend_paths_refuses_when_checked_path_collides_with_unchecked_staged_entry() {
+    let (_guard, repo, head_before) = clean_fixture_repo();
+    std::fs::create_dir_all(repo.join("notes")).unwrap();
+    std::fs::write(repo.join("notes/draft"), "staged draft content\n").unwrap();
+    git(&repo, &["add", "notes/draft"]);
+    std::fs::remove_dir_all(repo.join("notes")).unwrap();
+    std::fs::write(repo.join("notes"), "replacement file\n").unwrap();
+
+    let scm = scm();
+    let cancel = CancellationToken::new();
+    let open = scm.open(&repo, &cancel).await.unwrap();
+    let err = open.amend("", Some(&["notes".into()]), Some(&head_before)).await.unwrap_err();
+    assert_eq!(err.code(), Some("STAGED_PATH_CONFLICT"), "{err:?}");
+    assert_eq!(git(&repo, &["rev-parse", "HEAD"]), head_before);
+    assert_eq!(git(&repo, &["diff", "--cached", "--name-only"]), "notes/draft");
+    assert_eq!(git(&repo, &["show", ":notes/draft"]), "staged draft content");
+}
+
+#[tokio::test]
+async fn amend_and_undo_refuse_when_head_moved_after_confirmation() {
+    let (_guard, repo, confirmed_head) = clean_fixture_repo();
+    std::fs::write(repo.join("terminal.txt"), "from terminal\n").unwrap();
+    git(&repo, &["add", "terminal.txt"]);
+    git(&repo, &["commit", "-q", "-m", "terminal commit"]);
+    let moved_head = git(&repo, &["rev-parse", "HEAD"]);
+    assert_ne!(moved_head, confirmed_head);
+
+    let scm = scm();
+    let cancel = CancellationToken::new();
+    let open = scm.open(&repo, &cancel).await.unwrap();
+
+    let amend_paths_err = open.amend("stale", Some(&[]), Some(&confirmed_head)).await.unwrap_err();
+    assert_eq!(amend_paths_err.code(), Some("HEAD_MOVED"), "{amend_paths_err:?}");
+    assert_eq!(git(&repo, &["rev-parse", "HEAD"]), moved_head);
+
+    let amend_index_err = open.amend("stale", None, Some(&confirmed_head)).await.unwrap_err();
+    assert_eq!(amend_index_err.code(), Some("HEAD_MOVED"), "{amend_index_err:?}");
+    assert_eq!(git(&repo, &["rev-parse", "HEAD"]), moved_head);
+
+    let undo_err = open.undo_last_commit(Some(&confirmed_head)).await.unwrap_err();
+    assert_eq!(undo_err.code(), Some("HEAD_MOVED"), "{undo_err:?}");
+    assert_eq!(git(&repo, &["rev-parse", "HEAD"]), moved_head);
+
+    open.undo_last_commit(Some(&moved_head)).await.unwrap();
+    assert_eq!(git(&repo, &["rev-parse", "HEAD"]), confirmed_head);
+}
+
+#[tokio::test]
+async fn status_reports_origin_not_local_upstream_branch_name() {
+    let (_guard, repo, _head) = clean_fixture_repo();
+    git(&repo, &["remote", "add", "origin", "https://example.com/owner/repo.git"]);
+    git(&repo, &["checkout", "-q", "-b", "feat", "--track", "main"]);
+
+    let scm = scm();
+    let cancel = CancellationToken::new();
+    let status = scm.git_status(&repo, &cancel).await.unwrap();
+    assert_eq!(status["upstreamName"].as_str(), Some("main"));
+    assert_eq!(status["remoteName"].as_str(), Some("origin"));
+
+    let (_guard_two, two_repo, _two_head) = clean_fixture_repo();
+    git(&two_repo, &["remote", "add", "origin", "https://example.com/owner/repo.git"]);
+    git(&two_repo, &["remote", "add", "upstream", "https://example.com/up/repo.git"]);
+    git(&two_repo, &["checkout", "-q", "-b", "feat", "--track", "main"]);
+    let two_status = scm.git_status(&two_repo, &cancel).await.unwrap();
+    assert_eq!(two_status["upstreamName"].as_str(), Some("main"));
+    assert!(two_status.get("remoteName").is_none(), "{two_status}");
+}
+
+#[tokio::test]
+async fn amend_paths_preserves_author_when_log_show_signature_is_enabled() {
+    use std::io::Write;
+    let (_guard, repo, parent_head) = clean_fixture_repo();
+    let tree = git(&repo, &["rev-parse", "HEAD^{tree}"]);
+    let signed_commit_body = format!(
+        "tree {tree}\nparent {parent_head}\nauthor Signed Author <signed@example.invalid> 1767323045 +0000\ncommitter Fixture <fixture@example.invalid> 1767323045 +0000\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n iQEzBAABCAAdFiEEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==\n -----END PGP SIGNATURE-----\n\nsigned commit subject\n"
+    );
+    let mut child = crate::git_launch::std_command()
+        .args(["hash-object", "-t", "commit", "-w", "--stdin"])
+        .current_dir(&repo)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.as_mut().unwrap().write_all(signed_commit_body.as_bytes()).unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let signed_head = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    git(&repo, &["update-ref", "HEAD", &signed_head]);
+    git(&repo, &["config", "log.showSignature", "true"]);
+
+    std::fs::write(repo.join("a.txt"), "edited under showSignature\n").unwrap();
+    let scm = scm();
+    let cancel = CancellationToken::new();
+    let open = scm.open(&repo, &cancel).await.unwrap();
+    open.amend("", Some(&["a.txt".into()]), Some(&signed_head)).await.unwrap();
+
+    let meta = git(&repo, &["log", "-1", "--no-show-signature", "--format=%an|%ae|%s", "HEAD"]);
+    assert_eq!(meta, "Signed Author|signed@example.invalid|signed commit subject");
 }

@@ -446,6 +446,19 @@ pub struct CallOptions {
     pub answer_by: Option<Instant>,
     /// Pointer coordinate convention declared for the active model/route on `computer` calls.
     pub computer_coordinate_space: CoordinateSpace,
+    /// Parent background/agent task id when this tool call runs inside a delegated worker turn.
+    pub parent_task_id: Option<String>,
+    /// `edit` inside a tool batch: skip the per-call post-edit syntax check so the batch judges
+    /// each edited file once on its final state against its pre-batch content.
+    pub defer_edit_syntax_check: bool,
+}
+
+/// Post-edit syntax check payload handed from a deferred `edit` call to its enclosing batch.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct EditSyntaxCheck {
+    pub path: AbsPath,
+    pub shown: String,
+    pub after: Arc<String>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -475,6 +488,9 @@ pub struct ToolOutput {
     /// the same batch to explain later same-response `old_string not found` failures, never stored
     /// or sent to the client.
     pub edit_before: Option<Arc<String>>,
+    /// For a committed `edit` whose syntax check was deferred to the enclosing batch, the final
+    /// post-edit state to check once after all edits in the batch finish; never stored or sent.
+    pub edit_syntax: Option<EditSyntaxCheck>,
 }
 
 /// Closed error-code set (T §1.9). Each renders to today's model text.

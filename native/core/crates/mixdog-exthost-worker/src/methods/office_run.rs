@@ -350,7 +350,13 @@ async fn run_office_call(ctx: CallCtx) -> HandlerResult {
     for change in &changes {
         let before = emit_side(&ctx, &change.before).await?;
         let after = emit_side(&ctx, &change.after).await?;
-        writes.push(json!({"path": change.path.to_string_lossy(), "before": before, "after": after}));
+        writes.push(json!({
+            "path": change.path.to_string_lossy(),
+            "before": before,
+            "after": after,
+            "beforeMode": change.before_mode,
+            "afterMode": change.after_mode,
+        }));
     }
     let value = json!({"result": result, "writes": writes});
     Ok(if pinned { Outcome::pinned(value) } else { Outcome::value(value) })

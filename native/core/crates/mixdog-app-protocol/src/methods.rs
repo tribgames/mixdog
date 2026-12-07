@@ -346,6 +346,33 @@ crate::client_request_definitions! {
         mutation: op(Thread),
         origins: [Local, Ssh, Relay],
     },
+    /// Preview an "undo to this point" thread operation before committing.
+    ThreadUndoPreview => "thread/undo/preview" {
+        params: v2::thread::ThreadUndoPreviewParams,
+        result: v2::thread::ThreadUndoPreviewResponse,
+        scope: none,
+        class: C1,
+        mutation: none,
+        origins: [Local, Ssh, Relay],
+    },
+    /// Commit an idempotent "undo to this point" thread operation.
+    ThreadUndo => "thread/undo" {
+        params: v2::thread::ThreadUndoParams,
+        result: v2::thread::ThreadUndoResponse,
+        scope: thread(thread_id),
+        class: C2,
+        mutation: op(Thread),
+        origins: [Local, Ssh, Relay],
+    },
+    /// Explicitly abandon a pending "undo to this point" thread operation.
+    ThreadUndoAbandon => "thread/undo/abandon" {
+        params: v2::thread::ThreadUndoAbandonParams,
+        result: v2::thread::ThreadUndoResponse,
+        scope: thread(thread_id),
+        class: C2,
+        mutation: op(Thread),
+        origins: [Local, Ssh, Relay],
+    },
     /// Clear history.
     ThreadClear => "thread/clear" {
         params: v2::thread::ThreadClearParams,
@@ -464,6 +491,15 @@ crate::client_request_definitions! {
         scope: thread(thread_id),
         class: C2,
         mutation: op(Thread),
+        origins: [Local, Ssh, Relay],
+    },
+    /// Read or long-poll visible output of one background shell job.
+    ThreadBackgroundTerminalsOutput => "thread/backgroundTerminals/output" {
+        params: v2::thread::ThreadBackgroundTerminalOutputParams,
+        result: v2::thread::ThreadBackgroundTerminalOutputResponse,
+        scope: none,
+        class: C1,
+        mutation: none,
         origins: [Local, Ssh, Relay],
     },
     /// Start, or queue on a busy thread (X9).
@@ -2686,6 +2722,33 @@ crate::client_request_definitions! {
     /// Today's session configure action `deleteLocalProviderModel`.
     LocalProviderDeleteLocalProviderModel => "localProvider/deleteLocalProviderModel" {
         params: LocalProviderDeleteLocalProviderModelParams,
+        result: JsonValue,
+        scope: thread_or_none(thread_id),
+        class: C2,
+        mutation: op(LocalProvider),
+        origins: [Local, Ssh, Relay],
+    },
+    /// Session read action `checkLocalProviderRuntimeUpdate`.
+    LocalProviderCheckLocalProviderRuntimeUpdate => "localProvider/checkLocalProviderRuntimeUpdate" {
+        params: LocalProviderCheckLocalProviderRuntimeUpdateParams,
+        result: JsonValue,
+        scope: none,
+        class: C1,
+        mutation: none,
+        origins: [Local, Ssh, Relay],
+    },
+    /// Session configure action `installLocalProviderRuntimeUpdate`.
+    LocalProviderInstallLocalProviderRuntimeUpdate => "localProvider/installLocalProviderRuntimeUpdate" {
+        params: LocalProviderInstallLocalProviderRuntimeUpdateParams,
+        result: JsonValue,
+        scope: thread_or_none(thread_id),
+        class: C2,
+        mutation: op(LocalProvider),
+        origins: [Local, Ssh, Relay],
+    },
+    /// Session configure action `revertLocalProviderRuntime`.
+    LocalProviderRevertLocalProviderRuntime => "localProvider/revertLocalProviderRuntime" {
+        params: LocalProviderRevertLocalProviderRuntimeParams,
         result: JsonValue,
         scope: thread_or_none(thread_id),
         class: C2,

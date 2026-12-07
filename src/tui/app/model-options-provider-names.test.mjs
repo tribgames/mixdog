@@ -7,6 +7,7 @@ import {
   loadProviderCatalogFailures,
   loadProviderDisplayNames,
   providerDisplayName,
+  providerDisplayRank,
   resolveProviderDisplayName,
   routeLabel,
 } from './model-options.mjs';
@@ -58,6 +59,9 @@ test('resolveProviderDisplayName prefers setup names', () => {
   assert.equal(resolveProviderDisplayName(CUSTOM_ID, null), CUSTOM_ID);
   assert.equal(resolveProviderDisplayName('openai', {}), providerDisplayName('openai'));
   assert.equal(resolveProviderDisplayName('openai', { openai: 'Mine' }), providerDisplayName('openai'));
+  assert.equal(providerDisplayName('stepfun'), 'StepFun');
+  assert.equal(resolveProviderDisplayName('stepfun', {}), 'StepFun');
+  assert.equal(providerDisplayRank('stepfun'), 95);
 });
 
 test('a provider whose model list failed gets a row that says why; one with models does not', async () => {

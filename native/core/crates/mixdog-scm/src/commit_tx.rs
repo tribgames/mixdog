@@ -6,6 +6,7 @@
 
 #![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "every blocking std::fs call in this module is the body of a lane job")]
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::path::Path;
@@ -32,9 +33,14 @@ fn literal(path: &str) -> String {
     format!(":(literal){path}")
 }
 
-fn comparable(path: &str) -> String {
+fn comparable(path: &str) -> Cow<'_, str> {
+    let already_normal =
+        if cfg!(windows) { path.bytes().all(|b| b.is_ascii() && !b.is_ascii_uppercase() && b != b'\\') } else { !path.as_bytes().contains(&b'\\') };
+    if already_normal {
+        return Cow::Borrowed(path);
+    }
     let normalized = path.replace('\\', "/");
-    if cfg!(windows) { normalized.to_lowercase() } else { normalized }
+    if cfg!(windows) { Cow::Owned(normalized.to_lowercase()) } else { Cow::Owned(normalized) }
 }
 
 fn assert_commit_path(path: &str) -> Result<(), ScmFailure> {
@@ -55,11 +61,142 @@ fn assert_commit_path(path: &str) -> Result<(), ScmFailure> {
 
 fn within_selection(prefixes: &[String], path: &str) -> bool {
     let value = comparable(path);
-    prefixes.iter().any(|prefix| value == *prefix || value.starts_with(&format!("{prefix}/")))
+    let value: &str = &value;
+    prefixes.iter().any(|prefix| value == prefix || value.strip_prefix(prefix.as_str()).is_some_and(|rest| rest.starts_with('/')))
 }
 
 fn outside(prefixes: &[String], paths: impl IntoIterator<Item = String>) -> Vec<String> {
     paths.into_iter().filter(|path| !within_selection(prefixes, path)).collect()
+}
+
+struct PathSet {
+    exact: HashSet<String>,
+    ancestors: HashSet<String>,
+}
+
+impl PathSet {
+    fn from_paths(paths: &[String]) -> Self {
+        let mut exact = HashSet::with_capacity(paths.len());
+        let mut ancestors = HashSet::new();
+        for path in paths {
+            let norm = comparable(path);
+            for (slash, _) in norm.match_indices('/') {
+                let prefix = &norm[..slash];
+                if !ancestors.contains(prefix) {
+                    ancestors.insert(prefix.to_owned());
+                }
+            }
+            exact.insert(norm.into_owned());
+        }
+        Self { exact, ancestors }
+    }
+
+    fn collides_normalized(&self, norm: &str) -> bool {
+        self.ancestors.contains(norm) || norm.match_indices('/').any(|(slash, _)| self.exact.contains(&norm[..slash]))
+    }
+
+    fn colliding_members<'a>(&'a self, index: &HashMap<String, String>) -> (HashSet<&'a str>, HashSet<&'a str>) {
+        let mut exact_hits = HashSet::new();
+        let mut ancestor_hits = HashSet::new();
+        if self.exact.is_empty() {
+            return (exact_hits, ancestor_hits);
+        }
+        for other in index.keys() {
+            let norm = comparable(other);
+            let norm: &str = &norm;
+            if self.exact.contains(norm) {
+                continue;
+            }
+            if let Some(prefix) = self.ancestors.get(norm) {
+                ancestor_hits.insert(prefix.as_str());
+            }
+            for (slash, _) in norm.match_indices('/') {
+                if let Some(hit) = self.exact.get(&norm[..slash]) {
+                    exact_hits.insert(hit.as_str());
+                }
+            }
+        }
+        (exact_hits, ancestor_hits)
+    }
+}
+
+fn colliding_staged_paths(specs: &[String], changed: &[String], index: &HashMap<String, String>) -> Vec<String> {
+    if changed.is_empty() || index.is_empty() {
+        return Vec::new();
+    }
+    let selected: HashSet<String> = specs.iter().map(|spec| comparable(spec).into_owned()).collect();
+    let committed = PathSet::from_paths(changed);
+    let mut collisions: Vec<String> = index
+        .keys()
+        .filter(|path| {
+            let norm = comparable(path);
+            let norm: &str = &norm;
+            !selected.contains(norm) && committed.collides_normalized(norm)
+        })
+        .cloned()
+        .collect();
+    collisions.sort();
+    collisions
+}
+
+fn partition_refreshable_paths<'a>(
+    changed: &'a [String],
+    changed_norm: &[Cow<'_, str>],
+    committed: &PathSet,
+    built_from: &HashMap<String, String>,
+    current: &HashMap<String, String>,
+) -> (Vec<&'a String>, Vec<&'a String>) {
+    let (exact_hits, ancestor_hits) = committed.colliding_members(current);
+    let mut moved = Vec::new();
+    let mut refreshable = Vec::new();
+    for (path, norm) in changed.iter().zip(changed_norm) {
+        let norm: &str = norm;
+        let entry_changed = current.get(path).map(String::as_str).unwrap_or("") != built_from.get(path).map(String::as_str).unwrap_or("");
+        let collided = !entry_changed
+            && (exact_hits.contains(norm) || (!ancestor_hits.is_empty() && norm.match_indices('/').any(|(slash, _)| ancestor_hits.contains(&norm[..slash]))));
+        if entry_changed || collided {
+            moved.push(path);
+        } else {
+            refreshable.push(path);
+        }
+    }
+    (moved, refreshable)
+}
+
+fn parse_commit_object(raw: &str) -> (Vec<String>, Vec<(String, String)>, String) {
+    let normalized = raw.replace("\r\n", "\n");
+    let (header, message) = normalized.split_once("\n\n").unwrap_or((normalized.as_str(), ""));
+    let mut parents = Vec::new();
+    let mut author_env = Vec::new();
+    for line in header.lines() {
+        if line.starts_with(' ') {
+            continue;
+        }
+        if let Some(parent) = line.strip_prefix("parent ") {
+            let oid = parent.trim();
+            if !oid.is_empty() {
+                parents.push(oid.to_owned());
+            }
+        } else if let Some(rest) = line.strip_prefix("author ")
+            && let Some(gt) = rest.rfind('>')
+            && let Some(lt) = rest[..gt].rfind('<')
+        {
+            let name = rest[..lt].strip_suffix(' ').unwrap_or(&rest[..lt]);
+            let email = &rest[lt + 1..gt];
+            let date = rest[gt + 1..].trim();
+            if !name.is_empty() {
+                author_env.push(("GIT_AUTHOR_NAME".to_owned(), name.to_owned()));
+            }
+            if !email.is_empty() {
+                author_env.push(("GIT_AUTHOR_EMAIL".to_owned(), email.to_owned()));
+            }
+            if !date.is_empty() {
+                author_env.push(("GIT_AUTHOR_DATE".to_owned(), date.to_owned()));
+            }
+        }
+    }
+    let existing_message = message.trim_end_matches('\n').to_owned();
+    (parents, author_env, existing_message)
 }
 
 fn listed(paths: &[String]) -> String {
@@ -104,10 +241,51 @@ mod tests {
 
     #[test]
     fn selection_is_a_prefix_match_on_path_components() {
-        let prefixes = vec![comparable("src/a")];
+        let prefixes = vec![comparable("src/a").into_owned()];
         assert!(within_selection(&prefixes, "src/a"));
         assert!(within_selection(&prefixes, "src/a/b.txt"));
         assert!(!within_selection(&prefixes, "src/ab.txt"));
+    }
+
+    #[test]
+    fn collision_checks_detect_ancestor_and_descendant_conflicts_across_index_entries() {
+        let index: HashMap<String, String> = [
+            ("notes/draft", "100644 aaa 0"),
+            ("notes/nested/file", "100644 bbb 0"),
+            ("notes2", "100644 ccc 0"),
+            ("dir", "100644 ddd 0"),
+            ("dir/keep", "100644 eee 0"),
+            ("other/file", "100644 fff 0"),
+            ("selected/child", "100644 111 0"),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_owned(), v.to_owned()))
+        .collect();
+        let specs = vec!["notes".to_owned(), "dir/sub/new".to_owned(), "selected/child".to_owned()];
+        let changed = vec!["notes".to_owned(), "dir/sub/new".to_owned(), "selected".to_owned()];
+        assert_eq!(colliding_staged_paths(&specs, &changed, &index), vec!["dir", "notes/draft", "notes/nested/file"]);
+
+        let built_from: HashMap<String, String> = [("notes", "100644 aaa 0"), ("clean.txt", "100644 bbb 0"), ("edited.txt", "100644 ccc 0")]
+            .into_iter()
+            .map(|(k, v)| (k.to_owned(), v.to_owned()))
+            .collect();
+        let current: HashMap<String, String> = [
+            ("notes", "100644 aaa 0"),
+            ("notes/draft", "100644 ddd 0"),
+            ("notes2", "100644 111 0"),
+            ("dir", "100644 eee 0"),
+            ("clean.txt", "100644 bbb 0"),
+            ("edited.txt", "100644 fff 0"),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_owned(), v.to_owned()))
+        .collect();
+        let refresh_changed = vec!["notes".to_owned(), "dir/sub/new".to_owned(), "clean.txt".to_owned(), "edited.txt".to_owned()];
+        let committed = PathSet::from_paths(&refresh_changed);
+        let changed_norm: Vec<Cow<'_, str>> = refresh_changed.iter().map(|path| comparable(path)).collect();
+        let (moved, refreshable) = partition_refreshable_paths(&refresh_changed, &changed_norm, &committed, &built_from, &current);
+        assert_eq!(moved, vec![&refresh_changed[0], &refresh_changed[1], &refresh_changed[3]]);
+        assert_eq!(refreshable, vec![&refresh_changed[2]]);
     }
 
     #[test]
@@ -251,8 +429,20 @@ impl Repo {
         at.commit_paths_at(message, paths).await
     }
 
-    async fn commit_paths_at(&self, message: &str, paths: &[String]) -> Result<String, ScmFailure> {
+    /// Amends HEAD with the work-tree content of `paths` (assembled in the scratch index so checked-but-unstaged edits go in
+    /// and staged-but-unchecked content stays out) and optional `message` (empty reuses HEAD's message).
+    pub async fn amend_paths(&self, message: &str, paths: &[String], expected_head: Option<&str>) -> Result<String, ScmFailure> {
         let requested: Vec<&String> = paths.iter().filter(|path| !path.is_empty()).collect();
+        for path in &requested {
+            assert_commit_path(path)?;
+        }
+        let place = self.cwd.clone();
+        let real = on_lane(self.scm.lane, &self.cancel, move || std::fs::canonicalize(&place).ok().map(plain_path)).await?;
+        let at = Repo { cwd: real.unwrap_or_else(|| self.cwd.clone()), ..self.clone() };
+        at.amend_paths_at(message, paths, expected_head).await
+    }
+
+    async fn ensure_repository_identity(&self) -> Result<(), ScmFailure> {
         // repositoryIdentity: the repository is asked who it is before anything else is read.
         let identity = self.scm.git.outcome(&self.cancel, &self.cwd, &["rev-parse", "--absolute-git-dir", "--show-toplevel"], &RunOptions::default()).await;
         let named = identity.as_ref().is_ok_and(|out| {
@@ -263,8 +453,11 @@ impl Repo {
         if !named {
             return Err(ScmFailure::git("This folder is not a Git repository."));
         }
-        let _scope = self.write_scope().await?;
-        let specs = self.resolve_selection(&requested).await?;
+        Ok(())
+    }
+
+    async fn resolve_addable(&self, requested: &[&String]) -> Result<(Vec<String>, Vec<String>), ScmFailure> {
+        let specs = self.resolve_selection(requested).await?;
         let mut addable = Vec::new();
         for spec in &specs {
             if self.inside_worktree(spec).await? || self.in_head(spec).await? {
@@ -273,7 +466,37 @@ impl Repo {
                 return Err(not_in_repository(std::slice::from_ref(spec)));
             }
         }
-        self.commit_through_scratch_index(message, &specs, &addable).await
+        Ok((specs, addable))
+    }
+
+    async fn commit_paths_at(&self, message: &str, paths: &[String]) -> Result<String, ScmFailure> {
+        let requested: Vec<&String> = paths.iter().filter(|path| !path.is_empty()).collect();
+        self.ensure_repository_identity().await?;
+        let _scope = self.write_scope().await?;
+        let (specs, addable) = self.resolve_addable(&requested).await?;
+        self.write_through_scratch_index(message, &specs, &addable, false, None).await
+    }
+
+    async fn amend_paths_at(&self, message: &str, paths: &[String], expected_head: Option<&str>) -> Result<String, ScmFailure> {
+        let requested: Vec<&String> = paths.iter().filter(|path| !path.is_empty()).collect();
+        self.ensure_repository_identity().await?;
+        let _scope = self.write_scope().await?;
+        let (specs, addable) = if requested.is_empty() {
+            if let Some(op) = self.operation() {
+                return Err(ScmFailure::refused(
+                    "OPERATION_IN_PROGRESS",
+                    format!("A {} is in progress. Continue or abort it before committing files.", crate::repo::operation_verb(op)),
+                ));
+            }
+            let conflicted = self.conflicted_paths().await;
+            if !conflicted.is_empty() {
+                return Err(ScmFailure::refused("PATH_CONFLICTED", format!("Resolve the conflict in {} before committing it.", listed(&conflicted))));
+            }
+            (Vec::new(), Vec::new())
+        } else {
+            self.resolve_addable(&requested).await?
+        };
+        self.write_through_scratch_index(message, &specs, &addable, true, expected_head).await
     }
 
     /// Lines the caller's input up against the repository's own path list instead of
@@ -431,7 +654,19 @@ impl Repo {
         Ok(found.success().then(|| found.stdout_text().trim().to_owned()))
     }
 
-    async fn commit_through_scratch_index(&self, message: &str, specs: &[String], addable: &[String]) -> Result<String, ScmFailure> {
+    async fn head_amend_metadata(&self, root: &Path, head: &str) -> Result<(Vec<String>, Vec<(String, String)>, String), ScmFailure> {
+        let raw = self.scm.git.text(&self.cancel, root, &["cat-file", "commit", head], &RunOptions::read()).await?;
+        Ok(parse_commit_object(&raw))
+    }
+
+    async fn write_through_scratch_index(
+        &self,
+        message: &str,
+        specs: &[String],
+        addable: &[String],
+        amend: bool,
+        expected_head: Option<&str>,
+    ) -> Result<String, ScmFailure> {
         let root = self.root()?.to_path_buf();
         let git_dir = self.identity.git_dir.clone();
         // Config git validates before it runs anything is validated first too: an unusable
@@ -450,7 +685,18 @@ impl Repo {
         // writes; without one, an entry that changes meanwhile belongs to somebody else.
         let watched = hooks && present.iter().any(|name| *name != "post-commit");
         let head = self.head_commit(&root).await?;
-        let prefixes: Vec<String> = specs.iter().map(|spec| comparable(spec)).collect();
+        Self::ensure_expected_head(head.as_deref(), expected_head)?;
+        let reuse_message = amend && message.trim().is_empty();
+        let (parents, author_env, raw_message) = if amend {
+            let Some(head_sha) = head.as_deref() else {
+                return Err(ScmFailure::refused("UNBORN_HEAD", "There is no commit to amend."));
+            };
+            let (parents, author_env, existing_message) = self.head_amend_metadata(&root, head_sha).await?;
+            (parents, author_env, if reuse_message { existing_message } else { message.to_owned() })
+        } else {
+            (head.iter().cloned().collect(), Vec::new(), message.to_owned())
+        };
+        let prefixes: Vec<String> = specs.iter().map(|spec| comparable(spec).into_owned()).collect();
         let index_before = self.index_snapshot().await?;
         // A killed commit never ran its cleanup: every commit sweeps the dead processes' leftovers.
         self.scm.sweep_commit_scratch(&self.cancel).await?;
@@ -472,8 +718,10 @@ impl Repo {
             git.text(&self.cancel, &root, &args, &scratch_options).await?;
         }
         self.hook(&index_file, hooks, "pre-commit", &[], false).await?;
-        let edited = self.message_through_hooks(&index_file, hooks, message).await?;
-        let cleaned = self.clean_message(&cleanup, &edited).await?;
+        let prepare_args: &[&str] = if reuse_message { &["commit", "HEAD"] } else { &["message"] };
+        let edited = self.message_through_hooks(&index_file, hooks, &raw_message, prepare_args).await?;
+        let effective_cleanup = if reuse_message && cleanup == "strip" { "whitespace" } else { cleanup.as_str() };
+        let cleaned = self.clean_message(effective_cleanup, &edited).await?;
         let after = self.index_snapshot().await?;
         if watched {
             refuse_hook_index_writes(&prefixes, &index_before, &after)?;
@@ -483,10 +731,16 @@ impl Repo {
         }
         let tree = git.text(&self.cancel, &root, &["write-tree"], &scratch_options).await?.trim().to_owned();
         let changed = self.committed_paths(head.as_deref(), &tree).await?;
-        if changed.is_empty() {
+        if !amend && changed.is_empty() {
             return Err(ScmFailure::refused(
                 "NOTHING_TO_COMMIT",
                 "Nothing to commit: the selected files already match the last commit. Refresh Source Control and try again.",
+            ));
+        }
+        if amend && changed.is_empty() && reuse_message {
+            return Err(ScmFailure::refused(
+                "NOTHING_TO_COMMIT",
+                "Nothing to amend: the selected files already match the last commit, and no new commit message was given.",
             ));
         }
         let strays = outside(&prefixes, changed.iter().cloned());
@@ -496,6 +750,13 @@ impl Repo {
                 format!("A commit hook staged {}, which was not selected. Nothing was committed.", listed(&strays)),
             ));
         }
+        let collisions = colliding_staged_paths(specs, &changed, &index_before);
+        if !collisions.is_empty() {
+            return Err(ScmFailure::refused(
+                "STAGED_PATH_CONFLICT",
+                format!("Cannot include the selected paths without removing unchecked staged entry {}. Include or unstage it first.", listed(&collisions)),
+            ));
+        }
         // `commit-tree` signs only when asked, so `commit.gpgsign` is read here; a malformed
         // value fails exactly as it fails for `git commit`.
         let signed = git.run(&self.cancel, &root, &["config", "--bool", "--default", "false", "--get", "commit.gpgsign"]).await?.trim() == "true";
@@ -503,13 +764,14 @@ impl Repo {
         if signed {
             commit_args.push("-S");
         }
-        if let Some(head) = &head {
-            commit_args.extend(["-p", head.as_str()]);
+        for parent in &parents {
+            commit_args.extend(["-p", parent.as_str()]);
         }
-        let commit_options = RunOptions { index_file: Some(index_file.clone()), input: Some(cleaned.as_bytes().to_vec()), ..RunOptions::default() };
+        let commit_options =
+            RunOptions { index_file: Some(index_file.clone()), extra_env: author_env, input: Some(cleaned.as_bytes().to_vec()), ..RunOptions::default() };
         let commit = git.text(&self.cancel, &root, &commit_args, &commit_options).await?.trim().to_owned();
         let subject = cleaned.lines().next().unwrap_or("").trim().to_owned();
-        let reflog = format!("commit{}: {subject}", if head.is_some() { "" } else { " (initial)" });
+        let reflog = if amend { format!("commit (amend): {subject}") } else { format!("commit{}: {subject}", if head.is_some() { "" } else { " (initial)" }) };
         // The old value is a compare-and-swap: a commit that landed underneath aborts instead
         // of being overwritten, and the empty value demands that an unborn branch still be.
         let old = head.clone().unwrap_or_default();
@@ -523,20 +785,22 @@ impl Repo {
             return Err(failure);
         }
         self.hook(&index_file, hooks, "post-commit", &[], true).await?;
-        self.refresh_committed_paths(&commit, &changed, &index_before, &scratch.0).await?;
+        if !changed.is_empty() {
+            self.refresh_committed_paths(&commit, &changed, &index_before, &scratch.0).await?;
+        }
         let branch = git.outcome(&self.cancel, &root, &["symbolic-ref", "--short", "HEAD"], &RunOptions::default()).await?;
         let branch = branch.stdout_text().trim().to_owned();
         Ok(format!(
             "[{}{} {}] {subject}\n",
             if branch.is_empty() { "detached HEAD" } else { branch.as_str() },
-            if head.is_some() { "" } else { " (root-commit)" },
+            if parents.is_empty() { " (root-commit)" } else { "" },
             &commit[..commit.len().min(7)],
         ))
     }
 
     /// The message hooks git runs for `commit -m`, through the file git uses so a hook that
     /// rewrites `$1` is honoured.
-    async fn message_through_hooks(&self, index_file: &Path, hooks: bool, message: &str) -> Result<String, ScmFailure> {
+    async fn message_through_hooks(&self, index_file: &Path, hooks: bool, message: &str, prepare_args: &[&str]) -> Result<String, ScmFailure> {
         if !hooks {
             return Ok(message.to_owned());
         }
@@ -545,7 +809,9 @@ impl Repo {
         let target = path.clone();
         on_lane(self.scm.lane, &self.cancel, move || std::fs::write(target, text)).await??;
         let file = path.to_string_lossy().into_owned();
-        self.hook(index_file, hooks, "prepare-commit-msg", &[&file, "message"], false).await?;
+        let mut argv = vec![file.as_str()];
+        argv.extend_from_slice(prepare_args);
+        self.hook(index_file, hooks, "prepare-commit-msg", &argv, false).await?;
         self.hook(index_file, hooks, "commit-msg", &[&file], false).await?;
         let read = path.clone();
         Ok(on_lane(self.scm.lane, &self.cancel, move || std::fs::read_to_string(read)).await??)
@@ -594,6 +860,8 @@ impl Repo {
         let everything: Vec<&String> = changed.iter().collect();
         let index_path = self.identity.git_dir.join("index");
         let lock_path = self.identity.git_dir.join("index.lock");
+        let committed = PathSet::from_paths(changed);
+        let changed_norm: Vec<Cow<'_, str>> = changed.iter().map(|path| comparable(path)).collect();
         let taking = lock_path.clone();
         let created = on_lane(self.scm.lane, &self.cancel, move || std::fs::OpenOptions::new().write(true).create_new(true).open(&taking)).await?;
         let mut lock = match created {
@@ -617,9 +885,7 @@ impl Repo {
         let outcome: Result<Vec<&String>, ScmFailure> = async {
             // The lock is held from here on: nothing can reach the index between this read and the replace below.
             let current = self.index_snapshot().await?;
-            let (moved, refreshable): (Vec<&String>, Vec<&String>) = changed
-                .iter()
-                .partition(|path| current.get(*path).map(String::as_str).unwrap_or("") != built_from.get(*path).map(String::as_str).unwrap_or(""));
+            let (moved, refreshable) = partition_refreshable_paths(changed, &changed_norm, &committed, built_from, &current);
             if refreshable.is_empty() {
                 return Ok(moved);
             }

@@ -99,6 +99,8 @@ pub struct WriteReceipt {
     pub path: String,
     pub before: WriteSide,
     pub after: WriteSide,
+    pub before_mode: Option<u32>,
+    pub after_mode: Option<u32>,
 }
 
 /// The turn review of a thread: receives the files each office call wrote.
@@ -206,6 +208,8 @@ pub fn receipts(writes: &Value, chunks: Vec<Vec<u8>>) -> Vec<WriteReceipt> {
             path: w.get("path").and_then(Value::as_str).unwrap_or_default().to_owned(),
             before: side(&w["before"], &mut stream),
             after: side(&w["after"], &mut stream),
+            before_mode: w.get("beforeMode").and_then(Value::as_u64).and_then(|m| u32::try_from(m).ok()),
+            after_mode: w.get("afterMode").and_then(Value::as_u64).and_then(|m| u32::try_from(m).ok()),
         })
         .collect()
 }
@@ -313,13 +317,18 @@ mod tests {
             {"path":"/c","before":{"uncaptured":true},"after":{"bytes":1}},
         ]);
         let got = receipts(&writes, vec![b"hi".to_vec(), b"old".to_vec(), b"x".to_vec()]);
-        assert_eq!(got[0], WriteReceipt { path: "/a".into(), before: WriteSide::Absent, after: WriteSide::Bytes(b"hi".to_vec()) });
+        assert_eq!(
+            got[0],
+            WriteReceipt { path: "/a".into(), before: WriteSide::Absent, after: WriteSide::Bytes(b"hi".to_vec()), before_mode: None, after_mode: None }
+        );
         assert_eq!(
             got[1],
             WriteReceipt {
                 path: "/b".into(),
                 before: WriteSide::Bytes(b"old".to_vec()),
-                after: WriteSide::Uncaptured { size: 9, reason: Some("binary".into()) }
+                after: WriteSide::Uncaptured { size: 9, reason: Some("binary".into()) },
+                before_mode: None,
+                after_mode: None,
             }
         );
         assert_eq!(got[2].after, WriteSide::Bytes(b"x".to_vec()));
@@ -333,8 +342,26 @@ mod tests {
             {"path":"/next","before":{"bytes":2},"after":{"bytes":3}},
         ]);
         let got = receipts(&writes, vec![b"ab".to_vec(), b"cde".to_vec(), b"xy1".to_vec(), b"23".to_vec()]);
-        assert_eq!(got[0], WriteReceipt { path: "/big".into(), before: WriteSide::Bytes(b"abcde".to_vec()), after: WriteSide::Bytes(Vec::new()) });
-        assert_eq!(got[1], WriteReceipt { path: "/next".into(), before: WriteSide::Bytes(b"xy".to_vec()), after: WriteSide::Bytes(b"123".to_vec()) });
+        assert_eq!(
+            got[0],
+            WriteReceipt {
+                path: "/big".into(),
+                before: WriteSide::Bytes(b"abcde".to_vec()),
+                after: WriteSide::Bytes(Vec::new()),
+                before_mode: None,
+                after_mode: None
+            }
+        );
+        assert_eq!(
+            got[1],
+            WriteReceipt {
+                path: "/next".into(),
+                before: WriteSide::Bytes(b"xy".to_vec()),
+                after: WriteSide::Bytes(b"123".to_vec()),
+                before_mode: None,
+                after_mode: None
+            }
+        );
     }
 
     #[test]

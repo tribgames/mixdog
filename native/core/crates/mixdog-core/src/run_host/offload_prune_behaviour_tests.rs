@@ -150,9 +150,10 @@ impl ManualCompaction for Pruning {
         thread: &ThreadId,
         trigger: &str,
         require_reduction: bool,
+        summarize: bool,
         cancel: &mixdog_agent::cancel::Cancel,
     ) -> Result<Option<Value>, CoreError> {
-        self.rig.compact(thread, trigger, require_reduction, cancel).await
+        self.rig.compact(thread, trigger, require_reduction, summarize, cancel).await
     }
     async fn compact_for_heir(&self, source: &ThreadId, rows: &[Value], budget_tokens: u64, summarize: bool) -> Result<Option<Vec<Value>>, CoreError> {
         self.rig.compact_for_heir(source, rows, budget_tokens, summarize).await

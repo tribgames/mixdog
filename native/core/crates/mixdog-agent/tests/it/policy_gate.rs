@@ -366,7 +366,11 @@ async fn an_approved_ask_runs_and_an_unsaved_always_allow_is_noticed() {
     assert_eq!(r.gate.check_call("c", &call("mcp__notes__append", json!({}))).await, GateDecision::Allow);
     assert_eq!(waits(&r.events), [true, false]);
     assert_eq!(*r.guards.0.lock().expect("waits"), 0);
-    assert!(r.events.0.lock().expect("events").contains(&RunEvent::Stage(Stage::Notice { message: ALLOW_NOT_SAVED_NOTICE.into(), tone: Tone::Warn })));
+    assert!(r.events.0.lock().expect("events").contains(&RunEvent::Stage(Stage::CodedNotice {
+        message: ALLOW_NOT_SAVED_NOTICE.into(),
+        tone: Tone::Warn,
+        notice: mixdog_agent::env::NoticePayload::new("allow-not-saved"),
+    })));
 }
 
 #[tokio::test]
@@ -448,7 +452,7 @@ async fn an_always_allow_that_cannot_be_saved_runs_the_call_and_tells_the_person
             .expect("events")
             .iter()
             .filter_map(|event| match event {
-                RunEvent::Stage(Stage::Notice { message, tone }) => Some((message.clone(), *tone)),
+                RunEvent::Stage(Stage::Notice { message, tone } | Stage::CodedNotice { message, tone, .. }) => Some((message.clone(), *tone)),
                 _ => None,
             })
             .collect();

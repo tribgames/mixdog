@@ -3,8 +3,8 @@
 
 use std::collections::BTreeMap;
 
-use mixdog_app_protocol::v2::browser_engine::EmulationSpec;
-use mixdog_app_protocol::v2::browser_engine::HostBrowserEmulationParams;
+use mixdog_app_protocol_host::v2::browser_engine::EmulationSpec;
+use mixdog_app_protocol_host::v2::browser_engine::HostBrowserEmulationParams;
 use mixdog_js::time::Tz;
 use mixdog_js::utf16_len;
 use serde_json::Map;

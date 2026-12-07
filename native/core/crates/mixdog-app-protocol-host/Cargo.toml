@@ -1,0 +1,27 @@
+[package]
+name = "mixdog-app-protocol-host"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# JSON Schema and TypeScript derives; enabled by `mixdog-app-protocol/codegen` and this crate's own tests.
+codegen = ["dep:schemars", "dep:ts-rs", "mixdog-protocol/codegen", "mixdog-app-wire/codegen"]
+
+[dependencies]
+mixdog-app-wire = { workspace = true }
+mixdog-protocol = { workspace = true }
+schemars = { workspace = true, optional = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+ts-rs = { workspace = true, optional = true, features = ["serde-json-impl", "no-serde-warnings"] }
+mixdog-workspace-hack = { version = "0.1", path = "../mixdog-workspace-hack" }
+
+[dev-dependencies]
+# Every workspace crate this crate's tests build, with its test-only features, so a test build has one feature set
+# whatever packages are selected (<build-tools>\unify-test-features.py).
+mixdog-app-protocol-host = { path = ".", features = ["codegen"] }
+mixdog-js = { workspace = true, features = ["prefilter-probe"] }

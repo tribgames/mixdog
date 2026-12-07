@@ -446,7 +446,7 @@ fn a_local_exhaustion_refusal_keeps_the_proven_reset() {
     use crate::accounts::rotation::{Cause, PoolError, QuotaExhausted};
     let refusal = pool_error(PoolError {
         cause: Cause::AccountsExhausted { use_credits: false },
-        quota_exhausted: Some(QuotaExhausted { provider: "p".into(), model: "m".into(), reset_at: Some(1_900_000_000_000) }),
+        quota_exhausted: Some(QuotaExhausted { provider: "p".into(), model: "m".into(), reset_at: Some(1_900_000_000_000), limit_scope: None }),
     });
     assert_eq!(refusal.kind, ErrorKind::QuotaExhausted);
     assert_eq!(refusal.delivery, DeliveryState::NotSent);

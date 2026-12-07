@@ -153,6 +153,7 @@ fn options_out(o: &p::RequestOptions) -> w::ProxyOptions {
         session_id: o.session_id.clone(),
         effort: o.effort.clone(),
         max_output_tokens_override: o.max_output_tokens_override,
+        max_output_tokens_at_most: o.max_output_tokens_at_most,
         fast: o.fast,
         tool_choice: o.tool_choice.clone(),
         verbosity: o.verbosity.clone(),
@@ -321,6 +322,7 @@ fn options_in(o: w::ProxyOptions) -> Result<p::RequestOptions, Invalid> {
         tail_generation: None,
         tail_unreduced: None,
         max_output_tokens_override: o.max_output_tokens_override,
+        max_output_tokens_at_most: o.max_output_tokens_at_most,
         fast: o.fast,
         tool_choice: o.tool_choice,
         verbosity: o.verbosity,
@@ -455,7 +457,9 @@ pub fn event_out(e: &p::StreamEvent) -> w::ProxyEvent {
         E::ReturnedCalls(calls) => w::ProxyEvent::ReturnedCalls { calls: calls.iter().map(tool_call_out).collect() },
         E::ThinkingBlocks(value) => w::ProxyEvent::ThinkingBlocks { value: value.clone() },
         E::ProviderState(state) => w::ProxyEvent::ProviderState { state: state.to_json() },
-        E::Notice { message, warn } => w::ProxyEvent::Notice { message: redacted_text(message, MAX_DETAIL_TEXT), warn: *warn },
+        E::Notice { message, warn, notice } => {
+            w::ProxyEvent::Notice { message: redacted_text(message, MAX_DETAIL_TEXT), warn: *warn, notice: notice.as_ref().map(notice_payload_out) }
+        }
         E::ServedModel(model) => w::ProxyEvent::ServedModel { model: model.clone() },
         E::ProviderMetadata(value) => w::ProxyEvent::ProviderMetadata { value: value.clone() },
         E::ResponseId(id) => w::ProxyEvent::ResponseId { id: id.clone() },
@@ -527,7 +531,7 @@ pub fn event_in(e: w::ProxyEvent) -> Result<Incoming, String> {
         w::ProxyEvent::ReturnedCalls { calls } => E::ReturnedCalls(calls.into_iter().map(tool_call_in).collect()),
         w::ProxyEvent::ThinkingBlocks { value } => E::ThinkingBlocks(value),
         w::ProxyEvent::ProviderState { state } => E::ProviderState(serde_json::from_value(state).map_err(|e| format!("invalid providerState: {e}"))?),
-        w::ProxyEvent::Notice { message, warn } => E::Notice { message, warn },
+        w::ProxyEvent::Notice { message, warn, notice } => E::Notice { message, warn, notice: notice.map(notice_payload_in) },
         w::ProxyEvent::ServedModel { model } => E::ServedModel(model),
         w::ProxyEvent::ProviderMetadata { value } => E::ProviderMetadata(value),
         w::ProxyEvent::ResponseId { id } => E::ResponseId(id),
@@ -651,7 +655,11 @@ pub fn failure_out(e: &p::ProviderError, outcome: w::ProxyOutcome) -> w::ProxyFa
         account_blocked: e.account_blocked,
         unsafe_to_retry: e.unsafe_to_retry,
         quota_limit: e.quota_limit.as_deref().map(str::to_owned),
-        notices: e.notices.iter().map(|(message, warn)| w::ProxyNotice { message: message.clone(), warn: *warn }).collect(),
+        notices: e
+            .notices
+            .iter()
+            .map(|n| w::ProxyNotice { message: n.message.clone(), warn: n.warn, notice: n.notice.as_ref().map(notice_payload_out) })
+            .collect(),
     }
 }
 
@@ -706,8 +714,20 @@ pub fn failure_in(f: w::ProxyFailure) -> Result<(p::ProviderError, w::ProxyOutco
     e.account_blocked = f.account_blocked;
     e.unsafe_to_retry = f.unsafe_to_retry;
     e.quota_limit = f.quota_limit.map(String::into_boxed_str);
-    e.notices = f.notices.into_iter().map(|n| (n.message, n.warn)).collect();
+    e.notices = f.notices.into_iter().map(|n| p::ProviderNotice { message: n.message, warn: n.warn, notice: n.notice.map(notice_payload_in) }).collect();
     Ok((e, f.outcome))
+}
+
+fn notice_payload_out(payload: &p::NoticePayload) -> w::ProxyNoticePayload {
+    w::ProxyNoticePayload {
+        code: payload.code.clone(),
+        params: payload.params.iter().map(|(k, v)| (k.clone(), redacted_text(v, MAX_DETAIL_TEXT))).collect(),
+        detail: payload.detail.as_deref().map(|d| redacted_text(d, MAX_DETAIL_TEXT)),
+    }
+}
+
+fn notice_payload_in(payload: w::ProxyNoticePayload) -> p::NoticePayload {
+    p::NoticePayload { code: payload.code, params: payload.params, detail: payload.detail }
 }
 
 // -- models ---------------------------------------------------------------------------------
@@ -1288,6 +1308,25 @@ impl AttemptSink for EventSink<'_> {
     fn abandoned(&mut self, usage: &p::Usage, model: Option<&str>) {
         self.flush_excluded();
         self.events.emit(w::ProxyEvent::AttemptAbandoned { usage: usage_out(usage), model: model.map(str::to_owned) });
+    }
+    /// A notice the adapter raised as a stage (`raise_coded_notice_once`) crosses as the notice event; the other stages
+    /// are this PC's own display.
+    fn stage(&mut self, stage: &str, payload: Option<serde_json::Value>) {
+        if stage != "notice" {
+            return;
+        }
+        let Some(payload) = payload else { return };
+        let Some(message) = payload.get("message").and_then(serde_json::Value::as_str) else { return };
+        let notice = payload.get("code").and_then(serde_json::Value::as_str).map(|code| p::NoticePayload {
+            code: code.to_owned(),
+            params: payload.get("params").cloned().and_then(|params| serde_json::from_value(params).ok()).unwrap_or_default(),
+            detail: payload.get("detail").and_then(serde_json::Value::as_str).map(str::to_owned),
+        });
+        self.event(p::StreamEvent::Notice {
+            message: message.to_owned(),
+            warn: payload.get("tone").and_then(serde_json::Value::as_str) == Some("warn"),
+            notice,
+        });
     }
 }
 

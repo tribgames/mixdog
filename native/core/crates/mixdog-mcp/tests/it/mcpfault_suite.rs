@@ -76,8 +76,11 @@ impl McpRuntime for Runtime {
         json!({"servers": []})
     }
 
-    async fn server_config(&self, name: &str) -> Result<Value, String> {
-        Err(format!("MCP server not configured: {name}"))
+    async fn server_config(&self, name: &str) -> Result<Value, mixdog_mcp::mcp_error_codes::McpFailure> {
+        Err(mixdog_mcp::mcp_error_codes::McpFailure::coded(
+            mixdog_mcp::mcp_error_codes::McpErrorCode::NotConfigured,
+            format!("MCP server not configured: {name}"),
+        ))
     }
 
     async fn plugins_status(&self) -> Value {
@@ -91,20 +94,20 @@ impl McpRuntime for Runtime {
         None
     }
 
-    async fn begin_login(&self, _: &str, _: &Value) -> Result<Value, String> {
-        Err("unused".to_owned())
+    async fn begin_login(&self, _: &str, _: &Value) -> Result<Value, mixdog_mcp::mcp_error_codes::McpFailure> {
+        Err("unused".into())
     }
 
-    async fn login_status(&self, _: &str, _: &Value) -> Result<Value, String> {
-        Err("unused".to_owned())
+    async fn login_status(&self, _: &str, _: &Value) -> Result<Value, mixdog_mcp::mcp_error_codes::McpFailure> {
+        Err("unused".into())
     }
 
-    async fn cancel_login(&self, _: &str) -> Result<Value, String> {
-        Err("unused".to_owned())
+    async fn cancel_login(&self, _: &str) -> Result<Value, mixdog_mcp::mcp_error_codes::McpFailure> {
+        Err("unused".into())
     }
 
-    async fn complete_login(&self, _: &str, _: &str) -> Result<Value, String> {
-        Err("unused".to_owned())
+    async fn complete_login(&self, _: &str, _: &str) -> Result<Value, mixdog_mcp::mcp_error_codes::McpFailure> {
+        Err("unused".into())
     }
 
     async fn guard_sign_out(&self, _: &str) -> Box<dyn Send> {
@@ -117,8 +120,8 @@ impl McpRuntime for Runtime {
 
     fn forget_account_health(&self, _: &str) {}
 
-    async fn probe_auth(&self, _: &Value) -> Result<Value, String> {
-        Err("unused".to_owned())
+    async fn probe_auth(&self, _: &Value) -> Result<Value, mixdog_mcp::mcp_error_codes::McpFailure> {
+        Err("unused".into())
     }
 
     fn tools(&self) -> Vec<Value> {
@@ -147,7 +150,7 @@ impl Ops {
 
 #[async_trait]
 impl SecretOps for Ops {
-    async fn save_gmail_app_password(&self, email: &str, password: &str) -> Result<(), String> {
+    async fn save_gmail_app_password(&self, email: &str, password: &str) -> Result<(), mixdog_mcp::mcp_error_codes::McpFailure> {
         self.keychain.lock().unwrap().insert(gmail_app_password_secret_account(email), password.to_owned());
         Ok(())
     }

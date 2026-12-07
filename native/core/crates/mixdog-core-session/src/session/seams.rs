@@ -398,6 +398,32 @@ pub struct Behind {
     pub logs: Vec<(String, u64)>,
 }
 
+/// One lineage log's settled state when a page was read (`[thread, base, ...]`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LineageWatermark {
+    pub session: String,
+    /// Exclusive fork bound for ancestor base logs (`None` for the thread's own log).
+    pub end: Option<u64>,
+    /// Settled log version held unchanged across the read.
+    pub log_epoch: u64,
+    /// Settled index projection sequence for this log, with no projection in flight across the read.
+    pub projected: u64,
+}
+
+/// Exact snapshot identity a stored page was served from: two pages with equal `Some(watermark)` read the same
+/// indexed history and log bytes across the thread and every ancestor base log.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PageWatermark {
+    /// Rewrite generation held across the read.
+    pub rewrite: u64,
+    /// History revision of the thread.
+    pub rev: u64,
+    /// Inherited-history cut (`Fold::base_cut`), if any.
+    pub base_cut: Option<u64>,
+    /// Settled state of `[thread, base, ...]`, in lineage order.
+    pub lineage: Vec<LineageWatermark>,
+}
+
 /// The records of a stored page, oldest first.
 pub struct PageRows {
     pub rev: u64,
@@ -416,6 +442,9 @@ pub struct PageRows {
     /// ([`ThreadStore::unit_page`]), which counts each as it counts a record and whose `decor` lists no divider. Empty
     /// for a page of records.
     pub boundaries: Vec<PageBoundary>,
+    /// Exact snapshot watermark this page was served from; `None` when a write or projection overlapped the read or
+    /// the store cannot prove snapshot identity (such pages are never joined incrementally).
+    pub watermark: Option<PageWatermark>,
 }
 
 /// What [`ThreadStore::rewind_target`] found.
@@ -426,6 +455,57 @@ pub struct StoredRewind {
     pub cut: mixdog_store::sqlite::rewind::RewindCut,
     /// The newest record that shows rows below the target: what the transcript ends with after the rewind.
     pub previous: Option<ItemRecord>,
+}
+
+/// One live history row read for an undo scope, including hidden (`visible = false`) rows.
+#[derive(Debug, Clone)]
+pub struct StoredUndoRow {
+    /// Lineage level (`0`: the queried thread; `> 0`: an ancestor base thread).
+    pub level: usize,
+    /// Session id of the lineage level whose log holds this record.
+    pub session: ThreadId,
+    pub ordinal: u64,
+    pub visible: bool,
+    pub archived: bool,
+    /// Newest live amend ordinal applied to this row, if any.
+    pub amend_ordinal: Option<u64>,
+    /// Number of live amends folded onto this row.
+    pub amend_count: usize,
+    /// Decoded item record with amends and out-of-line slots resolved.
+    pub record: ItemRecord,
+}
+
+/// Resolution of a user-message position in [`StoredUndoRead`].
+#[derive(Debug, Clone)]
+pub enum StoredUndoTarget {
+    /// No live history row or pending queue entry matches the position.
+    NotFound,
+    /// The position names a pending (not yet delivered) queue entry.
+    PendingQueue { qid: String },
+    /// A live history row was found (visible or hidden), together with the live suffix from it to
+    /// the end of history across the stored lineage (visible and hidden).
+    Found {
+        row: StoredUndoRow,
+        /// Live `prompt_occurrences.text` for `row`, when the row has one.
+        prompt_text: Option<String>,
+        /// True when an earlier live model message row already exists in `row`'s turn.
+        has_earlier_turn_message: bool,
+        cut: mixdog_store::sqlite::rewind::RewindCut,
+        /// Every live history row from `row.ordinal` to the end of history, oldest first,
+        /// including hidden (`visible = false`) rows.
+        suffix: Vec<StoredUndoRow>,
+    },
+}
+
+/// Snapshot returned by [`ThreadStore::undo_history`].
+#[derive(Debug, Clone)]
+pub struct StoredUndoRead {
+    pub history_rev: u64,
+    pub base_cut: Option<u64>,
+    pub observed_tail_ordinal: u64,
+    /// `[thread, base, ...]` as `(session, fork_end_exclusive)`.
+    pub lineage: Vec<(ThreadId, Option<u64>)>,
+    pub target: StoredUndoTarget,
 }
 
 /// What [`ThreadStore::history_page`] answers.
@@ -530,6 +610,27 @@ pub trait ThreadStore: Send + Sync + 'static {
     /// history revision it is read at (it moves on every rewind and clear).
     fn history_rows(&self, lane: &InLane<InteractiveIo>, id: &ThreadId) -> Result<(u64, Vec<ItemRecord>), CoreError>;
 
+    /// Whether any visible `Form::Message` row in the thread's live lineage (archived by
+    /// compaction included) is a qualifying user message: inline bodies are judged by `predicate`,
+    /// and an out-of-line `user` body (`Slot::Blob`, over 256 KiB) counts without resolving it.
+    fn any_user_message(&self, lane: &InLane<InteractiveIo>, id: &ThreadId, predicate: &mut dyn FnMut(&Value) -> bool) -> Result<bool, CoreError> {
+        let (_, rows) = self.history_rows(lane, id)?;
+        Ok(rows.iter().any(|row| {
+            row.form == mixdog_store::schema::record::Form::Message
+                && match &row.body {
+                    mixdog_store::schema::blob::Slot::Inline(body) => predicate(body),
+                    mixdog_store::schema::blob::Slot::Blob(_) => row.role.as_ref().is_some_and(|role| role.as_str() == "user"),
+                }
+        }))
+    }
+
+    /// Resolve `shown` and read the live suffix from it to the end of history across the stored
+    /// lineage, **including hidden (`visible = false`) rows** and compaction-archived prompts.
+    ///
+    /// Intentionally has no default implementation so no store can silently fall back to
+    /// visible-only reads.
+    fn undo_history(&self, lane: &InLane<InteractiveIo>, id: &ThreadId, shown: &str) -> Result<StoredUndoRead, CoreError>;
+
     /// A bounded scan of the same records as [`Self::history_rows`], newest first. `None` means the store cannot
     /// provide one consistent scan; the caller discards any partial result and uses the whole-history read.
     fn turn_history_chunk(
@@ -587,7 +688,17 @@ pub trait ThreadStore: Send + Sync + 'static {
             return Ok(PageRead::Unplaced);
         }
         let (rev, records, decor, complete) = self.history_tail_decor(lane, id, ask.records)?;
-        Ok(PageRead::Rows(PageRows { rev, records, decor, ordinals: Vec::new(), reaches_start: complete, reaches_end: true, named: 1, boundaries: Vec::new() }))
+        Ok(PageRead::Rows(PageRows {
+            rev,
+            records,
+            decor,
+            ordinals: Vec::new(),
+            reaches_start: complete,
+            reaches_end: true,
+            named: 1,
+            boundaries: Vec::new(),
+            watermark: None,
+        }))
     }
 
     /// [`history_page`](Self::history_page) over the occurrences of the transcript: each record that is shown, and
@@ -1054,6 +1165,8 @@ pub trait RoomMemberEvents: Send + Sync + 'static {
 #[async_trait::async_trait]
 pub trait ResumedTools: Send + Sync + 'static {
     async fn refreshed(&self, thread: &ThreadId, header: &Header) -> Option<mixdog_store::schema::record::HeaderChange>;
+    /// Releases a scope minted by [`Self::refreshed`] that was not adopted into the thread's header.
+    fn discard_scope(&self, _scope: &str) {}
 }
 
 /// What a worker's turn carries into its run (`TurnRequest` of the agent tool's flow): set only

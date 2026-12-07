@@ -29,7 +29,11 @@ pub struct Measured {
 
 pub fn measure_change(differ: &LineDiffer, before: &ReviewContent, after: &ReviewContent, renamed: bool, budget: &mut LineDiffBudget) -> Measured {
     let (old_path, new_path) = if renamed { ("mx-old-file", "mx-new-file") } else { ("mx-file", "mx-file") };
-    let measured = tracked_change_file(differ, &TrackedFileInput { old_path, new_path, before, after, object_format: "sha1" }, budget);
+    let measured = tracked_change_file(
+        differ,
+        &TrackedFileInput { old_path, new_path, before, after, before_mode: None, after_mode: None, object_format: "sha1" },
+        budget,
+    );
     let count = |obj: &Obj, key: &str| obj.get(key).and_then(serde_json::Value::as_u64).unwrap_or(0);
     Measured {
         status: measured.meta.get("status").and_then(|s| s.as_str()).and_then(|s| s.chars().next()).unwrap_or('M'),

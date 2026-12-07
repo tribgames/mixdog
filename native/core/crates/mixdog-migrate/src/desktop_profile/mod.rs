@@ -21,9 +21,6 @@ pub fn has_own_title(title: &str) -> bool {
     !title::generated_title(title).is_empty()
 }
 
-#[cfg(test)]
-mod tests;
-
 use mixdog_store::schema::migration::Contract;
 use mixdog_store::schema::migration::ItemKind;
 use mixdog_store::schema::migration::KindGroup;

@@ -843,7 +843,7 @@ web_tool!(
     "web_search",
     "Mixdog Web Search",
     Some("Unfamiliar names, products, models, recent or external facts; search before answering from memory."),
-    "Search web for recent, external, or unfamiliar facts.",
+    "Search web for recent, external, or unfamiliar facts. When an answer uses search results, end with the source URLs as links.",
     json!({
         "type": "object",
         "properties": {
@@ -892,7 +892,7 @@ web_tool!(
     "web_fetch",
     "Mixdog Web Fetch",
     Some("Page or docs body from a known URL; not discovery (web_search)."),
-    "Fetch known URLs (binaries saved to session; >10 MB cut); search: web_search.",
+    "Fetch known URLs (binaries saved to session; >10 MB cut); search: web_search. Private or sign-in-only URLs fail; use an authenticated tool (github, a connected MCP server) for those.",
     fetch_schema(),
     true,
     false,

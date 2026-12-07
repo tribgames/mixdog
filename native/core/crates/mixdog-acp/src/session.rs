@@ -288,6 +288,11 @@ pub struct AgentSession {
     pub embedded: bool,
     /// The agent closes a session it is asked to (`session/close`): one it closed is gone from its own list.
     pub(crate) closes: bool,
+    /// Explicitly advertised `initialize._meta.steering.supported == true` for `_session/steering`;
+    /// flipped to `false` if the agent returns `-32601` at runtime.
+    steering: AtomicBool,
+    /// The attachment blocks steered into the running turn: a rollover sends them to the fresh session with the turn's own.
+    steered: Mutex<Vec<Value>>,
     /// The agent's last report of its own context.
     context: Mutex<Option<ContextUse>>,
     /// The slash commands the agent last listed for the session; `None` until it listed any.
@@ -395,6 +400,30 @@ async fn ask_open(connection: &Connection, shared: Option<&Lease>, method: &str,
 /// refusal changes nothing.
 pub(crate) async fn close_session(connection: &Connection, session_id: &str) {
     let _ = connection.request("session/close", json!({ "sessionId": session_id })).await;
+}
+
+/// Explicit `_session/steering` support advertised by `initialize._meta.steering.supported === true`.
+/// Never inferred from protocolVersion echo or null responses.
+pub(crate) fn supports_steering(capabilities: &Value) -> bool {
+    capabilities.pointer("/_meta/steering/supported") == Some(&Value::Bool(true))
+}
+
+/// Outcome of a capability-gated `_session/steering` RPC after the request was written.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SteeringOutcome {
+    Injected,
+    StartedNewTurn,
+    PromptRequired,
+    Refused { method_not_found: bool },
+}
+
+/// Failure of a `_session/steering` attempt where no explicit agent decision arrived.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SteeringFault {
+    /// Proven not written to stdin (entry returns to ordinary queue).
+    NotSent,
+    /// Connection lost or aborted after exposure (outcome unknown: entry stays held).
+    Unknown,
 }
 
 /// An optional capability the agent advertises: one omitted, `null` or `false` is not.
@@ -822,6 +851,8 @@ impl AgentSession {
             images: capabilities.pointer("/agentCapabilities/promptCapabilities/image") == Some(&Value::Bool(true)),
             embedded: capabilities.pointer("/agentCapabilities/promptCapabilities/embeddedContext") == Some(&Value::Bool(true)),
             closes,
+            steering: AtomicBool::new(supports_steering(capabilities)),
+            steered: Mutex::default(),
             context: Mutex::default(),
             commands: tokio::sync::watch::channel(None).0,
             reports: std::sync::atomic::AtomicU64::new(0),
@@ -988,12 +1019,114 @@ impl AgentSession {
         sent.map(|()| id)
     }
 
+    /// Whether this session's agent explicitly advertised `initialize._meta.steering.supported == true`
+    /// and has not returned method-not-found (`-32601`).
+    pub fn steering_supported(&self) -> bool {
+        self.steering.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn steered_attachments(&self, mut blocks: Vec<Value>) {
+        lock(&self.steered).append(&mut blocks);
+    }
+
+    pub(crate) fn take_steered_attachments(&self) -> Vec<Value> {
+        std::mem::take(&mut *lock(&self.steered))
+    }
+
+    /// Disables `_session/steering` for the rest of this session (e.g. after `-32601`).
+    pub fn disable_steering(&self) {
+        self.steering.store(false, Ordering::SeqCst);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_steering_supported(&self, supported: bool) {
+        self.steering.store(supported, Ordering::SeqCst);
+    }
+
+    /// Sends a capability-gated `_session/steering` request with a stable per-entry `id`.
+    /// Explicit agent answers return `Ok((outcome, armed))` so the caller settles `Flushed` or `NotSent`;
+    /// pre-exposure write errors settle `NotSent` and return `Err(SteeringFault::NotSent)`; post-exposure
+    /// transport loss or aborts settle `PossiblySent` (held) and return `Err(SteeringFault::Unknown)`.
+    pub(crate) async fn send_steering(
+        &self,
+        stable_id: &str,
+        blocks: Vec<Value>,
+        armed: mixdog_core_session::session::run::ArmedSteerPermit,
+    ) -> Result<(SteeringOutcome, mixdog_core_session::session::run::ArmedSteerPermit), SteeringFault> {
+        let id = self.connection.reserve();
+        let params = json!({
+            "sessionId": self.session_id,
+            "id": stable_id,
+            "prompt": blocks,
+            "idleBehavior": "promptRequired",
+        });
+        let (result, armed) = match self.connection.request_with_permit(id, "_session/steering", params, armed).await {
+            Ok(pair) => pair,
+            Err(_) => {
+                // `request_with_permit` already settled `NotSent` (pre-exposure) or `PossiblySent` (post-exposure).
+                return Err(SteeringFault::NotSent);
+            }
+        };
+        match result {
+            Ok(value) => match value.get("outcome").and_then(Value::as_str) {
+                Some("injected") => Ok((SteeringOutcome::Injected, armed)),
+                Some("startedNewTurn") => Ok((SteeringOutcome::StartedNewTurn, armed)),
+                Some("promptRequired") => Ok((SteeringOutcome::PromptRequired, armed)),
+                Some("refused" | "rejected") => Ok((SteeringOutcome::Refused { method_not_found: false }, armed)),
+                // Any other reply (including `result: null` or unrecognized shapes) after the request was
+                // written leaves delivery uncertain: hold instead of falling back to automatic resend.
+                _ => {
+                    let _ = armed.finish(mixdog_core_session::session::run::DeliveryOutcome::PossiblySent).await;
+                    Err(SteeringFault::Unknown)
+                }
+            },
+            Err(Fault::Rpc(err)) if matches!(err.code, -32601 | -32602 | -32600) => {
+                let method_not_found = err.code == -32601;
+                if method_not_found {
+                    self.disable_steering();
+                }
+                Ok((SteeringOutcome::Refused { method_not_found }, armed))
+            }
+            Err(_) => {
+                let _ = armed.finish(mixdog_core_session::session::run::DeliveryOutcome::PossiblySent).await;
+                Err(SteeringFault::Unknown)
+            }
+        }
+    }
+
+    /// [`Self::prompt`] with ownership handoff of an armed terminal-steer permit into the stdin writer.
+    /// Returns `(prompt_id, armed)` with `armed` marked exposed and still unsettled until the agent
+    /// acknowledges or emits an update for the prompt.
+    pub(crate) async fn prompt_with_permit(
+        &self,
+        blocks: Vec<Value>,
+        armed: mixdog_core_session::session::run::ArmedSteerPermit,
+    ) -> Result<(u64, mixdog_core_session::session::run::ArmedSteerPermit), Fault> {
+        let id = self.connection.reserve();
+        if let Host::Shared(shared) = &self.host {
+            shared.owns_prompt(id, &self.session_id);
+        }
+        let sent = self.connection.send_as_with_permit(id, "session/prompt", json!({ "sessionId": self.session_id, "prompt": blocks }), armed).await;
+        if sent.is_err()
+            && let Host::Shared(shared) = &self.host
+        {
+            shared.disown_prompt(id);
+        }
+        sent.map(|armed| (id, armed))
+    }
+
     /// Nothing more of the session arrives: a running turn sees its stream close, and so does every turn that attaches later.
     fn routing_ended(&self) {
         let mut routing = lock(&self.routing);
         routing.turn = None;
         routing.ended = true;
         lock(&self.attached).clear();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn end_routing_for_test(&self) {
+        self.gone.cancel();
+        self.routing_ended();
     }
 
     /// Allows this session's agent to read the attached file at `path` through `fs/read_text_file`.
@@ -1035,6 +1168,11 @@ impl AgentSession {
     /// Mixdog's prompt, for the prompt that carries it in its text: taken once.
     pub fn take_unsent_prompt(&self) -> Option<String> {
         lock(&self.unsent).take()
+    }
+
+    /// Whether the agent actually connected to this session's Mixdog MCP tool server.
+    pub(crate) fn tools_connected(&self) -> bool {
+        self.handed.is_some() && self.connected.as_ref().is_some_and(|connected| connected.load(Ordering::SeqCst))
     }
 
     /// The agent has not connected to the session's tool server it was handed, and says nothing of one it could not
@@ -1360,6 +1498,8 @@ impl AgentSession {
             images: false,
             embedded: false,
             closes,
+            steering: AtomicBool::new(false),
+            steered: Mutex::default(),
             context: Mutex::default(),
             commands: tokio::sync::watch::channel(None).0,
             reports: std::sync::atomic::AtomicU64::new(0),
@@ -1827,6 +1967,8 @@ mod tests {
             images: false,
             embedded: false,
             closes: false,
+            steering: AtomicBool::new(false),
+            steered: Mutex::default(),
             context: Mutex::default(),
             commands: tokio::sync::watch::channel(None).0,
             reports: std::sync::atomic::AtomicU64::new(0),
@@ -1979,5 +2121,16 @@ mod tests {
 
         drop(in_tx);
         let _ = router.await;
+    }
+
+    #[test]
+    fn supports_steering_requires_explicit_meta_flag_only() {
+        assert!(supports_steering(&json!({ "_meta": { "steering": { "supported": true } } })));
+        assert!(!supports_steering(&json!({ "protocolVersion": 1 })));
+        assert!(!supports_steering(&json!({ "protocolVersion": 2, "_meta": {} })));
+        assert!(!supports_steering(&json!({ "_meta": { "steering": { "supported": false } } })));
+        assert!(!supports_steering(&json!({ "_meta": { "steering": { "supported": null } } })));
+        assert!(!supports_steering(&json!({ "_meta": { "steering": true } })));
+        assert!(!supports_steering(&Value::Null));
     }
 }

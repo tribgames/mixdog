@@ -628,7 +628,7 @@ async fn a_turn_that_edits_a_file_records_its_change_once_its_seal_returns() {
     let rig = Rig::new();
     let ws = tempfile::tempdir().unwrap();
     let root = ws.path().canonicalize().unwrap().to_string_lossy().trim_start_matches(r"\\?\").to_owned();
-    assert!(std::process::Command::new("git").args(["init", "-q"]).current_dir(&root).status().unwrap().success());
+    crate::session::worktree::worktree_tests::copy_empty_repo(std::path::Path::new(&root));
     std::fs::write(ws.path().join("a.txt"), "one\n").unwrap();
     let cwd = root.clone();
     let mut deps = rig.deps_parts(rig.store.clone());
@@ -682,7 +682,7 @@ async fn a_completion_wake_seals_its_own_distinct_checkpoint_without_mutating_pr
     let rig = Rig::new();
     let ws = tempfile::tempdir().unwrap();
     let root = ws.path().canonicalize().unwrap().to_string_lossy().trim_start_matches(r"\\?\").to_owned();
-    assert!(std::process::Command::new("git").args(["init", "-q"]).current_dir(&root).status().unwrap().success());
+    crate::session::worktree::worktree_tests::copy_empty_repo(std::path::Path::new(&root));
     std::fs::write(ws.path().join("a.txt"), "one\n").unwrap();
     let cwd = root.clone();
     let mut deps = rig.deps_parts(rig.store.clone());
@@ -776,6 +776,779 @@ async fn a_completion_wake_seals_its_own_distinct_checkpoint_without_mutating_pr
     assert!(cp1_after_text.contains("+two") && !cp1_after_text.contains("b.txt"), "{cp1_after_text}");
 }
 
+/// Live turn end and replayed/reloaded transcript both carry sealed `changes` on `ThreadItem::TurnEnd`
+/// matching `getTurnChanges` for a file-edit turn and a shell-only turn, and omit `changes` when a turn
+/// makes no file changes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "test setup: a git workspace and file writes")]
+async fn turn_end_carries_sealed_changes_for_edit_shell_replay_and_none_when_unchanged() {
+    use mixdog_core_api::turn_review::{CallChange, ChangesRead, ReviewContent, TurnReviewApi};
+    let rig = Rig::new();
+    let ws = tempfile::tempdir().unwrap();
+    let root = ws.path().canonicalize().unwrap().to_string_lossy().trim_start_matches(r"\\?\").to_owned();
+    crate::session::worktree::worktree_tests::copy_a_one_repo(std::path::Path::new(&root));
+
+    let cwd = root.clone();
+    let mut deps = rig.deps_parts(rig.store.clone());
+    let review = Arc::new(SealWatch { inner: deps.turn_review.clone(), sealed: tokio::sync::Notify::new() });
+    deps.turn_review = review.clone();
+    let deps = Arc::new(deps);
+    let tool = review.clone();
+    let turn_index = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    rig.set_script(Arc::new(move |run| {
+        let (cwd, tool, turn_index) = (cwd.clone(), tool.clone(), turn_index.clone());
+        Box::pin(async move {
+            run.port.input_durable().await.expect("input durable");
+            run.review.start(&cwd);
+            assert!(run.review.ready().await.is_some(), "a baseline");
+            let idx = turn_index.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            match idx {
+                0 => {
+                    let file = std::path::Path::new(&cwd).join("a.txt");
+                    std::fs::write(&file, "two\n").unwrap();
+                    let change = CallChange {
+                        path: file.to_string_lossy().into_owned(),
+                        new_path: None,
+                        before: ReviewContent::Bytes(b"one\n".to_vec().into()),
+                        after: ReviewContent::Bytes(b"two\n".to_vec().into()),
+                    };
+                    tool.record_call("call-1", run.thread.as_str(), &cwd, vec![change]).await;
+                }
+                1 => {
+                    // Shell-only turn: write directly on disk and notify change without file-tool recording.
+                    std::fs::write(std::path::Path::new(&cwd).join("a.txt"), "two\nthree\n").unwrap();
+                    std::fs::write(std::path::Path::new(&cwd).join("shell.txt"), "from shell\n").unwrap();
+                    tool.note_change(Some(&[cwd.clone()]));
+                }
+                _ => {}
+            }
+            let mut result = mixdog_agent::agent_tool::flow::seams::TurnResult::default();
+            result.content = format!("turn-{idx}");
+            RunOutcome::Completed(Box::new(result))
+        })
+    }));
+
+    let directory = SessionDirectory::new(deps);
+    let handle = start_thread(&directory).await;
+    let live_ends = |h: &SessionHandle| -> Vec<(Option<String>, Option<mixdog_protocol::TurnEndChanges>)> {
+        h.cell
+            .view
+            .load_full()
+            .items
+            .iter()
+            .filter_map(|item| match item.as_ref() {
+                ThreadItem::TurnEnd { checkpoint_id, changes, .. } => Some((checkpoint_id.clone(), changes.clone())),
+                _ => None,
+            })
+            .collect()
+    };
+
+    for (idx, (cp, op)) in [("cp-edit", "op-1"), ("cp-shell", "op-2"), ("cp-none", "op-3")].into_iter().enumerate() {
+        let input = json!({ "prompt": format!("turn {idx}"), "options": { "clientSubmissionId": cp } });
+        handle.request(request("turn/start", json!({ "threadId": handle.id, "opId": op, "input": input }), op)).await.expect("turn/start");
+        // Wait for the real Git seal itself (which may outlive `TURN_CLEANUP_SETTLE` under load)
+        // and for any late-sealed `TurnEnd.changes` amend to land before reading `turn_changes`.
+        review.sealed.notified().await;
+        let expect_changes = idx < 2;
+        eventually_on!(&[&rig.store.committed, &handle.cell.stepped], || {
+            let ends = live_ends(&handle);
+            (ends.len() == idx + 1 && (!expect_changes || ends[idx].1.is_some()) && idle(&handle)).then_some(())
+        })
+        .await;
+    }
+
+    let ends = live_ends(&handle);
+    assert_eq!(ends.len(), 3, "{ends:?}");
+
+    // Turn 1 (edit): TurnEnd.changes equals what getTurnChanges returns.
+    let edit_reply = review.turn_changes(handle.id.as_str(), ChangesRead { checkpoint_id: "cp-edit".into(), patch: false, file: None }).await.unwrap();
+    let edit_expected = super::turn_snapshot::turn_end_changes_from_reply(&edit_reply);
+    assert!(edit_expected.is_some(), "edit turn has changes: {edit_reply:?}");
+    assert_eq!(ends[0], (Some("cp-edit".to_owned()), edit_expected.clone()));
+
+    // Turn 2 (shell-only): TurnEnd.changes carries shell-made files and equals getTurnChanges.
+    let shell_reply = review.turn_changes(handle.id.as_str(), ChangesRead { checkpoint_id: "cp-shell".into(), patch: false, file: None }).await.unwrap();
+    let shell_expected = super::turn_snapshot::turn_end_changes_from_reply(&shell_reply);
+    let shell_changes = shell_expected.as_ref().unwrap_or_else(|| panic!("shell-only turn has changes: {shell_reply:?}"));
+    let shell_paths: Vec<&str> = shell_changes.files.iter().map(|f| f.path.as_str()).collect();
+    assert_eq!(shell_paths, vec!["a.txt", "shell.txt"], "{shell_changes:?}");
+    for file in &shell_changes.files {
+        assert_eq!(file.outside_tools, Some(true), "{file:?}");
+        assert_eq!(file.reason, None, "captured shell row is revertable and carries no blocker reason: {file:?}");
+    }
+    assert_eq!(ends[1], (Some("cp-shell".to_owned()), shell_expected.clone()));
+
+    // Turn 3 (unchanged): TurnEnd.changes is absent.
+    let none_reply = review.turn_changes(handle.id.as_str(), ChangesRead { checkpoint_id: "cp-none".into(), patch: false, file: None }).await.unwrap();
+    assert_eq!(none_reply["status"], json!("none"), "{none_reply:?}");
+    assert_eq!(ends[2], (Some("cp-none".to_owned()), None));
+
+    // Reload/replay from durable store carries the exact same TurnEnd.changes.
+    let reloaded = SessionDirectory::new(rig.deps_on(rig.store.clone()));
+    let reopened = reloaded.open_handle(&handle.id, &CallContext::internal("test")).await.expect("reopen from store");
+    assert_eq!(live_ends(&reopened), ends);
+}
+
+#[tokio::test]
+async fn stored_coded_notice_survives_session_restore_with_code_params_and_detail() {
+    let rig = Rig::new();
+    rig.set_script(Arc::new(|run| {
+        Box::pin(async move {
+            run.port.input_durable().await.expect("input durable");
+            let payload = mixdog_agent::env::NoticePayload::new("acp-mid-turn-summary-failed")
+                .param("agent", "Antigravity")
+                .param("reason", "timeout")
+                .detail("The operation was aborted due to timeout");
+            run.port
+                .coded_notice(
+                    "Mixdog could not summarize the conversation mid-turn for Antigravity (timed out); continuing in the current session.".into(),
+                    mixdog_agent::env::Tone::Warn,
+                    payload,
+                )
+                .await
+                .expect("coded notice");
+            let mut result = mixdog_agent::agent_tool::flow::seams::TurnResult::default();
+            result.content = "done".into();
+            RunOutcome::Completed(Box::new(result))
+        })
+    }));
+
+    let directory = SessionDirectory::new(rig.deps_on(rig.store.clone()));
+    let handle = start_thread(&directory).await;
+    turn(&handle, "check coded notice restore", "op-coded-notice").await;
+    eventually_on!(&[&rig.store.committed, &handle.cell.stepped], || idle(&handle).then_some(())).await;
+
+    let find_coded_notice = |h: &SessionHandle| {
+        h.cell.view.load_full().items.iter().find_map(|item| match item.as_ref() {
+            ThreadItem::StatusRow { kind, meta, .. } if kind == "notice" => Some((
+                meta.detail.clone(),
+                meta.ext.get("code").cloned(),
+                meta.ext.get("params").cloned(),
+                meta.ext.get("tone").cloned(),
+                meta.ext.get("text").cloned(),
+            )),
+            _ => None,
+        })
+    };
+
+    let live = find_coded_notice(&handle).expect("live notice row");
+    assert_eq!(live.0.as_deref(), Some("The operation was aborted due to timeout"));
+    assert_eq!(live.1, Some(json!("acp-mid-turn-summary-failed")));
+    assert_eq!(live.2, Some(json!({ "agent": "Antigravity", "reason": "timeout" })));
+    assert_eq!(live.3, Some(json!("warn")));
+    assert_eq!(live.4, Some(json!("Mixdog could not summarize the conversation mid-turn for Antigravity (timed out); continuing in the current session.")));
+
+    let reloaded = SessionDirectory::new(rig.deps_on(rig.store.clone()));
+    let reopened = reloaded.open_handle(&handle.id, &CallContext::internal("test")).await.expect("reopen from store");
+    assert_eq!(find_coded_notice(&reopened), Some(live));
+}
+
+#[tokio::test]
+async fn safety_refusal_completion_emits_coded_safety_refusal_notice() {
+    let rig = Rig::new();
+    rig.set_script(Arc::new(|run| {
+        Box::pin(async move {
+            run.port.input_durable().await.expect("input durable");
+            let mut result = mixdog_agent::agent_tool::flow::seams::TurnResult::default();
+            result.termination = Some(mixdog_agent::response::Termination::Refusal);
+            RunOutcome::Completed(Box::new(result))
+        })
+    }));
+
+    let directory = SessionDirectory::new(rig.deps_on(rig.store.clone()));
+    let handle = start_thread(&directory).await;
+    turn(&handle, "trigger refusal", "op-refusal").await;
+    eventually_on!(&[&rig.store.committed, &handle.cell.stepped], || idle(&handle).then_some(())).await;
+
+    let notice = handle
+        .cell
+        .view
+        .load_full()
+        .items
+        .iter()
+        .find_map(|item| match item.as_ref() {
+            ThreadItem::StatusRow { kind, meta, .. } if kind == "notice" => {
+                Some((meta.ext.get("code").cloned(), meta.ext.get("tone").cloned(), meta.ext.get("text").cloned()))
+            }
+            _ => None,
+        })
+        .expect("safety refusal notice row");
+    assert_eq!(notice.0, Some(json!("safety-refusal")));
+    assert_eq!(notice.1, Some(json!("warn")));
+    assert_eq!(notice.2, Some(json!("The model refused to respond (safety refusal) — retry or rephrase your prompt.")));
+}
+
+/// Regression (Item 5): after a turn's changes are undone or its change history is cleared,
+/// reloading (`thread/read`, cold open, and `thread/items/list`) must reflect the live review state
+/// (`state: "reverted"`, or omitting `changes` when the record is gone) so frame 1 matches `getTurnChanges`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "test setup: a git workspace and file writes")]
+async fn reloaded_turn_end_changes_reflects_undone_and_cleared_turn_review_state() {
+    use mixdog_core_api::turn_review::{CallChange, ChangesRead, ReviewContent, TurnReviewApi};
+    use mixdog_protocol::TurnEndChangeState;
+
+    let rig = Rig::new();
+    let ws = tempfile::tempdir().unwrap();
+    let root = ws.path().canonicalize().unwrap().to_string_lossy().trim_start_matches(r"\\?\").to_owned();
+    crate::session::worktree::worktree_tests::copy_a_one_repo(std::path::Path::new(&root));
+
+    let cwd = root.clone();
+    let mut deps = rig.deps_parts(rig.store.clone());
+    let review = Arc::new(SealWatch { inner: deps.turn_review.clone(), sealed: tokio::sync::Notify::new() });
+    deps.turn_review = review.clone();
+    let deps = Arc::new(deps);
+    let tool = review.clone();
+    rig.set_script(Arc::new(move |run| {
+        let (cwd, tool) = (cwd.clone(), tool.clone());
+        Box::pin(async move {
+            run.port.input_durable().await.expect("input durable");
+            run.review.start(&cwd);
+            assert!(run.review.ready().await.is_some(), "a baseline");
+            let file = std::path::Path::new(&cwd).join("a.txt");
+            std::fs::write(&file, "two\n").unwrap();
+            let change = CallChange {
+                path: file.to_string_lossy().into_owned(),
+                new_path: None,
+                before: ReviewContent::Bytes(b"one\n".to_vec().into()),
+                after: ReviewContent::Bytes(b"two\n".to_vec().into()),
+            };
+            tool.record_call("call-1", run.thread.as_str(), &cwd, vec![change]).await;
+            std::fs::write(std::path::Path::new(&cwd).join("gen.txt"), "from shell\n").unwrap();
+            tool.note_change(Some(&[cwd.clone()]));
+            let mut result = mixdog_agent::agent_tool::flow::seams::TurnResult::default();
+            result.content = "done".into();
+            RunOutcome::Completed(Box::new(result))
+        })
+    }));
+
+    let directory = SessionDirectory::new(deps.clone());
+    let handle = start_thread(&directory).await;
+    let first_end = |h: &SessionHandle| -> Option<mixdog_protocol::TurnEndChanges> {
+        h.cell.view.load_full().items.iter().find_map(|item| match item.as_ref() {
+            ThreadItem::TurnEnd { changes, .. } => changes.clone(),
+            _ => None,
+        })
+    };
+
+    let input = json!({ "prompt": "edit + shell", "options": { "clientSubmissionId": "cp-undo" } });
+    handle.request(request("turn/start", json!({ "threadId": handle.id, "opId": "op-1", "input": input }), "op-1")).await.expect("turn/start");
+    review.sealed.notified().await;
+    eventually_on!(&[&rig.store.committed, &handle.cell.stepped], || { (first_end(&handle).is_some() && idle(&handle)).then_some(()) }).await;
+
+    let before_reply = review.turn_changes(handle.id.as_str(), ChangesRead { checkpoint_id: "cp-undo".into(), patch: false, file: None }).await.unwrap();
+    let rev = before_reply["revision"].as_f64().unwrap();
+    let live_before = first_end(&handle).expect("live changes present");
+    assert_eq!(live_before.files[0].state, Some(TurnEndChangeState::Applied));
+    assert_eq!(live_before.files[1].outside_tools, Some(true));
+    assert_eq!(live_before.files[1].state, Some(TurnEndChangeState::Applied));
+    assert_eq!(live_before.files[1].reason, None, "captured shell row is revertable and has no non-revertable reason");
+
+    // Undo the turn via `revert_turn_changes` (Device A) and propagate the authoritative reply
+    // to the session (same path as `ThreadScmService::mutate_changes`).
+    let undone_reply = review.revert_turn_changes(handle.id.as_str(), "cp-undo", None, rev).await.unwrap();
+    let expected_undone = super::turn_snapshot::turn_end_changes_from_reply(&undone_reply).expect("undone changes");
+    assert_eq!(expected_undone.files[0].state, Some(TurnEndChangeState::Reverted));
+    assert_eq!(expected_undone.files[1].state, Some(TurnEndChangeState::Reverted));
+    directory.update_turn_end_changes(&handle.id, "cp-undo".into(), Some(expected_undone.clone())).await;
+
+    // Device B subscribed to the live feed receives an `item/completed` with the reverted TurnEnd.
+    let notified_undone = rig.feeds.history(handle.id.as_str()).into_iter().rev().find_map(|(_, frame)| {
+        (frame["method"] == "item/completed" && frame["params"]["item"]["type"] == "turnEnd")
+            .then(|| frame["params"]["item"].get("changes"))
+            .flatten()
+            .and_then(|v| serde_json::from_value::<mixdog_protocol::TurnEndChanges>(v.clone()).ok())
+    });
+    assert_eq!(notified_undone, Some(expected_undone.clone()), "Device B subscriber must receive reverted TurnEnd");
+
+    // Warm read (`thread/read` on already-loaded handle) serves the updated stored state.
+    let Reply::Value(warm_read) = handle.request(request("thread/read", json!({ "threadId": handle.id }), "op-read")).await.expect("thread/read") else {
+        panic!("expected Reply::Value")
+    };
+    let warm_end_changes: mixdog_protocol::TurnEndChanges = warm_read["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find_map(|item| (item["type"] == "turnEnd").then(|| item.get("changes")).flatten())
+        .map(|v| serde_json::from_value(v.clone()).expect("TurnEndChanges"))
+        .expect("warm read TurnEnd has changes");
+    assert_eq!(warm_end_changes, expected_undone);
+
+    /// Review wrapper that fails/hangs if any read path ever calls `turn_changes`.
+    struct NoReadReview {
+        calls: Arc<std::sync::atomic::AtomicUsize>,
+    }
+    #[async_trait::async_trait]
+    impl TurnReviewApi for NoReadReview {
+        async fn record_call(&self, _: &str, _: &str, _: &str, _: Vec<CallChange>) {}
+        async fn record_tool_changes(&self, _: &str, _: &str, _: Vec<CallChange>) {}
+        fn take_call_diff(&self, _: &str) -> Option<String> {
+            None
+        }
+        fn note_change(&self, _: Option<&[String]>) {}
+        async fn begin_turn(&self, _: &str, _: &str, _: mixdog_core_api::turn_review::TurnOpen) -> Option<mixdog_core_api::turn_review::TurnToken> {
+            None
+        }
+        fn close_turn(&self, _: &str, _: &str) {}
+        async fn complete_turn(&self, _: &str, _: Option<&mixdog_core_api::turn_review::TurnToken>) -> bool {
+            false
+        }
+        fn begin_agent_review(&self, _: &str, _: &str, _: &str, _: &str) -> Option<Box<dyn mixdog_core_api::turn_review::AgentReview>> {
+            None
+        }
+        fn forget_session(&self, _: &str) {}
+        async fn turn_review_diff(&self, _: &str, _: &str, _: mixdog_core_api::turn_review::ReviewRead) -> mixdog_core_api::turn_review::Reply {
+            Default::default()
+        }
+        async fn turn_review_file_patch(&self, _: &str, _: &str, _: &str) -> mixdog_core_api::turn_review::Reply {
+            Default::default()
+        }
+        async fn session_review_diff(&self, _: &str, _: &str) -> mixdog_core_api::turn_review::Reply {
+            Default::default()
+        }
+        async fn session_review_file_patch(&self, _: &str, _: &str, _: &str, _: &str) -> mixdog_core_api::turn_review::Reply {
+            Default::default()
+        }
+        async fn revert_turn_review(
+            &self,
+            _: &str,
+            _: &str,
+            _: &str,
+        ) -> Result<mixdog_core_api::turn_review::Reply, mixdog_core_api::turn_review::ReviewError> {
+            Ok(Default::default())
+        }
+        async fn revert_turn_review_file(
+            &self,
+            _: &str,
+            _: &str,
+            _: &str,
+            _: &str,
+        ) -> Result<mixdog_core_api::turn_review::Reply, mixdog_core_api::turn_review::ReviewError> {
+            Ok(Default::default())
+        }
+        async fn turn_changes(&self, _: &str, _: ChangesRead) -> Result<mixdog_core_api::turn_review::Reply, mixdog_core_api::turn_review::ReviewError> {
+            self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            std::future::pending().await
+        }
+        async fn revert_turn_changes(
+            &self,
+            _: &str,
+            _: &str,
+            _: Option<&str>,
+            _: f64,
+        ) -> Result<mixdog_core_api::turn_review::Reply, mixdog_core_api::turn_review::ReviewError> {
+            Ok(Default::default())
+        }
+        async fn reapply_turn_changes(
+            &self,
+            _: &str,
+            _: &str,
+            _: Option<&str>,
+            _: f64,
+        ) -> Result<mixdog_core_api::turn_review::Reply, mixdog_core_api::turn_review::ReviewError> {
+            Ok(Default::default())
+        }
+        async fn clear_change_history(&self, _: &str) -> Result<mixdog_core_api::turn_review::Reply, mixdog_core_api::turn_review::ReviewError> {
+            Ok(Default::default())
+        }
+    }
+
+    // Cold reload on Device B (fresh SessionDirectory with a blocking review stub) serves the
+    // persisted reverted state with zero review reads across cold open, `thread/read`, and `thread/items/list`.
+    let read_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let mut reload_deps = rig.deps_parts(rig.store.clone());
+    reload_deps.turn_review = Arc::new(NoReadReview { calls: read_calls.clone() });
+    let reloaded = SessionDirectory::new(Arc::new(reload_deps));
+    let reopened = tokio::time::timeout(std::time::Duration::from_secs(2), reloaded.open_handle(&handle.id, &CallContext::internal("test")))
+        .await
+        .expect("cold open must not wait on turn_review")
+        .expect("reopen");
+    assert_eq!(first_end(&reopened), Some(expected_undone.clone()));
+
+    let Reply::Value(listed) = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        reloaded.request(request("thread/items/list", json!({ "threadId": handle.id, "limit": 20 }), "op-list")),
+    )
+    .await
+    .expect("items/list must not wait on turn_review")
+    .expect("thread/items/list") else {
+        panic!("expected Reply::Value")
+    };
+    let listed_changes: mixdog_protocol::TurnEndChanges = listed["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find_map(|item| (item["type"] == "turnEnd").then(|| item.get("changes")).flatten())
+        .map(|v| serde_json::from_value(v.clone()).expect("TurnEndChanges"))
+        .expect("items/list TurnEnd has changes");
+    assert_eq!(listed_changes, expected_undone);
+    assert_eq!(read_calls.load(std::sync::atomic::Ordering::SeqCst), 0, "no read path may call turn_changes");
+
+    // Clearing change history via the actor (`thread/clearSessionChangeHistory`) removes stored
+    // `changes` durably so cold reload omits `changes` without touching `turn_review`.
+    handle.request(request("thread/clearSessionChangeHistory", json!({ "threadId": handle.id }), "op-clear")).await.expect("clearSessionChangeHistory");
+    let mut cleared_deps = rig.deps_parts(rig.store.clone());
+    cleared_deps.turn_review = Arc::new(NoReadReview { calls: read_calls.clone() });
+    let reloaded_cleared = SessionDirectory::new(Arc::new(cleared_deps));
+    let reopened_cleared = reloaded_cleared.open_handle(&handle.id, &CallContext::internal("test")).await.expect("reopen cleared");
+    assert_eq!(first_end(&reopened_cleared), None);
+    assert_eq!(read_calls.load(std::sync::atomic::Ordering::SeqCst), 0, "cleared reload must not call turn_changes");
+}
+
+/// Regression (Round 3 / Round 4a): opening a conversation with many changed turns and reading
+/// its history (`open_handle`, `thread/read`, `thread/resume`, `thread/items/list`, `thread/turns/list`)
+/// performs zero `turn_changes` reads and never blocks on an unanswered review.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "test setup: a git workspace and file writes")]
+async fn opening_a_conversation_with_many_changed_turns_performs_no_review_read_and_no_git_process() {
+    use mixdog_core_api::turn_review::CallChange;
+    use mixdog_core_api::turn_review::ChangesRead;
+    use mixdog_core_api::turn_review::ReviewContent;
+    use mixdog_core_api::turn_review::TurnReviewApi;
+
+    let rig = Rig::new();
+    let ws = tempfile::tempdir().unwrap();
+    let root = ws.path().canonicalize().unwrap().to_string_lossy().trim_start_matches(r"\\?\").to_owned();
+    crate::session::worktree::worktree_tests::copy_empty_repo(std::path::Path::new(&root));
+    let cwd = root.clone();
+    let mut deps = rig.deps_parts(rig.store.clone());
+    let review = Arc::new(SealWatch { inner: deps.turn_review.clone(), sealed: tokio::sync::Notify::new() });
+    deps.turn_review = review.clone();
+    let deps = Arc::new(deps);
+    let tool = review.clone();
+    let seq = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    rig.set_script(Arc::new(move |run| {
+        let (cwd, tool, seq) = (cwd.clone(), tool.clone(), seq.clone());
+        Box::pin(async move {
+            run.port.input_durable().await.expect("input durable");
+            let idx = seq.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+            run.review.start(&cwd);
+            assert!(run.review.ready().await.is_some());
+            let name = format!("f{idx}.txt");
+            let file = std::path::Path::new(&cwd).join(&name);
+            let after = format!("turn {idx}\n");
+            std::fs::write(&file, &after).unwrap();
+            tool.record_call(
+                &format!("call-{idx}"),
+                run.thread.as_str(),
+                &cwd,
+                vec![CallChange {
+                    path: file.to_string_lossy().into_owned(),
+                    new_path: None,
+                    before: ReviewContent::Absent,
+                    after: ReviewContent::Bytes(after.into_bytes().into()),
+                }],
+            )
+            .await;
+            let mut result = mixdog_agent::agent_tool::flow::seams::TurnResult::default();
+            result.content = format!("done {idx}");
+            RunOutcome::Completed(Box::new(result))
+        })
+    }));
+
+    let directory = SessionDirectory::new(deps);
+    let handle = start_thread(&directory).await;
+    let end_count = |h: &SessionHandle| -> usize {
+        h.cell.view.load_full().items.iter().filter(|item| matches!(item.as_ref(), ThreadItem::TurnEnd { changes: Some(_), .. })).count()
+    };
+    for idx in 1..=5 {
+        let input = json!({ "prompt": format!("turn {idx}"), "options": { "clientSubmissionId": format!("cp-{idx}") } });
+        handle
+            .request(request("turn/start", json!({ "threadId": handle.id, "opId": format!("op-{idx}"), "input": input }), &format!("op-{idx}")))
+            .await
+            .expect("turn/start");
+        eventually_on!(&[&rig.store.committed, &handle.cell.stepped], || (end_count(&handle) >= idx && idle(&handle)).then_some(())).await;
+    }
+    // A late seal's `changes` is shown as soon as its amend is accepted; the cold open reads what was saved.
+    eventually_on!(&[&handle.cell.stepped], || (handle.cell.unacked.load(std::sync::atomic::Ordering::SeqCst) == 0).then_some(())).await;
+
+    struct BlockingReview {
+        calls: Arc<std::sync::atomic::AtomicUsize>,
+    }
+    #[async_trait::async_trait]
+    impl TurnReviewApi for BlockingReview {
+        async fn record_call(&self, _: &str, _: &str, _: &str, _: Vec<CallChange>) {}
+        async fn record_tool_changes(&self, _: &str, _: &str, _: Vec<CallChange>) {}
+        fn take_call_diff(&self, _: &str) -> Option<String> {
+            None
+        }
+        fn note_change(&self, _: Option<&[String]>) {}
+        async fn begin_turn(&self, _: &str, _: &str, _: mixdog_core_api::turn_review::TurnOpen) -> Option<mixdog_core_api::turn_review::TurnToken> {
+            None
+        }
+        fn close_turn(&self, _: &str, _: &str) {}
+        async fn complete_turn(&self, _: &str, _: Option<&mixdog_core_api::turn_review::TurnToken>) -> bool {
+            false
+        }
+        fn begin_agent_review(&self, _: &str, _: &str, _: &str, _: &str) -> Option<Box<dyn mixdog_core_api::turn_review::AgentReview>> {
+            None
+        }
+        fn forget_session(&self, _: &str) {}
+        async fn turn_review_diff(&self, _: &str, _: &str, _: mixdog_core_api::turn_review::ReviewRead) -> mixdog_core_api::turn_review::Reply {
+            Default::default()
+        }
+        async fn turn_review_file_patch(&self, _: &str, _: &str, _: &str) -> mixdog_core_api::turn_review::Reply {
+            Default::default()
+        }
+        async fn session_review_diff(&self, _: &str, _: &str) -> mixdog_core_api::turn_review::Reply {
+            Default::default()
+        }
+        async fn session_review_file_patch(&self, _: &str, _: &str, _: &str, _: &str) -> mixdog_core_api::turn_review::Reply {
+            Default::default()
+        }
+        async fn revert_turn_review(
+            &self,
+            _: &str,
+            _: &str,
+            _: &str,
+        ) -> Result<mixdog_core_api::turn_review::Reply, mixdog_core_api::turn_review::ReviewError> {
+            Ok(Default::default())
+        }
+        async fn revert_turn_review_file(
+            &self,
+            _: &str,
+            _: &str,
+            _: &str,
+            _: &str,
+        ) -> Result<mixdog_core_api::turn_review::Reply, mixdog_core_api::turn_review::ReviewError> {
+            Ok(Default::default())
+        }
+        async fn turn_changes(&self, _: &str, _: ChangesRead) -> Result<mixdog_core_api::turn_review::Reply, mixdog_core_api::turn_review::ReviewError> {
+            self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            std::future::pending().await
+        }
+        async fn revert_turn_changes(
+            &self,
+            _: &str,
+            _: &str,
+            _: Option<&str>,
+            _: f64,
+        ) -> Result<mixdog_core_api::turn_review::Reply, mixdog_core_api::turn_review::ReviewError> {
+            Ok(Default::default())
+        }
+        async fn reapply_turn_changes(
+            &self,
+            _: &str,
+            _: &str,
+            _: Option<&str>,
+            _: f64,
+        ) -> Result<mixdog_core_api::turn_review::Reply, mixdog_core_api::turn_review::ReviewError> {
+            Ok(Default::default())
+        }
+        async fn clear_change_history(&self, _: &str) -> Result<mixdog_core_api::turn_review::Reply, mixdog_core_api::turn_review::ReviewError> {
+            Ok(Default::default())
+        }
+    }
+
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let mut cold_deps = rig.deps_parts(rig.store.clone());
+    cold_deps.turn_review = Arc::new(BlockingReview { calls: calls.clone() });
+    let cold_dir = SessionDirectory::new(Arc::new(cold_deps));
+    let reopened = tokio::time::timeout(std::time::Duration::from_secs(2), cold_dir.open_handle(&handle.id, &CallContext::internal("test")))
+        .await
+        .expect("cold open must not await turn_review")
+        .expect("open_handle");
+    assert_eq!(end_count(&reopened), 5);
+
+    let Reply::Value(read_val) =
+        tokio::time::timeout(std::time::Duration::from_secs(2), reopened.request(request("thread/read", json!({ "threadId": handle.id }), "op-r")))
+            .await
+            .expect("thread/read timed out")
+            .expect("thread/read")
+    else {
+        panic!("expected Reply::Value")
+    };
+    let read_ends = read_val["items"].as_array().unwrap().iter().filter(|i| i["type"] == "turnEnd" && i.get("changes").is_some()).count();
+    assert_eq!(read_ends, 5);
+
+    let Reply::Value(list_val) = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        cold_dir.request(request("thread/items/list", json!({ "threadId": handle.id, "limit": 50 }), "op-l")),
+    )
+    .await
+    .expect("thread/items/list timed out")
+    .expect("thread/items/list") else {
+        panic!("expected Reply::Value")
+    };
+    let listed_ends = list_val["data"].as_array().unwrap().iter().filter(|i| i["type"] == "turnEnd" && i.get("changes").is_some()).count();
+    assert_eq!(listed_ends, 5);
+
+    let Reply::Value(turns_val) =
+        tokio::time::timeout(std::time::Duration::from_secs(2), cold_dir.request(request("thread/turns/list", json!({ "threadId": handle.id }), "op-t")))
+            .await
+            .expect("thread/turns/list timed out")
+            .expect("thread/turns/list")
+    else {
+        panic!("expected Reply::Value")
+    };
+    assert!(turns_val["data"].as_array().is_some_and(|t| t.len() == 5));
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0, "no read path may call turn_changes");
+}
+
+/// Regression (Round 4c): a turn end published without `changes` because sealing missed the settle
+/// deadline receives its `changes` durably and notifies live subscribers once the seal completes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "test setup: a git workspace and file writes")]
+async fn a_turn_end_published_without_changes_gains_them_when_seal_completes_late() {
+    use mixdog_core_api::turn_review::CallChange;
+    use mixdog_core_api::turn_review::ChangesRead;
+    use mixdog_core_api::turn_review::ReviewContent;
+    use mixdog_core_api::turn_review::TurnReviewApi;
+
+    struct DelayedSealReview {
+        inner: Arc<dyn TurnReviewApi>,
+        entered: tokio::sync::Notify,
+        release: tokio::sync::Notify,
+    }
+    #[async_trait::async_trait]
+    impl TurnReviewApi for DelayedSealReview {
+        async fn record_call(&self, a: &str, b: &str, c: &str, d: Vec<CallChange>) {
+            self.inner.record_call(a, b, c, d).await;
+        }
+        async fn record_tool_changes(&self, a: &str, b: &str, c: Vec<CallChange>) {
+            self.inner.record_tool_changes(a, b, c).await;
+        }
+        fn take_call_diff(&self, a: &str) -> Option<String> {
+            self.inner.take_call_diff(a)
+        }
+        fn note_change(&self, a: Option<&[String]>) {
+            self.inner.note_change(a);
+        }
+        async fn begin_turn(&self, a: &str, b: &str, c: mixdog_core_api::turn_review::TurnOpen) -> Option<mixdog_core_api::turn_review::TurnToken> {
+            self.inner.begin_turn(a, b, c).await
+        }
+        fn close_turn(&self, a: &str, b: &str) {
+            self.inner.close_turn(a, b);
+        }
+        async fn complete_turn(&self, a: &str, b: Option<&mixdog_core_api::turn_review::TurnToken>) -> bool {
+            self.entered.notify_one();
+            self.release.notified().await;
+            self.inner.complete_turn(a, b).await
+        }
+        fn begin_agent_review(&self, a: &str, b: &str, c: &str, d: &str) -> Option<Box<dyn mixdog_core_api::turn_review::AgentReview>> {
+            self.inner.begin_agent_review(a, b, c, d)
+        }
+        fn forget_session(&self, a: &str) {
+            self.inner.forget_session(a);
+        }
+        async fn turn_review_diff(&self, a: &str, b: &str, c: mixdog_core_api::turn_review::ReviewRead) -> mixdog_core_api::turn_review::Reply {
+            self.inner.turn_review_diff(a, b, c).await
+        }
+        async fn turn_review_file_patch(&self, a: &str, b: &str, c: &str) -> mixdog_core_api::turn_review::Reply {
+            self.inner.turn_review_file_patch(a, b, c).await
+        }
+        async fn session_review_diff(&self, a: &str, b: &str) -> mixdog_core_api::turn_review::Reply {
+            self.inner.session_review_diff(a, b).await
+        }
+        async fn session_review_file_patch(&self, a: &str, b: &str, c: &str, d: &str) -> mixdog_core_api::turn_review::Reply {
+            self.inner.session_review_file_patch(a, b, c, d).await
+        }
+        async fn revert_turn_review(
+            &self,
+            a: &str,
+            b: &str,
+            c: &str,
+        ) -> Result<mixdog_core_api::turn_review::Reply, mixdog_core_api::turn_review::ReviewError> {
+            self.inner.revert_turn_review(a, b, c).await
+        }
+        async fn revert_turn_review_file(
+            &self,
+            a: &str,
+            b: &str,
+            c: &str,
+            d: &str,
+        ) -> Result<mixdog_core_api::turn_review::Reply, mixdog_core_api::turn_review::ReviewError> {
+            self.inner.revert_turn_review_file(a, b, c, d).await
+        }
+        async fn turn_changes(&self, a: &str, b: ChangesRead) -> Result<mixdog_core_api::turn_review::Reply, mixdog_core_api::turn_review::ReviewError> {
+            self.inner.turn_changes(a, b).await
+        }
+        async fn revert_turn_changes(
+            &self,
+            a: &str,
+            b: &str,
+            c: Option<&str>,
+            d: f64,
+        ) -> Result<mixdog_core_api::turn_review::Reply, mixdog_core_api::turn_review::ReviewError> {
+            self.inner.revert_turn_changes(a, b, c, d).await
+        }
+        async fn reapply_turn_changes(
+            &self,
+            a: &str,
+            b: &str,
+            c: Option<&str>,
+            d: f64,
+        ) -> Result<mixdog_core_api::turn_review::Reply, mixdog_core_api::turn_review::ReviewError> {
+            self.inner.reapply_turn_changes(a, b, c, d).await
+        }
+        async fn clear_change_history(&self, a: &str) -> Result<mixdog_core_api::turn_review::Reply, mixdog_core_api::turn_review::ReviewError> {
+            self.inner.clear_change_history(a).await
+        }
+    }
+
+    let rig = Rig::new();
+    let ws = tempfile::tempdir().unwrap();
+    let root = ws.path().canonicalize().unwrap().to_string_lossy().trim_start_matches(r"\\?\").to_owned();
+    crate::session::worktree::worktree_tests::copy_empty_repo(std::path::Path::new(&root));
+    let cwd = root.clone();
+    let mut deps = rig.deps_parts(rig.store.clone());
+    let review = Arc::new(DelayedSealReview { inner: deps.turn_review.clone(), entered: tokio::sync::Notify::new(), release: tokio::sync::Notify::new() });
+    deps.turn_review = review.clone();
+    let deps = Arc::new(deps);
+    let tool = review.clone();
+    rig.set_script(Arc::new(move |run| {
+        let (cwd, tool) = (cwd.clone(), tool.clone());
+        Box::pin(async move {
+            run.port.input_durable().await.expect("input durable");
+            run.review.start(&cwd);
+            assert!(run.review.ready().await.is_some());
+            let file = std::path::Path::new(&cwd).join("late.txt");
+            std::fs::write(&file, "late\n").unwrap();
+            tool.record_call(
+                "call-late",
+                run.thread.as_str(),
+                &cwd,
+                vec![CallChange {
+                    path: file.to_string_lossy().into_owned(),
+                    new_path: None,
+                    before: ReviewContent::Absent,
+                    after: ReviewContent::Bytes(b"late\n".to_vec().into()),
+                }],
+            )
+            .await;
+            let mut result = mixdog_agent::agent_tool::flow::seams::TurnResult::default();
+            result.content = "done".into();
+            RunOutcome::Completed(Box::new(result))
+        })
+    }));
+
+    let directory = SessionDirectory::new(deps);
+    let handle = start_thread(&directory).await;
+    let first_end = |h: &SessionHandle| -> Option<Option<mixdog_protocol::TurnEndChanges>> {
+        h.cell.view.load_full().items.iter().find_map(|item| match item.as_ref() {
+            ThreadItem::TurnEnd { changes, .. } => Some(changes.clone()),
+            _ => None,
+        })
+    };
+
+    let input = json!({ "prompt": "slow seal", "options": { "clientSubmissionId": "cp-late" } });
+    handle.request(request("turn/start", json!({ "threadId": handle.id, "opId": "op-late", "input": input }), "op-late")).await.expect("turn/start");
+    // Turn settles past `TURN_CLEANUP_SETTLE` with `changes: None`.
+    eventually_on!(&[&rig.store.committed, &handle.cell.stepped], || { (first_end(&handle) == Some(None) && idle(&handle)).then_some(()) }).await;
+
+    // Now unblock the detached seal: stored TurnEnd must be amended with `changes: Some(...)`.
+    review.release.notify_one();
+    eventually_on!(&[&rig.store.committed, &handle.cell.stepped], || { first_end(&handle).flatten() }).await;
+
+    let live = first_end(&handle).flatten().expect("late changes populated");
+    assert_eq!(live.files.len(), 1);
+    assert_eq!(live.files[0].path, "late.txt");
+
+    // Verify cold reload sees the persisted late `changes`.
+    let reloaded = SessionDirectory::new(rig.deps_on(rig.store.clone()));
+    let reopened = reloaded.open_handle(&handle.id, &CallContext::internal("test")).await.expect("reopen");
+    assert_eq!(first_end(&reopened).flatten(), Some(live));
+}
+
 /// A completion wake that fails before `review.start` (e.g., blocked by a prompt hook) never opens
 /// a turn review and must store no orphan `checkpointId` on its failed `turndone` row or input row.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -785,7 +1558,7 @@ async fn a_completion_wake_that_fails_before_review_start_stores_no_orphan_check
     let rig = Rig::new();
     let ws = tempfile::tempdir().unwrap();
     let root = ws.path().canonicalize().unwrap().to_string_lossy().trim_start_matches(r"\\?\").to_owned();
-    assert!(std::process::Command::new("git").args(["init", "-q"]).current_dir(&root).status().unwrap().success());
+    crate::session::worktree::worktree_tests::copy_empty_repo(std::path::Path::new(&root));
     let cwd = root.clone();
     let turn_index = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     rig.set_script(Arc::new(move |run| {
@@ -3265,8 +4038,8 @@ async fn prompt_history_follows_todays_derivation_and_updates_incrementally() {
     let reset = frames.iter().find(|(_, method, _)| method == "thread/historyReset").expect("historyReset");
     assert_eq!(reset.2["hasOlder"], false);
     assert_eq!(
-        frames.last().map(|(_, m, p)| (m.as_str(), p["value"].clone())),
-        Some(("thread/promptHistory/updated", json!({ "kind": "replaced", "prompts": ["two", "older"] })))
+        frames.iter().rev().find(|(_, method, _)| method == "thread/promptHistory/updated").map(|(_, _, p)| p["value"].clone()),
+        Some(json!({ "kind": "replaced", "prompts": ["two", "older"] }))
     );
 }
 
@@ -3505,6 +4278,1021 @@ async fn a_queued_completion_ends_a_wait_once_and_input_holds_waits_until_delive
     mixdog_rt::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(runs_started(&rig, &handle.id), 1, "the delivered completion starts no turn of its own");
     assert!(handle.cell.view.load_full().state.queued.as_ref().is_some_and(Vec::is_empty));
+}
+
+/// A `later` prompt queued while a turn runs neither wakes an active passive wait nor sets `user_pending` to block
+/// new waits or suppress background completion wakes; it stays queued through `PreSend` and `Terminal` drains and
+/// starts as the next turn when the running turn ends.
+#[tokio::test(start_paused = true)]
+async fn a_later_prompt_neither_wakes_nor_blocks_passive_waits_and_runs_as_the_next_turn() {
+    use mixdog_tools::exec::WakeReason;
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::atomic::Ordering::SeqCst;
+
+    let rig = Rig::new();
+    let wakes = rig.wakes.clone();
+    let stage = Arc::new(tokio::sync::Notify::new());
+    let gate = Arc::new(tokio::sync::Notify::new());
+    let reached = Arc::new(AtomicUsize::new(0));
+    let started: Arc<Mutex<Vec<String>>> = Arc::default();
+    let drained_presend: Arc<Mutex<Vec<SteerInput>>> = Arc::default();
+    let drained_terminal: Arc<Mutex<Vec<SteerInput>>> = Arc::default();
+
+    let (w, s, g, at, prompts, pre_out, term_out) =
+        (wakes.clone(), stage.clone(), gate.clone(), reached.clone(), started.clone(), drained_presend.clone(), drained_terminal.clone());
+    rig.set_script(Arc::new(move |run| {
+        let (w, s, g, at, prompts, pre_out, term_out) = (w.clone(), s.clone(), g.clone(), at.clone(), prompts.clone(), pre_out.clone(), term_out.clone());
+        Box::pin(async move {
+            run.port.input_durable().await.expect("input durable");
+            let text = match &run.input.prompt {
+                mixdog_protocol::PromptContent::Text(text) => text.clone(),
+                mixdog_protocol::PromptContent::Parts(_) => String::new(),
+            };
+            lock(&prompts).push(text.clone());
+            if text != "work" {
+                return RunOutcome::Completed(Default::default());
+            }
+            let thread = run.thread.clone();
+            let active = w.begin(&thread);
+            at.store(1, SeqCst);
+            s.notify_waiters();
+            g.notified().await;
+
+            assert!(!active.woken(), "a later prompt must not wake an active passive wait");
+            assert!(!w.user_pending(&thread), "a later prompt must not set user_pending");
+            let second = w.begin_for_task(&thread, Some("job-other"));
+            assert!(!second.woken(), "a later prompt must not release a newly started wait");
+            drop(second);
+
+            at.store(2, SeqCst);
+            s.notify_waiters();
+            let reason = tokio::time::timeout(Duration::from_secs(5), active.released())
+                .await
+                .expect("a completion must still wake a wait while a later prompt is held");
+            assert_eq!(reason, WakeReason::Notification(Some("job-1".into())));
+            drop(active);
+
+            let pre = run.port.take_steers(drain(DrainStage::PreSend)).await.expect("presend drain");
+            lock(&pre_out).extend(pre);
+            let term = run.port.take_steers(drain(DrainStage::Terminal)).await.expect("terminal drain");
+            lock(&term_out).extend(term);
+            RunOutcome::Completed(Default::default())
+        })
+    }));
+
+    let directory = Arc::new(SessionDirectory::new(rig.deps()));
+    let handle = start_thread(&directory).await;
+    turn(&handle, "work", "op-1").await;
+    eventually_on!(&[&stage], || (reached.load(SeqCst) >= 1 && rig.wakes.active_waits(&handle.id) == 1).then_some(())).await;
+
+    let reply = handle
+        .request(request(
+            "turn/start",
+            json!({ "threadId": handle.id, "opId": "op-2", "input": { "prompt": "run after this task", "options": { "priority": "later" } } }),
+            "op-2",
+        ))
+        .await
+        .expect("later queued");
+    let Reply::Value(queued) = reply else {
+        panic!("turn/start answers a value");
+    };
+    assert_eq!(queued["kind"], "queued");
+    eventually_on!(&[&handle.cell.stepped], || {
+        (!handle.cell.queue.load().is_empty()
+            && rig.store.records(&handle.id).into_iter().any(|(_, record)| matches!(record, mixdog_store::schema::record::Record::Queue(_))))
+        .then_some(())
+    })
+    .await;
+    assert!(!rig.wakes.user_pending(&handle.id), "user_pending stays clear after later enqueue is durable");
+    gate.notify_one();
+
+    eventually_on!(&[&stage], || (reached.load(SeqCst) >= 2).then_some(())).await;
+    directory.queue_completion_durably(&handle.id, "shell", "job-1", "completed", "job-1 finished.".into()).await.unwrap();
+
+    eventually_on!(&[&handle.cell.stepped], || (idle(&handle) && lock(&started).len() == 2).then_some(())).await;
+    let pre = lock(&drained_presend).clone();
+    assert_eq!(pre.len(), 1);
+    assert_eq!(pre[0].mode, SteerMode::TaskNotification);
+    assert_eq!(pre[0].content, "job-1 finished.");
+    assert!(lock(&drained_terminal).is_empty(), "later prompt must not be drained at Terminal");
+    assert_eq!(*lock(&started), ["work", "run after this task"]);
+}
+
+/// Promoting a held `later` prompt ("Send now") still works: `turn/steer` promotes it to `now`, wakes an active
+/// passive wait with `WakeReason::UserInput`, and delivers it into the running turn; `turn/takeover` interrupts the
+/// running turn and starts the held prompt as the next turn.
+#[tokio::test(start_paused = true)]
+async fn promoting_a_held_later_prompt_wakes_and_delivers_it_and_takeover_starts_it_next() {
+    use mixdog_core_api::ids::QueuedId;
+    use mixdog_tools::exec::WakeReason;
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::atomic::Ordering::SeqCst;
+
+    let rig = Rig::new();
+    let wakes = rig.wakes.clone();
+    let stage = Arc::new(tokio::sync::Notify::new());
+    let gate = Arc::new(tokio::sync::Notify::new());
+    let reached = Arc::new(AtomicUsize::new(0));
+    let started: Arc<Mutex<Vec<String>>> = Arc::default();
+    let delivered: Arc<Mutex<Vec<Value>>> = Arc::default();
+
+    let (w, s, g, at, prompts, out) = (wakes.clone(), stage.clone(), gate.clone(), reached.clone(), started.clone(), delivered.clone());
+    rig.set_script(Arc::new(move |run| {
+        let (w, s, g, at, prompts, out) = (w.clone(), s.clone(), g.clone(), at.clone(), prompts.clone(), out.clone());
+        Box::pin(async move {
+            run.port.input_durable().await.expect("input durable");
+            let text = match &run.input.prompt {
+                mixdog_protocol::PromptContent::Text(text) => text.clone(),
+                mixdog_protocol::PromptContent::Parts(_) => String::new(),
+            };
+            lock(&prompts).push(text.clone());
+            match text.as_str() {
+                "work-1" => {
+                    let thread = run.thread.clone();
+                    let active = w.begin(&thread);
+                    at.store(1, SeqCst);
+                    s.notify_waiters();
+                    g.notified().await;
+                    assert!(!active.woken(), "held later prompt must not wake wait before promotion");
+                    assert!(!w.user_pending(&thread), "held later prompt must not set user_pending before promotion");
+                    at.store(2, SeqCst);
+                    s.notify_waiters();
+                    let reason =
+                        tokio::time::timeout(Duration::from_secs(5), active.released()).await.expect("promoting a held later prompt must wake active wait");
+                    assert_eq!(reason, WakeReason::UserInput);
+                    assert!(w.user_pending(&thread), "promoted prompt sets user_pending until delivered");
+                    drop(active);
+                    let steers = run.port.take_steers(drain(DrainStage::PreSend)).await.expect("presend drain");
+                    lock(&out).extend(steers.into_iter().map(|steer| steer.content));
+                    assert!(!w.user_pending(&thread), "user_pending clears once promoted prompt is delivered");
+                    RunOutcome::Completed(Default::default())
+                }
+                "work-2" => {
+                    at.store(3, SeqCst);
+                    s.notify_waiters();
+                    run.cancel.cancelled().await;
+                    RunOutcome::Interrupted
+                }
+                _ => RunOutcome::Completed(Default::default()),
+            }
+        })
+    }));
+
+    let directory = Arc::new(SessionDirectory::new(rig.deps()));
+    let handle = start_thread(&directory).await;
+
+    // Part A: promote a held `later` prompt via `turn/steer` -> wakes wait and delivers into running turn.
+    turn(&handle, "work-1", "op-1").await;
+    eventually_on!(&[&stage], || (reached.load(SeqCst) >= 1 && rig.wakes.active_waits(&handle.id) == 1).then_some(())).await;
+    let reply = handle
+        .request(request(
+            "turn/start",
+            json!({ "threadId": handle.id, "opId": "op-2", "input": { "prompt": "held steer", "options": { "priority": "later" } } }),
+            "op-2",
+        ))
+        .await
+        .expect("later queued");
+    let Reply::Value(queued) = reply else {
+        panic!("turn/start answers a value");
+    };
+    let qid1 = queued["queuedId"].as_str().expect("queuedId").to_owned();
+    eventually_on!(&[&handle.cell.stepped], || {
+        (!handle.cell.queue.load().is_empty()
+            && rig.store.records(&handle.id).into_iter().any(|(_, record)| matches!(record, mixdog_store::schema::record::Record::Queue(_))))
+        .then_some(())
+    })
+    .await;
+    gate.notify_one();
+    eventually_on!(&[&stage], || (reached.load(SeqCst) >= 2).then_some(())).await;
+    handle.cell.steer(None, QueuedId::from(qid1.as_str())).expect("promoted");
+    eventually_on!(&[&handle.cell.stepped], || idle(&handle).then_some(())).await;
+    assert_eq!(*lock(&delivered), vec![json!("held steer")]);
+    assert_eq!(*lock(&started), ["work-1"]);
+
+    // Part B: "Send now" (`turn/takeover`) on a held `later` prompt -> interrupts running turn and runs it next.
+    turn(&handle, "work-2", "op-3").await;
+    eventually_on!(&[&stage], || (reached.load(SeqCst) >= 3 && handle.cell.run.load_full().is_some()).then_some(())).await;
+    let running = handle.cell.run.load_full().expect("work-2 running").turn.clone();
+    let reply = handle
+        .request(request(
+            "turn/start",
+            json!({ "threadId": handle.id, "opId": "op-4", "input": { "prompt": "held takeover", "options": { "priority": "later" } } }),
+            "op-4",
+        ))
+        .await
+        .expect("later queued");
+    let Reply::Value(queued) = reply else {
+        panic!("turn/start answers a value");
+    };
+    let qid2 = queued["queuedId"].as_str().expect("queuedId").to_owned();
+    eventually_on!(&[&handle.cell.stepped], || (!handle.cell.queue.load().is_empty()).then_some(())).await;
+    assert!(!rig.wakes.user_pending(&handle.id));
+    let takeover = handle
+        .request(request("turn/takeover", json!({ "threadId": handle.id, "opId": "op-5", "turnId": running, "queuedId": qid2 }), "op-5"))
+        .await
+        .expect("takeover receipt");
+    let Reply::Value(receipt) = takeover else {
+        panic!("turn/takeover answers a value");
+    };
+    assert_eq!(receipt["kind"], "accepted", "{receipt}");
+    eventually_on!(&[&handle.cell.stepped], || (idle(&handle) && lock(&started).len() == 3).then_some(())).await;
+    assert_eq!(*lock(&started), ["work-1", "work-2", "held takeover"]);
+}
+
+/// Stopping a running turn when only a `later` ("run after the task") message is queued must stop as with an empty
+/// queue: `AbortReason::UserCancel` (not `Interrupt`), the stopped prompt returns to the composer, and the `later`
+/// message stays queued without being started by the Stop. It then runs only when the user sends it from the queue
+/// row, not when a later turn completes. A `next` steering prompt still turns Stop into an interrupt.
+#[tokio::test(start_paused = true)]
+async fn stop_with_a_held_later_message_stops_restores_prompt_and_keeps_later_queued() {
+    use mixdog_agent::interrupt::AbortReason;
+    use mixdog_core_api::call::CallContext;
+    use mixdog_core_api::call::CoreRequest;
+    use mixdog_core_api::ids::ConnectionId;
+    use mixdog_core_api::ids::Method;
+    use mixdog_core_api::ids::OpId;
+    use mixdog_core_api::ids::QueuedId;
+    use mixdog_core_api::thread::Stop;
+    use mixdog_protocol::PromptContent;
+    use std::sync::atomic::Ordering::SeqCst;
+
+    let rig = Rig::new();
+    let started: Arc<Mutex<Vec<String>>> = Arc::default();
+    let abort_reasons: Arc<Mutex<Vec<(String, AbortReason)>>> = Arc::default();
+    let complete_turn2 = Arc::new(tokio::sync::Notify::new());
+    let (st, ar, c2) = (started.clone(), abort_reasons.clone(), complete_turn2.clone());
+    rig.set_script(Arc::new(move |run| {
+        let (st, ar, c2) = (st.clone(), ar.clone(), c2.clone());
+        Box::pin(async move {
+            run.port.input_durable().await.expect("input durable");
+            let text = match &run.input.prompt {
+                PromptContent::Text(text) => text.clone(),
+                PromptContent::Parts(_) => String::new(),
+            };
+            lock(&st).push(text.clone());
+            match text.as_str() {
+                "work-1" | "work-3" | "work-4" => {
+                    run.cancel.cancelled().await;
+                    lock(&ar).push((text, run.signal.close_reason()));
+                    RunOutcome::Interrupted
+                }
+                "work-2" => {
+                    c2.notified().await;
+                    let steers = run.port.take_steers(drain(DrainStage::Terminal)).await.expect("terminal drain");
+                    assert!(steers.is_empty(), "later prompt must not be injected into work-2: {steers:?}");
+                    RunOutcome::Completed(Default::default())
+                }
+                _ => RunOutcome::Completed(Default::default()),
+            }
+        })
+    }));
+
+    let directory = SessionDirectory::new(rig.deps());
+    let handle = start_thread(&directory).await;
+    let from = || CallContext::connection(ConnectionId(1), mixdog_protocol::Origin::Local, mixdog_rt::CancellationToken::new());
+    let submit = |op: &'static str, prompt: &'static str, options: Value| {
+        let handle = handle.clone();
+        async move {
+            let reply = handle
+                .request(CoreRequest {
+                    method: Method("turn/start"),
+                    params: json!({ "threadId": handle.id, "opId": op, "input": { "prompt": prompt, "options": options } }),
+                    op: Some(OpId::from(op)),
+                    ctx: from(),
+                })
+                .await
+                .expect("turn/start");
+            let Reply::Value(value) = reply else { panic!("turn/start answers a value") };
+            value
+        }
+    };
+
+    // Part A: Stop with a `later` prompt queued -> restores prompt, abort reason is UserCancel, `later` stays queued.
+    assert_eq!(submit("op-1", "work-1", json!({ "clientSubmissionId": "sub-1" })).await["kind"], "started");
+    eventually_on!(&[&handle.cell.stepped], || (lock(&started).len() == 1 && !idle(&handle)).then_some(())).await;
+    let held = submit("op-2", "after task", json!({ "priority": "later" })).await;
+    assert_eq!(held["kind"], "queued");
+    let held_qid = held["queuedId"].as_str().expect("queuedId").to_owned();
+    eventually_on!(&[&handle.cell.stepped], || (handle.cell.queue.load().len() == 1 && handle.cell.unacked.load(SeqCst) == 0).then_some(())).await;
+
+    let passes = handle.cell.drain_passes.load(SeqCst);
+    let stopped = handle.stop(Stop { turn: None, restore_prompt: None, submission_id: None, ctx: from() }).await.expect("stop");
+    assert_eq!(stopped["aborted"], json!(true), "{stopped}");
+    assert_eq!(stopped["restoreText"], json!("work-1"), "stopped prompt returns to composer: {stopped}");
+    assert_eq!(stopped["restoredSubmissionIds"], json!(["sub-1"]), "{stopped}");
+    eventually_on!(&[&handle.cell.stepped], || (idle(&handle)
+        && !handle.cell.busy.load(SeqCst)
+        && handle.cell.drain_passes.load(SeqCst) > passes
+        && handle.cell.unacked.load(SeqCst) == 0)
+        .then_some(()))
+    .await;
+    caught_up(&handle).await;
+    assert_eq!(*lock(&abort_reasons), vec![("work-1".to_owned(), AbortReason::UserCancel)]);
+    assert_eq!(rows(&handle), vec![], "stopped prompt row left the transcript");
+    assert_eq!(handle.cell.queue.load().len(), 1, "later message stays in the queue after Stop");
+    assert_eq!(*lock(&started), vec!["work-1"], "Stop must not start the held later message");
+
+    // Part B: the next turn completes and the held `later` still waits; it runs once the user sends it from its row.
+    assert_eq!(submit("op-3", "work-2", json!({ "clientSubmissionId": "sub-2" })).await["kind"], "started");
+    eventually_on!(&[&handle.cell.stepped], || (lock(&started).len() == 2).then_some(())).await;
+    assert_eq!(handle.cell.queue.load().len(), 1, "later message waits while work-2 runs");
+    let passes = handle.cell.drain_passes.load(SeqCst);
+    complete_turn2.notify_one();
+    eventually_on!(&[&handle.cell.stepped], || (idle(&handle)
+        && !handle.cell.busy.load(SeqCst)
+        && handle.cell.drain_passes.load(SeqCst) > passes
+        && handle.cell.unacked.load(SeqCst) == 0)
+        .then_some(()))
+    .await;
+    assert_eq!(*lock(&started), vec!["work-1", "work-2"], "a later turn's end must not run what the Stop held");
+    assert_eq!(handle.cell.queue.load().len(), 1);
+    handle.cell.steer(None, QueuedId::from(held_qid.as_str())).expect("send from row");
+    eventually_on!(&[&handle.cell.stepped], || (idle(&handle)
+        && !handle.cell.busy.load(SeqCst)
+        && handle.cell.queue.load().is_empty()
+        && lock(&started).len() == 3)
+        .then_some(()))
+    .await;
+    assert_eq!(*lock(&started), vec!["work-1", "work-2", "after task"]);
+
+    // Part C: Stop with a `later` prompt queued, then user sends it from the queue row ("Send now") -> runs immediately.
+    assert_eq!(submit("op-4", "work-3", json!({ "clientSubmissionId": "sub-3" })).await["kind"], "started");
+    eventually_on!(&[&handle.cell.stepped], || (lock(&started).len() == 4 && !idle(&handle)).then_some(())).await;
+    let queued = submit("op-5", "send from row", json!({ "priority": "later" })).await;
+    assert_eq!(queued["kind"], "queued");
+    let qid = queued["queuedId"].as_str().expect("queuedId").to_owned();
+    eventually_on!(&[&handle.cell.stepped], || (handle.cell.queue.load().len() == 1 && handle.cell.unacked.load(SeqCst) == 0).then_some(())).await;
+
+    let passes = handle.cell.drain_passes.load(SeqCst);
+    let stopped = handle.stop(Stop { turn: None, restore_prompt: None, submission_id: None, ctx: from() }).await.expect("stop");
+    assert_eq!(stopped["restoreText"], json!("work-3"), "{stopped}");
+    eventually_on!(&[&handle.cell.stepped], || (idle(&handle)
+        && !handle.cell.busy.load(SeqCst)
+        && handle.cell.drain_passes.load(SeqCst) > passes
+        && handle.cell.unacked.load(SeqCst) == 0)
+        .then_some(()))
+    .await;
+    assert_eq!(handle.cell.queue.load().len(), 1, "later message stays queued after Stop");
+    assert_eq!(lock(&started).len(), 4);
+
+    handle.cell.steer(None, QueuedId::from(qid.as_str())).expect("send from row");
+    eventually_on!(&[&handle.cell.stepped], || (idle(&handle)
+        && !handle.cell.busy.load(SeqCst)
+        && handle.cell.queue.load().is_empty()
+        && lock(&started).len() == 5)
+        .then_some(()))
+    .await;
+    assert_eq!(lock(&started)[4], "send from row");
+
+    // Part D: Contrast — a `next` steering prompt waiting to be inserted into the running turn still turns Stop into an interrupt.
+    assert_eq!(submit("op-6", "work-4", json!({ "clientSubmissionId": "sub-4" })).await["kind"], "started");
+    eventually_on!(&[&handle.cell.stepped], || (lock(&started).len() == 6 && !idle(&handle)).then_some(())).await;
+    assert_eq!(submit("op-7", "steer next", json!({ "priority": "next" })).await["kind"], "queued");
+    eventually_on!(&[&handle.cell.stepped], || (handle.cell.queue.load().len() == 1 && handle.cell.unacked.load(SeqCst) == 0).then_some(())).await;
+
+    let stopped = handle.stop(Stop { turn: None, restore_prompt: None, submission_id: None, ctx: from() }).await.expect("stop");
+    assert_eq!(stopped["aborted"], json!(true), "{stopped}");
+    assert_eq!(stopped["restoreText"], json!(""), "a steering next prompt keeps Stop as an interrupt: {stopped}");
+    eventually_on!(&[&handle.cell.stepped], || (idle(&handle)
+        && !handle.cell.busy.load(SeqCst)
+        && handle.cell.queue.load().is_empty()
+        && lock(&started).len() == 7)
+        .then_some(()))
+    .await;
+    assert_eq!(lock(&abort_reasons).last(), Some(&("work-4".to_owned(), AbortReason::Interrupt)));
+    assert_eq!(lock(&started)[6], "steer next");
+    directory.shutdown().await;
+}
+
+/// A Stop hold on a user `later` prompt is durable across daemon restart (surviving the Stop's prompt-restore rewind
+/// and reopening via `thread/resume`), and promoting that held prompt while idle (`turn/steer` -> `prioritize` ->
+/// `start_next_queued`) starts it immediately.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stop_hold_on_user_later_message_survives_restart_and_runs_when_promoted_idle() {
+    use mixdog_agent::interrupt::AbortReason;
+    use mixdog_core_api::call::CallContext;
+    use mixdog_core_api::call::CoreRequest;
+    use mixdog_core_api::ids::ConnectionId;
+    use mixdog_core_api::ids::Method;
+    use mixdog_core_api::ids::OpId;
+    use mixdog_core_api::ids::QueuedId;
+    use mixdog_core_api::thread::Stop;
+    use mixdog_protocol::PromptContent;
+    use std::sync::atomic::Ordering::SeqCst;
+
+    let data = tempfile::tempdir().expect("data dir");
+    let store = real_store(data.path()).await;
+    let rig = Rig::new();
+    let started: Arc<Mutex<Vec<String>>> = Arc::default();
+    let abort_reasons: Arc<Mutex<Vec<AbortReason>>> = Arc::default();
+    let (st, ar) = (started.clone(), abort_reasons.clone());
+    rig.set_script(Arc::new(move |run| {
+        let (st, ar) = (st.clone(), ar.clone());
+        Box::pin(async move {
+            run.port.input_durable().await.expect("input durable");
+            let text = match &run.input.prompt {
+                PromptContent::Text(text) => text.clone(),
+                PromptContent::Parts(_) => String::new(),
+            };
+            lock(&st).push(text.clone());
+            if text == "work-1" {
+                run.cancel.cancelled().await;
+                lock(&ar).push(run.signal.close_reason());
+                RunOutcome::Interrupted
+            } else {
+                RunOutcome::Completed(Default::default())
+            }
+        })
+    }));
+
+    let deps_with_transcript = |store| {
+        let mut deps = rig.deps_parts(store);
+        deps.transcript = Arc::new(super::transcript::RecordTranscript::new());
+        Arc::new(deps)
+    };
+    let directory = SessionDirectory::new(deps_with_transcript(store.clone()));
+    let handle = start_thread(&directory).await;
+    let id = handle.id.clone();
+    let from = || CallContext::connection(ConnectionId(1), mixdog_protocol::Origin::Local, mixdog_rt::CancellationToken::new());
+    let submit = |handle: &Arc<SessionHandle>, op: &'static str, prompt: &'static str, options: Value| {
+        let handle = handle.clone();
+        async move {
+            let reply = handle
+                .request(CoreRequest {
+                    method: Method("turn/start"),
+                    params: json!({ "threadId": handle.id, "opId": op, "input": { "prompt": prompt, "options": options } }),
+                    op: Some(OpId::from(op)),
+                    ctx: from(),
+                })
+                .await
+                .expect("turn/start");
+            let Reply::Value(value) = reply else { panic!("turn/start answers a value") };
+            value
+        }
+    };
+
+    assert_eq!(submit(&handle, "op-1", "work-1", json!({ "clientSubmissionId": "sub-1" })).await["kind"], "started");
+    eventually_on!(&[&handle.cell.stepped], || (lock(&started).len() == 1 && !idle(&handle)).then_some(())).await;
+    let queued = submit(&handle, "op-2", "held after restart", json!({ "priority": "later" })).await;
+    assert_eq!(queued["kind"], "queued");
+    let qid = queued["queuedId"].as_str().expect("queuedId").to_owned();
+    eventually_on!(&[&handle.cell.stepped], || (handle.cell.queue.load().len() == 1 && handle.cell.unacked.load(SeqCst) == 0).then_some(())).await;
+
+    let passes = handle.cell.drain_passes.load(SeqCst);
+    let stopped = handle.stop(Stop { turn: None, restore_prompt: None, submission_id: None, ctx: from() }).await.expect("stop");
+    assert_eq!(stopped["aborted"], json!(true), "{stopped}");
+    assert_eq!(stopped["restoreText"], json!("work-1"), "{stopped}");
+    eventually_on!(&[&handle.cell.stepped], || (idle(&handle)
+        && !handle.cell.busy.load(SeqCst)
+        && handle.cell.drain_passes.load(SeqCst) > passes
+        && handle.cell.unacked.load(SeqCst) == 0)
+        .then_some(()))
+    .await;
+    caught_up(&handle).await;
+    assert_eq!(*lock(&abort_reasons), vec![AbortReason::UserCancel]);
+    assert_eq!(handle.cell.queue.load().len(), 1);
+    assert_eq!(*lock(&started), vec!["work-1"]);
+
+    // Daemon restart: close the first directory and reopen the thread from the real disk store.
+    directory.shutdown().await;
+    let restarted = SessionDirectory::new(deps_with_transcript(store));
+    let reopened = restarted.open_handle(&id, &from()).await.expect("reopen after restart");
+    let passes = reopened.cell.drain_passes.load(SeqCst);
+    let resume = request("thread/resume", json!({ "threadId": id, "window": { "lastItems": 10 } }), "op-resume-restart");
+    assert!(matches!(reopened.request(resume).await, Ok(Reply::Subscribe(_))));
+    eventually_on!(&[&reopened.cell.stepped], || (reopened.cell.drain_passes.load(SeqCst) > passes).then_some(())).await;
+    caught_up(&reopened).await;
+
+    assert!(idle(&reopened) && !reopened.cell.busy.load(SeqCst), "reopening must not start the held later message");
+    assert_eq!(*lock(&started), vec!["work-1"], "held later message must not auto-drain after restart");
+    assert_eq!(reopened.cell.queue.load().len(), 1, "held later message survives Stop rewind and restart");
+    let Reply::Value(read) =
+        reopened.request(CoreRequest { method: Method("thread/read"), params: json!({ "threadId": id }), op: None, ctx: from() }).await.expect("thread/read")
+    else {
+        panic!("thread/read answers a value");
+    };
+    assert_eq!(read["state"]["queued"][0]["id"], json!(qid));
+    assert_eq!(read["state"]["queued"][0]["priority"], json!("later"));
+
+    // Promoting the held message while idle ("Send now") starts it immediately.
+    reopened.cell.steer(None, QueuedId::from(qid.as_str())).expect("promote while idle");
+    eventually_on!(&[&reopened.cell.stepped], || (idle(&reopened)
+        && !reopened.cell.busy.load(SeqCst)
+        && reopened.cell.queue.load().is_empty()
+        && lock(&started).len() == 2)
+        .then_some(()))
+    .await;
+    assert_eq!(*lock(&started), vec!["work-1", "held after restart"]);
+    restarted.shutdown().await;
+}
+
+/// Eviction variant of the durable Stop hold: a session with only a held `later` message counts as quiet, unloads
+/// after `IDLE_EVICT`, and reopening (`thread/resume` / `Ctl::Resumed`) keeps the held message queued without
+/// starting it until the user explicitly promotes it from the row.
+#[tokio::test(start_paused = true)]
+async fn stop_hold_on_user_later_message_survives_idle_eviction_and_reopen() {
+    use mixdog_core_api::call::CallContext;
+    use mixdog_core_api::call::CoreRequest;
+    use mixdog_core_api::ids::ConnectionId;
+    use mixdog_core_api::ids::Method;
+    use mixdog_core_api::ids::OpId;
+    use mixdog_core_api::ids::QueuedId;
+    use mixdog_core_api::thread::Stop;
+    use mixdog_protocol::PromptContent;
+    use std::sync::atomic::Ordering::SeqCst;
+
+    let rig = Rig::new();
+    let started: Arc<Mutex<Vec<String>>> = Arc::default();
+    let st = started.clone();
+    rig.set_script(Arc::new(move |run| {
+        let st = st.clone();
+        Box::pin(async move {
+            run.port.input_durable().await.expect("input durable");
+            let text = match &run.input.prompt {
+                PromptContent::Text(text) => text.clone(),
+                PromptContent::Parts(_) => String::new(),
+            };
+            lock(&st).push(text.clone());
+            if text == "work-1" {
+                run.cancel.cancelled().await;
+                RunOutcome::Interrupted
+            } else {
+                RunOutcome::Completed(Default::default())
+            }
+        })
+    }));
+
+    let directory = SessionDirectory::new(rig.deps());
+    let handle = start_thread(&directory).await;
+    let id = handle.id.clone();
+    let from = || CallContext::connection(ConnectionId(1), mixdog_protocol::Origin::Local, mixdog_rt::CancellationToken::new());
+    let submit = |op: &'static str, prompt: &'static str, options: Value| {
+        let handle = handle.clone();
+        async move {
+            let reply = handle
+                .request(CoreRequest {
+                    method: Method("turn/start"),
+                    params: json!({ "threadId": handle.id, "opId": op, "input": { "prompt": prompt, "options": options } }),
+                    op: Some(OpId::from(op)),
+                    ctx: from(),
+                })
+                .await
+                .expect("turn/start");
+            let Reply::Value(value) = reply else { panic!("turn/start answers a value") };
+            value
+        }
+    };
+
+    assert_eq!(submit("op-1", "work-1", json!({ "clientSubmissionId": "sub-1" })).await["kind"], "started");
+    eventually_on!(&[&handle.cell.stepped], || (lock(&started).len() == 1 && !idle(&handle)).then_some(())).await;
+    let queued = submit("op-2", "held across evict", json!({ "priority": "later" })).await;
+    let qid = queued["queuedId"].as_str().expect("queuedId").to_owned();
+    eventually_on!(&[&handle.cell.stepped], || (handle.cell.queue.load().len() == 1 && handle.cell.unacked.load(SeqCst) == 0).then_some(())).await;
+
+    let passes = handle.cell.drain_passes.load(SeqCst);
+    handle.stop(Stop { turn: None, restore_prompt: None, submission_id: None, ctx: from() }).await.expect("stop");
+    eventually_on!(&[&handle.cell.stepped], || (idle(&handle)
+        && !handle.cell.busy.load(SeqCst)
+        && handle.cell.drain_passes.load(SeqCst) > passes
+        && handle.cell.unacked.load(SeqCst) == 0)
+        .then_some(()))
+    .await;
+    caught_up(&handle).await;
+
+    // Watch then detach so the idle eviction clock runs; held `later` entries do not hold work, so it unloads cleanly.
+    subscribe(&handle);
+    handle.cell.unsubscribed();
+    caught_up(&handle).await;
+    tokio::time::advance(super::actor::IDLE_EVICT + Duration::from_secs(2)).await;
+    eventually_on!(&[&handle.cell.stepped, directory.left()], || directory.handle(&id).is_none().then_some(())).await;
+
+    // Reopen and resume (`Ctl::Resumed`): the held entry must NOT start automatically.
+    let reopened = directory.open_handle(&id, &from()).await.expect("reopen after eviction");
+    assert!(!Arc::ptr_eq(&reopened.cell, &handle.cell));
+    let passes = reopened.cell.drain_passes.load(SeqCst);
+    let resume = request("thread/resume", json!({ "threadId": id, "window": { "lastItems": 10 } }), "op-resume-evict");
+    assert!(matches!(reopened.request(resume).await, Ok(Reply::Subscribe(_))));
+    eventually_on!(&[&reopened.cell.stepped], || (reopened.cell.drain_passes.load(SeqCst) > passes).then_some(())).await;
+    caught_up(&reopened).await;
+
+    assert!(idle(&reopened) && !reopened.cell.busy.load(SeqCst));
+    assert_eq!(*lock(&started), vec!["work-1"], "eviction-reopen must not start the held later message");
+    assert_eq!(reopened.cell.queue.load().len(), 1);
+
+    // Promoting while idle starts it immediately.
+    reopened.cell.steer(None, QueuedId::from(qid.as_str())).expect("promote after eviction reopen");
+    eventually_on!(&[&reopened.cell.stepped], || (idle(&reopened)
+        && !reopened.cell.busy.load(SeqCst)
+        && reopened.cell.queue.load().is_empty()
+        && lock(&started).len() == 2)
+        .then_some(()))
+    .await;
+    assert_eq!(*lock(&started), vec!["work-1", "held across evict"]);
+    directory.shutdown().await;
+}
+
+/// Stopping during post-turn settlement when only a user `later` message is queued durably marks that message as held
+/// so settlement finishes without draining it, and the next turn's end does not run it either.
+#[tokio::test(start_paused = true)]
+async fn stop_during_settlement_holds_queued_user_later_message() {
+    use mixdog_core_api::call::CallContext;
+    use mixdog_core_api::call::CoreRequest;
+    use mixdog_core_api::ids::ConnectionId;
+    use mixdog_core_api::ids::Method;
+    use mixdog_core_api::ids::OpId;
+    use mixdog_core_api::thread::Stop;
+    use mixdog_protocol::PromptContent;
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::atomic::Ordering::SeqCst;
+
+    let rig = Rig::new();
+    let started: Arc<Mutex<Vec<String>>> = Arc::default();
+    let st = started.clone();
+    rig.set_script(Arc::new(move |run| {
+        let st = st.clone();
+        Box::pin(async move {
+            run.port.input_durable().await.expect("input durable");
+            let text = match &run.input.prompt {
+                PromptContent::Text(text) => text.clone(),
+                PromptContent::Parts(_) => String::new(),
+            };
+            lock(&st).push(text);
+            RunOutcome::Completed(Default::default())
+        })
+    }));
+
+    let release: Arc<tokio::sync::Notify> = Arc::default();
+    let settled: Arc<AtomicUsize> = Arc::default();
+    let mut deps = rig.deps_parts(rig.store.clone());
+    deps.goals = Arc::new(HeldSettle { goals: rig.goals.clone(), release: release.clone(), settled: settled.clone() });
+    let directory = SessionDirectory::new(Arc::new(deps));
+    let handle = start_thread(&directory).await;
+    let from = || CallContext::connection(ConnectionId(1), mixdog_protocol::Origin::Local, mixdog_rt::CancellationToken::new());
+    let submit = |op: &'static str, prompt: &'static str, options: Value| {
+        let handle = handle.clone();
+        async move {
+            let reply = handle
+                .request(CoreRequest {
+                    method: Method("turn/start"),
+                    params: json!({ "threadId": handle.id, "opId": op, "input": { "prompt": prompt, "options": options } }),
+                    op: Some(OpId::from(op)),
+                    ctx: from(),
+                })
+                .await
+                .expect("turn/start");
+            let Reply::Value(value) = reply else { panic!("turn/start answers a value") };
+            value
+        }
+    };
+
+    assert_eq!(submit("op-1", "work-1", json!({})).await["kind"], "started");
+    // Turn 1 finished running and is now parked in settlement (`turn_held == true`, `settled == 0`).
+    eventually_on!(&[&handle.cell.stepped], || (idle(&handle) && handle.cell.turn_held.load(SeqCst) && settled.load(SeqCst) == 0).then_some(())).await;
+
+    // Queue a user `later` message while settling, then Stop during settlement.
+    assert_eq!(submit("op-2", "held during settle", json!({ "priority": "later" })).await["kind"], "queued");
+    eventually_on!(&[&handle.cell.stepped], || (handle.cell.queue.load().len() == 1 && handle.cell.unacked.load(SeqCst) == 0).then_some(())).await;
+
+    let stopped = handle.stop(Stop { turn: None, restore_prompt: None, submission_id: None, ctx: from() }).await.expect("stop during settle");
+    assert_eq!(stopped["aborted"], json!(true), "{stopped}");
+
+    // Release settlement: the drain pass must NOT start the held `later` message.
+    let passes = handle.cell.drain_passes.load(SeqCst);
+    release.notify_one();
+    eventually_on!(&[&handle.cell.stepped], || (idle(&handle)
+        && !handle.cell.busy.load(SeqCst)
+        && settled.load(SeqCst) == 1
+        && handle.cell.drain_passes.load(SeqCst) > passes
+        && handle.cell.unacked.load(SeqCst) == 0)
+        .then_some(()))
+    .await;
+    assert_eq!(*lock(&started), vec!["work-1"], "Stop during settlement must hold the queued user later message");
+    assert_eq!(handle.cell.queue.load().len(), 1);
+
+    // The next turn completes and settles: the held `later` message still waits for the user.
+    assert_eq!(submit("op-3", "work-2", json!({})).await["kind"], "started");
+    eventually_on!(&[&handle.cell.stepped], || (lock(&started).len() == 2 && idle(&handle) && handle.cell.turn_held.load(SeqCst)).then_some(())).await;
+    let passes = handle.cell.drain_passes.load(SeqCst);
+    release.notify_one();
+    eventually_on!(&[&handle.cell.stepped], || (idle(&handle)
+        && !handle.cell.busy.load(SeqCst)
+        && settled.load(SeqCst) == 2
+        && handle.cell.drain_passes.load(SeqCst) > passes
+        && handle.cell.unacked.load(SeqCst) == 0)
+        .then_some(()))
+    .await;
+    assert_eq!(*lock(&started), vec!["work-1", "work-2"]);
+    assert_eq!(handle.cell.queue.load().len(), 1);
+    directory.shutdown().await;
+}
+
+/// Only user composer `later` submissions are held by Stop: a scheduled routine firing at `later` priority during a
+/// stopped turn is never stranded — Stop still restores the user's prompt, the routine runs immediately after the
+/// stopped turn settles, while the user's `later` prompt stays held through the routine turn and after it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn routine_later_firing_during_a_stopped_turn_is_not_held_by_stop() {
+    use mixdog_agent::agent_tool::flow::seams::TurnResult;
+    use mixdog_agent::interrupt::AbortReason;
+    use mixdog_core_api::call::CallContext;
+    use mixdog_core_api::call::CoreRequest;
+    use mixdog_core_api::ids::ConnectionId;
+    use mixdog_core_api::ids::Method;
+    use mixdog_core_api::ids::OpId;
+    use mixdog_core_api::thread::Stop;
+    use mixdog_protocol::PromptContent;
+    use mixdog_services::bots::{RoutineKind, RoutineTrigger, RoutineTurn, TurnSettle};
+    use std::sync::atomic::Ordering::SeqCst;
+
+    let rig = Rig::new();
+    let started: Arc<Mutex<Vec<String>>> = Arc::default();
+    let abort_reasons: Arc<Mutex<Vec<AbortReason>>> = Arc::default();
+    let routine_gate = Arc::new(tokio::sync::Notify::new());
+    let routine_entered = Arc::new(tokio::sync::Notify::new());
+    let (st, ar, rg, re) = (started.clone(), abort_reasons.clone(), routine_gate.clone(), routine_entered.clone());
+    rig.set_script(Arc::new(move |run| {
+        let (st, ar, rg, re) = (st.clone(), ar.clone(), rg.clone(), re.clone());
+        Box::pin(async move {
+            run.port.input_durable().await.expect("input durable");
+            let text = match &run.input.prompt {
+                PromptContent::Text(text) => text.clone(),
+                PromptContent::Parts(_) => String::new(),
+            };
+            lock(&st).push(text.clone());
+            match text.as_str() {
+                "work-1" => {
+                    run.cancel.cancelled().await;
+                    lock(&ar).push(run.signal.close_reason());
+                    RunOutcome::Interrupted
+                }
+                "Check the build" => {
+                    re.notify_waiters();
+                    rg.notified().await;
+                    RunOutcome::Completed(Box::new(TurnResult { content: "routine ok".into(), iterations: 1, ..Default::default() }))
+                }
+                _ => RunOutcome::Completed(Default::default()),
+            }
+        })
+    }));
+
+    let directory = Arc::new(SessionDirectory::new(rig.deps()));
+    let handle = start_thread(&directory).await;
+    let from = || CallContext::connection(ConnectionId(1), mixdog_protocol::Origin::Local, mixdog_rt::CancellationToken::new());
+    let submit = |op: &'static str, prompt: &'static str, options: Value| {
+        let handle = handle.clone();
+        async move {
+            let reply = handle
+                .request(CoreRequest {
+                    method: Method("turn/start"),
+                    params: json!({ "threadId": handle.id, "opId": op, "input": { "prompt": prompt, "options": options } }),
+                    op: Some(OpId::from(op)),
+                    ctx: from(),
+                })
+                .await
+                .expect("turn/start");
+            let Reply::Value(value) = reply else { panic!("turn/start answers a value") };
+            value
+        }
+    };
+
+    assert_eq!(submit("op-1", "work-1", json!({ "clientSubmissionId": "sub-1" })).await["kind"], "started");
+    eventually_on!(&[&handle.cell.stepped], || (lock(&started).len() == 1 && !idle(&handle)).then_some(())).await;
+
+    // Queue a user `later` prompt first, then fire a scheduled routine (`priority: Later`, internal caller).
+    assert_eq!(submit("op-2", "user later", json!({ "priority": "later" })).await["kind"], "queued");
+    eventually_on!(&[&handle.cell.stepped], || (handle.cell.queue.load().len() == 1 && handle.cell.unacked.load(SeqCst) == 0).then_some(())).await;
+
+    let routine_task = {
+        let dir = directory.clone();
+        let thread_id = handle.id.as_str().to_owned();
+        let turn = RoutineTurn {
+            id: "routine_stop_test".into(),
+            session_id: thread_id,
+            agent_id: "lead".into(),
+            kind: RoutineKind::Schedule,
+            name: "daily".into(),
+            content: json!("Check the build"),
+            skill_selection: "Check the build".into(),
+            trigger: RoutineTrigger { kind: RoutineKind::Schedule, name: "daily".into(), event: None },
+        };
+        tokio::spawn(async move { dir.run_routine_turn(turn, Box::new(|| {}), mixdog_rt::CancellationToken::new()).await })
+    };
+    eventually_on!(&[&handle.cell.stepped], || (handle.cell.queue.load().len() == 2 && handle.cell.unacked.load(SeqCst) == 0).then_some(())).await;
+
+    // Stop the running turn: restores user prompt, holds `user later`, does NOT hold the routine.
+    let stopped = handle.stop(Stop { turn: None, restore_prompt: None, submission_id: None, ctx: from() }).await.expect("stop");
+    assert_eq!(stopped["aborted"], json!(true), "{stopped}");
+    assert_eq!(stopped["restoreText"], json!("work-1"), "{stopped}");
+
+    // The routine starts right away (skipping the held `user later`, which remains queued while the routine runs).
+    eventually_on!(&[&routine_entered, &handle.cell.stepped], || (lock(&started).len() == 2).then_some(())).await;
+    assert_eq!(*lock(&abort_reasons), vec![AbortReason::UserCancel]);
+    assert_eq!(*lock(&started), vec!["work-1", "Check the build"]);
+    assert_eq!(handle.cell.queue.load().len(), 1, "user later stays queued while the routine runs");
+
+    // Let the routine finish: its `TurnSettle` resolves `Done`, and its end leaves `user later` held.
+    let passes = handle.cell.drain_passes.load(SeqCst);
+    routine_gate.notify_one();
+    assert_eq!(routine_task.await.expect("routine task"), TurnSettle::Done { result: "routine ok".into() });
+    eventually_on!(&[&handle.cell.stepped], || (idle(&handle)
+        && !handle.cell.busy.load(SeqCst)
+        && handle.cell.drain_passes.load(SeqCst) > passes
+        && handle.cell.unacked.load(SeqCst) == 0)
+        .then_some(()))
+    .await;
+    assert_eq!(*lock(&started), vec!["work-1", "Check the build"], "an unattended turn's end must not run what the user stopped");
+    assert_eq!(handle.cell.queue.load().len(), 1);
+    directory.shutdown().await;
+}
+
+/// Promoting a `later` message via `turn/steer` updates its published row (`queued_rows` and `thread/queue/changed`)
+/// to `priority: "now"` immediately on live clients and preserves `priority: "now"` after a disk reload.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn prioritizing_a_held_later_message_publishes_now_priority_live_and_after_reload() {
+    use mixdog_core_api::call::CallContext;
+    use mixdog_core_api::call::CoreRequest;
+    use mixdog_core_api::ids::ConnectionId;
+    use mixdog_core_api::ids::Method;
+    use mixdog_core_api::ids::OpId;
+    use mixdog_core_api::ids::QueuedId;
+    use mixdog_core_api::ids::SubscriptionId;
+    use mixdog_core_api::mock::{MockConnection, MockLimits};
+    use mixdog_core_api::sink::ConnectionSink;
+    use std::sync::atomic::Ordering::SeqCst;
+
+    let data = tempfile::tempdir().expect("data dir");
+    let store = real_store(data.path()).await;
+    let rig = Rig::new();
+    let started = Arc::new(tokio::sync::Notify::new());
+    let st = started.clone();
+    rig.set_script(Arc::new(move |run| {
+        let st = st.clone();
+        Box::pin(async move {
+            run.port.input_durable().await.expect("input durable");
+            st.notify_waiters();
+            run.cancel.cancelled().await;
+            RunOutcome::Interrupted
+        })
+    }));
+
+    let deps_with_transcript = |store| {
+        let mut deps = rig.deps_parts(store);
+        deps.transcript = Arc::new(super::transcript::RecordTranscript::new());
+        Arc::new(deps)
+    };
+    let directory = SessionDirectory::new(deps_with_transcript(store.clone()));
+    let handle = start_thread(&directory).await;
+    let id = handle.id.clone();
+    let from = || CallContext::connection(ConnectionId(1), mixdog_protocol::Origin::Local, mixdog_rt::CancellationToken::new());
+
+    let submit = |op: &'static str, prompt: &'static str, options: Value| {
+        let handle = handle.clone();
+        async move {
+            let reply = handle
+                .request(CoreRequest {
+                    method: Method("turn/start"),
+                    params: json!({ "threadId": handle.id, "opId": op, "input": { "prompt": prompt, "options": options } }),
+                    op: Some(OpId::from(op)),
+                    ctx: from(),
+                })
+                .await
+                .expect("turn/start");
+            let Reply::Value(value) = reply else { panic!("turn/start answers a value") };
+            value
+        }
+    };
+
+    assert_eq!(submit("op-1", "work-1", json!({})).await["kind"], "started");
+    eventually_on!(&[&started, &handle.cell.stepped], || handle.cell.run.load_full()).await;
+    let turn_id = handle.cell.run.load_full().expect("running turn").turn.clone();
+
+    let queued = submit("op-2", "promote me", json!({ "priority": "later" })).await;
+    let qid = queued["queuedId"].as_str().expect("queuedId").to_owned();
+    eventually_on!(&[&handle.cell.stepped], || (handle.cell.queue.load().len() == 1 && handle.cell.unacked.load(SeqCst) == 0).then_some(())).await;
+
+    // Subscribe a client and confirm the initial snapshot publishes `priority: "later"`.
+    let resume = request("thread/resume", json!({ "threadId": id, "window": { "lastItems": 10 } }), "op-resume-prioritize");
+    let Reply::Subscribe(resumed) = handle.request(resume).await.expect("thread/resume") else { panic!("thread/resume subscribes") };
+    let client = MockConnection::new(ConnectionId(2), MockLimits::default());
+    let attached = mixdog_core_api::feed::subscribe(&resumed.feed, SubscriptionId::from("client"), resumed.window, None, &client).expect("attach");
+    client.send_control_release(bytes::Bytes::from_static(b"{}"), attached.release).expect("release");
+    let initial = client.drain_text_until(|texts| texts.iter().any(|text| text.contains("thread/snapshot"))).await;
+    let snap_text = initial.iter().find(|text| text.contains("thread/snapshot")).expect("snapshot");
+    let snap: Value = serde_json::from_str(&snap_text[snap_text.find('{').expect("json")..]).expect("snapshot json");
+    assert_eq!(snap["params"]["state"]["queued"][0]["id"], json!(qid));
+    assert_eq!(snap["params"]["state"]["queued"][0]["priority"], json!("later"));
+
+    // Promote via `turn/steer`: `thread/queue/changed` and `thread/read` (`queued_rows`) must publish `priority: "now"`.
+    handle.cell.steer(Some(&turn_id), QueuedId::from(qid.as_str())).expect("turn/steer");
+    eventually_on!(&[&handle.cell.stepped], || (handle.cell.unacked.load(SeqCst) == 0
+        && handle.cell.view.load().state.queued.as_ref().is_some_and(|rows| rows.first().and_then(|r| r.get("priority")) == Some(&json!("now"))))
+    .then_some(()))
+    .await;
+
+    let updates = client.drain_text_until(|texts| texts.iter().any(|text| text.contains("thread/queue/changed"))).await;
+    let changed_text = updates.iter().find(|text| text.contains("thread/queue/changed")).expect("thread/queue/changed");
+    let changed: Value = serde_json::from_str(&changed_text[changed_text.find('{').expect("json")..]).expect("changed json");
+    assert_eq!(changed["params"]["queued"][0]["id"], json!(qid));
+    assert_eq!(changed["params"]["queued"][0]["priority"], json!("now"), "live notification publishes now: {changed}");
+
+    let Reply::Value(read_live) =
+        handle.request(CoreRequest { method: Method("thread/read"), params: json!({ "threadId": id }), op: None, ctx: from() }).await.expect("thread/read")
+    else {
+        panic!("thread/read answers a value");
+    };
+    assert_eq!(read_live["state"]["queued"][0]["priority"], json!("now"), "live queued_rows publishes now: {read_live}");
+
+    // Reload from disk without resuming (no drain): the restored queued row still publishes `priority: "now"`.
+    directory.shutdown().await;
+    let reloaded = SessionDirectory::new(deps_with_transcript(store));
+    let reopened = reloaded.open_handle(&id, &from()).await.expect("reopen from disk");
+    let Reply::Value(read_reloaded) = reopened
+        .request(CoreRequest { method: Method("thread/read"), params: json!({ "threadId": id }), op: None, ctx: from() })
+        .await
+        .expect("thread/read after reload")
+    else {
+        panic!("thread/read answers a value");
+    };
+    assert_eq!(read_reloaded["state"]["queued"][0]["id"], json!(qid));
+    assert_eq!(read_reloaded["state"]["queued"][0]["priority"], json!("now"), "reloaded queued_rows publishes now: {read_reloaded}");
+    reloaded.shutdown().await;
+}
+
+/// Releasing a held `later` message into a running turn via `turn/steer` wakes an active passive wait (`task wait` /
+/// `WakeHub`) with `WakeReason::UserInput` so the turn immediately takes the released message at `PreSend`.
+#[tokio::test(start_paused = true)]
+async fn releasing_a_held_later_message_wakes_an_active_passive_wait() {
+    use mixdog_core_api::call::CallContext;
+    use mixdog_core_api::call::CoreRequest;
+    use mixdog_core_api::ids::ConnectionId;
+    use mixdog_core_api::ids::Method;
+    use mixdog_core_api::ids::OpId;
+    use mixdog_core_api::ids::QueuedId;
+    use mixdog_tools::exec::WakeReason;
+    use std::sync::atomic::Ordering::SeqCst;
+
+    let rig = Rig::new();
+    let wakes = rig.wakes.clone();
+    let waiting = Arc::new(tokio::sync::Notify::new());
+    let wake_reason: Arc<Mutex<Option<WakeReason>>> = Arc::default();
+    let delivered: Arc<Mutex<Vec<SteerInput>>> = Arc::default();
+    let (w, wt, wr, d) = (wakes.clone(), waiting.clone(), wake_reason.clone(), delivered.clone());
+    rig.set_script(Arc::new(move |run| {
+        let (w, wt, wr, d) = (w.clone(), wt.clone(), wr.clone(), d.clone());
+        Box::pin(async move {
+            run.port.input_durable().await.expect("input durable");
+            let guard = w.begin_for_task(&run.thread, Some("task-1"));
+            wt.notify_waiters();
+            let reason = guard.released().await;
+            *lock(&wr) = Some(reason);
+            drop(guard);
+            let steers = run.port.take_steers(drain(DrainStage::PreSend)).await.expect("presend take");
+            lock(&d).extend(steers);
+            RunOutcome::Completed(Default::default())
+        })
+    }));
+
+    let directory = SessionDirectory::new(rig.deps());
+    let handle = start_thread(&directory).await;
+    let from = || CallContext::connection(ConnectionId(1), mixdog_protocol::Origin::Local, mixdog_rt::CancellationToken::new());
+    let submit = |op: &'static str, prompt: &'static str, options: Value| {
+        let handle = handle.clone();
+        async move {
+            let reply = handle
+                .request(CoreRequest {
+                    method: Method("turn/start"),
+                    params: json!({ "threadId": handle.id, "opId": op, "input": { "prompt": prompt, "options": options } }),
+                    op: Some(OpId::from(op)),
+                    ctx: from(),
+                })
+                .await
+                .expect("turn/start");
+            let Reply::Value(value) = reply else { panic!("turn/start answers a value") };
+            value
+        }
+    };
+
+    assert_eq!(submit("op-1", "work-1", json!({})).await["kind"], "started");
+    eventually_on!(&[&waiting, &handle.cell.stepped], || (rig.wakes.active_waits(&handle.id) == 1 && handle.cell.run.load_full().is_some()).then_some(()))
+        .await;
+    let turn_id = handle.cell.run.load_full().expect("running turn").turn.clone();
+
+    // Enqueueing a `later` message must NOT wake the passive wait.
+    let queued = submit("op-2", "release into wait", json!({ "priority": "later" })).await;
+    let qid = queued["queuedId"].as_str().expect("queuedId").to_owned();
+    eventually_on!(&[&handle.cell.stepped], || (handle.cell.queue.load().len() == 1 && handle.cell.unacked.load(SeqCst) == 0).then_some(())).await;
+    caught_up(&handle).await;
+    assert_eq!(rig.wakes.active_waits(&handle.id), 1, "later message must not wake an active passive wait");
+    assert!(!rig.wakes.user_pending(&handle.id), "later message must not arm user_pending");
+    assert!(lock(&wake_reason).is_none());
+
+    // Releasing the held message via `turn/steer` wakes the passive wait with UserInput and delivers it at PreSend.
+    handle.cell.steer(Some(&turn_id), QueuedId::from(qid.as_str())).expect("release held message");
+    eventually_on!(&[&handle.cell.stepped], || (idle(&handle) && !handle.cell.busy.load(SeqCst) && handle.cell.queue.load().is_empty()).then_some(())).await;
+    assert_eq!(*lock(&wake_reason), Some(WakeReason::UserInput));
+    let steers = lock(&delivered).clone();
+    assert_eq!(steers.len(), 1, "released message delivered at PreSend: {steers:?}");
+    assert_eq!(steers[0].queued_ids, vec![QueuedId::from(qid.as_str())]);
+    directory.shutdown().await;
 }
 
 /// The session actor raises a notification wake once a deliverable completion lands for a running turn (and delivers it
@@ -8054,23 +9842,30 @@ async fn an_explicit_delete_ends_downloads_at_its_tombstone_before_the_purge_fin
 }
 
 /// Node's reconnect recovery (`turn-checkpoint-recovery.mjs:113-131`): a thread whose process died with a tool call
-/// unanswered opens with the call closed as cancelled and the restart line saved, so the first read, before any new
+/// unanswered opens with the missing result and the restart line saved, so the first read, before any new
 /// turn, shows the recovered conversation.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "the test appends to a temporary file before the result can be saved")]
 async fn a_turn_the_process_died_in_is_recovered_at_open_before_any_read() {
     let data = tempfile::tempdir().expect("data dir");
     let store = real_store(data.path()).await;
     let rig = Rig::new();
     let committed = Arc::new(tokio::sync::Notify::new());
     let told = committed.clone();
+    let output = data.path().join("a.txt");
+    let target = output.clone();
     rig.set_script(Arc::new(move |run| {
         let told = told.clone();
+        let target = target.clone();
         Box::pin(async move {
             run.port.input_durable().await.expect("input durable");
             let call =
-                json!({ "role": "assistant", "content": "Reading.", "toolCalls": [{ "id": "call_1", "name": "read", "arguments": { "path": "a.txt" } }] });
+                json!({ "role": "assistant", "content": "Appending.", "toolCalls": [{ "id": "call_1", "name": "shell", "arguments": { "command": "echo once >> a.txt" } }] });
             let item = ItemCommit { iid: ItemId::from("itm_call"), role: Some("assistant".into()), model: true, visible: true, body: call, prompt: None };
             run.port.commit_item(item).await.expect("commit");
+            let mut file = std::fs::OpenOptions::new().create(true).append(true).open(target).unwrap();
+            std::io::Write::write_all(&mut file, b"once\n").unwrap();
+            drop(file);
             told.notify_one();
             // The process dies here: the run never ends.
             std::future::pending::<RunOutcome>().await
@@ -8079,7 +9874,7 @@ async fn a_turn_the_process_died_in_is_recovered_at_open_before_any_read() {
     let first = SessionDirectory::new(rig.deps_on(store.clone()));
     let handle = start_thread(&first).await;
     let id = handle.id.clone();
-    turn(&handle, "read a", "op-1").await;
+    turn(&handle, "append once", "op-1").await;
     crate::session::testing::awaiting(|| "the tool call row to be durable".to_owned(), committed.notified()).await;
 
     let second = SessionDirectory::new(rig.deps_on(store));
@@ -8093,12 +9888,17 @@ async fn a_turn_the_process_died_in_is_recovered_at_open_before_any_read() {
     };
     let messages = read["messages"].as_array().expect("messages");
     let shown: Vec<(&str, &str)> = messages.iter().map(|m| (m["role"].as_str().unwrap_or_default(), m["content"].as_str().unwrap_or_default())).collect();
-    assert_eq!(shown, [("user", "read a"), ("assistant", "Reading."), ("tool", "Cancelled"), ("user", "[Request interrupted by process restart]")], "{read}");
+    let [("user", "append once"), ("assistant", "Appending."), ("tool", result), ("user", "[Request interrupted by process restart]")] = shown[..] else {
+        panic!("the reopened conversation: {read}");
+    };
+    assert!(result.starts_with("[status: outcome-unknown]\n"), "{result}");
+    assert!(result.contains("Changes may already have taken effect"), "{result}");
     assert_eq!(messages[2]["toolCallId"], "call_1");
+    assert_eq!(std::fs::read(&output).unwrap(), b"once\n");
 }
 
 /// A second crash during recovery must find the run still unfinished: the run's `Interrupted` marker is the last record the
-/// recovery writes, behind the cancelled result and the restart line (Node keeps the checkpoint until the recovery is saved).
+/// recovery writes, after the unconfirmed result and the restart line (Node keeps the checkpoint until the recovery is saved).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_marker_of_a_recovered_run_lands_behind_its_recovery_rows() {
     use mixdog_store::schema::record::{Record, RunPhase};

@@ -116,6 +116,7 @@ struct Owned {
     omit: Vec<String>,
     core_memory: String,
     skill_manifest: String,
+    isolated_worktree_root: Option<String>,
 }
 
 impl Owned {
@@ -147,6 +148,7 @@ impl Owned {
             core_memory_context: &self.core_memory,
             instruction_files_context: None,
             skill_manifest: &self.skill_manifest,
+            isolated_worktree_root: self.isolated_worktree_root.as_deref(),
         }
     }
 }
@@ -178,6 +180,8 @@ impl PromptRebuild for ComposedPrompt {
         // `summary?.name || summary?.id || null`: the workflow the notice names.
         let workflow_name =
             ["name", "id"].iter().find_map(|key| request.target.summary.get(*key).and_then(Value::as_str).filter(|name| !name.is_empty())).map(str::to_owned);
+        let isolated_worktree_root =
+            header.get("isolatedWorktreeRoot").and_then(Value::as_str).map(str::trim).filter(|root| !root.is_empty()).map(str::to_owned);
         let owned = Arc::new(Owned {
             session_id: text("id"),
             system_prompt: identity.get("systemPrompt").and_then(Value::as_str).unwrap_or_default().to_owned(),
@@ -192,6 +196,7 @@ impl PromptRebuild for ComposedPrompt {
             omit,
             core_memory,
             skill_manifest,
+            isolated_worktree_root,
             config,
             request,
         });

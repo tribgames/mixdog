@@ -545,8 +545,8 @@ impl mixdog_core_agents::agents::AgentEvidence for NoEvidence {
     async fn home_greeted(&self, _: &str) -> bool {
         false
     }
-    async fn home_chatted(&self, _: &str) -> bool {
-        false
+    async fn home_chatted(&self, _: &str) -> Result<bool, String> {
+        Ok(false)
     }
     async fn mixy_owns_routines(&self) -> Result<bool, String> {
         Ok(false)
@@ -763,8 +763,14 @@ impl crate::run_host::run_approvals::RunApprovals for AskedFor {
 /// The test settings host: a turn start brings the header to `.1`, the settings as they stand now. `.2` is the stable
 /// block a rebuild of the prompt writes, folded where the host folds a compaction's: by the compaction's own fold, or by
 /// the turn start after one that left it owed; `None` rebuilds nothing. `.3` is the tools that fold writes with it;
-/// `None` leaves the header's.
-struct LiveSettings(Arc<SessionDirectory>, Arc<Mutex<serde_json::Map<String, Value>>>, Arc<Mutex<Option<String>>>, Arc<Mutex<Option<Value>>>);
+/// `None` leaves the header's. `.4`, when `Some`, fails the fold with that error.
+struct LiveSettings(
+    Arc<SessionDirectory>,
+    Arc<Mutex<serde_json::Map<String, Value>>>,
+    Arc<Mutex<Option<String>>>,
+    Arc<Mutex<Option<Value>>>,
+    Arc<Mutex<Option<String>>>,
+);
 
 impl LiveSettings {
     fn threads(&self) -> mixdog_core_session::session::thread_state::SessionThreads {
@@ -774,6 +780,9 @@ impl LiveSettings {
     /// The header once `.2` is folded into its prompt, which owes no fold from there; `None` while nothing is rebuilt.
     async fn fold(&self, thread: &ThreadId) -> Result<Option<mixdog_store::schema::record::Header>, String> {
         use mixdog_core_ports::ports::threads::ThreadState;
+        if let Some(error) = lock(&self.4).clone() {
+            return Err(error);
+        }
         let Some(stable) = lock(&self.2).clone() else { return Ok(None) };
         let tools = lock(&self.3).clone().map(|tools| ("tools".to_owned(), tools));
         let set = std::iter::once(("promptStable".to_owned(), Value::String(stable))).chain(tools).collect();
@@ -2416,8 +2425,27 @@ async fn turn_world_routed(
     let rebuilt_prompt = Arc::new(Mutex::new(None));
     assert!(!lead, "a Lead surface host needs the recorded tool pool, which only the local comparison build has");
     let folded_tools = Arc::new(Mutex::new(None));
-    assert!(path.turn_settings.bind(Arc::new(LiveSettings(directory.clone(), settings.clone(), rebuilt_prompt.clone(), folded_tools.clone()))).is_ok());
-    World { workspace, rig, ledger, asked, store, next, directory, registry: world_registry, live_settings: settings, rebuilt_prompt, folded_tools, gateway }
+    let fold_error = Arc::new(Mutex::new(None));
+    assert!(
+        path.turn_settings
+            .bind(Arc::new(LiveSettings(directory.clone(), settings.clone(), rebuilt_prompt.clone(), folded_tools.clone(), fold_error.clone())))
+            .is_ok()
+    );
+    World {
+        workspace,
+        rig,
+        ledger,
+        asked,
+        store,
+        next,
+        directory,
+        registry: world_registry,
+        live_settings: settings,
+        rebuilt_prompt,
+        folded_tools,
+        fold_error,
+        gateway,
+    }
 }
 
 /// The two providers of a switched-off test: `primary` and the Codex fallback `openai-oauth`, each answering `answers`
@@ -2520,6 +2548,8 @@ struct World {
     rebuilt_prompt: Arc<Mutex<Option<String>>>,
     /// The tools that fold writes with the stable block ([`LiveSettings`]); `None` leaves the header's.
     folded_tools: Arc<Mutex<Option<Value>>>,
+    /// When `Some`, [`LiveSettings::fold`] returns this error instead of rebuilding the prompt.
+    fold_error: Arc<Mutex<Option<String>>>,
     /// Where the sessions record each settled ask, the statusline footer's route spend.
     gateway: mixdog_core_session::session::gateway_usage::GatewayUsage,
 }

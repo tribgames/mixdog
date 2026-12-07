@@ -573,6 +573,7 @@ pub fn build_body(profile: &ResponsesProfile, inputs: &BuildInputs<'_>) -> Built
                     .max_output_tokens_override
                     .filter(|n| *n > 0)
                     .or_else(|| options.model_max_output_tokens.filter(|n| *n > 0))
+                    .map(|n| options.max_output_tokens_at_most.filter(|b| *b > 0).map_or(n, |bound| n.min(bound)))
                     .filter(|_| profile.max_output_tokens)
                     .map(|n| json!(n)),
             ),

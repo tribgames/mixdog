@@ -12,6 +12,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 pub const SERVER_NAME: &str = if cfg!(windows) { "whisper-server.exe" } else { "whisper-server" };
+pub const INSTALLED_MANIFEST_FILE: &str = "manifest.json";
 
 /// The parts of the bundled `voice-runtime-manifest.json` that resolution needs, for this host.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -59,6 +60,8 @@ pub struct VoiceRuntime {
     pub ffmpeg: bool,
     pub whisper_cmd: Option<PathBuf>,
     pub server_cmd: Option<PathBuf>,
+    /// Backend/variant identifier read from the installed runtime's manifest (e.g. `"vulkan"`, `"metal"`, `"cpu"`).
+    pub backend: Option<String>,
     pub model_path: Option<PathBuf>,
     pub model_id: String,
     pub model_name: String,
@@ -76,6 +79,7 @@ impl VoiceRuntime {
             ffmpeg: false,
             whisper_cmd: None,
             server_cmd: None,
+            backend: None,
             model_path: None,
             model_id: manifest.model_key.clone(),
             model_name: String::new(),
@@ -103,22 +107,45 @@ fn active_name(root: &Path) -> Option<String> {
     (!name.is_empty()).then(|| name.to_owned())
 }
 
+#[allow(clippy::disallowed_methods, reason = "runs as a durability-lane job")]
+fn read_installed_manifest(dir: &Path) -> Option<(Option<String>, Option<String>)> {
+    let raw = std::fs::read(dir.join(INSTALLED_MANIFEST_FILE)).ok()?;
+    let json: Value = serde_json::from_slice(&raw).ok()?;
+    let non_empty = |key: &str| json.get(key).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
+    let backend = non_empty("backend").or_else(|| non_empty("variant")).or_else(|| non_empty("id"));
+    let executable = non_empty("executable");
+    Some((backend, executable))
+}
+
 pub fn resolve_voice_runtime(data_dir: &Path, manifest: &RuntimeManifest) -> VoiceRuntime {
     let whisper_root = data_dir.join("voice-runtime");
     let active = active_name(&whisper_root);
     let prefix = format!("whisper-{}-", manifest.version);
     let stale = active.as_deref().is_some_and(|name| !manifest.variants.iter().any(|(id, _)| name.strip_prefix(&prefix) == Some(id.as_str())));
-    // The variant is read whatever version the name carries: a runtime an app update left behind
-    // the manifest keeps transcribing until the install path replaces it.
-    let whisper_cmd = active.as_deref().and_then(|name| {
-        let installed = name.strip_prefix("whisper-")?;
-        // One directory name: a version may carry a hyphen (`1.10.2-mixdog.1`), never a path separator.
-        let one_name = |version: &str| !version.is_empty() && !version.contains(['/', '\\']);
-        let version_of = |id: &str| installed.strip_suffix(id)?.strip_suffix('-');
-        let executable = &manifest.variants.iter().find(|(id, _)| version_of(id).is_some_and(one_name))?.1;
-        let path = whisper_root.join(name).join(executable);
-        has_data(&path).then_some(path)
+    // The variant is read from the installed runtime's manifest (falling back to matching the
+    // bundled manifest's variants for pre-manifest installs): a runtime an app update left behind
+    // keeps transcribing until the install path replaces it.
+    let resolved_whisper = active.as_deref().and_then(|name| {
+        if name.contains(['/', '\\']) || name == "." || name == ".." {
+            return None;
+        }
+        let active_dir = whisper_root.join(name);
+        let (manifest_backend, manifest_executable) = read_installed_manifest(&active_dir).unwrap_or((None, None));
+        let bundled_match = name.strip_prefix("whisper-").and_then(|installed| {
+            // One directory name: a version may carry a hyphen (`1.10.2-mixdog.1`), never a path separator.
+            let one_name = |version: &str| !version.is_empty() && !version.contains(['/', '\\']);
+            let version_of = |id: &str| installed.strip_suffix(id)?.strip_suffix('-');
+            manifest.variants.iter().find(|(id, _)| version_of(id).is_some_and(one_name))
+        });
+        let executable = manifest_executable.or_else(|| bundled_match.map(|(_, exe)| exe.clone()))?;
+        let backend = manifest_backend.or_else(|| bundled_match.map(|(id, _)| id.clone()));
+        let path = active_dir.join(executable);
+        has_data(&path).then_some((path, backend))
     });
+    let (whisper_cmd, backend) = match resolved_whisper {
+        Some((path, backend)) => (Some(path), backend),
+        None => (None, None),
+    };
     let model_path = Some(data_dir.join("voice").join("models").join(&manifest.model_filename)).filter(|path| has_data(path));
     let ffmpeg_root = data_dir.join("ffmpeg-runtime");
     let ffmpeg_path = active_name(&ffmpeg_root).and_then(|name| {
@@ -135,6 +162,7 @@ pub fn resolve_voice_runtime(data_dir: &Path, manifest: &RuntimeManifest) -> Voi
         model_name: model_path.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
         whisper_cmd,
         server_cmd,
+        backend,
         model_path,
         model_id: manifest.model_key.clone(),
         ffmpeg_path,
@@ -169,7 +197,7 @@ pub fn voice_runtime_info(runtime: &VoiceRuntime, manifest: &RuntimeManifest) ->
     VoiceRuntimeInfo {
         engine: "whisper.cpp",
         runtime_version: whisper.captures(&cmd).and_then(|c| c.get(1).map(str::to_owned)).unwrap_or_default(),
-        acceleration: whisper.captures(&cmd).and_then(|c| c.get(2).map(str::to_owned)).unwrap_or_default(),
+        acceleration: runtime.backend.clone().unwrap_or_else(|| whisper.captures(&cmd).and_then(|c| c.get(2).map(str::to_owned)).unwrap_or_default()),
         model: if runtime.model_name.is_empty() { manifest.model_id.clone() } else { runtime.model_name.clone() },
         model_bytes,
         ffmpeg_version: ffmpeg.captures(&ffmpeg_path).and_then(|c| c.get(1).map(str::to_owned)).unwrap_or_default(),
@@ -264,5 +292,34 @@ mod tests {
         put(&d.join("voice/models/ggml.bin"), b"");
         let rt = resolve_voice_runtime(d, &manifest());
         assert!(rt.stale && !rt.binary && !rt.model);
+    }
+
+    /// Defect caught: Vulkan flag was inferred from the directory name `whisper-*-vulkan` instead of the installed runtime's manifest.
+    #[test]
+    fn resolve_voice_runtime_reads_backend_from_installed_manifest() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        // Directory name does not mention vulkan, but its manifest.json declares backend "vulkan".
+        put(&d.join("voice-runtime/active-version"), b"whisper-1.10.2-custom");
+        put(&d.join("voice-runtime/whisper-1.10.2-custom/manifest.json"), br#"{"version":"1.10.2","backend":"vulkan","executable":"Release/whisper-cli"}"#);
+        put(&d.join("voice-runtime/whisper-1.10.2-custom/Release/whisper-cli"), b"x");
+        put(&d.join("voice-runtime/whisper-1.10.2-custom/Release").join(SERVER_NAME), b"x");
+        put(&d.join("voice/models/ggml.bin"), b"123456");
+        put(&d.join("ffmpeg-runtime/active-version"), b"ffmpeg-6.1.1-mixdog.1");
+        put(&d.join("ffmpeg-runtime/ffmpeg-6.1.1-mixdog.1/ffmpeg"), b"x");
+        let rt = resolve_voice_runtime(d, &manifest());
+        assert!(rt.installed);
+        assert_eq!(rt.backend.as_deref(), Some("vulkan"));
+        assert_eq!(voice_runtime_info(&rt, &manifest()).acceleration, "vulkan");
+
+        // Directory name ends in `-vulkan`, but its manifest.json declares backend "cpu": manifest wins.
+        put(&d.join("voice-runtime/active-version"), b"whisper-1.10.1-vulkan");
+        put(&d.join("voice-runtime/whisper-1.10.1-vulkan/manifest.json"), br#"{"version":"1.10.1","backend":"cpu","executable":"Release/whisper-cli"}"#);
+        put(&d.join("voice-runtime/whisper-1.10.1-vulkan/Release/whisper-cli"), b"x");
+        put(&d.join("voice-runtime/whisper-1.10.1-vulkan/Release").join(SERVER_NAME), b"x");
+        let rt_cpu = resolve_voice_runtime(d, &manifest());
+        assert!(rt_cpu.installed);
+        assert_eq!(rt_cpu.backend.as_deref(), Some("cpu"));
+        assert_eq!(voice_runtime_info(&rt_cpu, &manifest()).acceleration, "cpu");
     }
 }

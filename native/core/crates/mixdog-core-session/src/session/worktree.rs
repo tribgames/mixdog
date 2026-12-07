@@ -141,6 +141,7 @@ pub use self::worktree_state::restore_workspace_after_resume;
 pub use self::worktree_state::workspace_for_project_selection;
 pub use self::worktree_texts::RECOVERY_TURN_REFUSAL;
 pub use self::worktree_texts::thrown_message;
+pub use mixdog_scm::worktree::errors::is_unsupported_repo_fallback;
 
 use self::worktree_gate::folder_in_use;
 use self::worktree_merge::Admission;

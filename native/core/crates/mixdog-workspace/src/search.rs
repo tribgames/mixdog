@@ -236,6 +236,35 @@ impl SearchSessions {
         self.teardown_sessions(owned);
     }
 
+    /// Stops every search session watching a root at or under any path in `roots` (or owning a watch id in `watched_ids`).
+    pub fn stop_under(&self, roots: &[PathBuf], watched_ids: &HashSet<String>) {
+        let matches_root = |path: &Path| {
+            roots.iter().any(|root| crate::pathguard::is_within(root, path)) || {
+                let real = crate::pathguard::resolved(path);
+                roots.iter().any(|root| crate::pathguard::is_within(root, &real))
+            }
+        };
+        let stopped: Vec<Arc<Session>> = {
+            let mut sessions = self.sessions.lock().expect("search sessions");
+            let ids: Vec<String> = sessions
+                .values()
+                .filter(|s| s.config.roots.iter().enumerate().any(|(i, root)| watched_ids.contains(&index_watch_id(&s.id, i)) || matches_root(root)))
+                .map(|s| s.id.clone())
+                .collect();
+            if ids.is_empty() {
+                return;
+            }
+            let stopped: Vec<Arc<Session>> = ids.into_iter().filter_map(|id| sessions.remove(&id)).collect();
+            for session in &stopped {
+                session.generation.fetch_add(1, Ordering::SeqCst);
+                session.cancel.cancel();
+            }
+            self.prune_unused_indexes(&sessions);
+            stopped
+        };
+        self.teardown_sessions(stopped);
+    }
+
     /// Index slots for watched roots (freed when the last matching session stops).
     pub fn index_count(&self) -> usize {
         self.indexes.lock().expect("search indexes").len()

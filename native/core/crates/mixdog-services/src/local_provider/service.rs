@@ -10,6 +10,7 @@ use mixdog_core_api::service::Admit;
 use mixdog_core_api::{CoreError, CoreRequest, DomainService, Reply};
 use serde_json::{Value, json};
 
+use super::assets::RuntimeUpdateError;
 use super::provider::{LocalProvider, ProviderError};
 use super::request_queue::local_idle_ttl_seconds;
 use crate::params;
@@ -35,6 +36,12 @@ fn domain(code: &str) -> CoreError {
 
 fn invalid(path: &str, expected: &str) -> CoreError {
     CoreError::InvalidParams { path: path.into(), expected: expected.into() }
+}
+
+impl From<RuntimeUpdateError> for CoreError {
+    fn from(e: RuntimeUpdateError) -> Self {
+        CoreError::DomainError { domain: "localProvider".into(), code: Some(e.code.as_str().into()), message: Some(e.detail.into()), detail: None }
+    }
 }
 
 impl From<ProviderError> for CoreError {
@@ -85,9 +92,9 @@ impl LocalProviderService {
 
     /// `startLocalProviderInstallation`: starts the job and tracks it in the background; a failure
     /// that no paused job explains becomes the installation command error.
-    pub(super) fn begin_installation(&self, phase: &str, model: Option<&str>) -> Result<(), ProviderError> {
+    pub(super) async fn begin_installation(&self, phase: &str, model: Option<&str>) -> Result<(), ProviderError> {
         *self.command_error.lock().unwrap() = None;
-        let (_, done) = self.provider.start_installation(phase, model)?;
+        let (_, done) = self.provider.start_installation(phase, model).await?;
         // Explicit pauses are represented by the shared installation job.
         let (this, phase, model) = (self.provider.clone(), phase.to_owned(), model.map(str::to_owned));
         let (error_slot, settings) = (self.command_error.clone(), self.settings.clone());
@@ -155,7 +162,7 @@ impl LocalProviderService {
             }
             "localProvider/startLocalProviderInstallation" => {
                 let (phase, model) = (text(&args, "phase").unwrap_or(""), text(&args, "modelId"));
-                self.begin_installation(phase, model)?;
+                self.begin_installation(phase, model).await?;
                 Ok(self.tool_settings_view().await?)
             }
             "localProvider/cancelLocalProviderInstallation" => {
@@ -184,6 +191,36 @@ impl LocalProviderService {
                 self.settings.persist_idle_ttl(seconds).await.map_err(|_| domain("settingsFailed"))?;
                 provider.queue.configure(seconds);
                 Ok(self.tool_settings_view().await?)
+            }
+            "localProvider/checkLocalProviderRuntimeUpdate" => {
+                let mut result = provider.check_runtime_update().await?;
+                result["localProvider"] = self.settings_view().await?;
+                Ok(result)
+            }
+            "localProvider/installLocalProviderRuntimeUpdate" => {
+                *self.command_error.lock().unwrap() = None;
+                let (job, done) = provider.start_runtime_update()?;
+                let (this, error_slot, settings) = (self.provider.clone(), self.command_error.clone(), self.settings.clone());
+                tokio::spawn(async move {
+                    match super::installations::wait(done).await {
+                        Ok(_) => settings.catalog_changed().await,
+                        Err(message) => {
+                            let paused = this.status().await.is_ok_and(|status| {
+                                status["installations"].as_array().into_iter().flatten().any(|e| e["phase"] == "runtime" && e["state"] == "paused")
+                            });
+                            if !paused {
+                                *error_slot.lock().unwrap() = Some(message);
+                            }
+                        }
+                    }
+                });
+                Ok(json!({"job": job, "localProvider": self.settings_view().await?}))
+            }
+            "localProvider/revertLocalProviderRuntime" => {
+                let mut result = provider.revert_runtime().await?;
+                self.settings.catalog_changed().await;
+                result["localProvider"] = self.settings_view().await?;
+                Ok(result)
             }
             _ => Err(invalid("method", "localProvider/*")),
         }
@@ -217,6 +254,9 @@ impl DomainService for LocalProviderService {
             "localProvider/cancelLocalProviderInstallation",
             "localProvider/discardLocalProviderInstallation",
             "localProvider/setLocalProviderIdleTtl",
+            "localProvider/checkLocalProviderRuntimeUpdate",
+            "localProvider/installLocalProviderRuntimeUpdate",
+            "localProvider/revertLocalProviderRuntime",
         ]
     }
 

@@ -678,7 +678,11 @@ impl Redirect {
         announced.push(self.requested.clone());
         let message = format!("{} is now served by Google as {} (redirect effective 2026-12-01; billed at {} rates)", self.requested, self.target, self.target);
         mixdog_rt::node_stderr!("[gemini] {message}");
-        Some(StreamEvent::Notice { message, warn: true })
+        let notice = mixdog_core_api::domain::provider::NoticePayload::new("provider-model-redirected")
+            .param("from", &self.requested)
+            .param("to", self.target)
+            .param("date", "2026-12-01");
+        Some(StreamEvent::Notice { message, warn: true, notice: Some(notice) })
     }
 }
 
@@ -941,8 +945,8 @@ impl ProviderAdapter for GoogleAdapter {
                 Ok(Box::new(stream))
             }
             Err(mut error) => {
-                if let Some(StreamEvent::Notice { message, warn }) = notice {
-                    error.notices.push((message, warn));
+                if let Some(StreamEvent::Notice { message, warn, notice }) = notice {
+                    error.notices.push(mixdog_core_api::domain::provider::ProviderNotice { message, warn, notice });
                 }
                 if self.gemini_ladder(&model) {
                     end_on_long_advice(&mut error);

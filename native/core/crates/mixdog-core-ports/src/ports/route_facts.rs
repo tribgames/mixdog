@@ -8,8 +8,9 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use mixdog_ai::catalog::{CatalogService, ProviderReadiness, is_known_provider};
 use mixdog_ai::registry::providers::ProviderRegistry;
-use mixdog_ai::service::admin_models::{is_selectable_llm_model, model_proxy_client_mode, provider_available};
+use mixdog_ai::service::admin_models::{CatalogRowFacts, auto_effort_capable, is_selectable_llm_model, model_proxy_client_mode, provider_available};
 use mixdog_ai::service::admin_route::{Obj, ensure_provider_enabled, provider_switched_off, window_meta_of};
+use mixdog_ai::service::effort_configuration::UnsupportedEfforts;
 use mixdog_ai::service::model_listing::listing_value;
 use mixdog_ai::service::routes::{
     DefaultSearchFallback, DefaultSearchRoute, canonical_route_provider, pick_quick_web_search_model, web_search_capable_for, web_search_provider_family,
@@ -46,6 +47,26 @@ pub trait RouteFacts: Send + Sync {
     fn fast_capable(&self, provider: &str, meta: &Value, effort: Option<&str>, params: &Value) -> bool;
     /// `ultrafastCapableFor(provider, meta)`.
     fn ultrafast_capable(&self, provider: &str, meta: &Value) -> bool;
+    /// Whether `(provider, model)` with `meta` and `params` supports Auto effort: the same
+    /// `autoEffortCapable` fact published on hydrated model rows. `None` when the row is still a
+    /// placeholder and says nothing about effort.
+    fn auto_effort_capable(&self, _provider: &str, _model: &str, _meta: &Value, _params: &Value) -> Option<bool> {
+        None
+    }
+    /// Provider-level configured reasoning effort (`providers.<id>.reasoningEffort`), if any.
+    fn provider_effort(&self, _provider: &str) -> Option<String> {
+        None
+    }
+    /// Stored endpoint rejection record for `(provider, model)`, if any.
+    fn effort_rejection(&self, _provider: &str, _model: &str) -> Option<mixdog_ai::effort::RejectionEntry> {
+        None
+    }
+    /// Authoritative effort metadata row for `(provider, model)` when it differs from the raw
+    /// catalog row (specifically Anthropic routes, whose ladder comes from `CatalogCaps`).
+    /// `None` uses [`Self::model_meta`].
+    fn effort_meta(&self, _provider: &str, _model: &str) -> Option<Value> {
+        None
+    }
     /// Who sends on a route on `provider`: a one-shot request, or a run of the loop ([`RouteSender::adapter`]).
     /// `Some` readies the runtime's loaded providers first (`ProviderReadiness::provider_ready`): an empty map every
     /// provider they enable, a map the ones it enables; `None` looks up what is already registered. `Ok(None)`: no
@@ -68,6 +89,49 @@ pub trait RouteFacts: Send + Sync {
     fn default_search_fallback(&self, _config: &Obj, _main_provider: &str, _main_model: &str) -> DefaultSearchFallback {
         DefaultSearchFallback::default()
     }
+}
+
+/// Clamps a chain entry's window, Fast and Auto-effort fields against `facts` through
+/// [`mixdog_ai::service::admin_route::finish_chain_entry`].
+pub fn clamp_chain_entry(facts: &dyn RouteFacts, config: &Obj, selected: Obj) -> Obj {
+    let provider = mixdog_ai::service::admin_route::clean(selected.get("provider"));
+    let model = mixdog_ai::service::admin_route::clean(selected.get("model"));
+    if provider.is_empty() || model.is_empty() {
+        return selected;
+    }
+    let meta = facts.model_meta(&provider, &model);
+    let window = facts.window_meta(&provider, &model, &meta);
+    mixdog_ai::service::admin_route::finish_chain_entry(
+        selected,
+        Some(&meta),
+        window.as_ref(),
+        |route| {
+            let route_provider = mixdog_ai::service::admin_route::clean(route.get("provider"));
+            let route_model = mixdog_ai::service::admin_route::clean(route.get("model"));
+            let params = route.get("modelParameters").cloned().unwrap_or(Value::Null);
+            let provider_effort = mixdog_ai::effort::configured_provider_effort(config, &route_provider).or_else(|| facts.provider_effort(&route_provider));
+            let rejected = facts.effort_rejection(&route_provider, &route_model);
+            let effort_meta = facts.effort_meta(&route_provider, &route_model);
+            let effort = mixdog_ai::effort::resolve_route_effort(&mixdog_ai::effort::EffortResolveInput {
+                provider: &route_provider,
+                model: &route_model,
+                route_effort: route.get("effort").and_then(Value::as_str),
+                provider_effort: provider_effort.as_deref(),
+                model_meta: Some(effort_meta.as_ref().unwrap_or(&meta)),
+                rejected: rejected.as_ref(),
+                fast: route.get("fast") == Some(&Value::Bool(true)),
+                model_parameters: Some(&params),
+                ..mixdog_ai::effort::EffortResolveInput::default()
+            });
+            facts.fast_capable(&route_provider, &meta, effort.as_deref(), &params)
+        },
+        |route| {
+            let route_provider = mixdog_ai::service::admin_route::clean(route.get("provider"));
+            let route_model = mixdog_ai::service::admin_route::clean(route.get("model"));
+            let params = route.get("modelParameters").cloned().unwrap_or(Value::Null);
+            facts.auto_effort_capable(&route_provider, &route_model, &meta, &params)
+        },
+    )
 }
 
 /// Who sends on a route: a one-shot request (a summary, a title, a heartbeat), or a run of the loop.
@@ -114,6 +178,8 @@ pub struct CatalogFacts {
     pub registry: Arc<ProviderRegistry>,
     /// The provider entries a custom provider's own model rows come from.
     pub config: Config,
+    /// The models that rejected a mid-conversation effort update in this process.
+    pub unsupported: Arc<UnsupportedEfforts>,
 }
 
 #[async_trait]
@@ -157,6 +223,29 @@ impl RouteFacts for CatalogFacts {
 
     fn ultrafast_capable(&self, provider: &str, meta: &Value) -> bool {
         self.catalog.ultrafast_capable(provider, meta)
+    }
+
+    fn auto_effort_capable(&self, provider: &str, model: &str, meta: &Value, params: &Value) -> Option<bool> {
+        let config = self.config.agent();
+        let snapshot = self.catalog.snapshot();
+        let facts = CatalogRowFacts::new(&self.catalog, &snapshot, &self.unsupported, &config);
+        if auto_effort_capable(&config, provider, model, meta, Some(params), None, &facts) {
+            return Some(true);
+        }
+        // A placeholder row says nothing about effort yet: unknown, not "no Auto".
+        mixdog_ai::service::admin_route::model_meta_looks_resolved(Some(meta)).then_some(false)
+    }
+
+    fn provider_effort(&self, provider: &str) -> Option<String> {
+        mixdog_ai::effort::configured_provider_effort(&self.config.agent(), provider)
+    }
+
+    fn effort_rejection(&self, provider: &str, model: &str) -> Option<mixdog_ai::effort::RejectionEntry> {
+        self.catalog.effort_rejection(provider, model)
+    }
+
+    fn effort_meta(&self, provider: &str, model: &str) -> Option<Value> {
+        matches!(provider, "anthropic" | "anthropic-oauth").then(|| self.catalog.anthropic_route_effort_row(model))
     }
 
     async fn sender(&self, providers: Option<&Obj>, provider: &str) -> Result<Option<RouteSender>, String> {

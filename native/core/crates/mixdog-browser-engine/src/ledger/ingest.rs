@@ -11,9 +11,9 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::UNIX_EPOCH;
 
-use mixdog_app_protocol::v2::browser_engine::BrowserEngineEvent;
-use mixdog_app_protocol::v2::browser_engine::HostBrowserEventsParams;
-use mixdog_app_protocol::v2::browser_engine::PageFacts;
+use mixdog_app_protocol_host::v2::browser_engine::BrowserEngineEvent;
+use mixdog_app_protocol_host::v2::browser_engine::HostBrowserEventsParams;
+use mixdog_app_protocol_host::v2::browser_engine::PageFacts;
 use mixdog_browser_policy::redaction::redact_browser_text;
 use mixdog_browser_policy::redaction::redact_url;
 use serde_json::Value;

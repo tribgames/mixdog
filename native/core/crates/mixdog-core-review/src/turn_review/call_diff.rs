@@ -28,6 +28,9 @@ pub struct TrackedChange {
     pub new_display_path: Option<String>,
     pub before: ReviewContent,
     pub after: ReviewContent,
+    pub before_mode: Option<u32>,
+    pub after_mode: Option<u32>,
+    pub created_dirs: Vec<String>,
     /// The line counts of the call's own diff; a fold that measured nothing (Undo/Reapply)
     /// reports none.
     pub additions: Option<u64>,
@@ -38,8 +41,9 @@ pub struct TrackedChange {
 /// inside it, else the path as given.
 pub fn patch_header_path_for_resolved(base_path: &str, full_path: &str) -> String {
     let rel = nodepath::relative_host(&nodepath::resolve_host(&[base_path]), &nodepath::resolve_host(&[full_path]));
-    if !rel.is_empty() && !nodepath::is_absolute_host(&rel) && !nodepath::split_segments(&rel).contains(&"..") {
-        return rel.replace('\\', "/");
+    let norm = super::patch::normalize_sep(&rel);
+    if !norm.is_empty() && !nodepath::is_absolute_host(&rel) && !norm.split('/').any(|s| s == "..") {
+        return norm;
     }
     full_path.to_owned()
 }
@@ -64,13 +68,15 @@ fn render_call_change(differ: &LineDiffer, change: &TrackedChange, budget: &mut 
     let (before, after) = (&change.before, &change.after);
     let before_absent = matches!(before, ReviewContent::Absent);
     let after_absent = matches!(after, ReviewContent::Absent);
+    let old_mode = if matches!(before, ReviewContent::Symlink(_)) { "120000" } else { "100644" };
+    let new_mode = if matches!(after, ReviewContent::Symlink(_)) { "120000" } else { "100644" };
     let old_header = if before_absent { "/dev/null".to_owned() } else { format!("a/{old_name}") };
     let new_header = if after_absent { "/dev/null".to_owned() } else { format!("b/{new_name}") };
     let mut head = format!("diff --git a/{old_name} b/{new_name}\n");
     if before_absent && !after_absent {
-        head.push_str("new file mode 100644\n");
+        head.push_str(&format!("new file mode {new_mode}\n"));
     } else if !before_absent && after_absent {
-        head.push_str("deleted file mode 100644\n");
+        head.push_str(&format!("deleted file mode {old_mode}\n"));
     }
     let binary = format!("{head}Binary files {old_header} and {new_header} differ\n");
     if is_omitted(before) || is_omitted(after) {
@@ -79,6 +85,17 @@ fn render_call_change(differ: &LineDiffer, change: &TrackedChange, budget: &mut 
     let (Some(old_text), Some(new_text)) = (decode_text(before), decode_text(after)) else {
         return binary;
     };
+    if super::content::is_type_change(before, after) && old_name == new_name {
+        let del_hunks = differ.hunks(old_text, "", budget, [raw_bytes(before), None]);
+        let add_hunks = differ.hunks("", new_text, budget, [None, raw_bytes(after)]);
+        let mut out =
+            format!("diff --git a/{old_name} b/{new_name}\ndeleted file mode {old_mode}\n{}", unified_hunks_body(&old_header, "/dev/null", &del_hunks.hunks));
+        out.push_str(&format!(
+            "diff --git a/{old_name} b/{new_name}\nnew file mode {new_mode}\n{}",
+            unified_hunks_body("/dev/null", &new_header, &add_hunks.hunks)
+        ));
+        return out;
+    }
     if old_text == new_text {
         // An empty file created or deleted still changed: git writes the mode line alone.
         if before_absent != after_absent {

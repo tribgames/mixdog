@@ -20,6 +20,10 @@ pub struct SpawnContext {
     pub client_host_pid: Option<u64>,
     /// The tool call that starts the job, and the bot-chain hop of the turn making it (0: none).
     pub tool_call_id: Option<String>,
+    /// Origin turn id on the caller's thread.
+    pub turn_id: Option<String>,
+    /// Parent task id when launched by a worker turn executing a parent task.
+    pub parent_task_id: Option<String>,
     pub hop: u32,
 }
 
@@ -57,6 +61,8 @@ impl From<&Caller> for SpawnContext {
             owner_session_id: None,
             client_host_pid: caller.scope.host_pid,
             tool_call_id: caller.tool_call_id.clone(),
+            turn_id: caller.turn_id.clone(),
+            parent_task_id: caller.parent_task_id.clone(),
             hop: caller.hop,
         }
     }

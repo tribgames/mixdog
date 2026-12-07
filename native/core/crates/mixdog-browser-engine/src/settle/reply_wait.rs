@@ -1,9 +1,9 @@
 use std::fmt;
 use std::time::Duration;
 
-use mixdog_app_protocol::v2::browser_engine::BrowserPageReadKind;
-use mixdog_app_protocol::v2::browser_engine::BrowserPageReadOptions;
-use mixdog_app_protocol::v2::browser_engine::HostBrowserPageReadParams;
+use mixdog_app_protocol_host::v2::browser_engine::BrowserPageReadKind;
+use mixdog_app_protocol_host::v2::browser_engine::BrowserPageReadOptions;
+use mixdog_app_protocol_host::v2::browser_engine::HostBrowserPageReadParams;
 use mixdog_rt::CancelView;
 use mixdog_rt::CancellationToken;
 use mixdog_rt::time;

@@ -6,9 +6,9 @@ use std::sync::Arc;
 use std::sync::Mutex;
 
 use bytes::Bytes;
-use mixdog_app_protocol::rpc::FeedStamp;
-use mixdog_app_protocol::rpc::JsonRpcNotification;
-use mixdog_app_protocol::v2::feed::FeedSnapshotParams;
+use mixdog_app_wire::rpc::FeedStamp;
+use mixdog_app_wire::rpc::JsonRpcNotification;
+use mixdog_app_wire::v2::feed::FeedSnapshotParams;
 use mixdog_protocol::FeedId;
 use mixdog_rt::CpuInteractive;
 use mixdog_rt::InLane;

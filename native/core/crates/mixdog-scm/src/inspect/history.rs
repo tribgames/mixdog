@@ -96,6 +96,7 @@ pub struct GitLogEntry {
     pub when: String,
     pub author: String,
     pub authored_at: String,
+    pub is_head: bool,
     pub pushed: bool,
     pub parents: Vec<String>,
     pub refs: Vec<String>,
@@ -118,6 +119,7 @@ fn display_ref(value: &str) -> String {
 
 #[derive(Default)]
 struct DecodedRefs {
+    is_head: bool,
     refs: Vec<String>,
     tags: Vec<String>,
     branches: Vec<String>,
@@ -130,6 +132,9 @@ fn decode_refs(decorations: &str) -> DecodedRefs {
         let entry = raw.trim();
         if entry.is_empty() {
             continue;
+        }
+        if entry == "HEAD" || entry.starts_with("HEAD -> ") {
+            decoded.is_head = true;
         }
         let name = display_ref(entry);
         if name.is_empty() {
@@ -164,11 +169,13 @@ pub async fn log(git: &Git, cancel: &CancellationToken, cwd: &Path, query: &str,
     if !output.success() {
         return Ok(Vec::new());
     }
-    let unpushed = unpushed_commits(git, cancel, cwd).await?;
-    Ok(output.stdout_text().lines().filter(|line| !line.is_empty()).map(|line| log_entry(line, &unpushed)).collect())
+    let (unpushed, head) = tokio::join!(unpushed_commits(git, cancel, cwd), head_commit_hash(git, cancel, cwd));
+    let unpushed = unpushed?;
+    let head = head?;
+    Ok(output.stdout_text().lines().filter(|line| !line.is_empty()).map(|line| log_entry(line, &unpushed, head.as_deref())).collect())
 }
 
-fn log_entry(line: &str, unpushed: &HashSet<String>) -> GitLogEntry {
+fn log_entry(line: &str, unpushed: &HashSet<String>, head: Option<&str>) -> GitLogEntry {
     let mut fields = line.split('\u{1f}');
     let mut next = || fields.next().unwrap_or("").to_owned();
     let hash = next();
@@ -180,7 +187,9 @@ fn log_entry(line: &str, unpushed: &HashSet<String>) -> GitLogEntry {
     let author = next();
     let authored_at = next();
     let decoded = decode_refs(&decorations);
+    let is_head = decoded.is_head || head == Some(hash.as_str());
     GitLogEntry {
+        is_head,
         pushed: !unpushed.contains(&hash),
         parents: parents.split_whitespace().map(str::to_owned).collect(),
         hash,
@@ -194,6 +203,15 @@ fn log_entry(line: &str, unpushed: &HashSet<String>) -> GitLogEntry {
         branches: decoded.branches,
         remotes: decoded.remotes,
     }
+}
+
+async fn head_commit_hash(git: &Git, cancel: &CancellationToken, cwd: &Path) -> Result<Option<String>, ScmFailure> {
+    let outcome = git.outcome(cancel, cwd, &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], &RunOptions::read()).await?;
+    if !outcome.success() {
+        return Ok(None);
+    }
+    let sha = outcome.stdout_text().trim().to_owned();
+    Ok((!sha.is_empty()).then_some(sha))
 }
 
 /// Commits not on the upstream. Without an upstream no commit of HEAD is on a remote.

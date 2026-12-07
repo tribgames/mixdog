@@ -3,14 +3,14 @@
 //! `thread/header/patch` (a `meta` record), which the session serves to internal callers only.
 
 use async_trait::async_trait;
-use mixdog_app_protocol::v2::thread::PromptRestore;
-use mixdog_app_protocol::v2::thread::ProviderAccountChange;
-use mixdog_app_protocol::v2::thread::SetupUiRequest;
-use mixdog_app_protocol::v2::thread::ThreadAgents;
-use mixdog_app_protocol::v2::thread::ThreadApprovals;
-use mixdog_app_protocol::v2::thread::ThreadContext;
-use mixdog_app_protocol::v2::thread::ThreadRoute;
-use mixdog_app_protocol::v2::thread::ThreadRuntime;
+use mixdog_app_protocol_params::v2::thread::PromptRestore;
+use mixdog_app_protocol_params::v2::thread::ProviderAccountChange;
+use mixdog_app_protocol_params::v2::thread::SetupUiRequest;
+use mixdog_app_protocol_params::v2::thread::ThreadAgents;
+use mixdog_app_protocol_params::v2::thread::ThreadApprovals;
+use mixdog_app_protocol_params::v2::thread::ThreadContext;
+use mixdog_app_protocol_params::v2::thread::ThreadRoute;
+use mixdog_app_protocol_params::v2::thread::ThreadRuntime;
 use mixdog_core_api::CoreError;
 use mixdog_core_api::ids::ThreadId;
 use mixdog_protocol::QuotaResume;
@@ -235,6 +235,10 @@ pub enum Section {
     /// `handoffQuestions`, and `toolApprovalResult` when the producer clears it.
     Approvals(ThreadApprovals),
     PromptRestore(Option<PromptRestore>),
+    /// Pending or recently settled undo state and receipt (`thread/pendingUndo/updated`).
+    PendingUndo(Option<mixdog_app_protocol_params::v2::thread::PendingUndoState>),
+    /// What an undo preview's token covers on the thread, as one opaque value (`thread/undoScope/updated`).
+    UndoScope(String),
     ProviderAccount(ProviderAccountChange),
     Remote(bool),
     /// The setup tool's desktop request waiting for a claim; `None` once it is claimed or its
@@ -242,5 +246,5 @@ pub enum Section {
     SetupUiRequest(Option<SetupUiRequest>),
     /// A group room log's view while the room runs; `None` once the room has neither an
     /// exchange state nor handed-off questions.
-    RoomView(Option<mixdog_app_protocol::v2::thread::ThreadRoomView>),
+    RoomView(Option<mixdog_app_protocol_params::v2::thread::ThreadRoomView>),
 }

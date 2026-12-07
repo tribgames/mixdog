@@ -108,8 +108,12 @@ async fn a_lookup_that_is_never_answered_ends_after_six_and_a_half_seconds() {
 const DEEPSEEK_URL: &str = "https://api.deepseek.com/user/balance";
 const BALANCE: &str = r#"{"is_available":true,"balance_infos":[{"currency":"CNY","total_balance":"1.00"},{"currency":"USD","total_balance":"12.34567"}]}"#;
 
+fn reply_for(url: &str, status: u16, text: &str) -> Reply {
+    Reply { url: url.to_owned(), status, text: text.to_owned(), fail: false, used: false }
+}
+
 fn reply(status: u16, text: &str) -> Reply {
-    Reply { url: DEEPSEEK_URL.to_owned(), status, text: text.to_owned(), fail: false, used: false }
+    reply_for(DEEPSEEK_URL, status, text)
 }
 
 struct Lookups {
@@ -147,6 +151,118 @@ impl Lookups {
 }
 
 const KEY: [(&str, &str); 1] = [("DEEPSEEK_API_KEY", "deepseek-test-key")];
+
+const STEPFUN_KEY: [(&str, &str); 1] = [("STEPFUN_API_KEY", "stepfun-test-key")];
+const STEPFUN_CHINA_PLAN_BASE: &str = "https://api.stepfun.com/step_plan/v1";
+const STEPFUN_CHINA_USAGE_URL: &str = "https://api.stepfun.com/step_plan/v1/usage";
+const STEPFUN_PLAN: &str = r#"{"schema_version":1,"observed_at_ms":1767196800000,"scope":"personal_account","plan":{"state":"known","family":"token","name":"Token-Plus","subscription":{"expires_at_ms":1769875200000}},"quota":{"state":"known","allowed":true,"reason":null,"windows":[],"credit_buckets":[{"type":"subscription","total":"1600000000","remaining":"983000000","used_percent":38.6,"resets_at_ms":null,"expires_at_ms":1769875200000}]}}"#;
+const STEPFUN_TOPUP_ALLOWED: &str = r#"{"schema_version":1,"observed_at_ms":1767196800000,"scope":"personal_account","plan":{"state":"known","family":"token"},"quota":{"state":"known","allowed":true,"reason":null,"windows":[],"credit_buckets":[{"type":"subscription","total":"1600000000","remaining":"0","used_percent":100.0,"resets_at_ms":1769875200000,"expires_at_ms":1769875200000},{"type":"top_up","total":"500000000","remaining":"400000000","used_percent":20.0,"resets_at_ms":null,"expires_at_ms":null}]}}"#;
+const STEPFUN_EXHAUSTED: &str = r#"{"schema_version":1,"observed_at_ms":1767196800000,"scope":"personal_account","plan":{"state":"known","family":"token"},"quota":{"state":"known","allowed":false,"reason":"quota_exhausted","windows":[],"credit_buckets":[{"type":"subscription","total":"1600000000","remaining":"0","used_percent":100.0,"resets_at_ms":1769875200000,"expires_at_ms":1769875200000}]}}"#;
+
+#[tokio::test]
+async fn a_stepfun_step_plan_lookup_reads_the_documented_china_usage_endpoint_and_handles_exhausted_quota() {
+    let mut l = lookups(vec![reply_for(STEPFUN_CHINA_USAGE_URL, 200, STEPFUN_PLAN)], &STEPFUN_KEY);
+    l.service = l.service.with_stepfun_base_url(Arc::new(|| Some(STEPFUN_CHINA_PLAN_BASE.to_owned())));
+    let snapshot = l.service.fetch("stepfun", false).await.unwrap().expect("a snapshot");
+    assert_eq!(snapshot["source"], "stepfun-plan-usage");
+    assert_eq!(snapshot["quotaAllowed"], true);
+    assert_eq!(snapshot["quotaWindows"][0]["label"], "PLAN");
+    assert_eq!(snapshot["quotaWindows"][0]["usedPct"], 38.6);
+    assert_eq!(snapshot["quotaWindows"][0]["expiresAt"], 1769875200000i64);
+    assert!(snapshot["quotaWindows"][0].get("resetAt").is_none());
+    let seen = l.net.seen.lock().unwrap();
+    let bearer = seen[0].0.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("authorization")).map(|(_, v)| v.as_str());
+    assert_eq!(bearer, Some("Bearer stepfun-test-key"));
+
+    let mut l_topup = lookups(vec![reply_for(STEPFUN_CHINA_USAGE_URL, 200, STEPFUN_TOPUP_ALLOWED)], &STEPFUN_KEY);
+    l_topup.service = l_topup.service.with_stepfun_base_url(Arc::new(|| Some(STEPFUN_CHINA_PLAN_BASE.to_owned())));
+    let snapshot = l_topup.service.fetch("stepfun", false).await.unwrap().expect("a snapshot");
+    assert_eq!(snapshot["quotaAllowed"], true);
+    assert_eq!(snapshot["quotaWindows"].as_array().unwrap().len(), 2);
+    assert_eq!((snapshot["quotaWindows"][0]["label"].as_str(), snapshot["quotaWindows"][0]["usedPct"].as_f64()), (Some("PLAN"), Some(100.0)));
+    assert_eq!((snapshot["quotaWindows"][1]["label"].as_str(), snapshot["quotaWindows"][1]["usedPct"].as_f64()), (Some("TOP UP"), Some(20.0)));
+
+    let mut l_exhausted = lookups(vec![reply_for(STEPFUN_CHINA_USAGE_URL, 200, STEPFUN_EXHAUSTED)], &STEPFUN_KEY);
+    l_exhausted.service = l_exhausted.service.with_stepfun_base_url(Arc::new(|| Some(format!("{STEPFUN_CHINA_PLAN_BASE}/"))));
+    let snapshot = l_exhausted.service.fetch("stepfun", false).await.unwrap().expect("a snapshot");
+    assert!(snapshot.get("unavailable").is_none(), "exhausted quota is a valid reading, not unavailable");
+    assert_eq!(snapshot["quotaAllowed"], false);
+    assert_eq!(snapshot["quotaWindows"][0]["usedPct"], 100.0);
+    assert_eq!(snapshot["quotaWindows"][0]["resetAt"], 1769875200000i64);
+    assert_eq!(snapshot["quotaWindows"][0]["expiresAt"], 1769875200000i64);
+}
+
+/// The global plan route's answer as a live account gave it (pull request #497), account id redacted.
+const STEPFUN_GLOBAL_PLAN: &str = r#"{"schema_version":1,"observed_at_ms":1796384207585,"scope":"personal_account","account":{"id":{"redacted":true}},"plan":{"state":"known","family":"token","name":"Token Plan Max Monthly","subscription":{"expires_at_ms":1798972983000}},"quota":{"state":"known","allowed":true,"reason":null,"windows":[],"credit_buckets":[{"type":"subscription","total":"20000000000","remaining":"19983340975","used_percent":0.083295125,"resets_at_ms":null,"expires_at_ms":1798972983000}]}}"#;
+
+#[tokio::test]
+async fn a_stepfun_key_on_the_default_global_plan_route_reads_its_usage() {
+    let l = lookups(vec![reply_for("https://api.stepfun.ai/step_plan/v1/usage", 200, STEPFUN_GLOBAL_PLAN)], &STEPFUN_KEY);
+    let snapshot = l.service.fetch("stepfun", false).await.unwrap().expect("a snapshot");
+    assert_eq!(snapshot["source"], "stepfun-plan-usage");
+    assert_eq!(snapshot["quotaWindows"][0]["label"], "PLAN");
+    assert_eq!(snapshot["quotaWindows"][0]["usedPct"], 0.083295125);
+    assert_eq!(snapshot["quotaWindows"][0]["expiresAt"], 1798972983000i64);
+    assert_eq!(l.asked(), 1);
+}
+
+#[tokio::test]
+async fn a_stepfun_undocumented_or_malformed_usage_route_reads_as_unavailable() {
+    for base in ["https://api.stepfun.ai/v1", "https://api.stepfun.com/v1", "https://example.com/step_plan/v1"] {
+        let mut l = lookups(vec![], &STEPFUN_KEY);
+        l.service = l.service.with_stepfun_base_url(Arc::new(move || Some(base.to_owned())));
+        let snapshot = l.service.fetch("stepfun", false).await.unwrap().expect("a snapshot");
+        assert!(snapshot["unavailable"]["message"].as_str().is_some_and(|m| !m.is_empty()));
+        assert_eq!(l.asked(), 0);
+    }
+
+    let mut l_bad = lookups(vec![reply_for(STEPFUN_CHINA_USAGE_URL, 200, "{")], &STEPFUN_KEY);
+    l_bad.service = l_bad.service.with_stepfun_base_url(Arc::new(|| Some(STEPFUN_CHINA_PLAN_BASE.to_owned())));
+    let snapshot = l_bad.service.fetch("stepfun", false).await.unwrap().expect("a snapshot");
+    assert!(snapshot["unavailable"]["message"].as_str().is_some_and(|m| !m.is_empty()));
+
+    let mut l_refused = lookups(
+        vec![
+            reply_for(STEPFUN_CHINA_USAGE_URL, 401, r#"{"error":{"message":"bad key"}}"#),
+            reply_for(STEPFUN_CHINA_USAGE_URL, 401, r#"{"error":{"message":"bad key"}}"#),
+        ],
+        &STEPFUN_KEY,
+    );
+    l_refused.service = l_refused.service.with_stepfun_base_url(Arc::new(|| Some(STEPFUN_CHINA_PLAN_BASE.to_owned())));
+    let snapshot = l_refused.service.fetch("stepfun", false).await.unwrap().expect("a snapshot");
+    assert_eq!(snapshot["unavailable"]["status"], 401);
+    l_refused.service.fetch("stepfun", false).await.unwrap();
+    assert_eq!(l_refused.asked(), 2, "a refusal is not cached");
+}
+
+#[tokio::test]
+async fn a_stepfun_snapshot_is_invalidated_when_the_base_url_changes() {
+    let mut l = lookups(vec![reply_for(STEPFUN_CHINA_USAGE_URL, 200, STEPFUN_PLAN)], &STEPFUN_KEY);
+    l.service = l.service.with_stepfun_base_url(Arc::new(|| Some("https://api.stepfun.ai/v1".to_owned())));
+    let initial = l.service.fetch("stepfun", false).await.unwrap().expect("an unavailable snapshot on a pay-as-you-go base");
+    assert!(initial.get("unavailable").is_some());
+    assert_eq!(l.asked(), 0);
+    l.service = l.service.with_stepfun_base_url(Arc::new(|| Some(STEPFUN_CHINA_PLAN_BASE.to_owned())));
+    assert!(l.service.cached("stepfun", true).await.is_none());
+    let plan = l.service.fetch("stepfun", false).await.unwrap().expect("a plan snapshot after switching to China base");
+    assert_eq!(plan["source"], "stepfun-plan-usage");
+    assert_eq!(l.asked(), 1);
+    assert!(l.service.cached("stepfun", true).await.is_some());
+    l.service = l.service.with_stepfun_base_url(Arc::new(|| Some("https://api.stepfun.ai/step_plan/v1".to_owned())));
+    assert!(l.service.cached("stepfun", true).await.is_none());
+}
+
+#[tokio::test]
+async fn an_in_band_unavailable_snapshot_is_cached_for_five_minutes() {
+    let gemini_key = [("GEMINI_API_KEY", "gemini-test-key")];
+    let l = lookups(vec![reply(200, r#"{"models":[]}"#), reply(200, r#"{"models":[]}"#)], &gemini_key);
+    let snapshot = l.service.fetch("gemini", false).await.unwrap().expect("a snapshot");
+    assert!(snapshot.get("unavailable").is_some());
+    l.service.fetch("gemini", false).await.unwrap();
+    assert_eq!(l.asked(), 1, "gemini unavailable snapshot is served from cache for five minutes");
+    l.now.fetch_add(30 * 60_000, Ordering::SeqCst);
+    assert!(l.service.cached("gemini", true).await.is_some(), "gemini unavailable snapshot stays available as stale for an hour");
+}
 
 #[tokio::test]
 async fn a_deepseek_lookup_sends_the_key_and_reports_the_dollar_balance_to_four_places() {

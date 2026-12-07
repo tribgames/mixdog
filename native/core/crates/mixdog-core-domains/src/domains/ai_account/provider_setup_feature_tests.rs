@@ -77,7 +77,7 @@ fn api<'a>(snapshot: &'a Value, id: &str) -> &'a Value {
 fn the_api_rows_come_in_setup_order_and_an_empty_config_leaves_every_provider_off() {
     let snapshot = setup(&Fake::default(), json!({}));
     let ids: Vec<&str> = snapshot["api"].as_array().unwrap().iter().map(|row| row["id"].as_str().unwrap()).collect();
-    assert_eq!(ids, ["openrouter", "openai", "anthropic", "gemini", "vertex-ai", "deepseek", "xai"]);
+    assert_eq!(ids, ["openrouter", "openai", "anthropic", "gemini", "vertex-ai", "deepseek", "xai", "stepfun"]);
     assert_eq!(
         api(&snapshot, "openrouter"),
         &json!({
@@ -87,6 +87,8 @@ fn the_api_rows_come_in_setup_order_and_an_empty_config_leaves_every_provider_of
     );
     assert_eq!(api(&snapshot, "xai")["envName"], "XAI_API_KEY");
     assert_eq!(api(&snapshot, "deepseek")["url"], "https://platform.deepseek.com/api_keys");
+    assert_eq!(api(&snapshot, "stepfun")["envName"], "STEPFUN_API_KEY");
+    assert_eq!(api(&snapshot, "stepfun")["url"], "https://platform.stepfun.ai/interface-key");
 }
 
 #[test]

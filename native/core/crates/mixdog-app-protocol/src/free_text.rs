@@ -114,7 +114,7 @@ pub static FREE_TEXT: &[(Kind, &str, &[&str])] = &[
     (Kind::Request, "desktop/launchVersion/acknowledge", &["/path"]),
     (Kind::Request, "desktop/userFile/write", &["/path", "/text"]),
     // Text stored as written: notes, personas, definitions, instructions, prompts, descriptions.
-    (Kind::Request, "thread/pushNotice", &["/text"]),
+    (Kind::Request, "thread/pushNotice", &["/text", "/detail", "/params/*"]),
     (Kind::Request, "thread/setProgressHint", &["/text"]),
     (Kind::Request, "thread/rememberPromptHistory", &["/text"]),
     (Kind::Request, "agent/saveLeadPersona", &["/text"]),
@@ -319,6 +319,8 @@ pub static FREE_TEXT: &[(Kind, &str, &[&str])] = &[
             "/event/text",
             "/event/delta",
             "/event/message",
+            "/event/notice/detail",
+            "/event/notice/params/*",
             "/event/pointer",
             "/event/reason",
             "/event/stop/value",
@@ -334,6 +336,8 @@ pub static FREE_TEXT: &[(Kind, &str, &[&str])] = &[
         &[
             "/result/failure/message",
             "/result/failure/notices/*/message",
+            "/result/failure/notices/*/notice/detail",
+            "/result/failure/notices/*/notice/params/*",
             "/result/models/*/displayName",
             "/result/models/*/picker/description",
             "/result/models/*/picker/modelParameterOptions/*/label",
@@ -341,6 +345,8 @@ pub static FREE_TEXT: &[(Kind, &str, &[&str])] = &[
             "/result/models/*/picker/serviceTiers/*/description",
             "/result/reason/message",
             "/result/reason/notices/*/message",
+            "/result/reason/notices/*/notice/detail",
+            "/result/reason/notices/*/notice/params/*",
         ],
     ),
     (

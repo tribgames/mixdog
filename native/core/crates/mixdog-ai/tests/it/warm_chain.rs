@@ -51,6 +51,7 @@ struct Req {
     session: &'static str,
     sent_at: f64,
     kind: Option<&'static str>,
+    scope: Option<&'static str>,
     strategy: Option<CacheStrategy>,
     thinking: f64,
     effort: bool,
@@ -70,6 +71,7 @@ impl Default for Req {
             session: "s1",
             sent_at: T0,
             kind: None,
+            scope: None,
             strategy: one_hour_strategy(),
             thinking: 0.0,
             effort: false,
@@ -95,6 +97,9 @@ impl WarmRequest for Req {
     }
     fn request_kind(&self) -> Option<&str> {
         self.kind
+    }
+    fn prompt_cache_scope(&self) -> Option<&str> {
+        self.scope
     }
     fn cache_strategy(&self) -> Option<CacheStrategy> {
         self.strategy.clone()
@@ -136,6 +141,7 @@ fn only_a_session_request_of_an_explicit_breakpoint_provider_with_an_expiring_ta
     assert_eq!(reason(Req { provider: "openai-oauth", ..Req::default() }), Some("provider caches without breakpoints"));
     assert_eq!(reason(Req { warm_mode: false, ..Req::default() }), Some("provider has no cache-warm mode"));
     assert_eq!(reason(Req { session: "", ..Req::default() }), Some("no session"));
+    assert_eq!(reason(Req { scope: Some("shared"), ..Req::default() }), Some("shared prompt cache scope"));
     assert_eq!(reason(Req { thinking: 8000.0, ..Req::default() }), Some("thinking budget derives from max_tokens"));
     assert_eq!(reason(Req { effort: true, levels_empty: true, ..Req::default() }), Some("thinking budget derives from max_tokens"));
     assert_eq!(reason(Req { effort: true, levels_empty: false, ..Req::default() }), None);
@@ -158,6 +164,23 @@ async fn an_openrouter_claude_session_is_not_warmed_since_its_adapter_has_no_war
     let f = fixture().await;
     f.arm(gateway, &wrote_one_hour(None));
     assert!(f.warmer.chain_state("s1").is_none());
+}
+
+/// An ephemeral shared-scope maintenance run with a 5m message tail never arms a warm chain or records a durable touch.
+#[tokio::test]
+async fn a_shared_scope_maintenance_session_with_a_five_minute_tail_is_not_warmed() {
+    let maint = Req {
+        scope: Some("shared"),
+        strategy: Some(CacheStrategy { tools: Some("none".into()), system: Some("1h".into()), tier3: Some("1h".into()), messages: Some("5m".into()) }),
+        ..Req::default()
+    };
+    assert_eq!(ineligibility(&maint), Some("shared prompt cache scope"));
+    let f = fixture().await;
+    let wrote_5m =
+        ArmResponse { input: 100.0, cached: 0.0, cache_write: 5000.0, tail_ttl_ms: Some(5.0 * MINUTE), prompt_tokens: Some(5100.0), account_id: None };
+    f.arm(maint, &wrote_5m);
+    assert!(f.warmer.chain_state("s1").is_none());
+    assert!(f.touches.get("s1").is_none());
 }
 
 // the scripted world

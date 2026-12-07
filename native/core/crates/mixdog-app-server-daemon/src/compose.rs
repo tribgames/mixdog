@@ -1178,10 +1178,12 @@ async fn compose_inner(
         let directory = real.directory.clone();
         Arc::new(move || directory.loaded_ids().len())
     });
-    let telemetry = build_telemetry(data_dir, tokens, &log, &stop, work.clone());
+    let telemetry = build_telemetry(data_dir, tokens, &log, &stop, work);
     mixdog_core_session::session::read_trace::log_to(log.line_log());
+    // StallDescription never reports loaded_sessions; keep SessionDirectory shard locks off the stall path.
+    let stall_work = work_counts(real.late_lifecycle.clone(), calls_in_flight.clone(), Arc::new(|| 0));
     let stall_description = crate::lifecycle::StallDescription {
-        work,
+        work: stall_work,
         spans: crate::lifecycle::SlowSpans::new(log.line_log()),
         reads: Arc::new(mixdog_core_session::session::read_trace::running),
     };
@@ -1525,7 +1527,7 @@ impl ComposedCore {
             return;
         }
         self.telemetry.boot();
-        mixdog_rt::spawn("daemon-telemetry", mixdog_rt::TaskClass::Control, self.telemetry.clone().run(self.stop.clone()));
+        mixdog_rt::spawn("daemon-telemetry", mixdog_rt::TaskClass::Work, self.telemetry.clone().run(self.stop.clone()));
     }
 
     pub fn start_heartbeat(&self) {

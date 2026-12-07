@@ -140,8 +140,13 @@ impl McpRuntime for Runtime {
         json!({"servers": catalog.servers.keys().map(|name| json!({"name": name})).collect::<Vec<_>>()})
     }
 
-    async fn server_config(&self, name: &str) -> Result<Value, String> {
-        self.catalog().await.servers.get(name).cloned().ok_or_else(|| format!("MCP server not configured: {name}"))
+    async fn server_config(&self, name: &str) -> Result<Value, mixdog_mcp::mcp_error_codes::McpFailure> {
+        self.catalog().await.servers.get(name).cloned().ok_or_else(|| {
+            mixdog_mcp::mcp_error_codes::McpFailure::coded(
+                mixdog_mcp::mcp_error_codes::McpErrorCode::NotConfigured,
+                format!("MCP server not configured: {name}"),
+            )
+        })
     }
 
     async fn plugins_status(&self) -> Value {
@@ -156,20 +161,20 @@ impl McpRuntime for Runtime {
         cfg.get("url").map(|_| OAuthState { signed_in: self.signed_in, account: String::new() })
     }
 
-    async fn begin_login(&self, name: &str, options: &Value) -> Result<Value, String> {
+    async fn begin_login(&self, name: &str, options: &Value) -> Result<Value, mixdog_mcp::mcp_error_codes::McpFailure> {
         self.log.lock().unwrap().push(format!("begin:{name}:{}", options["mode"].as_str().unwrap_or("")));
         Ok(json!({"state": self.login_state}))
     }
 
-    async fn login_status(&self, _: &str, _: &Value) -> Result<Value, String> {
+    async fn login_status(&self, _: &str, _: &Value) -> Result<Value, mixdog_mcp::mcp_error_codes::McpFailure> {
         Ok(Value::Null)
     }
 
-    async fn cancel_login(&self, _: &str) -> Result<Value, String> {
+    async fn cancel_login(&self, _: &str) -> Result<Value, mixdog_mcp::mcp_error_codes::McpFailure> {
         Ok(Value::Null)
     }
 
-    async fn complete_login(&self, _: &str, _: &str) -> Result<Value, String> {
+    async fn complete_login(&self, _: &str, _: &str) -> Result<Value, mixdog_mcp::mcp_error_codes::McpFailure> {
         Ok(Value::Null)
     }
 
@@ -185,7 +190,7 @@ impl McpRuntime for Runtime {
 
     fn forget_account_health(&self, _: &str) {}
 
-    async fn probe_auth(&self, probe: &Value) -> Result<Value, String> {
+    async fn probe_auth(&self, probe: &Value) -> Result<Value, mixdog_mcp::mcp_error_codes::McpFailure> {
         Ok(json!({"probed": probe}))
     }
 
@@ -198,7 +203,7 @@ struct NoSecrets;
 
 #[async_trait]
 impl SecretOps for NoSecrets {
-    async fn save_gmail_app_password(&self, _: &str, _: &str) -> Result<(), String> {
+    async fn save_gmail_app_password(&self, _: &str, _: &str) -> Result<(), mixdog_mcp::mcp_error_codes::McpFailure> {
         Ok(())
     }
     async fn forget_gmail_app_password(&self, _: &str) -> Result<(), String> {

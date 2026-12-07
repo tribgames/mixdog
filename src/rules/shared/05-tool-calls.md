@@ -5,6 +5,6 @@
   Sequence or split only when a later call depends on an earlier result, or
   options, scope or schema limits differ.
 - Order on files: enumerate only when the scope is unknown → locate every
-  site (known locations skip straight to the read) → one read stage over every
-  located site → every edit in one response → one verification. Search again
-  only for what a read newly revealed.
+  site (known locations skip straight to the read) → read the located sites
+  together → the planned edits together → verify at the end. Search again
+  for what a read newly revealed.

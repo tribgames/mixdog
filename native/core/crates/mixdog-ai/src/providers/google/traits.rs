@@ -47,6 +47,11 @@ fn bare(model: &str) -> &str {
     }
 }
 
+/// Whether `model` is a Gemini 2.5 budget-only model (`thinkingBudget` only, no `thinkingLevel`).
+pub fn is_budget_only_model(model: &str) -> bool {
+    budget_spec(model).is_some()
+}
+
 /// `budgetSpec`: Gemini 2.5 models take `thinkingBudget` only (`thinkingLevel` is unsupported).
 /// Documented ranges: 2.5 Pro 128-32768 (cannot disable), 2.5 Flash 0-24576, 2.5 Flash-Lite
 /// 0 or 512-24576; -1 is dynamic thinking for all of them.

@@ -231,14 +231,38 @@ async fn host_status_and_other_config_writers_push_without_polling() {
 
     config
         .update_agent(|doc| {
-            doc.insert("autoEffortBase".into(), json!("high"));
+            doc.insert("autoEffortBase".into(), json!("low"));
             Ok(())
         })
         .await
         .unwrap();
     until(|| tool_modules_frames(&publisher) == 3).await;
-    assert_eq!(modules.settings().await["autoEffortBase"], "high");
+    assert_eq!(modules.settings().await["autoEffortBase"], "low");
 
+    cancel.cancel();
+}
+
+#[tokio::test]
+async fn fresh_config_reports_auto_effort_inactive_with_high_base_and_explicit_enabled_activates_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (modules, _, _, config, cancel) = service(&dir, None, plain_external(), Arc::new(|_| None)).await;
+    let fresh = modules.settings().await;
+    assert!(!builtin_feature_active(&config.agent(), "autoEffort", &|_| None, true));
+    assert_eq!(fresh["autoEffort"]["enabled"], false);
+    assert_eq!(fresh["autoEffortBase"], "high");
+
+    config
+        .update_agent(|doc| {
+            doc.insert("modules".into(), json!({ "autoEffort": { "enabled": true } }));
+            doc.insert("autoEffortBase".into(), json!("medium"));
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let enabled = modules.settings().await;
+    assert!(builtin_feature_active(&config.agent(), "autoEffort", &|_| None, true));
+    assert_eq!(enabled["autoEffort"]["enabled"], true);
+    assert_eq!(enabled["autoEffortBase"], "medium");
     cancel.cancel();
 }
 

@@ -18,17 +18,17 @@ use std::io::Write;
 use std::sync::mpsc;
 use std::time::Instant;
 
-use mixdog_core_api::domain::fs::DirEntry;
 use mixdog_core_api::domain::fs::FsError;
 use mixdog_core_api::domain::fs::FsErrorKind;
 use mixdog_core_api::domain::fs::SearchMatch;
+use mixdog_core_api::domain::fs::WalkEntry;
 use mixdog_graph_host::frame;
 use mixdog_graph_host::frame::FrameReader;
 use mixdog_spawn::owned::hold_to_parent;
 use mixdog_workspace::localfs::Room;
 use mixdog_workspace::localfs::Served;
 use mixdog_workspace::localfs::served_search;
-use mixdog_workspace::localfs::served_walk;
+use mixdog_workspace::localfs::served_walk_stamped;
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::mpsc::unbounded_channel;
@@ -119,7 +119,7 @@ async fn dispatch(mut inbound: UnboundedReceiver<Inbound>, out: Output) -> i32 {
             ToWorker::Walk { id, walk } => {
                 let Ok(request) = walk.request() else { return EXIT_MALFORMED };
                 let Entry::Vacant(slot) = streams.entry(id) else { return EXIT_MALFORMED };
-                slot.insert(start(id, served_walk(&request), &out));
+                slot.insert(start(id, served_walk_stamped(&request), &out));
             }
             ToWorker::Search { id, search, summary } => {
                 let Ok(request) = search.request(Instant::now()) else { return EXIT_MALFORMED };
@@ -155,7 +155,7 @@ trait Source: Send + 'static {
     fn close(&mut self) -> impl Future<Output = ()> + Send;
 }
 
-impl Source for Served<DirEntry> {
+impl Source for Served<WalkEntry> {
     async fn pull(&mut self) -> Option<(Item, Option<usize>)> {
         self.next().await.map(|(item, weight)| (Item::entry(item), weight))
     }
@@ -165,7 +165,7 @@ impl Source for Served<DirEntry> {
     }
 
     async fn close(&mut self) {
-        Served::<DirEntry>::close(self).await;
+        Served::<WalkEntry>::close(self).await;
     }
 }
 

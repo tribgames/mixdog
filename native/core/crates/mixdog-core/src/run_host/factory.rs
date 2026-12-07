@@ -183,7 +183,7 @@ pub enum PreflightTurn {
     /// Turn runs on an outside ACP agent (current or switched).
     Outside {
         header: mixdog_store::schema::record::Header,
-        notice: Option<String>,
+        notice: Option<(String, Option<mixdog_agent::env::NoticePayload>)>,
         switch_events: Vec<mixdog_core_run::run_host::route_fallback::RouteSwitchEvent>,
         leave_old_agent: bool,
     },

@@ -1,8 +1,8 @@
-use mixdog_app_protocol::v2::browser_engine::BrowserMailLink;
-use mixdog_app_protocol::v2::browser_engine::BrowserNavigateKind;
-use mixdog_app_protocol::v2::browser_engine::HostBrowserPageNavigateParams;
-use mixdog_app_protocol::v2::browser_engine::PageFacts;
-use mixdog_app_protocol::v2::browser_engine::Precondition;
+use mixdog_app_protocol_host::v2::browser_engine::BrowserMailLink;
+use mixdog_app_protocol_host::v2::browser_engine::BrowserNavigateKind;
+use mixdog_app_protocol_host::v2::browser_engine::HostBrowserPageNavigateParams;
+use mixdog_app_protocol_host::v2::browser_engine::PageFacts;
+use mixdog_app_protocol_host::v2::browser_engine::Precondition;
 use mixdog_browser_policy::url_policy::MAIL_LINK_WINDOW_MS;
 use mixdog_browser_policy::url_policy::MailLink;
 use mixdog_browser_policy::url_policy::UrlPolicy;

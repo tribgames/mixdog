@@ -145,7 +145,7 @@ impl CommandQueue {
 mod tests {
     use super::*;
     use crate::queue::user_hold::UserInputParams;
-    use mixdog_app_protocol::v2::browser_engine::BrowserUserInputReason;
+    use mixdog_app_protocol_host::v2::browser_engine::BrowserUserInputReason;
     use mixdog_rt::CancellationToken;
     use mixdog_rt::time;
     use std::sync::Mutex;

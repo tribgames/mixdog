@@ -2,6 +2,7 @@ use std::path::Path;
 
 use mixdog_js::value_to_string;
 use mixdog_office_author::brief::{html_brief_script, parse_authoring_brief};
+use mixdog_office_author::html_browser::call_picture;
 use mixdog_office_base::formats::document_format;
 use mixdog_office_base::values::truthy;
 use mixdog_raster::{Blend, Fit, Image, Overlay, Placement, ResizeOptions, composite, ops};
@@ -92,9 +93,15 @@ fn path_of_page(images: &[Value], page: u64, single_only: bool) -> Option<String
         .map(str::to_owned)
 }
 
-/// `writeComparisons(target, htmlPages, officePages)`: one image per page, the browser's picture of the HTML on the left, the
-/// Office render on the right.
-async fn write_comparisons<H: AuthorHost>(host: &H, target: &str, html_pages: &[Value], office_pages: &[Value]) -> Result<Vec<Value>, AuthorError> {
+/// `writeComparisons(target, pictures, htmlPages, officePages)`: one image per page in the call's picture folder, the
+/// browser's picture of the HTML on the left, the Office render on the right.
+async fn write_comparisons<H: AuthorHost>(
+    host: &H,
+    target: &str,
+    pictures: &Path,
+    html_pages: &[Value],
+    office_pages: &[Value],
+) -> Result<Vec<Value>, AuthorError> {
     let count = html_pages.len().max(office_pages.len());
     let mut pairs = Vec::new();
     for page in 1..=count as u64 {
@@ -107,19 +114,27 @@ async fn write_comparisons<H: AuthorHost>(host: &H, target: &str, html_pages: &[
             None => None,
         };
         let sheet = host.compose_comparison(left, right).await?;
-        let path = format!("{target}.mixdog-compare-page-{page}.png");
-        host.note_write(Path::new(&path));
-        host.write_bytes(Path::new(&path), sheet).await?;
-        pairs.push(json!({ "page": page, "path": path }));
+        let path = call_picture(pictures, Path::new(target), &format!(".mixdog-compare-page-{page}.png"));
+        host.note_write(&path);
+        host.write_bytes(&path, sheet).await?;
+        pairs.push(json!({ "page": page, "path": path.display().to_string() }));
     }
     Ok(pairs)
 }
 
-async fn run_kind<H: AuthorHost>(host: &H, format: &str, html: &str, staging: &Path, target: &Path, call: &AuthorCall<'_>) -> Result<Value, AuthorError> {
+async fn run_kind<H: AuthorHost>(
+    host: &H,
+    format: &str,
+    html: &str,
+    staging: &Path,
+    target: &Path,
+    pictures: &Path,
+    call: &AuthorCall<'_>,
+) -> Result<Value, AuthorError> {
     let run = if format == "docx" {
-        host.run_docx_html(html, staging, target, call.signal).await
+        host.run_docx_html(html, staging, target, pictures, call.signal).await
     } else {
-        host.run_xlsx_html(html, staging, target, call.signal).await
+        host.run_xlsx_html(html, staging, target, pictures, call.signal).await
     };
     Ok(run?)
 }
@@ -161,7 +176,7 @@ fn written_result(
 }
 
 /// The `author` action for a `.docx` or `.xlsx` target (`authorHtmlDocument`).
-pub async fn author_html_document<H: AuthorHost>(host: &H, args: &Value, call: &AuthorCall<'_>) -> Result<Value, AuthorError> {
+pub async fn author_html_document<H: AuthorHost>(host: &H, args: &Value, call: &AuthorCall<'_>, pictures: &Path) -> Result<Value, AuthorError> {
     let target = full_path(&requested_path(args), call.cwd)?;
     let format = document_format(&target)?;
     let Some(kind) = kind_of(format) else { return Err("author writes .pptx, .pdf, .docx, and .xlsx targets only".into()) };
@@ -184,7 +199,7 @@ pub async fn author_html_document<H: AuthorHost>(host: &H, args: &Value, call: &
         return Err(AuthorError::Failed(format!("author target already exists: {target}; pass overwrite:true to replace it")));
     }
     let staging = staging_target(host, Path::new(&target)).await?;
-    let landed = stage_and_land(host, args, call, &html, format, &mode, &target, &staging, &source_path).await;
+    let landed = stage_and_land(host, args, call, &html, format, &mode, &target, &staging, &source_path, pictures).await;
     release_staging_target(host, &staging).await;
     let (run, session) = match landed? {
         Landed::Refused(answer) => return Ok(answer),
@@ -209,7 +224,7 @@ pub async fn author_html_document<H: AuthorHost>(host: &H, args: &Value, call: &
         return Ok(Value::Object(result));
     }
     lock(&session).active_signal = call.signal.cloned();
-    let rendered = render_and_compare(host, &session, args, call.cwd, &target, &run).await;
+    let rendered = render_and_compare(host, &session, args, call.cwd, &target, pictures, &run).await;
     lock(&session).active_signal = None;
     let (render, images) = rendered?;
     result.insert("render".into(), Value::Object(render));
@@ -226,13 +241,14 @@ pub async fn author_html_document<H: AuthorHost>(host: &H, args: &Value, call: &
     Ok(Value::Object(result))
 }
 
-/// The page images of the render and, where the browser kept its own pictures, the comparison images beside them.
+/// The page images of the render and, where the browser kept its own pictures, the comparison images in the call's folder.
 async fn render_and_compare<H: AuthorHost>(
     host: &H,
     session: &crate::session::SessionHandle,
     args: &Value,
     cwd: &str,
     target: &str,
+    pictures: &Path,
     run: &Value,
 ) -> Result<(Map<String, Value>, Value), AuthorError> {
     let rendered = host.render(session, &render_args(args), Path::new(cwd)).await?;
@@ -243,7 +259,11 @@ async fn render_and_compare<H: AuthorHost>(
     };
     if let Some(html_pages) = run.get("htmlPages").and_then(Value::as_array).filter(|pages| !pages.is_empty()) {
         let office: Vec<Value> = rendered.get("images").and_then(Value::as_array).cloned().unwrap_or_default();
-        render.insert("compare".into(), Value::Array(write_comparisons(host, target, html_pages, &office).await?));
+        let pairs = write_comparisons(host, target, pictures, html_pages, &office).await?;
+        if !pairs.is_empty() {
+            super::retain_session_pictures(host, session, pictures).await;
+        }
+        render.insert("compare".into(), Value::Array(pairs));
         render.insert("htmlPageCount".into(), json!(html_pages.len()));
     }
     Ok((render, images))
@@ -265,10 +285,11 @@ async fn stage_and_land<H: AuthorHost>(
     target: &str,
     staging: &Path,
     source_path: &str,
+    pictures: &Path,
 ) -> Result<Landed, AuthorError> {
     let signal = call.signal;
     throw_if_authoring_cancelled(signal, None)?;
-    let run = run_kind(host, format, html, staging, Path::new(target), call).await?;
+    let run = run_kind(host, format, html, staging, Path::new(target), pictures, call).await?;
     throw_if_authoring_cancelled(signal, None)?;
     if run.get("ok").is_none_or(|ok| !truthy(ok)) {
         let mut answer = Map::new();

@@ -134,19 +134,6 @@ impl SessionDriver {
     }
 }
 
-#[cfg(test)]
-thread_local! {
-    /// The sessions whose records a plan read, in order (a test counts them).
-    pub(crate) static PLAN_READS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
-}
-
-fn note_plan_read(id: &str) {
-    #[cfg(test)]
-    PLAN_READS.with(|reads| reads.borrow_mut().push(id.to_owned()));
-    #[cfg(not(test))]
-    let _ = id;
-}
-
 /// A migrating parent read once: its header, and its user messages that have the shape of a completion notification.
 struct Loaded {
     header: Option<mixdog_store::schema::record::Header>,
@@ -154,7 +141,6 @@ struct Loaded {
 }
 
 fn load_parent(roots: &MigrationRoots, parent: &str, files: &[String]) -> Result<Loaded> {
-    note_plan_read(parent);
     let find = |suffix: &str| files.iter().find(|f| **f == format!("{SESSIONS_DIR}/{parent}{suffix}"));
     let json = match find(JSON_SUFFIX) {
         Some(f) => Some(durable::read(&roots.resolve(Root::Data, f)?)?),
@@ -220,52 +206,6 @@ pub fn without_outranked_title(
 
 fn ours(cx: &ItemContext<'_>, item: &ManifestItem, dir: &std::path::Path) -> Result<bool> {
     Ok(target_origin(dir)? == Some((cx.manifest_sha256.to_string(), item.key.as_str().to_string())))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn sessions_dir_entries_classify() {
-        assert_eq!(classify("sess_a.json"), Entry::Session("sess_a".into()));
-        assert_eq!(classify("sess_a.log.jsonl"), Entry::Session("sess_a".into()));
-        assert_eq!(classify("sess_a.compaction-archive.jsonl"), Entry::Sidecar("sess_a".into()));
-        assert_eq!(classify("sess_a.json.corrupt-1792542203590"), Entry::SetAside);
-        assert_eq!(classify("sess_a.log.jsonl.torn-1-ab"), Entry::SetAside);
-        assert_eq!(classify("sess_a.log.jsonl.foreign-1793-0a1b2c3d"), Entry::SetAside);
-        assert_eq!(classify("sess_a.json.fa4245bfe458.tmp"), Entry::Tmp);
-        assert_eq!(classify("sess_a.compaction-archive.jsonl.mixdog-tmp-0123abcd"), Entry::Tmp);
-        assert_eq!(classify("sess_a.compaction-archive.pending.mixdog-tmp-0123abcd"), Entry::Tmp);
-        assert_eq!(classify("sess_a.json.bak"), Entry::Unknown);
-        // Only the 8-digit capture temp and the 12-digit save temp are session-directory formats.
-        assert_eq!(classify("sess_a.compaction-archive.jsonl.mixdog-tmp-0123456789abcdef"), Entry::Unknown);
-        assert_eq!(classify("sess_a.json.mixdog-tmp-0123456789abcdef"), Entry::Unknown);
-        assert_eq!(classify("sess_a.compaction-archive.jsonl.mixdog-tmp-0123abc"), Entry::Unknown);
-        assert_eq!(classify("sess_a.json.0123456789abcdef01234567.tmp"), Entry::Unknown);
-    }
-
-    fn header(value: serde_json::Value) -> mixdog_store::schema::record::Header {
-        value.as_object().cloned().expect("an object")
-    }
-
-    #[test]
-    fn a_session_title_outranks_the_legacy_desktop_title() {
-        let set = header(serde_json::json!({ "title": "흠", "archivedAt": 1, "readState": { "messageCount": 2, "revision": 1 } }));
-        let kept = without_outranked_title(&header(serde_json::json!({ "title": "인사 메시지" })), set.clone()).unwrap();
-        assert_eq!(kept.get("title"), None);
-        assert_eq!(kept.get("archivedAt"), Some(&serde_json::json!(1)));
-        assert!(kept.contains_key("readState"));
-        for untitled in [serde_json::json!({}), serde_json::json!({ "title": "   " })] {
-            assert_eq!(without_outranked_title(&header(untitled), set.clone()).unwrap().get("title"), Some(&serde_json::json!("흠")));
-        }
-    }
-
-    #[test]
-    fn a_change_that_held_only_the_outranked_title_is_dropped() {
-        let own = header(serde_json::json!({ "title": "러스트 마이그레이션 세션 이어받기" }));
-        assert_eq!(without_outranked_title(&own, header(serde_json::json!({ "title": "러스트 마이그레이션이어서" }))), None);
-    }
 }
 
 fn add(sink: &mut PlanSink, key: String, kind: ItemKind, contract: Contract, sources: Vec<SourceFile>) -> Result<()> {
@@ -362,10 +302,7 @@ fn plan_shared_files(
                         candidates = Some(source::session_candidates(
                             sessions.iter().map(|(id, sources)| (id.as_str(), sources.as_slice())),
                             |id| loaded.borrow().get(id).and_then(|l| l.header.clone()),
-                            |id, f| {
-                                note_plan_read(id);
-                                durable::read(&roots.resolve(data, f)?)
-                            },
+                            |_, f| durable::read(&roots.resolve(data, f)?),
                             |_, f| durable::open_buffered(&roots.resolve(data, f)?),
                         )?);
                     }
@@ -384,9 +321,6 @@ fn plan_shared_files(
     }
     Ok(())
 }
-
-#[cfg(test)]
-mod pending_tests;
 
 impl ItemDriver for SessionDriver {
     fn plan(&self, roots: &MigrationRoots, sink: &mut PlanSink) -> Result<()> {

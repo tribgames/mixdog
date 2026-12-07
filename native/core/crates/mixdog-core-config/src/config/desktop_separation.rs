@@ -17,6 +17,7 @@ use super::ConfigError;
 use super::Doc;
 use super::Shared;
 use super::canonical;
+use super::separation::DEFAULTS_VERSION_INT;
 use super::separation::DEFAULTS_VERSION_KEY;
 use super::separation::claim_backup_dir;
 use mixdog_rt::DurabilityIo;
@@ -124,10 +125,10 @@ impl Shared {
             if let Some(at) = stamp {
                 super::stamp_notifications_in(&mut next, at);
             }
-            let mut next = canonical::canonicalize(next);
             if preimage.is_empty() && !next.contains_key(DEFAULTS_VERSION_KEY) {
-                next.insert(DEFAULTS_VERSION_KEY.into(), Value::from(2));
+                next.insert(DEFAULTS_VERSION_KEY.into(), Value::from(DEFAULTS_VERSION_INT));
             }
+            let next = canonical::canonicalize(next);
             super::require_allow_all_actions_confirmation(super::allow_all_actions_enabled(&preimage), &next, false)?;
             self.guard.write(lane, &next, "post-config-write")?;
             Ok(Some(next))

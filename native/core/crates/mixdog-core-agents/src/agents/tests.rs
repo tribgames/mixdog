@@ -23,8 +23,8 @@ impl AgentEvidence for Evidence {
     async fn home_greeted(&self, agent_id: &str) -> bool {
         self.greeted.get(agent_id).copied().unwrap_or(false)
     }
-    async fn home_chatted(&self, agent_id: &str) -> bool {
-        self.chatted.get(agent_id).copied().unwrap_or(false)
+    async fn home_chatted(&self, agent_id: &str) -> Result<bool, String> {
+        Ok(self.chatted.get(agent_id).copied().unwrap_or(false))
     }
     async fn mixy_owns_routines(&self) -> Result<bool, String> {
         Ok(self.owns)
@@ -303,4 +303,96 @@ async fn the_catalog_shows_the_avatars_of_rows_lead_and_archived_agents() {
     std::fs::write(data.join("agents/pal").join(DELETED_MARKER), "").unwrap();
     let who = agents.archived_identity("pal").await.unwrap().unwrap();
     assert_eq!((who.name.as_str(), who.avatar["kind"].as_str()), ("Pal", Some("mascot")));
+}
+
+fn payload(value: Value) -> Map<String, Value> {
+    value.as_object().unwrap().clone()
+}
+
+/// The `noFileEdits` switch is saved and read back: on in the editor's view, the catalog row and
+/// the definition; a save that does not name it keeps it; off is saved as off; any other value is
+/// refused.
+#[tokio::test]
+async fn the_no_file_edits_switch_round_trips_through_save_and_load() {
+    let (_dir, agents) = writable(json!({})).await;
+    let catalog_flag = |catalog: Value| catalog.as_array().unwrap().iter().find(|row| row["id"] == "checker").unwrap()["definition"]["noFileEdits"].clone();
+    agents.save(&payload(json!({ "name": "Checker", "body": "Body", "noFileEdits": true }))).await.unwrap();
+    assert!(agents.load("checker").await.unwrap().unwrap().no_file_edits);
+    assert_eq!(agents.get("checker").await.unwrap()["noFileEdits"], json!(true));
+    assert_eq!(catalog_flag(agents.catalog().await.unwrap()), json!(true));
+
+    agents.save(&payload(json!({ "id": "checker", "name": "Checker", "body": "Other" }))).await.unwrap();
+    assert!(agents.load("checker").await.unwrap().unwrap().no_file_edits, "a save that does not name the switch keeps it");
+
+    agents.save(&payload(json!({ "id": "checker", "name": "Checker", "body": "Other", "noFileEdits": false }))).await.unwrap();
+    assert!(!agents.load("checker").await.unwrap().unwrap().no_file_edits);
+    assert_eq!(agents.get("checker").await.unwrap()["noFileEdits"], json!(false));
+    assert_eq!(catalog_flag(agents.catalog().await.unwrap()), json!(false));
+
+    assert!(agents.save(&payload(json!({ "id": "checker", "name": "Checker", "body": "Other", "noFileEdits": "yes" }))).await.is_err());
+    assert!(!agents.load("checker").await.unwrap().unwrap().no_file_edits);
+}
+
+/// A shipped default of on reaches the role and a fresh copy of it; a user's copy that turns it
+/// off stays off, and a copy written before the switch existed (no key) is off as it was.
+#[tokio::test]
+async fn a_shipped_default_holds_until_the_users_copy_says_otherwise() {
+    let (dir, agents) = writable(json!({})).await;
+    let (data, shipped) = (dir.path().join("data"), dir.path().join("shipped"));
+    for (root, rel, text) in [
+        (&shipped, "agents/reviewer/AGENT.md", "---\nname: Reviewer\n---\n\nRead only.\n"),
+        (&shipped, "agents/reviewer/agent.json", r#"{"id":"reviewer","name":"Reviewer","entry":"AGENT.md","noFileEdits":true}"#),
+        (&shipped, "agents/advisor/AGENT.md", "---\nname: Advisor\n---\n\nAdvise.\n"),
+        (&shipped, "agents/advisor/agent.json", r#"{"id":"advisor","name":"Advisor","entry":"AGENT.md","noFileEdits":true}"#),
+        (&data, "agents/advisor/AGENT.md", "---\nname: Advisor\n---\n\nMy advisor.\n"),
+        (&data, "agents/advisor/agent.json", r#"{"name":"Advisor"}"#),
+    ] {
+        let file = root.join(rel);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, text).unwrap();
+    }
+    assert!(agents.load("reviewer").await.unwrap().unwrap().no_file_edits);
+    assert!(!agents.load("advisor").await.unwrap().unwrap().no_file_edits, "the user's older copy says nothing: off");
+
+    agents.save(&payload(json!({ "id": "reviewer", "name": "Reviewer", "body": "Read and run tests." }))).await.unwrap();
+    assert!(agents.load("reviewer").await.unwrap().unwrap().no_file_edits, "a new copy starts from the shipped manifest");
+
+    agents.save(&payload(json!({ "id": "reviewer", "name": "Reviewer", "body": "Read only.", "noFileEdits": false }))).await.unwrap();
+    assert!(!agents.load("reviewer").await.unwrap().unwrap().no_file_edits, "turning the default off is kept, not folded back into the shipped role");
+}
+
+#[tokio::test]
+async fn unreadable_mixy_home_does_not_abort_other_agents_migration() {
+    struct UnreadableMixyHome;
+
+    #[async_trait]
+    impl AgentEvidence for UnreadableMixyHome {
+        async fn home_greeted(&self, agent_id: &str) -> bool {
+            agent_id == "pal"
+        }
+        async fn home_chatted(&self, _: &str) -> Result<bool, String> {
+            Err("home log corrupt".into())
+        }
+        async fn mixy_owns_routines(&self) -> Result<bool, String> {
+            Ok(false)
+        }
+    }
+
+    let (dir, agents) = writable(json!({})).await;
+    let data = dir.path().join("data");
+    write_files(
+        &data,
+        &json!({
+            "agents/helper/AGENT.md": "---\nname: Helper\n---\n\nWorkflow role.\n",
+            "agents/pal/AGENT.md": "---\nname: Pal\n---\n\nChat companion.\n",
+            "agents/pal/agent.json": "{\"name\":\"Pal\"}\n",
+        }),
+    );
+
+    let (kind, split) = agents.migrate_agent_store(&UnreadableMixyHome, Arc::new(|_, _| {})).await.expect("migration keeps running");
+    assert!(kind.stamped.contains(&"helper".to_owned()), "workflow agent stamped: {kind:?}");
+    assert!(std::fs::read_to_string(data.join("agents/helper/AGENT.md")).unwrap().contains("kind: agent"));
+    assert!(split.bots.contains(&"pal".to_owned()), "bot moved to bots/: {split:?}");
+    assert!(data.join("bots/pal/AGENT.md").exists());
+    assert!(data.join("bots/migration.json").exists());
 }

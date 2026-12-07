@@ -7,7 +7,7 @@ use std::path::Path;
 
 use async_trait::async_trait;
 use bytes::Bytes;
-use mixdog_app_protocol::v2::browser_engine::DownloadItem;
+use mixdog_app_protocol_host::v2::browser_engine::DownloadItem;
 use mixdog_browser_policy::redaction::redact_browser_text;
 use mixdog_browser_policy::redaction::redact_url;
 

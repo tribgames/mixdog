@@ -1280,6 +1280,7 @@ async fn status_reports_live_reconnect_needed_and_balance_error() {
             self.installed.load(Ordering::SeqCst)
         }
         async fn install(&self, t: &str, c: &str) -> Result<(), String> {
+            self.installed.store(true, Ordering::SeqCst);
             self.inner.install(t, c).await
         }
         async fn run(&self, args: Vec<String>, timeout: Duration, cancel: Option<CancellationToken>) -> CliReply {
@@ -1317,6 +1318,12 @@ async fn status_reports_live_reconnect_needed_and_balance_error() {
     cli.installed.store(false, Ordering::SeqCst);
     let s = dreamina.status().await;
     assert_eq!((s["connected"].as_bool(), s["installed"].as_bool(), s["needsReconnect"].as_bool()), (Some(false), Some(false), Some(true)));
+
+    // Connecting without the CLI installs the global edition's, then signs in: the code to enter is shown.
+    let s = dreamina.set(&json!({ "connected": true })).await.unwrap();
+    assert_eq!(*inner.installed.lock().unwrap(), vec![(UPDATE_COMMANDS[0].0.to_owned(), UPDATE_COMMANDS[0].1.to_owned())]);
+    assert_eq!(s["installed"], true);
+    assert!(s["signIn"]["code"].as_str().is_some_and(|code| !code.is_empty()), "{s}");
 }
 
 #[tokio::test]
@@ -2188,7 +2195,7 @@ async fn pre_job_cli_errors_are_redacted_before_capping_at_500_chars() {
 
     // ProcessCli::install error formatting bounds the entire message including its prefix and redacts secrets.
     let install_err = format_install_error(1, "", &format!("{} --credit-token=tok_inst_999", "e".repeat(600)), "");
-    assert!(install_err.starts_with("The Dreamina update did not finish (exit 1): "), "{install_err}");
+    assert!(install_err.starts_with("The Dreamina CLI installer did not finish (exit 1): "), "{install_err}");
     assert!(
         install_err.encode_utf16().count() <= MAX_ERROR_CHARS,
         "install error must stay bounded to {MAX_ERROR_CHARS}, got {}",

@@ -122,6 +122,8 @@ pub struct TestCompaction {
     /// What `compact_for_heir` answers (the rows of the compacted conversation), and each ask: the budget and `summarize`.
     pub heir_rows: Mutex<Option<Vec<Value>>>,
     pub heir_asked: Mutex<Vec<(u64, bool)>>,
+    /// Whether each `compact` was asked to summarize whatever the size.
+    pub summarized: Mutex<Vec<bool>>,
     /// The rows each `compact_for_heir` was given to compact.
     pub heir_seen: Mutex<Vec<Vec<Value>>>,
     /// `compact_for_heir` fails (the compactor threw).
@@ -179,9 +181,11 @@ impl super::turn_ops::ManualCompaction for TestCompaction {
         thread: &ThreadId,
         trigger: &str,
         require_reduction: bool,
+        summarize: bool,
         cancel: &mixdog_agent::cancel::Cancel,
     ) -> Result<Option<Value>, mixdog_core_api::CoreError> {
         lock(&self.calls).push(format!("compact {trigger} {require_reduction}"));
+        lock(&self.summarized).push(summarize);
         lock(&self.cancels).push(cancel.clone());
         self.called.notify_waiters();
         let hold = lock(&self.hold).clone();
@@ -1085,6 +1089,112 @@ impl ThreadStore for MemStore {
         Ok((rev, rows.into_iter().map(|(_, row)| row).collect()))
     }
 
+    fn undo_history(&self, _lane: &InLane<InteractiveIo>, id: &ThreadId, shown: &str) -> Result<super::seams::StoredUndoRead, CoreError> {
+        let records = self.records(id);
+        let observed_tail_ordinal = records.last().map_or(0, |(o, _)| o + 1);
+        let mut rows: Vec<(u64, ItemRecord, Option<u64>, usize)> = Vec::new();
+        let mut queue: Vec<(String, Option<Value>)> = Vec::new();
+        let mut rev = 0u64;
+        for (ordinal, record) in records {
+            match record {
+                Record::Item(item) => rows.push((ordinal, item, None, 0)),
+                Record::Amend(amend) => {
+                    if let Some(slot) = rows.iter_mut().rev().find(|(_, row, _, _)| row.iid == amend.iid) {
+                        slot.1.body = amend.body;
+                        slot.2 = Some(ordinal);
+                        slot.3 += 1;
+                    }
+                }
+                Record::Rewind(rewind) => {
+                    rev += 1;
+                    rows.retain(|(o, _, _, _)| *o < rewind.to_ordinal);
+                }
+                Record::Queue(q) => match q.action {
+                    mixdog_store::schema::record::QueueAction::Enqueue => {
+                        let body = q.entry.and_then(|slot| match slot {
+                            Slot::Inline(v) => Some(v),
+                            Slot::Blob(_) => None,
+                        });
+                        queue.push((q.qid.as_str().to_owned(), body));
+                    }
+                    mixdog_store::schema::record::QueueAction::Update | mixdog_store::schema::record::QueueAction::Prioritize => {
+                        if let Some(entry) = queue.iter_mut().find(|(qid, _)| qid == q.qid.as_str())
+                            && let Some(Slot::Inline(v)) = q.entry
+                        {
+                            entry.1 = Some(v);
+                        }
+                    }
+                    mixdog_store::schema::record::QueueAction::Dequeue => {
+                        queue.retain(|(qid, _)| qid != q.qid.as_str());
+                    }
+                },
+                _ => {}
+            }
+        }
+        let exact = super::reads::history_cursor_iid(shown);
+        let ids: Vec<&str> = match exact {
+            Some(iid) => vec![iid],
+            None => std::iter::once(shown).chain(shown.match_indices(':').filter(|(at, _)| *at > 0).map(|(at, _)| &shown[..at])).collect(),
+        };
+        let has_alias = |row: &ItemRecord| match &row.body {
+            Slot::Inline(body) => {
+                body.get("clientSubmissionId").and_then(Value::as_str) == Some(shown)
+                    || body.pointer("/meta/transcript/clientSubmissionId").and_then(Value::as_str) == Some(shown)
+                    || (row.form == mixdog_store::schema::record::Form::Display && body.get("id").and_then(Value::as_str) == Some(shown))
+            }
+            Slot::Blob(_) => false,
+        };
+        let found = rows
+            .iter()
+            .find(|(_, row, _, _)| exact.is_none() && !shown.is_empty() && has_alias(row))
+            .or_else(|| rows.iter().find(|(_, row, _, _)| ids.contains(&row.iid.as_str())));
+        let lineage = vec![(id.clone(), None)];
+        let Some((target_ord, target_item, target_amend, target_amends)) = found else {
+            let pending = queue.iter().find_map(|(qid, body)| {
+                let sub = body.as_ref().and_then(|b| b.pointer("/options/clientSubmissionId")).and_then(Value::as_str).map(mixdog_js::js_trim);
+                (qid == shown || ids.contains(&qid.as_str()) || sub.is_some_and(|s| s == shown || ids.contains(&s))).then(|| qid.clone())
+            });
+            let target = match pending {
+                Some(qid) => super::seams::StoredUndoTarget::PendingQueue { qid },
+                None => super::seams::StoredUndoTarget::NotFound,
+            };
+            return Ok(super::seams::StoredUndoRead { history_rev: rev, base_cut: None, observed_tail_ordinal, lineage, target });
+        };
+        let to_stored = |ordinal: u64, row: &ItemRecord, amend_ordinal: Option<u64>, amend_count: usize| super::seams::StoredUndoRow {
+            level: 0,
+            session: id.clone(),
+            ordinal,
+            visible: row.visible,
+            archived: false,
+            amend_ordinal,
+            amend_count,
+            record: row.clone(),
+        };
+        let prompt_text = prompt_target(*target_ord, target_item).map(|t| t.text);
+        let has_earlier_turn_message = target_item.turn.as_ref().is_some_and(|turn| {
+            rows.iter().any(|(o, row, _, _)| {
+                *o < *target_ord
+                    && row.form == mixdog_store::schema::record::Form::Message
+                    && row.model
+                    && row.turn.as_ref().is_some_and(|t| t.as_str() == turn.as_str())
+            })
+        });
+        let from = rows.iter().filter(|(o, _, _, _)| *o >= *target_ord);
+        let cut = mixdog_store::sqlite::rewind::RewindCut {
+            removed: from.clone().filter(|(_, row, _, _)| row.visible).count() as u64,
+            messages: from.clone().filter(|(_, row, _, _)| row.model).count() as u64,
+        };
+        let suffix = from.map(|(o, row, am, amc)| to_stored(*o, row, *am, *amc)).collect();
+        let target = super::seams::StoredUndoTarget::Found {
+            row: to_stored(*target_ord, target_item, *target_amend, *target_amends),
+            prompt_text,
+            has_earlier_turn_message,
+            cut,
+            suffix,
+        };
+        Ok(super::seams::StoredUndoRead { history_rev: rev, base_cut: None, observed_tail_ordinal, lineage, target })
+    }
+
     fn history_row(&self, _lane: &InLane<InteractiveIo>, id: &ThreadId, iid: &str) -> Result<Option<(u64, ItemRecord)>, CoreError> {
         Ok(self.live_row(id, iid))
     }
@@ -1260,6 +1370,7 @@ impl ThreadStore for CallCounted {
         fn decode(&self, lane: &InLane<CpuInteractive>, id: &ThreadId, head: HeadRead, window: WindowRead) -> Result<OpenedLog, CoreError>;
         fn user_rows(&self, lane: &InLane<InteractiveIo>, id: &ThreadId) -> Result<Vec<ItemRecord>, CoreError>;
         fn history_rows(&self, lane: &InLane<InteractiveIo>, id: &ThreadId) -> Result<(u64, Vec<ItemRecord>), CoreError>;
+        fn undo_history(&self, lane: &InLane<InteractiveIo>, id: &ThreadId, shown: &str) -> Result<super::seams::StoredUndoRead, CoreError>;
         fn thread_op(&self, lane: &InLane<InteractiveIo>, id: &ThreadId, op: &str) -> Result<Option<super::seams::StoredOp>, CoreError>;
         fn submission(&self, lane: &InLane<InteractiveIo>, id: &ThreadId, submission: &str) -> Result<Option<Value>, CoreError>;
         fn fenced_ops(&self, lane: &InLane<InteractiveIo>, id: &ThreadId) -> Result<Vec<String>, CoreError>;
@@ -1283,6 +1394,10 @@ impl ThreadStore for CallCounted {
         lock(&self.calls).push("committed_op");
         self.gate("committed_op");
         self.inner.committed_op(lane, id, op)
+    }
+
+    fn any_user_message(&self, lane: &InLane<InteractiveIo>, id: &ThreadId, predicate: &mut dyn FnMut(&Value) -> bool) -> Result<bool, CoreError> {
+        self.inner.any_user_message(lane, id, predicate)
     }
 
     fn history_page(
@@ -1311,6 +1426,7 @@ impl ThreadStore for CallCounted {
             reaches_end: true,
             named: 1,
             boundaries: Vec::new(),
+            watermark: None,
         }))
     }
 

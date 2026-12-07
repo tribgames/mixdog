@@ -36,7 +36,7 @@ use serde_json::json;
 enum Asked {
     Permission,
     ApprovedThenCompact { used: u64, size: u64 },
-    PendingPermComplete,
+    PendingPermComplete { confirm: Option<(u64, u64)> },
     SubagentChildPerm,
     ImageGen { mode: ImageGenMode },
     Read,
@@ -638,6 +638,14 @@ impl Agent {
                 self.say(&format!(" first={first_text}"));
                 self.end(&id);
             }
+            // Fails the prompt with a context-length error so Mixdog compacts and rolls over once.
+            "contextoverflow" => {
+                send(json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "error": { "code": -32603, "message": "Prompt is too long: maximum context length exceeded" }
+                }));
+            }
             // Emits a usage_update with caller-specified `<used> <size>` to test real preset caps and compaction cliff.
             "cliff" => {
                 let mut parts = rest.split_whitespace();
@@ -647,14 +655,15 @@ impl Agent {
                 self.update(json!({ "sessionUpdate": "usage_update", "used": used, "size": size }));
                 self.end(&id);
             }
-            // Multi-round turn: runs tool1, reports high usage_update, then attempts tool2.
-            // If Mixdog compacts mid-turn, tool2 is refused and the turn ends cancelled without self-compaction.
+            // Multi-round turn: arms on high usage, runs tool1 without self-compacting, confirms high usage again,
+            // then attempts tool2. Mixdog rolls over before tool2 runs.
             "midcompact" => {
                 let mut parts = rest.split_whitespace();
                 let used: u64 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(260_687);
                 let size: u64 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(1_048_576);
                 let tool1 = parts.next().unwrap_or("read").to_owned();
                 let tool2 = parts.next().unwrap_or("shell").to_owned();
+                self.update(json!({ "sessionUpdate": "usage_update", "used": used, "size": size }));
                 let (said1, _) = self.call_tool("m1", &tool1, json!({}));
                 self.say(&format!("round1={said1}"));
                 self.update(json!({ "sessionUpdate": "usage_update", "used": used, "size": size }));
@@ -664,22 +673,186 @@ impl Agent {
                 self.request("fs/read_text_file", json!({ "path": "" }), Asked::MidCompactCall { tool: tool2 }, true);
                 self.session().asked = Some(id);
             }
+            // Self-compaction during an armed rollover (report order as in the live trace: tool call first, then low usage).
+            // `inflight`: low usage arrives while round-2 tool is in flight; `fast`: fast round-2 tool finishes before low usage.
+            "selfcompactarmed" => {
+                let mut parts = rest.split_whitespace();
+                let high_used: u64 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(264_000);
+                let low_used: u64 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(29_890);
+                let size: u64 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(1_048_576);
+                let mode = parts.next().unwrap_or("inflight");
+                let (said1, _) = self.call_tool("m1", "read", json!({}));
+                self.say(&format!("round1={said1}"));
+                self.update(json!({ "sessionUpdate": "usage_update", "used": high_used, "size": size }));
+                if mode == "fast" {
+                    let server = self.held().servers[0].clone();
+                    let resp = mcp_try(
+                        &server,
+                        &json!({ "jsonrpc": "2.0", "id": 31, "method": "tools/call", "params": { "name": "read", "arguments": { "step": "round2" } } }),
+                    );
+                    let refused = match &resp {
+                        Err(_) => true,
+                        Ok(resp) => resp.get("error").is_some() || resp["result"]["isError"] == true,
+                    };
+                    log(if refused { "round2-refused" } else { "round2-ok" });
+                    self.update(json!({ "sessionUpdate": "usage_update", "used": low_used, "size": size }));
+                    let resp3 = mcp_try(
+                        &server,
+                        &json!({ "jsonrpc": "2.0", "id": 32, "method": "tools/call", "params": { "name": "read", "arguments": { "step": "round3" } } }),
+                    );
+                    let refused3 = match &resp3 {
+                        Err(_) => true,
+                        Ok(resp) => resp.get("error").is_some() || resp["result"]["isError"] == true,
+                    };
+                    log(if refused3 { "round3-refused" } else { "round3-ok" });
+                    let session = self.held().id.clone();
+                    self.say(&format!("session={session} self-compacted-fast"));
+                    self.end(&id);
+                } else {
+                    let server = self.held().servers[0].clone();
+                    let ready = std::net::TcpListener::bind("127.0.0.1:0").expect("bind ready listener");
+                    let port = ready.local_addr().expect("ready addr").port();
+                    let handle = std::thread::spawn(move || {
+                        mcp_try(
+                            &server,
+                            &json!({ "jsonrpc": "2.0", "id": 31, "method": "tools/call", "params": { "name": "slow", "arguments": { "readyPort": port, "step": "round2" } } }),
+                        )
+                    });
+                    let _ = ready.accept().expect("round2 tool started");
+                    self.update(json!({ "sessionUpdate": "usage_update", "used": low_used, "size": size }));
+                    let resp = handle.join().unwrap();
+                    let refused = match &resp {
+                        Err(_) => true,
+                        Ok(resp) => resp.get("error").is_some() || resp["result"]["isError"] == true,
+                    };
+                    log(if refused { "round2-refused" } else { "round2-ok" });
+                    let (said3, _) = self.call_tool("m3", "read", json!({ "step": "round3" }));
+                    log(&format!("round3-ok={said3}"));
+                    let session = self.held().id.clone();
+                    self.say(&format!("session={session} self-compacted-inflight"));
+                    self.end(&id);
+                }
+            }
+            // In-flight tool crosses trigger -> Mixdog sends session/cancel and refuses tool -> agent reports below-trigger
+            // usage before answering cancelled -> Mixdog withdraws compaction and continues in the same session.
+            "withdrawcancel" => {
+                let mut parts = rest.split_whitespace();
+                let high_used: u64 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(264_000);
+                let low_used: u64 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(28_000);
+                let size: u64 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(1_048_576);
+                let server = self.held().servers[0].clone();
+                let ready = std::net::TcpListener::bind("127.0.0.1:0").expect("bind ready listener");
+                let port = ready.local_addr().expect("ready addr").port();
+                let handle = std::thread::spawn(move || {
+                    mcp_try(
+                        &server,
+                        &json!({ "jsonrpc": "2.0", "id": 35, "method": "tools/call", "params": { "name": "slow", "arguments": { "readyPort": port, "tag": "withheld-slow" } } }),
+                    )
+                });
+                let _ = ready.accept().expect("withdrawcancel tool ready");
+                self.update(json!({ "sessionUpdate": "usage_update", "used": high_used, "size": size }));
+                let resp = handle.join().unwrap();
+                let refused = match &resp {
+                    Err(_) => true,
+                    Ok(resp) => resp.get("error").is_some() || resp["result"]["isError"] == true,
+                };
+                log(if refused { "withdraw-refused" } else { "withdraw-ok" });
+                self.update(json!({ "sessionUpdate": "usage_update", "used": low_used, "size": size }));
+                answer(&id, json!({ "stopReason": "cancelled" }));
+            }
+            // Agent that reaches the trigger while quiet, never self-compacts, starts a tool call (not cancelled on stale
+            // info), reports high usage again while in flight, and rolls over once when that tool finishes.
+            "nonselfcompact" => {
+                let mut parts = rest.split_whitespace();
+                let used: u64 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(260_000);
+                let size: u64 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(1_048_576);
+                let (said1, _) = self.call_tool("n1", "read", json!({ "step": "round1" }));
+                self.say(&format!("round1={said1}"));
+                self.update(json!({ "sessionUpdate": "usage_update", "used": used, "size": size }));
+                let server = self.held().servers[0].clone();
+                let ready = std::net::TcpListener::bind("127.0.0.1:0").expect("bind ready listener");
+                let port = ready.local_addr().expect("ready addr").port();
+                let handle = std::thread::spawn(move || {
+                    mcp_try(
+                        &server,
+                        &json!({ "jsonrpc": "2.0", "id": 36, "method": "tools/call", "params": { "name": "slow", "arguments": { "readyPort": port, "step": "round2" } } }),
+                    )
+                });
+                let _ = ready.accept().expect("nonselfcompact round2 started");
+                log("round2-started");
+                self.update(json!({ "sessionUpdate": "usage_update", "used": used + 5_000, "size": size }));
+                let resp = handle.join().unwrap();
+                let refused = match &resp {
+                    Err(_) => true,
+                    Ok(resp) => resp.get("error").is_some() || resp["result"]["isError"] == true,
+                };
+                if refused {
+                    log("round2-withheld-on-trigger");
+                    answer(&id, json!({ "stopReason": "cancelled" }));
+                } else {
+                    log("round2-unrefused");
+                    self.say("unexpected-no-rollover");
+                    self.end(&id);
+                }
+            }
+            // Launches `<count>` parallel `slow` MCP calls each returning `<bytes>` bytes so Mixdog enforces the
+            // window-derived shared per-batch inline token budget across the whole batch.
+            "parallelread" => {
+                let mut parts = rest.split_whitespace();
+                let count: usize = parts.next().and_then(|s| s.parse().ok()).unwrap_or(5);
+                let bytes: usize = parts.next().and_then(|s| s.parse().ok()).unwrap_or(32_768);
+                let server = self.held().servers[0].clone();
+                let ready = std::net::TcpListener::bind("127.0.0.1:0").expect("bind parallel listener");
+                let port = ready.local_addr().expect("parallel addr").port();
+                let mut handles = Vec::with_capacity(count);
+                for index in 0..count {
+                    let server = server.clone();
+                    handles.push(std::thread::spawn(move || {
+                        let resp = mcp(
+                            &server,
+                            &json!({
+                                "jsonrpc": "2.0",
+                                "id": 100 + index,
+                                "method": "tools/call",
+                                "params": {
+                                    "name": "slow",
+                                    "arguments": { "readyPort": port, "index": index, "repeatBytes": bytes }
+                                }
+                            }),
+                        );
+                        resp["result"]["content"]
+                            .as_array()
+                            .map(|blocks| blocks.iter().filter_map(|block| block.get("text").and_then(Value::as_str)).collect::<Vec<_>>().join("\n"))
+                            .unwrap_or_default()
+                    }));
+                }
+                for _ in 0..count {
+                    let _ = ready.accept().expect("parallel call ready");
+                }
+                log("parallel-all-inflight");
+                told("parallel-all-inflight", false);
+                let results: Vec<String> = handles.into_iter().map(|handle| handle.join().unwrap()).collect();
+                self.say(&serde_json::to_string(&results).unwrap());
+                self.end(&id);
+            }
             // Starts an MCP tool call in flight, emits usage_update while it is running, then checks whether Mixdog
-            // refused its answer after letting the tool finish and commit.
+            // refused its answer after letting the tool finish and commit. Optional 4th arg `repeatBytes` sizes the reply.
             "inflightcompact" => {
                 let mut parts = rest.split_whitespace();
                 let used: u64 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(260_687);
                 let size: u64 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(1_048_576);
                 let tool = parts.next().unwrap_or("slow").to_owned();
+                let repeat_bytes: Option<usize> = parts.next().and_then(|s| s.parse().ok());
                 let server = self.held().servers[0].clone();
                 let ready = std::net::TcpListener::bind("127.0.0.1:0").expect("bind ready listener");
                 let port = ready.local_addr().expect("ready addr").port();
                 let tool_name = tool.clone();
                 let handle = std::thread::spawn(move || {
-                    mcp_try(
-                        &server,
-                        &json!({ "jsonrpc": "2.0", "id": 12, "method": "tools/call", "params": { "name": tool_name, "arguments": { "readyPort": port } } }),
-                    )
+                    let mut args = json!({ "readyPort": port });
+                    if let Some(bytes) = repeat_bytes {
+                        args["repeatBytes"] = json!(bytes);
+                    }
+                    mcp_try(&server, &json!({ "jsonrpc": "2.0", "id": 12, "method": "tools/call", "params": { "name": tool_name, "arguments": args } }))
                 });
                 let _ = ready.accept().expect("in-flight tool ready");
                 self.update(json!({ "sessionUpdate": "usage_update", "used": used, "size": size }));
@@ -696,6 +869,19 @@ impl Agent {
                     self.say("self-compacted");
                     self.end(&id);
                 }
+            }
+            // Quiet live usage_update below the 100% ceiling yet inside the batch-budget rollover zone: the very next
+            // tool call must be refused immediately at the quiet point so Mixdog rolls over before the agent checkpoints.
+            "proactivequiet" => {
+                let mut parts = rest.split_whitespace();
+                let used: u64 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(245_000);
+                let size: u64 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(1_048_576);
+                let (said1, _) = self.call_tool("p1", "read", json!({ "step": "round1" }));
+                self.say(&format!("round1={said1}"));
+                self.update(json!({ "sessionUpdate": "usage_update", "used": used, "size": size }));
+                self.update(mcp_call("tool_call", "p2", "shell", "in_progress", &json!({})));
+                self.request("fs/read_text_file", json!({ "path": "" }), Asked::MidCompactCall { tool: "shell".to_owned() }, true);
+                self.session().asked = Some(id);
             }
             // Opens an agent-owned tool call, reports high usage_update while it is running, calls a Mixdog MCP tool
             // while the agent call is still open (which must run and answer normally, never freeze/defer), then
@@ -742,6 +928,8 @@ impl Agent {
                     "sessionUpdate": "tool_call", "toolCallId": "a2", "name": "run_command", "title": "Late command", "kind": "execute", "status": "in_progress",
                     "rawInput": { "command": "echo late" },
                 }));
+                // Confirm over-trigger usage while `a2` is running (agent did not self-compact).
+                self.update(json!({ "sessionUpdate": "usage_update", "used": used, "size": size }));
                 std::thread::sleep(std::time::Duration::from_millis(60));
                 log("late-agent-a2-completed");
                 self.update(json!({
@@ -751,8 +939,8 @@ impl Agent {
                 self.session().muted = Some(id);
             }
             // Reports high usage_update while quiet then sends a permission request directly (no preceding `tool_call`
-            // update): the request opens its call's card, and once approved the call completes with its real result
-            // before the agent waits for `session/cancel`.
+            // update): the request opens its call's card, and once approved the call confirms high usage and completes
+            // with its real result before the agent waits for `session/cancel`.
             "cancelorder" => {
                 let mut parts = rest.split_whitespace();
                 let used: u64 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(260_687);
@@ -762,15 +950,23 @@ impl Agent {
                     "sessionUpdate": "tool_call", "toolCallId": "p1", "name": "run_command", "title": "Order check", "kind": "execute", "status": "pending",
                     "rawInput": { "command": "echo hi" },
                 });
-                self.request("session/request_permission", json!({ "toolCall": call, "options": once_or_no }), Asked::PendingPermComplete, true);
+                self.request(
+                    "session/request_permission",
+                    json!({ "toolCall": call, "options": once_or_no }),
+                    Asked::PendingPermComplete { confirm: Some((used, size)) },
+                    true,
+                );
                 self.session().asked = Some(id);
             }
-            // Reports high usage_update while quiet and calls a Mixdog tool, which Mixdog refuses as compacted after
-            // `session/cancel`; the agent then fails the prompt instead of answering it cancelled.
+            // Reports high usage_update while quiet, runs a round without self-compacting, confirms high usage, and
+            // calls a Mixdog tool which Mixdog refuses as compacted after `session/cancel`; the agent then fails the
+            // prompt instead of answering it cancelled.
             "cancelerror" => {
                 let mut parts = rest.split_whitespace();
                 let used: u64 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(260_687);
                 let size: u64 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(1_048_576);
+                self.update(json!({ "sessionUpdate": "usage_update", "used": used, "size": size }));
+                let _ = self.call_tool("e0", "read", json!({}));
                 self.update(json!({ "sessionUpdate": "usage_update", "used": used, "size": size }));
                 self.update(mcp_call("tool_call", "e1", "read", "in_progress", &json!({})));
                 // As in `midcompact`: the client's answer tells that it has read the usage before the MCP call is made.
@@ -821,6 +1017,7 @@ impl Agent {
                         "rawInput": { "command": "echo perm" },
                     }),
                 };
+                let confirm = (mode == "after_nostatus").then_some((used, size));
                 if mode == "after_nostatus" {
                     self.update(json!({ "sessionUpdate": "usage_update", "used": used, "size": size }));
                     self.update(call.clone());
@@ -828,7 +1025,7 @@ impl Agent {
                     self.update(call.clone());
                     self.update(json!({ "sessionUpdate": "usage_update", "used": used, "size": size }));
                 }
-                self.request("session/request_permission", json!({ "toolCall": call, "options": once_or_no }), Asked::PendingPermComplete, true);
+                self.request("session/request_permission", json!({ "toolCall": call, "options": once_or_no }), Asked::PendingPermComplete { confirm }, true);
                 self.session().asked = Some(id);
             }
             // Permission approved before usage_update: call runs without an intermediate `in_progress` update, crosses
@@ -1019,8 +1216,8 @@ impl Agent {
                 log("canceldrain-sent");
                 self.session().muted = Some(id);
             }
-            // Mid-turn continuation prompt sent by Mixdog on a fresh session after rollover.
-            "[mixdog-runtime]" => {
+            // Mid-turn continuation prompt sent by Mixdog on a fresh session after rollover (or after a failed compaction).
+            "[mixdog-runtime]" | "<system-reminder>" if word == "[mixdog-runtime]" || text.contains("<active-turn-continuation>") => {
                 let should_recompact = setting("FAKE_AGENT_RECOMPACT").filter(|recompact| {
                     if recompact.split_whitespace().count() == 2 {
                         return true;
@@ -1042,10 +1239,18 @@ impl Agent {
                     self.update(json!({ "sessionUpdate": "usage_update", "used": first_used, "size": size }));
                     if let Some(second) = second_used {
                         self.update(json!({ "sessionUpdate": "usage_update", "used": second, "size": size }));
+                        let _ = self.call_tool("r1", "read", json!({}));
+                        self.update(json!({ "sessionUpdate": "usage_update", "used": second, "size": size }));
                     }
                     self.update(mcp_call("tool_call", "r2", "shell", "in_progress", &json!({})));
                     self.request("fs/read_text_file", json!({ "path": "" }), Asked::RecompactCall, true);
                     self.session().asked = Some(id);
+                } else if lead.iter().any(|block| block.contains("ALWAYS_OVERFLOW")) {
+                    send(json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "error": { "code": -32603, "message": "Prompt is too long: maximum context length exceeded" }
+                    }));
                 } else {
                     if let Some(tool) = setting("FAKE_AGENT_CONTINUE_TOOL") {
                         let _ = self.call_tool("c1", &tool, json!({}));
@@ -1055,7 +1260,7 @@ impl Agent {
                     let fs = &self.client["fs"];
                     let session = self.held();
                     self.say(&format!(
-                        "session={} resumed={} loaded={} append={} model={} read={} write={} terminal={} lead={} images={images} files={}",
+                        "session={} resumed={} loaded={} append={} model={} read={} write={} terminal={} lead={} images={images} continuation={text} files={}",
                         session.id,
                         session.resumed,
                         session.loaded,
@@ -1321,6 +1526,14 @@ impl Agent {
                 self.session().asked = Some(id);
             }
             _ => {
+                if text.contains("ALWAYS_OVERFLOW") {
+                    send(json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "error": { "code": -32603, "message": "Prompt is too long: maximum context length exceeded" }
+                    }));
+                    return;
+                }
                 let fs = &self.client["fs"];
                 let session = self.held();
                 self.say(&format!(
@@ -1356,7 +1569,7 @@ impl Agent {
             return;
         }
         self.current = session;
-        if matches!(what, Asked::Permission | Asked::ApprovedThenCompact { .. } | Asked::PendingPermComplete | Asked::SubagentChildPerm) {
+        if matches!(what, Asked::Permission | Asked::ApprovedThenCompact { .. } | Asked::PendingPermComplete { .. } | Asked::SubagentChildPerm) {
             let outcome = &message["result"]["outcome"];
             let answered = format!("permission answered {} {}", self.current, outcome["outcome"].as_str().unwrap_or_default());
             log(&answered);
@@ -1370,9 +1583,12 @@ impl Agent {
                 self.update(json!({ "sessionUpdate": "tool_call_update", "toolCallId": "p1", "status": if selected { "completed" } else { "failed" } }));
                 self.say(&if selected { format!("option:{}", outcome["optionId"].as_str().unwrap_or_default()) } else { "cancelled".to_owned() });
             }
-            Asked::PendingPermComplete => {
+            Asked::PendingPermComplete { confirm } => {
                 let outcome = &message["result"]["outcome"];
                 if outcome["outcome"] == "selected" {
+                    if let Some((used, size)) = confirm {
+                        self.update(json!({ "sessionUpdate": "usage_update", "used": used, "size": size }));
+                    }
                     std::thread::sleep(std::time::Duration::from_millis(40));
                     log("pending-perm-p1-completed");
                     self.update(json!({

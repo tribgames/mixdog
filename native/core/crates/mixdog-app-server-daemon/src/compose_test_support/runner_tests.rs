@@ -240,8 +240,8 @@ fn the_clusters_step_shares_one_budget_and_names_the_step() {
     assert!(kept && !report.removed, "{shown}");
 }
 
-/// The run has one end, fixed when it starts: a step whose share reaches past it gets only what remains. The run starts with all but 20 s of its
-/// budget counted as spent; the clusters step's share is 600 s and its status hangs, yet the run returns by its end.
+/// The run has one end, fixed when it starts: a step whose share reaches past it gets only what remains. The run starts with all but its kill
+/// grace and 5 s of its budget counted as spent; the clusters step's share is 600 s and its status hangs, yet the run returns by its end.
 #[test]
 fn a_step_gets_no_more_than_what_remains_of_the_run() {
     const NAME: &str = "a_step_gets_no_more_than_what_remains_of_the_run";
@@ -252,7 +252,7 @@ fn a_step_gets_no_more_than_what_remains_of_the_run() {
     }
     let fake = tempfile::tempdir().unwrap();
     let budget = Budget { clusters: 600, ..AMPLE };
-    let remains = Duration::from_secs(20);
+    let remains = KILL_GRACE + Duration::from_secs(5);
     let lost = Duration::from_secs(budget.total()) - remains;
     let started = Instant::now();
     let report = run_within(

@@ -50,9 +50,17 @@ impl SessionIncarnation {
     /// accepted and shown to no one, as Node's posting to a disposed runtime's state is. The error is the cause that dropped
     /// the toast from a live runtime: its record was not stored, or the actor stopped without ending the runtime.
     pub async fn push_toast(&self, text: &str, tone: &str) -> Result<(), String> {
+        self.push_toast_with(text, tone, None).await
+    }
+
+    pub async fn push_coded_toast(&self, text: &str, tone: &str, notice: mixdog_agent::env::NoticePayload) -> Result<(), String> {
+        self.push_toast_with(text, tone, Some(notice)).await
+    }
+
+    async fn push_toast_with(&self, text: &str, tone: &str, notice: Option<mixdog_agent::env::NoticePayload>) -> Result<(), String> {
         let Some(inbox) = self.inbox.upgrade() else { return self.ended("the session stopped before the notice was posted") };
         let (tx, rx) = tokio::sync::oneshot::channel();
-        if inbox.send(super::actor::Inbox::PushToast { text: text.to_owned(), tone: tone.to_owned(), tx }).await.is_err() {
+        if inbox.send(super::actor::Inbox::PushToast { text: text.to_owned(), tone: tone.to_owned(), notice, tx }).await.is_err() {
             return self.ended("the session stopped before the notice was posted");
         }
         match rx.await {
@@ -73,6 +81,10 @@ impl SessionIncarnation {
 impl mixdog_mcp::mcp_service::Incarnation for SessionIncarnation {
     async fn toast(&self, text: &str, tone: &str) -> Result<(), String> {
         self.push_toast(text, tone).await
+    }
+
+    async fn coded_toast(&self, text: &str, tone: &str, notice: mixdog_agent::env::NoticePayload) -> Result<(), String> {
+        self.push_coded_toast(text, tone, notice).await
     }
 
     fn disposed(&self) -> bool {
@@ -234,11 +246,13 @@ pub trait ManualCompaction: Send + Sync {
     /// `null` (no session, or nothing to report); a `skipped` result is returned as is.
     ///
     /// `cancel` is the session's abort signal (`getSessionAbortSignal`): the pass ends with its text when it fires.
+    /// `summarize`: a user's own compaction, which summarizes the conversation whatever its size.
     async fn compact(
         &self,
         thread: &ThreadId,
         trigger: &str,
         require_reduction: bool,
+        summarize: bool,
         cancel: &mixdog_agent::cancel::Cancel,
     ) -> Result<Option<Value>, CoreError>;
     /// `compactConversationForHeir` (`inheritance.mjs`): `rows`, the conversation of `source` the carry measured (its committed
@@ -275,8 +289,7 @@ pub trait ManualCompaction: Send + Sync {
     /// saved configuration, when it differs from the header's. `install`: the session is being installed
     /// (the one sync that leaves an injected configuration's sessions alone).
     fn synced_compaction(&self, header: &mixdog_store::schema::record::Header, install: bool) -> Option<Value>;
-    /// `refreshSessionProviderCacheOpts(session)` of a resumed session (`session-lifecycle.mjs:649`): the `providerCacheOpts` the
-    /// thread's Lead cache class derives from the saved `autoClear`, when that differs from the header's.
+    /// The `providerCacheOpts` the thread's route and agent class derive, when that differs from the header's.
     fn synced_cache_opts(&self, _header: &mixdog_store::schema::record::Header) -> Option<Value> {
         None
     }

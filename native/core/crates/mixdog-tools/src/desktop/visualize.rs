@@ -447,7 +447,7 @@ mod tests {
     async fn a_result_drawn_for_another_sessions_panel_carries_the_owner_as_tool_meta() {
         let call = |answer: Value| async move {
             let host = Arc::new(Owned { answer, seen: Default::default() });
-            let waits = crate::desktop::pending::tests::waits(40, 1000);
+            let waits = crate::desktop::pending::tests::waits(40);
             let out =
                 VisualizeTool::new(host.clone(), waits).call(&crate::orch::tests::ctx(), json!({"action":"open","input":{"targets":["a.md"]}})).await.unwrap();
             (out.meta, host.seen.lock().unwrap()[0].clone())
@@ -490,7 +490,7 @@ mod tests {
         }
     }
     async fn open_url(report: Option<&'static str>, wait_ms: u64) -> (String, Value) {
-        let waits = crate::desktop::pending::tests::waits(wait_ms, 1000);
+        let waits = crate::desktop::pending::tests::waits(wait_ms);
         let pane = Arc::new(Pane { waits: waits.clone(), report, seen: Default::default() });
         let tool = VisualizeTool::new(pane.clone(), waits);
         let target = json!(URL);
@@ -548,7 +548,7 @@ mod tests {
             }),
             seen: Default::default(),
         });
-        let waits = crate::desktop::pending::tests::waits(40, 1000);
+        let waits = crate::desktop::pending::tests::waits(40);
         let dir = tempfile::tempdir().unwrap();
         let tool = VisualizeTool::new(host.clone(), waits).with_data_dir(dir.path());
         let ctx = crate::orch::tests::ctx();
@@ -563,20 +563,20 @@ mod tests {
             answer: json!({"text": "Captured tab v1.", "image": {"mimeType": "image/svg+xml", "data": STANDARD.encode(b"<svg/>")}}),
             seen: Default::default(),
         });
-        let bad_tool = VisualizeTool::new(bad_host, crate::desktop::pending::tests::waits(40, 1000));
+        let bad_tool = VisualizeTool::new(bad_host, crate::desktop::pending::tests::waits(40));
         assert!(bad_tool.call(&ctx, json!({"action": "capture", "input": {"tab": "v1"}})).await.is_err());
 
         let huge_b64 = "A".repeat(((MAX_INLINE_IMAGE_BYTES / 3) + 4) * 4);
         let huge_host =
             Arc::new(Owned { answer: json!({"text": "Captured tab v1.", "image": {"mimeType": "image/png", "data": huge_b64}}), seen: Default::default() });
-        let huge_tool = VisualizeTool::new(huge_host, crate::desktop::pending::tests::waits(40, 1000));
+        let huge_tool = VisualizeTool::new(huge_host, crate::desktop::pending::tests::waits(40));
         assert!(huge_tool.call(&ctx, json!({"action": "capture", "input": {"tab": "v1"}})).await.is_err());
     }
 
     #[test]
     fn visualize_schema_exposes_capture_and_act_viewport_without_duplicate_skill_prose() {
         let host = Arc::new(Owned { answer: json!({}), seen: Default::default() });
-        let tool = VisualizeTool::new(host, crate::desktop::pending::tests::waits(40, 1000));
+        let tool = VisualizeTool::new(host, crate::desktop::pending::tests::waits(40));
         let spec = tool.spec();
         let props = &spec.input_schema["properties"]["input"]["properties"];
         assert!(props.get("capture").is_some(), "schema exposes act input.capture");

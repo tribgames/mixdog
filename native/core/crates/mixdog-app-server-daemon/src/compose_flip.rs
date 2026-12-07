@@ -102,12 +102,12 @@ impl mixdog_core_session::session::BuiltinSkills for CatalogBuiltinSkills {
     }
 }
 
-/// The connection table as the terminal reveal's audience on the app feed.
+/// The connection table as the terminal run notice's audience on the app feed.
 struct OutgoingAudience(Arc<mixdog_app_server::Outgoing>);
 
 impl mixdog_core_session::session::terminal_host::AppFeedAudience for OutgoingAudience {
     fn audience(&self) -> Vec<mixdog_core_session::session::terminal_host::Audience> {
-        self.0.app_feed_audience().into_iter().map(|(id, relay, window)| mixdog_core_session::session::terminal_host::Audience { id, relay, window }).collect()
+        self.0.app_feed_audience().into_iter().map(|(id, relay, _window)| mixdog_core_session::session::terminal_host::Audience { id, relay }).collect()
     }
 }
 
@@ -427,8 +427,13 @@ mod tests {
         let registry = Arc::new(mixdog_ai::registry::providers::ProviderRegistry::new(builder));
         let readiness = mixdog_ai::catalog::ProviderReadiness::new(registry.clone(), catalog.clone());
         readiness.set_providers(loaded.providers());
-        let facts: Arc<dyn mixdog_core_ports::ports::route_facts::RouteFacts> =
-            Arc::new(mixdog_core_ports::ports::route_facts::CatalogFacts { catalog: catalog.clone(), readiness, registry, config: config.clone() });
+        let facts: Arc<dyn mixdog_core_ports::ports::route_facts::RouteFacts> = Arc::new(mixdog_core_ports::ports::route_facts::CatalogFacts {
+            catalog: catalog.clone(),
+            readiness,
+            registry,
+            config: config.clone(),
+            unsupported: Arc::default(),
+        });
         let summaries = SummaryServices::new(SummaryDeps {
             facts,
             catalog,
@@ -452,7 +457,8 @@ mod tests {
         let routes = SummaryRoutes::new(summaries.host(&mixdog_core_api::ids::ThreadId::from("sess_acp".to_owned()), &header));
         let route = routes.resolve(RouteStep::Maintainer).await.expect("maintainer route initializes from loaded providers").expect("maintainer configured");
         assert_eq!((route.provider_name.as_str(), route.model.as_str()), ("opencode-go-oauth", "deepseek-v4.1-flash"));
-        let call = SummaryCall { model: route.model.clone(), max_output_tokens: None, fast: false, shape: CallShape::compaction() };
+        let call =
+            SummaryCall { model: route.model.clone(), max_output_tokens: None, max_output_tokens_at_most: None, fast: false, shape: CallShape::compaction() };
         let reply = route.sender.send("sys", "user", &call).await.expect("summary request succeeds");
         assert_eq!(reply.text, "compact summary ok");
     }
@@ -719,8 +725,13 @@ mod tests {
         let registry = Arc::new(mixdog_ai::registry::providers::ProviderRegistry::new(builder).with_remote(Arc::new(RemotePc)));
         let readiness = mixdog_ai::catalog::ProviderReadiness::new(registry.clone(), catalog.clone());
         readiness.set_providers(loaded.providers());
-        let facts: Arc<dyn mixdog_core_ports::ports::route_facts::RouteFacts> =
-            Arc::new(mixdog_core_ports::ports::route_facts::CatalogFacts { catalog: catalog.clone(), readiness, registry, config: config.clone() });
+        let facts: Arc<dyn mixdog_core_ports::ports::route_facts::RouteFacts> = Arc::new(mixdog_core_ports::ports::route_facts::CatalogFacts {
+            catalog: catalog.clone(),
+            readiness,
+            registry,
+            config: config.clone(),
+            unsupported: Arc::default(),
+        });
         let summaries = SummaryServices::new(SummaryDeps {
             facts,
             catalog,
@@ -744,7 +755,8 @@ mod tests {
         let routes = SummaryRoutes::new(summaries.host(&mixdog_core_api::ids::ThreadId::from("sess_remote".to_owned()), &header));
         let route = routes.resolve(RouteStep::Maintainer).await.expect("client-mode maintainer initializes remote registry").expect("maintainer route kept");
         assert_eq!((route.provider_name.as_str(), route.model.as_str()), ("openai", "gpt-5"));
-        let call = SummaryCall { model: route.model.clone(), max_output_tokens: None, fast: false, shape: CallShape::compaction() };
+        let call =
+            SummaryCall { model: route.model.clone(), max_output_tokens: None, max_output_tokens_at_most: None, fast: false, shape: CallShape::compaction() };
         let reply = route.sender.send("sys", "user", &call).await.expect("client-mode summary succeeds");
         assert_eq!(reply.text, "compact summary ok");
     }
@@ -2116,6 +2128,7 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
         definitions: b.data_dir.join("acp-agents"),
         // The host's own where the core is a run's (`mixdog exec`): the build the app installed and the sign-in it holds.
         data_dir: b.acp_data_dir.clone().unwrap_or_else(|| crate::acp_tools::acp_data_dir(&b.data_dir)),
+        temp_dir: b.runtime_root.join("acp-tmp"),
         env: b.env.clone(),
         registry: match crate::acp_tools::RegistryDownloads::new(b.tokens.durability_io) {
             Ok(downloads) => Some(Arc::new(downloads)),
@@ -2145,6 +2158,10 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
     // The turn path's own request source, for the tools an agent is handed (bound to the agents once the dispatcher is).
     let acp_next = side_wiring.next();
     // A reply an agent begins with no prompt open gets a turn of its own, queued as a notification of the thread.
+    acp_agents.bind_provider_effort({
+        let config = config.clone();
+        Arc::new(move |provider| mixdog_ai::effort::configured_provider_effort(&config.agent(), provider))
+    });
     acp_agents.bind_wake({
         let late = late.clone();
         Arc::new(move |thread: &mixdog_core_api::ids::ThreadId| {
@@ -2156,11 +2173,13 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
             }));
         })
     });
+    let unsupported = process.unsupported.clone(); // the SAME Arc<UnsupportedEfforts> as the route wirer and the effort judge
     let facts = Arc::new(mixdog_core_domains::domains::ai_admin::chain::CatalogFacts {
         catalog: b.catalog.clone(),
         readiness: readiness.clone(),
         registry: registry.clone(),
         config: config.clone(),
+        unsupported: unsupported.clone(),
     });
     // What every reader of a route asks of its provider, a route on an ACP agent answered as a provider's: no reader takes
     // a route's provider to the catalog or the registry past these.
@@ -2169,7 +2188,6 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
     let routes = compose_parts::live_routes(config.clone(), provider_facts.clone());
     // wp-ai-admin-19/-22: the Main route of thread-less reads (`MainRoute`: the live config route at every call), the model list both `model/list` and the web-search rows call, and the
     // web-search route (`webSearchRouteOrDefault` over the stored config route). `cells` is the route cell of every conversation (the one `routes`).
-    let unsupported = process.unsupported.clone(); // the SAME Arc<UnsupportedEfforts> as the route wirer and the effort judge
     let main_route = Arc::new(mixdog_core::run_host::main_route::MainRoute::new(loaded_config.clone(), {
         let facts = provider_facts.clone();
         Arc::new(move |provider: &str, config: &serde_json::Map<String, serde_json::Value>| {
@@ -2636,6 +2654,7 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
                 mixdog_core::run_host::compose_parts::LateThreads(late.clone()),
             ))),
             voice_prompt: Some(Arc::new(DirectoryVoicePromptSource(late.clone()))),
+            voice_notifier: Some(b.notifier.clone()),
         },
         user_activity: user_activity.clone(),
         draft_routes: Arc::new(crate::compose_domains::AcpDraftStandby::new(acp_agents.clone())),
@@ -2911,6 +2930,13 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
     // The agent job board: finished jobs are delivered through the (late-bound) session directory. FINDING: `on_change(owner)` is Node's session
     // activity signal and no Rust consumer of it exists yet (SessionDirectory has no activity-touch API), so it stays `None` until wp-session adds one.
     // The one agent-status listener over the late directory (flip-ce-6): the job board, `StoreWorkers` and `SessionDeps.agent_signals` (flip-ce-10) share it.
+    let work_provenance = mixdog_store::work_provenance::WorkProvenanceStore::open(b.data_dir.join("work-provenance.json"), b.tokens.durability_io)
+        .await
+        .unwrap_or_else(|error| {
+            b.log.log(&format!("work provenance open failed, using in-memory store: {error}"));
+            mixdog_store::work_provenance::WorkProvenanceStore::in_memory()
+        });
+    b.exec.set_provenance(work_provenance.clone());
     let activity = mixdog_core::run_host::agent_activity::AgentActivity::new(late.clone());
     let job_board = mixdog_agent::agent_tool::board::JobBoard::new(
         clock_agent.clone(),
@@ -2918,6 +2944,7 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
         // The session-activity signal: the one `AgentActivity` listener (flip-ce-6); unbound, no thread is loaded, so nothing hears it, as in Node.
         Some(activity.name_listener()),
     );
+    job_board.set_provenance(work_provenance.clone());
     // `completeBackgroundTask`: a job's error is stored as `presentErrorText(error, { surface: 'agent' })` (a cut provider stream reads as a lost
     // connection, not `terminated`).
     job_board.set_error_text(Arc::new(mixdog_agent::agent_tool::error_text::PresentedErrorText));
@@ -3072,12 +3099,8 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
     let late_reactions = Arc::new(crate::late_session::LateReactions::default());
     let late_agent_port = Arc::new(mixdog_core::run_host::late_agent_port::LateAgentPort::default());
     // The process, terminal and pending-wait services the pool's `terminals`/`pending` are built over (compose-seams.md 'process, terminal, system'): ONE `PendingWaits` (also registered as a domain service
-    // for `ui/newTab/created` and `ui/terminalRun/claimed`; `cancel_all` at shutdown), ONE `TerminalService` whose tabs the `terminal` tool shares with the desktop's.
-    let pending_waits = mixdog_tools::desktop::pending::PendingWaits::new(
-        mixdog_rt::ticker().clone(),
-        mixdog_tools::desktop::pending::NEW_TAB_WAIT,
-        mixdog_tools::desktop::pending::TERMINAL_CLAIM_WAIT,
-    );
+    // for `ui/newTab/created`; `cancel_all` at shutdown), ONE `TerminalService` whose tabs the `terminal` tool shares with the desktop's.
+    let pending_waits = mixdog_tools::desktop::pending::PendingWaits::new(mixdog_rt::ticker().clone(), mixdog_tools::desktop::pending::NEW_TAB_WAIT);
     let process_feeds = mixdog_spawn::service::ProcessFeeds::new(b.local_processes.clone(), b.scoped_feeds.clone());
     let terminal = mixdog_spawn::service::TerminalService::new(
         b.local_processes.clone(),
@@ -3110,19 +3133,22 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
             mirror: engine_lane.mirror().clone(),
             hold: engine_lane.hold().clone(),
             approvals: mixdog_tools::desktop::browser_bridge_run::BridgeApprovals::new(
-                mixdog_tools::desktop::browser_approval::BrowserApprovals::new(
-                    grants.clone(),
-                    Arc::new(crate::compose_browser_engine::BrowserApprovalContext {
-                        late: late.clone(),
-                        allow_all: Arc::new(mixdog_core::run_host::mcp_seams::ConfigAllowAll(config.clone())),
-                        session_grants: session_grants.clone(),
-                        card_holds: card_holds.clone(),
-                        names: definition_names.clone(),
-                        catalog: engine_catalog.clone(),
-                        run_gates: run_gates.clone(),
-                        unattended: unattended.clone(),
-                    }),
-                    engine_files.clone(),
+                Arc::new(
+                    mixdog_tools::desktop::browser_approval::BrowserApprovals::new_inner(
+                        grants.clone(),
+                        Arc::new(crate::compose_browser_engine::BrowserApprovalContext {
+                            late: late.clone(),
+                            allow_all: Arc::new(mixdog_core::run_host::mcp_seams::ConfigAllowAll(config.clone())),
+                            session_grants: session_grants.clone(),
+                            card_holds: card_holds.clone(),
+                            names: definition_names.clone(),
+                            catalog: engine_catalog.clone(),
+                            run_gates: run_gates.clone(),
+                            unattended: unattended.clone(),
+                        }),
+                        engine_files.clone(),
+                    )
+                    .with_snapshot_capturer(Arc::new(mixdog_tools::desktop::browser_approval::HostApprovalSnapshotCapturer::new(engine_lane.clone()))),
                 ),
                 grants.clone(),
                 session_grants.clone(),
@@ -3289,10 +3315,12 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
         pending: pending_waits.clone(),
         terminals: Arc::new(mixdog_tools::desktop::terminal::TabsTerminalPort::new(
             terminal.tabs().clone(),
-            Arc::new(mixdog_tools::desktop::reveal::RevealingTerminalHost::new(
+            Arc::new(mixdog_tools::desktop::reveal::NotifyingTerminalHost::new(
                 Arc::new(mixdog_core_session::session::terminal_host::DirectoryCwds::new(late.clone())),
-                Arc::new(mixdog_core_session::session::terminal_host::AudienceReveal::new(Arc::new(OutgoingAudience(b.outgoing.clone())), b.notifier.clone())),
-                pending_waits.clone(),
+                Arc::new(mixdog_core_session::session::terminal_host::AudienceTerminalRun::new(
+                    Arc::new(OutgoingAudience(b.outgoing.clone())),
+                    b.notifier.clone(),
+                )),
             )),
         )),
         command_policy: Arc::new(mixdog_tools::desktop::terminal::ExecPolicyGate::node()),
@@ -3725,7 +3753,8 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
     // And the calls of its tools that went on in the background.
     let owned_shells: Arc<dyn mixdog_core_session::session::shell_jobs::OwnedShells> =
         Arc::new(mixdog_core_session::session::shell_jobs::ReleasesToolCalls { shells: owned_shells, calls: call_board.clone() });
-    let shell_strips: Arc<dyn mixdog_core_session::session::shell_jobs::ShellStrips> = b.shell_control.clone();
+    let shell_strips: Arc<dyn mixdog_core_session::session::shell_jobs::ShellStrips> =
+        Arc::new(crate::exec_events::ShellStripWithDelivery(b.shell_control.clone()));
     // The one archive retention record (`desktop.retentionState`): `PurgeOwners.retention` (wp-session-33/-40).
     let archive_retention = Arc::new(mixdog_core_session::session::thread_settings::ConfigArchiveRetention::new(
         config.clone(),
@@ -3860,6 +3889,7 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
             // `standaloneTools`, not the whole pool: the built-ins, `todo` and `call_tool` are no standalone tools (`collectStandaloneToolDefs`).
             standalone: mixdog_core::run_host::session_tools::internal_tools(&tool_pool),
             agent_tools: vec!["agent".to_owned()],
+            file_write_tools: mixdog_tools::policy::surface::file_write_tool_names(&tool_pool),
         }));
     // The connected servers' tools per folder, read by the surface host and by the route change's tool refill (ResumeTools).
     let session_mcp: Arc<dyn mixdog_core::run_host::session_tools::SessionMcp> = Arc::new(mixdog_core::run_host::session_tools::HubMcp {
@@ -3953,7 +3983,7 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
             }
         }),
     });
-    // The route change of the session's route adapter and the fallback hop: context windows from the catalog, the cache policy of `autoClear` (read live),
+    // The route change of the session's route adapter and the fallback hop: context windows from the catalog, the route's cache policy,
     // the tool surface a new route rebuilds through the surface host. `prepare_tools` is Node's `_prepareResumeTools`.
     let route_facts_ai = Arc::new(mixdog_core::run_host::route_surface::AiRouteFacts {
         catalog: b.catalog.clone(),
@@ -3961,10 +3991,6 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
             let agents = acp_agents.clone();
             Arc::new(move |provider: &str, model: &str| agents.preset_of_route(provider).and_then(|preset| agents.reported_window(preset, model)))
         },
-        auto_clear: Arc::new({
-            let config = config.clone();
-            move || config.agent().get("autoClear").cloned().unwrap_or(serde_json::Value::Null)
-        }),
         surface_host: hub_surface_host.clone(),
         clock: clock_agent.clone(),
         // wp-session-43/-46 (ResumeTools; AiRouteFacts.prepare_tools is then an Arc<dyn PrepareTools>): the same pool, MCP view and skill listing the surface host holds.
@@ -4472,6 +4498,8 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
     let notification_goals = early.goals.clone();
     let path = TurnPath::new(turn_path_parts(&process, provider_facts.clone(), early, ready, owed)).map_err(ComposeError::TurnPath)?;
     let directory = path.directory.clone();
+    folder_releases.add(directory.head_release());
+    directory.set_provenance(work_provenance.clone());
     // Every tool gate of the runtime refuses a call to a tool a setting switched off, as the settings stand at that call (a turn already running included).
     path.gate_env.bind_feature_gates(run_workflow_surface.clone());
     late.bind(&directory);
@@ -4722,6 +4750,7 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
         mixdog_core_session::session::agent_registry::flow::SessionTurns::new(directory.clone(), runtime_release)
             .with_shells(b.shell_control.clone())
             .with_admission(agent_registry.clone())
+            .with_provenance(work_provenance.clone())
             .with_mcp(mcp.glue.clone())
             .with_files(
                 b.tokens.durability_io,
@@ -4788,6 +4817,18 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
         }))
         .map_err(|_| ComposeError::AlreadyBound("owner teardown"))?;
     directory.set_row_writes(workers.clone()).map_err(|_| ComposeError::AlreadyBound("row writes"))?;
+    directory.set_undo_work(Arc::new(
+        mixdog_core_session::session::undo_work::UndoWorkController::new(
+            work_provenance.clone(),
+            directory.clone(),
+            job_board.clone(),
+            b.shell_control.clone(),
+            clock.clone(),
+        )
+        .with_session_turns(session_turns.clone())
+        .with_worker_turns(worker_turns.clone())
+        .with_registry(agent_registry.clone()),
+    ));
     directory
         .deps()
         .completion_holders
@@ -4920,6 +4961,7 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
                 }),
             ),
             b.env.clone(),
+            job_board.clone(),
         )),
     ));
     // The `agentPool` section: the rows `agent/pool/list` answers, re-listed on every agent status signal (the pool is shared with `AgentHomeService`, whose idle stamps it keeps).
@@ -5110,6 +5152,7 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
         Arc::new(crate::compose_domains::HeaderCwds(late_headers.clone())),
     );
     scm_service.watch_folders(core_watcher.clone(), &git_watch_sink); // each `git/watch` follows its work tree on the core's one watcher
+    folder_releases.add(scm_service.watch_release());
     // A completed Git install is the change signal of `toolModules.git`'s local Git: the host tick has the section read it again.
     scm_service.on_git_installed({
         let tick = b.models.tick.clone();
@@ -5177,7 +5220,7 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
         push_sink.clone(),
         domain_inputs.scopes.scopes("notify").map_err(ComposeError::ComposeDomains)?,
     )))?;
-    // process/* and terminal/* over the one manager and feeds built with the pool; `ui/newTab/created` and `ui/terminalRun/claimed` reach the one `PendingWaits`.
+    // process/* and terminal/* over the one manager and feeds built with the pool; `ui/newTab/created` reaches the one `PendingWaits`.
     builder.register(mixdog_spawn::service::ProcessService::new(b.local_processes.clone(), process_feeds.clone()))?;
     builder.register(terminal.clone())?;
     builder.register(Arc::new(pending_waits.clone()))?;
@@ -5550,6 +5593,22 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
     late_live_workspace.bind(Arc::new(workspaces.clone())).map_err(ComposeError::AlreadyBound)?;
 
     // ---- the agent tool (flip-agent-worlds chain, landed at 51e73b496): `assemble(AgentParts{..})`, after the session workspaces (`AgentParts.spawn_admission`) ----
+    let isolated_workers = Arc::new(mixdog_scm::worktree::isolated::IsolatedWorkers::new(worktrees.clone(), b.process_manager.clone()));
+    {
+        let (recovery, sessions) = (isolated_workers.clone(), agent_sessions.clone());
+        // Taken here, before an agent can spawn or integrate: no copy is created or integrated
+        // while the sweep decides which ones are orphans.
+        let held = isolated_workers.hold_creation();
+        drop(mixdog_rt::spawn("isolated-startup-recovery", mixdog_rt::TaskClass::Work, async move {
+            let _held = held;
+            let cancel = tokio_util::sync::CancellationToken::new();
+            if let Err(err) = mixdog_core_session::session::isolated_workers::recover_isolated_workers_on_startup(&recovery, sessions.as_ref(), &cancel).await {
+                tracing::warn!(error = %err, "isolated worker startup recovery failed");
+            }
+        }));
+    }
+    let isolation_port: Arc<dyn mixdog_agent::agent_tool::isolation::IsolationPort> =
+        Arc::new(mixdog_core_session::session::isolated_workers::ScmIsolationPort::new(isolated_workers).with_turn_review(turn_review.clone()));
     let default_cwd = startup_cwd.to_string_lossy().into_owned();
     let session_completions = Arc::new(mixdog_core_session::session::agent_registry::flow::SessionCompletions::new(directory.clone()));
     let assembled = mixdog_agent::agent_tool::assemble(mixdog_agent::agent_tool::AgentParts {
@@ -5620,6 +5679,7 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
         errors: Arc::new(mixdog_agent::agent_tool::error_text::PlainErrorText),
         default_cwd,
         mcp_scope_id: None,
+        isolation: Some(isolation_port),
     });
     late_agent_port.bind(assembled.port()).map_err(|_| ComposeError::AlreadyBound("agent port"))?;
     late_worker_wakes.bind(Arc::new(assembled.send.clone())).map_err(|_| ComposeError::AlreadyBound("worker wakes"))?;
@@ -5646,18 +5706,21 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
         project_connectors,
         domain_inputs.scopes.scopes("project").map_err(ComposeError::ComposeDomains)?,
     )))?;
-    let thread_scm = Arc::new(mixdog_core_session::session::worktree::worktree_service::ThreadScmService::new(
-        workspaces.clone(),
-        turn_review.clone(),
-        domain_inputs.scopes.scopes("git").map_err(ComposeError::ComposeDomains)?,
-    ));
+    let thread_scm = Arc::new(
+        mixdog_core_session::session::worktree::worktree_service::ThreadScmService::new(
+            workspaces.clone(),
+            turn_review.clone(),
+            domain_inputs.scopes.scopes("git").map_err(ComposeError::ComposeDomains)?,
+        )
+        .with_directory(directory.clone()),
+    );
     // The directory's `thread/start` (draft worktree) and `thread/fork` (heir's Project) reach the workspace service and the Projects through this cell.
     let new_place_folders: Arc<dyn mixdog_core_session::session::thread_settings::ProjectFolders> =
         Arc::new(mixdog_core_session::session::thread_settings::WorkspaceFolders::new(workspace.clone(), session_lanes()));
     late_new_place
         .bind(Arc::new(mixdog_core_session::session::worktree::worktree_service::ScmNewThreadPlace::new(thread_scm.clone(), new_place_folders)))
         .map_err(ComposeError::AlreadyBound)?;
-    builder.register(thread_scm)?;
+    builder.register(thread_scm.clone())?;
     // `thread/list`: the room rows overlay the stored list (wp-session-32).
     // (`thread_list` itself is built above, before the room republish that reads it.)
     builder.register(thread_list.clone())?;
@@ -5676,15 +5739,29 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
         oauth_usage.clone(),
         registry.clone(),
         account_store.clone(),
-        Arc::new(mixdog_ai::service::api_usage::ApiUsageService::new(
-            Arc::new(mixdog_ai::service::usage_ports::RoutedUsageHttp::following(http_send.clone())), // bare `fetch` follows redirects
-            media_keys.clone(), // the registry's one `ApiKeyStore` (builder_env.keys), never a second one
-            process.vault.clone(),
-            process.env.clone(),
-            credential_io,
-            b.data_dir.clone(),
-            now_ms.clone(),
-        )),
+        Arc::new(
+            mixdog_ai::service::api_usage::ApiUsageService::new(
+                Arc::new(mixdog_ai::service::usage_ports::RoutedUsageHttp::following(http_send.clone())), // bare `fetch` follows redirects
+                media_keys.clone(), // the registry's one `ApiKeyStore` (builder_env.keys), never a second one
+                process.vault.clone(),
+                process.env.clone(),
+                credential_io,
+                b.data_dir.clone(),
+                now_ms.clone(),
+            )
+            .with_stepfun_base_url({
+                let usage_config = config.clone();
+                Arc::new(move || {
+                    usage_config
+                        .agent()
+                        .get("providers")
+                        .and_then(|p| p.get("stepfun"))
+                        .and_then(|p| p.get("baseURL"))
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::to_owned)
+                })
+            }),
+        ),
     );
     // The boot's scheduleStatuslineUsageWarmup() (session.mjs:125): it prepares the live Main route's OAuth provider and refreshes its usage reading.
     statusline_warmup
@@ -5802,6 +5879,7 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
                     config: config.clone(),
                     routes: route_context.clone(),
                     listing: late_listing.clone(),
+                    worktrees: thread_scm.clone(),
                     data_dir: b.data_dir.clone(),
                     io: b.tokens.interactive_io,
                 }),

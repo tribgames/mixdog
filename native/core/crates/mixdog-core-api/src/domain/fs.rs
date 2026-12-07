@@ -55,6 +55,28 @@ pub struct DirEntry {
     pub kind: EntryKind,
 }
 
+/// A walked directory entry, optionally carrying its modification time from the directory enumeration
+/// (for example Windows find data, with no per-entry stat call) when the entry is a plain regular file.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct WalkEntry {
+    pub path: AbsPath,
+    pub kind: EntryKind,
+    pub modified: Option<SystemTime>,
+}
+
+/// An open read handle bound to one admitted filesystem object and its opening version, so multi-chunk
+/// readers check path admission once and read every chunk from the same OS handle.
+#[async_trait]
+pub trait VersionedReader: Send + Sync {
+    /// The canonical path reported by the OS for the opened handle itself (if available), used to verify
+    /// that no ancestor or leaf swap redirected the open to a refused location.
+    fn opened_path(&self) -> Option<&std::path::Path>;
+
+    /// Reads at most `max_len` bytes starting at `offset` from the open handle, rejecting any change
+    /// relative to the handle's opening version with [`FsErrorKind::OutcomeUnknown`].
+    async fn read_chunk(&self, lane: InteractiveIo, offset: u64, max_len: u64) -> Result<(FileStat, FileBytes), FsError>;
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct ReadRange {
     pub offset: u64,
@@ -354,6 +376,14 @@ pub trait FileService: Send + Sync {
         Ok((before, bytes))
     }
 
+    /// Opens `path` once for multi-chunk versioned reads bound to a single OS file handle. Opens without
+    /// following a leaf symlink/reparse point unless `allow_symlink` is true. Returns `Ok(None)` when the
+    /// service does not support handle-bound reads.
+    async fn open_read_versioned(&self, lane: InteractiveIo, path: AbsPath, allow_symlink: bool) -> Result<Option<Box<dyn VersionedReader>>, FsError> {
+        let _ = (lane, path, allow_symlink);
+        Ok(None)
+    }
+
     async fn list_dir(&self, lane: InteractiveIo, path: AbsPath) -> Result<Vec<DirEntry>, FsError>;
 
     /// For a caller that ranks all entries itself. May skip the raw path sort only below `cap`;
@@ -400,6 +430,12 @@ pub trait FileService: Send + Sync {
     async fn remove(&self, lane: DurabilityIo, path: AbsPath, recursive: bool) -> Result<(), FsError>;
 
     fn walk(&self, lane: MaintenanceIo, request: WalkRequest) -> Box<dyn EventSource<Result<DirEntry, FsError>>>;
+
+    /// Like [`walk`](Self::walk), carrying directory-enumeration modification times on regular files when the
+    /// platform supplies them without extra stat calls.
+    fn walk_stamped(&self, lane: MaintenanceIo, request: WalkRequest) -> Box<dyn EventSource<Result<WalkEntry, FsError>>> {
+        Box::new(UnstampedWalk(self.walk(lane, request)))
+    }
     /// The matches of `request`, in the search's file order. An error that names a file (its search failed, or the
     /// deadline cut it) withdraws the matches of that file already streamed: the file is not answered in part.
     fn search_text(&self, lane: MaintenanceIo, request: SearchRequest) -> Box<dyn EventSource<Result<SearchMatch, FsError>>>;
@@ -409,5 +445,18 @@ pub trait FileService: Send + Sync {
     /// `search_text`. Implementations may send one total per file instead of individual matches.
     fn search_summary(&self, lane: MaintenanceIo, request: SearchRequest) -> Box<dyn EventSource<Result<SearchMatch, FsError>>> {
         self.search_text(lane, request)
+    }
+}
+
+struct UnstampedWalk(Box<dyn EventSource<Result<DirEntry, FsError>>>);
+
+#[async_trait]
+impl EventSource<Result<WalkEntry, FsError>> for UnstampedWalk {
+    async fn next(&mut self) -> Option<Result<WalkEntry, FsError>> {
+        self.0.next().await.map(|item| item.map(|DirEntry { path, kind }| WalkEntry { path, kind, modified: None }))
+    }
+
+    async fn close(&mut self) {
+        self.0.close().await;
     }
 }

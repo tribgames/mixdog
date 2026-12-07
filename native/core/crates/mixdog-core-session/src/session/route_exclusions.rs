@@ -49,6 +49,11 @@ impl ExcludedTool {
             self.reason
         )
     }
+
+    /// Structured localization payload for the display-only exclusion notice.
+    pub fn notice_payload(&self) -> mixdog_agent::env::NoticePayload {
+        mixdog_agent::env::NoticePayload::new("tool-schema-excluded").param("name", &self.name).param("pointer", self.pointer()).detail(&self.reason)
+    }
 }
 
 #[derive(Default)]

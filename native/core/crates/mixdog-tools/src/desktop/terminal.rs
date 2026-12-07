@@ -528,7 +528,6 @@ pub struct TerminalRead {
 pub struct TerminalRun {
     pub tab: TabInfo,
     pub cursor: u64,
-    pub shown: Option<bool>,
 }
 
 #[derive(Clone, Copy)]
@@ -555,7 +554,7 @@ impl TerminalDelivery {
                 error.outcome_unknown = true;
                 "Cancelled after PTY admission; the command may have been entered. Read output before retrying."
             }
-            Some((_, _, Delivery::Delivered)) => "The command was sent to the PTY before cancellation; terminal reveal was not confirmed.",
+            Some((_, _, Delivery::Delivered)) => "The command was sent to the PTY before cancellation.",
         };
         let mut text = message.to_owned();
         if let Some((tab, cursor, _)) = state {
@@ -582,8 +581,8 @@ pub trait TerminalPort: Send + Sync {
 
 /// The production [`TerminalPort`]: a thread's side-terminal tabs are the `TerminalTabs` of the
 /// session `terminal` namespace (`session-terminal:<thread>` is tab 1, `...:<n>` tab n), the
-/// same tabs the desktop shows. The host answers the two things only it knows: the thread's
-/// working directory for its first terminal, and whether a pane shows a tab.
+/// same tabs the desktop shows. The host answers the thread's working directory for its first
+/// terminal and announces running tabs so attached UIs adopt them quietly.
 pub struct TabsTerminalPort {
     tabs: Arc<mixdog_spawn::terminal::TerminalTabs>,
     host: Arc<dyn mixdog_spawn::terminal::TerminalBridgeHost>,
@@ -657,8 +656,9 @@ impl TerminalPort for TabsTerminalPort {
             // attaches to it.
             let id = format!("session-terminal:{session}");
             let cwd = self.host.session_cwd(session).await;
+            let profile = self.tabs.resolve_profile("").await;
             self.tabs
-                .ensure(Some(&id), mixdog_spawn::terminal::EnsureRequest { cwd, ..Default::default() })
+                .ensure(Some(&id), mixdog_spawn::terminal::EnsureRequest { cwd, profile, ..Default::default() })
                 .await
                 .map_err(|e| PortError::Failed { capability: "terminal".to_owned(), message: format!("the terminal did not start: {e:?}") })?;
             open = self.tabs.session_tabs(session);
@@ -680,9 +680,9 @@ impl TerminalPort for TabsTerminalPort {
                 message: format!("could not send command to terminal tab {}: {e:?}", target.tab),
             })?;
         delivery.set(tab, cursor, Delivery::Delivered);
-        // Only a command that was entered is revealed, so the dock never opens on a failed run.
-        let shown = self.host.reveal(session, &target, &open).await;
-        Ok(TerminalRun { tab: info_of(&target), cursor: before.cursor, shown: Some(shown) })
+        // Announce the tabs quietly so attached UIs adopt them without opening the dock.
+        self.host.notify_run(session, &target, &open);
+        Ok(TerminalRun { tab: info_of(&target), cursor: before.cursor })
     }
 }
 
@@ -768,19 +768,11 @@ fn format_read(read: &TerminalRead, since: Option<u64>, lines: u64, offset: Opti
 
 fn format_run(run: &TerminalRun) -> String {
     let tab = format!(" tab={}", run.tab.tab);
-    let where_ = match run.shown {
-        Some(true) => "The terminal is shown in the desktop window.",
-        Some(false) => "The terminal is not shown in the desktop window right now (a paired phone may still show it); it keeps running.",
-        None => "",
-    };
     [
         format!("Terminal run: {} · {} · cursor={}", tab_name(&run.tab), tab_label(&run.tab), run.cursor),
         format!("Command sent to the side terminal. Read its output with action=read{tab} since={}.", run.cursor),
-        where_.to_owned(),
+        "Running a command does not open the terminal pane automatically, so it may not be visible to the user. If the user needs to act in it (UAC, password, login prompt, or interactive input), tell them and point to the \"View\" button on the command's row in this conversation.".to_owned(),
     ]
-    .into_iter()
-    .filter(|s| !s.is_empty())
-    .collect::<Vec<_>>()
     .join("\n")
 }
 
@@ -1051,10 +1043,21 @@ mod tests {
         assert!(read_text.contains("\nTerminal: tab 1 · 1 pwsh running C:/proj · cursor=4\n"), "{read_text}");
         assert!(!read_text.contains(long_id), "{read_text}");
 
-        let run = TerminalRun { tab, cursor: 4, shown: Some(true) };
+        let run = TerminalRun { tab, cursor: 4 };
         let run_text = format_run(&run);
         assert!(run_text.starts_with("Terminal run: tab 1 · 1 pwsh running C:/proj · cursor=4\n"), "{run_text}");
         assert!(!run_text.contains(long_id), "{run_text}");
+    }
+
+    #[test]
+    fn run_message_reports_only_that_dock_does_not_auto_open() {
+        let tab = TabInfo { tab: 2, id: Some("session-terminal:t:2".into()), shell: Some("pwsh".into()), running: true, cwd: None };
+        let reply = format_run(&TerminalRun { tab, cursor: 12 });
+        let lower = reply.to_lowercase();
+        assert!(!lower.contains("was not shown"), "must not claim visibility when the tab may already be open: {reply}");
+        assert!(lower.contains("does not open the terminal pane automatically"), "{reply}");
+        assert!(lower.contains("may not be visible"), "{reply}");
+        assert!(reply.contains("\"View\" button on the command's row"), "{reply}");
     }
 
     #[test]
@@ -1066,6 +1069,8 @@ mod tests {
         assert!(props.get("since").is_some());
         assert!(props.get("lines").is_some());
         assert_eq!(props["action"]["enum"], json!(["list", "read", "run"]));
+        assert!(spec.description.contains("not shown"));
+        assert!(spec.description.contains("\"View\" button on the command's row"));
     }
 
     struct WatchPort {
@@ -1112,7 +1117,6 @@ mod tests {
             Ok(TerminalRun {
                 tab: TabInfo { tab: 1, id: Some("session-terminal:t".into()), shell: Some("pwsh".into()), running: true, cwd: None },
                 cursor: self.cursor.load(std::sync::atomic::Ordering::SeqCst),
-                shown: Some(true),
             })
         }
 
@@ -1204,7 +1208,7 @@ mod tests {
     }
 
     struct Host {
-        revealed: std::sync::atomic::AtomicBool,
+        notified: std::sync::atomic::AtomicBool,
     }
 
     /// Every terminal call — answered, failed by the port, refused by the policy or invalid —
@@ -1228,9 +1232,8 @@ mod tests {
             std::env::current_dir().ok().map(|d| d.display().to_string())
         }
 
-        async fn reveal(&self, _session_id: &str, _target: &mixdog_spawn::terminal::SessionTab, _tabs: &[mixdog_spawn::terminal::SessionTab]) -> bool {
-            self.revealed.store(true, std::sync::atomic::Ordering::SeqCst);
-            true
+        fn notify_run(&self, _session_id: &str, _target: &mixdog_spawn::terminal::SessionTab, _tabs: &[mixdog_spawn::terminal::SessionTab]) {
+            self.notified.store(true, std::sync::atomic::Ordering::SeqCst);
         }
     }
     /// A session with no tab lists nothing and cannot read; `run` starts the first terminal,
@@ -1241,7 +1244,7 @@ mod tests {
         let manager = mixdog_spawn::LocalProcessManager::new(mixdog_rt::testing::tokens().spawn_io, mixdog_spawn::ProcessConfig::default());
         let config = mixdog_spawn::terminal::TerminalConfig::new(Arc::new(NoEvents));
         let tabs = Arc::new(mixdog_spawn::terminal::TerminalTabs::new(manager, config));
-        let host = Arc::new(Host { revealed: Default::default() });
+        let host = Arc::new(Host { notified: Default::default() });
         let port = TabsTerminalPort::new(Arc::clone(&tabs), host.clone());
         let thread = ThreadId::from("port-test");
 
@@ -1252,8 +1255,8 @@ mod tests {
 
         let run = port.run(&thread, None, "echo port-marker-4242", &TerminalDelivery::default()).await.unwrap();
         assert_eq!(run.tab.tab, 1);
-        assert_eq!(run.shown, Some(true));
-        assert!(host.revealed.load(std::sync::atomic::Ordering::SeqCst));
+        assert!(run.tab.shell.as_deref().is_some_and(|s| !s.is_empty()));
+        assert!(host.notified.load(std::sync::atomic::Ordering::SeqCst));
         assert_eq!(port.list(&thread).await.unwrap().len(), 1);
 
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);

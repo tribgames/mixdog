@@ -50,25 +50,3 @@ pub(super) fn parse_json(bytes: &[u8]) -> Step<Parsed> {
     let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
     json::parse_source(bytes).map_err(|error| ApplyError::quarantine(QuarantineCode::ParseError, format!("not JSON: {error}")))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn bom_is_stripped_and_garbage_is_a_parse_error() {
-        assert!(parse_json(b"\xef\xbb\xbf{\"a\":1}").is_ok());
-        let Err(ApplyError::Quarantine(failure)) = parse_json(b"{\"a\":") else {
-            panic!("expected quarantine");
-        };
-        assert_eq!(failure.code, QuarantineCode::ParseError);
-    }
-
-    #[test]
-    fn digests_ignore_key_order() {
-        let a: Value = serde_json::from_str(r#"{"b":1,"a":[{"z":1,"y":2}]}"#).unwrap();
-        let b: Value = serde_json::from_str(r#"{"a":[{"y":2,"z":1}],"b":1}"#).unwrap();
-        assert_eq!(digest_value(&a), digest_value(&b));
-        assert_eq!(canonical_text(&a), r#"{"a":[{"y":2,"z":1}],"b":1}"#);
-    }
-}

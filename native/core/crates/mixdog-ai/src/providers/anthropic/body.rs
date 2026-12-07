@@ -558,16 +558,18 @@ fn tool_choice(choice: Option<&str>, thinking: bool, disable_parallel: bool) -> 
 
 fn max_tokens(cfg: &BodyConfig<'_>, request: &ModelRequest) -> u32 {
     let options = &request.options;
-    if let Some(over) = options.max_output_tokens_override.filter(|v| *v > 0) {
-        return over;
-    }
-    let declared = options.model_max_output_tokens.filter(|v| *v > 0).or_else(|| cfg.caps.and_then(|c| c.max_output_tokens).filter(|v| *v > 0));
-    match (cfg.max_output_tokens, declared) {
-        (Some(configured), Some(declared)) => configured.min(declared),
-        (Some(configured), None) => configured,
-        (None, Some(declared)) => declared.min(MAX_TOKENS_SAFETY_CAP),
-        (None, None) => family_max_tokens(&request.model).min(MAX_TOKENS_SAFETY_CAP),
-    }
+    let limit = if let Some(over) = options.max_output_tokens_override.filter(|v| *v > 0) {
+        over
+    } else {
+        let declared = options.model_max_output_tokens.filter(|v| *v > 0).or_else(|| cfg.caps.and_then(|c| c.max_output_tokens).filter(|v| *v > 0));
+        match (cfg.max_output_tokens, declared) {
+            (Some(configured), Some(declared)) => configured.min(declared),
+            (Some(configured), None) => configured,
+            (None, Some(declared)) => declared.min(MAX_TOKENS_SAFETY_CAP),
+            (None, None) => family_max_tokens(&request.model).min(MAX_TOKENS_SAFETY_CAP),
+        }
+    };
+    options.max_output_tokens_at_most.filter(|v| *v > 0).map_or(limit, |bound| limit.min(bound))
 }
 
 /// `fallbackAnthropicMaxTokens`: the limits known before the catalogs existed, for a model no catalog declares
@@ -663,7 +665,7 @@ fn reasoning(cfg: &BodyConfig<'_>, request: &ModelRequest, effort: Option<&str>,
         let thinking = clamp_thinking_budget(budget, max_tokens).map(|b| json!({ "type": "enabled", "budget_tokens": b }));
         return Ok(Reasoning { thinking, ..Reasoning::default() });
     }
-    let effort = effort.and_then(|raw| normalize_effort(raw, caps));
+    let effort = effort.map(str::trim).filter(|raw| !raw.is_empty()).and_then(|raw| normalize_effort(raw, caps));
     if caps.adaptive_thinking && caps.supports_effort() {
         // A model that rejected the display is off for it on this route (`anthropicCapabilityEnabled`).
         let display_updates = (cfg.flavor == Flavor::OAuth || cfg.beta_headers)

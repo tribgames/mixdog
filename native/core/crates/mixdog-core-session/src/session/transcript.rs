@@ -607,6 +607,9 @@ impl Transcript for RecordTranscript {
         if super::pending::typed_entry(entry) {
             row[mixdog_protocol::message_class::TYPED] = json!(true);
         }
+        if super::control::is_delivery_uncertain(entry) {
+            row["deliveryUncertain"] = json!(true);
+        }
         row
     }
 

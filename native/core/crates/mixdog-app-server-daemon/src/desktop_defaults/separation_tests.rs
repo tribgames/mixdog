@@ -14,7 +14,7 @@ use crate::daemon_log::DaemonLog;
 
 use super::*;
 
-const INPUT: &str = r#"{"defaultsVersion":2,"desktop":{"keepAwake":true,"runInBackground":false,"zoomFactor":1}}"#;
+const INPUT: &str = r#"{"defaultsVersion":3,"desktop":{"keepAwake":true,"runInBackground":false,"zoomFactor":1}}"#;
 const AT_MS: i64 = 1_767_323_045_678;
 
 async fn open(data: &Path, tokens: &LaneTokens) -> Config {

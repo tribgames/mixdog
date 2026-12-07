@@ -135,18 +135,38 @@ fn sibling_failure_reason(preset: &AgentPreset, enabled: bool, state: &crate::ag
     }
 }
 
-fn apply_model_settings(rows: &mut [Value], settings: &Map<String, Value>) {
+fn apply_model_settings(rows: &mut [Value], settings: &Map<String, Value>, agents: &Agents, include_saved_effort: bool) {
     for row in rows {
-        let key = format!("{}/{}", row["provider"].as_str().unwrap_or_default(), row["id"].as_str().unwrap_or_default());
-        let (Some(saved), Some(row)) = (settings.get(&key), row.as_object_mut()) else { continue };
-        if let Some(hidden @ Value::Bool(_)) = saved.get("hidden") {
-            row.insert("savedHidden".to_owned(), hidden.clone());
+        let provider = row["provider"].as_str().unwrap_or_default().to_owned();
+        let id = row["id"].as_str().unwrap_or_default().to_owned();
+        let key = format!("{provider}/{id}");
+        let saved = settings.get(&key);
+        let has_effort = row.get("effortOptions").is_some();
+        let resolved_effort = has_effort.then(|| {
+            let provider_effort = agents.provider_effort(&provider);
+            mixdog_ai::effort::resolve_route_effort(&mixdog_ai::effort::EffortResolveInput {
+                provider: &provider,
+                model: &id,
+                provider_effort: provider_effort.as_deref(),
+                model_meta: Some(row),
+                ..mixdog_ai::effort::EffortResolveInput::default()
+            })
+        });
+        let Some(row) = row.as_object_mut() else { continue };
+        if let Some(saved) = saved {
+            if let Some(hidden @ Value::Bool(_)) = saved.get("hidden") {
+                row.insert("savedHidden".to_owned(), hidden.clone());
+            }
+            if saved.get("favorite") == Some(&Value::Bool(true)) {
+                row.insert("favorite".to_owned(), Value::Bool(true));
+            }
         }
-        if saved.get("favorite") == Some(&Value::Bool(true)) {
-            row.insert("favorite".to_owned(), Value::Bool(true));
-        }
-        if row.contains_key("effortOptions") {
-            row.insert("savedEffort".to_owned(), saved.get("effort").cloned().unwrap_or(Value::Null));
+        if has_effort {
+            row.insert(
+                "savedEffort".to_owned(),
+                if include_saved_effort { saved.and_then(|s| s.get("effort")).cloned().unwrap_or(Value::Null) } else { Value::Null },
+            );
+            row.insert("resolvedEffort".to_owned(), resolved_effort.flatten().map_or(Value::Null, Value::String));
         }
     }
 }
@@ -186,10 +206,7 @@ impl RouteFacts for AgentRouteFacts {
     /// that it starts, and then says whether a route on it can be chosen.
     async fn ensure_ready(&self, config: &Map<String, Value>, provider: &str) -> Result<(), String> {
         match self.agents.preset_of_route(provider) {
-            Some(preset) => {
-                self.agents.ensure_checked(preset).await.map_err(|refusal| refusal.message(preset))?;
-                self.agents.selectable(preset).map_err(|refusal| refusal.message(preset))
-            }
+            Some(preset) => self.agents.checked(preset).await.map_err(|refusal| refusal.message(preset)),
             None if is_acp_route(provider) => Err(unknown_acp_route_error(provider)),
             None => self.inner.ensure_ready(config, provider).await,
         }
@@ -246,6 +263,25 @@ impl RouteFacts for AgentRouteFacts {
 
     fn ultrafast_capable(&self, provider: &str, meta: &Value) -> bool {
         self.agents.preset_of_route(provider).is_none() && self.inner.ultrafast_capable(provider, meta)
+    }
+
+    fn auto_effort_capable(&self, provider: &str, model: &str, meta: &Value, params: &Value) -> Option<bool> {
+        if self.agents.preset_of_route(provider).is_some() {
+            return Some(false);
+        }
+        self.inner.auto_effort_capable(provider, model, meta, params)
+    }
+
+    fn provider_effort(&self, provider: &str) -> Option<String> {
+        self.inner.provider_effort(provider)
+    }
+
+    fn effort_rejection(&self, provider: &str, model: &str) -> Option<mixdog_ai::effort::RejectionEntry> {
+        self.inner.effort_rejection(provider, model)
+    }
+
+    fn effort_meta(&self, provider: &str, model: &str) -> Option<Value> {
+        self.agents.preset_of_route(provider).is_none().then(|| self.inner.effort_meta(provider, model)).flatten()
     }
 
     /// A one-shot request on an agent's route is the agent's to answer; the agent is readied by the question itself,
@@ -415,7 +451,7 @@ impl AgentModelList {
     fn rows(&self) -> Vec<Value> {
         let settings = (self.settings)();
         let mut rows = self.agents.picker_rows();
-        apply_model_settings(&mut rows, &settings);
+        apply_model_settings(&mut rows, &settings, &self.agents, true);
         rows
     }
 }
@@ -465,7 +501,7 @@ impl AgentModelCatalog {
     fn rows(&self, catalog_complete: bool) -> Vec<ModelRow> {
         let settings = (self.settings)();
         let mut rows = self.agents.ready_picker_rows();
-        apply_model_settings(&mut rows, &settings);
+        apply_model_settings(&mut rows, &settings, &self.agents, true);
         let text = |row: &Value, key: &str| row.get(key).and_then(Value::as_str).unwrap_or_default().to_owned();
         rows.into_iter()
             .map(|row| ModelRow { provider: text(&row, "provider"), id: text(&row, "id"), display: text(&row, "display"), catalog_complete, row })
@@ -533,7 +569,7 @@ impl AgentWebSearchModels {
                 Some(row)
             })
             .collect();
-        apply_model_settings(&mut rows, &settings);
+        apply_model_settings(&mut rows, &settings, &self.agents, false);
         rows
     }
 }
@@ -658,6 +694,7 @@ mod tests {
             probe_cwd: dir.path().to_path_buf(),
             definitions: dir.path().join("defs"),
             data_dir: dir.path().join("data"),
+            temp_dir: dir.path().join("tmp"),
             env: Arc::new(|_| None),
             mcp_bridge: None,
             registry: None,
@@ -852,7 +889,7 @@ mod tests {
         ])));
         let saved = json!({
             "acp-antigravity/gemini-3-flash": { "favorite": true },
-            "acp-antigravity/gemini-3-pro": { "effort": "high" },
+            "acp-antigravity/gemini-3-pro": { "effort": "low" },
             "acp-antigravity-cli/claude-opus-4-6": { "hidden": true }
         });
         let decorator = AgentWebSearchModels { inner, agents, settings: Arc::new(move || saved.as_object().cloned().unwrap_or_default()) };
@@ -869,7 +906,8 @@ mod tests {
         assert_eq!(flash["favorite"], true);
 
         let pro = rows.iter().find(|r| r["provider"] == "acp-antigravity" && r["id"] == "gemini-3-pro").unwrap();
-        assert_eq!(pro["savedEffort"], "high");
+        assert_eq!(pro["savedEffort"], Value::Null, "web-search row must ignore Main savedEffort because ACP search sender does not read modelSettings");
+        assert_eq!(pro["resolvedEffort"], "high", "web-search row must show what ACP search sender sends");
     }
 
     #[tokio::test]

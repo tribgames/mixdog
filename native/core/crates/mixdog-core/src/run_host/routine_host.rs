@@ -63,8 +63,8 @@ impl RoutineAgents for DefinitionAgents {
             return self.definitions.mixy_exists().await.map_err(|error| format!("{error:?}"));
         }
         // A routine she owns is itself evidence of her: only `created: false` says no.
-        let status = self.definitions.lead_status().await.map_err(|error| format!("{error:?}"))?;
-        Ok(status.created != Some(false))
+        let created = self.definitions.lead_created().await.map_err(|error| format!("{error:?}"))?;
+        Ok(created != Some(false))
     }
 
     async fn presence(&self, agent_id: &str) -> Result<Presence, String> {

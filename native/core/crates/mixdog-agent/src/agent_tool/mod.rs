@@ -10,6 +10,7 @@ pub mod error_text;
 pub mod flow;
 pub mod host;
 pub mod idle_release;
+pub mod isolation;
 pub mod model_select;
 pub mod progress;
 pub mod resume;

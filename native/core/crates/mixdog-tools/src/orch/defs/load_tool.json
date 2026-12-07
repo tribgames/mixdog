@@ -1,7 +1,7 @@
 {
   "name": "load_tool",
   "title": "load_tool",
-  "description": "Load schemas for deferred tool names/aliases or mcp__<server>; batch in one call.",
+  "description": "Load schemas for deferred tool names/aliases or mcp__<server>.",
   "annotations": {
     "title": "load_tool",
     "readOnlyHint": true,

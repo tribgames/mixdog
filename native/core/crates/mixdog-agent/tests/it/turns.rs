@@ -153,6 +153,46 @@ async fn a_workers_prompt_leaves_its_owner_redacted_and_marks_carry_both_ways() 
     assert_eq!(*lock(&world.carried), [("sess_w1".to_owned(), "lead".to_owned()), ("lead".to_owned(), "sess_w1".to_owned())]);
 }
 
+/// An isolated worker runs in a disposable worktree whose unmerged edits must not join its owner's
+/// turn review until Lead integrates them; non-isolated workers keep binding the owner's review.
+#[tokio::test(start_paused = true)]
+async fn isolated_worker_turn_does_not_bind_owner_turn_review() {
+    backend();
+    let clock: Arc<dyn Clock> = Arc::new(FixedClock);
+
+    let iso_world = Arc::new(World { steps: vec![json!({ "tool": "diff --git a/src/math.ts b/src/math.ts\n" })], ..World::default() });
+    let iso_runner = TurnRunner::new(
+        Arc::new(Sess(iso_world.clone())),
+        Arc::new(TurnsOwner(iso_world.clone())),
+        Arc::new(Reviews(iso_world.clone())),
+        Arc::new(Events(iso_world.clone())),
+        Arc::new(NoInbox),
+        Arc::new(EarlyNotice::new(Arc::new(Owner(iso_world.clone())), clock.clone())),
+    );
+    iso_runner.run(TurnPlan { isolated: true, ..send_plan() }, None, None).await.ok();
+    let iso_calls = lock(&iso_world.calls).clone();
+    assert!(
+        !iso_calls.iter().any(|c| c.get(0).and_then(Value::as_str).is_some_and(|k| k.starts_with("review"))),
+        "isolated worker must not begin or complete owner turn review: {iso_calls:?}"
+    );
+
+    let plain_world = Arc::new(World { steps: vec![json!({ "tool": "diff --git a/src/math.ts b/src/math.ts\n" })], ..World::default() });
+    let plain_runner = TurnRunner::new(
+        Arc::new(Sess(plain_world.clone())),
+        Arc::new(TurnsOwner(plain_world.clone())),
+        Arc::new(Reviews(plain_world.clone())),
+        Arc::new(Events(plain_world.clone())),
+        Arc::new(NoInbox),
+        Arc::new(EarlyNotice::new(Arc::new(Owner(plain_world.clone())), clock)),
+    );
+    plain_runner.run(send_plan(), None, None).await.ok();
+    let plain_calls = lock(&plain_world.calls).clone();
+    assert!(
+        plain_calls.iter().any(|c| c.get(0).and_then(Value::as_str) == Some("reviewBegin")),
+        "non-isolated worker must still bind owner turn review: {plain_calls:?}"
+    );
+}
+
 fn send_plan() -> TurnPlan {
     TurnPlan {
         kind: TurnKind::Send,
@@ -168,6 +208,7 @@ fn send_plan() -> TurnPlan {
         cwd: "/work".into(),
         skill_selection: None,
         canonical: false,
+        isolated: false,
     }
 }
 

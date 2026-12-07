@@ -65,7 +65,7 @@ impl Inner {
             match self.provision_intent(session, intent.clone(), &start.submission_id, &start.prompt, options, cancel).await {
                 Ok(provisioned) => result = Some(provisioned),
                 // The settings default never blocks a task outside a git repository.
-                Err(failure) if !intent.explicit && failure.code() == Some(errors::WORKTREE_UNSUPPORTED_REPO) => {
+                Err(failure) if !intent.explicit && errors::is_unsupported_repo_fallback(failure.code(), failure.detail()) => {
                     self.set_intent(session, None);
                     return Ok(None);
                 }

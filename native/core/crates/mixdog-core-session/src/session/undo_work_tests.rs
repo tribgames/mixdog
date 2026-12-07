@@ -1,0 +1,1175 @@
+use std::collections::HashMap;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::time::Duration;
+
+use async_trait::async_trait;
+use mixdog_agent::agent_tool::board::{Completion, JobBoard, JobMeta, JobOwner, NewJob};
+use mixdog_agent::agent_tool::flow::job_starter::{JobStarter, StartContext};
+use mixdog_agent::agent_tool::flow::seams::{Admission, Lease, TaskStarts, TurnError, TurnResult, TurnSessions};
+use mixdog_agent::agent_tool::host::{CloseOptions, Hide, MemberClose, MemberOutcome, OpenSession, Sessions};
+use mixdog_agent::env::{Clock as AgentClock, Yielder};
+use mixdog_core_api::ThreadHandle;
+use mixdog_core_api::call::{CallContext, CoreRequest, Reply};
+use mixdog_core_api::domain::common::{AbsPath, EventSource};
+use mixdog_core_api::domain::mock::{MockApprovalGate, MockFileService, MockProgress};
+use mixdog_core_api::domain::process::{
+    ExitStatus, KillReason, ProcessError, ProcessEvent, ProcessExit, ProcessInfo, ProcessManager, PtySize, SpawnRequest, SpawnedProcess,
+};
+use mixdog_core_api::domain::tool::{SurfaceKind, Tool, ToolContext, ToolIo};
+use mixdog_core_api::ids::{Method, OpId, ThreadId, TurnId};
+use mixdog_core_api::work_provenance::{LaunchProvenance, StopOutcome, WorkKind, WorkProvenance, WorkState};
+use mixdog_protocol::{ProcessHandle, ToolCallId};
+use mixdog_rt::CancellationToken;
+use mixdog_store::work_provenance::WorkProvenanceStore;
+use mixdog_tools::exec::{ExecConfig, ExecRuntime, FixedShell, IoLanes, OsPromptElevation, ScriptSyntax, ShellControl, ShellTool, TaskNotifier, WakeHub};
+use serde_json::json;
+use tokio::sync::{mpsc, oneshot};
+
+use super::Clock as SessionClock;
+use super::SessionDirectory;
+use super::undo_work::UndoWorkController;
+
+struct FixedClock(AtomicI64);
+
+impl FixedClock {
+    fn new(ms: i64) -> Arc<Self> {
+        Arc::new(Self(AtomicI64::new(ms)))
+    }
+}
+
+impl SessionClock for FixedClock {
+    fn now_ms(&self) -> i64 {
+        self.0.load(Ordering::SeqCst)
+    }
+
+    fn until_ms(&self, _ms: i64) -> Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
+        Box::pin(std::future::pending())
+    }
+}
+
+impl AgentClock for FixedClock {
+    fn now_ms(&self) -> i64 {
+        self.0.load(Ordering::SeqCst)
+    }
+}
+
+struct DummySyntax;
+#[async_trait]
+impl ScriptSyntax for DummySyntax {
+    async fn compiles_as_commonjs(&self, _thread: &ThreadId, _script: &str) -> Result<bool, mixdog_core_api::domain::ext::ExtError> {
+        Ok(false)
+    }
+}
+
+struct NoopStrips;
+impl mixdog_spawn::tasks::TaskPublisher for NoopStrips {
+    fn thread_updated(&self, _: &str, _: &mixdog_spawn::tasks::ShellJobsState) {}
+    fn host_updated(&self, _: &mixdog_spawn::tasks::HostShellJobs) {}
+    fn schedule_expiry(&self, _: u64) {}
+}
+
+struct ChanSource(mpsc::UnboundedReceiver<ProcessEvent>);
+
+#[async_trait]
+impl EventSource<ProcessEvent> for ChanSource {
+    async fn next(&mut self) -> Option<ProcessEvent> {
+        self.0.recv().await
+    }
+}
+
+#[derive(Default)]
+struct ControlledProcesses {
+    senders: Mutex<HashMap<ProcessHandle, (mpsc::UnboundedSender<ProcessEvent>, u64)>>,
+    receivers: Mutex<HashMap<ProcessHandle, mpsc::UnboundedReceiver<ProcessEvent>>>,
+    killed: Mutex<Vec<ProcessHandle>>,
+    refuse_kill: AtomicBool,
+    spawned: tokio::sync::Notify,
+}
+
+impl ControlledProcesses {
+    fn exit_process(&self, handle: &ProcessHandle) {
+        let mut senders = self.senders.lock().unwrap();
+        if let Some((tx, seq)) = senders.get_mut(handle) {
+            let s = *seq;
+            *seq += 1;
+            let _ = tx.send(ProcessEvent::Exited { seq: s, exit: ProcessExit { status: ExitStatus::Code(1), killed: None } });
+        }
+    }
+}
+
+#[async_trait]
+impl ProcessManager for ControlledProcesses {
+    async fn spawn(&self, request: SpawnRequest) -> Result<SpawnedProcess, ProcessError> {
+        let (tx, rx) = mpsc::unbounded_channel();
+        self.senders.lock().unwrap().insert(request.handle.clone(), (tx, 0));
+        self.receivers.lock().unwrap().insert(request.handle.clone(), rx);
+        self.spawned.notify_waiters();
+        Ok(SpawnedProcess { handle: request.handle, pid: 5555 })
+    }
+
+    fn subscribe_holding(&self, handle: &ProcessHandle, from_seq: Option<u64>) -> Result<Box<dyn EventSource<ProcessEvent>>, ProcessError> {
+        self.subscribe(handle, from_seq)
+    }
+
+    fn subscribe(&self, handle: &ProcessHandle, _from_seq: Option<u64>) -> Result<Box<dyn EventSource<ProcessEvent>>, ProcessError> {
+        let rx = self.receivers.lock().unwrap().remove(handle).ok_or(ProcessError::UnknownHandle)?;
+        Ok(Box::new(ChanSource(rx)))
+    }
+
+    async fn write_stdin(&self, _handle: &ProcessHandle, _bytes: Vec<u8>) -> Result<(), ProcessError> {
+        Ok(())
+    }
+
+    fn close_stdin(&self, _handle: &ProcessHandle) -> Result<(), ProcessError> {
+        Ok(())
+    }
+
+    fn resize_pty(&self, _handle: &ProcessHandle, _size: PtySize) -> Result<(), ProcessError> {
+        Err(ProcessError::NotPty)
+    }
+
+    fn kill(&self, handle: &ProcessHandle) -> Result<(), ProcessError> {
+        self.killed.lock().unwrap().push(handle.clone());
+        if self.refuse_kill.load(Ordering::SeqCst) {
+            return Err(ProcessError::PermissionDenied { program: "kill".into(), os_code: None });
+        }
+        let mut senders = self.senders.lock().unwrap();
+        if let Some((tx, seq)) = senders.get_mut(handle) {
+            let s = *seq;
+            *seq += 1;
+            let _ = tx.send(ProcessEvent::Exited { seq: s, exit: ProcessExit { status: ExitStatus::Signal(9), killed: Some(KillReason::Requested) } });
+        }
+        Ok(())
+    }
+
+    fn list(&self) -> Vec<ProcessInfo> {
+        Vec::new()
+    }
+}
+
+struct NoopYielder;
+#[async_trait]
+impl Yielder for NoopYielder {
+    async fn run_yielded(&self, task: futures::future::BoxFuture<'_, bool>, _cancel: Option<&mixdog_agent::cancel::Cancel>) -> Result<(), String> {
+        let _ = task.await;
+        Ok(())
+    }
+}
+
+struct NoopLease;
+#[async_trait]
+impl Lease for NoopLease {
+    fn yielder(&self) -> Arc<dyn Yielder> {
+        Arc::new(NoopYielder)
+    }
+    async fn release(self: Box<Self>) {}
+}
+
+struct ImmediateAdmission;
+#[async_trait]
+impl Admission for ImmediateAdmission {
+    async fn acquire(&self, _label: &str, _owner: Option<&str>, _cancel: &mixdog_agent::cancel::Cancel) -> Result<Box<dyn Lease>, String> {
+        Ok(Box::new(NoopLease))
+    }
+}
+
+struct NoopStarts;
+impl TaskStarts for NoopStarts {
+    fn record(&self, _call_id: &str, _task_id: &str) {}
+}
+
+#[derive(Default)]
+struct RecordingSessions {
+    closed_turns: Mutex<Vec<(String, String, String)>>,
+    closed_sessions: Mutex<Vec<String>>,
+}
+
+#[async_trait]
+impl Sessions for RecordingSessions {
+    async fn rehydrate_agent_sessions(&self) -> bool {
+        true
+    }
+    async fn read_session_handoff(&self, _session_id: &str) -> Option<String> {
+        None
+    }
+    fn redact_text(&self, _session_id: &str, text: String) -> String {
+        text
+    }
+    async fn close_session(&self, session_id: &str, _reason: &str, _options: CloseOptions) -> bool {
+        self.closed_sessions.lock().unwrap().push(session_id.to_owned());
+        true
+    }
+    async fn close_turn(&self, session_id: &str, turn_id: &str, reason: &str) -> bool {
+        self.closed_turns.lock().unwrap().push((session_id.to_owned(), turn_id.to_owned(), reason.to_owned()));
+        true
+    }
+    async fn try_close_session(&self, session_id: &str, _reason: &str, _options: CloseOptions) -> Result<bool, String> {
+        self.closed_sessions.lock().unwrap().push(session_id.to_owned());
+        Ok(true)
+    }
+    async fn try_close_covered(&self, session_id: &str, _reason: &str, _options: CloseOptions) -> Result<bool, String> {
+        self.closed_sessions.lock().unwrap().push(session_id.to_owned());
+        Ok(true)
+    }
+    async fn cancel_tree(&self, root: &str) -> Result<(Vec<String>, Box<dyn Send>), String> {
+        Ok((vec![root.to_owned()], Box::new(())))
+    }
+    async fn close_member(&self, _session_id: &str, _reason: &str, _options: CloseOptions, _member: MemberClose) -> Result<MemberOutcome, String> {
+        Ok(MemberOutcome::Closed)
+    }
+    async fn descendant_session_ids(&self, _session_id: &str) -> Result<Vec<String>, String> {
+        Ok(Vec::new())
+    }
+    fn hold_publication(&self, _ids: &[String]) -> Box<dyn Send> {
+        Box::new(())
+    }
+    async fn publish_held(&self, _hold: Box<dyn Send>) {}
+    fn begin_cancellation(&self, _ids: &[String]) -> Box<dyn Send> {
+        Box::new(())
+    }
+    async fn hide_sessions(&self, _hides: &[Hide]) -> Vec<mixdog_tools::orch::agent::HideFailed> {
+        Vec::new()
+    }
+    async fn is_hidden(&self, _session_id: &str) -> bool {
+        false
+    }
+    async fn session_gone(&self, _session_id: &str) -> bool {
+        false
+    }
+    fn turn_in_flight(&self, _session_id: &str) -> bool {
+        false
+    }
+    async fn park_session(&self, _session_id: &str) -> bool {
+        false
+    }
+    async fn open_sessions(&self) -> Vec<OpenSession> {
+        Vec::new()
+    }
+    async fn reveal_session(&self, _session_id: &str) {}
+    fn clear_statusline_route(&self, _session_id: &str) {}
+}
+
+struct NoopTurnSessions;
+#[async_trait]
+impl TurnSessions for NoopTurnSessions {
+    fn take_stopped_shell_jobs(&self, _session_id: &str) -> mixdog_agent::agent_tool::flow::seams::StoppedShellJobs {
+        Default::default()
+    }
+    async fn message_count(&self, _session_id: &str) -> usize {
+        0
+    }
+    async fn assistant_texts(&self, _session_id: &str, _start: usize) -> Vec<mixdog_agent::agent_tool::flow::seams::AssistantText> {
+        Vec::new()
+    }
+    fn carry_marks(&self, _session_id: &str, _owner_session_id: &str) {}
+    fn redact_text(&self, _session_id: &str, text: &str) -> String {
+        text.to_owned()
+    }
+    fn not_done_report(&self, _session_id: &str) -> String {
+        String::new()
+    }
+    async fn run_turn(&self, _request: mixdog_agent::agent_tool::flow::seams::TurnRequest) -> Result<TurnResult, TurnError> {
+        Ok(TurnResult::default())
+    }
+    fn unload_runtime(&self, _session_id: &str, _reason: &str) {}
+    fn running_tasks(&self, _session_id: &str) -> Vec<mixdog_agent::agent_tool::flow::seams::RunningTask> {
+        Vec::new()
+    }
+}
+
+struct UndoHarness {
+    rig: crate::session::testing::Rig,
+    directory: Arc<SessionDirectory>,
+    provenance: Arc<WorkProvenanceStore>,
+    board: JobBoard,
+    starter: JobStarter,
+    sessions: Arc<RecordingSessions>,
+    exec_runtime: Arc<ExecRuntime>,
+    shells: Arc<ShellControl>,
+    shell_tool: ShellTool,
+    processes: Arc<ControlledProcesses>,
+    controller: UndoWorkController,
+    _dir: tempfile::TempDir,
+    tokens: mixdog_rt::LaneTokens,
+}
+
+impl UndoHarness {
+    async fn new(store_path: Option<std::path::PathBuf>) -> Self {
+        let tokens = mixdog_rt::testing::tokens();
+        let dir = tempfile::tempdir().unwrap();
+        let provenance = match store_path {
+            Some(path) => WorkProvenanceStore::open(path, tokens.durability_io).await.unwrap(),
+            None => WorkProvenanceStore::in_memory(),
+        };
+        let rig = crate::session::testing::Rig::new();
+        let directory = Arc::new(SessionDirectory::new(rig.deps()));
+        directory.set_provenance(provenance.clone());
+
+        let clock = FixedClock::new(1_700_000_000_000);
+        let board = JobBoard::new(clock.clone(), Some(directory.clone()), None);
+        board.set_provenance(provenance.clone());
+        let sessions = Arc::new(RecordingSessions::default());
+        let starter =
+            JobStarter::new(board.clone(), sessions.clone(), Arc::new(NoopTurnSessions), Arc::new(ImmediateAdmission), Arc::new(NoopStarts), Arc::new(|| {}));
+
+        let processes = Arc::new(ControlledProcesses::default());
+        let exec_runtime = ExecRuntime::new(ExecConfig {
+            tasks: Arc::new(mixdog_spawn::tasks::TaskRegistry::new(Arc::new(NoopStrips), || 1_700_000_000_000)),
+            lanes: IoLanes {
+                interactive: tokens.interactive_io,
+                durability: tokens.durability_io,
+                maintenance: tokens.maintenance_io,
+                spawn: tokens.spawn_io,
+                pty: tokens.pty_io,
+            },
+            spill_dir: dir.path().join("spill"),
+            data_dir: Some(dir.path().join("data")),
+            skill_launcher_dir: None,
+            notifier: Some(directory.clone()),
+            survivors: None,
+            wake: WakeHub::new(),
+            policy: Arc::new(mixdog_tools::policy::exec::NodeCommandPolicy),
+            elevation: Arc::new(OsPromptElevation),
+            oem: None,
+            skill_runtime: None,
+            shell: Arc::new(FixedShell("/bin/sh".into())),
+            script_syntax: Arc::new(DummySyntax),
+            windows: false,
+            powershell: false,
+            warm_standby: false,
+            now_ms: Arc::new(|| 1_700_000_000_000),
+        });
+        exec_runtime.set_provenance(provenance.clone());
+        let shells = Arc::new(ShellControl::new(exec_runtime.clone(), processes.clone()));
+        let shell_tool = ShellTool::new(exec_runtime.clone());
+
+        let controller = UndoWorkController::new(provenance.clone(), directory.clone(), board.clone(), shells.clone(), clock);
+        Self { rig, directory, provenance, board, starter, sessions, exec_runtime, shells, shell_tool, processes, controller, _dir: dir, tokens }
+    }
+
+    fn shell_ctx(&self, thread: &str, turn: &str, call: &str, parent_task_id: Option<&str>) -> ToolContext {
+        let mut options = mixdog_core_api::domain::tool::CallOptions::default();
+        options.parent_task_id = parent_task_id.map(str::to_owned);
+        ToolContext {
+            call_id: ToolCallId::from(call),
+            thread_id: ThreadId::from(thread),
+            turn_id: TurnId::from(turn),
+            tool: "shell".into(),
+            cwd: AbsPath::new(self._dir.path()).unwrap(),
+            surface: SurfaceKind::Lead,
+            cancel: CancellationToken::new(),
+            deadline: None,
+            progress: Arc::new(MockProgress::default()),
+            io: ToolIo { interactive: self.tokens.interactive_io, durability: self.tokens.durability_io, maintenance: self.tokens.maintenance_io },
+            approvals: Arc::new(MockApprovalGate::default()),
+            files: Arc::new(MockFileService::default()),
+            processes: self.processes.clone(),
+            options,
+            review: None,
+        }
+    }
+}
+
+/// Scenario 1: Child spawned while cancellation begins is refused by the admission fence, and
+/// `stop_turns` awaits the real worker exit barrier rather than settling on a stop receipt.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn child_spawned_while_cancellation_begins_is_fenced_and_awaits_real_exit_barrier() {
+    let h = UndoHarness::new(None).await;
+    let (started_tx, started_rx) = oneshot::channel();
+    let (cancel_seen_tx, cancel_seen_rx) = oneshot::channel();
+    let (allow_exit_tx, allow_exit_rx) = oneshot::channel::<()>();
+
+    let parent = h
+        .starter
+        .start_job_admitted(
+            "spawn",
+            JobMeta { tag: Some("w1".into()), session_id: Some("worker-1".into()), ..JobMeta::default() },
+            StartContext {
+                caller_session_id: Some("lead".into()),
+                owner_session_id: Some("lead".into()),
+                tool_call_id: Some("call-parent".into()),
+                turn_id: Some("turn-2".into()),
+                owns_worker_session: true,
+                ..StartContext::default()
+            },
+            move |job, _notify| async move {
+                let _ = started_tx.send(());
+                let cancel = job.cancel().unwrap();
+                cancel.cancelled().await;
+                // Cancel receipt received, but worker has NOT exited yet!
+                let _ = cancel_seen_tx.send(());
+                let _ = allow_exit_rx.await;
+                Ok(None)
+            },
+        )
+        .await
+        .expect("parent admitted");
+    let parent_id = parent.task_id().to_owned();
+
+    mixdog_rt::time::timeout(Duration::from_secs(5), started_rx).await.expect("parent started").unwrap();
+
+    // Start scoped stop in a concurrent task.
+    let target_turns = ["turn-2".to_owned()];
+    let stop_fut = h.controller.stop_turns("lead", &target_turns, "undo-1");
+    tokio::pin!(stop_fut);
+
+    // Wait until the parent receives the cancel signal (meaning the fence is active and stop_turns is awaiting real exit).
+    let mut stop_result = None;
+    tokio::select! {
+        biased;
+        report = &mut stop_fut => {
+            stop_result = Some(report);
+        }
+        res = mixdog_rt::time::timeout(Duration::from_secs(5), cancel_seen_rx) => {
+            res.expect("parent saw cancel").unwrap();
+        }
+    }
+    assert!(stop_result.is_none(), "stop_turns must NOT return on stop receipt before real worker exit");
+
+    // While cancellation is in progress, the parent attempts to spawn both a child agent task and a child shell job.
+    let child_agent_err = h
+        .starter
+        .start_job_admitted(
+            "spawn",
+            JobMeta { tag: Some("child".into()), ..JobMeta::default() },
+            StartContext {
+                caller_session_id: Some("worker-1".into()),
+                owner_session_id: Some("worker-1".into()),
+                tool_call_id: Some("call-child".into()),
+                turn_id: Some("w1-turn-1".into()),
+                parent_task_id: Some(parent_id.clone()),
+                owns_worker_session: true,
+                ..StartContext::default()
+            },
+            |_job, _notify| async move {
+                panic!("fenced child agent must never execute");
+            },
+        )
+        .await
+        .err()
+        .expect("fenced child agent refused");
+    assert!(child_agent_err.contains("fence"), "unexpected child error: {child_agent_err}");
+
+    let child_shell_ctx = h.shell_ctx("worker-1", "w1-turn-1", "child-shell", Some(&parent_id));
+    let child_shell_res = h.shell_tool.call(&child_shell_ctx, json!({ "command": "echo nope", "background": true })).await;
+    assert!(child_shell_res.is_err(), "fenced child shell must be refused before execution");
+
+    // Now release the real worker exit barrier.
+    let _ = allow_exit_tx.send(());
+    let report = mixdog_rt::time::timeout(Duration::from_secs(5), stop_fut).await.expect("stop_turns completes after real exit");
+    assert!(report.all_confirmed(), "expected all confirmed: {report:?}");
+    assert_eq!(report.entries.len(), 1);
+    assert_eq!(report.entries[0].task_id, parent_id);
+    assert_eq!(report.entries[0].outcome, StopOutcome::ConfirmedStopped);
+}
+
+/// Scenario 2: Sending a new assignment to an older pooled worker cancels ONLY the affected
+/// assignment (and queued send), never unrelated earlier assignments or the whole worker session.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn old_pooled_worker_new_assignment_cancels_only_affected_assignment() {
+    let h = UndoHarness::new(None).await;
+    let worker_handle = crate::session::tests::start_thread(&h.directory).await;
+    let worker_id = worker_handle.id.as_str().to_owned();
+
+    // Earlier assignment from turn-1 (kept) on the same pooled worker.
+    let (old_started_tx, old_started_rx) = oneshot::channel();
+    let old_cancelled = Arc::new(AtomicBool::new(false));
+    let old_cancelled_flag = old_cancelled.clone();
+    let (_old_finish_tx, old_finish_rx) = oneshot::channel::<()>();
+    let old_job = h
+        .starter
+        .start_job_admitted(
+            "send",
+            JobMeta { tag: Some("pooled".into()), session_id: Some(worker_id.clone()), ..JobMeta::default() },
+            StartContext {
+                caller_session_id: Some("lead".into()),
+                owner_session_id: Some("lead".into()),
+                tool_call_id: Some("call-old".into()),
+                turn_id: Some("turn-1".into()),
+                owns_worker_session: false,
+                ..StartContext::default()
+            },
+            move |job, _notify| async move {
+                let _ = old_started_tx.send(());
+                let cancel = job.cancel().unwrap();
+                tokio::select! {
+                    () = cancel.cancelled() => {
+                        old_cancelled_flag.store(true, Ordering::SeqCst);
+                    }
+                    _ = old_finish_rx => {}
+                }
+                Ok(None)
+            },
+        )
+        .await
+        .expect("old assignment admitted");
+    mixdog_rt::time::timeout(Duration::from_secs(5), old_started_rx).await.unwrap().unwrap();
+
+    // New assignment from turn-2 (undone) to the SAME pooled worker.
+    let (new_started_tx, new_started_rx) = oneshot::channel();
+    let new_job = h
+        .starter
+        .start_job_admitted(
+            "send",
+            JobMeta { tag: Some("pooled".into()), session_id: Some(worker_id.clone()), ..JobMeta::default() },
+            StartContext {
+                caller_session_id: Some("lead".into()),
+                owner_session_id: Some("lead".into()),
+                tool_call_id: Some("call-new".into()),
+                turn_id: Some("turn-2".into()),
+                owns_worker_session: false,
+                ..StartContext::default()
+            },
+            move |job, _notify| async move {
+                let _ = new_started_tx.send(());
+                job.cancel().unwrap().cancelled().await;
+                Ok(None)
+            },
+        )
+        .await
+        .expect("new assignment admitted");
+    mixdog_rt::time::timeout(Duration::from_secs(5), new_started_rx).await.unwrap().unwrap();
+
+    let report = h.controller.stop_turns("lead", &["turn-2".to_owned()], "undo-pool").await;
+    assert!(report.all_confirmed(), "{report:?}");
+    assert_eq!(report.entries.len(), 1);
+    assert_eq!(report.entries[0].task_id, new_job.task_id());
+    assert_eq!(report.entries[0].outcome, StopOutcome::ConfirmedStopped);
+
+    // Earlier assignment and pooled worker session must remain completely untouched.
+    assert!(!old_cancelled.load(Ordering::SeqCst), "earlier assignment on pooled worker must not be cancelled");
+    assert!(h.board.is_active(old_job.task_id()), "earlier assignment must remain active");
+    assert!(h.sessions.closed_sessions.lock().unwrap().is_empty(), "pooled worker session must not be closed");
+}
+
+/// Scenario 3: Queued follow-up on a busy pooled worker removes ONLY the affected queued entry
+/// without aborting the worker's currently running earlier turn.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn queued_send_on_busy_pooled_worker_removes_only_affected_queued_entry() {
+    let h = UndoHarness::new(None).await;
+    let (running_tx, running_rx) = oneshot::channel::<()>();
+    let (release_tx, release_rx) = oneshot::channel::<()>();
+    let running_tx = Arc::new(Mutex::new(Some(running_tx)));
+    let release_rx = Arc::new(Mutex::new(Some(release_rx)));
+    let earlier_aborted = Arc::new(AtomicBool::new(false));
+    let earlier_aborted_flag = earlier_aborted.clone();
+
+    h.rig.set_script(Arc::new(move |run| {
+        let running_tx = running_tx.clone();
+        let release_rx = release_rx.clone();
+        let earlier_aborted_flag = earlier_aborted_flag.clone();
+        Box::pin(async move {
+            let _ = run.port.input_durable().await;
+            if let Some(tx) = running_tx.lock().unwrap().take() {
+                let _ = tx.send(());
+            }
+            let rx = release_rx.lock().unwrap().take();
+            if let Some(rx) = rx {
+                tokio::select! {
+                    () = run.cancel.cancelled() => {
+                        earlier_aborted_flag.store(true, Ordering::SeqCst);
+                    }
+                    _ = rx => {}
+                }
+            }
+            crate::session::RunOutcome::Completed(Box::new(TurnResult { content: "done".into(), iterations: 1, ..Default::default() }))
+        })
+    }));
+
+    let worker = crate::session::tests::start_thread(&h.directory).await;
+    let worker_id = worker.id.as_str().to_owned();
+
+    // Start turn-1 work on the pooled worker.
+    let start_req = CoreRequest {
+        method: Method("turn/start"),
+        params: json!({ "threadId": worker.id, "opId": "op-1", "input": { "prompt": "earlier work" } }),
+        op: Some(OpId::from("op-1")),
+        ctx: CallContext::internal("test"),
+    };
+    let Reply::Value(started) = worker.request(start_req).await.expect("turn 1 started") else {
+        panic!("expected value");
+    };
+    assert_eq!(started["kind"], "started");
+    mixdog_rt::time::timeout(Duration::from_secs(5), running_rx).await.unwrap().unwrap();
+
+    // Queue a follow-up from turn-2 while worker is busy on turn-1.
+    let queue_req = CoreRequest {
+        method: Method("turn/start"),
+        params: json!({ "threadId": worker.id, "opId": "op-2", "input": { "prompt": "queued undo work" } }),
+        op: Some(OpId::from("op-2")),
+        ctx: CallContext::internal("test"),
+    };
+    let Reply::Value(queued) = worker.request(queue_req).await.expect("queued") else {
+        panic!("expected value");
+    };
+    let qid = queued["queuedId"].as_str().expect("queuedId").to_owned();
+    assert!(worker.cell.queued.load().contains(&qid));
+
+    // Persist queued-send launch provenance (as SendFlowImpl does at admission).
+    h.provenance
+        .admit(LaunchProvenance {
+            task_id: "queued-send-call-q2".into(),
+            kind: WorkKind::AgentTask,
+            origin_thread: "lead".into(),
+            turn_id: Some("turn-2".into()),
+            tool_call_id: Some("call-q2".into()),
+            parent_task_id: None,
+            operation: Some("queued-send".into()),
+            label: None,
+            worker_session_id: Some(worker_id.clone()),
+            worker_turn_id: None,
+            queued_id: Some(qid.clone()),
+            owns_worker_session: false,
+            promoted: false,
+            has_survivors: false,
+            host_pid: std::process::id(),
+            runtime_id: h.provenance.runtime_id().to_owned(),
+            state: WorkState::Admitted,
+            admitted_at_ms: 100,
+            settled_at_ms: None,
+            completion_qid: None,
+        })
+        .await
+        .unwrap();
+
+    let report = h.controller.stop_turns("lead", &["turn-2".to_owned()], "undo-queued").await;
+    assert!(report.all_confirmed(), "{report:?}");
+    assert_eq!(report.entries[0].outcome, StopOutcome::ConfirmedStopped);
+    assert!(!worker.cell.queued.load().contains(&qid), "queued turn-2 entry must be removed");
+    assert!(!earlier_aborted.load(Ordering::SeqCst), "earlier running turn on pooled worker must NOT be aborted");
+
+    let _ = release_tx.send(());
+}
+
+/// Scenario 4: Late completion wakes of discarded work are durably suppressed (and already-queued
+/// completions removed), while unrelated wakes on the same thread survive.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn late_completion_after_stop_is_durably_suppressed_while_unrelated_wake_is_preserved() {
+    let h = UndoHarness::new(None).await;
+    let lead = crate::session::tests::start_thread(&h.directory).await;
+    let lead_id = lead.id.as_str().to_owned();
+
+    // Admit two tasks: one from turn-1 (kept) and one from turn-2 (undone).
+    h.provenance
+        .admit(LaunchProvenance {
+            task_id: "task-keep".into(),
+            kind: WorkKind::AgentTask,
+            origin_thread: lead_id.clone(),
+            turn_id: Some("turn-1".into()),
+            tool_call_id: Some("c1".into()),
+            parent_task_id: None,
+            operation: Some("spawn".into()),
+            label: None,
+            worker_session_id: None,
+            worker_turn_id: None,
+            queued_id: None,
+            owns_worker_session: true,
+            promoted: false,
+            has_survivors: false,
+            host_pid: std::process::id(),
+            runtime_id: h.provenance.runtime_id().to_owned(),
+            state: WorkState::Completed,
+            admitted_at_ms: 100,
+            settled_at_ms: Some(150),
+            completion_qid: None,
+        })
+        .await
+        .unwrap();
+
+    h.provenance
+        .admit(LaunchProvenance {
+            task_id: "task-cut".into(),
+            kind: WorkKind::AgentTask,
+            origin_thread: lead_id.clone(),
+            turn_id: Some("turn-2".into()),
+            tool_call_id: Some("c2".into()),
+            parent_task_id: None,
+            operation: Some("spawn".into()),
+            label: None,
+            worker_session_id: None,
+            worker_turn_id: None,
+            queued_id: None,
+            owns_worker_session: true,
+            promoted: false,
+            has_survivors: false,
+            host_pid: std::process::id(),
+            runtime_id: h.provenance.runtime_id().to_owned(),
+            state: WorkState::Completed,
+            admitted_at_ms: 200,
+            settled_at_ms: Some(250),
+            completion_qid: None,
+        })
+        .await
+        .unwrap();
+
+    // Register task-cut on board to test JobBoard::complete late delivery too.
+    h.board
+        .register(NewJob {
+            task_id: Some("task-cut".into()),
+            operation: "spawn".into(),
+            label: Some("cut".into()),
+            owner: JobOwner { caller_session_id: Some(lead_id.clone()), owner_session_id: Some(lead_id.clone()), host_pid: None },
+            meta: JobMeta::default(),
+            notify_on_cancel: true,
+            cancel: None,
+            started_at_ms: None,
+            cwd: None,
+            render: None,
+        })
+        .unwrap();
+
+    let report = h.controller.stop_turns(&lead_id, &["turn-2".to_owned()], "undo-late").await;
+    assert!(report.all_confirmed(), "{report:?}");
+    assert_eq!(report.suppressed_tasks, vec!["task-cut".to_owned()]);
+
+    // Late direct notification through TaskNotifier must be suppressed.
+    let late_cut = h.directory.finished_at_hop(&lead.id, "agent", "task-cut", "completed", "late discarded wake".into(), 0).await;
+    assert!(!late_cut, "suppressed task completion must be dropped");
+
+    // Late completion on JobBoard must not notify either.
+    h.board.complete("task-cut", Completion::new("completed"));
+
+    // Unrelated kept task completion must still deliver normally.
+    let kept_delivered = h.directory.finished_at_hop(&lead.id, "agent", "task-keep", "completed", "unrelated kept wake".into(), 0).await;
+    assert!(kept_delivered, "unrelated task completion must still be delivered");
+
+    // Verify work_stop_record_body matches mixdog_store::work_stops::apply format.
+    let body = h.controller.work_stop_record_body(&lead_id, &["turn-2".to_owned()], &report);
+    let work_arr = body["work"].as_array().expect("work array");
+    assert!(work_arr.iter().any(|v| v.as_str() == Some("task-cut")));
+    assert!(!work_arr.iter().any(|v| v.as_str() == Some("task-keep")));
+}
+
+/// Scenario 5: After a restart, unsettled jobs from the prior runtime are absent from live
+/// registries and MUST be reported as `UnavailableAfterRestart` blockers, never `ConfirmedStopped`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn restart_with_unknown_state_job_reports_unavailable_after_restart_blocker() {
+    let dir = tempfile::tempdir().unwrap();
+    let store_path = dir.path().join("work-provenance.json");
+
+    // Runtime 1 admits an agent task and a shell job in turn-2, then crashes/restarts without settling them.
+    {
+        let h1 = UndoHarness::new(Some(store_path.clone())).await;
+        h1.provenance
+            .admit(LaunchProvenance {
+                task_id: "pre-restart-agent".into(),
+                kind: WorkKind::AgentTask,
+                origin_thread: "lead".into(),
+                turn_id: Some("turn-2".into()),
+                tool_call_id: Some("c-agent".into()),
+                parent_task_id: None,
+                operation: Some("spawn".into()),
+                label: Some("worker-agent".into()),
+                worker_session_id: Some("w-old".into()),
+                worker_turn_id: None,
+                queued_id: None,
+                owns_worker_session: true,
+                promoted: false,
+                has_survivors: false,
+                host_pid: 1111,
+                runtime_id: h1.provenance.runtime_id().to_owned(),
+                state: WorkState::Running,
+                admitted_at_ms: 100,
+                settled_at_ms: None,
+                completion_qid: None,
+            })
+            .await
+            .unwrap();
+        h1.provenance
+            .admit(LaunchProvenance {
+                task_id: "task-pre-restart-shell".into(),
+                kind: WorkKind::ShellJob,
+                origin_thread: "lead".into(),
+                turn_id: Some("turn-2".into()),
+                tool_call_id: Some("pre-restart-shell".into()),
+                parent_task_id: None,
+                operation: Some("shell".into()),
+                label: Some("sleep 60".into()),
+                worker_session_id: None,
+                worker_turn_id: None,
+                queued_id: None,
+                owns_worker_session: false,
+                promoted: false,
+                has_survivors: false,
+                host_pid: 1111,
+                runtime_id: h1.provenance.runtime_id().to_owned(),
+                state: WorkState::Running,
+                admitted_at_ms: 101,
+                settled_at_ms: None,
+                completion_qid: None,
+            })
+            .await
+            .unwrap();
+    }
+
+    // Runtime 2 opens the same durable store with empty live registries:
+    // - the pre-restart in-process agent task is dead and reconciled at startup -> ConfirmedStopped
+    // - the pre-restart shell job has no confirmed processTreeGone record -> UnavailableAfterRestart
+    let h2 = UndoHarness::new(Some(store_path)).await;
+    let report = h2.controller.stop_turns("lead", &["turn-2".to_owned()], "undo-after-restart").await;
+    assert!(!report.all_confirmed(), "unsettled pre-restart shell job must block undo: {report:?}");
+    assert_eq!(report.blockers().len(), 1);
+    let agent = report.entries.iter().find(|e| e.task_id == "pre-restart-agent").expect("agent entry");
+    assert!(matches!(agent.outcome, StopOutcome::ConfirmedStopped), "dead pre-restart agent must reconcile: {:?}", agent.outcome);
+    let shell = report.entries.iter().find(|e| e.task_id == "task-pre-restart-shell").expect("shell entry");
+    assert!(
+        matches!(shell.outcome, StopOutcome::UnavailableAfterRestart { .. }),
+        "expected UnavailableAfterRestart for pre-restart shell, got {:?}",
+        shell.outcome
+    );
+}
+
+/// Scenario 6: Unrelated work on a kept turn of the same thread AND work from another session
+/// sharing the same project directory survive scoped undo completely untouched.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unrelated_work_on_kept_turn_and_other_session_sharing_project_survives() {
+    let h = UndoHarness::new(None).await;
+
+    // 1. Kept turn-1 shell + agent on `lead`.
+    let keep_shell_ctx = h.shell_ctx("lead", "turn-1", "keep-sh", None);
+    h.shell_tool.call(&keep_shell_ctx, json!({ "command": "keep-cmd", "background": true })).await.unwrap();
+
+    // 2. Other session `lead-other` sharing the exact same project cwd and same turn id string `turn-2`.
+    let other_shell_ctx = h.shell_ctx("lead-other", "turn-2", "other-sh", None);
+    h.shell_tool.call(&other_shell_ctx, json!({ "command": "other-cmd", "background": true })).await.unwrap();
+
+    // 3. Target undone turn-2 shell on `lead`.
+    let cut_shell_ctx = h.shell_ctx("lead", "turn-2", "cut-sh", None);
+    h.shell_tool.call(&cut_shell_ctx, json!({ "command": "cut-cmd", "background": true })).await.unwrap();
+
+    let report = h.controller.stop_turns("lead", &["turn-2".to_owned()], "undo-scoped").await;
+    assert!(report.all_confirmed(), "{report:?}");
+    assert_eq!(report.entries.len(), 1);
+    assert_eq!(report.entries[0].task_id, "task-cut-sh");
+    assert_eq!(report.entries[0].outcome, StopOutcome::ConfirmedStopped);
+
+    // Unrelated shells must still be running and never killed.
+    assert!(h.exec_runtime.get_by_id("task-keep-sh").is_some_and(|j| j.is_running()), "kept turn shell must survive");
+    assert!(h.exec_runtime.get_by_id("task-other-sh").is_some_and(|j| j.is_running()), "other session shell sharing project must survive");
+    let killed = h.processes.killed.lock().unwrap().clone();
+    assert_eq!(killed, vec![ProcessHandle("task-cut-sh".into())]);
+}
+
+/// Scenario 7: Live work owned by the thread that lacks turn launch provenance is reported as
+/// `UnknownLegacyOwnership` (a blocker) and is NOT blindly killed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unknown_legacy_ownership_reports_blocker_without_killing_legacy_work() {
+    let h = UndoHarness::new(None).await;
+
+    // Register a live agent job directly on JobBoard without provenance (simulating legacy ownership).
+    let legacy_agent_id = h
+        .board
+        .register(NewJob {
+            task_id: Some("legacy-agent-1".into()),
+            operation: "spawn".into(),
+            label: Some("legacy".into()),
+            owner: JobOwner { caller_session_id: Some("lead".into()), owner_session_id: Some("lead".into()), host_pid: None },
+            meta: JobMeta::default(),
+            notify_on_cancel: true,
+            cancel: None,
+            started_at_ms: None,
+            cwd: None,
+            render: None,
+        })
+        .unwrap();
+
+    let report = h.controller.stop_turns("lead", &["turn-2".to_owned()], "undo-legacy").await;
+    assert!(!report.all_confirmed(), "legacy work without provenance must block undo: {report:?}");
+    assert_eq!(report.entries.len(), 1);
+    assert_eq!(report.entries[0].task_id, legacy_agent_id);
+    assert!(matches!(report.entries[0].outcome, StopOutcome::UnknownLegacyOwnership { .. }));
+    assert!(h.board.is_active(&legacy_agent_id), "legacy work must not be blindly killed");
+}
+
+/// Finding 3 regression: a queued worker follow-up that was already dequeued (`QueuedEntryNotFound`)
+/// must NEVER count as `ConfirmedStopped` unless the worker turn that took it is identified and
+/// confirmed stopped; otherwise it is reported as `Unconfirmed` (blocker for needs-attention).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dequeued_worker_followup_is_unconfirmed_unless_worker_turn_stopped() {
+    let h = UndoHarness::new(None).await;
+    let (t1_started_tx, t1_started_rx) = oneshot::channel::<()>();
+    let (t1_release_tx, t1_release_rx) = oneshot::channel::<()>();
+    let (t2_started_tx, t2_started_rx) = oneshot::channel::<String>();
+    let t1_started_tx = Arc::new(Mutex::new(Some(t1_started_tx)));
+    let t1_release_rx = Arc::new(Mutex::new(Some(t1_release_rx)));
+    let t2_started_tx = Arc::new(Mutex::new(Some(t2_started_tx)));
+    let t2_cancelled = Arc::new(AtomicBool::new(false));
+    let t2_cancelled_flag = t2_cancelled.clone();
+
+    h.rig.set_script(Arc::new(move |run| {
+        let t1_started_tx = t1_started_tx.clone();
+        let t1_release_rx = t1_release_rx.clone();
+        let t2_started_tx = t2_started_tx.clone();
+        let t2_cancelled_flag = t2_cancelled_flag.clone();
+        Box::pin(async move {
+            let _ = run.port.input_durable().await;
+            let text = match &run.input.prompt {
+                mixdog_protocol::PromptContent::Text(t) => t.clone(),
+                mixdog_protocol::PromptContent::Parts(_) => String::new(),
+            };
+            if text == "earlier work" {
+                if let Some(tx) = t1_started_tx.lock().unwrap().take() {
+                    let _ = tx.send(());
+                }
+                let rx = t1_release_rx.lock().unwrap().take();
+                if let Some(rx) = rx {
+                    let _ = rx.await;
+                }
+                crate::session::RunOutcome::Completed(Box::new(TurnResult { content: "t1 done".into(), iterations: 1, ..Default::default() }))
+            } else {
+                if let Some(tx) = t2_started_tx.lock().unwrap().take() {
+                    let _ = tx.send(run.turn.as_str().to_owned());
+                }
+                run.cancel.cancelled().await;
+                t2_cancelled_flag.store(true, Ordering::SeqCst);
+                crate::session::RunOutcome::Interrupted
+            }
+        })
+    }));
+
+    let worker = crate::session::tests::start_thread(&h.directory).await;
+    let worker_id = worker.id.as_str().to_owned();
+
+    // Start turn-1 on worker so the follow-up gets queued.
+    let start_req = CoreRequest {
+        method: Method("turn/start"),
+        params: json!({ "threadId": worker.id, "opId": "op-dq-1", "input": { "prompt": "earlier work" } }),
+        op: Some(OpId::from("op-dq-1")),
+        ctx: CallContext::internal("test"),
+    };
+    let Reply::Value(started) = worker.request(start_req).await.expect("turn 1 started") else {
+        panic!("expected value");
+    };
+    assert_eq!(started["kind"], "started");
+    mixdog_rt::time::timeout(Duration::from_secs(5), t1_started_rx).await.unwrap().unwrap();
+
+    // Queue turn-2 follow-up while worker is busy.
+    let queue_req = CoreRequest {
+        method: Method("turn/start"),
+        params: json!({ "threadId": worker.id, "opId": "op-dq-2", "input": { "prompt": "dequeued follow-up" } }),
+        op: Some(OpId::from("op-dq-2")),
+        ctx: CallContext::internal("test"),
+    };
+    let Reply::Value(queued) = worker.request(queue_req).await.expect("queued") else {
+        panic!("expected value");
+    };
+    let qid = queued["queuedId"].as_str().expect("queuedId").to_owned();
+
+    h.provenance
+        .admit(LaunchProvenance {
+            task_id: "queued-send-dq".into(),
+            kind: WorkKind::AgentTask,
+            origin_thread: "lead".into(),
+            turn_id: Some("turn-2".into()),
+            tool_call_id: Some("call-dq".into()),
+            parent_task_id: None,
+            operation: Some("queued-send".into()),
+            label: Some("worker-followup".into()),
+            worker_session_id: Some(worker_id.clone()),
+            worker_turn_id: None,
+            queued_id: Some(qid.clone()),
+            owns_worker_session: false,
+            promoted: false,
+            has_survivors: false,
+            host_pid: std::process::id(),
+            runtime_id: h.provenance.runtime_id().to_owned(),
+            state: WorkState::Admitted,
+            admitted_at_ms: 100,
+            settled_at_ms: None,
+            completion_qid: None,
+        })
+        .await
+        .unwrap();
+
+    // Release turn 1 so the worker dequeues `qid` and starts running it before undo stops it.
+    let _ = t1_release_tx.send(());
+    let dequeued_turn_id = mixdog_rt::time::timeout(Duration::from_secs(5), t2_started_rx).await.unwrap().unwrap();
+    assert!(!worker.cell.queued.load().contains(&qid), "entry must already be dequeued");
+
+    // 1. Without a bound worker_turn_id, undo cannot prove the dequeued turn stopped -> Unconfirmed!
+    let report = h.controller.stop_turns("lead", &["turn-2".to_owned()], "undo-dq-1").await;
+    assert!(!report.all_confirmed(), "already-dequeued follow-up without confirmed turn stop must block: {report:?}");
+    assert_eq!(report.entries.len(), 1);
+    assert_eq!(report.entries[0].task_id, "queued-send-dq");
+    assert!(matches!(report.entries[0].outcome, StopOutcome::Unconfirmed { .. }), "got {:?}", report.entries[0].outcome);
+    assert!(!t2_cancelled.load(Ordering::SeqCst));
+
+    // 2. Once worker_turn_id is known, undo aborts and awaits that exact worker turn -> ConfirmedStopped.
+    h.provenance.bind_worker_turn("queued-send-dq", &worker_id, &dequeued_turn_id).await;
+    let report2 = h.controller.stop_turns("lead", &["turn-2".to_owned()], "undo-dq-2").await;
+    assert!(report2.all_confirmed(), "once worker turn is aborted and awaited, stop must confirm: {report2:?}");
+    assert_eq!(report2.entries[0].outcome, StopOutcome::ConfirmedStopped);
+    assert!(t2_cancelled.load(Ordering::SeqCst), "dequeued worker turn must have been cancelled and awaited");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn foreground_shell_unconfirmed_kill_is_attributed_to_stopped_turn_by_stop_turns() {
+    let h = UndoHarness::new(None).await;
+    h.processes.refuse_kill.store(true, Ordering::SeqCst);
+
+    // 1. Launch foreground shells for kept turn-1 and stopped turn-2 concurrently; cancel both
+    // once spawned so `cancel_foreground` exhausts `kill_verify` and holds both unconfirmed.
+    let kept_ctx = h.shell_ctx("lead", "turn-1", "fg-keep", None);
+    let kept_cancel = kept_ctx.cancel.clone();
+    let cut_ctx = h.shell_ctx("lead", "turn-2", "fg-cut", None);
+    let cut_cancel = cut_ctx.cancel.clone();
+
+    let cancel_once_both_spawned = async {
+        let kept_handle = ProcessHandle("task-fg-keep".into());
+        let cut_handle = ProcessHandle("task-fg-cut".into());
+        loop {
+            let notified = h.processes.spawned.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            let ready = {
+                let senders = h.processes.senders.lock().unwrap();
+                senders.contains_key(&kept_handle) && senders.contains_key(&cut_handle)
+            };
+            if ready {
+                break;
+            }
+            mixdog_rt::time::timeout(Duration::from_secs(5), notified).await.expect("both fg shells spawned");
+        }
+        kept_cancel.cancel();
+        cut_cancel.cancel();
+    };
+    let (kept_res, cut_res, ()) = tokio::join!(
+        mixdog_rt::time::timeout(Duration::from_secs(15), h.shell_tool.call(&kept_ctx, json!({ "command": "keep-fg" }))),
+        mixdog_rt::time::timeout(Duration::from_secs(15), h.shell_tool.call(&cut_ctx, json!({ "command": "cut-fg" }))),
+        cancel_once_both_spawned,
+    );
+    assert!(kept_res.expect("kept fg shell returned").is_err());
+    assert!(cut_res.expect("cut fg shell returned").is_err());
+
+    // `stop_turns` for turn-2 must attribute `task-fg-cut` to `turn-2` and report `Unconfirmed`,
+    // without misclassifying kept `turn-1`'s held foreground shell as `UnknownLegacyOwnership`.
+    let report = h.controller.stop_turns("lead", &["turn-2".to_owned()], "undo-fg-1").await;
+    assert!(!report.all_confirmed(), "unconfirmed foreground kill of stopped turn must block undo: {report:?}");
+    assert_eq!(report.entries.len(), 1, "only turn-2's foreground shell must be reported: {report:?}");
+    let entry = &report.entries[0];
+    assert_eq!(entry.task_id, "task-fg-cut");
+    assert_eq!(entry.kind, WorkKind::ShellJob);
+    assert_eq!(entry.turn_id.as_deref(), Some("turn-2"));
+    assert!(matches!(entry.outcome, StopOutcome::Unconfirmed { .. }), "expected StopOutcome::Unconfirmed, got {:?}", entry.outcome);
+
+    // Once turn-2's foreground shell actually exits, its hold releases and `stop_turns` confirms.
+    h.processes.exit_process(&ProcessHandle("task-fg-cut".into()));
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while h.exec_runtime.get_by_id("task-fg-cut").is_some() || h.shells.live_job_ids_for_owner(&ThreadId::from("lead")).iter().any(|id| id == "task-fg-cut") {
+        assert!(tokio::time::Instant::now() < deadline, "timed out waiting for task-fg-cut release");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let report2 = h.controller.stop_turns("lead", &["turn-2".to_owned()], "undo-fg-2").await;
+    assert!(report2.all_confirmed(), "after foreground process exits, stop_turns must confirm: {report2:?}");
+    assert!(report2.entries.is_empty(), "kept turn-1 foreground shell must remain untouched: {report2:?}");
+
+    h.processes.exit_process(&ProcessHandle("task-fg-keep".into()));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stop_turns_waits_for_worker_detached_tool_after_worker_run_clears() {
+    let mut h = UndoHarness::new(None).await;
+    h.controller = h.controller.with_barrier_timeout(Duration::from_millis(80));
+
+    let worker = crate::session::tests::start_thread(&h.directory).await;
+    let worker_id = worker.id.as_str().to_owned();
+    let tool_started = Arc::new(tokio::sync::Notify::new());
+    let release_tool = Arc::new(tokio::sync::Notify::new());
+    let worker_turn_slot: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+    let tool_started_run = tool_started.clone();
+    let release_tool_run = release_tool.clone();
+    let worker_turn_run = worker_turn_slot.clone();
+    *h.rig.runs.script.lock().unwrap() = Arc::new(move |run| {
+        let tool_started = tool_started_run.clone();
+        let release_tool = release_tool_run.clone();
+        let worker_turn = worker_turn_run.clone();
+        Box::pin(async move {
+            run.port.input_durable().await.expect("input durable");
+            *worker_turn.lock().unwrap() = Some(run.turn.as_str().to_owned());
+            let guard = run.signal.track_tool_call("call-worker-stuck", "write");
+            tokio::spawn(async move {
+                let _guard = guard;
+                tool_started.notify_one();
+                release_tool.notified().await;
+            });
+            run.cancel.cancelled().await;
+            crate::session::seams::RunOutcome::Interrupted
+        })
+    });
+
+    worker
+        .request(crate::session::tests::request("turn/start", json!({ "threadId": worker.id, "opId": "op-w-1", "input": { "prompt": "worker-go" } }), "op-w-1"))
+        .await
+        .expect("start worker turn");
+    mixdog_rt::time::timeout(Duration::from_secs(5), tool_started.notified()).await.expect("worker tool started");
+
+    // Stop the worker turn so `worker.cell.run` clears to `None` while its tool call remains open
+    // in `worker.cell.detached_tools`, and record its job provenance as already terminal.
+    worker
+        .stop(mixdog_core_api::thread::Stop {
+            turn: None,
+            restore_prompt: None,
+            submission_id: None,
+            ctx: mixdog_core_api::call::CallContext::internal("worker-stop"),
+        })
+        .await
+        .expect("worker stop");
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while worker.cell.run.load().is_some() || !crate::session::tests::idle(&worker) {
+        assert!(tokio::time::Instant::now() < deadline, "worker turn did not clear");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert!(worker.cell.run.load().is_none(), "worker cell.run must already be cleared");
+    assert!(!worker.cell.detached_tools_snapshot().is_empty(), "worker detached tool must be tracked on ControlCell");
+
+    let worker_turn_id = worker_turn_slot.lock().unwrap().clone().expect("worker turn id");
+    h.provenance
+        .admit(LaunchProvenance {
+            task_id: "ag-worker-detached".to_owned(),
+            kind: WorkKind::AgentTask,
+            origin_thread: "lead".to_owned(),
+            turn_id: Some("turn-2".to_owned()),
+            tool_call_id: None,
+            parent_task_id: None,
+            operation: Some("spawn".to_owned()),
+            label: Some("worker-bot".to_owned()),
+            worker_session_id: Some(worker_id),
+            worker_turn_id: Some(worker_turn_id),
+            queued_id: None,
+            owns_worker_session: true,
+            promoted: false,
+            has_survivors: false,
+            host_pid: 0,
+            runtime_id: h.provenance.runtime_id().to_owned(),
+            state: WorkState::Cancelled,
+            admitted_at_ms: 1,
+            settled_at_ms: Some(2),
+            completion_qid: None,
+        })
+        .await
+        .expect("admit settled worker provenance");
+
+    // `stop_turns` must NOT report ConfirmedStopped while the worker's detached tool call is still open.
+    let report = h.controller.stop_turns("lead", &["turn-2".to_owned()], "undo-w-1").await;
+    assert!(!report.all_confirmed(), "detached worker tool must block stop_turns: {report:?}");
+    let entry = report.entries.iter().find(|e| e.task_id == "ag-worker-detached").expect("worker entry");
+    match &entry.outcome {
+        StopOutcome::Unconfirmed { reason } => {
+            assert!(reason.contains("call-worker-stuck"), "reason should name stuck worker call: {reason}");
+        }
+        other => panic!("expected StopOutcome::Unconfirmed, got {other:?}"),
+    }
+
+    // Once the worker's tool call ends, `stop_turns` confirms cleanly.
+    release_tool.notify_waiters();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while !worker.cell.detached_tools_snapshot().is_empty() {
+        assert!(tokio::time::Instant::now() < deadline, "worker tool did not settle");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let report2 = h.controller.stop_turns("lead", &["turn-2".to_owned()], "undo-w-2").await;
+    assert!(report2.all_confirmed(), "after worker tool finishes, stop_turns must confirm: {report2:?}");
+}

@@ -61,6 +61,14 @@ impl From<String> for RunError {
     }
 }
 
+/// Where a picture the review reads during an `author` call is written: in the call's own `pictures` folder (made and
+/// removed by the call), under the document's name and `suffix`, never beside the document.
+pub fn call_picture(pictures: &Path, target: &Path, suffix: &str) -> PathBuf {
+    let mut name = target.file_name().map(std::ffi::OsStr::to_os_string).unwrap_or_default();
+    name.push(suffix);
+    pictures.join(name)
+}
+
 /// The lanes a route's file work and image work run on.
 #[derive(Clone, Copy)]
 pub struct AuthorLanes {

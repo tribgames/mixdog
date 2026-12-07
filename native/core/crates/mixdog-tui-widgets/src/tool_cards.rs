@@ -94,6 +94,7 @@ pub(crate) struct Card<'a> {
     pub failed_count: f64,
     pub call_failed_count: f64,
     pub exit_failed_count: f64,
+    pub unknown_count: f64,
     pub partial_mutation: bool,
 }
 
@@ -140,6 +141,7 @@ impl<'a> Card<'a> {
             failed_count: clamp_failure_count(prop("errorCount"), group_count, is_error),
             call_failed_count,
             exit_failed_count: clamp_failure_count(prop("exitErrorCount"), group_count, false),
+            unknown_count: clamp_failure_count(prop("unknownCount"), group_count, false),
             partial_mutation,
         }
     }
@@ -282,5 +284,24 @@ mod tests {
     fn a_pending_group_with_one_result_skips_the_placeholder() {
         let props = json!({ "aggregate": true, "categories": { "read": 2 }, "count": 2, "completedCount": 1, "startedAt": 19_900, "result": "one done" });
         assert!(text(&show(props, 80)).contains("one done"));
+    }
+
+    #[test]
+    fn an_aggregate_card_with_unknown_outcomes_uses_warning_tone() {
+        let props = json!({
+            "aggregate": true,
+            "categories": { "Read": 2 },
+            "count": 2,
+            "completedCount": 2,
+            "unknownCount": 1,
+            "result": "1 Ok · 1 Interrupted"
+        });
+        let ctx = CardCtx { columns: 120, now_ms: 20_000.0, max_render_lines: 600 };
+        let rendered = render_tool_card(&props, &ctx);
+        let warn_dot = runs_to_ansi(&[(mixdog_tui_style::theme::TURN_MARKER.to_owned(), themed(Key::Warning))]);
+        assert!(rendered[1].0.starts_with(&warn_dot), "expected warning dot: {:?}", rendered[1].0);
+        let plain = rendered.iter().map(|line| strip_ansi(&line.0).trim_end().to_owned()).collect::<Vec<_>>().join("\n");
+        assert!(plain.contains("1 Ok · 1 Interrupted"), "{plain}");
+        assert!(!plain.contains("Failed"), "{plain}");
     }
 }

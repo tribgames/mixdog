@@ -100,3 +100,4 @@ mixdog-protocol = { workspace = true }
 mixdog-fsio = { workspace = true, features = ["elide-syncs"] }
 mixdog-image-egress = { workspace = true, features = ["test-support"] }
 mixdog-imaging = { workspace = true, features = ["test-support"] }
+fancy-regex = { workspace = true, features = ["probe"] }

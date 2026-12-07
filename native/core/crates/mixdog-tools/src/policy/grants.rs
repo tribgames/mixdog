@@ -106,7 +106,7 @@ fn can_exist(grant: &Grant) -> bool {
     match grant.mode {
         PermissionMode::Ask => false,
         PermissionMode::Allow => grant.action.may_be_allowed(),
-        PermissionMode::Block => !grant.action.is_tool(),
+        PermissionMode::Block => !grant.action.is_tool() && !grant.action.is_browser_site(),
     }
 }
 
@@ -142,11 +142,11 @@ impl GrantTable {
         }
     }
 
-    /// Sets `agent_id`'s mode for `action`; `Ask` removes its grant and, when
-    /// it has none of its own, the every-agent allow its mode came from.
-    /// Returns the stored grant, or `None` for `Ask` and for an `allow` or
-    /// `block` that may not exist. With `no_widen` the change is refused when
-    /// the effective mode would become more permissive.
+    /// Sets `agent_id`'s mode for `action`; setting back to `Ask` removes the
+    /// override row (and any every-agent allow its mode came from). Returns the
+    /// stored grant, or `None` when restored to `Ask` or when an `allow` or
+    /// `block` may not exist. With `no_widen` the change is refused when the
+    /// effective mode would become more permissive.
     pub fn set_mode(
         &mut self,
         agent_id: &str,
@@ -159,7 +159,7 @@ impl GrantTable {
         if mode == PermissionMode::Allow && !action.may_be_allowed() {
             return Ok(None);
         }
-        if action.is_tool() && mode == PermissionMode::Block {
+        if (action.is_tool() || action.is_browser_site()) && mode == PermissionMode::Block {
             return Ok(None);
         }
         let owner = field(agent_id);
@@ -216,7 +216,7 @@ impl GrantTable {
         rows.extend(
             applying
                 .iter()
-                .filter(|g| g.action.is_tool())
+                .filter(|g| g.action.is_tool() || g.action.is_browser_site())
                 .filter(|g| g.agent_id != ANY_AGENT || !applying.iter().any(|own| own.action == g.action && own.agent_id != ANY_AGENT))
                 .map(|g| PermissionRow { action: g.action.clone(), mode: PermissionMode::Allow, rememberable: true, shared: g.agent_id == ANY_AGENT }),
         );
@@ -355,12 +355,12 @@ mod tests {
     #[test]
     fn an_agents_own_grant_wins_over_the_every_agent_one() {
         let mut table = GrantTable::default();
-        let submit = kind(ActionKind::BrowserSubmit);
-        table.grant("a", &submit, ApprovalRemember::Always, "", 1).expect("shared allow");
-        assert_eq!(table.mode_for("b", &submit, false), PermissionMode::Allow);
-        table.set_mode("b", &submit, PermissionMode::Block, "", 2, false).expect("set");
-        assert_eq!(table.mode_for("b", &submit, false), PermissionMode::Block);
-        assert_eq!(table.mode_for("b", &submit, true), PermissionMode::Allow);
+        let email = kind(ActionKind::Email);
+        table.grant("a", &email, ApprovalRemember::Always, "", 1).expect("shared allow");
+        assert_eq!(table.mode_for("b", &email, false), PermissionMode::Allow);
+        table.set_mode("b", &email, PermissionMode::Block, "", 2, false).expect("set");
+        assert_eq!(table.mode_for("b", &email, false), PermissionMode::Block);
+        assert_eq!(table.mode_for("b", &email, true), PermissionMode::Allow);
     }
     #[test]
     fn payments_and_deletes_can_never_be_allowed() {
@@ -415,13 +415,16 @@ mod tests {
     #[test]
     fn no_widen_refuses_lifting_a_block_and_leaves_the_table_unchanged() {
         let mut table = GrantTable::default();
-        table.set_mode("a", &kind(ActionKind::BrowserPost), PermissionMode::Block, "", 0, false).expect("block");
+        table.set_mode("a", &kind(ActionKind::Email), PermissionMode::Block, "", 0, false).expect("block");
         let before = table.clone();
-        assert_eq!(table.set_mode("a", &kind(ActionKind::BrowserPost), PermissionMode::Allow, "", 1, true), Err(WouldWiden));
+        assert_eq!(table.set_mode("a", &kind(ActionKind::Email), PermissionMode::Allow, "", 1, true), Err(WouldWiden));
         assert_eq!(table, before);
         // Back to asking also lifts the block; keeping it is allowed.
-        assert_eq!(table.set_mode("a", &kind(ActionKind::BrowserPost), PermissionMode::Ask, "", 2, true), Err(WouldWiden));
-        assert!(table.set_mode("a", &kind(ActionKind::BrowserPost), PermissionMode::Block, "", 3, true).is_ok());
+        assert_eq!(table.set_mode("a", &kind(ActionKind::Email), PermissionMode::Ask, "", 2, true), Err(WouldWiden));
+        assert!(table.set_mode("a", &kind(ActionKind::Email), PermissionMode::Block, "", 3, true).is_ok());
+        // A block on BrowserPost still refuses lifting to Ask under no_widen.
+        table.set_mode("a", &kind(ActionKind::BrowserPost), PermissionMode::Block, "", 4, false).expect("block");
+        assert_eq!(table.set_mode("a", &kind(ActionKind::BrowserPost), PermissionMode::Ask, "", 5, true), Err(WouldWiden));
     }
 
     #[test]
@@ -441,11 +444,18 @@ mod tests {
         table.grant("x", &tool("mine"), ApprovalRemember::Agent, "", 0);
         table.grant("x", &tool("shell"), ApprovalRemember::Agent, "", 0);
         table.grant("other", &tool("theirs"), ApprovalRemember::Agent, "", 0);
-        table.grant("a", &kind(ActionKind::BrowserSubmit), ApprovalRemember::Always, "", 0);
+        table.grant("a", &kind(ActionKind::Email), ApprovalRemember::Always, "", 0);
+        // BrowserSubmit, BrowserPost and BrowserUpload can all be allowed per kind.
+        assert!(table.grant("a", &kind(ActionKind::BrowserSubmit), ApprovalRemember::Always, "", 0).is_some());
+        assert!(table.grant("a", &kind(ActionKind::BrowserPost), ApprovalRemember::Agent, "", 0).is_some());
         let rows = table.permissions("x");
         assert_eq!(rows.len(), ActionKind::ALL.len() + 2);
+        let email = rows.iter().find(|r| r.action == kind(ActionKind::Email)).expect("email");
+        assert!(email.shared && email.mode == PermissionMode::Allow);
         let submit = rows.iter().find(|r| r.action == kind(ActionKind::BrowserSubmit)).expect("submit");
-        assert!(submit.shared && submit.mode == PermissionMode::Allow);
+        assert!(submit.rememberable && submit.mode == PermissionMode::Allow && submit.shared);
+        let post = rows.iter().find(|r| r.action == kind(ActionKind::BrowserPost)).expect("post");
+        assert!(post.rememberable && post.mode == PermissionMode::Ask);
         let comment = rows.iter().find(|r| r.action == kind(ActionKind::Comment)).expect("comment");
         assert!(comment.rememberable, "a connector category can be allowed as a whole");
         let payment = rows.iter().find(|r| r.action == kind(ActionKind::Payment)).expect("payment");
@@ -454,6 +464,7 @@ mod tests {
         // Its own allow of a tool is listed once, in place of the every-agent one.
         assert_eq!(tools, [("tool:mine".to_owned(), false), ("tool:shell".to_owned(), false)]);
     }
+
     #[test]
     fn rows_that_cannot_exist_are_dropped_on_load() {
         let row =
@@ -463,14 +474,22 @@ mod tests {
             row(GrantKey::Kind(ActionKind::Email), PermissionMode::Allow),
             row(GrantKey::Kind(ActionKind::Comment), PermissionMode::Block),
             row(GrantKey::Kind(ActionKind::BrowserSubmit), PermissionMode::Allow),
+            row(GrantKey::Kind(ActionKind::BrowserSubmit), PermissionMode::Block),
+            row(GrantKey::Kind(ActionKind::BrowserPost), PermissionMode::Allow),
+            row(GrantKey::Kind(ActionKind::BrowserUpload), PermissionMode::Allow),
+            row(GrantKey::for_browser_url("https://app.example").unwrap(), PermissionMode::Allow),
+            row(GrantKey::for_browser_upload_url("https://app.example").unwrap(), PermissionMode::Allow),
         ]);
-        assert_eq!(kept.rows().len(), 4);
+        assert_eq!(kept.rows().len(), 9);
         let dropped = GrantTable::from_rows([
             row(GrantKey::Tool("shell".into()), PermissionMode::Block),
+            row(GrantKey::for_browser_upload_url("https://app.example").unwrap(), PermissionMode::Block),
             row(GrantKey::Kind(ActionKind::Payment), PermissionMode::Allow),
             row(GrantKey::Kind(ActionKind::Delete), PermissionMode::Allow),
+            row(GrantKey::Kind(ActionKind::BrowserSubmit), PermissionMode::Ask),
+            row(GrantKey::Kind(ActionKind::Email), PermissionMode::Ask),
         ]);
-        assert!(dropped.rows().is_empty(), "tool blocks and payment/delete allows cannot exist");
+        assert!(dropped.rows().is_empty(), "tool/site blocks, payment/delete allows, and Ask rows cannot exist");
     }
 
     /// Regression: a row's owner and action were read on their own, so a hand-edited owner or action granted under

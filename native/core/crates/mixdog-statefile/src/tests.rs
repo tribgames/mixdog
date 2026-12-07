@@ -388,6 +388,9 @@ fn a_failed_write_removes_its_temp_file() {
     let path = dir.path().join("f.json");
     mixdog_testkit::create_dir(&path);
     mixdog_testkit::write(path.join("inner"), "x");
+    let sleeps = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let recorded = sleeps.clone();
+    let _sleeper = crate::publish::rename_sleep::set(path.clone(), move |delay| recorded.lock().unwrap().push(delay));
     let failed = on_lane({
         let path = path.clone();
         move |lane| write_file(lane, &path, b"x", &Opts::default()).is_err()
@@ -395,6 +398,18 @@ fn a_failed_write_removes_its_temp_file() {
     assert!(failed);
     let names = mixdog_testkit::entry_names(dir.path());
     assert_eq!(names, vec![std::ffi::OsString::from("f.json")]);
+    let sleeps = sleeps.lock().unwrap();
+    #[cfg(windows)]
+    {
+        assert_eq!(sleeps.len(), 23);
+        for (attempt, got) in sleeps.iter().enumerate() {
+            let base = crate::lock::backoff_ms(attempt);
+            let jitter_max = base.clamp(1, 50);
+            assert!((base..base + jitter_max).contains(&(got.as_millis() as u64)), "attempt {attempt}: {got:?}");
+        }
+    }
+    #[cfg(not(windows))]
+    assert!(sleeps.is_empty());
 }
 #[test]
 fn a_recovery_stamps_the_fixed_clock_and_the_next_name_is_taken_not_overwritten() {

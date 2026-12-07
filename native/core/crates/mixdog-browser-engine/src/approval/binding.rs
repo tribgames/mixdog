@@ -8,14 +8,15 @@ use std::path::Path;
 use std::path::PathBuf;
 
 use async_trait::async_trait;
-use mixdog_app_protocol::v2::browser_engine::BrowserApprovalFile;
-use mixdog_app_protocol::v2::browser_engine::Precondition;
+use mixdog_app_protocol_host::v2::browser_engine::BrowserApprovalFile;
+use mixdog_app_protocol_host::v2::browser_engine::Precondition;
 use mixdog_rt::CancellationToken;
 use sha2::Digest;
 use sha2::Sha256;
 
 use super::classify::ApprovalError;
 use super::classify::origin_of_url;
+use super::payment::PaymentProbe;
 use crate::port::FilePort;
 use crate::types::ApprovalAnswer;
 use crate::types::Binding;
@@ -57,6 +58,14 @@ pub trait Rebind: Send + Sync {
     fn target(&self) -> ObservedTarget;
     /// The key of the frame document that would receive an upload's files now; empty when it cannot be confirmed.
     async fn receiver_key(&self) -> String;
+    /// The live element keys for the command's inspected target(s), in the same slot order as [`Binding::element_keys`].
+    async fn element_keys(&self) -> Vec<String> {
+        Vec::new()
+    }
+    /// Outcome of the payment check immediately before dispatch; `Some` when payment probing applies to this step.
+    async fn payment_probe(&self) -> Option<PaymentProbe> {
+        None
+    }
 }
 
 /// The precondition of the dispatch after the person answered. `command_json` is the command as it stands now. Returns the
@@ -86,6 +95,28 @@ pub async fn verify(
             return Err(ApprovalError::FileChanged);
         }
     }
+    // A target that was resolved when the person was asked must still be that node; one that was not (its key is empty) was
+    // shown by what the command names, and the command is bound above.
+    if binding.element_keys.iter().any(|key| !key.is_empty()) {
+        let live_keys = rebind.element_keys().await;
+        if live_keys.len() != binding.element_keys.len() || binding.element_keys.iter().zip(&live_keys).any(|(bound, live)| !bound.is_empty() && bound != live)
+        {
+            return Err(ApprovalError::TargetChanged);
+        }
+    }
+    if let Some(probe) = rebind.payment_probe().await {
+        if probe.payment && !binding.payment {
+            return Err(ApprovalError::TargetChanged);
+        }
+        if probe.failed && !probe.payment {
+            if binding.unattended {
+                return Err(ApprovalError::PaymentCheckFailed);
+            }
+            if !binding.payment {
+                return Err(ApprovalError::TargetChanged);
+            }
+        }
+    }
     let last = rebind.target();
     if cancel.is_cancelled() || last.document_id != binding.document_id || last.url != binding.url {
         return Err(ApprovalError::TargetChangedBeforeDispatch);
@@ -93,7 +124,7 @@ pub async fn verify(
     if binding.files.is_empty() {
         return Ok(None);
     }
-    if rebind.receiver_key().await != binding.receiver_key {
+    if binding.receiver_key.trim().is_empty() || rebind.receiver_key().await != binding.receiver_key {
         return Err(ApprovalError::TargetChanged);
     }
     Ok(Some(binding.receiver_key.clone()))
@@ -122,9 +153,9 @@ mod tests {
     use std::time::SystemTime;
 
     use bytes::Bytes;
-    use mixdog_app_protocol::v2::browser_engine::BrowserPreconditionReason;
-    use mixdog_app_protocol::v2::browser_engine::HostBrowserPageNavigateParams;
-    use mixdog_app_protocol::v2::browser_engine::PageFacts;
+    use mixdog_app_protocol_host::v2::browser_engine::BrowserPreconditionReason;
+    use mixdog_app_protocol_host::v2::browser_engine::HostBrowserPageNavigateParams;
+    use mixdog_app_protocol_host::v2::browser_engine::PageFacts;
     use serde_json::json;
 
     use super::*;
@@ -165,11 +196,18 @@ mod tests {
     struct Page {
         now: Mutex<ObservedTarget>,
         receiver: Mutex<String>,
+        elements: Mutex<Vec<String>>,
+        payment: Mutex<Option<PaymentProbe>>,
     }
 
     impl Page {
         fn at(url: &str, document: &str, receiver: &str) -> Self {
-            Self { now: Mutex::new(ObservedTarget { url: url.into(), document_id: document.into() }), receiver: Mutex::new(receiver.into()) }
+            Self {
+                now: Mutex::new(ObservedTarget { url: url.into(), document_id: document.into() }),
+                receiver: Mutex::new(receiver.into()),
+                elements: Mutex::new(Vec::new()),
+                payment: Mutex::new(None),
+            }
         }
     }
 
@@ -182,6 +220,14 @@ mod tests {
         async fn receiver_key(&self) -> String {
             self.receiver.lock().unwrap().clone()
         }
+
+        async fn element_keys(&self) -> Vec<String> {
+            self.elements.lock().unwrap().clone()
+        }
+
+        async fn payment_probe(&self) -> Option<PaymentProbe> {
+            *self.payment.lock().unwrap()
+        }
     }
 
     const ABS: &str = if cfg!(windows) { "C:\\work\\a.txt" } else { "/work/a.txt" };
@@ -193,6 +239,10 @@ mod tests {
             command_hash: command_hash(command),
             files: Vec::new(),
             receiver_key: String::new(),
+            element_keys: Vec::new(),
+            payment: false,
+            unattended: false,
+            sends: false,
         }
     }
 
@@ -230,6 +280,84 @@ mod tests {
         assert_eq!(ApprovalError::TargetChanged.to_string(), "Browser Use approval target changed; nothing was dispatched");
     }
 
+    #[tokio::test]
+    async fn a_changed_element_between_ask_and_dispatch_invalidates_any_kind() {
+        let disk = Disk::default();
+        let mut bound = binding("{\"action\":\"click\"}");
+        bound.element_keys =
+            vec!["[\"https://a.test/form\",\"BUTTON\",\"submit\",\"button\",\"btn1\",\"\",\"Send\",\"Send\",\"\",\"https://a.test/post\"]".into()];
+        let page = Page::at("https://a.test/form", "p:1", "");
+        *page.elements.lock().unwrap() = bound.element_keys.clone();
+        assert_eq!(verify(&bound, &allow(), "{\"action\":\"click\"}", &page, &disk, &token()).await, Ok(None));
+        // Swapped target element (same page URL and document, different node identity) is refused.
+        *page.elements.lock().unwrap() = vec!["d_doc1:n2".into()];
+        assert_eq!(verify(&bound, &allow(), "{\"action\":\"click\"}", &page, &disk, &token()).await, Err(ApprovalError::TargetChanged));
+
+        // Rule 5: an unresolved or empty element key never passes silently.
+        let mut unresolved = binding("{\"action\":\"click\"}");
+        unresolved.element_keys = vec![String::new()];
+        *page.elements.lock().unwrap() = vec![String::new()];
+        assert_eq!(
+            verify(&unresolved, &allow(), "{\"action\":\"click\"}", &page, &disk, &token()).await,
+            Ok(None),
+            "a target unresolved when asked binds no node"
+        );
+        // One resolved beside it is still bound.
+        let mut mixed = binding("{\"action\":\"click\"}");
+        mixed.element_keys = vec![String::new(), "d_doc1:n1".into()];
+        *page.elements.lock().unwrap() = vec!["late".into(), "d_doc1:n1".into()];
+        assert_eq!(verify(&mixed, &allow(), "{\"action\":\"click\"}", &page, &disk, &token()).await, Ok(None));
+        *page.elements.lock().unwrap() = vec!["late".into(), "d_doc1:n2".into()];
+        assert_eq!(verify(&mixed, &allow(), "{\"action\":\"click\"}", &page, &disk, &token()).await, Err(ApprovalError::TargetChanged));
+
+        // Rule 5: escalating from non-payment to payment between ask and dispatch is refused.
+        let mut pay_bound = binding("{\"action\":\"click\"}");
+        pay_bound.element_keys = vec!["d_doc1:n1".into()];
+        pay_bound.payment = false;
+        *page.elements.lock().unwrap() = vec!["d_doc1:n1".into()];
+        *page.payment.lock().unwrap() = Some(PaymentProbe { payment: false, failed: false });
+        assert_eq!(verify(&pay_bound, &allow(), "{\"action\":\"click\"}", &page, &disk, &token()).await, Ok(None));
+        *page.payment.lock().unwrap() = Some(PaymentProbe { payment: true, failed: false });
+        assert_eq!(verify(&pay_bound, &allow(), "{\"action\":\"click\"}", &page, &disk, &token()).await, Err(ApprovalError::TargetChanged));
+
+        // Failed payment check at dispatch: non-payment attended send step refuses, already-payment allows, unattended refuses with PaymentCheckFailed.
+        *page.payment.lock().unwrap() = Some(PaymentProbe { payment: false, failed: true });
+        pay_bound.sends = true;
+        pay_bound.unattended = false;
+        assert_eq!(verify(&pay_bound, &allow(), "{\"action\":\"click\"}", &page, &disk, &token()).await, Err(ApprovalError::TargetChanged));
+        pay_bound.payment = true;
+        assert_eq!(verify(&pay_bound, &allow(), "{\"action\":\"click\"}", &page, &disk, &token()).await, Ok(None));
+        pay_bound.payment = false;
+        pay_bound.unattended = true;
+        assert_eq!(verify(&pay_bound, &allow(), "{\"action\":\"click\"}", &page, &disk, &token()).await, Err(ApprovalError::PaymentCheckFailed));
+    }
+
+    #[tokio::test]
+    async fn attended_failed_payment_recheck_refuses_non_payment_sending_step() {
+        let page = Page::at("https://a.test/form", "p:1", "");
+        let disk = Disk::default();
+        let mut bound = binding("{\"action\":\"click\"}");
+        bound.sends = true;
+        bound.unattended = false;
+        bound.payment = false;
+        *page.payment.lock().unwrap() = Some(PaymentProbe { payment: false, failed: true });
+        assert_eq!(verify(&bound, &allow(), "{\"action\":\"click\"}", &page, &disk, &token()).await, Err(ApprovalError::TargetChanged));
+    }
+
+    #[tokio::test]
+    async fn failed_payment_recheck_refuses_non_sending_probed_step() {
+        let page = Page::at("https://a.test/form", "p:1", "");
+        let disk = Disk::default();
+        let mut bound = binding("{\"action\":\"click\"}");
+        bound.sends = false;
+        bound.unattended = false;
+        bound.payment = false;
+        *page.payment.lock().unwrap() = Some(PaymentProbe { payment: false, failed: true });
+        assert_eq!(verify(&bound, &allow(), "{\"action\":\"click\"}", &page, &disk, &token()).await, Err(ApprovalError::TargetChanged));
+        bound.unattended = true;
+        assert_eq!(verify(&bound, &allow(), "{\"action\":\"click\"}", &page, &disk, &token()).await, Err(ApprovalError::PaymentCheckFailed));
+    }
+
     #[test]
     fn the_precondition_carries_the_document_origin_url_and_receiver() {
         let mut bound = binding("{}");
@@ -241,7 +369,7 @@ mod tests {
 
     #[test]
     fn a_card_marks_files_outside_the_working_directory_and_downloads() {
-        let file = |path: &str| BrowserApprovalFile { name: "f".into(), path: path.into(), size: 1, outside: false };
+        let file = |path: &str| BrowserApprovalFile { name: "f".into(), path: path.into(), size: 1, outside: false, thumbnail: None };
         let mut files = vec![file("/proj/src/a.txt"), file("/home/u/Downloads/b.txt"), file("/etc/c.txt"), file("/projects/d.txt")];
         mark_outside(&mut files, Some(Path::new("/proj")), Some(Path::new("/home/u/Downloads")));
         assert_eq!(files.iter().map(|file| file.outside).collect::<Vec<_>>(), [false, false, true, true]);
@@ -301,13 +429,17 @@ mod tests {
         assert_eq!(ApprovalError::FileChanged.to_string(), "approved upload file changed; nothing was dispatched");
     }
     #[tokio::test]
-    async fn an_upload_that_cannot_be_confirmed_stays_bound_to_the_empty_key() {
+    async fn an_upload_with_an_empty_receiver_key_never_passes_silently() {
         let disk = Disk::default();
         disk.put(ABS, 5, 100);
         let mut bound = binding("{}");
         bound.files = resolve_upload_files(&disk, &[ABS.to_owned()]).await.unwrap();
         let page = Page::at("https://a.test/form", "p:1", "");
-        assert_eq!(verify(&bound, &allow(), "{}", &page, &disk, &token()).await, Ok(Some(String::new())));
+        assert_eq!(verify(&bound, &allow(), "{}", &page, &disk, &token()).await, Err(ApprovalError::TargetChanged));
+        // An unconfirmed origin with a non-empty frame key still binds to that frame key and rejects changes.
+        bound.receiver_key = "s1\nabout:blank".into();
+        *page.receiver.lock().unwrap() = "s1\nabout:blank".into();
+        assert_eq!(verify(&bound, &allow(), "{}", &page, &disk, &token()).await, Ok(Some("s1\nabout:blank".to_owned())));
         *page.receiver.lock().unwrap() = "frame-9".into();
         assert_eq!(verify(&bound, &allow(), "{}", &page, &disk, &token()).await, Err(ApprovalError::TargetChanged));
     }
