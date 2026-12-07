@@ -959,6 +959,7 @@ jobs:
               'apps/relay/lib/relay-close-codes.mjs',
               'packages/**',
               'src/**',
+              'native/core/crates/mixdog-browser-engine/assets/page/**',
               '!**/*.test.mjs',
               '!**/*.test.ts',
               '!**/*.test.tsx',

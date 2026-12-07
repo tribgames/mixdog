@@ -261,6 +261,7 @@ export const targetInputs = {
     join(desktopDir, 'src', 'shared'),
     join(desktopDir, 'electron.vite.config.ts'),
     join(desktopDir, 'scripts', 'computer-source-assets.mjs'),
+    join(repoRoot, 'native', 'core', 'crates', 'mixdog-browser-engine', 'assets', 'page'),
     // Embedded into the main bundle at build time (electron.vite.config.ts bundledSourceModule, content.ts).
     echartsBrowserFile,
     join(desktopDir, 'node_modules', 'mermaid', 'dist', 'mermaid.min.js'),
