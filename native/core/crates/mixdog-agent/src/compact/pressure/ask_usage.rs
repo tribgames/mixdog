@@ -29,6 +29,7 @@ use super::post_compact_snapshot;
 use super::pre_send_check;
 use super::provider_pressure;
 use super::provider_token_calibration;
+use super::provider_token_ratio;
 use super::record_provider_context_baseline;
 use super::single_shot_consumed;
 use super::terminal_usage;
@@ -357,10 +358,12 @@ pub fn pass_change(header: &Header, pass: &CompactPass, books: &Books<'_>, now: 
                 draft.apply(patch);
             }
             if *changed {
+                // Read from the header before this pass's own record: the reading of the transcript the pass replaced.
+                let shown_ratio = provider_token_ratio(&status_input(header, &pass.request, &pass.tools, books));
                 draft.apply(invalidate_provider_context_baseline());
                 // No fold is marked owed: the run folds the prompt with its compaction (`Run::fold_compacted`), in the
                 // request that writes the compacted transcript.
-                let snapshot = post_compact_snapshot(&status_input(&draft.working, after, &pass.tools, books), *after_tokens as f64, now);
+                let snapshot = post_compact_snapshot(&status_input(&draft.working, after, &pass.tools, books), *after_tokens as f64, shown_ratio, now);
                 if let Some(patch) = snapshot {
                     draft.apply(patch);
                 }

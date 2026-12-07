@@ -1894,6 +1894,43 @@ test("Context's kinds divide the head's reading in their estimated proportions, 
   assert.ok(Math.abs(filled() - 24) < 0.01, `the bar is filled to the reading: ${filled()}`);
 });
 
+test('After a compaction, until a request measures it, Context shows the figure the compaction left, marked as an estimate', async (t) => {
+  const { ContextSection } = await import('./session-rail-info.tsx');
+  // No reading yet; the kinds are estimated at 240k together, the compaction left 120k in the provider's tokens.
+  const { document } = await mount(
+    t,
+    React.createElement(ContextSection, {
+      open: true,
+      onToggle() {},
+      snapshot: { sessionId: 'sess_compacted', contextTokens: 500000, stats: { currentContextSource: 'pending' } },
+      onViewDetails() {},
+    }),
+    {
+      invokeCapability: async () => ({
+        value: {
+          usedTokens: 120000,
+          usedSource: 'post_compact',
+          messages: { semantic: { system: { tokens: 10000 }, chat: { tokens: 220000 } } },
+          request: { toolSchemaBreakdown: { code: { tokens: 10000 } } },
+        },
+      }),
+    }
+  );
+  const section = document.querySelector('[data-category="context"]');
+  assert.equal(section.querySelector('.session-rail-sm').textContent, '~120k / 500k · 24.0%');
+  assert.deepEqual(
+    [...section.querySelectorAll('.session-rail-part')].map((row) => [
+      row.dataset.contextKey,
+      row.querySelector('.session-rail-num').textContent,
+    ]),
+    [
+      ['messages', '110k'],
+      ['system', '5.0k'],
+      ['tools', '5.0k'],
+    ]
+  );
+});
+
 test("An external agent's context uses the exact same category set as a provider session", async () => {
   const { contextMix, ContextBody } = await import('./ContextBody.tsx');
   const status = {

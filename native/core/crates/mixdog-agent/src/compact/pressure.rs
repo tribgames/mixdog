@@ -73,6 +73,7 @@ pub use status::post_compact_snapshot;
 pub use status::pre_send_check;
 pub use status::provider_pressure;
 pub use status::provider_token_calibration;
+pub use status::provider_token_ratio;
 pub use status::single_shot_consumed;
 pub use status::summarize_messages;
 pub use status::unanchored_after_restart;
@@ -337,6 +338,9 @@ impl TranscriptSigner<'_> {
 pub struct UsageSnapshotArgs<'a> {
     /// `usedTokens` (NaN when the caller had none).
     pub used_tokens: f64,
+    /// The provider's tokens per estimated token before the compaction ([`provider_token_ratio`]): `usedTokens` is
+    /// also recorded in them, to be shown, where there was such a reading.
+    pub shown_ratio: Option<f64>,
     /// `messageTokensEst`: absent or null reads as 0, as `Number(null)` does; a value that is
     /// not a number is replaced by the messages' estimate.
     pub message_tokens_est: Option<f64>,
@@ -367,7 +371,7 @@ pub fn record_context_usage_snapshot(
     let (tail_role, tail_id) = signer.snapshot_tail(messages);
     let limit = positive_int(or(policy.get("triggerTokens"), policy.get("boundaryTokens")));
     let updated_at = if args.updated_at.is_some_and(|u| u != 0.0 && !u.is_nan()) { args.updated_at.unwrap() } else { args.now };
-    let snapshot = json!({
+    let mut snapshot = json!({
         "version": CONTEXT_USAGE_SNAPSHOT_VERSION,
         "source": if args.source.is_empty() { "estimated" } else { args.source },
         "usedTokens": num(round(used).max(0.0)),
@@ -387,6 +391,9 @@ pub fn record_context_usage_snapshot(
         "triggerTokens": int_or_null(limit),
         "updatedAt": num(round(updated_at).max(0.0)),
     });
+    if let Some(ratio) = args.shown_ratio {
+        snapshot["shownTokens"] = num(round(used * ratio).max(0.0));
+    }
     let mut patch = HeaderPatch::default();
     patch.put("contextUsageSnapshot", snapshot);
     Some(patch)

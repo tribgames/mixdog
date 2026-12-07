@@ -22,7 +22,7 @@ use mixdog_agent::compact::blob_reads::BlobReads;
 use mixdog_agent::compact::estimate::MessageMeter;
 use mixdog_agent::compact::pressure::{
     Archived, CommitInput, CompactionPlan, Route, StatusInput, SummaryFacts, TRANSCRIPT_MOVED_ERROR, TranscriptSigner, UsageSnapshotArgs, commit_compaction,
-    compaction_plan, failed_compaction, invalidate_provider_context_baseline, record_context_usage_snapshot, usage_totals,
+    compaction_plan, failed_compaction, invalidate_provider_context_baseline, provider_token_ratio, record_context_usage_snapshot, usage_totals,
 };
 use mixdog_agent::compact::tool_schema::RequestTools;
 use mixdog_agent::env::{Clock, CompactError, CompactOutput, CompactRequest, CompactTrigger};
@@ -276,6 +276,8 @@ pub(crate) fn committed_header(facts: &CommitFacts, header: &Header, appended: &
             archived: facts.archived.clone(),
         })
     });
+    // Read from the header before this pass's own record: the reading of the transcript the pass replaced.
+    let shown_ratio = with_status(snapshot, &working, &facts.messages, provider_token_ratio);
     working.insert("compaction".into(), Value::Object(committed.compaction));
     if committed.changed {
         // `backfillFallbackSessionTitle(session, messages)`: a titleless session keeps a name before the transcript that carries
@@ -288,6 +290,7 @@ pub(crate) fn committed_header(facts: &CommitFacts, header: &Header, appended: &
         if let Some(policy) = &committed.policy {
             let args = UsageSnapshotArgs {
                 used_tokens: committed.after.tokens,
+                shown_ratio,
                 message_tokens_est: Some(committed.after.message_tokens),
                 source: "post_compact",
                 updated_at: Some(facts.now),

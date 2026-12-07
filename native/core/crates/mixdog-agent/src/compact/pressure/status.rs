@@ -522,11 +522,52 @@ fn usage_snapshot<'a>(session: &'a Header, policy: &Policy, messages: &[AgentMes
     (finite(used) && used >= 0.0).then_some(snapshot)
 }
 
+// A provider reading this far from the local estimate is not describing the same request.
+pub(super) const CALIBRATION_MIN: f64 = 0.25;
+pub(super) const CALIBRATION_MAX: f64 = 3.0;
+
 /// A provider reading that still describes a prefix of the transcript.
 pub(super) struct Coverage {
     pub(super) tokens: f64,
     pub(super) count: usize,
+    /// Counted by the provider; false for a figure scaled from an estimate.
+    pub(super) measured: bool,
     baseline_at: f64,
+}
+
+impl Coverage {
+    /// The figure a compaction left to show for the whole transcript (its snapshot's `shownTokens`), while the status
+    /// reads that snapshot (`usedSource: post_compact`).
+    pub(super) fn post_compact(session: &Header, status: &Value, messages: usize) -> Option<Self> {
+        let tokens = positive_int(get(session, "contextUsageSnapshot").and_then(|snapshot| snapshot.get("shownTokens")))?;
+        (status.get("usedSource").and_then(Value::as_str) == Some("post_compact")).then_some(Self {
+            tokens,
+            count: messages,
+            measured: false,
+            baseline_at: 0.0,
+        })
+    }
+}
+
+/// What the provider counted of one locally estimated token: its reading of the prefix of `input.messages` it is
+/// anchored to, over the estimate of that same prefix and request. With no request since the last compaction, the ratio
+/// that compaction's figure is shown at, while its snapshot still describes this transcript. `None` with neither, with a
+/// reading taken with other tools, or one so far from the estimate that it describes another request.
+pub fn provider_token_ratio(input: &StatusInput<'_>) -> Option<f64> {
+    let session = input.session;
+    let Some(coverage) = provider_coverage(session, input.messages, input.signer) else {
+        let compaction = get(session, "compaction").and_then(Value::as_object);
+        let boundary = number_or_zero(or(get(session, "compactBoundaryTokens"), compaction.and_then(|c| get(c, "boundaryTokens"))));
+        let snapshot = usage_snapshot(session, &contextual_policy(session, input, boundary), input.messages, input.signer)?;
+        return Some(positive_int(get(snapshot, "shownTokens"))? / positive_int(get(snapshot, "usedTokens"))?);
+    };
+    let Some(Worker::Policy(policy)) = worker_policy(input.env, session, &input.request_tools, true) else { return None };
+    if !baseline_tools_are(session, &policy) {
+        return None;
+    }
+    let estimate = current_estimate_tokens(input.meter.messages(&input.messages[..coverage.count]) as f64, &policy);
+    let ratio = coverage.tokens / estimate;
+    (estimate > 0.0 && (CALIBRATION_MIN..=CALIBRATION_MAX).contains(&ratio)).then_some(ratio)
 }
 
 /// `baselinePrefixMatchesTranscript(session, messages, count)`.
@@ -574,7 +615,16 @@ pub(super) fn provider_coverage(session: &Header, messages: &[AgentMessage], sig
             None => tokens = (tokens - output_tokens).max(0.0),
         }
     }
-    Some(Coverage { tokens, count, baseline_at })
+    Some(Coverage { tokens, count, measured: true, baseline_at })
+}
+
+/// Whether the provider's reading was taken with the tools `policy` prices.
+fn baseline_tools_are(session: &Header, policy: &Policy) -> bool {
+    match (get(session, "contextPressureBaselineToolSignature"), policy.tool_schema_signature.as_deref()) {
+        (None, None) => true,
+        (Some(Value::String(stored)), Some(current)) => stored == current,
+        _ => false,
+    }
 }
 
 /// `providerBaselinePressureTokens(messages, session, policy, { includeConfiguredReserve: false })`.
@@ -582,13 +632,7 @@ fn baseline_pressure_tokens(session: &Header, messages: &[AgentMessage], policy:
     let aligned = provider_coverage(session, messages, input.signer)?;
     let (mut tokens, count, baseline_at) = (aligned.tokens, aligned.count, aligned.baseline_at);
     let calibration = policy_calibration(policy);
-    let stored_signature = get(session, "contextPressureBaselineToolSignature");
-    let same_tools = match (stored_signature, policy.tool_schema_signature.as_deref()) {
-        (None, None) => true,
-        (Some(Value::String(stored)), Some(current)) => stored == current,
-        _ => false,
-    };
-    if !same_tools {
+    if !baseline_tools_are(session, policy) {
         let current = round(policy.request_reserve_tokens.filter(|v| finite(*v)).unwrap_or(0.0) * calibration).max(0.0);
         let stored = number(get(session, "contextPressureBaselineRequestReserveTokens"));
         tokens = if finite(stored) && stored >= 0.0 { (tokens - round(stored) + current).max(0.0) } else { tokens + current };
@@ -1050,7 +1094,9 @@ pub fn context_status(input: &StatusInput<'_>) -> Value {
         Some(snapshot) => (number(get(snapshot, "usedTokens")), "post_compact"),
         None => resolve_tokens(session, estimated, &policy, messages, input),
     };
-    let free = if display_window != 0.0 { (display_window - used).max(0.0) } else { 0.0 };
+    // What is shown is in the provider's tokens where the snapshot holds the figure so; what decides stays the estimate.
+    let shown = snapshot.and_then(|snapshot| positive_int(get(snapshot, "shownTokens"))).unwrap_or(used);
+    let free = if display_window != 0.0 { (display_window - shown).max(0.0) } else { 0.0 };
     let mut out = identity(input);
     let window_or = |first: f64, second: f64| {
         let value = if first != 0.0 { first } else { second };
@@ -1060,7 +1106,7 @@ pub fn context_status(input: &StatusInput<'_>) -> Value {
     out.insert("effectiveContextWindow".into(), or_none(effective_window));
     out.insert("rawContextWindow".into(), or_none(raw_window));
     out.insert("effectiveContextWindowPercent".into(), or_null(get(session, "effectiveContextWindowPercent")));
-    out.insert("usedTokens".into(), num(used));
+    out.insert("usedTokens".into(), num(shown));
     out.insert("usedSource".into(), json!(source));
     out.insert("measurement".into(), measurement(session, true));
     out.insert("currentEstimatedTokens".into(), num(used));

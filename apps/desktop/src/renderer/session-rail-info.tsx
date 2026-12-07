@@ -486,6 +486,13 @@ function useContextStatus(sessionId: string, open: boolean, reading: number | nu
 /** The Context category: how full the window is, as its figures, a bar of
  *  what it holds and a row for each kind, with the gauge's two actions.
  *  Absent while the session's window size is unknown. */
+/** What a compaction left the window holding (`usedSource: post_compact`), until a request measures it. */
+function postCompactTokens(status: unknown): number | null {
+  const context = status && typeof status === 'object' ? (status as Record<string, unknown>) : {};
+  const tokens = Number(context.usedTokens);
+  return context.usedSource === 'post_compact' && tokens > 0 ? tokens : null;
+}
+
 export function ContextSection({
   open,
   onToggle,
@@ -502,7 +509,10 @@ export function ContextSection({
   const shown = usage.limit > 0;
   const status = useContextStatus(sessionId, (open || usage.used === null) && shown, usage.used);
   if (!shown) return null;
-  const mix = status ? contextMix(status, usage.limit, usage.used, isAgentSession(snapshot)) : null;
+  // After a compaction, until the next request, the status states what the window holds in the provider's tokens: the
+  // kinds divide that figure, as they divide a reading.
+  const compacted = usage.used === null ? postCompactTokens(status) : null;
+  const mix = status ? contextMix(status, usage.limit, usage.used ?? compacted, isAgentSession(snapshot)) : null;
   // A window with no reading (an agent that reports none; after a compaction, until the next request): the head
   // shows what its kinds are estimated to hold, marked as an estimate, so it and the rows under it agree.
   const estimate = usage.used === null && mix ? mix.held : null;

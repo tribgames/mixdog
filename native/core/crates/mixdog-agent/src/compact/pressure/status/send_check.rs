@@ -54,10 +54,10 @@ pub struct StageMeta<'a> {
 /// `recordContextUsageSnapshot(session, policy, { messages, usedTokens, messageTokensEst, source:
 /// 'post_compact' })` of a pass that changed the transcript: `input` carries the compacted
 /// transcript, `used_tokens` the gauge's post-compaction figure.
-pub fn post_compact_snapshot(input: &StatusInput<'_>, used_tokens: f64, now: f64) -> Option<HeaderPatch> {
+pub fn post_compact_snapshot(input: &StatusInput<'_>, used_tokens: f64, shown_ratio: Option<f64>, now: f64) -> Option<HeaderPatch> {
     let Some(Worker::Policy(policy)) = worker_policy(input.env, input.session, &input.request_tools, input.agent_mode) else { return None };
     let estimate = input.meter.messages(input.messages) as f64;
-    let args = UsageSnapshotArgs { used_tokens, message_tokens_est: Some(estimate), source: "post_compact", updated_at: Some(now), now };
+    let args = UsageSnapshotArgs { used_tokens, shown_ratio, message_tokens_est: Some(estimate), source: "post_compact", updated_at: Some(now), now };
     record_context_usage_snapshot(input.session, &super::commit::policy_header(&policy), input.messages, input.signer, &args)
 }
 

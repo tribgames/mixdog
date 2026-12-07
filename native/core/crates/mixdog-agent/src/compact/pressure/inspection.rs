@@ -22,6 +22,8 @@ use serde_json::json;
 use super::Header;
 use super::StatusInput;
 use super::num;
+use super::status::CALIBRATION_MAX;
+use super::status::CALIBRATION_MIN;
 use super::status::Coverage;
 use super::status::provider_coverage;
 use super::status::section_bucket;
@@ -44,9 +46,6 @@ use crate::project::is_summary_message;
 use crate::project::parse_task_notification;
 
 const PREVIEW_LIMIT: usize = 32_000;
-// A provider reading this far from the local estimate is not describing the same request.
-const CALIBRATION_MIN: f64 = 0.25;
-const CALIBRATION_MAX: f64 = 3.0;
 /// How many readings stay resolvable for entry previews (`INSPECTION_SNAPSHOT_LIMIT`).
 const SNAPSHOT_LIMIT: usize = 4;
 const ATTACHMENT_LABEL_LIMIT: usize = 3;
@@ -987,7 +986,7 @@ fn calibrate(drafts: &mut [Draft], coverage: Option<&Coverage>) -> Value {
         }
     }
     json!({
-        "source": "provider",
+        "source": if coverage.measured { "provider" } else { "estimate" },
         "measuredTokens": num(round(coverage.tokens)),
         "ratio": num(round(judged * 1000.0) / 1000.0),
         "coveredMessages": count,
@@ -1145,7 +1144,7 @@ impl Inspections {
             let identity =
                 json!([status.get("sessionId"), status.get("provider"), status.get("model"), input.signer.exact(messages), tool_schema_signature(&tools)]);
             let revision = sha256_hex(mixdog_js::json_stringify(&identity).as_bytes());
-            let coverage = provider_coverage(input.session, messages, input.signer);
+            let coverage = provider_coverage(input.session, messages, input.signer).or_else(|| Coverage::post_compact(input.session, &status, messages.len()));
             let key = coverage.as_ref().map_or_else(|| "none".to_owned(), |c| format!("{}:{}", c.count, mixdog_js::number_to_string(c.tokens)));
             held(&|r| r.revision == revision && r.coverage_key == key).unwrap_or_else(|| {
                 let facts = BuildFacts { status: &status, annotations_of, counter };

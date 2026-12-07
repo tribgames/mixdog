@@ -621,6 +621,58 @@ fn a_pass_records_its_stages_and_an_adopted_one_restarts_the_metrics_and_voids_t
     assert_eq!((shown["usedTokens"].as_u64(), shown["usedSource"].as_str()), (Some(1_234), Some("post_compact")));
 }
 
+/// The context shown after a compaction is in the tokens of the figure shown before it: a provider's count of the
+/// transcript, half the local estimate here, is not followed by the full estimate of a shorter transcript. What decides
+/// (the idle clear reads `currentEstimatedTokens`) stays the estimate.
+#[test]
+fn the_context_shown_after_a_compaction_is_in_the_providers_tokens_and_what_decides_stays_the_estimate() {
+    books!(meter, signer);
+    let books = Books { signer: &signer, native: &[], agent_mode: false, env: &NoVars };
+    let before = small_conversation();
+    let bare = header(json!({ "id": "s1", "provider": "openai", "model": "m", "contextWindow": 100_000 }));
+    let estimated = context_status(&status(&bare, &before, true, &[], &meter, &signer))["usedTokens"].as_f64().unwrap();
+    let measured = (estimated / 2.0).round();
+    let mut session = header(json!({
+        "id": "s1", "provider": "openai", "model": "m", "contextWindow": 100_000,
+        "lastContextTokens": measured, "lastContextTokensUpdatedAt": 100,
+        "contextPressureBaselineTokens": measured, "contextPressureBaselineMessageCount": before.len(), "contextPressureBaselineUpdatedAt": 100,
+        "contextPressureBaselinePrefixSignature": "a stored prefix", "contextPressureBaselineProvider": "openai", "contextPressureBaselineModel": "m",
+        "contextPressureBaselineToolSignature": mixdog_agent::compact::tool_schema::tool_schema_signature(&Default::default()),
+    }));
+    let shown = context_status(&status(&session, &before, true, &[], &meter, &signer));
+    assert_eq!((shown["usedTokens"].as_f64(), shown["usedSource"].as_str()), (Some(measured), Some("provider")));
+
+    let after = vec![AgentMessage::user("summary"), AgentMessage::user("thanks, now the docs")];
+    let done = PassStage::Done { changed: true, handoff_source: "session-local", after_tokens: 1_000, duration_ms: 1, after: after.clone() };
+    pass_change(&session, &pass(&before, done), &books, 3_000.0).expect("the policy compacts").apply(&mut session);
+    let shown = context_status(&status(&session, &after, true, &[], &meter, &signer));
+    assert_eq!(shown["usedSource"], "post_compact");
+    let used = shown["usedTokens"].as_f64().unwrap();
+    assert!((used - 500.0).abs() <= 10.0, "{used} shown for an estimate of 1000 at half the estimate's size");
+    assert_eq!(shown["currentEstimatedTokens"], 1_000);
+    assert_eq!(shown["compaction"]["pressureTokens"], 1_000);
+
+    // A second compaction before any request keeps the ratio the first was shown at.
+    let again = vec![AgentMessage::user("a shorter summary")];
+    let done = PassStage::Done { changed: true, handoff_source: "session-local", after_tokens: 600, duration_ms: 1, after: again.clone() };
+    pass_change(&session, &pass(&after, done), &books, 4_000.0).expect("the policy compacts").apply(&mut session);
+    let shown = context_status(&status(&session, &again, true, &[], &meter, &signer));
+    let used = shown["usedTokens"].as_f64().unwrap();
+    assert!((used - 300.0).abs() <= 6.0, "{used} shown for an estimate of 600 after a second compaction");
+
+    // With no reading before it, the estimate is all there is to show.
+    let mut unread = bare;
+    pass_change(
+        &unread,
+        &pass(&before, PassStage::Done { changed: true, handoff_source: "session-local", after_tokens: 1_000, duration_ms: 1, after: after.clone() }),
+        &books,
+        3_000.0,
+    )
+    .expect("the policy compacts")
+    .apply(&mut unread);
+    assert_eq!(context_status(&status(&unread, &after, true, &[], &meter, &signer))["usedTokens"], 1_000);
+}
+
 // ---- the number the marker shows --------------------------------------------------------------------------
 
 #[test]
