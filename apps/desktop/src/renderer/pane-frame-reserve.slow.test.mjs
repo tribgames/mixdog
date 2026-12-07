@@ -507,7 +507,9 @@ test('inline → expanded → inline keeps the column, with the spacer and with 
 
 async function settledShot(page, clip) {
   await page.evaluate(() => Promise.all(document.getAnimations().map((animation) => animation.finished)));
-  return page.screenshot({ clip });
+  // The clip lies inside the viewport. Left to its default, the capture resizes the page to reach beyond it and a
+  // busy machine is shot mid-resize, a few levels off on an anti-aliased corner.
+  return page.screenshot({ clip, captureBeyondViewport: false });
 }
 
 /** Max per-channel difference between two screenshots outside `skip`. */
