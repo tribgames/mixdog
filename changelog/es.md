@@ -20,6 +20,7 @@ Esta versión añade Deshacer para devolver una conversación y los cambios de s
 - Se cambiaron las aprobaciones del navegador para que aparezcan solo cuando un botón confirma un pago o un pedido, aplicando la misma regla en el teléfono y en el PC.
 - Se cambiaron las llamadas a herramientas que perdieron su resultado por un fallo inesperado para que aparezcan como Interrumpido en lugar de seguir ejecutándose indefinidamente (#484, gracias a @22nsuk).
 - Se cambió el panel de sesiones para que ceda espacio en ventanas estrechas en lugar de cubrir la conversación.
+- Se cambiaron los documentos de Office generados a partir de HTML para mantener sus imágenes de vista previa de página fuera de la carpeta del documento (#338).
 - Se eliminó el botón de ordenar de la barra de sesiones, ya que ahora la lista se ordena automáticamente.
 - Se ajustaron los botones de los mensajes enviados para que queden en una sola línea y se mejoró el tiempo de inicio de la app.
 
@@ -31,6 +32,9 @@ Esta versión añade Deshacer para devolver una conversación y los cambios de s
 - Se corrigió que las paletas `@` y `/` no se abrieran después del primer mensaje de una conversación nueva hasta volver a hacer clic en el editor de mensajes.
 - Se corrigió que Copiar respuesta copiara solo el último bloque de una respuesta con varios bloques (#501).
 - Se corrigió que algunas conversaciones en salas de bots aparecieran como una pantalla en blanco.
+- Se corrigió que las respuestas de los bots de Antigravity aparecieran como mensajes vacíos en las salas grupales (#503).
+- Se corrigió que Mixy desapareciera a veces de la barra lateral tras compactar su conversación (#511).
+- Se corrigió que el proveedor integrado de Gemini limitara los modelos Gemini 4 a un contexto de 256.000 tokens en lugar de la ventana que informa la API (#505).
 - Se corrigió que no se pudiera ajustar la altura del panel lateral cuando estaba acoplado en la parte inferior (#514).
 - Se corrigió que la lista de agentes mostrara Ultrafast tras seleccionar Fast después de cambiar de cuenta de OpenAI (#515).
 - Se corrigió que `setup` devolviera `effortAuto: true` para modelos sin razonamiento Auto, como Grok 4.7 y Gemini 4 Carbon (#504).

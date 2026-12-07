@@ -20,6 +20,7 @@ This release adds Undo to roll a conversation and its file changes back to a mes
 - Changed browser approvals to appear only when a button confirms a payment or order, applying the same rule on phone and PC.
 - Changed tool calls that lost their result in a crash to show as Interrupted instead of running forever (#484, thanks @22nsuk).
 - Changed the session panel to give way in narrow windows instead of covering the conversation.
+- Changed Office documents written from HTML to keep their page preview images out of the document's folder (#338).
 - Removed the tidy button from the session rail, since the list now tidies itself.
 - Adjusted the buttons on a sent message to sit on one line, and improved app startup time.
 
@@ -31,6 +32,9 @@ This release adds Undo to roll a conversation and its file changes back to a mes
 - Fixed the `@` and `/` palettes not opening after the first message of a new conversation until the composer was clicked again.
 - Fixed Copy response copying only the last block of a multi-block reply (#501).
 - Fixed some conversations in bot rooms showing as a blank screen.
+- Fixed Antigravity bots' replies appearing as empty messages in group rooms (#503).
+- Fixed Mixy sometimes disappearing from the sidebar after its conversation was compacted (#511).
+- Fixed the built-in Gemini provider capping Gemini 4 models at a 256,000-token context instead of the window the API reports (#505).
 - Fixed the side panel height not being adjustable when docked at the bottom (#514).
 - Fixed the agent list showing Ultrafast after selecting Fast following an OpenAI account switch (#515).
 - Fixed `setup` returning `effortAuto: true` for models without Auto reasoning, such as Grok 4.7 and Gemini 4 Carbon (#504).

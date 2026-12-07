@@ -19,6 +19,7 @@ Esta versão adiciona o recurso Desfazer para reverter uma conversa e suas alter
 - Alteradas as aprovações do navegador para aparecerem apenas quando um botão confirma um pagamento ou pedido, aplicando a mesma regra no celular e no PC.
 - Alteradas as chamadas de ferramentas que perderam o resultado em uma falha para aparecerem como Interrompido em vez de permanecerem em execução indefinidamente (#484, obrigado a @22nsuk).
 - Alterado o painel de sessões para dar espaço em janelas estreitas em vez de cobrir a conversa.
+- Alterados os documentos do Office gerados a partir de HTML para manter suas imagens de pré-visualização de página fora da pasta do documento (#338).
 - Removido o botão de organização da barra de sessões, pois a lista agora se organiza sozinha.
 - Ajustados os botões em uma mensagem enviada para ficarem em uma única linha e melhorado o tempo de inicialização do app.
 
@@ -30,6 +31,9 @@ Esta versão adiciona o recurso Desfazer para reverter uma conversa e suas alter
 - Corrigido o problema em que as paletas `@` e `/` não abriam após a primeira mensagem de uma nova conversa até que o campo de mensagem fosse clicado novamente.
 - Corrigido o problema em que Copiar resposta copiava apenas o último bloco de uma resposta com vários blocos (#501).
 - Corrigido o problema em que algumas conversas em salas de bots apareciam como uma tela em branco.
+- Corrigido o problema em que respostas de bots Antigravity apareciam como mensagens vazias em salas em grupo (#503).
+- Corrigido o problema em que Mixy às vezes desaparecia da barra lateral depois que sua conversa era compactada (#511).
+- Corrigido o problema em que o provedor Gemini integrado limitava modelos Gemini 4 a um contexto de 256.000 tokens em vez da janela informada pela API (#505).
 - Corrigido o problema em que a altura do painel lateral não podia ser ajustada quando ele estava acoplado na parte inferior (#514).
 - Corrigido o problema em que a lista de agentes exibia Ultrafast após selecionar Fast depois de trocar de conta OpenAI (#515).
 - Corrigido o problema em que `setup` retornava `effortAuto: true` para modelos sem raciocínio Auto, como Grok 4.7 e Gemini 4 Carbon (#504).

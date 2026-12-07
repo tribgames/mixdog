@@ -19,6 +19,7 @@ Bản phát hành này bổ sung tính năng Hoàn tác để đưa cuộc trò 
 - Thay đổi yêu cầu phê duyệt trình duyệt để chỉ xuất hiện khi một nút xác nhận thanh toán hoặc đơn hàng, áp dụng cùng một quy tắc trên điện thoại và PC.
 - Thay đổi các lệnh gọi công cụ bị mất kết quả do sự cố sập để hiển thị là Bị gián đoạn thay vì chạy mãi không dừng (#484, cảm ơn @22nsuk).
 - Thay đổi bảng phiên để tự nhường chỗ trên các cửa sổ hẹp thay vì che khuất cuộc trò chuyện.
+- Thay đổi tài liệu Office được tạo từ HTML để không lưu các hình ảnh xem trước trang trong thư mục của tài liệu (#338).
 - Gỡ bỏ nút dọn gọn khỏi thanh phiên vì danh sách giờ đây tự động sắp xếp gọn gàng.
 - Điều chỉnh các nút trên tin nhắn đã gửi nằm gọn trên một dòng và cải thiện thời gian khởi động ứng dụng.
 
@@ -30,6 +31,9 @@ Bản phát hành này bổ sung tính năng Hoàn tác để đưa cuộc trò 
 - Sửa lỗi bảng `@` và `/` không mở ra sau tin nhắn đầu tiên của cuộc trò chuyện mới cho đến khi nhấp lại vào ô nhập.
 - Sửa lỗi Sao chép phản hồi chỉ sao chép khối cuối cùng của câu trả lời nhiều khối (#501).
 - Sửa lỗi một số cuộc trò chuyện trong phòng bot hiển thị màn hình trắng.
+- Sửa lỗi phản hồi của các bot Antigravity hiển thị thành tin nhắn trống trong phòng nhóm (#503).
+- Sửa lỗi Mixy đôi khi biến mất khỏi thanh bên sau khi cuộc trò chuyện của mình được nén (#511).
+- Sửa lỗi nhà cung cấp Gemini tích hợp sẵn giới hạn các mô hình Gemini 4 ở mức ngữ cảnh 256.000 token thay vì cửa sổ do API báo cáo (#505).
 - Sửa lỗi không thể điều chỉnh chiều cao bảng bên khi gắn ở phía dưới (#514).
 - Sửa lỗi danh sách agent hiển thị Ultrafast dù đã chọn Fast sau khi chuyển đổi tài khoản OpenAI (#515).
 - Sửa lỗi `setup` trả về `effortAuto: true` cho các mô hình không hỗ trợ suy luận tự động, chẳng hạn như Grok 4.7 và Gemini 4 Carbon (#504).

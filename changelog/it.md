@@ -19,6 +19,7 @@ Questa versione aggiunge Annulla per riportare una conversazione e le relative m
 - Modificate le approvazioni del browser affinché compaiano solo quando un pulsante conferma un pagamento o un ordine, applicando la stessa regola su telefono e PC.
 - Modificate le chiamate agli strumenti che hanno perso il risultato in un arresto anomalo affinché risultino come Interrotto invece di rimanere in esecuzione all'infinito (#484, grazie a @22nsuk).
 - Modificato il pannello Sessioni affinché lasci spazio nelle finestre strette invece di coprire la conversazione.
+- Modificati i documenti Office generati da HTML affinché le immagini di anteprima delle pagine non vengano salvate nella cartella del documento (#338).
 - Rimosso il pulsante di riordino dalla barra delle sessioni, poiché l'elenco ora si riordina automaticamente.
 - Regolati i pulsanti su un messaggio inviato perché stiano su una sola riga e migliorato il tempo di avvio dell'app.
 
@@ -30,6 +31,9 @@ Questa versione aggiunge Annulla per riportare una conversazione e le relative m
 - Risolto il problema per cui le palette `@` e `/` non si aprivano dopo il primo messaggio di una nuova conversazione finché non si faceva di nuovo clic sul campo di input.
 - Risolto il problema per cui Copia risposta copiava solo l'ultimo blocco di una risposta composta da più blocchi (#501).
 - Risolto il problema per cui alcune conversazioni nelle stanze dei bot apparivano come una schermata vuota.
+- Risolto il problema per cui le risposte dei bot Antigravity apparivano come messaggi vuoti nelle stanze di gruppo (#503).
+- Risolto il problema per cui Mixy a volte scompariva dalla barra laterale dopo la compattazione della sua conversazione (#511).
+- Risolto il problema per cui il provider Gemini integrato limitava i modelli Gemini 4 a un contesto di 256.000 token invece della finestra segnalata dall'API (#505).
 - Risolto il problema per cui l'altezza del pannello laterale non era regolabile quando era ancorato in basso (#514).
 - Risolto il problema per cui l'elenco degli agenti mostrava Ultrafast dopo aver selezionato Fast in seguito a un cambio di account OpenAI (#515).
 - Risolto il problema per cui `setup` restituiva `effortAuto: true` per modelli privi di ragionamento Auto, come Grok 4.7 e Gemini 4 Carbon (#504).

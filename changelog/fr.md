@@ -20,6 +20,7 @@ Cette version ajoute Annuler pour ramener une conversation et ses modifications 
 - Modification des approbations du navigateur pour qu'elles n'apparaissent que lorsqu'un bouton confirme un paiement ou une commande, avec la même règle sur téléphone et PC.
 - Modification des appels d'outils ayant perdu leur résultat lors d'un plantage pour qu'ils s'affichent comme Interrompu au lieu de tourner indéfiniment (#484, merci à @22nsuk).
 - Modification du panneau des sessions pour qu'il cède la place dans les fenêtres étroites au lieu de recouvrir la conversation.
+- Modification des documents Office générés à partir de HTML pour garder leurs images d'aperçu de page hors du dossier du document (#338).
 - Suppression du bouton de rangement du rail des sessions, puisque la liste se range désormais toute seule.
 - Ajustement des boutons d'un message envoyé pour qu'ils tiennent sur une seule ligne, et amélioration du temps de démarrage de l'application.
 
@@ -31,6 +32,9 @@ Cette version ajoute Annuler pour ramener une conversation et ses modifications 
 - Correction des palettes `@` et `/` qui ne s'ouvraient pas après le premier message d'une nouvelle conversation tant que l'on ne cliquait pas de nouveau dans la zone de saisie.
 - Correction de Copier la réponse qui ne copiait que le dernier bloc d'une réponse comportant plusieurs blocs (#501).
 - Correction de certaines conversations dans les salons de bots qui s'affichaient sous forme d'écran vide.
+- Correction des réponses des bots Antigravity qui apparaissaient comme des messages vides dans les salons de groupe (#503).
+- Correction de Mixy qui disparaissait parfois de la barre latérale après le compactage de sa conversation (#511).
+- Correction du fournisseur Gemini intégré qui limitait les modèles Gemini 4 à un contexte de 256 000 tokens au lieu de la fenêtre indiquée par l'API (#505).
 - Correction de la hauteur du panneau latéral qui ne pouvait pas être ajustée lorsqu'il était ancré en bas (#514).
 - Correction de la liste des agents qui affichait Ultrafast après avoir sélectionné Fast à la suite d'un changement de compte OpenAI (#515).
 - Correction de `setup` qui renvoyait `effortAuto: true` pour des modèles dépourvus de raisonnement Auto, tels que Grok 4.7 et Gemini 4 Carbon (#504).

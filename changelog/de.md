@@ -19,6 +19,7 @@ Diese Version fügt „Rückgängig“ hinzu, um eine Unterhaltung samt ihrer Da
 - Browser-Genehmigungen so geändert, dass sie nur noch erscheinen, wenn eine Schaltfläche eine Zahlung oder Bestellung bestätigt, wobei auf Smartphone und PC dieselbe Regel gilt.
 - Werkzeugaufrufe, die ihr Ergebnis durch einen Absturz verloren haben, so geändert, dass sie als „Unterbrochen“ angezeigt werden, statt endlos weiterzulaufen (#484, danke an @22nsuk).
 - Den Sitzungsbereich so geändert, dass er in schmalen Fenstern Platz macht, statt die Unterhaltung zu verdecken.
+- Aus HTML erstellte Office-Dokumente so geändert, dass ihre Seitenvorschaubilder nicht mehr im Ordner des Dokuments abgelegt werden (#338).
 - Die Schaltfläche zum Aufräumen aus der Sitzungsleiste entfernt, da sich die Liste nun selbst aufräumt.
 - Die Schaltflächen an gesendeten Nachrichten so angepasst, dass sie in einer Zeile liegen, und die Startzeit der App verbessert.
 
@@ -30,6 +31,9 @@ Diese Version fügt „Rückgängig“ hinzu, um eine Unterhaltung samt ihrer Da
 - Behoben, dass sich die `@`- und `/`-Paletten nach der ersten Nachricht einer neuen Unterhaltung erst wieder öffneten, nachdem erneut in das Eingabefeld geklickt wurde.
 - Behoben, dass „Antwort kopieren“ bei einer mehrteiligen Antwort nur den letzten Block kopierte (#501).
 - Behoben, dass manche Unterhaltungen in Bot-Räumen als leerer Bildschirm angezeigt wurden.
+- Behoben, dass Antworten von Antigravity-Bots in Gruppenräumen als leere Nachrichten erschienen (#503).
+- Behoben, dass Mixy manchmal aus der Seitenleiste verschwand, nachdem ihre Unterhaltung komprimiert wurde (#511).
+- Behoben, dass der integrierte Gemini-Anbieter Gemini 4-Modelle auf einen Kontext von 256.000 Tokens begrenzte, statt das von der API gemeldete Kontextfenster zu verwenden (#505).
 - Behoben, dass sich die Höhe des Seitenpanels nicht anpassen ließ, wenn es unten angedockt war (#514).
 - Behoben, dass die Agentenliste nach einem OpenAI-Kontowechsel trotz Auswahl von Fast weiterhin Ultrafast anzeigte (#515).
 - Behoben, dass `setup` für Modelle ohne Auto-Reasoning wie Grok 4.7 und Gemini 4 Carbon `effortAuto: true` zurückgab (#504).
