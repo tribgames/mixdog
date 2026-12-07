@@ -4,6 +4,55 @@ Modifiche rilevanti, dalla più recente. La pipeline di deploy rifiuta di rilasc
 
 ## Unreleased
 
+Questa versione aggiunge Annulla per riportare una conversazione e le relative modifiche ai file a un messaggio precedente, aggiunge il provider StepFun e risolve un arresto anomalo del demone su testo coreano e i salti della trascrizione.
+
+### Nuove funzionalità
+
+- **Annulla** — Aggiunta la voce Annulla nel menu di un messaggio inviato per riportare la conversazione a quel punto e ripristinare i file modificati in seguito (#485).
+- **Ripristino forzato dei file modificati manualmente** — Aggiunta un'opzione per ripristinare i file modificati manualmente durante Annulla, con Riapplica per riportare indietro quelle modifiche.
+- **Provider StepFun** — Aggiunto StepFun come provider con chiave API, con l'utilizzo di Step Plan mostrato sia per la regione globale sia per la Cina (#497, grazie a @moooohung).
+
+### Modifiche
+
+- Modificato il pulsante Compatta affinché riassuma sempre indipendentemente dalla lunghezza della conversazione, con ogni compattazione che invia una sola richiesta al modello.
+- Modificati avvisi, toast e messaggi di errore affinché vengano mostrati nella tua lingua invece che in inglese grezzo, con il testo originale disponibile nei dettagli.
+- Modificate le approvazioni del browser affinché compaiano solo quando un pulsante conferma un pagamento o un ordine, applicando la stessa regola su telefono e PC.
+- Modificate le chiamate agli strumenti che hanno perso il risultato in un arresto anomalo affinché risultino come Interrotto invece di rimanere in esecuzione all'infinito (#484, grazie a @22nsuk).
+- Modificato il pannello Sessioni affinché lasci spazio nelle finestre strette invece di coprire la conversazione.
+- Rimosso il pulsante di riordino dalla barra delle sessioni, poiché l'elenco ora si riordina automaticamente.
+- Regolati i pulsanti su un messaggio inviato perché stiano su una sola riga e migliorato il tempo di avvio dell'app.
+
+### Correzioni di bug
+
+- Risolto il problema per cui il demone andava in arresto anomalo e faceva perdere il lavoro di tutte le sessioni aperte quando l'agente di esplorazione gestiva testo coreano (#516, #517).
+- Risolto il problema per cui la trascrizione saltava durante la generazione di una risposta, alla fine di un turno o all'espansione di una riga di strumento alla fine della conversazione.
+- Risolto il problema per cui la cartella di un progetto restava bloccata dopo averne archiviato le sessioni e rimosso il progetto, richiedendo un riavvio per rinominarla (#518).
+- Risolto il problema per cui le palette `@` e `/` non si aprivano dopo il primo messaggio di una nuova conversazione finché non si faceva di nuovo clic sul campo di input.
+- Risolto il problema per cui Copia risposta copiava solo l'ultimo blocco di una risposta composta da più blocchi (#501).
+- Risolto il problema per cui alcune conversazioni nelle stanze dei bot apparivano come una schermata vuota.
+- Risolto il problema per cui l'altezza del pannello laterale non era regolabile quando era ancorato in basso (#514).
+- Risolto il problema per cui l'elenco degli agenti mostrava Ultrafast dopo aver selezionato Fast in seguito a un cambio di account OpenAI (#515).
+- Risolto il problema per cui `setup` restituiva `effortAuto: true` per modelli privi di ragionamento Auto, come Grok 4.7 e Gemini 4 Carbon (#504).
+- Risolto il problema per cui `setup` non riusciva a creare, salvare o eliminare un workflow con l'errore `operation id is required` (#520).
+- Risolto il problema per cui la creazione di una sessione in modalità `worktree` con lo strumento `session` falliva con `InvalidParams` (#509).
+- Risolto il problema per cui `visualize open` di un sotto-agente segnalava il successo senza che apparisse alcuna scheda nel pannello laterale (#498).
+- Risolto il problema per cui l'anteprima in Impostazioni › Schermo › Campo di input non corrispondeva al layout attuale (#507).
+- Risolto il problema per cui il salvataggio di un modello per Explore mentre era disattivato non memorizzava nulla e un test non riuscito di un provider personalizzato mostrava l'errore due volte.
+- Risolto il problema per cui l'aggiunta di un indirizzo di connettore non raggiungibile chiudeva silenziosamente la finestra di dialogo; ora il motivo viene mostrato prima di aggiungere qualsiasi elemento.
+- Risolto il problema per cui l'elenco dei dispositivi connessi restava a 0 dopo l'approvazione di un dispositivo fino a una riconnessione (#490).
+- Risolto il problema per cui le tabelle di utilizzo degli abbonamenti si scomponevano o scorrevano lateralmente su telefono e nelle finestre strette (#492).
+- Risolto il problema per cui il totale nella vista dettagliata Contesto non corrispondeva all'utilizzo misurato (#488).
+- Risolto il problema per cui il valore del contesto aumentava subito dopo una compattazione nonostante la conversazione si fosse accorciata.
+- Risolto il problema per cui un'immagine incollata veniva registrata con un nome file diverso dalla sua didascalia (#487).
+- Risolto il problema per cui una chiave API o un segreto breve mascherava parole comuni nei messaggi di errore dei provider (#479).
+- Risolto il problema per cui l'impostazione del numero massimo di token in uscita di un provider personalizzato non raggiungeva la richiesta e gli agenti non trovavano un provider con il nome che gli avevi assegnato.
+- Risolto il problema per cui l'app non riusciva ad avviare un motore quando rimaneva un vecchio record di esecuzione (#478).
+
+### Altro
+
+- Aggiornato il runtime llama.cpp integrato per supportare Qwen4-35B-A3B (#491).
+- Aggiornate le dipendenze interessate da avvisi di sicurezza, tra cui `dompurify`, `ws`, `electron` e `vite` (#470, #471, #472, #473, #474).
+
 ## v1.5.3 - 2026-12-03
 
 Questa versione aggiunge il connettore Dreamina, amplia Studio con la modifica di immagini e video, aggiunge la citazione delle risposte con chat laterale e i suggerimenti per il messaggio successivo, e rinnova l'interfaccia mobile insieme all'isolamento di Antigravity, alla compattazione e all'affidabilità dei contenuti multimediali.

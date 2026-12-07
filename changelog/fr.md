@@ -5,6 +5,55 @@ la section Unreleased est vide, et l'estampille avec la version publiée.
 
 ## Unreleased
 
+Cette version ajoute Annuler pour ramener une conversation et ses modifications de fichiers à un message donné, ajoute le fournisseur StepFun, et corrige un plantage du démon sur du texte coréen ainsi que les sauts de la transcription.
+
+### Nouvelles fonctionnalités
+
+- **Annuler** — Ajout d'Annuler dans le menu d'un message envoyé pour ramener la conversation à ce point et restaurer les fichiers modifiés par la suite (#485).
+- **Restauration forcée des fichiers modifiés à la main** — Ajout d'une option pour restaurer les fichiers modifiés à la main lors d'Annuler, avec Réappliquer pour rétablir ces modifications.
+- **Fournisseur StepFun** — Ajout de StepFun comme fournisseur par clé API, avec affichage de l'utilisation Step Plan pour les régions mondiale et Chine (#497, merci à @moooohung).
+
+### Modifications
+
+- Modification du bouton Compacter pour toujours résumer quelle que soit la taille de la conversation, chaque compactage n'envoyant qu'une seule requête au modèle.
+- Modification des avis, notifications toast et messages d'erreur pour qu'ils s'affichent dans votre langue plutôt qu'en anglais brut, le texte d'origine restant accessible dans les détails.
+- Modification des approbations du navigateur pour qu'elles n'apparaissent que lorsqu'un bouton confirme un paiement ou une commande, avec la même règle sur téléphone et PC.
+- Modification des appels d'outils ayant perdu leur résultat lors d'un plantage pour qu'ils s'affichent comme Interrompu au lieu de tourner indéfiniment (#484, merci à @22nsuk).
+- Modification du panneau des sessions pour qu'il cède la place dans les fenêtres étroites au lieu de recouvrir la conversation.
+- Suppression du bouton de rangement du rail des sessions, puisque la liste se range désormais toute seule.
+- Ajustement des boutons d'un message envoyé pour qu'ils tiennent sur une seule ligne, et amélioration du temps de démarrage de l'application.
+
+### Corrections de bugs
+
+- Correction du démon qui plantait et faisait perdre le travail de toutes les sessions ouvertes lorsque l'agent d'exploration traitait du texte coréen (#516, #517).
+- Correction de la transcription qui sautait pendant la génération d'une réponse, à la fin d'un tour ou lors du déploiement d'une ligne d'outil à la fin de la conversation.
+- Correction d'un dossier de projet qui restait verrouillé après l'archivage de ses sessions et la suppression du projet, nécessitant un redémarrage pour le renommer (#518).
+- Correction des palettes `@` et `/` qui ne s'ouvraient pas après le premier message d'une nouvelle conversation tant que l'on ne cliquait pas de nouveau dans la zone de saisie.
+- Correction de Copier la réponse qui ne copiait que le dernier bloc d'une réponse comportant plusieurs blocs (#501).
+- Correction de certaines conversations dans les salons de bots qui s'affichaient sous forme d'écran vide.
+- Correction de la hauteur du panneau latéral qui ne pouvait pas être ajustée lorsqu'il était ancré en bas (#514).
+- Correction de la liste des agents qui affichait Ultrafast après avoir sélectionné Fast à la suite d'un changement de compte OpenAI (#515).
+- Correction de `setup` qui renvoyait `effortAuto: true` pour des modèles dépourvus de raisonnement Auto, tels que Grok 4.7 et Gemini 4 Carbon (#504).
+- Correction de `setup` qui échouait lors de la création, de l'enregistrement ou de la suppression d'un workflow avec `operation id is required` (#520).
+- Correction de la création d'une session en mode `worktree` via l'outil `session` qui échouait avec `InvalidParams` (#509).
+- Correction de `visualize open` depuis un sous-agent qui signalait un succès sans qu'aucun onglet n'apparaisse dans le panneau latéral (#498).
+- Correction de l'aperçu sous Réglages › Affichage › Zone de saisie qui ne correspondait pas à la disposition actuelle (#507).
+- Correction de l'enregistrement d'un modèle pour Explore lorsqu'il était désactivé qui ne conservait rien, et d'un test échoué de fournisseur personnalisé qui affichait son erreur en double.
+- Correction de l'ajout d'une adresse de connecteur injoignable qui fermait la boîte de dialogue sans rien indiquer ; la raison s'affiche désormais avant tout ajout.
+- Correction de la liste des appareils connectés qui restait à 0 après l'approbation d'un appareil jusqu'à une reconnexion (#490).
+- Correction des tableaux d'utilisation des abonnements qui se cassaient ou défilaient latéralement sur téléphone et dans les fenêtres étroites (#492).
+- Correction du total de la vue détaillée Contexte qui ne correspondait pas à l'utilisation mesurée (#488).
+- Correction de la valeur de contexte qui augmentait juste après un compactage alors que la conversation avait raccourci.
+- Correction d'une image collée qui était enregistrée sous un nom de fichier différent de sa légende (#487).
+- Correction d'une clé API ou d'un secret court qui masquait des mots courants dans les messages d'erreur des fournisseurs (#479).
+- Correction du paramètre de nombre maximal de tokens de sortie d'un fournisseur personnalisé qui n'atteignait pas la requête, et des agents qui ne trouvaient pas un fournisseur sous le nom que vous lui aviez donné.
+- Correction de l'application qui ne parvenait pas à démarrer un moteur lorsqu'un ancien enregistrement d'exécution subsistait (#478).
+
+### Divers
+
+- Mise à jour du runtime llama.cpp intégré pour prendre en charge Qwen4-35B-A3B (#491).
+- Mise à jour des dépendances faisant l'objet d'avis de sécurité, notamment `dompurify`, `ws`, `electron` et `vite` (#470, #471, #472, #473, #474).
+
 ## v1.5.3 - 2026-12-03
 
 Cette version ajoute le connecteur Dreamina, enrichit Studio avec l'édition d'images et de vidéos, ajoute la citation de réponses avec une discussion parallèle et les suggestions de message suivant, et rafraîchit l'interface mobile aux côtés de l'isolation d'Antigravity, du compactage et de la fiabilité des médias.

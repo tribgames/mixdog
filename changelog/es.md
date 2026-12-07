@@ -5,6 +5,55 @@ la sección Unreleased esté vacía, y la marca con la versión publicada.
 
 ## Unreleased
 
+Esta versión añade Deshacer para devolver una conversación y los cambios de sus archivos a un mensaje anterior, incorpora el proveedor StepFun y corrige un cierre inesperado del demonio con texto en coreano y los saltos en la transcripción.
+
+### Nuevas funciones
+
+- **Deshacer** — Se añadió Deshacer al menú de los mensajes enviados para devolver la conversación a ese punto y restaurar los archivos modificados después (#485).
+- **Restauración forzada de archivos editados manualmente** — Se añadió una opción para restaurar archivos editados manualmente al usar Deshacer, junto con Volver a aplicar para recuperar esos cambios.
+- **Proveedor StepFun** — Se añadió StepFun como proveedor con clave API, mostrando el uso de Step Plan tanto para la región global como para China (#497, gracias a @moooohung).
+
+### Cambios
+
+- Se cambió el botón Compactar para que resuma siempre sin importar el tamaño de la conversación, enviando una única solicitud al modelo en cada compactación.
+- Se cambiaron los avisos, las notificaciones emergentes y los mensajes de error para que aparezcan en tu idioma en lugar de en inglés sin traducir, dejando disponible el texto original en los detalles.
+- Se cambiaron las aprobaciones del navegador para que aparezcan solo cuando un botón confirma un pago o un pedido, aplicando la misma regla en el teléfono y en el PC.
+- Se cambiaron las llamadas a herramientas que perdieron su resultado por un fallo inesperado para que aparezcan como Interrumpido en lugar de seguir ejecutándose indefinidamente (#484, gracias a @22nsuk).
+- Se cambió el panel de sesiones para que ceda espacio en ventanas estrechas en lugar de cubrir la conversación.
+- Se eliminó el botón de ordenar de la barra de sesiones, ya que ahora la lista se ordena automáticamente.
+- Se ajustaron los botones de los mensajes enviados para que queden en una sola línea y se mejoró el tiempo de inicio de la app.
+
+### Correcciones de errores
+
+- Se corrigió que el demonio fallara inesperadamente y perdiera el trabajo de todas las sesiones abiertas cuando el agente Explorar procesaba texto en coreano (#516, #517).
+- Se corrigió que la transcripción saltara mientras se generaba una respuesta, al terminar un turno o al desplegar una fila de herramienta al final de la conversación.
+- Se corrigió que una carpeta de proyecto permaneciera bloqueada tras archivar sus sesiones y eliminar el proyecto, lo que obligaba a reiniciar para cambiarle el nombre (#518).
+- Se corrigió que las paletas `@` y `/` no se abrieran después del primer mensaje de una conversación nueva hasta volver a hacer clic en el editor de mensajes.
+- Se corrigió que Copiar respuesta copiara solo el último bloque de una respuesta con varios bloques (#501).
+- Se corrigió que algunas conversaciones en salas de bots aparecieran como una pantalla en blanco.
+- Se corrigió que no se pudiera ajustar la altura del panel lateral cuando estaba acoplado en la parte inferior (#514).
+- Se corrigió que la lista de agentes mostrara Ultrafast tras seleccionar Fast después de cambiar de cuenta de OpenAI (#515).
+- Se corrigió que `setup` devolviera `effortAuto: true` para modelos sin razonamiento Auto, como Grok 4.7 y Gemini 4 Carbon (#504).
+- Se corrigió que `setup` fallara al crear, guardar o eliminar un flujo de trabajo con el error `operation id is required` (#520).
+- Se corrigió que crear una sesión en modo `worktree` con la herramienta `session` fallara con `InvalidParams` (#509).
+- Se corrigió que `visualize open` de un subagente informara de éxito sin que apareciera ninguna pestaña en el panel lateral (#498).
+- Se corrigió que la vista previa en Configuración › Pantalla › Editor de mensajes no coincidiera con el diseño actual (#507).
+- Se corrigió que guardar un modelo para Explorar mientras estaba desactivado no guardara nada y que una prueba fallida de un proveedor personalizado mostrara el error dos veces.
+- Se corrigió que añadir una dirección de conector inaccesible cerrara el cuadro de diálogo sin avisar; ahora se muestra el motivo antes de añadir nada.
+- Se corrigió que la lista de dispositivos conectados permaneciera en 0 tras aprobar un dispositivo hasta volver a conectar (#490).
+- Se corrigió que las tablas de uso de suscripción se descuadraran o se desplazaran lateralmente en teléfonos y ventanas estrechas (#492).
+- Se corrigió que el total de la vista de detalles de Contexto no coincidiera con el uso medido (#488).
+- Se corrigió que la cifra de contexto subiera justo después de una compactación aunque la conversación se hubiera acortado.
+- Se corrigió que una imagen pegada se registrara con un nombre de archivo distinto al de su leyenda (#487).
+- Se corrigió que una clave API o un secreto corto ocultara palabras comunes en los mensajes de error de los proveedores (#479).
+- Se corrigió que el ajuste de tokens máximos de salida de un proveedor personalizado no llegara a la solicitud y que los agentes no encontraran un proveedor por el nombre que le diste.
+- Se corrigió que la app no pudiera iniciar un núcleo cuando quedaba un registro de ejecución obsoleto (#478).
+
+### Otros
+
+- Se actualizó el runtime incluido de llama.cpp para admitir Qwen4-35B-A3B (#491).
+- Se actualizaron las dependencias con avisos de seguridad, incluidas `dompurify`, `ws`, `electron` y `vite` (#470, #471, #472, #473, #474).
+
 ## v1.5.3 - 2026-12-03
 
 Esta versión añade el conector de Dreamina, amplía Studio con edición de imágenes y vídeo, incorpora citas de respuestas con chat paralelo y sugerencias para el siguiente mensaje, y renueva la interfaz móvil junto con el aislamiento de Antigravity, la compactación y la fiabilidad multimedia.

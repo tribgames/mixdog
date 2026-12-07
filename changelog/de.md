@@ -4,6 +4,55 @@ Wichtige Änderungen, die neuesten zuerst. Die Deploy-Pipeline verweigert einen 
 
 ## Unreleased
 
+Diese Version fügt „Rückgängig“ hinzu, um eine Unterhaltung samt ihrer Dateiänderungen auf eine frühere Nachricht zurückzusetzen, ergänzt den Anbieter StepFun und behebt einen Daemon-Absturz bei koreanischem Text sowie ein springendes Transkript.
+
+### Neue Funktionen
+
+- **Rückgängig** — „Rückgängig“ zum Menü gesendeter Nachrichten hinzugefügt, um die Unterhaltung zu diesem Punkt zurückzusetzen und danach geänderte Dateien wiederherzustellen (#485).
+- **Erzwungene Wiederherstellung manuell bearbeiteter Dateien** — Eine Option hinzugefügt, um beim Rückgängigmachen auch manuell bearbeitete Dateien wiederherzustellen, zusammen mit „Erneut anwenden“, um diese Änderungen zurückzuholen.
+- **StepFun-Anbieter** — StepFun als API-Schlüssel-Anbieter hinzugefügt, mit Anzeige der Step-Plan-Nutzung sowohl für die globale Region als auch für China (#497, danke an @moooohung).
+
+### Änderungen
+
+- Die Schaltfläche „Komprimieren“ so geändert, dass unabhängig von der Länge der Unterhaltung immer zusammengefasst wird und jede Komprimierung eine einzige Modellanfrage sendet.
+- Hinweise, Toast-Meldungen und Fehlermeldungen so geändert, dass sie in Ihrer Sprache statt im englischen Original erscheinen, wobei der Originaltext in den Details verfügbar bleibt.
+- Browser-Genehmigungen so geändert, dass sie nur noch erscheinen, wenn eine Schaltfläche eine Zahlung oder Bestellung bestätigt, wobei auf Smartphone und PC dieselbe Regel gilt.
+- Werkzeugaufrufe, die ihr Ergebnis durch einen Absturz verloren haben, so geändert, dass sie als „Unterbrochen“ angezeigt werden, statt endlos weiterzulaufen (#484, danke an @22nsuk).
+- Den Sitzungsbereich so geändert, dass er in schmalen Fenstern Platz macht, statt die Unterhaltung zu verdecken.
+- Die Schaltfläche zum Aufräumen aus der Sitzungsleiste entfernt, da sich die Liste nun selbst aufräumt.
+- Die Schaltflächen an gesendeten Nachrichten so angepasst, dass sie in einer Zeile liegen, und die Startzeit der App verbessert.
+
+### Fehlerbehebungen
+
+- Behoben, dass der Daemon abstürzte und die Arbeit aller offenen Sitzungen verlor, wenn der Erkunden-Agent koreanischen Text verarbeitete (#516, #517).
+- Behoben, dass das Transkript während der Erstellung einer Antwort, am Ende eines Durchgangs oder beim Aufklappen einer Werkzeugzeile am Ende der Unterhaltung sprang.
+- Behoben, dass ein Projektordner nach dem Archivieren seiner Sitzungen und dem Entfernen des Projekts gesperrt blieb, sodass zum Umbenennen ein Neustart nötig war (#518).
+- Behoben, dass sich die `@`- und `/`-Paletten nach der ersten Nachricht einer neuen Unterhaltung erst wieder öffneten, nachdem erneut in das Eingabefeld geklickt wurde.
+- Behoben, dass „Antwort kopieren“ bei einer mehrteiligen Antwort nur den letzten Block kopierte (#501).
+- Behoben, dass manche Unterhaltungen in Bot-Räumen als leerer Bildschirm angezeigt wurden.
+- Behoben, dass sich die Höhe des Seitenpanels nicht anpassen ließ, wenn es unten angedockt war (#514).
+- Behoben, dass die Agentenliste nach einem OpenAI-Kontowechsel trotz Auswahl von Fast weiterhin Ultrafast anzeigte (#515).
+- Behoben, dass `setup` für Modelle ohne Auto-Reasoning wie Grok 4.7 und Gemini 4 Carbon `effortAuto: true` zurückgab (#504).
+- Behoben, dass `setup` beim Erstellen, Speichern oder Löschen eines Workflows mit `operation id is required` fehlschlug (#520).
+- Behoben, dass das Erstellen einer Sitzung im `worktree`-Modus über das `session`-Werkzeug mit `InvalidParams` fehlschlug (#509).
+- Behoben, dass `visualize open` eines Sub-Agenten Erfolg meldete, ohne dass ein Tab im Seitenpanel erschien (#498).
+- Behoben, dass die Vorschau unter Einstellungen › Anzeige › Eingabefeld nicht dem aktuellen Layout entsprach (#507).
+- Behoben, dass beim Speichern eines Modells für „Erkunden“ im ausgeschalteten Zustand nichts gespeichert wurde und ein fehlgeschlagener Test eines benutzerdefinierten Anbieters seine Fehlermeldung doppelt anzeigte.
+- Behoben, dass beim Hinzufügen einer nicht erreichbaren Konnektor-Adresse der Dialog kommentarlos geschlossen wurde; die Ursache wird nun angezeigt, bevor etwas hinzugefügt wird.
+- Behoben, dass die Liste „Verbundene Geräte“ nach der Genehmigung eines Geräts bis zu einer erneuten Verbindung bei 0 blieb (#490).
+- Behoben, dass die Tabellen zur Abonnementnutzung auf Smartphones und in schmalen Fenstern fehlerhaft dargestellt wurden oder seitlich scrollten (#492).
+- Behoben, dass die Gesamtsumme in der Detailansicht „Kontext“ nicht mit der gemessenen Nutzung übereinstimmte (#488).
+- Behoben, dass der Kontextwert direkt nach einer Komprimierung anstieg, obwohl die Unterhaltung kürzer geworden war.
+- Behoben, dass ein eingefügtes Bild unter einem anderen Dateinamen gespeichert wurde als in seiner Beschriftung angegeben (#487).
+- Behoben, dass ein kurzer API-Schlüssel oder ein kurzes Geheimnis gewöhnliche Wörter in Fehlermeldungen von Anbietern unkenntlich machte (#479).
+- Behoben, dass die Einstellung für maximale Ausgabetokens eines benutzerdefinierten Anbieters nicht in der Anfrage ankam und Agenten einen Anbieter nicht unter dem von Ihnen vergebenen Namen fanden.
+- Behoben, dass die App einen Core nicht starten konnte, wenn ein veralteter Ausführungseintrag zurückgeblieben war (#478).
+
+### Sonstiges
+
+- Die mitgelieferte llama.cpp-Laufzeitumgebung zur Unterstützung von Qwen4-35B-A3B aktualisiert (#491).
+- Abhängigkeiten mit Sicherheitshinweisen aktualisiert, darunter `dompurify`, `ws`, `electron` und `vite` (#470, #471, #472, #473, #474).
+
 ## v1.5.3 - 2026-12-03
 
 Diese Version fügt den Dreamina-Konnektor hinzu, erweitert Studio um Bild- und Videobearbeitung, ergänzt Antwortzitate mit Seitenchat und Vorschlägen für die nächste Nachricht und überarbeitet die mobile Oberfläche neben der Isolation von Antigravity, der Komprimierung und der Medienzuverlässigkeit.

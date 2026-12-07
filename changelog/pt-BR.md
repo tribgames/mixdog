@@ -4,6 +4,55 @@ Principais mudanças, das mais recentes para as mais antigas. O pipeline de Depl
 
 ## Unreleased
 
+Esta versão adiciona o recurso Desfazer para reverter uma conversa e suas alterações de arquivos até uma mensagem, adiciona o provedor StepFun e corrige uma falha do daemon com texto em coreano e a transcrição saltando.
+
+### Novos recursos
+
+- **Desfazer** — Adicionada a opção Desfazer no menu de uma mensagem enviada para reverter a conversa até esse ponto e restaurar os arquivos alterados depois dele (#485).
+- **Restauração forçada para arquivos editados manualmente** — Adicionada uma opção para restaurar arquivos editados manualmente durante o Desfazer, com Reaplicar para trazer essas edições de volta.
+- **Provedor StepFun** — Adicionado o StepFun como provedor por chave de API, com exibição do uso do Step Plan tanto para a região global quanto para a China (#497, obrigado a @moooohung).
+
+### Alterações
+
+- Alterado o botão Compactar para sempre resumir independentemente do tamanho da conversa, com cada compactação enviando uma única solicitação ao modelo.
+- Alterados avisos, toasts e mensagens de erro para aparecerem no seu idioma em vez do inglês original, com o texto original disponível nos detalhes.
+- Alteradas as aprovações do navegador para aparecerem apenas quando um botão confirma um pagamento ou pedido, aplicando a mesma regra no celular e no PC.
+- Alteradas as chamadas de ferramentas que perderam o resultado em uma falha para aparecerem como Interrompido em vez de permanecerem em execução indefinidamente (#484, obrigado a @22nsuk).
+- Alterado o painel de sessões para dar espaço em janelas estreitas em vez de cobrir a conversa.
+- Removido o botão de organização da barra de sessões, pois a lista agora se organiza sozinha.
+- Ajustados os botões em uma mensagem enviada para ficarem em uma única linha e melhorado o tempo de inicialização do app.
+
+### Correções de bugs
+
+- Corrigido o problema em que o daemon travava e descartava o trabalho de todas as sessões abertas quando o agente Explore processava texto em coreano (#516, #517).
+- Corrigido o problema em que a transcrição saltava enquanto uma resposta era gerada, quando um turno terminava ou ao expandir uma linha de ferramenta no fim da conversa.
+- Corrigido o problema em que a pasta de um projeto permanecia bloqueada após arquivar suas sessões e remover o projeto, exigindo uma reinicialização para renomeá-la (#518).
+- Corrigido o problema em que as paletas `@` e `/` não abriam após a primeira mensagem de uma nova conversa até que o campo de mensagem fosse clicado novamente.
+- Corrigido o problema em que Copiar resposta copiava apenas o último bloco de uma resposta com vários blocos (#501).
+- Corrigido o problema em que algumas conversas em salas de bots apareciam como uma tela em branco.
+- Corrigido o problema em que a altura do painel lateral não podia ser ajustada quando ele estava acoplado na parte inferior (#514).
+- Corrigido o problema em que a lista de agentes exibia Ultrafast após selecionar Fast depois de trocar de conta OpenAI (#515).
+- Corrigido o problema em que `setup` retornava `effortAuto: true` para modelos sem raciocínio Auto, como Grok 4.7 e Gemini 4 Carbon (#504).
+- Corrigido o problema em que `setup` falhava ao criar, salvar ou excluir um workflow com `operation id is required` (#520).
+- Corrigido o problema em que criar uma sessão no modo `worktree` com a ferramenta `session` falhava com `InvalidParams` (#509).
+- Corrigido o problema em que `visualize open` de um subagente relatava sucesso sem que uma aba aparecesse no painel lateral (#498).
+- Corrigido o problema em que a pré-visualização em Configurações › Exibição › Campo de mensagem não correspondia ao layout atual (#507).
+- Corrigido o problema em que salvar um modelo para o Explore enquanto ele estava desativado não salvava nada, e o teste com falha de um provedor personalizado exibia o erro duas vezes.
+- Corrigido o problema em que adicionar um endereço de conector inacessível fechava o diálogo sem aviso; agora o motivo é exibido antes que qualquer coisa seja adicionada.
+- Corrigido o problema em que a lista de dispositivos conectados permanecia em 0 após aprovar um dispositivo até reconectar (#490).
+- Corrigido o problema em que as tabelas de uso de assinatura quebravam ou rolavam lateralmente em celulares e janelas estreitas (#492).
+- Corrigido o problema em que o total na visualização de detalhes de Contexto não correspondia ao uso medido (#488).
+- Corrigido o problema em que o valor de contexto aumentava logo após uma compactação mesmo com a conversa ficando mais curta.
+- Corrigido o problema em que uma imagem colada era registrada com um nome de arquivo diferente do da sua legenda (#487).
+- Corrigido o problema em que uma chave de API ou segredo curto mascarava palavras comuns nas mensagens de erro de provedores (#479).
+- Corrigido o problema em que a configuração de máximo de tokens de saída de um provedor personalizado não chegava à solicitação, e os agentes não encontravam um provedor pelo nome definido por você.
+- Corrigido o problema em que o app falhava ao iniciar o motor quando restava um registro de execução obsoleto (#478).
+
+### Outros
+
+- Atualizado o runtime llama.cpp integrado para oferecer suporte ao Qwen4-35B-A3B (#491).
+- Atualizadas dependências com avisos de segurança, incluindo `dompurify`, `ws`, `electron` e `vite` (#470, #471, #472, #473, #474).
+
 ## v1.5.3 - 2026-12-03
 
 Esta versão adiciona o conector Dreamina, expande o Studio com edição de imagens e vídeos, adiciona citação de respostas com chat paralelo e sugestões para a próxima mensagem, além de renovar a interface móvel junto com o isolamento do Antigravity, a compactação e a confiabilidade de mídia.

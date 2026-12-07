@@ -4,6 +4,55 @@ Các thay đổi đáng chú ý, mới nhất ở trên cùng. Quy trình Deploy
 
 ## Unreleased
 
+Bản phát hành này bổ sung tính năng Hoàn tác để đưa cuộc trò chuyện cùng các thay đổi tệp quay lại thời điểm của một tin nhắn, bổ sung nhà cung cấp StepFun, đồng thời sửa lỗi daemon bị sập khi xử lý văn bản tiếng Hàn và lỗi bản ghi hội thoại bị nhảy.
+
+### Tính năng mới
+
+- **Hoàn tác** — Bổ sung tùy chọn Hoàn tác vào menu của tin nhắn đã gửi để đưa cuộc trò chuyện quay lại thời điểm đó và khôi phục các tệp đã thay đổi sau đó (#485).
+- **Bắt buộc khôi phục tệp chỉnh sửa thủ công** — Bổ sung tùy chọn khôi phục cả các tệp bạn đã chỉnh sửa thủ công khi Hoàn tác, kèm nút Áp dụng lại để khôi phục các chỉnh sửa đó.
+- **Nhà cung cấp StepFun** — Bổ sung StepFun dưới dạng nhà cung cấp dùng khóa API, hỗ trợ hiển thị mức dùng Step Plan cho cả khu vực toàn cầu và Trung Quốc (#497, cảm ơn @moooohung).
+
+### Thay đổi
+
+- Thay đổi nút Nén để luôn tóm tắt bất kể độ dài cuộc trò chuyện, và mỗi lần nén chỉ gửi một yêu cầu mô hình duy nhất.
+- Thay đổi các thông báo, thông báo nổi và thông báo lỗi để hiển thị bằng ngôn ngữ của bạn thay vì tiếng Anh gốc, với nội dung gốc vẫn có thể xem trong phần chi tiết.
+- Thay đổi yêu cầu phê duyệt trình duyệt để chỉ xuất hiện khi một nút xác nhận thanh toán hoặc đơn hàng, áp dụng cùng một quy tắc trên điện thoại và PC.
+- Thay đổi các lệnh gọi công cụ bị mất kết quả do sự cố sập để hiển thị là Bị gián đoạn thay vì chạy mãi không dừng (#484, cảm ơn @22nsuk).
+- Thay đổi bảng phiên để tự nhường chỗ trên các cửa sổ hẹp thay vì che khuất cuộc trò chuyện.
+- Gỡ bỏ nút dọn gọn khỏi thanh phiên vì danh sách giờ đây tự động sắp xếp gọn gàng.
+- Điều chỉnh các nút trên tin nhắn đã gửi nằm gọn trên một dòng và cải thiện thời gian khởi động ứng dụng.
+
+### Sửa lỗi
+
+- Sửa lỗi daemon bị sập và làm mất công việc của mọi phiên đang mở khi agent khám phá xử lý văn bản tiếng Hàn (#516, #517).
+- Sửa lỗi bản ghi hội thoại bị nhảy khi câu trả lời đang được tạo, khi một lượt kết thúc hoặc khi mở rộng một hàng công cụ ở cuối cuộc trò chuyện.
+- Sửa lỗi thư mục dự án vẫn bị khóa sau khi lưu trữ các phiên và gỡ bỏ dự án, buộc phải khởi động lại mới có thể đổi tên (#518).
+- Sửa lỗi bảng `@` và `/` không mở ra sau tin nhắn đầu tiên của cuộc trò chuyện mới cho đến khi nhấp lại vào ô nhập.
+- Sửa lỗi Sao chép phản hồi chỉ sao chép khối cuối cùng của câu trả lời nhiều khối (#501).
+- Sửa lỗi một số cuộc trò chuyện trong phòng bot hiển thị màn hình trắng.
+- Sửa lỗi không thể điều chỉnh chiều cao bảng bên khi gắn ở phía dưới (#514).
+- Sửa lỗi danh sách agent hiển thị Ultrafast dù đã chọn Fast sau khi chuyển đổi tài khoản OpenAI (#515).
+- Sửa lỗi `setup` trả về `effortAuto: true` cho các mô hình không hỗ trợ suy luận tự động, chẳng hạn như Grok 4.7 và Gemini 4 Carbon (#504).
+- Sửa lỗi `setup` thất bại khi tạo, lưu hoặc xóa quy trình với lỗi `operation id is required` (#520).
+- Sửa lỗi tạo phiên ở chế độ `worktree` bằng công cụ `session` thất bại với lỗi `InvalidParams` (#509).
+- Sửa lỗi lệnh `visualize open` của agent phụ báo thành công nhưng không có thẻ nào xuất hiện trong bảng bên (#498).
+- Sửa lỗi bản xem trước trong Cài đặt › Hiển thị › Ô nhập không khớp với bố cục hiện tại (#507).
+- Sửa lỗi lưu mô hình cho Explore khi đang tắt không lưu lại gì, và lỗi kiểm tra thất bại của nhà cung cấp tùy chỉnh bị hiển thị hai lần.
+- Sửa lỗi thêm địa chỉ trình kết nối không thể truy cập làm hộp thoại tự đóng mà không báo gì; lý do giờ đây được hiển thị trước khi thêm.
+- Sửa lỗi danh sách Thiết bị đã kết nối vẫn giữ ở mức 0 sau khi phê duyệt một thiết bị cho đến khi kết nối lại (#490).
+- Sửa lỗi bảng mức dùng gói đăng ký bị vỡ bố cục hoặc cuộn ngang trên điện thoại và cửa sổ hẹp (#492).
+- Sửa lỗi tổng số trong chế độ xem chi tiết Ngữ cảnh không khớp với mức dùng thực tế đo được (#488).
+- Sửa lỗi con số ngữ cảnh tăng lên ngay sau khi nén mặc dù cuộc trò chuyện đã ngắn hơn.
+- Sửa lỗi hình ảnh được dán bị ghi nhận dưới tên tệp khác với chú thích của nó (#487).
+- Sửa lỗi khóa API hoặc bí mật ngắn che khuất các từ thông thường trong thông báo lỗi của nhà cung cấp (#479).
+- Sửa lỗi cài đặt số token đầu ra tối đa của nhà cung cấp tùy chỉnh không được gửi theo yêu cầu, và các agent không tìm thấy nhà cung cấp theo tên bạn đã đặt.
+- Sửa lỗi ứng dụng không khởi động được lõi khi vẫn còn bản ghi lượt chạy cũ (#478).
+
+### Khác
+
+- Cập nhật runtime llama.cpp đi kèm để hỗ trợ Qwen4-35B-A3B (#491).
+- Cập nhật các gói phụ thuộc có cảnh báo bảo mật, bao gồm `dompurify`, `ws`, `electron` và `vite` (#470, #471, #472, #473, #474).
+
 ## v1.5.3 - 2026-12-03
 
 Bản phát hành này bổ sung trình kết nối Dreamina, mở rộng Studio với tính năng chỉnh sửa hình ảnh và video, bổ sung tính năng trích dẫn câu trả lời kèm trò chuyện phụ và gợi ý tin nhắn tiếp theo, đồng thời làm mới giao diện di động cùng với cải thiện khả năng cô lập Antigravity, nén ngữ cảnh và độ tin cậy của phương tiện.
