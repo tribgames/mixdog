@@ -30,12 +30,12 @@ async function runFixture(softwareRendering) {
     ]);
     await Promise.all([mkdir(join(directory, 'main')), mkdir(join(directory, 'preload'))]);
     await Promise.all([
-      writeFile(join(directory, 'main/index.cjs'), main),
+      writeFile(join(directory, 'main/index.js'), main),
       writeFile(join(directory, 'preload/browser-page.js'), preload),
     ]);
     const env = { ...process.env, PAGE_ZOOM_DIRECTORY: directory, PAGE_ZOOM_SOFTWARE: softwareRendering ? '1' : '0' };
     delete env.ELECTRON_RUN_AS_NODE;
-    const run = await promisify(execFile)(electron, [join(directory, 'main/index.cjs')], {
+    const run = await promisify(execFile)(electron, [join(directory, 'main/index.js')], {
       env,
       windowsHide: true,
       timeout: 60_000,

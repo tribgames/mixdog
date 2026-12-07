@@ -40,7 +40,7 @@ async function runFixture(name, softwareRendering) {
     ]);
     await Promise.all([mkdir(join(directory, 'main')), mkdir(join(directory, 'preload'))]);
     await Promise.all([
-      writeFile(join(directory, 'main/index.cjs'), main),
+      writeFile(join(directory, 'main/index.js'), main),
       writeFile(join(directory, 'preload/computer-overlay.js'), preload),
     ]);
     const env = {
@@ -49,7 +49,7 @@ async function runFixture(name, softwareRendering) {
       OVERLAY_SOFTWARE_RENDERING: softwareRendering ? '1' : '0',
     };
     delete env.ELECTRON_RUN_AS_NODE;
-    const run = await promisify(execFile)(electron, [join(directory, 'main/index.cjs')], {
+    const run = await promisify(execFile)(electron, [join(directory, 'main/index.js')], {
       // A loaded hosted runner needs seconds for the native click's cold Add-Type alone, so
       // this budget bounds a hung fixture only, never a slow-but-healthy one.
       env,
