@@ -33,7 +33,12 @@ import {
   type KeyEncryption,
 } from './profile-import-key';
 import { CookieAutoImportStateStore, type AutoCookieImportOutcome } from './profile-import-auto';
-import { type BrowserHistoryEntry, importChromeHistory } from './profile-import-history';
+import {
+  type BrowserHistoryEntry,
+  importChromeHistory,
+  invalidateImportedHistoryCache,
+  readCachedImportedHistory,
+} from './profile-import-history';
 import { requireSensitiveImportApproval } from './profile-import-approval';
 import type { DesktopBrowserImportUnsupportedReason } from '../../shared/contract-browser';
 export type { BrowserImportCookie } from './profile-import-cookies';
@@ -296,11 +301,12 @@ export class BrowserProfileImportService {
     const vaultCopies = entries.filter(
       (name) => name === 'browser-password-vault.bin.bak' || name.startsWith('browser-password-vault.bin.corrupt-')
     );
+    invalidateImportedHistoryCache(this.historyFile);
     await Promise.all([
       rm(join(root, 'browser-password-vault.bin'), { force: true }),
       clearPendingPauses(join(root, 'browser-password-vault.bin')),
       ...vaultCopies.map((name) => rm(join(root, name), { force: true })),
-      rm(this.historyFile, { force: true }),
+      rm(this.historyFile, { force: true }).finally(() => invalidateImportedHistoryCache(this.historyFile)),
       rm(join(root, 'browser-import-backups'), { recursive: true, force: true }),
       // The saved Chrome key is imported data too; the import record goes with it.
       this.keyStore.forget(),
@@ -384,9 +390,9 @@ export class BrowserProfileImportService {
 
   async searchHistory(query: string, limit = HISTORY_SEARCH_LIMIT): Promise<BrowserHistoryEntry[]> {
     const normalized = query.trim().toLowerCase();
-    if (!normalized || !existsSync(this.historyFile)) return [];
+    if (!normalized) return [];
     try {
-      const entries = JSON.parse(await readFile(this.historyFile, 'utf8')) as BrowserHistoryEntry[];
+      const entries = await readCachedImportedHistory(this.historyFile);
       return entries
         .filter(
           (entry) => entry.url.toLowerCase().includes(normalized) || entry.title.toLowerCase().includes(normalized)
