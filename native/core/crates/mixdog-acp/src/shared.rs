@@ -532,6 +532,7 @@ impl SharedServer {
         for id in removed_prompts {
             self.connection.forget_sent(id);
         }
+        session.left.store(true, Ordering::SeqCst);
         session.gone.cancel();
         if retire {
             self.begin_retirement();

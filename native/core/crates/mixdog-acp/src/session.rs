@@ -267,6 +267,9 @@ pub struct AgentSession {
     host: Host,
     /// Fired once nothing more of the session arrives: its process ended, or it left the shared server.
     pub(crate) gone: CancellationToken,
+    /// It was taken off its shared server, which may have been stopped for it since: its end is its leaving, not the
+    /// server's exit.
+    pub(crate) left: std::sync::atomic::AtomicBool,
     pub session_id: String,
     pub cwd: AbsPath,
     /// The stored session could not be reopened and a new one was started.
@@ -841,6 +844,7 @@ impl AgentSession {
             connection,
             host,
             gone,
+            left: std::sync::atomic::AtomicBool::new(false),
             session_id,
             cwd: open.cwd,
             restarted,
@@ -1001,7 +1005,7 @@ impl AgentSession {
 
     /// What a turn of the session fails with once it is gone: the end of its process, or its leaving the shared server.
     pub fn closed(&self) -> Fault {
-        if self.connection.exited().is_cancelled() {
+        if !self.left.load(Ordering::SeqCst) && self.connection.exited().is_cancelled() {
             return self.connection.closed();
         }
         Fault::Rpc(RpcError { code: 0, message: "The agent's session was closed.".to_owned(), data: Value::Null })
@@ -1493,6 +1497,7 @@ impl AgentSession {
             connection,
             host,
             gone: CancellationToken::new(),
+            left: std::sync::atomic::AtomicBool::new(false),
             session_id: session_id.to_owned(),
             cwd,
             restarted: false,
@@ -1962,6 +1967,7 @@ mod tests {
             connection,
             host: Host::Own,
             gone: CancellationToken::new(),
+            left: std::sync::atomic::AtomicBool::new(false),
             session_id: "sess-stalled".into(),
             cwd: here(),
             restarted: false,
