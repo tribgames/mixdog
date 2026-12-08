@@ -283,15 +283,18 @@ function acceptLspDiagnostics(event: DesktopLspDiagnosticEvent): void {
 }
 
 /** A stopped server publishes nothing more: what it last reported goes with it. */
-function dropStoppedServerDiagnostics(event: DesktopLspStatusEvent): void {
-  if (event.status !== 'stopped') return;
+function dropStoppedServerDiagnostics(event: DesktopLspStatusEvent): boolean {
+  if (event.status !== 'stopped') return false;
   const projectKey = normalizeProjectPath(event.projectPath);
+  let dropped = false;
   for (const [uri, byProject] of lspDiagnostics) {
     const owner = byProject.get(projectKey);
     if (!owner || owner.server !== event.server) continue;
     byProject.delete(projectKey);
     if (byProject.size === 0) lspDiagnostics.delete(uri);
+    dropped = true;
   }
+  return dropped;
 }
 
 export function ensureEditorLanguageStore(): void {
@@ -303,8 +306,30 @@ export function ensureEditorLanguageStore(): void {
   unsubscribeDiagnostics = api?.subscribeLspDiagnostics?.(acceptLspDiagnostics) ?? null;
   unsubscribeStatus =
     api?.subscribeLspStatus?.((event) => {
-      dropStoppedServerDiagnostics(event);
-      statuses.set(statusKey(event.projectPath, event.languageId, event.relPath), event);
+      const droppedDiagnostics = dropStoppedServerDiagnostics(event);
+      const key = statusKey(event.projectPath, event.languageId, event.relPath);
+      if (event.relPath && !isDocumentOwnedOrActive(event.projectPath, event.relPath)) {
+        if (statuses.delete(key) || droppedDiagnostics) publish();
+        return;
+      }
+      const projectKey = normalizeProjectPath(event.projectPath);
+      if (event.status === 'stopped' && !hasProjectDocumentOwner(projectKey) && !isActiveProject(projectKey)) {
+        let removed = statuses.delete(key);
+        if (!event.relPath) {
+          for (const [entryKey, entry] of statuses) {
+            if (
+              normalizeProjectPath(entry.projectPath) === projectKey &&
+              (entry.languageId === event.languageId || (event.server && entry.server === event.server))
+            ) {
+              statuses.delete(entryKey);
+              removed = true;
+            }
+          }
+        }
+        if (droppedDiagnostics || removed) publish();
+        return;
+      }
+      statuses.set(key, event);
       publish();
     }) ?? null;
 }
@@ -320,6 +345,7 @@ export function acceptEditorLspState(
   state: DesktopLspServerState
 ): void {
   ensureEditorLanguageStore();
+  if (!isDocumentOwnedOrActive(projectPath, relPath)) return;
   const key = statusKey(projectPath, languageId, relPath);
   const previous = statuses.get(key);
   if (
@@ -376,6 +402,34 @@ export function setActiveEditorPosition(uri: string, line: number, column = 1): 
 
 const documentOwners = new Map<string, Map<string, { projectPath: string; relPath: string; count: number }>>();
 
+function hasProjectDocumentOwner(projectKey: string): boolean {
+  for (const byProject of documentOwners.values()) {
+    if (byProject.has(projectKey)) return true;
+  }
+  return false;
+}
+
+function isActiveProject(projectKey: string): boolean {
+  return Boolean(active && normalizeProjectPath(active.projectPath) === projectKey);
+}
+
+function isDocumentOwnedOrActive(projectPath: string, relPath: string): boolean {
+  const projectKey = normalizeProjectPath(projectPath);
+  const rel = comparableRelPath(projectPath, relPath);
+  if (
+    active &&
+    normalizeProjectPath(active.projectPath) === projectKey &&
+    comparableRelPath(active.projectPath, active.relPath) === rel
+  ) {
+    return true;
+  }
+  for (const byProject of documentOwners.values()) {
+    const owner = byProject.get(projectKey);
+    if (owner && comparableRelPath(owner.projectPath, owner.relPath) === rel) return true;
+  }
+  return false;
+}
+
 /** Register one owner (pane/editor) of a document. Pair with releaseEditorDocument. */
 export function acquireEditorDocument(projectPath: string, relPath: string, uri: string): void {
   const projectKey = normalizeProjectPath(projectPath);
@@ -390,8 +444,9 @@ export function acquireEditorDocument(projectPath: string, relPath: string, uri:
 }
 
 /** Drop one owner; when an owner's last reference releases, removes that project's
- *  document statuses and diagnostics, clears shared native problems/outline once
- *  no project still holds the URI, and returns true. */
+ *  document statuses and diagnostics, clears remaining project-level statuses once
+ *  the project has no remaining open documents, clears shared native problems/outline
+ *  once no project still holds the URI, and returns true. */
 export function releaseEditorDocument(uri: string, projectPath?: string): boolean {
   const byProject = documentOwners.get(uri);
   if (!byProject) return false;
@@ -402,13 +457,18 @@ export function releaseEditorDocument(uri: string, projectPath?: string): boolea
   owner.count -= 1;
   if (owner.count > 0) return false;
   byProject.delete(projectKey);
+  if (active && active.uri === uri && normalizeProjectPath(active.projectPath) === projectKey) {
+    active = null;
+    activeLine = 1;
+    activeColumn = 1;
+  }
   const rel = comparableRelPath(owner.projectPath, owner.relPath);
+  const projectIdle = !hasProjectDocumentOwner(projectKey) && !isActiveProject(projectKey);
   for (const [key, status] of statuses) {
-    if (
-      status.relPath &&
-      normalizeProjectPath(status.projectPath) === projectKey &&
-      comparableRelPath(status.projectPath, status.relPath) === rel
-    ) {
+    if (normalizeProjectPath(status.projectPath) !== projectKey) continue;
+    if (status.relPath) {
+      if (comparableRelPath(status.projectPath, status.relPath) === rel) statuses.delete(key);
+    } else if (projectIdle) {
       statuses.delete(key);
     }
   }
