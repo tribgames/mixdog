@@ -5959,7 +5959,9 @@ async fn a_turn_stopped_while_its_reopen_is_held_back_gives_the_reopen_up_and_cl
     assert_eq!(within("the stopped turn", &mut stopped).await, TurnEnd::Interrupted);
     assert!(world.agents.running(&thread()).is_none(), "the stopped reopen left the thread a session");
     drop(world.events.told(&format!("$/cancel_request {id}")).await);
-    assert_eq!((server.waiting_len(), world.agents.shared_leases(&world.preset.id)), (0, Some(0)), "what the reopen left (waiters, leases)");
+    // The idle session's farewell may still await its answer: only the reopen's own request is this turn's.
+    let reopen_id: u64 = id.parse().expect("the reopen's request id");
+    assert_eq!((server.waits_for(reopen_id), world.agents.shared_leases(&world.preset.id)), (false, Some(0)), "what the reopen left (waiter, leases)");
 
     // The agent reopens the session all the same: nobody holds it, and it is closed.
     drop(reopen);

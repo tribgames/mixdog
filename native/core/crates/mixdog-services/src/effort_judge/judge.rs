@@ -364,13 +364,20 @@ impl EffortJudgeModel {
     /// [`Self::hosted`] with every wait on `alarm`.
     #[cfg(test)]
     pub(crate) fn hosted_on(config: ModelConfig, lanes: JudgeLanes, launch: HostLaunch, alarm: Arc<dyn Alarm>) -> Arc<Self> {
-        Self::hosted_for(config, lanes, launch, alarm, KEEP_WARM)
+        Self::hosted_for(config, lanes, launch, alarm, KEEP_WARM, StateTick::default())
     }
 
-    /// [`Self::hosted_on`] with the idle period `keep_warm`.
+    /// [`Self::hosted_on`] with the idle period `keep_warm`, its state changes told on `tick`.
     #[cfg(test)]
-    pub(crate) fn hosted_for(config: ModelConfig, lanes: JudgeLanes, launch: HostLaunch, alarm: Arc<dyn Alarm>, keep_warm: Duration) -> Arc<Self> {
-        let options = JudgeOptions { host: Some(launch), keep_warm, ..JudgeOptions::default() };
+    pub(crate) fn hosted_for(
+        config: ModelConfig,
+        lanes: JudgeLanes,
+        launch: HostLaunch,
+        alarm: Arc<dyn Alarm>,
+        keep_warm: Duration,
+        tick: StateTick,
+    ) -> Arc<Self> {
+        let options = JudgeOptions { host: Some(launch), keep_warm, tick, ..JudgeOptions::default() };
         Arc::new(Self::create(config, lanes, options, alarm).expect("the bundled manifest"))
     }
 

@@ -285,6 +285,7 @@ struct Live {
     judge: Arc<EffortJudgeModel>,
     clock: Arc<Clock>,
     listener: tokio::net::TcpListener,
+    changes: tokio::sync::watch::Receiver<u64>,
     _dir: tempfile::TempDir,
 }
 
@@ -299,8 +300,10 @@ async fn live(keep_warm: Duration) -> Option<Live> {
     std::fs::write(&marker, b"").unwrap();
     let env = vec![(REPORT_ENV.to_owned(), listener.local_addr().unwrap().to_string()), (STALL_ENV.to_owned(), marker.display().to_string())];
     let clock = Arc::new(Clock::default());
-    let judge = EffortJudgeModel::hosted_for(config, JudgeLanes::of(&mixdog_rt::testing::tokens()), host_launch(env), clock.clone(), keep_warm);
-    Some(Live { judge, clock, listener, _dir: dir })
+    let tick = crate::tool_state::StateTick::default();
+    let changes = tick.subscribe();
+    let judge = EffortJudgeModel::hosted_for(config, JudgeLanes::of(&mixdog_rt::testing::tokens()), host_launch(env), clock.clone(), keep_warm, tick);
+    Some(Live { judge, clock, listener, changes, _dir: dir })
 }
 
 impl Live {
@@ -314,6 +317,21 @@ impl Live {
     /// No host has started that the test has not taken.
     fn no_host_pending(&self) -> bool {
         crate::effort_judge::worker_tests::poll_once(&mut Box::pin(self.listener.accept())).is_none()
+    }
+
+    /// Waits, on the judge's state changes, until its threads are `want`: a host that ended is counted until its
+    /// thread returned.
+    async fn threads_become(&mut self, want: (Option<u64>, usize)) {
+        let wait = async {
+            loop {
+                self.changes.borrow_and_update();
+                if self.judge.worker().threads() == want {
+                    return;
+                }
+                self.changes.changed().await.expect("the judge lives");
+            }
+        };
+        mixdog_rt::time::timeout(HANG, wait).await.unwrap_or_else(|_| panic!("waiting for threads {want:?}"));
     }
 
     /// A turn of a session with auto effort on.
@@ -342,7 +360,7 @@ fn decided(verdict: &TurnVerdict) -> bool {
 /// reading its status and info are no use of it), and none after it has been idle for the period.
 #[tokio::test(flavor = "multi_thread")]
 async fn no_host_exists_before_the_first_auto_turn_nor_after_the_idle_period() {
-    let Some(live) = live(KEEP_WARM).await else { return };
+    let Some(mut live) = live(KEEP_WARM).await else { return };
     drop((live.judge.status(), live.judge.info(), live.judge.is_ready(), live.judge.supports_steps().await));
     assert_eq!(live.judge.worker().threads(), (None, 0));
     assert!(live.no_host_pending(), "no host before the first turn");
@@ -354,7 +372,7 @@ async fn no_host_exists_before_the_first_auto_turn_nor_after_the_idle_period() {
     assert!(live.judge.is_ready() && open(&host), "a millisecond before the period ends the host lives");
     live.clock.advance(MS);
     ends(&mut host).await;
-    assert_eq!(live.judge.worker().threads(), (None, 0));
+    live.threads_become((None, 0)).await;
     assert!(!live.judge.is_ready());
     assert!(live.no_host_pending(), "an idle judge starts nothing");
 }

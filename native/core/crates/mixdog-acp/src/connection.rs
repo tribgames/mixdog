@@ -976,6 +976,12 @@ impl Connection {
         lock(&self.requests).waiting.len()
     }
 
+    /// Whether the answer to request `id` is still awaited.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn waits_for(&self, id: u64) -> bool {
+        lock(&self.requests).waiting.contains_key(&id)
+    }
+
     pub async fn notify(&self, method: &str, params: Value) -> Result<(), Fault> {
         self.write(json!({ "jsonrpc": "2.0", "method": method, "params": params })).await
     }
