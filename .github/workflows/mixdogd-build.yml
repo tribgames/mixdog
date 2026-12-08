@@ -135,6 +135,8 @@ jobs:
           # cargo and node on Windows read the C:/... form, not Git Bash's /c/... one.
           if [ "$RUNNER_OS" = Windows ]; then kept=$(cygpath -m "$kept"); fi
           echo "CARGO_TARGET_DIR=$kept" >> "$GITHUB_ENV"
+          # A target's kept folder is 7 GB when built; a link that ran out of space named no cause (LNK1180).
+          node scripts/ci/require-free-space.mjs 10 "$kept"
       # Empty the kept build folder only when the compiler changed: cargo already rebuilds whatever Cargo.lock changed.
       - name: Empty the kept build folder when the compiler changed (the project's own machine)
         if: ${{ !matrix.image && runner.environment == 'self-hosted' }}

@@ -2867,6 +2867,10 @@ jobs:
       # No Cargo test target git does not track: cargo would build an untracked `tests/*.rs` it finds.
       - name: Check that the build is a clean checkout
         run: node scripts/ci/check-clean-checkout.mjs --build
+      # A set of test programs is 24 GB, and this build writes one before the last one's is removed (sweep-kept-tests.mjs).
+      - name: Require the space the build writes (the project's own machine)
+        if: runner.environment == 'self-hosted'
+        run: node scripts/ci/require-free-space.mjs 30 native/core/target
       # Hosted Windows: the checkout, and with it the target folder, is on D:, the runner's local disk; the Rust homes (the
       # registry the build reads, the toolchain) move there from C:, the slower system disk. Never used on the self-hosted PC.
       - &rust-homes-on-d
