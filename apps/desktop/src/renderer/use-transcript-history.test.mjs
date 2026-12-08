@@ -528,7 +528,7 @@ test('after /clear in a positioned session with older history, the renderer read
   }
 });
 
-test('non-bot positioned sessions keep requestEarlier as a no-op and never send older: true', async () => {
+test('non-bot positioned sessions keep requestEarlier as a no-op and send older: true only for a view their rows do not fill', async () => {
   const env = installHistoryDom();
   const moves = [];
   window.mixdogDesktop.moveTranscriptWindow = (_sessionId, move) => {
@@ -546,9 +546,13 @@ test('non-bot positioned sessions keep requestEarlier as a no-op and never send 
     await act(async () => root.render(React.createElement(Pane)));
     await act(async () => {
       shown.requestEarlier();
+      shown.readerAt('item-127', 'item-127');
       shown.readerAt('item-127', 'item-127', true);
     });
-    assert.deepEqual(moves, [{ kind: 'read', first: 'item-127', last: 'item-127', end: true, reader: '' }]);
+    assert.deepEqual(moves, [
+      { kind: 'read', first: 'item-127', last: 'item-127', end: true, reader: '' },
+      { kind: 'read', first: 'item-127', last: 'item-127', end: true, older: true, reader: '' },
+    ]);
     assert.equal(shown.olderCapped, false);
   } finally {
     await restoreHistoryDom(env, root);

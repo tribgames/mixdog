@@ -563,7 +563,7 @@ function usePositionedTranscriptWindow<T extends { readonly id?: unknown }>(
       : '';
   const versionKey = `${sessionId}\n${live}\n${facts?.version}\n${historyActive}`;
   const olderAsked = useRef('');
-  if (!active || !agentMode) olderAsked.current = '';
+  if (!active) olderAsked.current = '';
   const olderInFlight = useRef({ sessionId, count: 0 });
   if (olderInFlight.current.sessionId !== sessionId) olderInFlight.current = { sessionId, count: 0 };
   const trackOlderRead = useCallback(
@@ -724,16 +724,18 @@ function usePositionedTranscriptWindow<T extends { readonly id?: unknown }>(
         move({ kind: 'at', position: lost });
         return;
       }
-      if (!agentMode) {
-        move({ kind: 'read', first, last, ...(following ? { end: true } : {}) });
-        return;
-      }
       const askOlder =
         older === true &&
         hasOlder === true &&
         !windowVersionPending &&
         olderInFlight.current.count === 0 &&
         olderAsked.current !== versionKey;
+      // A coding pane pages by rows, but one its rows do not fill (`older`: folded tool runs are many records in a short
+      // row) asks for the page above by name, as a bot room does: the window's row lead may already be met.
+      if (!agentMode && !askOlder) {
+        if (older !== true) move({ kind: 'read', first, last, ...(following ? { end: true } : {}) });
+        return;
+      }
       if (askOlder) olderAsked.current = versionKey;
       const askedKey = versionKey;
       const askedVersion = facts?.version;
@@ -768,9 +770,8 @@ function usePositionedTranscriptWindow<T extends { readonly id?: unknown }>(
   return {
     items,
     hasOlder,
-    revision: agentMode
-      ? `${facts?.version ?? 0}:${items.length}:${String(hasOlder)}:${String(historyActive)}:${String(readingOlder)}`
-      : `${facts?.version ?? 0}:${items.length}:${String(hasOlder)}:${String(historyActive)}`,
+    // A read's end is a change too: a pane that still does not fill asks again once the read it waited on is answered.
+    revision: `${facts?.version ?? 0}:${items.length}:${String(hasOlder)}:${String(historyActive)}:${String(readingOlder)}`,
     historyActive,
     /** A read of older rows is out and unanswered: its page would land above the rows shown. */
     olderReading: readingOlder,

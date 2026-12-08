@@ -155,7 +155,7 @@ export function useConversationTimeline({
   const rowsRef = useRef(transcriptRows);
   rowsRef.current = transcriptRows;
   const fillRequestEarlier = useCallback(() => {
-    if (!agentMode || !readerAt) {
+    if (!readerAt) {
       requestEarlierTranscript();
       return;
     }
@@ -163,18 +163,14 @@ export function useConversationTimeline({
     const at = root ? readerItems(root, rowsRef.current) : null;
     if (at) readerAt(at.first, at.last, true);
     else requestEarlierTranscript();
-  }, [agentMode, readerAt, requestEarlierTranscript, viewport]);
+  }, [readerAt, requestEarlierTranscript, viewport]);
   // A short first window (down to 8 huge rows) may not fill the pane, and
-  // with nothing to scroll the top threshold is never crossed. In bot rooms
-  // hidden tool/thinking rows take zero height, so positioned windows also fill
-  // by visible viewport extent rather than raw row count.
-  const fillAsking = useTranscriptHistoryFill(
-    viewport,
-    fillRequestEarlier,
-    revision,
-    populated && (!readerAt || agentMode),
-    Boolean(readerAt && agentMode)
-  );
+  // with nothing to scroll the top threshold is never crossed. A positioned
+  // window counts records, and its rows fold many of them (a run of tool calls;
+  // in bot rooms hidden tool/thinking rows take zero height), so it fills by
+  // the viewport's extent: the view of a pane that does not fill is told
+  // before the pane is revealed, and the page it asks for lands before then.
+  const fillAsking = useTranscriptHistoryFill(viewport, fillRequestEarlier, revision, populated, Boolean(readerAt));
   const transcriptRevealed = useTranscriptReveal({
     identity,
     visit: presentation.visit,
