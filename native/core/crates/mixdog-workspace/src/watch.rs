@@ -83,34 +83,9 @@ pub fn git_event_delivered(relative_to_git_dir: &Path) -> bool {
         return git_event_delivered(&rest);
     }
     if eq_component(first_name, "modules") {
-        let rest: Vec<_> = parts.collect();
-        for i in 1..rest.len() {
-            if matches!(rest[i - 1], Component::Normal(n) if eq_component(n, "objects") || eq_component(n, "logs") || eq_component(n, "hooks") || eq_component(n, "lfs"))
-            {
-                return false;
-            }
-            if let Component::Normal(n) = rest[i]
-                && eq_component(n, "objects")
-            {
-                return false;
-            }
-        }
-        // Check the deepest git-dir component (last segment after submodule name(s)).
-        if rest.len() >= 2 {
-            // Walk from each possible submodule root boundary: if any known noise dir/file matches at leaf, filter it.
-            let last_is_lock = matches!(rest.last(), Some(Component::Normal(name)) if name.to_str().is_some_and(|s| s.ends_with(".lock") || (cfg!(windows) && s.to_ascii_lowercase().ends_with(".lock"))));
-            if last_is_lock {
-                return false;
-            }
-            if matches!(rest.last(), Some(Component::Normal(name)) if is_git_noise_file(name)) {
-                return false;
-            }
-            for i in 1..rest.len() {
-                if matches!(rest[i], Component::Normal(n) if is_git_noise_dir(n)) {
-                    return false;
-                }
-            }
-        }
+        // A submodule's path under `.git/modules/<name>/...` can span arbitrary components
+        // (including `hooks`, `logs`, `lfs`, `objects`), so component-based noise filtering
+        // cannot separate the submodule path or ref name from its git-dir internals.
         return true;
     }
     if is_git_noise_dir(first_name) {
@@ -119,7 +94,7 @@ pub fn git_event_delivered(relative_to_git_dir: &Path) -> bool {
     if eq_component(first_name, "info") {
         return match parts.next() {
             None => true,
-            Some(Component::Normal(file)) => eq_component(file, "exclude") && parts.next().is_none(),
+            Some(Component::Normal(file)) => (eq_component(file, "exclude") || eq_component(file, "attributes")) && parts.next().is_none(),
             Some(_) => false,
         };
     }
@@ -194,32 +169,48 @@ pub fn is_gitignore_file(path: &Path) -> bool {
 }
 
 /// Whether a root-relative path lies inside a directory unconditionally pruned by non-ignored
-/// file search (`.git`, `node_modules`). Ignore control files are checked separately.
+/// file search (`.git`, `node_modules`). Matches `walk.rs` `INDEX_PRUNED` (case-sensitive,
+/// directory ancestors only) so a regular file or differently-cased folder the walker lists is
+/// never suppressed. Ignore control files are checked separately.
 pub fn is_search_pruned_path(relative: &Path) -> bool {
-    relative.components().any(|component| match component {
-        Component::Normal(name) => SEARCH_PRUNED_DIRS.iter().any(|dir| eq_component(name, dir)),
-        _ => false,
-    })
+    let mut components = relative.components().peekable();
+    while let Some(component) = components.next() {
+        if components.peek().is_none() {
+            break;
+        }
+        if let Component::Normal(name) = component
+            && SEARCH_PRUNED_DIRS.iter().any(|dir| name == *dir)
+        {
+            return true;
+        }
+    }
+    false
 }
 
-/// Cached per-root `ignore::gitignore::Gitignore` matcher built from the root's real ignore files.
+enum RootIgnoreBackend {
+    Git(ignore::gitignore::Gitignore),
+    Search(Vec<crate::glob::IgnoreRule>),
+}
+
+/// Cached per-root ignore matcher built from the root's real ignore files.
 /// Tracks whether non-ignored ancestor directories contain nested `.gitignore` files so nested
 /// negation rules (e.g. `sub/.gitignore` containing `!keep.log`) are never masked by root rules.
 pub struct RootIgnoreMatcher {
     root: PathBuf,
-    matcher: ignore::gitignore::Gitignore,
+    backend: RootIgnoreBackend,
     nested_gitignore: Mutex<HashMap<PathBuf, bool>>,
 }
 
 impl RootIgnoreMatcher {
     /// Build a matcher for non-ignored search coverage under `root`.
-    /// Loads only `<root>/.gitignore`, matching the non-ignored index walker (`walk.rs`/`glob.rs`).
+    /// Loads only `<root>/.gitignore` via `glob::ignore_rules`, matching the non-ignored index
+    /// walker (`walk.rs`/`glob.rs`) so the filter never suppresses a path the walker lists.
     pub fn for_search(root: &Path, _git_dirs: &[PathBuf]) -> Self {
-        let mut builder = ignore::gitignore::GitignoreBuilder::new(root);
-        let _ = builder.case_insensitive(cfg!(windows));
-        let _ = builder.add(root.join(".gitignore"));
-        let matcher = builder.build().unwrap_or_else(|_| ignore::gitignore::Gitignore::empty());
-        Self { root: root.to_path_buf(), matcher, nested_gitignore: Mutex::new(HashMap::new()) }
+        let rules = match mixdog_fsio::read_to_string(&mixdog_fsio::Unlaned, &root.join(".gitignore")) {
+            Ok(source) => crate::glob::ignore_rules(&source, ""),
+            Err(_) => Vec::new(),
+        };
+        Self { root: root.to_path_buf(), backend: RootIgnoreBackend::Search(rules), nested_gitignore: Mutex::new(HashMap::new()) }
     }
 
     /// Build a matcher for `git status` watch filtering under `root`.
@@ -239,7 +230,7 @@ impl RootIgnoreMatcher {
         }
         let _ = builder.add(root.join(".gitignore"));
         let matcher = builder.build().unwrap_or_else(|_| ignore::gitignore::Gitignore::empty());
-        Self { root: root.to_path_buf(), matcher, nested_gitignore: Mutex::new(HashMap::new()) }
+        Self { root: root.to_path_buf(), backend: RootIgnoreBackend::Git(matcher), nested_gitignore: Mutex::new(HashMap::new()) }
     }
 
     fn dir_may_have_nested_gitignore(&self, rel_dir: &Path) -> bool {
@@ -264,23 +255,63 @@ impl RootIgnoreMatcher {
     /// files inside it (e.g. `target/...`) are immediately confirmed ignored without probing inside.
     /// If any non-ignored ancestor contains a nested `.gitignore`, exclusion is uncertain and we
     /// return `false` so callers never suppress a path un-ignored by a nested rule.
-    fn is_ignored_conservatively(&self, relative: &Path, is_dir: bool) -> bool {
-        let mut prefix = PathBuf::new();
-        let mut components = relative.components().peekable();
-        while let Some(component) = components.next() {
-            let is_last = components.peek().is_none();
-            prefix.push(component.as_os_str());
-            if is_last {
-                return self.matcher.matched(&prefix, is_dir).is_ignore();
+    fn is_ignored_conservatively(&self, relative: &Path, leaf_is_dir: Option<bool>) -> bool {
+        match &self.backend {
+            RootIgnoreBackend::Git(matcher) => {
+                let is_dir = leaf_is_dir.unwrap_or(false);
+                let mut prefix = PathBuf::new();
+                let mut components = relative.components().peekable();
+                while let Some(component) = components.next() {
+                    let is_last = components.peek().is_none();
+                    prefix.push(component.as_os_str());
+                    if is_last {
+                        return matcher.matched(&prefix, is_dir).is_ignore();
+                    }
+                    if matcher.matched(&prefix, true).is_ignore() {
+                        return true;
+                    }
+                    if self.dir_may_have_nested_gitignore(&prefix) {
+                        return false;
+                    }
+                }
+                false
             }
-            if self.matcher.matched(&prefix, true).is_ignore() {
-                return true;
-            }
-            if self.dir_may_have_nested_gitignore(&prefix) {
-                return false;
+            RootIgnoreBackend::Search(rules) => {
+                if rules.is_empty() {
+                    return false;
+                }
+                let mut prefix_path = PathBuf::new();
+                let mut prefix_str = String::new();
+                let mut components = relative.components().peekable();
+                while let Some(component) = components.next() {
+                    let Component::Normal(part) = component else {
+                        return false;
+                    };
+                    let Some(part_str) = part.to_str() else {
+                        return false;
+                    };
+                    let is_last = components.peek().is_none();
+                    prefix_path.push(part);
+                    if !prefix_str.is_empty() {
+                        prefix_str.push('/');
+                    }
+                    prefix_str.push_str(part_str);
+                    if is_last {
+                        return match leaf_is_dir {
+                            Some(is_dir) => crate::glob::ignored_path(&prefix_str, is_dir, rules),
+                            None => crate::glob::ignored_path(&prefix_str, false, rules) && crate::glob::ignored_path(&prefix_str, true, rules),
+                        };
+                    }
+                    if crate::glob::ignored_path(&prefix_str, true, rules) {
+                        return true;
+                    }
+                    if self.dir_may_have_nested_gitignore(&prefix_path) {
+                        return false;
+                    }
+                }
+                false
             }
         }
-        false
     }
 
     /// Whether `relative` (relative to the matcher's root) is ignored by the root's ignore rules
@@ -293,7 +324,7 @@ impl RootIgnoreMatcher {
         if is_ignore_control_file(relative) || is_dot_git_ignore_rule_path(relative) {
             return false;
         }
-        self.is_ignored_conservatively(relative, is_dir)
+        self.is_ignored_conservatively(relative, Some(is_dir))
     }
 
     /// Whether `relative` should be filtered out for non-ignored search coverage:
@@ -310,7 +341,7 @@ impl RootIgnoreMatcher {
         if is_search_pruned_path(relative) {
             return true;
         }
-        self.is_ignored_conservatively(relative, false)
+        self.is_ignored_conservatively(relative, None)
     }
 }
 
@@ -350,12 +381,70 @@ mod tests {
         assert!(git_event_delivered(Path::new("modules/sub/index")));
         assert!(git_event_delivered(Path::new("reftable/tables.list")));
         assert!(git_event_delivered(Path::new("reftable/0x000000000001-0x000000000002-deadbeef.ref")));
-        assert!(!git_event_delivered(Path::new("modules/sub/objects/ab/cd")));
-        assert!(!git_event_delivered(Path::new("modules/sub/logs/HEAD")));
-        assert!(!git_event_delivered(Path::new("modules/sub/COMMIT_EDITMSG")));
         assert!(is_git_index_path(Path::new("index")));
         assert!(is_git_index_path(Path::new("worktrees/feat/index")));
         assert!(!is_git_index_path(Path::new("HEAD")));
+    }
+
+    #[test]
+    fn submodule_git_dir_events_not_dropped_by_name_or_ref() {
+        for delivered in [
+            "modules/hooks/HEAD",
+            "modules/logs/index",
+            "modules/lfs/refs/heads/main",
+            "modules/objects/HEAD",
+            "modules/tools/hooks/HEAD",
+            "modules/tools/hooks/index",
+            "modules/tools/hooks/refs/heads/main",
+            "modules/sub/logs/HEAD",
+            "modules/sub/refs/heads/x/logs",
+            "modules/sub/refs/heads/x/hooks",
+            "modules/sub/refs/heads/COMMIT_EDITMSG",
+        ] {
+            assert!(git_event_delivered(Path::new(delivered)), "expected {delivered} to be delivered");
+        }
+        assert!(!git_event_delivered(Path::new("hooks/pre-commit")));
+        assert!(!git_event_delivered(Path::new("lfs/tmp/x")));
+        assert!(!git_event_delivered(Path::new("worktrees/feat/objects/ab/cd")));
+        assert!(!git_event_delivered(Path::new("worktrees/feat/logs/HEAD")));
+    }
+
+    #[test]
+    fn git_info_attributes_is_delivered() {
+        assert!(git_event_delivered(Path::new("info/attributes")));
+        assert!(git_event_delivered(Path::new("worktrees/feat/info/attributes")));
+        assert!(!git_event_delivered(Path::new("info/refs")));
+    }
+
+    #[test]
+    #[allow(clippy::disallowed_methods, reason = "test fixture creates files under tempdir")]
+    fn search_ignore_matcher_never_drops_paths_listed_by_index_walker() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::write(root.join(".gitignore"), "[Bb]in/\n*.py[cod]\n**/dist\nBuild/\ntarget/\n").unwrap();
+        for file in ["bin/app.exe", "mod.pyc", "dist/bundle.js", "sub/dist/bundle.js", "build/out.js", "target/debug/foo.o"] {
+            let full = root.join(file);
+            if let Some(parent) = full.parent() {
+                std::fs::create_dir_all(parent).unwrap();
+            }
+            std::fs::write(full, "x").unwrap();
+        }
+
+        let (listed, _) = crate::walk::index_paths(root, false, 10_000, &|| false);
+        for expected in ["bin/app.exe", "mod.pyc", "dist/bundle.js", "build/out.js"] {
+            assert!(listed.iter().any(|p| p == expected), "walker should list {expected}, got {listed:?}");
+        }
+        for excluded in ["sub/dist/bundle.js", "target/debug/foo.o"] {
+            assert!(!listed.iter().any(|p| p == excluded), "walker should exclude {excluded}, got {listed:?}");
+        }
+
+        let search = RootIgnoreMatcher::for_search(root, &[]);
+        for path in &listed {
+            let trimmed = path.trim_end_matches('/');
+            assert!(!search.is_search_noise(Path::new(trimmed)), "search filter must not drop walker-listed path {path}");
+        }
+        assert!(search.is_search_noise(Path::new("sub/dist/bundle.js")));
+        assert!(search.is_search_noise(Path::new("target/debug/foo.o")));
     }
 
     #[test]

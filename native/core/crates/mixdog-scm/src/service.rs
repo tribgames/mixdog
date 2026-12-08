@@ -213,6 +213,9 @@ struct GitWatchFilter {
     /// edits to these still change `git status` and must never be dropped.
     tracked_ignored: HashSet<String>,
     tracked_ignored_dirs: HashSet<String>,
+    /// Tracked submodule work-tree roots (`Mode::COMMIT` gitlink entries): main repo ignore rules
+    /// do not apply inside a submodule's own work tree.
+    submodule_roots: HashSet<String>,
 }
 
 fn normalized_rel_key(rel: &std::path::Path) -> Option<String> {
@@ -236,6 +239,7 @@ impl GitWatchFilter {
         let matcher = mixdog_workspace::watch::RootIgnoreMatcher::for_git(root, Some(common_dir));
         let mut tracked_ignored = HashSet::new();
         let mut tracked_ignored_dirs = HashSet::new();
+        let mut submodule_roots = HashSet::new();
         let index_known = match gix::open_opts(root, gix::open::Options::isolated()).ok().and_then(|repo| repo.index_or_empty().ok()) {
             Some(index) => {
                 let mut all_utf8 = true;
@@ -246,7 +250,19 @@ impl GitWatchFilter {
                         break;
                     };
                     let rel_path = std::path::Path::new(rel_str);
-                    if matcher.is_ignored(rel_path, false) {
+                    if entry.mode == gix::index::entry::Mode::COMMIT {
+                        if let Some(key) = normalized_rel_key(rel_path) {
+                            let mut cur = key.as_str();
+                            while let Some((parent, _)) = cur.rsplit_once('/') {
+                                tracked_ignored_dirs.insert(parent.to_owned());
+                                cur = parent;
+                            }
+                            submodule_roots.insert(key);
+                        } else {
+                            all_utf8 = false;
+                            break;
+                        }
+                    } else if matcher.is_ignored(rel_path, false) {
                         if let Some(key) = normalized_rel_key(rel_path) {
                             let mut cur = key.as_str();
                             while let Some((parent, _)) = cur.rsplit_once('/') {
@@ -264,7 +280,23 @@ impl GitWatchFilter {
             }
             None => false,
         };
-        Self { matcher, index_known, tracked_ignored, tracked_ignored_dirs }
+        Self { matcher, index_known, tracked_ignored, tracked_ignored_dirs, submodule_roots }
+    }
+
+    fn is_in_submodule(&self, key: &str) -> bool {
+        if self.submodule_roots.is_empty() {
+            return false;
+        }
+        let mut cur = key;
+        loop {
+            if self.submodule_roots.contains(cur) {
+                return true;
+            }
+            match cur.rsplit_once('/') {
+                Some((parent, _)) => cur = parent,
+                None => return false,
+            }
+        }
     }
 
     fn is_worktree_path_relevant(&self, rel: &std::path::Path) -> bool {
@@ -277,7 +309,7 @@ impl GitWatchFilter {
         let Some(key) = normalized_rel_key(rel) else {
             return true;
         };
-        self.tracked_ignored.contains(&key) || self.tracked_ignored_dirs.contains(&key)
+        self.is_in_submodule(&key) || self.tracked_ignored.contains(&key) || self.tracked_ignored_dirs.contains(&key)
     }
 }
 
@@ -787,6 +819,51 @@ mod watch_tests {
         let sink = GitWatchSink::default();
         assert!(sink.accepts("scm.git:1:repo"));
         assert!(!sink.accepts("mcp.bridge:1"));
+    }
+
+    #[test]
+    #[allow(clippy::disallowed_methods, reason = "test fixture writes ignore files and index under tempdir")]
+    fn git_watch_batch_filter_keeps_events_inside_submodule_work_trees() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        let common_dir = root.join(".git");
+        std::fs::create_dir_all(common_dir.join("info")).unwrap();
+        std::fs::create_dir_all(common_dir.join("objects")).unwrap();
+        std::fs::create_dir_all(common_dir.join("refs")).unwrap();
+        std::fs::write(common_dir.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        std::fs::write(root.join(".gitignore"), "*.log\nbuild/\nignored-dir/\n").unwrap();
+
+        let mut state = gix::index::State::new(gix::hash::Kind::Sha1);
+        for sub in [b"libs/sub".as_slice(), b"ignored-dir/nested-sub".as_slice()] {
+            state.dangerously_push_entry(
+                gix::index::entry::Stat::default(),
+                gix::hash::ObjectId::empty_blob(gix::hash::Kind::Sha1),
+                gix::index::entry::Flags::empty(),
+                gix::index::entry::Mode::COMMIT,
+                gix::bstr::BStr::new(sub),
+            );
+        }
+        state.sort_entries();
+        let mut idx = gix::index::File::from_state(state, common_dir.join("index"));
+        idx.write(gix::index::write::Options::default()).unwrap();
+
+        let cache = Mutex::new(None);
+        let paths = |items: &[&str]| items.iter().map(|rel| root.join(rel).to_string_lossy().into_owned()).collect::<Vec<_>>();
+
+        // Main repo ignore rules do not apply inside any submodule work tree.
+        assert!(is_relevant_git_watch_batch(Some(&root), &common_dir, &cache, &paths(&["libs/sub/debug.log"]), FolderChange::Modified));
+        assert!(is_relevant_git_watch_batch(Some(&root), &common_dir, &cache, &paths(&["libs/sub/build/out.txt"]), FolderChange::Modified));
+        assert!(is_relevant_git_watch_batch(Some(&root), &common_dir, &cache, &paths(&["libs/sub"]), FolderChange::Modified));
+        assert!(is_relevant_git_watch_batch(Some(&root), &common_dir, &cache, &paths(&["ignored-dir/nested-sub/src/lib.rs"]), FolderChange::Modified));
+        assert!(is_relevant_git_watch_batch(Some(&root), &common_dir, &cache, &paths(&["ignored-dir"]), FolderChange::Removed));
+
+        // Main repo ignored paths outside submodule work trees remain suppressed.
+        assert!(!is_relevant_git_watch_batch(Some(&root), &common_dir, &cache, &paths(&["debug.log"]), FolderChange::Modified));
+        assert!(!is_relevant_git_watch_batch(Some(&root), &common_dir, &cache, &paths(&["build/out.txt"]), FolderChange::Modified));
+        assert!(!is_relevant_git_watch_batch(Some(&root), &common_dir, &cache, &paths(&["ignored-dir/other.txt"]), FolderChange::Modified));
+
+        // `.git/info/attributes` edits can change git status and must pass.
+        assert!(is_relevant_git_watch_batch(Some(&root), &common_dir, &cache, &paths(&[".git/info/attributes"]), FolderChange::Git));
     }
 }
 
