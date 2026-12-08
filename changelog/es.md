@@ -5,6 +5,33 @@ la sección Unreleased esté vacía, y la marca con la versión publicada.
 
 ## Unreleased
 
+Esta versión añade la revisión de Goal en el chat, estabiliza el desplazamiento en la transcripción y corrige las tarjetas de preguntas en espera y la eliminación de worktrees compartidos.
+
+### Nuevas funciones
+
+- **Revisión de Goal en el chat** — Se añadió `revise` a la herramienta `goal` para que un agente pueda cambiar el Goal activo cuando se lo pidas (#495, thanks @moooohung).
+
+### Cambios
+
+- Se cambió cómo se muestra la transcripción para que tu posición de lectura se mantenga más estable al desplazarte, cambiar el tamaño de la ventana o desplegar filas de herramientas.
+- Se cambiaron los agentes ACP para que sigan respondiendo automáticamente tras alcanzar el límite de salida y vuelvan a intentar una vez ante un rechazo.
+- Se cambió la compactación para recortar primero los resultados antiguos de `read` y `grep` solo en conversaciones que no caben en el contexto de ningún modelo.
+- Se cambió Configuración › Gestión de modelos para mostrar un estado de carga o de error en lugar de cero mientras se cargan las listas de modelos.
+- Se ajustaron la búsqueda, el explorador, el streaming y la supervisión del espacio de trabajo para usar menos CPU y memoria.
+
+### Correcciones de errores
+
+- Se corrigió que una tarjeta de pregunta que seguía esperando respuesta se plegara como cerrada al terminar su turno (#523).
+- Se corrigió que un worktree compartido por sesiones en una ejecución anterior no se pudiera eliminar después de que todas las sesiones salieran de él (#526).
+- Se corrigió que una sesión ACP se reemplazara por una nueva, resumiendo la conversación, sin ningún aviso (#527).
+- Se corrigió que los proveedores que comparten un mismo límite no contaran el uso de forma conjunta y que el límite 7D de Antigravity incluyera los modelos Argon.
+- Se corrigió que una sesión de programación con ejecuciones de herramientas plegadas saltara hasta el final al abrirse y que los paneles de subagentes parpadearan antes de estar listos.
+- Se corrigió que reintentar una ejecución fallida de tarea programada o webhook la convirtiera en un mensaje escrito normal.
+- Se corrigió que los servidores MCP stdio que fallaban al iniciar o se cerraban mostraran solo `transport closed` sin indicar el motivo.
+- Se corrigió que los cambios dentro de submódulos de Git y `.git/info/attributes` no llegaran al espacio de trabajo.
+- Se corrigió que las sugerencias para el siguiente mensaje ofrecieran formato Markdown o avisos del asistente.
+- Se corrigió que el botón de enviar en teléfonos no llegara al extremo derecho del editor de mensajes mientras se ejecuta un turno.
+
 ## v1.5.4 - 2026-12-07
 
 Esta versión añade Deshacer para devolver una conversación y los cambios de sus archivos a un mensaje anterior, incorpora el proveedor StepFun y corrige un cierre inesperado del demonio con texto en coreano y los saltos en la transcripción.

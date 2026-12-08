@@ -4,6 +4,33 @@ Các thay đổi đáng chú ý, mới nhất ở trên cùng. Quy trình Deploy
 
 ## Unreleased
 
+Bản phát hành này bổ sung tính năng chỉnh sửa Goal ngay trong cuộc trò chuyện, ổn định thao tác cuộn bản ghi hội thoại, đồng thời sửa lỗi thẻ câu hỏi đang chờ trả lời và lỗi không xóa được worktree dùng chung.
+
+### Tính năng mới
+
+- **Chỉnh sửa Goal trong cuộc trò chuyện** — Bổ sung `revise` vào công cụ `goal` để agent có thể thay đổi Goal đang hoạt động khi bạn yêu cầu (#495, thanks @moooohung).
+
+### Thay đổi
+
+- Thay đổi cách hiển thị bản ghi hội thoại để vị trí đọc của bạn giữ ổn định hơn khi cuộn, thay đổi kích thước cửa sổ hoặc mở rộng các hàng công cụ.
+- Thay đổi các agent ACP để tự động tiếp tục trả lời sau khi chạm giới hạn đầu ra và thử lại một lần khi gặp phản hồi từ chối.
+- Thay đổi cơ chế nén để chỉ cắt bớt các kết quả `read` và `grep` cũ trước đối với những cuộc trò chuyện vượt quá ngữ cảnh của mọi mô hình.
+- Thay đổi Cài đặt › Quản lý mô hình để hiển thị trạng thái đang tải hoặc thất bại thay vì số 0 trong lúc tải danh sách mô hình.
+- Điều chỉnh tính năng tìm kiếm, trình khám phá, phát trực tuyến và theo dõi không gian làm việc để tiêu thụ ít CPU và bộ nhớ hơn.
+
+### Sửa lỗi
+
+- Sửa lỗi thẻ câu hỏi vẫn đang chờ câu trả lời bị thu gọn như đã đóng khi lượt của nó kết thúc (#523).
+- Sửa lỗi worktree từng được các phiên dùng chung trong một lượt chạy trước không thể xóa sau khi tất cả các phiên đã rời khỏi (#526).
+- Sửa lỗi phiên ACP bị thay thế bằng một phiên mới kèm bản tóm tắt cuộc trò chuyện mà không có thông báo nào (#527).
+- Sửa lỗi các nhà cung cấp dùng chung một giới hạn không cộng dồn mức dùng với nhau, và giới hạn 7D của Antigravity tính cả các mô hình Argon.
+- Sửa lỗi phiên lập trình có các lượt chạy công cụ đang thu gọn bị nhảy xuống cuối khi mở, và các bảng agent phụ bị nhấp nháy trước khi sẵn sàng.
+- Sửa lỗi thử lại một lượt chạy lịch biểu hoặc webhook thất bại lại biến nó thành một tin nhắn nhập thông thường.
+- Sửa lỗi các máy chủ MCP stdio không khởi động được hoặc đã thoát chỉ hiển thị `transport closed` mà không nêu lý do.
+- Sửa lỗi các thay đổi bên trong submodule Git và `.git/info/attributes` không đi tới được không gian làm việc.
+- Sửa lỗi gợi ý tin nhắn tiếp theo đề xuất định dạng Markdown hoặc các thông báo của trợ lý.
+- Sửa lỗi nút gửi trên điện thoại không chạm tới mép phải của ô nhập trong khi một lượt đang chạy.
+
 ## v1.5.4 - 2026-12-07
 
 Bản phát hành này bổ sung tính năng Hoàn tác để đưa cuộc trò chuyện cùng các thay đổi tệp quay lại thời điểm của một tin nhắn, bổ sung nhà cung cấp StepFun, đồng thời sửa lỗi daemon bị sập khi xử lý văn bản tiếng Hàn và lỗi bản ghi hội thoại bị nhảy.

@@ -5,6 +5,33 @@ the Unreleased section is empty, and stamps it with the released version.
 
 ## Unreleased
 
+This release adds Goal revision in chat, steadies transcript scrolling, and fixes waiting question cards and shared worktree removal.
+
+### New features
+
+- **Goal revision in chat** — Added `revise` to the `goal` tool so an agent can change the active Goal when you ask (#495, thanks @moooohung).
+
+### Changes
+
+- Changed how the transcript is displayed so your reading position holds more steadily while scrolling, resizing the window, or expanding tool rows.
+- Changed ACP agents to continue answering automatically after reaching the output limit, and to retry a refusal once.
+- Changed compaction to trim older `read` and `grep` results first only for conversations that fit no model's context.
+- Changed Settings › Model management to show a loading or failed status instead of zero while model lists load.
+- Adjusted search, the explorer, streaming, and workspace watching to use less CPU and memory.
+
+### Bug fixes
+
+- Fixed a question card still waiting for an answer collapsing as closed when its turn ended (#523).
+- Fixed a worktree shared by sessions in an earlier run not being removable after every session left it (#526).
+- Fixed an ACP session being replaced by a new one, with the conversation summarized, without any notice (#527).
+- Fixed providers sharing one limit not counting usage together, and Antigravity's 7D limit including Argon models.
+- Fixed a coding session with folded tool runs jumping to its end when opened, and sub-agent panels flashing before they were ready.
+- Fixed retrying a failed schedule or webhook run turning it into a regular typed message.
+- Fixed stdio MCP servers that failed to start or exited showing only `transport closed` with no reason.
+- Fixed changes inside Git submodules and `.git/info/attributes` not reaching the workspace.
+- Fixed next-message suggestions offering Markdown formatting or assistant notices.
+- Fixed the send button on phones not reaching the right end of the composer while a turn runs.
+
 ## v1.5.4 - 2026-12-07
 
 This release adds Undo to roll a conversation and its file changes back to a message, adds the StepFun provider, and fixes a daemon crash on Korean text and a jumping transcript.

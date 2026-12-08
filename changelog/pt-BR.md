@@ -4,6 +4,33 @@ Principais mudanças, das mais recentes para as mais antigas. O pipeline de Depl
 
 ## Unreleased
 
+Esta versão adiciona a revisão de Goal no chat, estabiliza a rolagem da transcrição e corrige cartões de pergunta em espera e a remoção de worktrees compartilhados.
+
+### Novos recursos
+
+- **Revisão de Goal no chat** — Adicionado `revise` à ferramenta `goal` para que um agente possa alterar o Goal ativo quando você pedir (#495, thanks @moooohung).
+
+### Alterações
+
+- Alterada a forma como a transcrição é exibida para que sua posição de leitura permaneça mais estável ao rolar, redimensionar a janela ou expandir linhas de ferramentas.
+- Alterados os agentes ACP para continuar respondendo automaticamente após atingir o limite de saída e tentar novamente uma vez em caso de recusa.
+- Alterada a compactação para cortar primeiro os resultados mais antigos de `read` e `grep` apenas em conversas que não cabem no contexto de nenhum modelo.
+- Alterada a seção Configurações › Gerenciamento de modelos para mostrar um status de carregamento ou falha em vez de zero enquanto as listas de modelos carregam.
+- Ajustados a pesquisa, o explorador, o streaming e o monitoramento do espaço de trabalho para usar menos CPU e memória.
+
+### Correções de bugs
+
+- Corrigido o problema em que um cartão de pergunta ainda aguardando resposta recolhia como fechado quando seu turno terminava (#523).
+- Corrigido o problema em que um worktree compartilhado por sessões em uma execução anterior não podia ser removido depois que todas as sessões saíam dele (#526).
+- Corrigido o problema em que uma sessão ACP era substituída por uma nova, com a conversa resumida, sem nenhum aviso (#527).
+- Corrigido o problema em que provedores que compartilham um mesmo limite não contabilizavam o uso em conjunto e o limite 7D do Antigravity incluía modelos Argon.
+- Corrigido o problema em que uma sessão de programação com execuções de ferramentas recolhidas saltava para o fim ao ser aberta e os painéis de subagentes piscavam antes de ficarem prontos.
+- Corrigido o problema em que tentar novamente uma execução com falha de agendamento ou webhook a transformava em uma mensagem digitada comum.
+- Corrigido o problema em que servidores MCP stdio que falhavam ao iniciar ou encerravam exibiam apenas `transport closed` sem informar o motivo.
+- Corrigido o problema em que alterações dentro de submódulos Git e em `.git/info/attributes` não chegavam ao espaço de trabalho.
+- Corrigido o problema em que sugestões de próxima mensagem ofereciam formatação Markdown ou avisos do assistente.
+- Corrigido o problema em que o botão de enviar em celulares não alcançava a extremidade direita do campo de mensagem enquanto um turno estava em execução.
+
 ## v1.5.4 - 2026-12-07
 
 Esta versão adiciona o recurso Desfazer para reverter uma conversa e suas alterações de arquivos até uma mensagem, adiciona o provedor StepFun e corrige uma falha do daemon com texto em coreano e a transcrição saltando.

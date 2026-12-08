@@ -5,6 +5,33 @@ la section Unreleased est vide, et l'estampille avec la version publiée.
 
 ## Unreleased
 
+Cette version ajoute la révision de Goal dans la discussion, stabilise le défilement de la transcription, et corrige les cartes de question en attente ainsi que la suppression des worktrees partagés.
+
+### Nouvelles fonctionnalités
+
+- **Révision de Goal dans la discussion** — Ajout de `revise` à l'outil `goal` afin qu'un agent puisse modifier le Goal actif à votre demande (#495, thanks @moooohung).
+
+### Modifications
+
+- Modification de l'affichage de la transcription afin que votre position de lecture reste plus stable lors du défilement, du redimensionnement de la fenêtre ou du déploiement de lignes d'outils.
+- Modification des agents ACP pour qu'ils continuent de répondre automatiquement après avoir atteint la limite de sortie et réessaient une fois après un refus.
+- Modification du compactage pour ne tronquer en premier les anciens résultats de `read` et `grep` que pour les conversations qui ne tiennent dans le contexte d'aucun modèle.
+- Modification de Réglages › Gestion des modèles pour afficher un état de chargement ou d'échec au lieu de zéro pendant le chargement des listes de modèles.
+- Ajustement de la recherche, de l'explorateur, du streaming et de la surveillance de l'espace de travail afin de consommer moins de CPU et de mémoire.
+
+### Corrections de bugs
+
+- Correction d'une carte de question encore en attente de réponse qui se repliait comme fermée à la fin de son tour (#523).
+- Correction d'un worktree partagé par plusieurs sessions lors d'une exécution précédente qui ne pouvait plus être supprimé après que toutes les sessions l'avaient quitté (#526).
+- Correction d'une session ACP remplacée par une nouvelle, avec résumé de la conversation, sans aucun avis (#527).
+- Correction des fournisseurs partageant une même limite qui ne cumulaient pas leur utilisation, et de la limite 7D d'Antigravity qui incluait les modèles Argon.
+- Correction d'une session de code contenant des exécutions d'outils repliées qui sautait à la fin à l'ouverture, et des panneaux de sous-agents qui clignotaient avant d'être prêts.
+- Correction de la relance d'une exécution échouée de tâche planifiée ou de webhook qui la transformait en message saisi ordinaire.
+- Correction des serveurs MCP stdio qui échouaient au démarrage ou se terminaient en n'affichant que `transport closed` sans raison.
+- Correction des modifications dans les sous-modules Git et `.git/info/attributes` qui n'atteignaient pas l'espace de travail.
+- Correction des suggestions de message suivant qui proposaient du formatage Markdown ou des avis de l'assistant.
+- Correction du bouton d'envoi sur téléphone qui n'atteignait pas l'extrémité droite de la zone de saisie pendant l'exécution d'un tour.
+
 ## v1.5.4 - 2026-12-07
 
 Cette version ajoute Annuler pour ramener une conversation et ses modifications de fichiers à un message donné, ajoute le fournisseur StepFun, et corrige un plantage du démon sur du texte coréen ainsi que les sauts de la transcription.

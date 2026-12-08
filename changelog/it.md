@@ -4,6 +4,33 @@ Modifiche rilevanti, dalla più recente. La pipeline di deploy rifiuta di rilasc
 
 ## Unreleased
 
+Questa versione aggiunge la revisione di Goal in chat, rende più stabile lo scorrimento della trascrizione e risolve i problemi con le schede domanda in attesa e la rimozione dei worktree condivisi.
+
+### Nuove funzionalità
+
+- **Revisione di Goal in chat** — Aggiunto `revise` allo strumento `goal` affinché un agente possa modificare il Goal attivo quando glielo chiedi (#495, thanks @moooohung).
+
+### Modifiche
+
+- Modificato il modo in cui viene mostrata la trascrizione affinché la posizione di lettura resti più stabile durante lo scorrimento, il ridimensionamento della finestra o l'espansione delle righe di strumento.
+- Modificati gli agenti ACP affinché continuino a rispondere automaticamente dopo aver raggiunto il limite di output e riprovino una volta in caso di rifiuto.
+- Modificata la compattazione affinché tagli prima i risultati meno recenti di `read` e `grep` solo per le conversazioni che non rientrano nel contesto di alcun modello.
+- Modificata la sezione Impostazioni › Gestione modelli affinché mostri uno stato di caricamento o di errore invece di zero mentre vengono caricati gli elenchi dei modelli.
+- Regolati ricerca, esploratore, streaming e monitoraggio dello spazio di lavoro affinché utilizzino meno CPU e memoria.
+
+### Correzioni di bug
+
+- Risolto il problema per cui una scheda domanda ancora in attesa di risposta si richiudeva come chiusa al termine del proprio turno (#523).
+- Risolto il problema per cui un worktree condiviso da più sessioni in un'esecuzione precedente non poteva essere rimosso dopo che tutte le sessioni lo avevano lasciato (#526).
+- Risolto il problema per cui una sessione ACP veniva sostituita da una nuova, con la conversazione riassunta, senza alcun avviso (#527).
+- Risolto il problema per cui i provider che condividono un unico limite non conteggiavano l'utilizzo insieme e il limite 7D di Antigravity includeva i modelli Argon.
+- Risolto il problema per cui una sessione di programmazione con esecuzioni di strumenti compresse saltava alla fine all'apertura e i pannelli dei sotto-agenti lampeggiavano prima di essere pronti.
+- Risolto il problema per cui il nuovo tentativo di un'esecuzione pianificata o webhook non riuscita la trasformava in un normale messaggio digitato.
+- Risolto il problema per cui i server MCP stdio che non riuscivano ad avviarsi o terminavano mostravano solo `transport closed` senza alcun motivo.
+- Risolto il problema per cui le modifiche nei sottomoduli Git e in `.git/info/attributes` non raggiungevano lo spazio di lavoro.
+- Risolto il problema per cui i suggerimenti per il messaggio successivo proponevano formattazione Markdown o avvisi dell'assistente.
+- Risolto il problema per cui il pulsante di invio sui telefoni non raggiungeva il bordo destro del campo di input mentre un turno era in corso.
+
 ## v1.5.4 - 2026-12-07
 
 Questa versione aggiunge Annulla per riportare una conversazione e le relative modifiche ai file a un messaggio precedente, aggiunge il provider StepFun e risolve un arresto anomalo del demone su testo coreano e i salti della trascrizione.

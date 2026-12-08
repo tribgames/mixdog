@@ -4,6 +4,33 @@ Wichtige Änderungen, die neuesten zuerst. Die Deploy-Pipeline verweigert einen 
 
 ## Unreleased
 
+Diese Version fügt die Goal-Überarbeitung im Chat hinzu, stabilisiert das Scrollen im Transkript und behebt Probleme mit wartenden Fragekarten und dem Entfernen gemeinsam genutzter Worktrees.
+
+### Neue Funktionen
+
+- **Goal im Chat überarbeiten** — `revise` zum `goal`-Werkzeug hinzugefügt, damit ein Agent das aktive Goal auf Anfrage ändern kann (#495, thanks @moooohung).
+
+### Änderungen
+
+- Die Darstellung des Transkripts so geändert, dass Ihre Leseposition beim Scrollen, beim Ändern der Fenstergröße oder beim Aufklappen von Werkzeugzeilen stabiler erhalten bleibt.
+- ACP-Agenten so geändert, dass sie nach Erreichen des Ausgabelimits automatisch weiterantworten und eine Ablehnung einmal erneut versuchen.
+- Die Komprimierung so geändert, dass ältere `read`- und `grep`-Ergebnisse nur noch dann zuerst gekürzt werden, wenn eine Unterhaltung in den Kontext keines Modells passt.
+- Einstellungen › Modellverwaltung so geändert, dass beim Laden von Modelllisten statt null ein Lade- oder Fehlerstatus angezeigt wird.
+- Suche, Explorer, Streaming und Workspace-Überwachung so angepasst, dass sie weniger CPU und Arbeitsspeicher verbrauchen.
+
+### Fehlerbehebungen
+
+- Behoben, dass eine noch auf eine Antwort wartende Fragekarte beim Ende ihres Durchgangs als geschlossen eingeklappt wurde (#523).
+- Behoben, dass ein in einem früheren Lauf von mehreren Sitzungen gemeinsam genutzter Worktree nicht entfernt werden konnte, nachdem ihn alle Sitzungen verlassen hatten (#526).
+- Behoben, dass eine ACP-Sitzung ohne jeden Hinweis durch eine neue ersetzt und die Unterhaltung dabei zusammengefasst wurde (#527).
+- Behoben, dass Anbieter mit einem gemeinsamen Limit die Nutzung nicht zusammen zählten und das 7D-Limit von Antigravity auch Argon-Modelle einschloss.
+- Behoben, dass eine Coding-Sitzung mit eingeklappten Werkzeugläufen beim Öffnen ans Ende sprang und Sub-Agenten-Panels aufblitzten, bevor sie bereit waren.
+- Behoben, dass der erneute Versuch eines fehlgeschlagenen Zeitplan- oder Webhook-Laufs diesen in eine reguläre getippte Nachricht umwandelte.
+- Behoben, dass stdio-MCP-Server, die nicht starten konnten oder beendet wurden, ohne Ursache nur `transport closed` anzeigten.
+- Behoben, dass Änderungen in Git-Submodulen und `.git/info/attributes` den Workspace nicht erreichten.
+- Behoben, dass Vorschläge für die nächste Nachricht Markdown-Formatierung oder Assistentenhinweise anboten.
+- Behoben, dass die Senden-Schaltfläche auf Smartphones während eines laufenden Durchgangs nicht bis zum rechten Rand des Eingabefelds reichte.
+
 ## v1.5.4 - 2026-12-07
 
 Diese Version fügt „Rückgängig“ hinzu, um eine Unterhaltung samt ihrer Dateiänderungen auf eine frühere Nachricht zurückzusetzen, ergänzt den Anbieter StepFun und behebt einen Daemon-Absturz bei koreanischem Text sowie ein springendes Transkript.
