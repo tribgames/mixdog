@@ -131,7 +131,7 @@ jobs:
       - name: Keep the build folder outside the checkout (the project's own machine)
         if: ${{ !matrix.image && runner.environment == 'self-hosted' }}
         run: |
-          kept="$HOME/mixdog-release-build/target-${{ matrix.target }}"
+          kept="${MIXDOG_BUILD_ROOT:-$HOME}/mixdog-release-build/target-${{ matrix.target }}"
           # cargo and node on Windows read the C:/... form, not Git Bash's /c/... one.
           if [ "$RUNNER_OS" = Windows ]; then kept=$(cygpath -m "$kept"); fi
           echo "CARGO_TARGET_DIR=$kept" >> "$GITHUB_ENV"
@@ -262,7 +262,7 @@ jobs:
           target=()
           if [ "$OWN_MACHINE" = true ]; then
             # The build folder stays for the next run; the script empties it only when the container image or rustc changes.
-            keep="$HOME/mixdog-release-build"
+            keep="${MIXDOG_BUILD_ROOT:-$HOME}/mixdog-release-build"
             mkdir -p "$keep/target-${{ matrix.target }}"
             target=(-v "$keep/target-${{ matrix.target }}:/tmp/target" -e "MIXDOG_BUILD_STAMP=$IMAGE")
           fi

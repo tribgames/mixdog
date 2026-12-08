@@ -2200,7 +2200,7 @@ test('kept build folders survive lockfile changes, libvpx builds in parallel, ma
   const lintTargetStep = stepsOf(gate.jobs['core-lint']).find((s) => /CARGO_TARGET_DIR=/.test(s.run ?? ''));
   assert.ok(lintTargetStep, 'core-lint keeps its target folder outside the checkout on self-hosted runners');
   assert.equal(lintTargetStep.if, "runner.environment == 'self-hosted'");
-  assert.match(lintTargetStep.run, /\$HOME\/mixdog-lint-build\/target-/);
+  assert.match(lintTargetStep.run, /\$\{MIXDOG_BUILD_ROOT:-\$HOME\}\/mixdog-lint-build\/target-/);
   const linuxContainerStep = stepsOf(mixdogdBuild.jobs.build).find((s) =>
     /linux-build-core-old-glibc\.sh/.test(s.run ?? '')
   );

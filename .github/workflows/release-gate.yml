@@ -3517,11 +3517,12 @@ jobs:
           toolchain: ${{ steps.rust-pin.outputs.version }}
           components: clippy
       # Keep the check target folder outside the checkout on the project's own machine: other jobs on mixdog-m4-build2
-      # run a clean checkout that would delete native/core/target.
+      # run a clean checkout that would delete native/core/target. A machine names the volume its kept build folders
+      # live on with MIXDOG_BUILD_ROOT (the runner's own environment); without it they are under the home folder.
       - name: Keep the check build folder outside the checkout (the project's own machine)
         if: runner.environment == 'self-hosted'
         run: |
-          kept="$HOME/mixdog-lint-build/target-${{ matrix.os }}"
+          kept="${MIXDOG_BUILD_ROOT:-$HOME}/mixdog-lint-build/target-${{ matrix.os }}"
           if [ "$RUNNER_OS" = Windows ]; then kept=$(cygpath -m "$kept"); fi
           echo "CARGO_TARGET_DIR=$kept" >> "$GITHUB_ENV"
       # Empty the kept build folder only when the compiler changed: cargo already rebuilds whatever Cargo.lock changed.
@@ -3688,7 +3689,7 @@ jobs:
       - name: Keep the build folder outside the checkout (the project's own machine)
         if: runner.environment == 'self-hosted'
         run: |
-          kept="$HOME/mixdog-core-real-build/target-${{ matrix.os }}"
+          kept="${MIXDOG_BUILD_ROOT:-$HOME}/mixdog-core-real-build/target-${{ matrix.os }}"
           if [ "$RUNNER_OS" = Windows ]; then kept=$(cygpath -m "$kept"); fi
           echo "CARGO_TARGET_DIR=$kept" >> "$GITHUB_ENV"
       # Empty the kept build folder only when the compiler changed: cargo already rebuilds whatever Cargo.lock changed.
