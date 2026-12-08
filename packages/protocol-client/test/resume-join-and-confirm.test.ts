@@ -293,6 +293,67 @@ test('terminal FEED_GONE drops lostWindows and clears cursorReset; non-terminal 
   await client.close();
 });
 
+test('lostWindows clears on explicit unsubscribe and terminal client close while preserving non-terminal loss intent', async () => {
+  const { net, conn, client } = await setup();
+  const lostWindows = (client as unknown as { lostWindows: Map<string, unknown> }).lostWindows;
+
+  const openA = client.resumeThread('t-unsub', { lastTurns: 18 });
+  conn.serverSend(reply(JSON.parse(await conn.nextSent()).id, 'snapshot'));
+  await openA;
+  const openB = client.resumeThread('t-close', { lastTurns: 24 });
+  conn.serverSend(reply(JSON.parse(await conn.nextSent()).id, 'snapshot'));
+  await openB;
+
+  // Trigger non-terminal loss on both threads (rejected reconnect restore with non-FEED_GONE error).
+  conn.serverClose(1006);
+  const again = await net.accept();
+  const init = JSON.parse(await again.nextSent());
+  again.serverSend({ id: init.id, result: { ...options.initializeResult, serverInstanceId: 's1' } });
+  await again.nextSent();
+
+  // Force non-terminal loss on both threads via reopenThread while a non-terminal reopen fails on the wire.
+  // First let reconnect restores complete so both threads are subscribed on `again`.
+  for (let i = 0; i < 2; i += 1) {
+    const req = JSON.parse(await again.nextSent());
+    again.serverSend(reply(req.id, 'snapshot'));
+  }
+  await tick();
+
+  // Non-terminal reopenThread records lostWindows before the new attach settles; reject the attach so lostWindows persists.
+  const failA = client.reopenThread('t-unsub', { lastItems: 50 }, { join: true, follow: true }).catch(() => undefined);
+  const reopenA = JSON.parse(await again.nextSent());
+  assert.deepEqual(reopenA.params.window, { lastTurns: 18 }, 'non-terminal loss retains reader intent');
+  assert.equal(lostWindows.has('t-unsub'), true);
+  again.serverSend({ id: reopenA.id, error: { code: -32000, message: 'busy' } });
+  await failA;
+  assert.equal(lostWindows.has('t-unsub'), true, 'failed non-terminal reattach retains lostWindows');
+
+  const failB = client.reopenThread('t-close', { lastItems: 50 }, { join: true, follow: true }).catch(() => undefined);
+  const reopenB = JSON.parse(await again.nextSent());
+  assert.deepEqual(reopenB.params.window, { lastTurns: 24 });
+  again.serverSend({ id: reopenB.id, error: { code: -32000, message: 'busy' } });
+  await failB;
+  assert.equal(lostWindows.has('t-close'), true);
+
+  // Explicit unsubscribeThread clears lostWindows for that thread so a later resume uses the caller's fresh window.
+  const unsub = client.unsubscribeThread('t-unsub');
+  const unsubReq = JSON.parse(await again.nextSent());
+  assert.equal(lostWindows.has('t-unsub'), false, 'unsubscribeThread clears lostWindows immediately');
+  again.serverSend({ id: unsubReq.id, result: {} });
+  await unsub;
+
+  const freshA = client.resumeThread('t-unsub', { lastItems: 50 }, { join: true, follow: true });
+  const freshReq = JSON.parse(await again.nextSent());
+  assert.deepEqual(freshReq.params.window, { lastItems: 50 }, 'resume after unsubscribe does not reuse cleared lostWindows');
+  again.serverSend(reply(freshReq.id, 'snapshot'));
+  await freshA;
+
+  // Terminal client close clears all remaining lostWindows entries.
+  assert.equal(lostWindows.has('t-close'), true);
+  await client.close();
+  assert.equal(lostWindows.size, 0, 'terminal close clears all remaining lostWindows entries');
+});
+
 test('forced recovery sends a fresh resume when the acknowledged snapshot never arrived', async () => {
   const { conn, client } = await setup();
   const initial = client.resumeThread('t1', { lastItems: 50 });

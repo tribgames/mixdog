@@ -935,7 +935,7 @@ class Engine implements ProtocolClient<Json> {
     this.awaitingSnapshot.delete(threadId);
     this.recv.delete(threadId);
     this.cursorReset.delete(threadId);
-    if (outcome.kind === 'rpc' && outcome.reason !== undefined && FEED_GONE.has(outcome.reason)) {
+    if (this.terminal || (outcome.kind === 'rpc' && outcome.reason !== undefined && FEED_GONE.has(outcome.reason))) {
       this.lostWindows.delete(threadId);
     } else {
       this.lostWindows.set(threadId, window);
@@ -1042,6 +1042,7 @@ class Engine implements ProtocolClient<Json> {
     this.threadLastEvent.clear();
     this.tokenWindow.clear();
     this.tokenSubId.clear();
+    this.lostWindows.clear();
     for (const threadId of [...this.held.keys(), ...this.heldRestoring.keys()]) this.releaseHeld(threadId);
     for (const w of this.readyWaiters.splice(0)) w.err(fail(detail));
     this.pulse();
@@ -1839,6 +1840,9 @@ class Engine implements ProtocolClient<Json> {
           if (!restoring) {
             this.subs.set(threadId, retainWindow(window, this.subs.get(threadId)));
             this.lostWindows.delete(threadId);
+          } else {
+            const lost = this.lostWindows.get(threadId);
+            if (lost && windowCovers(window, lost)) this.lostWindows.delete(threadId);
           }
         },
         restoring,
@@ -2173,6 +2177,7 @@ class Engine implements ProtocolClient<Json> {
         this.awaitingSnapshot.delete(feedId);
         this.dropToken(feedId);
         this.subId.delete(feedId);
+        this.lostWindows.delete(feedId);
       };
     }
     return undefined;
