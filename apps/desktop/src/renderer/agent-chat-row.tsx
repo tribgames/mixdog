@@ -4,6 +4,7 @@ import {
   isValidElement,
   type ReactElement,
   type ReactNode,
+  useEffect,
   useLayoutEffect,
   useRef,
   useState,
@@ -18,6 +19,7 @@ import { OPEN_AGENT_PANEL_EVENT, setAgentPanelTab } from './agent-panel-tab';
 import { OPEN_TASK_SESSION_EVENT } from './agent-task-events';
 import type { TranscriptItem } from './desktop-types';
 import { showLocalizedErrorToast } from './desktop-toasts';
+import { registerIdleReclaim } from './idle-reclaim';
 import { t, uiFormatLocale } from './i18n';
 import { timeFormatOptions } from './time-format-preference';
 import MarkdownBody from './MarkdownBody';
@@ -63,16 +65,71 @@ const STATUS_LABEL: Record<RoutineStatus, () => string> = {
   delivery: () => t('Delivery failed'),
 };
 
-const liveRunAt = new Map<string, number>();
+export const LIVE_RUN_AT_MAX_ENTRIES = 256;
+export const LIVE_RUN_AT_ORPHAN_TTL_MS = 6 * 60 * 60_000;
+
+interface LiveRunTimestamp {
+  at: number;
+  lastSeenAt: number;
+}
+
+const liveRunAt = new Map<string, LiveRunTimestamp>();
+const mountedLiveRuns = new Map<string, number>();
+
+/** Prunes orphaned live-run timestamps without evicting mounted running rows or
+ *  deleting on virtual row unmount (which would shift time when scrolling back). */
+export function pruneLiveRunAt(activeRunIds?: ReadonlySet<string>, now = Date.now()): void {
+  for (const [runId, entry] of liveRunAt) {
+    if (mountedLiveRuns.has(runId)) continue;
+    if (activeRunIds && !activeRunIds.has(runId)) {
+      liveRunAt.delete(runId);
+      continue;
+    }
+    if (now - entry.lastSeenAt >= LIVE_RUN_AT_ORPHAN_TTL_MS) {
+      liveRunAt.delete(runId);
+    }
+  }
+  if (liveRunAt.size <= LIVE_RUN_AT_MAX_ENTRIES) return;
+  for (const runId of liveRunAt.keys()) {
+    if (liveRunAt.size <= LIVE_RUN_AT_MAX_ENTRIES) break;
+    if (mountedLiveRuns.has(runId)) continue;
+    liveRunAt.delete(runId);
+  }
+}
+
+registerIdleReclaim(() => pruneLiveRunAt());
+
+export function _liveRunAtSizeForTest(): number {
+  return liveRunAt.size;
+}
+
+export function _clearLiveRunAtForTest(): void {
+  liveRunAt.clear();
+  mountedLiveRuns.clear();
+}
+
 function routineAt(item: TranscriptItem): number {
   const runId = String((item.routine as { runId?: unknown } | undefined)?.runId ?? '');
   if (typeof item.at === 'number' && item.at > 0) {
     if (runId) liveRunAt.delete(runId);
     return item.at;
   }
-  if (!runId) return 0;
-  if (!liveRunAt.has(runId)) liveRunAt.set(runId, Date.now());
-  return liveRunAt.get(runId) ?? 0;
+  const running = chatRoutineOf(item)?.running === true;
+  if (!runId || !running) {
+    if (runId) liveRunAt.delete(runId);
+    return 0;
+  }
+  const now = Date.now();
+  const existing = liveRunAt.get(runId);
+  if (existing) {
+    existing.lastSeenAt = now;
+    liveRunAt.delete(runId);
+    liveRunAt.set(runId, existing);
+    return existing.at;
+  }
+  liveRunAt.set(runId, { at: now, lastSeenAt: now });
+  if (liveRunAt.size > LIVE_RUN_AT_MAX_ENTRIES) pruneLiveRunAt(undefined, now);
+  return now;
 }
 
 /** The run's own session (its 실행 기록), else the 루틴 tab. */
@@ -138,6 +195,25 @@ function invokeRoutineCapability(capability: string, args: unknown[]): void {
 
 export function AgentRoutineCard({ runs, sessionId }: { runs: readonly TranscriptItem[]; sessionId: string }) {
   const [opened, setOpened] = useState<number | null>(null);
+  const liveRunKey = runs
+    .map((run) => {
+      if (!chatRoutineOf(run)?.running) return '';
+      return String((run.routine as { runId?: unknown } | undefined)?.runId ?? '');
+    })
+    .filter(Boolean)
+    .join('\0');
+  useEffect(() => {
+    if (!liveRunKey) return;
+    const ids = liveRunKey.split('\0');
+    for (const id of ids) mountedLiveRuns.set(id, (mountedLiveRuns.get(id) ?? 0) + 1);
+    return () => {
+      for (const id of ids) {
+        const next = (mountedLiveRuns.get(id) ?? 0) - 1;
+        if (next > 0) mountedLiveRuns.set(id, next);
+        else mountedLiveRuns.delete(id);
+      }
+    };
+  }, [liveRunKey]);
   const latest = runs.at(-1);
   const routine = latest ? chatRoutineOf(latest) : null;
   if (!latest || !routine) return null;
