@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-const { createTerminalOutputDecoder } = await import('./terminal-protocol.ts');
+const { base64Decoder, createTerminalOutputDecoder } = await import('./terminal-protocol.ts');
 
 const b64 = (bytes) => Buffer.from(bytes).toString('base64');
 const utf8 = (text) => [...Buffer.from(text, 'utf8')];
@@ -34,21 +34,9 @@ test('surrogate units carried at frame edges rebuild a non-BMP character', () =>
   assert.equal(head + rest, 'a😀b');
 });
 
-test('without a native or Node base64 decoder, output still decodes byte for byte', async () => {
-  const nodeBuffer = globalThis.Buffer;
-  const nativeFromBase64 = Uint8Array.fromBase64;
-  delete globalThis.Buffer;
-  delete Uint8Array.fromBase64;
-  let fallback;
-  try {
-    ({ createTerminalOutputDecoder: fallback } = await import('./terminal-protocol.ts?no-base64-helpers'));
-  } finally {
-    globalThis.Buffer = nodeBuffer;
-    if (nativeFromBase64) Uint8Array.fromBase64 = nativeFromBase64;
-  }
-  const output = fallback();
+test('without a native or Node base64 decoder, output still decodes byte for byte', () => {
   const bytes = utf8('é한😀\u0000\u00ff');
-  assert.equal(output.text({ processHandle: 't', bytesB64: b64(bytes) }).data, 'é한😀\u0000\u00ff');
+  assert.deepEqual([...base64Decoder({})(b64(bytes))], bytes);
 });
 
 test('a replay cut skips bytes it already holds and frames of another stream', () => {

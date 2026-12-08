@@ -809,8 +809,19 @@ pub struct AgentStorageReaper {
     blobs: mixdog_store::blobs::BlobStore,
     data_dir: std::path::PathBuf,
     lane: mixdog_rt::MaintenanceIo,
-    /// Whether a pass is still owed; held for the length of a pass, so two never overlap.
-    owed: tokio::sync::Mutex<bool>,
+    /// Whether a pass is still owed.
+    owed: std::sync::atomic::AtomicBool,
+    /// Set for the length of a pass, so two never overlap.
+    passing: std::sync::atomic::AtomicBool,
+}
+
+/// Ends a pass when dropped: one cut short (its caller stopped) leaves the reconcile owed and free to run again.
+struct Passing<'a>(&'a std::sync::atomic::AtomicBool);
+
+impl Drop for Passing<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, std::sync::atomic::Ordering::Release);
+    }
 }
 
 impl AgentStorageReaper {
@@ -821,14 +832,18 @@ impl AgentStorageReaper {
         data_dir: &std::path::Path,
         lane: mixdog_rt::MaintenanceIo,
     ) -> Self {
-        Self { agents, catalog_index, blobs, data_dir: data_dir.to_path_buf(), lane, owed: tokio::sync::Mutex::new(true) }
+        use std::sync::atomic::AtomicBool;
+        Self { agents, catalog_index, blobs, data_dir: data_dir.to_path_buf(), lane, owed: AtomicBool::new(true), passing: AtomicBool::new(false) }
     }
 
     pub async fn reap(&self, cancel: &CancellationToken) {
-        let Ok(mut owed) = self.owed.try_lock() else { return };
-        if *owed {
-            *owed = reconcile_session_storage(&self.agents, &self.catalog_index, &self.blobs, &self.data_dir, self.lane, cancel).await;
+        use std::sync::atomic::Ordering;
+        if !self.owed.load(Ordering::Acquire) || self.passing.swap(true, Ordering::AcqRel) {
+            return;
         }
+        let _passing = Passing(&self.passing);
+        let owed = reconcile_session_storage(&self.agents, &self.catalog_index, &self.blobs, &self.data_dir, self.lane, cancel).await;
+        self.owed.store(owed, Ordering::Release);
     }
 }
 

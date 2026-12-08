@@ -75,6 +75,11 @@ const ALLOWED: &[(&str, &str, &str)] = &[
         "pub(crate) async fn finish_steer_attempt_for_test(",
         "a driver of the inline steer tests alone: under `test-support` it would be unused",
     ),
+    (
+        "mixdog-core-session/src/session/window.rs",
+        "pub(crate) fn generation(&self) -> u64 {",
+        "a reader of the inline settled-cache test alone: under `test-support` it would be unused",
+    ),
     ("mixdog-core/src/run_host/factory/outside.rs", "fn told<'a>(", "a reader of the inline handoff tests alone: under `test-support` it would be unused"),
     (
         "mixdog-core-session/src/session/store.rs",

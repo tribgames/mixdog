@@ -147,20 +147,29 @@ type NodeBase64Buffer = { from(text: string, encoding: 'base64'): Uint8Array };
 const nativeFromBase64 = (Uint8Array as unknown as { fromBase64?(text: string): Uint8Array }).fromBase64;
 const nodeBuffer = (globalThis as { Buffer?: NodeBase64Buffer }).Buffer;
 
-/** Output frames arrive many times a second on the renderer's main thread: the fastest decoder the runtime has. */
-const decodeBase64: (b64: string) => Uint8Array = nativeFromBase64
-  ? (b64) => nativeFromBase64.call(Uint8Array, b64)
-  : nodeBuffer
-    ? (b64) => {
-        const buffer = nodeBuffer.from(b64, 'base64');
-        return new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength);
-      }
-    : (b64) => {
-        const binary = atob(b64);
-        const bytes = new Uint8Array(binary.length);
-        for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
-        return bytes;
-      };
+/** Output frames arrive many times a second on the renderer's main thread: the fastest decoder `runtime` has. */
+export function base64Decoder(
+  runtime: { native?: (text: string) => Uint8Array; node?: NodeBase64Buffer } = {
+    native: nativeFromBase64,
+    node: nodeBuffer,
+  }
+): (b64: string) => Uint8Array {
+  const { native, node } = runtime;
+  if (native) return (b64) => native.call(Uint8Array, b64);
+  if (node)
+    return (b64) => {
+      const buffer = node.from(b64, 'base64');
+      return new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength);
+    };
+  return (b64) => {
+    const binary = atob(b64);
+    const bytes = new Uint8Array(binary.length);
+    for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
+    return bytes;
+  };
+}
+
+const decodeBase64 = base64Decoder();
 
 /** A terminal's output as `termData` text, per tab (`processHandle`): each `process/outputDelta` through its tab's streaming
  *  decoder, with the lone units at the edges of a frame cut inside a surrogate pair (the core's bytes cannot hold half a

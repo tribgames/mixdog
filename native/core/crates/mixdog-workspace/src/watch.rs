@@ -206,7 +206,7 @@ impl RootIgnoreMatcher {
     /// Loads only `<root>/.gitignore` via `glob::ignore_rules`, matching the non-ignored index
     /// walker (`walk.rs`/`glob.rs`) so the filter never suppresses a path the walker lists.
     pub fn for_search(root: &Path, _git_dirs: &[PathBuf]) -> Self {
-        let rules = match mixdog_fsio::read_to_string(&mixdog_fsio::Unlaned, &root.join(".gitignore")) {
+        let rules = match mixdog_fsio::read_to_string(&mixdog_fsio::Unlaned, root.join(".gitignore")) {
             Ok(source) => crate::glob::ignore_rules(&source, ""),
             Err(_) => Vec::new(),
         };
@@ -238,7 +238,7 @@ impl RootIgnoreMatcher {
         if let Some(&cached) = cache.get(rel_dir) {
             return cached;
         }
-        let has_nested = match mixdog_fsio::metadata(&mixdog_fsio::Unlaned, &self.root.join(rel_dir).join(".gitignore")) {
+        let has_nested = match mixdog_fsio::metadata(&mixdog_fsio::Unlaned, self.root.join(rel_dir).join(".gitignore")) {
             Ok(_) => true,
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => false,
             Err(_) => true,

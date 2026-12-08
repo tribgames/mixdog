@@ -20,6 +20,7 @@ use crate::connection::RpcError;
 pub struct FileLock(#[allow(dead_code)] Box<dyn Send + Sync>);
 
 impl FileLock {
+    #[allow(clippy::disallowed_types, reason = "the handle a lane job locked is only held here; nothing is read or written through it")]
     pub fn from_file(file: std::fs::File) -> Self {
         Self(Box::new(file))
     }
