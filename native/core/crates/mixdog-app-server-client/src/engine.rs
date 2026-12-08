@@ -820,15 +820,18 @@ impl Inner {
 
     fn fold_thread_notification(&self, st: &mut StoreData, f: FeedStamp, snapshot: bool, params: &Json, resolved: &RpcNotification) {
         let reducer = &self.opts.thread_reducer;
-        let state = if snapshot {
-            reducer.as_ref().map_or_else(|| params.clone(), |r| r.initial(params))
-        } else if let Some(prev) = st.threads.get(f.id.as_str()) {
-            reducer.as_ref().map_or_else(|| prev.state.clone(), |r| r.apply(&prev.state, resolved))
+        let id = f.id.to_string();
+        if snapshot {
+            let state = reducer.as_ref().map_or_else(|| params.clone(), |r| r.initial(params));
+            st.threads.insert(id.clone(), ThreadFold { feed: f, state });
+        } else if let Some(prev) = st.threads.get_mut(f.id.as_str()) {
+            prev.feed = f;
+            if let Some(r) = reducer.as_ref() {
+                r.apply_in_place(&mut prev.state, resolved);
+            }
         } else {
             return;
-        };
-        let id = f.id.to_string();
-        st.threads.insert(id.clone(), ThreadFold { feed: f, state });
+        }
         let _ = self.store_changes.send(StoreChange::Thread { thread_id: id });
     }
 
@@ -1497,6 +1500,13 @@ mod tests {
     }
 
     async fn ready(clock: Option<Arc<dyn Clock>>) -> (Arc<Client>, Arc<MockNetwork>, crate::mock::MockConn) {
+        ready_with(clock, None).await
+    }
+
+    async fn ready_with(
+        clock: Option<Arc<dyn Clock>>,
+        thread_reducer: Option<Arc<dyn ThreadReducer>>,
+    ) -> (Arc<Client>, Arc<MockNetwork>, crate::mock::MockConn) {
         let options: Json = serde_json::from_str(
             &std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../../packages/protocol-client/conformance/options.json")).unwrap(),
         )
@@ -1507,6 +1517,7 @@ mod tests {
         if let Some(clock) = clock {
             opts.clock = clock;
         }
+        opts.thread_reducer = thread_reducer;
         let connecting = tokio::spawn(connect(opts));
         let conn = net.accept().await;
         let init: Json = serde_json::from_str(&conn.next_sent().await).unwrap();
@@ -1604,5 +1615,56 @@ mod tests {
         let next = tokio::time::timeout(std::time::Duration::from_secs(5), net.accept()).await.expect("the client dials at once");
         let init: Json = serde_json::from_str(&next.next_sent().await).unwrap();
         assert_eq!(init["method"], "initialize");
+    }
+
+    /// Defect caught: `fold_thread_notification` called `ThreadReducer::apply(&prev.state, ...)` and cloned the entire
+    /// thread fold on every streaming delta instead of mutating in place via `apply_in_place`.
+    #[tokio::test(flavor = "current_thread")]
+    async fn thread_notifications_use_apply_in_place_without_calling_apply() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct CountingReducer {
+            apply_calls: Arc<AtomicUsize>,
+            in_place_calls: Arc<AtomicUsize>,
+        }
+        impl ThreadReducer for CountingReducer {
+            fn initial(&self, _snapshot: &Json) -> Json {
+                json!({ "text": "" })
+            }
+            fn apply(&self, state: &Json, _notification: &RpcNotification) -> Json {
+                self.apply_calls.fetch_add(1, Ordering::SeqCst);
+                state.clone()
+            }
+            fn apply_in_place(&self, state: &mut Json, notification: &RpcNotification) {
+                self.in_place_calls.fetch_add(1, Ordering::SeqCst);
+                if let Some(delta) = notification.params.as_ref().and_then(|p| p.get("delta")).and_then(Json::as_str)
+                    && let Some(Json::String(buf)) = state.get_mut("text")
+                {
+                    buf.push_str(delta);
+                }
+            }
+        }
+
+        let apply_calls = Arc::new(AtomicUsize::new(0));
+        let in_place_calls = Arc::new(AtomicUsize::new(0));
+        let reducer: Arc<dyn ThreadReducer> = Arc::new(CountingReducer { apply_calls: apply_calls.clone(), in_place_calls: in_place_calls.clone() });
+        let (client, _net, conn) = ready_with(None, Some(reducer)).await;
+
+        let resume = {
+            let c = client.clone();
+            tokio::spawn(async move { c.resume_thread(&ThreadId::from("t1"), ResumeWindow::LastItems { last_items: 50 }).await })
+        };
+        let req: Json = serde_json::from_str(&conn.next_sent().await).unwrap();
+        conn.server_send(&json!({ "id": req["id"], "result": thread_result("t1") }));
+        resume.await.unwrap().unwrap();
+
+        conn.server_send(&json!({ "method": "thread/snapshot", "params": {}, "feed": { "id": "t1", "epoch": "e1", "seq": 1 } }));
+        conn.server_send(&json!({ "method": "item/agentMessage/delta", "params": { "delta": "a" }, "feed": { "id": "t1", "epoch": "e1", "seq": 2 } }));
+        conn.server_send(&json!({ "method": "item/agentMessage/delta", "params": { "delta": "b" }, "feed": { "id": "t1", "epoch": "e1", "seq": 3 } }));
+        until("deltas folded", || client.store().thread("t1").is_some_and(|f| f.feed.seq == 3)).await;
+
+        assert_eq!(client.store().thread("t1").unwrap().state["text"], "ab");
+        assert_eq!(in_place_calls.load(Ordering::SeqCst), 2, "each notification must use apply_in_place");
+        assert_eq!(apply_calls.load(Ordering::SeqCst), 0, "fold_thread_notification must not fall back to cloning apply");
     }
 }

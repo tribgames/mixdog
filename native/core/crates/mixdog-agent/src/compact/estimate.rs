@@ -19,6 +19,18 @@ use serde_json::json;
 
 use crate::message::AgentMessage;
 use mixdog_js::token_estimate::estimate_tokens;
+use mixdog_js::token_estimate::estimate_tokens_with_chars_per_token;
+
+/// Measured plain-text density (hundredths of chars/token) for `acp-antigravity` (Gemini 4 Neon):
+/// session measurements gave 2.86 chars/tok on handoffs (R²=0.97) and 3.28-3.33 chars/tok on tool
+/// results (R²=0.83), matching the harness's 3.0 chars/tok text counter.
+pub const ACP_ANTIGRAVITY_CHARS_PER_TOKEN_X100: u16 = 300;
+
+/// Plain-text chars/token density override for a provider whose tokenizer is denser than the
+/// default 4.0 floor; `None` leaves Mixdog's own loop providers on the default estimator.
+pub fn provider_chars_per_token(provider: &str) -> Option<f64> {
+    (provider == "acp-antigravity").then_some(f64::from(ACP_ANTIGRAVITY_CHARS_PER_TOKEN_X100) / 100.0)
+}
 
 /// Vision models downscale past this, so no image bills above it; also the
 /// flat allowance of an image whose size was never learned.
@@ -332,15 +344,22 @@ impl MessageMeter<'_> {
         Projection { text, replay, media_tokens }
     }
 
-    fn text_tokens(projection: &Projection) -> u64 {
+    pub(crate) fn text_tokens_of(&self, text: &str) -> u64 {
+        match provider_chars_per_token(self.replay_owner.as_str()) {
+            Some(cpt) => estimate_tokens_with_chars_per_token(text, cpt),
+            None => estimate_tokens(text),
+        }
+    }
+
+    fn text_tokens(&self, projection: &Projection) -> u64 {
         match &projection.replay {
-            None => estimate_tokens(&projection.text),
+            None => self.text_tokens_of(&projection.text),
             Some(replay) => {
                 // The estimator's minimum-cost floors apply to the joined
                 // string, so each half is metered on its own and the larger
                 // wire projection wins.
                 let base_end = projection.text.len() - replay.len() - 1;
-                estimate_tokens(&projection.text[..base_end]).max(estimate_tokens(replay))
+                self.text_tokens_of(&projection.text[..base_end]).max(self.text_tokens_of(replay))
             }
         }
     }
@@ -394,16 +413,16 @@ impl MessageMeter<'_> {
         if replay.is_none() {
             sent = blocks;
         }
-        let priced: u64 = sent.iter().map(|b| estimate_tokens(&native_blocks_text(b))).sum();
-        let whole = Self::text_tokens(&self.projection(m)) as i64;
-        let visible = Self::text_tokens(&self.projection_with(m, visible_replay, visible_thinking.as_ref(), visible_assistant.as_ref())) as i64;
+        let priced: u64 = sent.iter().map(|b| self.text_tokens_of(&native_blocks_text(b))).sum();
+        let whole = self.text_tokens(&self.projection(m)) as i64;
+        let visible = self.text_tokens(&self.projection_with(m, visible_replay, visible_thinking.as_ref(), visible_assistant.as_ref())) as i64;
         priced.min((whole - visible).max(0) as u64)
     }
 
     /// The one per-message meter.
     pub fn message(&self, m: &AgentMessage) -> u64 {
         let projection = self.projection(m);
-        Self::text_tokens(&projection) + projection.media_tokens + PER_MESSAGE_TOKENS
+        self.text_tokens(&projection) + projection.media_tokens + PER_MESSAGE_TOKENS
     }
 
     pub fn messages(&self, messages: &[AgentMessage]) -> u64 {
@@ -415,7 +434,7 @@ impl MessageMeter<'_> {
     pub(super) fn compact_message(&self, message: &AgentMessage) -> u64 {
         let schemas =
             message.message.native_tool_search.as_ref().and_then(|payload| payload.get("openaiTools")).filter(|tools| non_empty_array(tools).is_some());
-        self.message(message) + schemas.map_or(0, |tools| estimate_tokens(&mixdog_js::json_stringify(tools)))
+        self.message(message) + schemas.map_or(0, |tools| self.text_tokens_of(&mixdog_js::json_stringify(tools)))
     }
 
     pub(super) fn compact_messages(&self, messages: &[AgentMessage]) -> u64 {

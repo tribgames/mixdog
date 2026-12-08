@@ -78,6 +78,11 @@ impl ThreadReducer for Observing {
         self.feed.observe(notification);
         SessionReducer.apply(state, notification)
     }
+
+    fn apply_in_place(&self, state: &mut Json, notification: &RpcNotification) {
+        self.feed.observe(notification);
+        SessionReducer.apply_in_place(state, notification);
+    }
 }
 
 #[cfg(test)]
@@ -122,5 +127,26 @@ mod tests {
     #[test]
     fn other_notifications_pass_to_the_fold_unheard() {
         assert!(heard(&[notification(json!({ "kind": "task" }), "done")]).is_empty());
+    }
+
+    /// Defect caught: `Observing` (the production `ThreadReducer` returned by `StoreFeed::reducer`) fell back to the
+    /// cloning `ThreadReducer::apply_in_place` default instead of observing and mutating `SessionReducer` in place.
+    #[test]
+    fn observing_apply_in_place_observes_ui_open_and_mutates_state_in_place() {
+        let feed = StoreFeed::new(16);
+        let mut events = feed.subscribe();
+        let reducer = feed.reducer();
+        let mut state = reducer.initial(&json!({ "thread": { "id": "t" }, "items": [], "state": {} }));
+
+        let delta: RpcNotification =
+            serde_json::from_value(json!({ "method": "item/agentMessage/delta", "params": { "itemId": "m1", "delta": "he" } })).expect("delta");
+        let delta2: RpcNotification =
+            serde_json::from_value(json!({ "method": "item/agentMessage/delta", "params": { "itemId": "m1", "delta": "llo" } })).expect("delta2");
+        reducer.apply_in_place(&mut state, &delta);
+        reducer.apply_in_place(&mut state, &delta2);
+        reducer.apply_in_place(&mut state, &notification(json!({ "kind": "ui-open", "command": "/Settings" }), "open"));
+
+        assert_eq!(state["live"]["text"], "hello");
+        assert_eq!(events.try_recv().unwrap(), StoreEvent::UiOpenRequest { command: "settings".to_owned(), seq: 1 });
     }
 }

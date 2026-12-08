@@ -387,7 +387,7 @@ mod tests {
     fn a_framed_state_takes_the_frames_revision() {
         let mut fold = fold_of(json!({ "thread": { "id": "t" }, "items": [hello()], "state": {} }));
         let frame: JsonRpcNotification = serde_json::from_value(json!({ "method": "thread/frame", "params": { "structureChanged": true } })).expect("a frame");
-        fold.state = SessionReducer.apply(&fold.state, &frame);
+        SessionReducer.apply_in_place(&mut fold.state, &frame);
         let framed = framed_session_state(&fold, &[], None);
         assert_eq!((framed["structureRevision"].clone(), frames_of(&fold)), (json!(2), 1));
         assert_eq!(desktop_session_state(&fold, &[], None)["structureRevision"], 1);

@@ -22,6 +22,7 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use futures::stream::StreamExt as _;
 use mixdog_core_api::domain::cache_warm::CacheWarmSend;
 use mixdog_core_api::domain::cache_warm::WarmContext;
 use mixdog_core_api::domain::cache_warm::WarmFailure;
@@ -55,6 +56,23 @@ use mixdog_protocol::JsonValue;
 use mixdog_protocol::ProviderId;
 use tokio_util::sync::CancellationToken;
 
+/// Max concurrent image-intent preparations per request while preserving deterministic input order.
+const IMAGE_PREPARE_CONCURRENCY: usize = 8;
+
+async fn prepare_with_inline_gate(
+    plan: &mixdog_image_egress::Plan,
+    intent: &mixdog_image_egress::ImageIntent,
+    supply: &dyn ImageSupply,
+    inline_gate: &tokio::sync::Semaphore,
+) -> Result<mixdog_image_egress::PreparedImage, PrepareFailure> {
+    let _permit = if matches!(intent.source, mixdog_image_egress::ImageSource::Base64 { .. } | mixdog_image_egress::ImageSource::DataUrl(_)) {
+        Some(inline_gate.acquire().await.expect("inline gate open"))
+    } else {
+        None
+    };
+    prepare_intent(plan, intent, supply).await
+}
+
 /// The supply could not answer: nothing is claimed about any image and nothing is sent.
 fn unavailable(why: &str) -> ProviderError {
     let mut error = ProviderError::new(ErrorKind::InvalidRequest, DeliveryState::NotSent);
@@ -79,16 +97,36 @@ pub(crate) async fn prepare(adapter: &dyn ProviderAdapter, request: Arc<ModelReq
         (draft.omitting(&omitted), Vec::new(), new_prompt_images)
     } else {
         let supply: Arc<dyn ImageSupply> = mixdog_core_api::domain::image_supply::installed().unwrap_or_else(|| Arc::new(NoSupply));
-        let mut outcomes = Vec::with_capacity(draft.intents().len());
+        let intents = draft.intents();
+        let mut outcomes = Vec::with_capacity(intents.len());
         let mut omitted = Vec::new();
-        for intent in draft.intents() {
-            match prepare_intent(&plan, intent, supply.as_ref()).await {
+        let plan_ref = &plan;
+        let supply_ref = supply.as_ref();
+        // Serialize inline base64/data-URL imports so at most one large payload copy is held before vault admission,
+        // while stored references prepare concurrently up to IMAGE_PREPARE_CONCURRENCY.
+        let inline_gate = tokio::sync::Semaphore::new(1);
+        let mut prepared = futures::stream::FuturesOrdered::new();
+        let mut next_idx = 0;
+        while next_idx < intents.len() && prepared.len() < IMAGE_PREPARE_CONCURRENCY {
+            prepared.push_back(prepare_with_inline_gate(plan_ref, &intents[next_idx], supply_ref, &inline_gate));
+            next_idx += 1;
+        }
+        let mut completed_idx = 0;
+        while let Some(result) = prepared.next().await {
+            if next_idx < intents.len() {
+                prepared.push_back(prepare_with_inline_gate(plan_ref, &intents[next_idx], supply_ref, &inline_gate));
+                next_idx += 1;
+            }
+            let intent = &intents[completed_idx];
+            completed_idx += 1;
+            match result {
                 Ok(image) => outcomes.push(Ok(image)),
                 Err(PrepareFailure::Refused(refusal)) if refusal.reason == Reason::NoVision => omitted.push(intent.origin.clone()),
                 Err(PrepareFailure::Refused(refusal)) => outcomes.push(Err(refusal)),
                 Err(PrepareFailure::Unavailable(why)) => return Err(unavailable(&why)),
             }
         }
+        drop(prepared);
         let new_prompt_images = draft.new_prompt_images(&omitted);
         (draft.omitting(&omitted), outcomes, new_prompt_images)
     };

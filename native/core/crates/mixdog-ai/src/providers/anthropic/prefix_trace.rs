@@ -30,31 +30,196 @@ struct Entry {
 /// Sessions in insertion order, the oldest first (`bySession`, a `Map` whose first key is evicted).
 static BY_SESSION: Mutex<Vec<(String, Entry)>> = Mutex::new(Vec::new());
 
-fn hash(value: &Value) -> String {
-    let digest = Sha256::digest(mixdog_js::json_stringify(value).as_bytes());
+fn finish_hash(hasher: Sha256) -> String {
+    let digest = hasher.finalize();
     let mut hex = format!("{digest:x}");
     hex.truncate(HASH_CHARS);
     hex
 }
 
-fn without_marker(block: &Value) -> Value {
-    match block {
-        Value::Object(map) => Value::Object(map.iter().filter(|(key, _)| *key != "cache_control").map(|(k, v)| (k.clone(), v.clone())).collect()),
-        other => other.clone(),
+fn hash_json_str(hasher: &mut Sha256, text: &str) {
+    hasher.update(b"\"");
+    let bytes = text.as_bytes();
+    let mut start = 0;
+    for (i, &b) in bytes.iter().enumerate() {
+        let esc: &[u8] = match b {
+            b'"' => br#"\""#,
+            b'\\' => br#"\\"#,
+            0x08 => br#"\b"#,
+            0x0c => br#"\f"#,
+            b'\n' => br#"\n"#,
+            b'\r' => br#"\r"#,
+            b'\t' => br#"\t"#,
+            0x00..=0x1f => {
+                if start < i {
+                    hasher.update(&bytes[start..i]);
+                }
+                const HEX: &[u8; 16] = b"0123456789abcdef";
+                hasher.update([b'\\', b'u', b'0', b'0', HEX[(b >> 4) as usize], HEX[(b & 0x0f) as usize]]);
+                start = i + 1;
+                continue;
+            }
+            _ => continue,
+        };
+        if start < i {
+            hasher.update(&bytes[start..i]);
+        }
+        hasher.update(esc);
+        start = i + 1;
+    }
+    if start < bytes.len() {
+        hasher.update(&bytes[start..]);
+    }
+    hasher.update(b"\"");
+}
+
+/// Stream `mixdog_js::json_stringify(value)` directly into `hasher` without cloning `value` or allocating a JSON string.
+fn hash_json_value(hasher: &mut Sha256, value: &Value) {
+    match value {
+        Value::Null => hasher.update(b"null"),
+        Value::Bool(flag) => hasher.update(if *flag { b"true".as_slice() } else { b"false".as_slice() }),
+        Value::Number(number) => {
+            let double = number.as_f64().unwrap_or(f64::NAN);
+            if double.is_finite() {
+                hasher.update(mixdog_js::number_to_string(double).as_bytes());
+            } else {
+                hasher.update(b"null");
+            }
+        }
+        Value::String(text) => hash_json_str(hasher, text),
+        Value::Array(items) => {
+            hasher.update(b"[");
+            for (at, item) in items.iter().enumerate() {
+                if at > 0 {
+                    hasher.update(b",");
+                }
+                hash_json_value(hasher, item);
+            }
+            hasher.update(b"]");
+        }
+        Value::Object(map) => {
+            hasher.update(b"{");
+            for (at, key) in mixdog_js::js_object_keys(map).into_iter().enumerate() {
+                if at > 0 {
+                    hasher.update(b",");
+                }
+                hash_json_str(hasher, key);
+                hasher.update(b":");
+                hash_json_value(hasher, &map[key]);
+            }
+            hasher.update(b"}");
+        }
     }
 }
 
-/// A message as the cache reads it: markers stripped, a string content as the one text block a marker would turn it into.
-fn message_without_markers(message: &Value) -> Value {
-    let content = match message.get("content") {
-        Some(Value::String(text)) => json!([{ "type": "text", "text": text }]),
-        Some(Value::Array(blocks)) => Value::Array(blocks.iter().map(without_marker).collect()),
-        Some(other) if !other.is_null() => other.clone(),
-        _ => json!([]),
-    };
-    let mut out = message.as_object().cloned().unwrap_or_default();
-    out.insert("content".into(), content);
-    Value::Object(out)
+fn hash_block_without_marker(hasher: &mut Sha256, block: &Value) {
+    match block {
+        Value::Object(map) => {
+            hasher.update(b"{");
+            let mut written = false;
+            for key in mixdog_js::js_object_keys(map) {
+                if key == "cache_control" {
+                    continue;
+                }
+                if written {
+                    hasher.update(b",");
+                }
+                written = true;
+                hash_json_str(hasher, key);
+                hasher.update(b":");
+                hash_json_value(hasher, &map[key]);
+            }
+            hasher.update(b"}");
+        }
+        other => hash_json_value(hasher, other),
+    }
+}
+
+fn hash_normalized_content(hasher: &mut Sha256, content: Option<&Value>) {
+    match content {
+        Some(Value::String(text)) => {
+            hasher.update(br#"[{"type":"text","text":"#);
+            hash_json_str(hasher, text);
+            hasher.update(b"}]");
+        }
+        Some(Value::Array(blocks)) => {
+            hasher.update(b"[");
+            for (at, block) in blocks.iter().enumerate() {
+                if at > 0 {
+                    hasher.update(b",");
+                }
+                hash_block_without_marker(hasher, block);
+            }
+            hasher.update(b"]");
+        }
+        Some(other) if !other.is_null() => hash_json_value(hasher, other),
+        _ => hasher.update(b"[]"),
+    }
+}
+
+/// Stream a message as the cache reads it (markers stripped, string content normalized to one text block) directly into `hasher`.
+fn hash_message_without_markers(hasher: &mut Sha256, message: &Value) {
+    match message {
+        Value::Object(map) => {
+            hasher.update(b"{");
+            let mut saw_content = false;
+            let mut written = false;
+            for key in mixdog_js::js_object_keys(map) {
+                if written {
+                    hasher.update(b",");
+                }
+                written = true;
+                hash_json_str(hasher, key);
+                hasher.update(b":");
+                if key == "content" {
+                    saw_content = true;
+                    hash_normalized_content(hasher, Some(&map[key]));
+                } else {
+                    hash_json_value(hasher, &map[key]);
+                }
+            }
+            if !saw_content {
+                if written {
+                    hasher.update(b",");
+                }
+                hasher.update(br#""content":[]"#);
+            }
+            hasher.update(b"}");
+        }
+        _ => hasher.update(br#"{"content":[]}"#),
+    }
+}
+
+fn hash(value: &Value) -> String {
+    let mut hasher = Sha256::new();
+    hash_json_value(&mut hasher, value);
+    finish_hash(hasher)
+}
+
+fn hash_without_marker(block: &Value) -> String {
+    let mut hasher = Sha256::new();
+    hash_block_without_marker(&mut hasher, block);
+    finish_hash(hasher)
+}
+
+fn hash_params(thinking: Option<&Value>, output_config: Option<&Value>) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(br#"{"thinking":"#);
+    hash_json_value(&mut hasher, thinking.unwrap_or(&Value::Null));
+    hasher.update(br#","output_config":"#);
+    hash_json_value(&mut hasher, output_config.unwrap_or(&Value::Null));
+    hasher.update(b"}");
+    finish_hash(hasher)
+}
+
+fn hash_message_link(prev_link: &str, message: &Value) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(b"[");
+    hash_json_str(&mut hasher, prev_link);
+    hasher.update(b",");
+    hash_message_without_markers(&mut hasher, message);
+    hasher.update(b"]");
+    finish_hash(hasher)
 }
 
 /// JavaScript truthiness of a JSON value.
@@ -94,14 +259,12 @@ pub fn fingerprint(body: &Map<String, Value>) -> Fingerprint {
             markers.push(format!("s{index}:{}", marker_ttl(marker)));
         }
     }
-    let params = hash(
-        &json!({ "thinking": body.get("thinking").cloned().unwrap_or(Value::Null), "output_config": body.get("output_config").cloned().unwrap_or(Value::Null) }),
-    );
-    let mut chain = Vec::new();
+    let params = hash_params(body.get("thinking"), body.get("output_config"));
+    let mut chain = Vec::with_capacity(messages.len());
     let mut message_marks = Vec::new();
     let mut link = params.clone();
     for (index, message) in messages.iter().enumerate() {
-        link = hash(&json!([link, message_without_markers(message)]));
+        link = hash_message_link(&link, message);
         chain.push(link.clone());
         let marked =
             message.get("content").and_then(Value::as_array).and_then(|blocks| blocks.iter().find_map(|b| b.get("cache_control").filter(|m| truthy(m))));
@@ -110,10 +273,11 @@ pub fn fingerprint(body: &Map<String, Value>) -> Fingerprint {
             message_marks.push((index as u64, link.clone()));
         }
     }
+    let empty_tools = Value::Array(Vec::new());
     Fingerprint {
-        tools: hash(body.get("tools").filter(|t| truthy(t)).unwrap_or(&json!([]))),
+        tools: hash(body.get("tools").filter(|t| truthy(t)).unwrap_or(&empty_tools)),
         tool_choice: body.get("tool_choice").map(hash),
-        system: system.iter().map(|block| hash(&without_marker(block))).collect(),
+        system: system.iter().map(hash_without_marker).collect(),
         params: Some(params),
         markers,
         message_marks: Some(message_marks),
@@ -227,4 +391,102 @@ pub fn changes(session: &str) -> Option<Map<String, Value>> {
         out.insert("lostMessageBreakpoints".into(), json!(if lost.is_empty() { "none".to_owned() } else { lost.join(",") }));
     }
     Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn legacy_hash(value: &Value) -> String {
+        let digest = Sha256::digest(mixdog_js::json_stringify(value).as_bytes());
+        let mut hex = format!("{digest:x}");
+        hex.truncate(HASH_CHARS);
+        hex
+    }
+
+    fn legacy_without_marker(block: &Value) -> Value {
+        match block {
+            Value::Object(map) => Value::Object(map.iter().filter(|(key, _)| *key != "cache_control").map(|(k, v)| (k.clone(), v.clone())).collect()),
+            other => other.clone(),
+        }
+    }
+
+    fn legacy_message_without_markers(message: &Value) -> Value {
+        let content = match message.get("content") {
+            Some(Value::String(text)) => json!([{ "type": "text", "text": text }]),
+            Some(Value::Array(blocks)) => Value::Array(blocks.iter().map(legacy_without_marker).collect()),
+            Some(other) if !other.is_null() => other.clone(),
+            _ => json!([]),
+        };
+        let mut out = message.as_object().cloned().unwrap_or_default();
+        out.insert("content".into(), content);
+        Value::Object(out)
+    }
+
+    fn legacy_fingerprint(body: &Map<String, Value>) -> Fingerprint {
+        let empty = Vec::new();
+        let system = body.get("system").and_then(Value::as_array).unwrap_or(&empty);
+        let messages = body.get("messages").and_then(Value::as_array).unwrap_or(&empty);
+        let mut markers = Vec::new();
+        for (index, block) in system.iter().enumerate() {
+            if let Some(marker) = block.get("cache_control").filter(|m| truthy(m)) {
+                markers.push(format!("s{index}:{}", marker_ttl(marker)));
+            }
+        }
+        let params = legacy_hash(
+            &json!({ "thinking": body.get("thinking").cloned().unwrap_or(Value::Null), "output_config": body.get("output_config").cloned().unwrap_or(Value::Null) }),
+        );
+        let mut chain = Vec::new();
+        let mut message_marks = Vec::new();
+        let mut link = params.clone();
+        for (index, message) in messages.iter().enumerate() {
+            link = legacy_hash(&json!([link, legacy_message_without_markers(message)]));
+            chain.push(link.clone());
+            let marked =
+                message.get("content").and_then(Value::as_array).and_then(|blocks| blocks.iter().find_map(|b| b.get("cache_control").filter(|m| truthy(m))));
+            if let Some(marker) = marked {
+                markers.push(format!("m{index}:{}", marker_ttl(marker)));
+                message_marks.push((index as u64, link.clone()));
+            }
+        }
+        Fingerprint {
+            tools: legacy_hash(body.get("tools").filter(|t| truthy(t)).unwrap_or(&json!([]))),
+            tool_choice: body.get("tool_choice").map(legacy_hash),
+            system: system.iter().map(|block| legacy_hash(&legacy_without_marker(block))).collect(),
+            params: Some(params),
+            markers,
+            message_marks: Some(message_marks),
+            chain: Some(chain),
+        }
+    }
+
+    #[test]
+    fn streaming_fingerprint_matches_legacy_stringify_byte_for_byte() {
+        let body = json!({
+            "tools": [{"name": "bash", "2": "two", "0": "zero", "input_schema": {"type": "object", "n": 1.0, "big": 1e21}}],
+            "tool_choice": {"type": "auto"},
+            "thinking": {"type": "enabled", "budget_tokens": 1024},
+            "output_config": {"effort": "high"},
+            "system": [
+                {"type": "text", "text": "sys \"quoted\" \\\n\r\t\u{0008}\u{000c}\u{0000}\u{001f} 한국어 🚀", "cache_control": {"type": "ephemeral", "ttl": "1h"}},
+                {"type": "text", "text": "plain"},
+            ],
+            "messages": [
+                {"role": "user", "content": "string content with \"escapes\" and \n newlines"},
+                {"role": "assistant", "content": [
+                    {"type": "text", "text": "marked", "cache_control": {"type": "ephemeral"}},
+                    {"type": "tool_use", "id": "t1", "name": "read", "input": {"10": true, "2": false, "a": null}}
+                ]},
+                {"role": "user", "content": null},
+                {"role": "user"},
+                {"role": "user", "content": 42},
+                "non-object",
+            ]
+        });
+        let map = body.as_object().unwrap();
+        let streaming = fingerprint(map);
+        let legacy = legacy_fingerprint(map);
+        assert_eq!(streaming, legacy);
+        assert_eq!(streaming.persistable(), legacy.persistable());
+    }
 }

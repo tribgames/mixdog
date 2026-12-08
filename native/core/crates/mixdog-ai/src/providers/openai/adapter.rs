@@ -503,14 +503,18 @@ impl OpenAiAdapter {
                 && self.pool.http_active(&request_scope(request).into_iter().chain(request.options.session_id.as_deref()).collect::<Vec<_>>()))
     }
 
-    fn encode(&self, wire: Wire, request: &ModelRequest) -> Result<WireRequest, ProviderError> {
+    fn encode(&self, wire: Wire, request: &ModelRequest) -> Result<EncodedWire, ProviderError> {
         let effort = request
             .options
             .effort_projection
             .as_ref()
             .filter(|_| !self.context.effort_updates.is_rejected(self.id.as_str(), &request.model))
             .map(EffortProjection::from);
-        self.codec_for(wire).encode_with(request, effort.as_ref())
+        let codec = self.codec_for(wire);
+        match wire {
+            Wire::Ws => Ok(EncodedWire::Ws(codec.encode_ws_with(request, effort.as_ref()))),
+            Wire::Http => codec.encode_with(request, effort.as_ref()).map(EncodedWire::Http),
+        }
     }
 
     fn codec_for(&self, wire: Wire) -> &OpenAiCodec {
@@ -559,7 +563,7 @@ impl OpenAiAdapter {
     /// `encodeRequestBody`: the Codex backend takes a zstd request body, so a body of at least 8 KiB is compressed (off
     /// the main lanes) unless the request already names an encoding or the latch is set. A compression that cannot
     /// run sends the plain body.
-    async fn compressed(&self, wire: &WireRequest) -> Option<WireRequest> {
+    async fn compressed(&self, wire: &mut WireRequest) -> Option<WireRequest> {
         if self.codec.route() != Route::Codex
             || ZSTD_LATCHED.load(Ordering::Relaxed)
             || self.context.var("MIXDOG_OPENAI_REQ_ZSTD").as_deref() == Some("0")
@@ -568,15 +572,28 @@ impl OpenAiAdapter {
         {
             return None;
         }
-        let raw = wire.body.clone();
+        let raw = Arc::new(std::mem::take(&mut wire.body));
+        let raw_for_job = Arc::clone(&raw);
         let cancel = CancellationToken::new();
         let _cancel_on_drop = cancel.clone().drop_guard();
-        let job = self.compress_lane.submit_wait(&cancel, move |_| zstd::stream::encode_all(raw.as_slice(), ZSTD_LEVEL)).await.ok()?;
-        let body = job.await.ok()?.ok()?;
-        let mut request = wire.clone();
-        request.body = body;
-        request.headers.push(("Content-Encoding".into(), "zstd".into()));
-        Some(request)
+        let body = match self
+            .compress_lane
+            .submit_wait(&cancel, move |_| {
+                let encoded = zstd::stream::encode_all(raw_for_job.as_slice(), ZSTD_LEVEL);
+                drop(raw_for_job);
+                encoded
+            })
+            .await
+        {
+            Ok(job) => job.await.ok().and_then(Result::ok),
+            Err(_) => None,
+        };
+        wire.body = Arc::try_unwrap(raw).unwrap_or_else(|shared| (*shared).clone());
+        let body = body?;
+        let mut headers = Vec::with_capacity(wire.headers.len() + 1);
+        headers.extend(wire.headers.iter().cloned());
+        headers.push(("Content-Encoding".into(), "zstd".into()));
+        Some(WireRequest { transport: wire.transport, method: wire.method.clone(), url: wire.url.clone(), headers, body })
     }
 
     fn model_call(&self, request: &ModelRequest, ws: bool) -> ModelCall {
@@ -605,8 +622,8 @@ impl OpenAiAdapter {
         ModelCall::new(&request.options.send_identity, windows, Arc::new(move |expiry, delivery, exposure| expired(label, head, expiry, delivery, exposure)))
     }
 
-    async fn open_http(&self, codec: &OpenAiCodec, request: &ModelRequest, wire: WireRequest) -> Result<Opened, ProviderError> {
-        let packed = self.compressed(&wire).await;
+    async fn open_http(&self, codec: &OpenAiCodec, request: &ModelRequest, mut wire: WireRequest) -> Result<Opened, ProviderError> {
+        let packed = self.compressed(&mut wire).await;
         let exchange = openai_http_response(codec.route() != Route::ApiKey, self.http_response_ms);
         let identity = &request.options.send_identity;
         // Every submission is an attempt of the driver (the plain re-send of a refused compressed body is another), whose
@@ -615,14 +632,20 @@ impl OpenAiAdapter {
         let driver = ModelDriver::new(self.http.clone());
         // The credential is held and the request is being handed to the transport: its tier is this attempt's.
         identity.note_dispatched_speed_tier(wire_speed(&wire.body));
-        let (mut response, mut attempt) = driver.send(&call, packed.clone().unwrap_or_else(|| wire.clone()), exchange).await?;
+        let (first, fallback) = match packed {
+            Some(packed) => (packed, Some(wire)),
+            None => (wire, None),
+        };
+        let (mut response, mut attempt) = driver.send(&call, first, exchange).await?;
         // `resendIfEncodingRejected`: a 400/415 of a compressed request is drained and the same request sent plain;
         // the latch is set only when that plain request is accepted (the encoding was the cause).
-        if packed.is_some() && matches!(response.status, 400 | 415) {
+        if let Some(plain) = fallback
+            && matches!(response.status, 400 | 415)
+        {
             let mut body = response.body;
             while let Some(Ok(_)) = body.next().await {}
             drop(body);
-            (response, attempt) = driver.send(&call, wire, exchange).await?;
+            (response, attempt) = driver.send(&call, plain, exchange).await?;
             if response.is_success() {
                 ZSTD_LATCHED.store(true, Ordering::Relaxed);
             }
@@ -637,15 +660,22 @@ impl OpenAiAdapter {
         Ok(Opened::Rejected(read_failure(response).await?))
     }
 
-    /// One exchange on a pooled socket. `wire` carries the request frame (and
-    /// the handshake headers for a new socket); the frame actually sent is
-    /// the delta against the socket's last response when it extends it.
-    async fn open_ws(&self, request: &ModelRequest, wire: WireRequest, credential: &Attempt, force_fresh: bool) -> Result<Opened, ProviderError> {
+    /// One exchange on a pooled socket. `handshake` carries the upgrade headers
+    /// for a new socket and `body` is the pre-built `response.create` payload map;
+    /// the frame actually sent is the delta against the socket's last response when it extends it.
+    async fn open_ws(
+        &self,
+        request: &ModelRequest,
+        handshake: WireRequest,
+        body: Arc<serde_json::Map<String, Value>>,
+        credential: &Attempt,
+        force_fresh: bool,
+    ) -> Result<Opened, ProviderError> {
         // Every operation on a socket is an attempt of the driver (a fallback, a refresh resume, a retry included): the head
         // wait counts from here, the acquire and the request frame within it, and the driver bounds each read after it.
         let attempt = self.model_call(request, true).begin();
-        let speed = wire_speed(&wire.body);
-        let sent = match attempt.bound(self.ws_submit(request, wire, credential, force_fresh)).await {
+        let speed = speed_tier(body.get("service_tier").and_then(Value::as_str));
+        let sent = match attempt.bound(self.ws_submit(request, handshake, body, credential, force_fresh)).await {
             // The request frame went out on the socket: only now does this attempt carry its tier.
             Ok(Ok(Submitted::Sent(sent))) => {
                 request.options.send_identity.note_dispatched_speed_tier(speed);
@@ -667,7 +697,7 @@ impl OpenAiAdapter {
         // A refusal on this socket is of the login its upgrade was authorized with, which a reused socket did not get
         // from this request.
         let authenticated = checkout.auth.clone();
-        let mut stream = ResponsesStream::socket(checkout, self.codec.responses_decoder(request), request.options.send_identity.clone(), attempt, body);
+        let mut stream = ResponsesStream::socket_shared(checkout, self.codec.responses_decoder(request), request.options.send_identity.clone(), attempt, body);
         stream.credential = authenticated;
         stream.updates = updates;
         // `_captureTurnStateFromEvent` returns at once when the activation gave the socket a token.
@@ -682,11 +712,14 @@ impl OpenAiAdapter {
     }
 
     /// The acquire and the request frame of one WebSocket operation (the driver bounds them together as the head).
-    async fn ws_submit(&self, request: &ModelRequest, wire: WireRequest, credential: &Attempt, force_fresh: bool) -> Result<Submitted, ProviderError> {
-        let mut body: serde_json::Map<String, Value> =
-            serde_json::from_slice(&wire.body).map_err(|_| ProviderError::new(ErrorKind::Unknown, DeliveryState::NotSent))?;
-        body.shift_remove("type");
-        body.shift_remove("client_metadata");
+    async fn ws_submit(
+        &self,
+        request: &ModelRequest,
+        handshake: WireRequest,
+        body: Arc<serde_json::Map<String, Value>>,
+        credential: &Attempt,
+        force_fresh: bool,
+    ) -> Result<Submitted, ProviderError> {
         let cache_key = body.get("prompt_cache_key").and_then(Value::as_str).unwrap_or_default().to_owned();
         let identity = credential.account_id.as_deref().unwrap_or(&credential.bearer);
         let compat = Compat::new(&format!("{:?}", self.codec.route()), identity, &cache_key);
@@ -696,7 +729,7 @@ impl OpenAiAdapter {
         };
         let mut checkout = self.pool.checkout(&key, &compat, shared, force_fresh).await;
         if checkout.socket.is_none() {
-            if let Some(refusal) = self.dial_into(&mut checkout, &wire).await? {
+            if let Some(refusal) = self.dial_into(&mut checkout, &handshake).await? {
                 return Ok(Submitted::Rejected(refusal));
             }
             checkout.auth = Some(credential.clone());
@@ -762,7 +795,7 @@ impl OpenAiAdapter {
         Ok(None)
     }
 
-    async fn send_frame(&self, request: &ModelRequest, checkout: Checkout, body: serde_json::Map<String, Value>) -> Result<Submitted, ProviderError> {
+    async fn send_frame(&self, request: &ModelRequest, checkout: Checkout, body: Arc<serde_json::Map<String, Value>>) -> Result<Submitted, ProviderError> {
         let framed = delta::compute(self.mode.delta(), &checkout.chain, &body);
         // `_withCodexWsClientMetadata`: the frame activates its turn under the session's pool key, with this socket as
         // the turn state's owner.
@@ -786,7 +819,7 @@ impl OpenAiAdapter {
 /// A WebSocket operation's request on the wire: the socket that took it and what the stream built over it needs.
 struct Sent {
     checkout: Checkout,
-    body: serde_json::Map<String, Value>,
+    body: Arc<serde_json::Map<String, Value>>,
     owner: u64,
     /// The turn's pool scope and turn id, where the response's turn state is to be captured.
     scope_turn: Option<(String, String)>,
@@ -802,7 +835,7 @@ enum Submitted {
 
 /// The request a pooled socket's response answers, for the next delta.
 struct Anchor {
-    body: serde_json::Map<String, Value>,
+    body: Arc<serde_json::Map<String, Value>>,
     response_id: Option<String>,
     items: Vec<Value>,
 }
@@ -959,21 +992,32 @@ impl OpenAiAdapter {
 
 /// The billing tier a Responses body (or `response.create` frame) asks for: `priority`, `ultrafast`, `fast` or `flex`;
 /// any other tier is standard (empty). Accounting keeps `flex` out of `sentSpeedTier`.
+fn speed_tier(tier: Option<&str>) -> &'static str {
+    match tier {
+        Some("priority") => "priority",
+        Some("ultrafast") => "ultrafast",
+        Some("fast") => "fast",
+        Some("flex") => "flex",
+        _ => "",
+    }
+}
+
 fn wire_speed(body: &[u8]) -> &'static str {
     #[derive(serde::Deserialize)]
     struct Sent {
         service_tier: Option<String>,
     }
-    match serde_json::from_slice::<Sent>(body) {
-        Ok(Sent { service_tier: Some(tier) }) => match tier.as_str() {
-            "priority" => "priority",
-            "ultrafast" => "ultrafast",
-            "fast" => "fast",
-            "flex" => "flex",
-            _ => "",
-        },
-        _ => "",
-    }
+    speed_tier(serde_json::from_slice::<Sent>(body).ok().and_then(|s| s.service_tier).as_deref())
+}
+
+fn map_tool_names(body: &serde_json::Map<String, Value>) -> Vec<Option<String>> {
+    let name = |tool: &Value| tool.get("name").or_else(|| tool.pointer("/function/name")).and_then(Value::as_str).filter(|n| !n.is_empty()).map(str::to_owned);
+    body.get("tools").and_then(Value::as_array).map_or_else(Vec::new, |tools| tools.iter().map(name).collect())
+}
+
+enum EncodedWire {
+    Http(WireRequest),
+    Ws(super::codec::WsEncoded),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1025,7 +1069,7 @@ impl AuthRetry {
 struct ResponsesSend {
     adapter: OpenAiAdapter,
     request: Arc<ModelRequest>,
-    wire: WireRequest,
+    wire: EncodedWire,
     stream: Option<ResponsesStream>,
     retry: mixdog_core_api::domain::retry::RetryState,
     first_failure: Option<ProviderError>,
@@ -1386,6 +1430,16 @@ impl ResponsesStream {
         identity: mixdog_core_api::domain::provider::SendIdentity,
         attempt: ModelAttempt,
         body: serde_json::Map<String, Value>,
+    ) -> Self {
+        Self::socket_shared(checkout, decoder, identity, attempt, Arc::new(body))
+    }
+
+    fn socket_shared(
+        checkout: Checkout,
+        decoder: ResponsesDecoder,
+        identity: mixdog_core_api::domain::provider::SendIdentity,
+        attempt: ModelAttempt,
+        body: Arc<serde_json::Map<String, Value>>,
     ) -> Self {
         let mut stream = Self::new(Source::Ws { checkout, pending: None }, decoder).with_bound(identity, attempt);
         stream.anchor = Some(Anchor { body, response_id: None, items: Vec::new() });
@@ -2037,6 +2091,36 @@ mod idle_tests {
         let ctx = identity.attempt_context();
         assert_eq!((ctx.id, ctx.phase), (current.id(), AttemptPhase::Head));
     }
+
+    #[test]
+    fn encode_ws_with_matches_serialized_round_trip_key_order_and_handshake() {
+        let context = Arc::new(SessionContext::new());
+        let identity =
+            super::super::config::CodexIdentity { installation_id: "i".into(), user_agent: "ua".into(), version: "1".into(), beta_features: "b".into() };
+        let config = super::super::config::OpenAiConfig::codex(false, identity, Arc::new(super::super::config::NoFacts), context);
+        let codec = OpenAiCodec::new(config, TransportKind::WebSocket);
+        let send_identity = SendIdentity::default();
+        let req = request(&send_identity);
+        let encoded = codec.encode_ws_with(&req, None);
+        let wire = codec.encode_with(&req, None).unwrap();
+        assert_eq!(encoded.handshake.transport, wire.transport);
+        assert_eq!(encoded.handshake.method, wire.method);
+        assert_eq!(encoded.handshake.url, wire.url);
+        let encoded_names: Vec<&str> = encoded.handshake.headers.iter().map(|(k, _)| k.as_str()).collect();
+        let wire_names: Vec<&str> = wire.headers.iter().map(|(k, _)| k.as_str()).collect();
+        assert_eq!(encoded_names, wire_names, "handshake header order must match");
+        assert!(encoded.handshake.body.is_empty());
+
+        let mut parsed: serde_json::Map<String, Value> = serde_json::from_slice(&wire.body).unwrap();
+        parsed.shift_remove("type");
+        parsed.shift_remove("client_metadata");
+        let direct_keys: Vec<&String> = encoded.body.keys().collect();
+        let parsed_keys: Vec<&String> = parsed.keys().collect();
+        assert_eq!(direct_keys, parsed_keys, "exact wire key ordering must match");
+        assert_eq!(*encoded.body, parsed);
+        assert_eq!(speed_tier(encoded.body.get("service_tier").and_then(Value::as_str)), wire_speed(&wire.body));
+        assert_eq!(map_tool_names(&encoded.body), crate::providers::rejections::wire_tool_names(&wire.body));
+    }
 }
 
 /// A failed attempt; `handshake` when the WebSocket upgrade itself was refused.
@@ -2068,13 +2152,15 @@ fn raise_requesting(identity: &mixdog_core_api::domain::provider::SendIdentity, 
 impl OpenAiAdapter {
     /// A resend over HTTP is a request of its own, which Node builds anew with a fresh `x-client-request-id`
     /// (`openai-oauth-http-sse.mjs`, once per `sendViaHttpSse`); the WebSocket's resend keeps its headers.
-    fn renew_request_id(&self, wire_kind: Wire, wire: &mut WireRequest) {
+    fn renew_request_id(&self, wire_kind: Wire, wire: &mut EncodedWire) {
         if wire_kind == Wire::Ws {
             return;
         }
-        for (name, value) in &mut wire.headers {
-            if name.eq_ignore_ascii_case("x-client-request-id") {
-                *value = self.context.request_id();
+        if let EncodedWire::Http(http_wire) = wire {
+            for (name, value) in &mut http_wire.headers {
+                if name.eq_ignore_ascii_case("x-client-request-id") {
+                    *value = self.context.request_id();
+                }
             }
         }
     }
@@ -2094,7 +2180,7 @@ impl OpenAiAdapter {
         &self,
         wire_kind: Wire,
         request: &ModelRequest,
-        wire: &WireRequest,
+        wire: &EncodedWire,
         rejected: &ErrorResponse,
         http_updates: &SentUpdates,
         auth: &AuthRetry,
@@ -2107,7 +2193,11 @@ impl OpenAiAdapter {
             http_updates.rejected(&err, param)
         };
         // `rejectedToolSchema`: a 400 that names one of the tools this body carried.
-        crate::providers::rejections::mark_tool_schema(&mut err, &rejected.body, &crate::providers::rejections::wire_tool_names(&wire.body));
+        let tools = match wire {
+            EncodedWire::Http(http_wire) => crate::providers::rejections::wire_tool_names(&http_wire.body),
+            EncodedWire::Ws(ws) => map_tool_names(&ws.body),
+        };
+        crate::providers::rejections::mark_tool_schema(&mut err, &rejected.body, &tools);
         // `_wsErrLabel` for the upgrade (`openai-ws-handshake.mjs:107`), `httpLabel` for the HTTP/SSE request.
         let label = match (wire_kind, self.codec.route()) {
             (Wire::Ws, Route::Codex) => "OpenAI OAuth WS handshake",
@@ -2129,7 +2219,7 @@ impl OpenAiAdapter {
         &self,
         wire_kind: Wire,
         request: &Arc<ModelRequest>,
-        wire: &mut WireRequest,
+        wire: &mut EncodedWire,
         force_fresh: bool,
         auth: &mut AuthRetry,
     ) -> Result<ResponsesStream, Failed> {
@@ -2140,23 +2230,29 @@ impl OpenAiAdapter {
             Some(key) => key.clone(),
             _ => self.credentials.current().await?,
         };
-        let mut http_updates = if wire_kind == Wire::Http && request.options.effort_projection.is_some() {
-            let body = serde_json::from_slice::<Value>(&wire.body).ok();
-            SentUpdates::of(body.as_ref().and_then(|b| b.get("input")))
-        } else {
-            SentUpdates::default()
+        let mut http_updates = match wire {
+            EncodedWire::Http(http_wire) if request.options.effort_projection.is_some() => {
+                let body = serde_json::from_slice::<Value>(&http_wire.body).ok();
+                SentUpdates::of(body.as_ref().and_then(|b| b.get("input")))
+            }
+            _ => SentUpdates::default(),
         };
         let mut resending = false;
         loop {
             raise_requesting(identity, wire_kind, resending);
-            let authorized = self.authorize(wire.clone(), &credential);
-            let opened = match wire_kind {
+            let opened = match wire {
                 // The acquire and the upgrade are the handshake; a failure past the socket is stamped where it happens.
-                Wire::Ws => self.open_ws(request, authorized, &credential, force_fresh || resending).await.map_err(|mut error| {
-                    error.ws_phase.get_or_insert(WsPhase::Handshake);
-                    error
-                })?,
-                Wire::Http => self.open_http(codec, request, authorized).await?,
+                EncodedWire::Ws(ws) => {
+                    let authorized = self.authorize(ws.handshake.clone(), &credential);
+                    self.open_ws(request, authorized, Arc::clone(&ws.body), &credential, force_fresh || resending).await.map_err(|mut error| {
+                        error.ws_phase.get_or_insert(WsPhase::Handshake);
+                        error
+                    })?
+                }
+                EncodedWire::Http(http_wire) => {
+                    let authorized = self.authorize(http_wire.clone(), &credential);
+                    self.open_http(codec, request, authorized).await?
+                }
             };
             let rejected = match opened {
                 Opened::Stream(mut stream) => {

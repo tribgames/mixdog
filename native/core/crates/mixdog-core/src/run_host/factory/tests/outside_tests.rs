@@ -1543,7 +1543,7 @@ async fn outside_turn_preloads_explicit_skills_records_applied_and_places_body()
     });
     let (id, handle) = started_thread(&world, header).await;
 
-    start_turn(&id, &handle, "please use $demo-skill here").await;
+    start_turn(&id, &handle, "please use $demo-skill here today").await;
     until(&world, &handle, "the agent's turn with preloaded skill", || !lock(&agent.turns).is_empty()).await;
 
     let sent = prompt_text(&lock(&agent.turns)[0].1);
@@ -1570,6 +1570,21 @@ async fn outside_turn_preloads_explicit_skills_records_applied_and_places_body()
         )
     });
     assert!(has_applied, "input row must record appliedSkills: {records:?}");
+    // Defect caught: the skill stamp was built from the prompt as typed and replaced the row the turn had already
+    // saved with its reminders, so the stored prompt differed from the one the agent was sent.
+    assert!(sent.contains("# Current Time"), "{sent}");
+    let stored = records
+        .iter()
+        .rev()
+        .find_map(|(_, record)| match record {
+            Record::Amend(amend) => match &amend.body {
+                Slot::Inline(body) if body.pointer("/meta/transcript/appliedSkills").is_some() => Some(body.to_string()),
+                _ => None,
+            },
+            _ => None,
+        })
+        .expect("the skill stamp");
+    assert!(stored.contains("# Current Time"), "the stored input row keeps the turn's reminders: {stored}");
 }
 
 /// Outside-agent turns run the Todo completion audit (`guards.completion_reminder`) when unfinished todos remain at

@@ -1,14 +1,19 @@
 //! The versioned image verdict store. Every image enters through [`ImageVault::import`]: the bytes are digested once, validated
 //! once behind the process-wide admission controller, the original and its PNG rendition are published as blobs through the
-//! blob store's `put_with` (no ownership ticket, and nothing here ever deletes a blob), and the verdict is linked last as an
+//! blob store's `put_with` (no ownership ticket; Phase 1 blob reclamation only deletes store-internal JSON slot blobs and
+//! never deletes images, FORMAT.md §4.3), and the verdict is linked last as an
 //! atomically written manifest under `<data>/image-vault/<original digest>.v<validator version>`. A manifest exists only after
 //! its blobs do; a crash between leaves blobs without a verdict, which the next import finishes. The send path reads manifests
 //! and blobs, never decodes.
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::Mutex;
 use std::sync::OnceLock;
+use std::sync::PoisonError;
+use std::time::SystemTime;
 
 use mixdog_image_egress::Choice;
 use mixdog_image_egress::ImageFacts;
@@ -39,6 +44,132 @@ use mixdog_store::blobs::hex;
 use mixdog_store::fsio::publish_file_with;
 
 const DIR: &str = "image-vault";
+const IMAGE_BYTE_CACHE_MAX_ENTRIES: usize = 64;
+const IMAGE_BYTE_CACHE_MAX_BYTES: usize = 64 * 1024 * 1024;
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+enum CachedVariant {
+    Original,
+    Rendition,
+}
+
+impl From<Choice> for CachedVariant {
+    fn from(choice: Choice) -> Self {
+        match choice {
+            Choice::Original => Self::Original,
+            Choice::Rendition => Self::Rendition,
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+struct ByteCacheKey {
+    /// Canonical 64-hex blob reference string (`blobs::hex(&digest)`), matching `Manifest.original` / `Rendition.digest`.
+    reference: String,
+    variant: CachedVariant,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct BlobStamp {
+    len: u64,
+    modified: SystemTime,
+    #[cfg(unix)]
+    ino: u64,
+    #[cfg(unix)]
+    dev: u64,
+    #[cfg(unix)]
+    ctime: i64,
+    #[cfg(unix)]
+    ctime_nsec: i64,
+    #[cfg(windows)]
+    created: u64,
+    #[cfg(windows)]
+    file_attributes: u32,
+}
+
+impl BlobStamp {
+    fn from_metadata(meta: &std::fs::Metadata) -> Option<Self> {
+        let modified = meta.modified().ok()?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt as _;
+            Some(Self { len: meta.len(), modified, ino: meta.ino(), dev: meta.dev(), ctime: meta.ctime(), ctime_nsec: meta.ctime_nsec() })
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt as _;
+            Some(Self { len: meta.len(), modified, created: meta.creation_time(), file_attributes: meta.file_attributes() })
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            Some(Self { len: meta.len(), modified })
+        }
+    }
+}
+
+struct CachedBlob {
+    stamp: BlobStamp,
+    bytes: Arc<[u8]>,
+    last_used: u64,
+}
+
+struct ByteCache {
+    entries: HashMap<ByteCacheKey, CachedBlob>,
+    total_bytes: usize,
+    max_entries: usize,
+    max_bytes: usize,
+    clock: u64,
+}
+
+impl ByteCache {
+    fn new(max_entries: usize, max_bytes: usize) -> Self {
+        Self { entries: HashMap::new(), total_bytes: 0, max_entries, max_bytes, clock: 0 }
+    }
+
+    fn get_if_matching(&mut self, key: &ByteCacheKey, stamp: Option<BlobStamp>) -> Option<Arc<[u8]>> {
+        let Some(stamp) = stamp else {
+            self.remove(key);
+            return None;
+        };
+        if self.entries.get(key).is_some_and(|entry| entry.stamp == stamp) {
+            self.clock = self.clock.wrapping_add(1);
+            let tick = self.clock;
+            let entry = self.entries.get_mut(key)?;
+            entry.last_used = tick;
+            return Some(Arc::clone(&entry.bytes));
+        }
+        self.remove(key);
+        None
+    }
+
+    fn insert(&mut self, key: ByteCacheKey, stamp: BlobStamp, bytes: Arc<[u8]>) {
+        let incoming = bytes.len();
+        self.remove(&key);
+        if self.max_entries == 0 || incoming > self.max_bytes {
+            return;
+        }
+        while !self.entries.is_empty() && (self.entries.len() >= self.max_entries || self.total_bytes.saturating_add(incoming) > self.max_bytes) {
+            let Some(oldest) = self.entries.iter().min_by_key(|(_, entry)| entry.last_used).map(|(k, _)| k.clone()) else {
+                break;
+            };
+            self.remove(&oldest);
+        }
+        self.clock = self.clock.wrapping_add(1);
+        self.total_bytes = self.total_bytes.saturating_add(incoming);
+        self.entries.insert(key, CachedBlob { stamp, bytes, last_used: self.clock });
+    }
+
+    fn remove(&mut self, key: &ByteCacheKey) {
+        if let Some(old) = self.entries.remove(key) {
+            self.total_bytes = self.total_bytes.saturating_sub(old.bytes.len());
+        }
+    }
+
+    fn remove_reference(&mut self, reference: &str) {
+        self.remove(&ByteCacheKey { reference: reference.to_owned(), variant: CachedVariant::Original });
+        self.remove(&ByteCacheKey { reference: reference.to_owned(), variant: CachedVariant::Rendition });
+    }
+}
 
 /// Why an import produced no verdict. A transient failure is never stored.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -73,10 +204,12 @@ pub enum ReadError {
     Corrupt,
 }
 
+#[derive(Clone)]
 pub struct ImageVault {
     blobs: BlobStore,
     dir: PathBuf,
     codec: Arc<dyn HeicCodecDyn>,
+    byte_cache: Arc<Mutex<ByteCache>>,
 }
 
 /// Stored with the verdict and shown as it is. The Store names are the ones Microsoft documents for opening HEIC on Windows.
@@ -130,13 +263,30 @@ impl ImageVault {
     }
 
     pub fn new(blobs: BlobStore, data_dir: &Path) -> Self {
-        Self { blobs, dir: data_dir.join(DIR), codec: Arc::new(SystemCodec) }
+        Self {
+            blobs,
+            dir: data_dir.join(DIR),
+            codec: Arc::new(SystemCodec),
+            byte_cache: Arc::new(Mutex::new(ByteCache::new(IMAGE_BYTE_CACHE_MAX_ENTRIES, IMAGE_BYTE_CACHE_MAX_BYTES))),
+        }
     }
 
     /// The vault with another HEIC codec (a test stands one in).
     pub fn with_codec(mut self, codec: Arc<dyn HeicCodecDyn>) -> Self {
         self.codec = codec;
         self
+    }
+
+    #[cfg(test)]
+    fn with_cache_limits(mut self, max_entries: usize, max_bytes: usize) -> Self {
+        self.byte_cache = Arc::new(Mutex::new(ByteCache::new(max_entries, max_bytes)));
+        self
+    }
+
+    #[cfg(test)]
+    fn cache_stats(&self) -> (usize, usize) {
+        let cache = self.byte_cache.lock().unwrap_or_else(PoisonError::into_inner);
+        (cache.entries.len(), cache.total_bytes)
     }
 
     fn manifest_path(&self, original: &str, version: u32) -> PathBuf {
@@ -217,7 +367,8 @@ impl ImageVault {
             Ok(validated) => self.store_blobs(lane, bytes, validated)?,
             // The original is kept beside its refusal: a later validator, codec or replacement decision starts from the bytes.
             Err(reject) if reject.is_permanent() => {
-                self.blobs.put_with(lane, bytes, Access::Inherit).map_err(|e| storage("original blob", e))?;
+                let published = self.blobs.put_with(lane, bytes, Access::Inherit).map_err(|e| storage("original blob", e))?;
+                self.byte_cache.lock().unwrap_or_else(PoisonError::into_inner).remove_reference(hex(&published));
                 Outcome::Refused { text: refusal_text(reject).to_owned() }
             }
             Err(Reject::Cancelled) => return Err(ImportError::Transient(AdmitError::Cancelled)),
@@ -274,19 +425,23 @@ impl ImageVault {
 
     /// Publish the original and the rendition; the manifest is written after both.
     fn store_blobs<L: IoLane>(&self, lane: &InLane<L>, bytes: &[u8], validated: Validated) -> Result<Outcome, ImportError> {
-        self.blobs.put_with(lane, bytes, Access::Inherit).map_err(|e| storage("original blob", e))?;
+        let original = self.blobs.put_with(lane, bytes, Access::Inherit).map_err(|e| storage("original blob", e))?;
+        self.byte_cache.lock().unwrap_or_else(PoisonError::into_inner).remove_reference(hex(&original));
         let rendition = match validated.rendition {
             Some((kind, png)) => {
                 let digest = self.blobs.put_with(lane, &png, Access::Inherit).map_err(|e| storage("rendition blob", e))?;
+                let rendition_ref = hex(&digest).to_owned();
+                self.byte_cache.lock().unwrap_or_else(PoisonError::into_inner).remove_reference(&rendition_ref);
                 let (width, height) = rendition_size(&png);
-                Some(Rendition { kind, digest: hex(&digest).to_owned(), width, height, encoded_len: png.len() as u64 })
+                Some(Rendition { kind, digest: rendition_ref, width, height, encoded_len: png.len() as u64 })
             }
             None => None,
         };
         Ok(Outcome::Accepted { kind: validated.kind, width: validated.width, height: validated.height, frames: validated.frames, rendition })
     }
 
-    /// The bytes of the original or rendition `choice` selects: a verified blob read, no decoding, no hashing of base64.
+    /// The bytes of the original or rendition `choice` selects: a verified blob read (cached in memory across repeated sends
+    /// after validating the on-disk `(len, mtime)` metadata), no decoding, no hashing of base64.
     pub fn bytes_for<L: IoLane>(&self, lane: &InLane<L>, manifest: &Manifest, choice: Choice) -> Result<Arc<[u8]>, ReadError> {
         let reference = match (&manifest.outcome, choice) {
             (Outcome::Accepted { .. }, Choice::Original) => manifest.original.as_str(),
@@ -294,11 +449,40 @@ impl ImageVault {
             _ => return Err(ReadError::Missing),
         };
         let digest = digest_of_reference(reference).ok_or(ReadError::Corrupt)?;
-        match self.blobs.read(lane, &digest) {
-            Ok(bytes) => Ok(Arc::from(bytes)),
-            Err(mixdog_store::blobs::BlobError::Missing { .. }) => Err(ReadError::Missing),
-            Err(_) => Err(ReadError::Corrupt),
+        let key = ByteCacheKey { reference: hex(&digest).to_owned(), variant: CachedVariant::from(choice) };
+        let blob_path = self.blobs.path(&digest);
+        let stamp = match mixdog_statefile::metadata(lane, &blob_path) {
+            Ok(meta) => BlobStamp::from_metadata(&meta),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                self.byte_cache.lock().unwrap_or_else(PoisonError::into_inner).remove(&key);
+                return Err(ReadError::Missing);
+            }
+            Err(_) => {
+                self.byte_cache.lock().unwrap_or_else(PoisonError::into_inner).remove(&key);
+                return Err(ReadError::Corrupt);
+            }
+        };
+        if let Some(cached) = self.byte_cache.lock().unwrap_or_else(PoisonError::into_inner).get_if_matching(&key, stamp) {
+            return Ok(cached);
         }
+        let bytes: Arc<[u8]> = match self.blobs.read(lane, &digest) {
+            Ok(bytes) => Arc::from(bytes),
+            Err(mixdog_store::blobs::BlobError::Missing { .. }) => {
+                self.byte_cache.lock().unwrap_or_else(PoisonError::into_inner).remove(&key);
+                return Err(ReadError::Missing);
+            }
+            Err(_) => {
+                self.byte_cache.lock().unwrap_or_else(PoisonError::into_inner).remove(&key);
+                return Err(ReadError::Corrupt);
+            }
+        };
+        if let Some(after) = mixdog_statefile::metadata(lane, &blob_path).ok().and_then(|meta| BlobStamp::from_metadata(&meta))
+            && stamp == Some(after)
+            && bytes.len() as u64 == after.len
+        {
+            self.byte_cache.lock().unwrap_or_else(PoisonError::into_inner).insert(key, after, Arc::clone(&bytes));
+        }
+        Ok(bytes)
     }
 
     /// The facts of an intact accepted manifest.
@@ -503,5 +687,103 @@ mod tests {
             // Remove the recorded verdict so the next codec is consulted.
             std::fs::remove_file(world.vault().manifest_path(&manifest.original, VALIDATOR_VERSION)).unwrap();
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[allow(clippy::disallowed_methods, reason = "test fixture mutates and deletes manifest and blobs on disk")]
+    async fn cached_bytes_reuse_the_same_arc_and_still_detect_missing_or_corrupted_blobs() {
+        let world = World::new();
+        let vault = world.vault();
+        let tiff = picture(Format::Tiff, 24, 20);
+        let manifest = on_lane(world.tokens.durability_io, &CancellationToken::new(), {
+            let (vault, tiff) = (vault.clone(), tiff.clone());
+            move |lane| vault.import(lane, &tiff, "scan.tif", &Cancel::default())
+        })
+        .await
+        .unwrap()
+        .unwrap();
+
+        let read = |vault: ImageVault, manifest: Manifest, choice: Choice| {
+            let durability = world.tokens.durability_io;
+            async move { on_lane(durability, &CancellationToken::new(), move |lane| vault.bytes_for(lane, &manifest, choice)).await.unwrap() }
+        };
+
+        // Repeated reads on a shared vault reuse the cached Arc<[u8]> for both Original and Rendition.
+        let orig_1 = read(vault.clone(), manifest.clone(), Choice::Original).await.unwrap();
+        let orig_2 = read(vault.clone(), manifest.clone(), Choice::Original).await.unwrap();
+        assert!(Arc::ptr_eq(&orig_1, &orig_2), "repeat read must reuse cached Arc<[u8]>");
+
+        let rend_1 = read(vault.clone(), manifest.clone(), Choice::Rendition).await.unwrap();
+        let rend_2 = read(vault.clone(), manifest.clone(), Choice::Rendition).await.unwrap();
+        assert!(Arc::ptr_eq(&rend_1, &rend_2), "repeat rendition read must reuse cached Arc<[u8]>");
+        assert_eq!(vault.cache_stats().0, 2);
+
+        // Re-publishing via `store_blobs` (after removing the manifest) immediately invalidates cached entries.
+        std::fs::remove_file(vault.manifest_path(&manifest.original, VALIDATOR_VERSION)).unwrap();
+        let _republished = on_lane(world.tokens.durability_io, &CancellationToken::new(), {
+            let (vault, tiff) = (vault.clone(), tiff.clone());
+            move |lane| vault.import(lane, &tiff, "scan.tif", &Cancel::default())
+        })
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(vault.cache_stats(), (0, 0), "store_blobs must invalidate cached entries using the same key format");
+        let orig_reloaded = read(vault.clone(), manifest.clone(), Choice::Original).await.unwrap();
+        let rend_reloaded = read(vault.clone(), manifest.clone(), Choice::Rendition).await.unwrap();
+        assert!(!Arc::ptr_eq(&orig_1, &orig_reloaded));
+        assert!(!Arc::ptr_eq(&rend_1, &rend_reloaded));
+        assert_eq!(vault.cache_stats().0, 2);
+
+        // Truncating/corrupting the cached blob on disk is detected as Corrupt and evicts the cache entry.
+        let orig_blob = BlobStore::new(world.dir.path()).path(&digest_of_reference(&manifest.original).unwrap());
+        std::fs::write(&orig_blob, b"corrupted").unwrap();
+        assert_eq!(read(vault.clone(), manifest.clone(), Choice::Original).await.unwrap_err(), ReadError::Corrupt);
+        assert_eq!(vault.cache_stats().0, 1);
+
+        // Deleting a cached rendition blob on disk is detected as Missing and evicts the cache entry.
+        let Outcome::Accepted { rendition: Some(r), .. } = &manifest.outcome else { panic!("rendition expected") };
+        let rend_blob = BlobStore::new(world.dir.path()).path(&digest_of_reference(&r.digest).unwrap());
+        std::fs::remove_file(&rend_blob).unwrap();
+        assert_eq!(read(vault.clone(), manifest.clone(), Choice::Rendition).await.unwrap_err(), ReadError::Missing);
+        assert_eq!(vault.cache_stats(), (0, 0));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn byte_cache_enforces_lru_entry_and_byte_budgets() {
+        let world = World::new();
+        let png_a = picture(Format::Png, 16, 16);
+        let png_b = picture(Format::Png, 20, 16);
+        let png_c = picture(Format::Png, 24, 16);
+        let a = world.import(png_a.clone(), "a.png").await.unwrap();
+        let b = world.import(png_b.clone(), "b.png").await.unwrap();
+        let c = world.import(png_c.clone(), "c.png").await.unwrap();
+
+        let read = |vault: ImageVault, manifest: Manifest| {
+            let durability = world.tokens.durability_io;
+            async move { on_lane(durability, &CancellationToken::new(), move |lane| vault.bytes_for(lane, &manifest, Choice::Original)).await.unwrap() }
+        };
+
+        // Entry cap = 2: insert A, insert B, touch A (so B is LRU), insert C -> B is evicted, A and C remain.
+        let entry_capped = world.vault().with_cache_limits(2, 64 * 1024 * 1024);
+        let a1 = read(entry_capped.clone(), a.clone()).await.unwrap();
+        let b1 = read(entry_capped.clone(), b.clone()).await.unwrap();
+        let a2 = read(entry_capped.clone(), a.clone()).await.unwrap();
+        assert!(Arc::ptr_eq(&a1, &a2));
+        let _c1 = read(entry_capped.clone(), c.clone()).await.unwrap();
+        assert_eq!(entry_capped.cache_stats().0, 2);
+        let a3 = read(entry_capped.clone(), a.clone()).await.unwrap();
+        assert!(Arc::ptr_eq(&a1, &a3), "recently used A must remain cached");
+        let b2 = read(entry_capped.clone(), b.clone()).await.unwrap();
+        assert!(!Arc::ptr_eq(&b1, &b2), "least-recently used B must have been evicted");
+
+        // Byte budget fits only one image at a time: inserting a second evicts the first.
+        let budget = png_a.len().max(png_b.len());
+        let byte_capped = world.vault().with_cache_limits(64, budget);
+        let ba1 = read(byte_capped.clone(), a.clone()).await.unwrap();
+        assert_eq!(byte_capped.cache_stats(), (1, png_a.len()));
+        let _bb1 = read(byte_capped.clone(), b.clone()).await.unwrap();
+        assert_eq!(byte_capped.cache_stats(), (1, png_b.len()));
+        let ba2 = read(byte_capped.clone(), a.clone()).await.unwrap();
+        assert!(!Arc::ptr_eq(&ba1, &ba2), "byte budget eviction must drop the prior entry");
     }
 }

@@ -619,6 +619,21 @@ fn a_pass_records_its_stages_and_an_adopted_one_restarts_the_metrics_and_voids_t
     // Until the next send, the gauge shows what the pass measured.
     let shown = context_status(&status(&session, &after, true, &[], &meter, &signer));
     assert_eq!((shown["usedTokens"].as_u64(), shown["usedSource"].as_str()), (Some(1_234), Some("post_compact")));
+
+    // A no-change Done pass ignores `after` so callers need not clone the unchanged transcript.
+    let no_change_empty = pass_change(
+        &session,
+        &pass(&after, PassStage::Done { changed: false, handoff_source: "rules", after_tokens: 1_234, duration_ms: 12, after: Vec::new() }),
+        &books,
+        3_500.0,
+    );
+    let no_change_full = pass_change(
+        &session,
+        &pass(&after, PassStage::Done { changed: false, handoff_source: "rules", after_tokens: 1_234, duration_ms: 12, after: after.clone() }),
+        &books,
+        3_500.0,
+    );
+    assert_eq!(no_change_empty, no_change_full);
 }
 
 /// The context shown after a compaction is in the tokens of the figure shown before it: a provider's count of the

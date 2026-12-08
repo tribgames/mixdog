@@ -648,3 +648,78 @@ async fn the_model_proxys_broker_send_goes_through_the_same_guard() {
     let _ = broker.send(provider.as_ref(), send(with_image(&picture(Format::Tiff), "image/tiff")), &mut Quiet, &CancellationToken::new()).await;
     assert_eq!(sent_images(&recording.seen.lock().unwrap()[0])[0].0, "image/png");
 }
+
+struct ConcurrentSupply {
+    inner: Supply,
+    first_ref: String,
+    second_done: Arc<tokio::sync::Notify>,
+    inline_in_flight: std::sync::atomic::AtomicUsize,
+    max_inline_in_flight: std::sync::atomic::AtomicUsize,
+}
+
+#[async_trait]
+impl ImageSupply for ConcurrentSupply {
+    async fn inline(&self, base64: &str) -> Result<Manifest, SupplyError> {
+        let now = self.inline_in_flight.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+        self.max_inline_in_flight.fetch_max(now, std::sync::atomic::Ordering::SeqCst);
+        tokio::task::yield_now().await;
+        let res = self.inner.inline(base64).await;
+        self.inline_in_flight.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        res
+    }
+
+    async fn stored(&self, reference: &str) -> Result<Manifest, SupplyError> {
+        if reference == self.first_ref {
+            // Only unblocks once the second stored image enters concurrently.
+            self.second_done.notified().await;
+        } else {
+            self.second_done.notify_one();
+        }
+        self.inner.stored(reference).await
+    }
+
+    async fn bytes(&self, manifest: &Manifest, choice: Choice) -> Result<Arc<[u8]>, SupplyError> {
+        self.inner.bytes(manifest, choice).await
+    }
+}
+
+#[tokio::test]
+async fn multiple_images_prepare_concurrently_and_preserve_input_order() {
+    let png = picture(Format::Png);
+    let jpeg = picture(Format::Jpeg);
+    let recording = Arc::new(Recording {
+        base: crate::registry::multiwire::tests::refusing("base", 400, "x"),
+        codec: Codec,
+        seen: Mutex::new(Vec::new()),
+        route: Mutex::new((WireBranch::AnthropicMessages, Vision::Yes)),
+    });
+    let inner = Supply::default();
+    let m1 = inner.put(&png, "a.png");
+    let m2 = inner.put(&jpeg, "b.jpg");
+    let supply = Arc::new(ConcurrentSupply {
+        inner,
+        first_ref: m1.original.clone(),
+        second_done: Arc::new(tokio::sync::Notify::new()),
+        inline_in_flight: std::sync::atomic::AtomicUsize::new(0),
+        max_inline_in_flight: std::sync::atomic::AtomicUsize::new(0),
+    });
+    mixdog_core_api::domain::image_supply::install(supply.clone());
+    let registry = ProviderRegistry::new(Arc::new(Builds(recording.clone())));
+    registry.init_providers(json!({"openai": {"enabled": true}}).as_object().unwrap()).await.unwrap();
+    let provider = registry.get("openai").await.expect("registered");
+
+    let stored_part =
+        |id: String, mime: &str| ContentPart::File { source: BinarySource::AttachmentRef(id), mime_type: mime.into(), filename: None, text: None };
+    let request = Arc::new(user_with(vec![stored_part(m1.original, "image/png"), stored_part(m2.original, "image/jpeg")]));
+    let result = mixdog_rt::time::timeout(std::time::Duration::from_secs(5), provider.attempt(request))
+        .await
+        .expect("concurrent stored preparation must not deadlock waiting for the second image");
+    assert!(result.is_err());
+    assert_eq!(sent_images(&recording.seen.lock().unwrap()[0]), vec![("image/png".to_owned(), png.clone()), ("image/jpeg".to_owned(), jpeg.clone())]);
+
+    // Inline base64 preparations stay serialized so at most one large base64 copy is held before vault admission.
+    let inline_req = Arc::new(user_with(vec![inline(&png, "image/png"), inline(&jpeg, "image/jpeg")]));
+    let _ = provider.attempt(inline_req).await;
+    assert_eq!(supply.max_inline_in_flight.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert_eq!(sent_images(&recording.seen.lock().unwrap()[1]), vec![("image/png".to_owned(), png), ("image/jpeg".to_owned(), jpeg)]);
+}

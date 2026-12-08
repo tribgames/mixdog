@@ -772,13 +772,13 @@ fn success_item(requested_url: &str, page: &Page, args: &FetchArgs) -> FetchItem
     }
 }
 
-fn fetch_schema() -> JsonValue {
+fn fetch_schema(url_description: &str) -> JsonValue {
     json!({
         "type": "object",
         "properties": {
             "url": {
                 "anyOf": [{ "type": "string" }, { "type": "array", "items": { "type": "string" } }],
-                "description": "URL or <=10 URLs; loopback and public in separate calls.",
+                "description": url_description,
             },
             "startIndex": { "type": "integer", "minimum": 0, "description": "Character offset." },
             "maxLength": { "type": "integer", "minimum": 0, "description": "Default 20000; 0 unlimited." },
@@ -876,7 +876,7 @@ web_tool!(
             "contextSize": {
                 "type": "string",
                 "enum": ["low", "medium", "high"],
-                "description": "OpenAI/ACP; default low.",
+                "description": "Search context size (OpenAI/ACP lanes only); default low.",
             },
         },
         "required": ["query"],
@@ -892,8 +892,10 @@ web_tool!(
     "web_fetch",
     "Mixdog Web Fetch",
     Some("Page or docs body from a known URL; not discovery (web_search)."),
-    "Fetch known URLs (binaries saved to session; >10 MB cut); search: web_search. Private or sign-in-only URLs fail; use an authenticated tool (github, a connected MCP server) for those.",
-    fetch_schema(),
+    "Fetch known URLs (binaries saved to session; >10 MB cut); search: web_search. Non-loopback private or sign-in-only URLs fail; use an authenticated tool (github, a connected MCP server) for those.",
+    fetch_schema(
+        "Public or loopback URL(s): <=10 public (extras dropped), <=8 all-loopback or all-image (rejected if over); separate loopback and public calls; other private addresses fail."
+    ),
     true,
     false,
     |service, ctx, args| service.web_fetch(fetch_args(&args)?, ctx).await
@@ -905,7 +907,7 @@ web_tool!(
     "Mixdog Loopback Fetch",
     None,
     "Runtime-only loopback HTTP(S) fetch target.",
-    fetch_schema(),
+    fetch_schema("Loopback URL or up to 8 (rejected if over)."),
     false,
     true,
     |service, ctx, args| service.local_fetch(fetch_args(&args)?, &ctx.cancel).await
@@ -917,7 +919,7 @@ web_tool!(
     "Mixdog Image Fetch",
     None,
     "Runtime-only bounded public image fetch target.",
-    fetch_schema(),
+    fetch_schema("Public image URL or up to 8 (rejected if over)."),
     true,
     true,
     |service, ctx, args| service.image_fetch(fetch_args(&args)?, &ctx.cancel).await

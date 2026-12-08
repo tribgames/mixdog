@@ -247,6 +247,7 @@ const VALUES: &[(&str, &str, Verdict)] = &[
         ),
     ),
     ("catalog/overlay.rs", "EMPTY", NotState("the empty overlay document a cold layer reads")),
+    ("catalog/rosters.rs", "CACHE", NotState("stat-validated parsed roster rows keyed by file path and file metadata; a hit equals a disk re-read")),
     ("catalog/lookup/registry.rs", "PRICING_OVERRIDES", NotState("a constant price table")),
     ("catalog/lookup/registry.rs", "CURSOR_PRICING", NotState("a constant price table")),
     ("providers/compat/ajv_meta.rs", "BUNDLE", NotState("the bundled meta-schema, parsed once")),

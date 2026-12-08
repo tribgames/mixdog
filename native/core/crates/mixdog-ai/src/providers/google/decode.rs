@@ -257,6 +257,7 @@ struct HopMark {
 pub struct GeminiDecoder {
     dialect: DecodeDialect,
     buf: Vec<u8>,
+    buf_scan: usize,
     parts: Vec<Value>,
     saw_chunk: bool,
     finish: Option<String>,
@@ -337,6 +338,7 @@ impl GeminiDecoder {
         Self {
             dialect,
             buf: Vec::new(),
+            buf_scan: 0,
             parts: Vec::new(),
             saw_chunk: false,
             finish: None,
@@ -836,6 +838,7 @@ impl GeminiDecoder {
             return Err(err);
         }
         let rest = std::mem::take(&mut self.buf);
+        self.buf_scan = 0;
         let mut out = Vec::new();
         if let Err(mut err) = self.line(&rest, &mut out) {
             self.stamp_failure(&mut err);
@@ -969,22 +972,37 @@ impl WireDecoder for GeminiDecoder {
         if let Some(err) = self.failed.take() {
             return Err(err);
         }
-        self.buf.extend_from_slice(unit);
+        let mut buf = std::mem::take(&mut self.buf);
+        let mut scan = self.buf_scan.min(buf.len());
+        buf.extend_from_slice(unit);
+        let mut consumed = 0;
         let mut out = Vec::new();
-        while let Some(end) = self.buf.iter().position(|b| *b == b'\n') {
-            let line: Vec<u8> = self.buf.drain(..=end).collect();
-            if let Err(mut err) = self.line(&line[..line.len() - 1], &mut out) {
+        let mut result = Ok(());
+        while let Some(rel) = buf[scan..].iter().position(|b| *b == b'\n') {
+            let end = scan + rel;
+            let line = &buf[consumed..end];
+            consumed = end + 1;
+            scan = consumed;
+            if let Err(mut err) = self.line(line, &mut out) {
                 // Node relays every chunk before the failing one of the same read (`relayChunk` per payload): those
                 // events go out first, and the failure ends the stream on the next call.
                 self.stamp_failure(&mut err);
                 if out.is_empty() {
-                    return Err(err);
+                    result = Err(err);
+                } else {
+                    self.failed = Some(err);
                 }
-                self.failed = Some(err);
                 break;
             }
         }
-        Ok(out)
+        if consumed >= buf.len() {
+            buf.clear();
+        } else if consumed > 0 {
+            buf.drain(..consumed);
+        }
+        self.buf_scan = if result.is_ok() && self.failed.is_none() { buf.len() } else { 0 };
+        self.buf = buf;
+        result.map(|()| out)
     }
 
     fn finish(&mut self) -> Result<Vec<StreamEvent>, ProviderError> {
@@ -992,6 +1010,7 @@ impl WireDecoder for GeminiDecoder {
             return Err(err);
         }
         let rest = std::mem::take(&mut self.buf);
+        self.buf_scan = 0;
         let mut out = Vec::new();
         let end = self.line(&rest, &mut out).and_then(|()| self.conclude()).map_err(|mut err| {
             self.stamp_failure(&mut err);
@@ -1228,5 +1247,36 @@ mod tests {
         assert_eq!((usage.input_tokens, usage.output_tokens), (230, 4));
         let raw = usage.raw.unwrap();
         assert_eq!((raw["initialPromptTokenCount"].clone(), raw["initialCachedContentTokenCount"].clone()), (json!(100), json!(40)));
+    }
+
+    #[test]
+    fn sse_framing_handles_multiline_chunk_fragmented_large_line_utf8_crlf_eof_and_malformed_tail() {
+        let large_text = format!("{}😀한", "b".repeat(8192));
+        let mut d = decoder(false);
+        let multi = concat!(
+            ": keepalive\r\n",
+            "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"one \"}]}}]}\r\n\r\n",
+            "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"two \"}]}}]}\n\n",
+        );
+        let mut events = d.feed(multi.as_bytes()).unwrap();
+        let large_line = format!("data: {{\"candidates\":[{{\"content\":{{\"parts\":[{{\"text\":{}}}]}}}}]}}\r\n", serde_json::to_string(&large_text).unwrap());
+        for slice in large_line.as_bytes().chunks(3) {
+            events.extend(d.feed(slice).unwrap());
+        }
+        // Final line without trailing newline tests EOF flush.
+        let tail = "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"!\"}]},\"finishReason\":\"STOP\"}]}\r";
+        events.extend(d.feed(tail.as_bytes()).unwrap());
+        events.extend(d.finish().unwrap());
+        assert!(events.contains(&StreamEvent::ProviderKeepalive));
+        let text: String = events.iter().filter_map(|e| if let StreamEvent::TextDelta(t) = e { Some(t.as_str()) } else { None }).collect();
+        assert_eq!(text, format!("one two {large_text}!"));
+
+        // Valid event before a later malformed line in the same chunk delivers valid events first, then fails.
+        let mut d2 = decoder(false);
+        let wire = "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"before\"}]}}]}\n\ndata: {bad\n\n";
+        let first = d2.feed(wire.as_bytes()).unwrap();
+        assert!(first.iter().any(|e| matches!(e, StreamEvent::TextDelta(t) if t == "before")), "{first:?}");
+        let err = d2.feed(&[]).unwrap_err();
+        assert_eq!(err.code.as_deref(), Some("malformed_stream"));
     }
 }

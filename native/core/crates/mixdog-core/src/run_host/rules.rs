@@ -28,10 +28,10 @@ static LEAD_PROGRESS_PASSAGE: LazyLock<JsRegex> =
     LazyLock::new(|| JsRegex::new_static(r" (Before\s+your\s+first\s+tool\s+call,[\s\S]*?narration\s+or\s+plan\s+repeats\.)", ""));
 static LEAD_PROGRESS_MISSING_WARNED: AtomicBool = AtomicBool::new(false);
 static LEAD_REPORT_PASSAGE: LazyLock<JsRegex> =
-    LazyLock::new(|| JsRegex::new_static(r" (On\s+an\s+agent\s+report[\s\S]*?never\s+report\s+it\s+as\s+done\.)", ""));
+    LazyLock::new(|| JsRegex::new_static(r" (When\s+a\s+review\s+is\s+due,[\s\S]*?never\s+report\s+it\s+as\s+done\.)", ""));
 
-const AGENT_MODE_PROGRESS: &str = "- Just answer conversation. Quick tool use (checking memory, a lookup,\n  leaving a reaction) needs no announcement. When starting longer work\n  (research, delegation, multi-step tasks), say in one line what you are\n  doing, stay quiet between tool calls, and share the result when it\n  finishes.";
-const AGENT_MODE_REPORT: &str = "- Relay agent reports faithfully. Code: one fresh Reviewer per non-trivial\n  feature after its last worker, any author (Lead if none); docs/copy/style:\n  read the diff. Recheck only concrete fixes, never rerun passing checks\n  without new evidence; at request end check feature seams.";
+const AGENT_MODE_PROGRESS: &str = "- Answer chat directly. Quick tool use (checking memory, a lookup,\n  leaving a reaction) needs no announcement. When starting longer work\n  (research, delegation, multi-step tasks), say in one line what you are\n  doing, stay quiet between tool calls, and share the result when it\n  finishes.";
+const AGENT_MODE_REPORT: &str = "- Relay agent reports faithfully. When a review is due, use a fresh agent\n  that did not write or analyze the scope; recheck only concrete fixes,\n  never rerun passing checks without new evidence, and check feature seams\n  before reporting done.";
 
 /// `readOptional`: the trimmed file, `""` when it cannot be read.
 pub(super) fn read_optional(files: &dyn PromptFiles, path: &Path) -> String {
@@ -336,9 +336,17 @@ pub fn build_lead_role_content(files: &dyn PromptFiles, plugin_root: &Path, incl
 }
 
 /// `buildAgentModeContent`'s `part`; an unknown name reads as `conduct`.
-pub fn build_agent_mode_content(files: &dyn PromptFiles, plugin_root: &Path, part: &str) -> String {
+pub fn build_agent_mode_content(
+    files: &dyn PromptFiles,
+    plugin_root: &Path,
+    part: &str,
+    omit_tools: &[String],
+    allow_tools: Option<&[String]>,
+    owner_is_agent: bool,
+) -> String {
     let heading = if part == "mixy" { "# Your Role\n\n" } else { "" };
-    let body = read_optional(files, &agent_mode_file(plugin_root, part));
+    let raw = read_optional(files, &agent_mode_file(plugin_root, part));
+    let body = omit_tool_routes(&raw, omit_tools, allow_tools, owner_is_agent);
     if body.is_empty() { String::new() } else { format!("{heading}{body}") }
 }
 

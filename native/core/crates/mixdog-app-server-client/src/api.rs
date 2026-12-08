@@ -204,6 +204,9 @@ pub struct ThreadFold {
 pub trait ThreadReducer: Send + Sync {
     fn initial(&self, snapshot: &Json) -> Json;
     fn apply(&self, state: &Json, notification: &RpcNotification) -> Json;
+    fn apply_in_place(&self, state: &mut Json, notification: &RpcNotification) {
+        *state = self.apply(state, notification);
+    }
 }
 
 /// One entry of the section store (desktop-services.md §2.1, §2.3). A stubbed section keeps `value = null`.

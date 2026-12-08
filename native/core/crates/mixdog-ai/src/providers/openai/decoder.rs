@@ -138,6 +138,7 @@ pub struct ResponsesDecoder {
     context: Arc<dyn WireContext>,
     replay_owner: ProviderId,
     line_buf: Vec<u8>,
+    line_scan: usize,
     data: Vec<String>,
     terminal: bool,
     /// A failure that followed events decoded from the same unit: those are delivered first, and the next `feed` (an
@@ -474,6 +475,7 @@ impl ResponsesDecoder {
             context,
             replay_owner,
             line_buf: Vec::new(),
+            line_scan: 0,
             data: Vec::new(),
             terminal: false,
             pending_error: None,
@@ -634,24 +636,43 @@ impl ResponsesDecoder {
     // framing
 
     fn feed_sse(&mut self, unit: &[u8], out: &mut Vec<StreamEvent>) -> Result<(), ProviderError> {
-        self.line_buf.extend_from_slice(unit);
+        let mut buf = std::mem::take(&mut self.line_buf);
+        let mut scan = self.line_scan.min(buf.len());
+        buf.extend_from_slice(unit);
+        let mut consumed = 0;
+        let mut result = Ok(());
         while !self.terminal
-            && let Some(pos) = self.line_buf.iter().position(|b| *b == b'\n')
+            && let Some(rel) = buf[scan..].iter().position(|b| *b == b'\n')
         {
-            let mut line: Vec<u8> = self.line_buf.drain(..=pos).collect();
-            line.pop();
-            if line.last() == Some(&b'\r') {
-                line.pop();
+            let pos = scan + rel;
+            let mut end = pos;
+            if end > consumed && buf[end - 1] == b'\r' {
+                end -= 1;
             }
-            self.sse_line(&line, out)?;
+            let line = &buf[consumed..end];
+            consumed = pos + 1;
+            scan = consumed;
+            if let Err(err) = self.sse_line(line, out) {
+                result = Err(err);
+                break;
+            }
         }
         if self.terminal {
             // The turn is over: frames buffered behind the terminal one are
             // ignored, as Node's loop does, so the turn finishes exactly once.
-            self.line_buf.clear();
+            buf.clear();
             self.data.clear();
+            self.line_scan = 0;
+        } else {
+            if consumed >= buf.len() {
+                buf.clear();
+            } else if consumed > 0 {
+                buf.drain(..consumed);
+            }
+            self.line_scan = if result.is_ok() { buf.len() } else { 0 };
         }
-        Ok(())
+        self.line_buf = buf;
+        result
     }
 
     fn sse_line(&mut self, line: &[u8], out: &mut Vec<StreamEvent>) -> Result<(), ProviderError> {
@@ -1429,6 +1450,7 @@ impl WireDecoder for ResponsesDecoder {
             let flushed = (|| {
                 if !self.line_buf.is_empty() {
                     let line = std::mem::take(&mut self.line_buf);
+                    self.line_scan = 0;
                     let line = line.strip_suffix(b"\r").unwrap_or(&line);
                     self.sse_line(line, &mut out)?;
                 }
@@ -1679,5 +1701,59 @@ mod split_read_tests {
         let tool_done2 = events2.iter().position(|e| matches!(e, StreamEvent::ToolCallDone(c) if c.name == "computer")).expect("ToolCallDone");
         assert_eq!(served2.len(), 1, "ServedModel must be emitted once: {events2:?}");
         assert!(served2[0] < tool_done2, "ServedModel must precede bundled ToolCallDone: {events2:?}");
+    }
+
+    #[test]
+    fn sse_framing_handles_multiline_chunk_fragmented_large_line_utf8_crlf_eof_and_malformed_tail() {
+        let large_text = format!("{}😀한", "a".repeat(8192));
+        let delta_frame = format!(
+            "data: {}\r\n\r\n",
+            serde_json::to_string(&json!({
+                "type": "response.output_text.delta",
+                "output_index": 0,
+                "item_id": "msg_1",
+                "delta": large_text
+            }))
+            .unwrap()
+        );
+        let created =
+            format!("data: {}\r\n\r\n", serde_json::to_string(&json!({ "type": "response.created", "response": { "id": "resp_1", "model": "m" } })).unwrap());
+        let added = format!(
+            ": keepalive\r\ndata: {}\r\n\r\n",
+            serde_json::to_string(&json!({
+                "type": "response.output_item.added",
+                "output_index": 0,
+                "item": { "type": "message", "id": "msg_1", "role": "assistant", "content": [] }
+            }))
+            .unwrap()
+        );
+        // Trailing frame without final newline tests EOF flush.
+        let completed_no_nl = format!(
+            "data: {}\r",
+            serde_json::to_string(&json!({ "type": "response.completed", "response": { "id": "resp_1", "status": "completed", "output": [] } })).unwrap()
+        );
+
+        let prefix = format!("{created}{added}");
+        let mut decoder = ResponsesDecoder::new(Framing::Sse, Arc::new(SessionContext::default()), ProviderId::from("openai"));
+        let mut events = decoder.feed(prefix.as_bytes()).unwrap();
+        // Feed the large delta in small slices that split multi-byte UTF-8 and CRLF.
+        for slice in delta_frame.as_bytes().chunks(3) {
+            events.extend(decoder.feed(slice).unwrap());
+        }
+        events.extend(decoder.feed(completed_no_nl.as_bytes()).unwrap());
+        events.extend(decoder.finish().unwrap());
+        assert!(events.contains(&StreamEvent::ProviderKeepalive));
+        let text: String = events.iter().filter_map(|e| if let StreamEvent::TextDelta(t) = e { Some(t.as_str()) } else { None }).collect();
+        assert_eq!(text, large_text);
+        assert!(events.iter().any(|e| matches!(e, StreamEvent::Completed { .. })));
+
+        // Valid event followed by malformed JSON in one chunk delivers the valid event first, then fails.
+        let combined = format!(
+            "{created}{added}data: {{\"type\":\"response.output_text.delta\",\"output_index\":0,\"item_id\":\"msg_1\",\"delta\":\"ok\"}}\n\ndata: {{bad\n\n"
+        );
+        let (events, err) = read(&[combined.as_bytes()]);
+        assert!(events.iter().any(|e| matches!(e, StreamEvent::TextDelta(t) if t == "ok")), "{events:?}");
+        let err = err.expect("malformed frame must fail");
+        assert_eq!(err.code.as_deref(), Some("malformed_stream"));
     }
 }

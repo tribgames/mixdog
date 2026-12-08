@@ -213,6 +213,22 @@ impl OpenAiCodec {
         Metadata::of(request, &identity.installation_id, now, false).frame(frame, now, turn_state)
     }
 
+    /// Pre-built WebSocket handshake and `response.create` body map (without `type`/`client_metadata`)
+    /// so the adapter can select a delta frame directly without serializing and reparsing the whole body.
+    pub(super) fn encode_ws_with(&self, request: &ModelRequest, effort: Option<&EffortProjection>) -> WsEncoded {
+        let route = self.config.route();
+        let (mut body, tier) = self.ws_body(request, effort);
+        body.shift_remove("background");
+        let handshake = WireRequest {
+            transport: TransportKind::WebSocket,
+            method: "GET".into(),
+            url: route.ws_url().into(),
+            headers: self.headers(request, tier, None),
+            body: Vec::new(),
+        };
+        WsEncoded { handshake, body: std::sync::Arc::new(body) }
+    }
+
     /// [`WireCodec::encode`] with the conversation's mid-turn effort updates.
     pub fn encode_with(&self, request: &ModelRequest, effort: Option<&EffortProjection>) -> Result<WireRequest, ProviderError> {
         let ws = self.transport == TransportKind::WebSocket;
@@ -234,4 +250,9 @@ impl OpenAiCodec {
             body,
         })
     }
+}
+
+pub(super) struct WsEncoded {
+    pub(super) handshake: WireRequest,
+    pub(super) body: std::sync::Arc<Map<String, Value>>,
 }

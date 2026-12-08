@@ -7,6 +7,8 @@
 //! An unexpected break refuses the send, as Node's guard throws `ProviderPrefixMutationError` after tracing it (the loop,
 //! `send.rs` `prepare_prefix_guard`).
 
+use std::fmt::Write as _;
+
 use serde_json::Map;
 use serde_json::Value;
 use serde_json::json;
@@ -47,8 +49,73 @@ pub struct GuardOptions<'a> {
     pub mutation_source: Option<&'a str>,
 }
 
-fn digest(text: &str) -> String {
-    format!("{:x}", Sha256::digest(text.as_bytes()))
+struct Sha256Writer(Sha256);
+
+impl std::fmt::Write for Sha256Writer {
+    fn write_str(&mut self, s: &str) -> std::fmt::Result {
+        self.0.update(s.as_bytes());
+        Ok(())
+    }
+}
+
+struct DualSha256Writer<'a>(&'a mut Sha256, &'a mut Sha256);
+
+impl std::fmt::Write for DualSha256Writer<'_> {
+    fn write_str(&mut self, s: &str) -> std::fmt::Result {
+        let bytes = s.as_bytes();
+        self.0.update(bytes);
+        self.1.update(bytes);
+        Ok(())
+    }
+}
+
+/// Zero-clone `Debug` view of a [`Message`] matching its derived `Debug` format with `message_id: None` and
+/// `stored_parts: []` so multi-MB payloads are hashed directly without cloning.
+struct MessageDigestView<'a>(&'a Message);
+
+impl std::fmt::Debug for MessageDigestView<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        const EMPTY_STORED_PARTS: [u32; 0] = [];
+        let m = self.0;
+        let none_id: Option<&str> = None;
+        f.debug_struct("Message")
+            .field("role", &m.role)
+            .field("content", &m.content)
+            .field("cache_tier", &m.cache_tier)
+            .field("tool_calls", &m.tool_calls)
+            .field("tool_call_id", &m.tool_call_id)
+            .field("is_error", &m.is_error)
+            .field("scoped_cache_source", &m.scoped_cache_source)
+            .field("phase", &m.phase)
+            .field("thinking_blocks", &m.thinking_blocks)
+            .field("assistant_blocks", &m.assistant_blocks)
+            .field("native_tool_search", &m.native_tool_search)
+            .field("source", &m.source)
+            .field("turn_reminder", &m.turn_reminder)
+            .field("account_routing", &m.account_routing)
+            .field("replay_account", &m.replay_account)
+            .field("gemini_metadata", &m.gemini_metadata)
+            .field("sent_request_tail", &m.sent_request_tail)
+            .field("typed", &m.typed)
+            .field("message_id", &none_id)
+            .field("stored_parts", &EMPTY_STORED_PARTS)
+            .field("provider_replay", &m.provider_replay())
+            .finish()
+    }
+}
+
+fn finish_hex(hasher: Sha256) -> String {
+    format!("{:x}", hasher.finalize())
+}
+
+fn message_digest(m: &Message) -> String {
+    let mut writer = Sha256Writer(Sha256::new());
+    if m.message_id.is_none() && m.stored_parts.is_empty() {
+        let _ = write!(&mut writer, "{m:?}");
+    } else {
+        let _ = write!(&mut writer, "{:?}", MessageDigestView(m));
+    }
+    finish_hex(writer.0)
 }
 
 fn is_anthropic(provider: &str) -> bool {
@@ -64,21 +131,26 @@ fn is_anthropic(provider: &str) -> bool {
 pub fn snapshot<N: std::fmt::Debug>(messages: &[Message], tools: &[ToolDefinition], native: &[N], provider: &str, model: &str) -> Snapshot {
     let anthropic = is_anthropic(provider);
     let relevant: Vec<&ToolDefinition> = tools.iter().filter(|tool| !anthropic || !tool.defer_loading).collect();
-    let tools_text = format!("{relevant:?}");
-    let native_text = format!("{native:?}");
-    let sent = |m: &Message| {
-        let mut m = m.clone();
-        m.message_id = None;
-        m.stored_parts = Vec::new();
-        digest(&format!("{m:?}"))
-    };
+    let mut prefix_hasher = Sha256::new();
+    prefix_hasher.update(provider.as_bytes());
+    prefix_hasher.update(b"\0");
+    prefix_hasher.update(model.as_bytes());
+    prefix_hasher.update(b"\0");
+
+    let mut tools_hasher = Sha256::new();
+    let _ = write!(&mut DualSha256Writer(&mut prefix_hasher, &mut tools_hasher), "{relevant:?}");
+    prefix_hasher.update(b"\0");
+
+    let mut native_hasher = Sha256::new();
+    let _ = write!(&mut DualSha256Writer(&mut prefix_hasher, &mut native_hasher), "{native:?}");
+
     Snapshot {
-        message_hashes: messages.iter().map(sent).collect(),
-        request_prefix_hash: digest(&format!("{provider}\u{0}{model}\u{0}{tools_text}\u{0}{native_text}")),
+        message_hashes: messages.iter().map(message_digest).collect(),
+        request_prefix_hash: finish_hex(prefix_hasher),
         provider: provider.to_owned(),
         model: model.to_owned(),
-        tool_schema_hash: digest(&tools_text),
-        native_tool_schema_hash: digest(&native_text),
+        tool_schema_hash: finish_hex(tools_hasher),
+        native_tool_schema_hash: finish_hex(native_hasher),
     }
 }
 
@@ -193,5 +265,29 @@ mod tests {
         assert_eq!(compare(Some(&sent_as("#2", "looking")), &sent_as("msg_1", "looking"), &options), None);
         let rewritten = compare(Some(&sent_as("#2", "looking")), &sent_as("#2", "looked"), &options).expect("another text is another message");
         assert_eq!(rewritten["reason"], "message_prefix");
+    }
+
+    #[test]
+    fn zero_clone_message_digest_matches_derived_debug_with_id_and_stored_parts_stripped() {
+        let mut message = Message::new(Role::Assistant, Content::Text("payload".into()));
+        message.is_error = true;
+        message.tool_call_id = Some("call_1".into());
+        message.turn_reminder = Some("remind".into());
+        message.replay_account = Some("acct-1".into());
+        message.sent_request_tail = true;
+        message.typed = true;
+        message.thinking_blocks = Some(json!([{"type": "thinking", "thinking": "x"}]));
+        message.assistant_blocks = Some(json!([{"type": "text", "text": "y"}]));
+        message.gemini_metadata = Some(json!({"textParts": ["z"]}));
+        message.message_id = Some("msg_99".into());
+        message.stored_parts = vec![0, 2];
+
+        let mut stripped = message.clone();
+        stripped.message_id = None;
+        stripped.stored_parts = Vec::new();
+        let expected_debug = format!("{stripped:?}");
+        let view_debug = format!("{:?}", MessageDigestView(&message));
+        assert_eq!(view_debug, expected_debug, "MessageDigestView must stay aligned with Message's derived Debug");
+        assert_eq!(message_digest(&message), format!("{:x}", Sha256::digest(expected_debug.as_bytes())));
     }
 }

@@ -290,12 +290,95 @@ pub struct Scan {
     pub fence: Fence,
 }
 
-/// `scanLeakedToolCalls`.
-pub fn scan(buffer: &str, is_known: &dyn Fn(&str) -> bool, last: bool, harmony: bool, fence: Fence) -> Scan {
+fn is_js_ws(c: char) -> bool {
+    matches!(
+        c,
+        '\t' | '\n' | '\x0B' | '\x0C' | '\r' | ' ' | '\u{00A0}' | '\u{1680}' | '\u{2000}'
+            ..='\u{200A}' | '\u{2028}' | '\u{2029}' | '\u{202F}' | '\u{205F}' | '\u{3000}' | '\u{FEFF}'
+    )
+}
+
+fn floor_char_boundary(s: &str, mut idx: usize) -> usize {
+    idx = idx.min(s.len());
+    while idx > 0 && !s.is_char_boundary(idx) {
+        idx -= 1;
+    }
+    idx
+}
+
+fn last_non_ws_end(s: &str) -> usize {
+    s.char_indices().rev().find(|&(_, c)| !is_js_ws(c)).map_or(0, |(i, c)| i + c.len_utf8())
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CloseKind {
+    Harmony,
+    Wrapper,
+    Invoke,
+    Function,
+}
+
+impl CloseKind {
+    fn regex(self) -> &'static Regex {
+        match self {
+            Self::Harmony => &HARMONY_TERMINATOR,
+            Self::Wrapper => &WRAPPER_CLOSE,
+            Self::Invoke => &INVOKE_CLOSE,
+            Self::Function => &FUNCTION_CLOSE,
+        }
+    }
+
+    /// Maximum byte length of the fixed non-whitespace prefix of this closing delimiter.
+    fn max_prefix_len(self) -> usize {
+        match self {
+            Self::Harmony => "<|return|>".len(),
+            Self::Wrapper => "</antml:function_calls".len(),
+            Self::Invoke => "</antml:invoke".len(),
+            Self::Function => "</antml:function".len(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pending {
+    /// Sentinel matched at index 0, but the opening tag itself has not closed with `>` (or is permanently malformed if `seen_gt`).
+    Open { seen_gt: bool },
+    /// Opening tag matched at index 0; waiting for its closing delimiter.
+    Close { kind: CloseKind, non_ws_tail: usize },
+}
+
+impl Pending {
+    fn detect(buf: &str, harmony: bool) -> Option<Self> {
+        if harmony && HARMONY_START.is_match(buf) {
+            return Some(Self::Close { kind: CloseKind::Harmony, non_ws_tail: buf.len() });
+        }
+        if WRAPPER_OPEN.is_match(buf) {
+            return Some(Self::Close { kind: CloseKind::Wrapper, non_ws_tail: last_non_ws_end(buf) });
+        }
+        if INVOKE_OPEN.is_match(buf) {
+            return Some(Self::Close { kind: CloseKind::Invoke, non_ws_tail: last_non_ws_end(buf) });
+        }
+        if FUNCTION_OPEN.is_match(buf) {
+            return Some(Self::Close { kind: CloseKind::Function, non_ws_tail: last_non_ws_end(buf) });
+        }
+        if let Some(m) = SENTINEL.find(buf) {
+            // If the sentinel ended at EOF on an ASCII word char (e.g. `<function_calls`),
+            // appending another word char breaks `\b` and must release the text immediately.
+            if m.end() == buf.len() && buf.as_bytes().last().is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_') {
+                return None;
+            }
+            return Some(Self::Open { seen_gt: buf.as_bytes().contains(&b'>') });
+        }
+        None
+    }
+}
+
+fn scan_core(buffer: &str, is_known: &dyn Fn(&str) -> bool, last: bool, harmony: bool, fence: Fence) -> (String, Vec<Recovered>, usize, Fence, bool) {
     let mut emit = String::new();
     let mut calls = Vec::new();
     let mut fence = fence;
     let mut pos = 0;
+    let mut pending_block = false;
     let consume = |to: usize, as_text: bool, pos: &mut usize, emit: &mut String, fence: &mut Fence| {
         if as_text {
             *fence = fence.advance(&buffer[*pos..to]);
@@ -327,6 +410,7 @@ pub fn scan(buffer: &str, is_known: &dyn Fn(&str) -> bool, last: bool, harmony: 
                 consume(idx + step, true, &mut pos, &mut emit, &mut fence);
                 continue;
             }
+            pending_block = true;
             break;
         };
         if !in_code && let Some(call) = block.call.filter(|c| !c.name.is_empty() && is_known(&c.name)) {
@@ -336,6 +420,12 @@ pub fn scan(buffer: &str, is_known: &dyn Fn(&str) -> bool, last: bool, harmony: 
         }
         consume(block.end, true, &mut pos, &mut emit, &mut fence);
     }
+    (emit, calls, pos, fence, pending_block)
+}
+
+/// `scanLeakedToolCalls`.
+pub fn scan(buffer: &str, is_known: &dyn Fn(&str) -> bool, last: bool, harmony: bool, fence: Fence) -> Scan {
+    let (emit, calls, pos, fence, _) = scan_core(buffer, is_known, last, harmony, fence);
     Scan { emit, calls, rest: buffer[pos..].to_owned(), fence }
 }
 
@@ -346,11 +436,12 @@ pub struct LeakGuard {
     harmony: bool,
     buffer: String,
     fence: Fence,
+    pending: Option<Pending>,
 }
 
 impl LeakGuard {
     pub fn new(known: HashSet<String>, harmony: bool) -> Self {
-        Self { known, harmony, buffer: String::new(), fence: Fence::default() }
+        Self { known, harmony, buffer: String::new(), fence: Fence::default(), pending: None }
     }
 
     /// No tool was offered, so no text is ever scanned.
@@ -363,15 +454,46 @@ impl LeakGuard {
         if !self.enabled() {
             return (delta.to_owned(), Vec::new());
         }
+        let prev_len = self.buffer.len();
         self.buffer.push_str(delta);
         if self.buffer.is_empty() && !last {
             return (String::new(), Vec::new());
         }
+        if !last {
+            if let Some(pending) = &mut self.pending {
+                let ready = match pending {
+                    Pending::Open { seen_gt } => !*seen_gt && delta.contains('>'),
+                    Pending::Close { kind, non_ws_tail } => {
+                        let found = delta.contains('>') && {
+                            let anchor = if *kind == CloseKind::Harmony { prev_len } else { *non_ws_tail };
+                            let start = floor_char_boundary(&self.buffer, anchor.saturating_sub(kind.max_prefix_len()));
+                            kind.regex().find_at(&self.buffer, start).is_some()
+                        };
+                        if !found
+                            && *kind != CloseKind::Harmony
+                            && let Some((rel, ch)) = delta.char_indices().rev().find(|&(_, c)| !is_js_ws(c))
+                        {
+                            *non_ws_tail = prev_len + rel + ch.len_utf8();
+                        }
+                        found
+                    }
+                };
+                if !ready {
+                    return (String::new(), Vec::new());
+                }
+            }
+            self.pending = None;
+        }
         let known = &self.known;
-        let scanned = scan(&self.buffer, &|name: &str| known.contains(name), last, self.harmony, self.fence);
-        self.buffer = scanned.rest;
-        self.fence = scanned.fence;
-        (scanned.emit, scanned.calls)
+        let (emit, calls, pos, fence, pending_block) = scan_core(&self.buffer, &|name: &str| known.contains(name), last, self.harmony, self.fence);
+        if pos >= self.buffer.len() {
+            self.buffer.clear();
+        } else if pos > 0 {
+            self.buffer.drain(..pos);
+        }
+        self.fence = fence;
+        self.pending = if !last && pending_block { Pending::detect(&self.buffer, self.harmony) } else { None };
+        (emit, calls)
     }
 
     pub fn flush(&mut self) -> (String, Vec<Recovered>) {
@@ -614,5 +736,91 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn incremental_closing_search_handles_split_delimiters_fences_large_blocks_and_flush() {
+        let known = || ["read".to_owned(), "write".to_owned()].into_iter().collect::<HashSet<_>>();
+
+        // 1. Split XML closing delimiters (including trailing JS whitespace before `>`), Harmony terminators, and code fences.
+        let cases = [
+            (
+                false,
+                vec![
+                    "before ",
+                    "<antml:function_calls><antml:invoke name=\"read\"><antml:parameter name=\"path\">",
+                    "hello > world",
+                    "</antml:parameter></antml:invoke></antml:function_calls",
+                    "   \u{3000}",
+                    " > after",
+                ],
+                "before  after",
+                vec![("read", serde_json::json!({"path": "hello > world"}))],
+            ),
+            (
+                true,
+                vec!["hi ", "<|channel|>commentary to=functions.write<|message|>{\"p\":1}", "<|ret", "urn|>", " done"],
+                "hi  done",
+                vec![("write", serde_json::json!({"p": 1}))],
+            ),
+            (
+                false,
+                vec!["<function name=\"re", "ad\">", "<parameter name=\"x\">", "1", "</parameter>", "</funct", "ion  ", ">"],
+                "",
+                vec![("read", serde_json::json!({"x": 1}))],
+            ),
+            // Inside a code fence, tags are emitted as text rather than recovered.
+            (
+                false,
+                vec!["```\n", "<invoke name=\"read\">", "<parameter name=\"p\">1</parameter>", "</invoke>\n", "```\n", "<invoke name=\"read\"></in", "voke>"],
+                "```\n<invoke name=\"read\"><parameter name=\"p\">1</parameter></invoke>\n```\n",
+                vec![("read", serde_json::json!({}))],
+            ),
+            // Opener whose word boundary breaks on the next delta releases text immediately.
+            (false, vec!["<function_calls", "foo ", "<invoke name=\"read\"></invoke>"], "<function_callsfoo ", vec![("read", serde_json::json!({}))]),
+            // Unclosed block flushes verbatim on final flush without recovering a call.
+            (false, vec!["pre ", "<invoke name=\"read\">", "unfinished body > still open"], "pre <invoke name=\"read\">unfinished body > still open", vec![]),
+        ];
+
+        for (harmony, deltas, expected_emit, expected_calls) in cases {
+            let mut guard = LeakGuard::new(known(), harmony);
+            let mut emit = String::new();
+            let mut calls = Vec::new();
+            for delta in &deltas {
+                let (shown, recovered) = guard.push(delta, false);
+                emit.push_str(&shown);
+                calls.extend(recovered);
+            }
+            let (rest, more) = guard.flush();
+            emit.push_str(&rest);
+            calls.extend(more);
+            assert_eq!(emit, expected_emit, "deltas={deltas:?}");
+            let got: Vec<(&str, Value)> = calls.iter().map(|c| (c.name.as_str(), Value::Object(c.arguments.clone()))).collect();
+            assert_eq!(got, expected_calls, "deltas={deltas:?}");
+        }
+
+        // 2. Large unfinished block streamed in many small deltas recovers once and matches whole-text scan.
+        let mut guard = LeakGuard::new(known(), false);
+        let mut emit = String::new();
+        let mut calls = Vec::new();
+        let (s, c) = guard.push("lead <invoke name=\"write\"><parameter name=\"body\">", false);
+        emit.push_str(&s);
+        calls.extend(c);
+        for _ in 0..2000 {
+            let (s, c) = guard.push("chunk > text ", false);
+            assert!(s.is_empty() && c.is_empty());
+        }
+        let (s, c) = guard.push("</parameter></inv", false);
+        assert!(s.is_empty() && c.is_empty());
+        let (s, c) = guard.push("oke> tail", false);
+        emit.push_str(&s);
+        calls.extend(c);
+        let (s, c) = guard.flush();
+        emit.push_str(&s);
+        calls.extend(c);
+        assert_eq!(emit, "lead  tail");
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].name, "write");
+        assert_eq!(calls[0].arguments.get("body").and_then(Value::as_str), Some("chunk > text ".repeat(2000).as_str()));
     }
 }

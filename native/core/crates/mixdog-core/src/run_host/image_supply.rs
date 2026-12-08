@@ -2,7 +2,6 @@
 //! send path reads manifests and verified blobs; an import (a decode) happens only for what has no verdict yet.
 
 use std::path::Path;
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -22,18 +21,17 @@ use mixdog_store::blobs::BlobStore;
 use tokio_util::sync::CancellationToken;
 
 pub struct VaultSupply {
-    blobs: BlobStore,
-    data_dir: PathBuf,
+    vault: ImageVault,
     durability: DurabilityIo,
 }
 
 impl VaultSupply {
     pub fn new(blobs: BlobStore, data_dir: &Path, tokens: &LaneTokens) -> Self {
-        Self { blobs, data_dir: data_dir.to_path_buf(), durability: tokens.durability_io }
+        Self { vault: ImageVault::new(blobs, data_dir), durability: tokens.durability_io }
     }
 
     fn vault(&self) -> ImageVault {
-        ImageVault::new(self.blobs.clone(), &self.data_dir)
+        self.vault.clone()
     }
 }
 
@@ -113,7 +111,27 @@ mod tests {
         // By reference afterwards: a recorded verdict, no second validation, the verified original.
         let again = supply.stored(&manifest.original).await.unwrap();
         assert_eq!(again, manifest);
-        assert_eq!(&*supply.bytes(&again, Choice::Original).await.unwrap(), &bytes[..]);
+        let first = supply.bytes(&again, Choice::Original).await.unwrap();
+        assert_eq!(&*first, &bytes[..]);
+        let second = supply.bytes(&again, Choice::Original).await.unwrap();
+        assert!(Arc::ptr_eq(&first, &second), "repeated sends reuse the cached Arc<[u8]>");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[allow(clippy::disallowed_methods, reason = "test fixture mutates and deletes a blob on disk")]
+    async fn cached_supply_bytes_still_report_corrupt_and_missing_after_disk_mutation() {
+        let (dir, supply) = supply();
+        let bytes = png();
+        let manifest = supply.inline(&STANDARD.encode(&bytes)).await.unwrap();
+        let cached = supply.bytes(&manifest, Choice::Original).await.unwrap();
+        assert_eq!(&*cached, &bytes[..]);
+
+        let blob_path = BlobStore::new(dir.path()).path(&mixdog_store::blobs::digest_of_reference(&manifest.original).unwrap());
+        std::fs::write(&blob_path, b"truncated").unwrap();
+        assert_eq!(supply.bytes(&manifest, Choice::Original).await.unwrap_err(), SupplyError::Corrupt);
+
+        std::fs::remove_file(&blob_path).unwrap();
+        assert_eq!(supply.bytes(&manifest, Choice::Original).await.unwrap_err(), SupplyError::Missing);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -4,9 +4,12 @@
 //! host's `sharp`, so the bytes are Node's), a resized one is announced by a text part ahead of it, and an image that
 //! cannot be prepared fails the request before anything is sent.
 
+use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::PoisonError;
 use std::time::Duration;
 
 use base64::Engine as _;
@@ -82,12 +85,95 @@ fn preparation_failed(path: &str, detail: &str, failing: Option<FailingImage>) -
 /// queue on the lane. Not the 600 s a model has for its first byte, which says nothing of a resize.
 const PREPARATION: Liveness = Liveness::unary(Duration::from_secs(120));
 
+/// Bounded cache limits for successful image refits so repeated turns in screenshot/computer-use sessions reuse
+/// prior results without unbounded memory growth.
+const MAX_CACHE_ENTRIES: usize = 64;
+const MAX_CACHE_BYTES: usize = 32 * 1024 * 1024;
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct CacheKey {
+    input_sha256: [u8; 32],
+    mime: String,
+    max_edge: u32,
+    max_base64: usize,
+}
+
+#[derive(Clone)]
+enum CachedFit {
+    Unchanged,
+    Resized(Arc<ResizedImage>),
+}
+
+impl CachedFit {
+    fn byte_size(&self) -> usize {
+        match self {
+            Self::Unchanged => 0,
+            Self::Resized(image) => image.data_base64.len() + image.mime.len(),
+        }
+    }
+}
+
+struct CacheEntry {
+    fit: CachedFit,
+    bytes: usize,
+    last_used: u64,
+}
+
+struct RefitCache {
+    entries: HashMap<CacheKey, CacheEntry>,
+    total_bytes: usize,
+    tick: u64,
+    max_entries: usize,
+    max_bytes: usize,
+}
+
+impl RefitCache {
+    fn new(max_entries: usize, max_bytes: usize) -> Self {
+        Self { entries: HashMap::new(), total_bytes: 0, tick: 0, max_entries, max_bytes }
+    }
+
+    fn get(&mut self, key: &CacheKey) -> Option<CachedFit> {
+        let entry = self.entries.get_mut(key)?;
+        self.tick += 1;
+        entry.last_used = self.tick;
+        Some(entry.fit.clone())
+    }
+
+    fn insert(&mut self, key: CacheKey, fit: CachedFit) {
+        let bytes = fit.byte_size();
+        if self.max_entries == 0 || bytes > self.max_bytes {
+            return;
+        }
+        if let Some(prev) = self.entries.remove(&key) {
+            self.total_bytes = self.total_bytes.saturating_sub(prev.bytes);
+        }
+        while self.entries.len() >= self.max_entries || self.total_bytes + bytes > self.max_bytes {
+            let Some(victim) = self.entries.iter().min_by_key(|(_, entry)| entry.last_used).map(|(k, _)| k.clone()) else {
+                break;
+            };
+            if let Some(removed) = self.entries.remove(&victim) {
+                self.total_bytes = self.total_bytes.saturating_sub(removed.bytes);
+            }
+        }
+        self.tick += 1;
+        self.total_bytes += bytes;
+        self.entries.insert(key, CacheEntry { fit, bytes, last_used: self.tick });
+    }
+}
+
+enum ImageLookup {
+    Hit(CachedFit),
+    Miss { key: CacheKey, bytes: Vec<u8> },
+    Undecodable,
+}
+
 /// What fits the images of a request: the extension host's resizer, and the bulk lane the body is parsed on and the base64
 /// of a large image is decoded and hashed on (never on the turn's thread).
 #[derive(Clone)]
 pub struct ImageFitter {
     resizer: Arc<dyn ProfiledImageResizer>,
     lane: CpuBulk,
+    cache: Arc<Mutex<RefitCache>>,
 }
 
 type Fitted<'a> = Pin<Box<dyn Future<Output = Result<bool, ProviderError>> + Send + 'a>>;
@@ -96,9 +182,21 @@ fn sha256_hex(bytes: &[u8]) -> String {
     Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
 }
 
+fn cache_key(data: &str, mime: &str) -> CacheKey {
+    CacheKey { input_sha256: Sha256::digest(data.as_bytes()).into(), mime: mime.to_owned(), max_edge: MAX_EDGE, max_base64: API_IMAGE_MAX_BASE64 }
+}
+
+fn content_has_image_candidate(parts: &[Value]) -> bool {
+    parts.iter().any(|part| matches!(part.get("type").and_then(Value::as_str), Some("image" | "tool_result")))
+}
+
 impl ImageFitter {
     pub fn new(resizer: Arc<dyn ProfiledImageResizer>, lane: CpuBulk) -> Self {
-        Self { resizer, lane }
+        Self::with_cache_limits(resizer, lane, MAX_CACHE_ENTRIES, MAX_CACHE_BYTES)
+    }
+
+    fn with_cache_limits(resizer: Arc<dyn ProfiledImageResizer>, lane: CpuBulk, max_entries: usize, max_bytes: usize) -> Self {
+        Self { resizer, lane, cache: Arc::new(Mutex::new(RefitCache::new(max_entries, max_bytes))) }
     }
 
     /// `None` when the lane never ran the job (full, wedged, or the job was dropped).
@@ -146,6 +244,9 @@ impl ImageFitter {
         let mut changed = false;
         for (index, message) in messages.iter_mut().enumerate() {
             let Some(content) = message.get_mut("content").and_then(Value::as_array_mut) else { continue };
+            if !content_has_image_candidate(content) {
+                continue;
+            }
             changed |= self.content(thread, content, format!("messages.{index}.content")).await?;
         }
         if !changed {
@@ -159,19 +260,20 @@ impl ImageFitter {
     fn content<'a>(&'a self, thread: &'a ThreadId, list: &'a mut Vec<Value>, path: String) -> Fitted<'a> {
         Box::pin(async move {
             let mut changed = false;
-            let parts = std::mem::take(list);
-            let mut next = Vec::with_capacity(parts.len());
-            for (index, mut part) in parts.into_iter().enumerate() {
-                let here = format!("{path}.{index}");
+            let mut insertions: Vec<(usize, Value)> = Vec::new();
+            for (index, part) in list.iter_mut().enumerate() {
                 match part.get("type").and_then(Value::as_str) {
                     Some("tool_result") => {
-                        if let Some(inner) = part.get_mut("content").and_then(Value::as_array_mut) {
-                            changed |= self.content(thread, inner, format!("{here}.content")).await?;
+                        if let Some(inner) = part.get_mut("content").and_then(Value::as_array_mut)
+                            && content_has_image_candidate(inner)
+                        {
+                            changed |= self.content(thread, inner, format!("{path}.{index}.content")).await?;
                         }
                     }
                     // Remote URLs and file ids stay server-owned.
                     Some("image") if part.pointer("/source/type").and_then(Value::as_str) == Some("base64") => {
-                        let fitted = match PREPARATION.bound_head(self.image(thread, &here, &part)).await {
+                        let here = format!("{path}.{index}");
+                        let fitted = match PREPARATION.bound_head(self.image(thread, &here, part)).await {
                             Ok(fitted) => fitted?,
                             Err(_) => return Err(runtime_unavailable(&here)),
                         };
@@ -179,35 +281,65 @@ impl ImageFitter {
                             changed = true;
                             if (resized.original_w, resized.original_h) != (resized.display_w, resized.display_h) {
                                 let text = superseding_metadata_text((resized.original_w, resized.original_h), (resized.display_w, resized.display_h));
-                                next.push(json!({ "type": "text", "text": text }));
+                                insertions.push((index, json!({ "type": "text", "text": text })));
                             }
-                            part["source"]["data"] = Value::String(resized.data_base64);
-                            part["source"]["media_type"] = Value::String(resized.mime);
+                            part["source"]["data"] = Value::String(resized.data_base64.clone());
+                            part["source"]["media_type"] = Value::String(resized.mime.clone());
                         }
                     }
                     _ => {}
                 }
-                next.push(part);
             }
-            *list = next;
+            if !insertions.is_empty() {
+                let old = std::mem::take(list);
+                let mut next = Vec::with_capacity(old.len() + insertions.len());
+                let mut pending = insertions.into_iter().peekable();
+                for (index, part) in old.into_iter().enumerate() {
+                    while pending.peek().is_some_and(|(at, _)| *at == index) {
+                        if let Some((_, note)) = pending.next() {
+                            next.push(note);
+                        }
+                    }
+                    next.push(part);
+                }
+                *list = next;
+            }
             Ok(changed)
         })
     }
 
     /// The resized form of one image block; `None` when it is already as it should be sent.
     #[allow(clippy::result_large_err, reason = "Keep the canonical structured failure by value and preserve this contract without an extra boxing allocation")]
-    async fn image(&self, thread: &ThreadId, path: &str, part: &Value) -> Result<Option<ResizedImage>, ProviderError> {
+    async fn image(&self, thread: &ThreadId, path: &str, part: &Value) -> Result<Option<Arc<ResizedImage>>, ProviderError> {
         let source = &part["source"];
         let Some(data) = source.get("data").and_then(Value::as_str).filter(|d| !d.is_empty() && d.len() <= MAX_INPUT_BASE64) else {
             return Err(preparation_failed(path, "image is empty or exceeds the 64 MiB input limit; use a smaller image", None));
         };
         let mime = source.get("media_type").and_then(Value::as_str).unwrap_or_default();
         let raw = data.to_owned();
-        let Some(decoded) = self.on_lane(move || STANDARD.decode(raw)).await else { return Err(runtime_unavailable(path)) };
-        let Ok(bytes) = decoded else {
-            return Err(self.undecodable(path, data, None).await);
+        let mime_owned = mime.to_owned();
+        let cache = Arc::clone(&self.cache);
+        let Some(lookup) = self
+            .on_lane(move || {
+                let key = cache_key(&raw, &mime_owned);
+                if let Some(cached) = cache.lock().unwrap_or_else(PoisonError::into_inner).get(&key) {
+                    return ImageLookup::Hit(cached);
+                }
+                match STANDARD.decode(&raw) {
+                    Ok(bytes) => ImageLookup::Miss { key, bytes },
+                    Err(_) => ImageLookup::Undecodable,
+                }
+            })
+            .await
+        else {
+            return Err(runtime_unavailable(path));
         };
-        let bytes = Arc::new(bytes);
+        let (key, bytes) = match lookup {
+            ImageLookup::Hit(CachedFit::Unchanged) => return Ok(None),
+            ImageLookup::Hit(CachedFit::Resized(resized)) => return Ok(Some(resized)),
+            ImageLookup::Undecodable => return Err(self.undecodable(path, data, None).await),
+            ImageLookup::Miss { key, bytes } => (key, Arc::new(bytes)),
+        };
         let declared = if mime.is_empty() { "image/png" } else { mime };
         let ext = declared.split('/').nth(1).unwrap_or_default();
         let resized = match self.resizer.resize_profiled(thread, &bytes, ext, ImageProfile::Anthropic).await {
@@ -225,8 +357,11 @@ impl ImageFitter {
             return Err(preparation_failed(path, "image still exceeds the supported size; use a smaller image", Some(failing)));
         }
         if resized.data_base64 == data && resized.mime == mime {
+            self.cache.lock().unwrap_or_else(PoisonError::into_inner).insert(key, CachedFit::Unchanged);
             return Ok(None);
         }
+        let resized = Arc::new(resized);
+        self.cache.lock().unwrap_or_else(PoisonError::into_inner).insert(key, CachedFit::Resized(Arc::clone(&resized)));
         Ok(Some(resized))
     }
 
@@ -501,5 +636,101 @@ mod tests {
         let down = format!("{RUNTIME_DOWN_AT}messages.0.content.1{RUNTIME_DOWN_TAIL}");
         refused(fit(Ok(None), &messages).await.unwrap_err(), RUNTIME_UNAVAILABLE, &down);
         refused(fit(Err(ProfiledResizeError::Host(ExtError::Overloaded)), &messages).await.unwrap_err(), RUNTIME_UNAVAILABLE, &down);
+    }
+
+    struct CountingResizer {
+        calls: Arc<std::sync::atomic::AtomicUsize>,
+        answer: Mutex<Result<Option<ResizedImage>, ProfiledResizeError>>,
+    }
+
+    #[async_trait::async_trait]
+    impl ProfiledImageResizer for CountingResizer {
+        async fn resize_profiled(&self, _: &ThreadId, _: &[u8], _: &str, profile: ImageProfile) -> Result<Option<ResizedImage>, ProfiledResizeError> {
+            assert_eq!(profile, ImageProfile::Anthropic);
+            self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.answer.lock().unwrap().clone()
+        }
+    }
+
+    #[tokio::test]
+    async fn repeated_successful_refits_reuse_cache_with_exact_wire_bytes() {
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let resizer =
+            Arc::new(CountingResizer { calls: Arc::clone(&calls), answer: Mutex::new(Ok(Some(resized("QkJC", "image/jpeg", (2000, 1000), (1568, 784))))) });
+        let fitter = ImageFitter::new(resizer, mixdog_rt::testing::tokens().cpu_bulk);
+        let input = wire(&json!([user(json!([{ "type": "text", "text": "step 1" }, image("QUFB")]))]));
+        let first = fitter.fit_wire(&request(), input.clone()).await.unwrap();
+        let second = fitter.fit_wire(&request(), input).await.unwrap();
+        assert_eq!(first.body, second.body);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+        // Unchanged results are also cached and preserve exact wire bytes.
+        let calls_unchanged = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let unchanged_resizer = Arc::new(CountingResizer {
+            calls: Arc::clone(&calls_unchanged),
+            answer: Mutex::new(Ok(Some(resized("QUFB", "image/png", (640, 480), (640, 480))))),
+        });
+        let fitter_unchanged = ImageFitter::new(unchanged_resizer, mixdog_rt::testing::tokens().cpu_bulk);
+        let plain = wire(&json!([user(json!([image("QUFB")]))]));
+        let a = fitter_unchanged.fit_wire(&request(), plain.clone()).await.unwrap();
+        let b = fitter_unchanged.fit_wire(&request(), plain.clone()).await.unwrap();
+        assert_eq!(a.body, plain.body);
+        assert_eq!(b.body, plain.body);
+        assert_eq!(calls_unchanged.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn refit_errors_are_never_cached() {
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let resizer = Arc::new(CountingResizer { calls: Arc::clone(&calls), answer: Mutex::new(Err(ProfiledResizeError::Host(ExtError::Overloaded))) });
+        let fitter = ImageFitter::new(Arc::clone(&resizer) as Arc<dyn ProfiledImageResizer>, mixdog_rt::testing::tokens().cpu_bulk);
+        let input = wire(&json!([user(json!([image("QUFB")]))]));
+
+        assert_eq!(fitter.fit_wire(&request(), input.clone()).await.unwrap_err().code.as_deref(), Some(RUNTIME_UNAVAILABLE));
+        *resizer.answer.lock().unwrap() = Err(ProfiledResizeError::Invalid("corrupt".into()));
+        assert_eq!(fitter.fit_wire(&request(), input.clone()).await.unwrap_err().code.as_deref(), Some(PREPARATION_FAILED));
+        *resizer.answer.lock().unwrap() = Ok(Some(resized("QkJC", "image/png", (2000, 1000), (1568, 784))));
+        let ok = fitter.fit_wire(&request(), input.clone()).await.unwrap();
+        let ok_cached = fitter.fit_wire(&request(), input).await.unwrap();
+        assert_eq!(ok.body, ok_cached.body);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 3);
+    }
+
+    #[tokio::test]
+    async fn refit_cache_evicts_lru_entries_when_count_or_bytes_bound_is_reached() {
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let resizer =
+            Arc::new(CountingResizer { calls: Arc::clone(&calls), answer: Mutex::new(Ok(Some(resized("QkJCQkJC", "image/png", (2000, 1000), (1568, 784))))) });
+        // Cap at 2 entries.
+        let fitter = ImageFitter::with_cache_limits(resizer, mixdog_rt::testing::tokens().cpu_bulk, 2, MAX_CACHE_BYTES);
+        let a = wire(&json!([user(json!([image("QUFB")]))]));
+        let b = wire(&json!([user(json!([image("QUFC")]))]));
+        let c = wire(&json!([user(json!([image("QUFD")]))]));
+
+        fitter.fit_wire(&request(), a.clone()).await.unwrap();
+        fitter.fit_wire(&request(), b.clone()).await.unwrap();
+        // Touch `a` so `b` becomes LRU.
+        fitter.fit_wire(&request(), a.clone()).await.unwrap();
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+        // Inserting `c` evicts `b`, keeping `a`.
+        fitter.fit_wire(&request(), c).await.unwrap();
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 3);
+        fitter.fit_wire(&request(), a).await.unwrap();
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 3, "recently used entry stays cached");
+        fitter.fit_wire(&request(), b).await.unwrap();
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 4, "evicted LRU entry recomputes");
+    }
+
+    #[tokio::test]
+    async fn image_hash_and_cache_lookup_run_on_the_bulk_lane() {
+        let fitter = fitter(Answer(Ok(Some(resized("QkJC", "image/png", (2000, 1000), (1568, 784))))));
+        let part = image("QUFB");
+        let thread = ThreadId::from(String::new());
+        assert!(fitter.image(&thread, "messages.0.content.0", &part).await.unwrap().is_some());
+
+        let _refuse = mixdog_rt::testing::refuse_jobs_on_this_thread();
+        let error = fitter.image(&thread, "messages.0.content.0", &part).await.unwrap_err();
+        assert_eq!(error.code.as_deref(), Some(RUNTIME_UNAVAILABLE));
+        assert_eq!(error.message, format!("{RUNTIME_DOWN_AT}messages.0.content.0{RUNTIME_DOWN_TAIL}"));
     }
 }

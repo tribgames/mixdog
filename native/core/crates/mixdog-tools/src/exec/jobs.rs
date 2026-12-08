@@ -920,6 +920,8 @@ struct ViewerLog {
     pending_cr: [bool; 2],
     buf: String,
     dead: usize,
+    /// Offset in `buf` (`dead <= nl_scanned <= buf.len()`) such that `buf[dead..nl_scanned]` has no `\n`.
+    nl_scanned: usize,
     folded_base: u64,
     stream_base: u64,
     stream_end: u64,
@@ -940,6 +942,7 @@ impl ViewerLog {
             pending_cr: [false, false],
             buf: String::new(),
             dead: 0,
+            nl_scanned: 0,
             folded_base: 0,
             stream_base: 0,
             stream_end: 0,
@@ -988,9 +991,10 @@ impl ViewerLog {
     }
 
     fn rewrite_current_line(&mut self) {
-        let keep_len = self.live().rfind('\n').map_or(0, |idx| idx + 1);
+        let keep_len = self.buf[self.nl_scanned..].rfind('\n').map_or(0, |idx| (self.nl_scanned - self.dead) + idx + 1);
         let erased = self.live().len() - keep_len;
         self.buf.truncate(self.dead + keep_len);
+        self.nl_scanned = self.nl_scanned.min(self.buf.len());
         self.stream_end += 1;
         self.last_rewrite_end = self.stream_end;
         let line_folded_pos = self.folded_base + keep_len as u64;
@@ -1084,6 +1088,7 @@ impl ViewerLog {
             pending_cr: [false, false],
             buf,
             dead: 0,
+            nl_scanned: self.nl_scanned - self.dead,
             folded_base: self.folded_base,
             stream_base: self.stream_base,
             stream_end: self.stream_end,
@@ -1108,13 +1113,22 @@ impl ViewerLog {
             while drop_len < live.len() && !live.is_char_boundary(drop_len) {
                 drop_len += 1;
             }
-            if let Some(nl) = live[drop_len..].find('\n') {
-                let next = drop_len + nl + 1;
+            let scan_from = drop_len.max(self.nl_scanned - self.dead);
+            if let Some(nl) = live[scan_from..].find('\n') {
+                let nl_abs = self.dead + scan_from + nl;
+                let next = scan_from + nl + 1;
                 if next < live.len() {
                     drop_len = next;
+                    self.dead += drop_len;
+                    self.nl_scanned = self.dead;
+                } else {
+                    self.dead += drop_len;
+                    self.nl_scanned = nl_abs;
                 }
+            } else {
+                self.dead += drop_len;
+                self.nl_scanned = self.buf.len();
             }
-            self.dead += drop_len;
             self.folded_base += drop_len as u64;
             self.stream_base += drop_len as u64;
             while let Some(&(pos, extra)) = self.rewrites.front() {
@@ -1128,6 +1142,7 @@ impl ViewerLog {
         }
         if self.dead > slack {
             self.buf.drain(..self.dead);
+            self.nl_scanned = self.nl_scanned.saturating_sub(self.dead);
             self.dead = 0;
         }
         if !self.recovered && !self.finished {
@@ -2672,6 +2687,50 @@ mod tests {
         assert_eq!(offset, 5, "dropped 'head\\n' is 5 stream bytes");
         assert_eq!(next, 11, "'head\\np1\\rp2\\n' is 11 stream bytes");
         assert!(offset + text.len() as u64 <= next);
+    }
+
+    #[test]
+    fn viewer_log_tracks_scanned_newline_offset_across_overflow_compaction_and_cr_rewrites() {
+        let mut viewer = ViewerLog::new(None);
+        let chunk = vec![b'x'; 4096];
+        let total_chunks = (VIEWER_MEMORY_CAP + VIEWER_COMPACT_SLACK * 2) / chunk.len() + 8;
+        for _ in 0..total_chunks {
+            viewer.push(0, &chunk);
+            assert!(viewer.dead <= viewer.nl_scanned && viewer.nl_scanned <= viewer.buf.len());
+            assert!(!viewer.buf[viewer.dead..viewer.nl_scanned].contains('\n'));
+        }
+        let expected_stream_end = (total_chunks * chunk.len()) as u64;
+        assert_eq!(viewer.live().len(), VIEWER_MEMORY_CAP);
+        assert_eq!(viewer.end(), expected_stream_end);
+        assert_eq!(viewer.stream_base, expected_stream_end - VIEWER_MEMORY_CAP as u64);
+        assert_eq!(viewer.nl_scanned, viewer.buf.len());
+
+        // Carriage return with no newlines clears the single live line and resets nl_scanned cleanly.
+        viewer.push(0, b"\rrestarted");
+        assert_eq!(viewer.live(), "restarted");
+        assert!(viewer.dead <= viewer.nl_scanned && viewer.nl_scanned <= viewer.buf.len());
+        assert_eq!(viewer.nl_scanned, viewer.dead);
+
+        // Overflow again without newlines, then append a trailing newline and one more chunk to verify line-aligned drop.
+        let fill = vec![b'y'; VIEWER_MEMORY_CAP];
+        viewer.push(0, &fill);
+        assert_eq!(viewer.live().len(), VIEWER_MEMORY_CAP);
+        assert_eq!(viewer.nl_scanned, viewer.buf.len());
+
+        // Trailing newline alone does not drop the whole buffer (next == live.len()), and nl_scanned stops at `\n`.
+        viewer.push(0, b"end\n");
+        assert!(viewer.live().ends_with("end\n"));
+        assert_eq!(viewer.live().len(), VIEWER_MEMORY_CAP);
+        assert_eq!(viewer.buf.as_bytes()[viewer.nl_scanned], b'\n');
+
+        // One more chunk drops past that `\n` cleanly and retains the new line with consistent offsets.
+        viewer.push(0, b"fresh-line");
+        assert_eq!(viewer.live(), "fresh-line");
+        let (snap, snap_off, snap_end, truncated) = viewer.read_from(0);
+        assert!(truncated);
+        assert_eq!(snap, "fresh-line");
+        assert_eq!(snap_end, viewer.end());
+        assert_eq!(snap_end - snap_off, snap.len() as u64);
     }
 
     #[tokio::test]

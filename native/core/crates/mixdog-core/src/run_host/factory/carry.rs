@@ -142,10 +142,15 @@ pub(super) async fn carry_turn(carry: Carry<'_>) -> Result<(Value, bool), RunOut
     if mixdog_core_run::run_host::guards::carries_todo_start(&carried) {
         guards.note_creation_told();
     }
-    if carried != input_body || rebound {
+    if rebound {
         let mut sent = rejoined(stored_ids, prior);
         sent.push((input_item.clone(), carried.clone()));
         if port.context_rewound(sent).await.is_err() {
+            return Err(failed("the turn's reminders could not be saved with the turn's input", Value::Null));
+        }
+        input_body = carried;
+    } else if carried != input_body {
+        if port.amend_input(input_item.clone(), carried.clone()).await.is_err() {
             return Err(failed("the turn's reminders could not be saved with the turn's input", Value::Null));
         }
         input_body = carried;

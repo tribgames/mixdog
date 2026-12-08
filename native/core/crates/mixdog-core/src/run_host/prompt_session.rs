@@ -402,9 +402,9 @@ fn role_fields(input: &SessionPromptInput, plan: &Plan<'_>, paths: &PromptPaths,
         }
     }
     if agent_mode {
-        fields.agent_mode_rules = build_agent_mode_content(files, root, "conduct");
+        fields.agent_mode_rules = build_agent_mode_content(files, root, "conduct", input.rule_omit_tools, input.allow_tools, input.owner_is_agent);
         if mixy {
-            fields.mixy_rules = build_agent_mode_content(files, root, "mixy");
+            fields.mixy_rules = build_agent_mode_content(files, root, "mixy", input.rule_omit_tools, input.allow_tools, input.owner_is_agent);
         }
     }
     fields

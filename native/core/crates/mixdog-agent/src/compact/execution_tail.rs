@@ -27,7 +27,6 @@ use crate::message::Source;
 use crate::offload::Artifact;
 use crate::offload::ArtifactStore;
 use crate::project::is_actual_user_instruction;
-use mixdog_js::token_estimate::estimate_tokens;
 
 const TOOL_HISTORY_CONTEXT_RATIO: f64 = 0.05;
 /// The working set of recent execution evidence does not grow with the window.
@@ -108,7 +107,7 @@ fn execution_tokens(ctx: &TailContext<'_>, messages: &[AgentMessage]) -> u64 {
             row
         })
         .collect();
-    ctx.meter.messages(messages).max(estimate_tokens(&mixdog_js::json_stringify(&JsonValue::Array(rows))))
+    ctx.meter.messages(messages).max(ctx.meter.text_tokens_of(&mixdog_js::json_stringify(&JsonValue::Array(rows))))
 }
 
 #[derive(Clone)]
@@ -323,7 +322,7 @@ fn shrink_latest_group_to_fit(ctx: &TailContext<'_>, group: &Group, archive: &Ar
         }
         let mut archived_call_ids = Vec::new();
         for call in &mut message.message.tool_calls {
-            if estimate_tokens(&mixdog_js::json_stringify(&call.arguments)) >= ARCHIVE_THRESHOLD_TOKENS {
+            if ctx.meter.text_tokens_of(&mixdog_js::json_stringify(&call.arguments)) >= ARCHIVE_THRESHOLD_TOKENS {
                 let note = format!("{}]", archive_reference(archive, group, offset, "Tool call arguments", &call.id));
                 call.arguments = serde_json::json!({ "archived": note });
                 archived_call_ids.push(call.id.clone());
@@ -586,4 +585,98 @@ async fn keep_group(
     *tokens += execution_tokens(ctx, &selected);
     kept.insert(group.start, Group { messages: selected, ..group.clone() });
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::compact::estimate::{MediaMeter, PartMeter};
+    use crate::message::ToolKind;
+    use async_trait::async_trait;
+    use mixdog_core_api::domain::provider::{ContentPart, ToolCall};
+    use mixdog_protocol::ProviderId;
+
+    struct NoMedia;
+    impl MediaMeter for NoMedia {
+        fn part(&self, _part: &ContentPart) -> PartMeter {
+            PartMeter { text: String::new(), tokens: 0 }
+        }
+    }
+
+    struct RawRows;
+    impl MessageRows for RawRows {
+        fn row(&self, message: &AgentMessage) -> JsonValue {
+            serde_json::json!({
+                "role": format!("{:?}", message.role()).to_lowercase(),
+                "content": match &message.message.content {
+                    Content::Text(text) => JsonValue::String(text.to_string()),
+                    Content::Parts(_) => JsonValue::String(String::new()),
+                },
+                "toolCalls": message.tool_calls().iter().map(|c| serde_json::json!({"id": c.id, "name": c.name, "arguments": c.arguments})).collect::<Vec<_>>(),
+                "toolCallId": message.tool_call_id(),
+            })
+        }
+    }
+
+    struct MemoryArchive;
+    #[async_trait]
+    impl ArtifactStore for MemoryArchive {
+        async fn persist(&self, content: &str) -> Option<Artifact> {
+            Some(Artifact {
+                display_path: "C:/tmp/archive.txt".into(),
+                path: "C:/tmp/archive.txt".into(),
+                lines: content.lines().count().max(1),
+                sha256: "0000000000000000".into(),
+            })
+        }
+        async fn preview(&self, content: &str) -> Option<Artifact> {
+            self.persist(content).await
+        }
+    }
+
+    struct NoRedaction;
+    impl Redactor for NoRedaction {
+        fn redact(&self, rows: Vec<JsonValue>) -> Vec<JsonValue> {
+            rows
+        }
+    }
+
+    /// Defect caught: an `acp-antigravity` tool group of ~45 KB plain text fits
+    /// `tool_history_budget(256_000)` = 12,800 under the default 4.0 floor (~11.3k est4) but
+    /// overshoots 12,800 at Neon's measured 3.0 chars/tok density (~15.1k real tokens).
+    /// Counting `execution_tokens` in the agent's measured density must shrink the group into the
+    /// 12,800-token budget for `acp-antigravity` while leaving loop providers untouched at 4.0.
+    #[tokio::test]
+    async fn acp_antigravity_execution_tail_counts_tokens_at_measured_density_without_changing_loop_providers() {
+        let assistant = AgentMessage::assistant(
+            "",
+            vec![ToolCall { id: "call-1".into(), name: "read".into(), arguments: serde_json::json!({ "file_path": "a.rs" }), native_type: None }],
+        );
+        // 45,000 ASCII chars: ~11,250 est4 tokens (<= 12,800) vs ~15,000 tokens at 3.0 chars/tok (> 12,800).
+        let payload = "alpha beta gamma delta epsil\n".repeat(1_552);
+        let tool = AgentMessage::tool_text("call-1", payload.clone(), ToolKind::Normal);
+        let transcript = vec![AgentMessage::user("check a.rs"), assistant, tool];
+        let options = TailOptions { context_window: 256_000, preserve_conversation: false };
+        let budget = tool_history_budget(256_000);
+        assert_eq!(budget, 12_800);
+
+        // Loop provider stays on 4.0 floor: group fits verbatim.
+        let loop_owner = ProviderId::from("openai");
+        let loop_meter = MessageMeter { media: &NoMedia, replay_owner: &loop_owner };
+        let loop_ctx = TailContext { meter: &loop_meter, rows: &RawRows, archive: &MemoryArchive, redactor: &NoRedaction, preview: false };
+        let loop_out = build_execution_tail(&loop_ctx, &transcript, &options).await.expect("loop tail");
+        assert!(loop_out.tool_tokens <= budget);
+        assert!(loop_out.messages.iter().any(|m| m.role() == Role::Tool && m.text() == payload), "loop provider must keep the 4.0-floor payload verbatim");
+
+        // acp-antigravity uses its measured 3.0 chars/tok density: verbatim ~45 KB exceeds 12,800 so it is archived/shrunk.
+        let acp_owner = ProviderId::from("acp-antigravity");
+        let acp_meter = MessageMeter { media: &NoMedia, replay_owner: &acp_owner };
+        let acp_ctx = TailContext { meter: &acp_meter, rows: &RawRows, archive: &MemoryArchive, redactor: &NoRedaction, preview: false };
+        let acp_out = build_execution_tail(&acp_ctx, &transcript, &options).await.expect("acp tail");
+        assert!(acp_out.tool_tokens <= budget, "acp tail must fit 12,800 at 3.0 chars/tok: {}", acp_out.tool_tokens);
+        assert!(
+            !acp_out.messages.iter().any(|m| m.role() == Role::Tool && m.text() == payload),
+            "acp-antigravity must not admit the ~15k-token verbatim payload into a 12,800-token tail budget"
+        );
+    }
 }

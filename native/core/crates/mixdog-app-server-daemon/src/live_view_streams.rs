@@ -169,37 +169,134 @@ fn truthy(value: Option<&Value>) -> bool {
     }
 }
 
-fn without(frame: &Value, keys: &[&str]) -> Map<String, Value> {
-    let mut out = frame.as_object().cloned().unwrap_or_default();
-    for key in keys {
-        out.shift_remove(*key);
+fn without_map(obj: &Map<String, Value>, skip: &[&str]) -> Map<String, Value> {
+    let mut out = Map::with_capacity(obj.len());
+    for (key, value) in obj {
+        if !skip.contains(&key.as_str()) {
+            out.insert(key.clone(), value.clone());
+        }
     }
     out
 }
 
-/// A frame's facts with no picture described (`withoutPicture`).
-fn without_picture(frame: &Value) -> Value {
-    let mut facts = without(frame, &["image", "fitSettled"]);
-    for key in ["width", "height", "viewportWidth", "viewportHeight"] {
-        facts.insert(key.to_owned(), Value::from(0));
+/// Immutable frame payload shared across `State::latest`, subscriber slots, and the delivery outbox
+/// so fan-out and metadata-only suppression never deep-clone the base64 `image` under the state mutex.
+#[derive(Clone)]
+enum SharedFrame {
+    Direct(Arc<Value>),
+    Merged {
+        /// Metadata of the newer frame with `fitSettled` omitted (`image` is absent or falsy).
+        meta: Arc<Map<String, Value>>,
+        /// Earlier frame carrying the truthy `image` value.
+        image_source: Arc<Value>,
+        /// Both the newer frame and the image source had truthy `fitSettled`.
+        fit_settled: bool,
+    },
+}
+
+impl SharedFrame {
+    fn from_value(frame: Value) -> Self {
+        Self::Direct(Arc::new(frame))
     }
-    Value::Object(facts)
+
+    fn has_image(&self) -> bool {
+        match self {
+            Self::Direct(raw) => truthy(raw.get("image")),
+            Self::Merged { .. } => true,
+        }
+    }
+
+    fn fit_settled(&self) -> bool {
+        match self {
+            Self::Direct(raw) => truthy(raw.get("fitSettled")),
+            Self::Merged { fit_settled, .. } => *fit_settled,
+        }
+    }
+
+    fn fit_failed(&self) -> bool {
+        match self {
+            Self::Direct(raw) => truthy(raw.get("fitFailed")),
+            Self::Merged { meta, .. } => truthy(meta.get("fitFailed")),
+        }
+    }
+
+    /// `inflightSeq = frame.seq`: a `null` seq is nothing in flight, a missing one is in flight and matches no ack.
+    fn inflight_seq(&self) -> Option<Value> {
+        let seq = match self {
+            Self::Direct(raw) => raw.get("seq"),
+            Self::Merged { meta, .. } => meta.get("seq"),
+        };
+        match seq {
+            Some(Value::Null) => None,
+            Some(seq) => Some(seq.clone()),
+            None => Some(Value::Null),
+        }
+    }
+
+    fn image_source(&self) -> Arc<Value> {
+        match self {
+            Self::Direct(raw) => Arc::clone(raw),
+            Self::Merged { image_source, .. } => Arc::clone(image_source),
+        }
+    }
+
+    fn meta_object(&self) -> Option<&Map<String, Value>> {
+        match self {
+            Self::Direct(raw) => raw.as_object(),
+            Self::Merged { meta, .. } => Some(meta.as_ref()),
+        }
+    }
+}
+
+/// Deferred per-viewer frame shaping, materialized outside the state mutex during outbox delivery.
+enum SendFrame {
+    Full(SharedFrame),
+    NoImage(SharedFrame),
+    NoPicture(SharedFrame),
+}
+
+impl SendFrame {
+    fn into_value(self) -> Value {
+        match self {
+            Self::Full(SharedFrame::Direct(raw)) => Arc::try_unwrap(raw).unwrap_or_else(|shared| (*shared).clone()),
+            Self::Full(SharedFrame::Merged { meta, image_source, fit_settled }) => {
+                let mut merged = Arc::try_unwrap(meta).unwrap_or_else(|shared| (*shared).clone());
+                merged.insert("image".to_owned(), image_source.get("image").cloned().unwrap_or(Value::Null));
+                if fit_settled {
+                    merged.insert("fitSettled".to_owned(), Value::Bool(true));
+                }
+                Value::Object(merged)
+            }
+            Self::NoImage(SharedFrame::Direct(raw)) => Value::Object(raw.as_object().map_or_else(Map::new, |obj| without_map(obj, &["image"]))),
+            Self::NoImage(SharedFrame::Merged { meta, fit_settled, .. }) => {
+                let mut out = without_map(&meta, &["image"]);
+                if fit_settled {
+                    out.insert("fitSettled".to_owned(), Value::Bool(true));
+                }
+                Value::Object(out)
+            }
+            Self::NoPicture(frame) => {
+                let mut facts = frame.meta_object().map_or_else(Map::new, |obj| without_map(obj, &["image", "fitSettled"]));
+                for key in ["width", "height", "viewportWidth", "viewportHeight"] {
+                    facts.insert(key.to_owned(), Value::from(0));
+                }
+                Value::Object(facts)
+            }
+        }
+    }
 }
 
 /// A metadata-only frame carrying an earlier frame's image: settled only if both are (`withImageOf`).
-fn with_image_of(frame: &Value, source: &Value) -> Value {
-    let mut merged = without(frame, &["fitSettled"]);
-    merged.insert("image".to_owned(), source.get("image").cloned().unwrap_or(Value::Null));
-    if truthy(frame.get("fitSettled")) && truthy(source.get("fitSettled")) {
-        merged.insert("fitSettled".to_owned(), Value::Bool(true));
-    }
-    Value::Object(merged)
+fn with_image_of(frame: &SharedFrame, source: &SharedFrame) -> SharedFrame {
+    let meta = frame.meta_object().map_or_else(Map::new, |obj| without_map(obj, &["fitSettled"]));
+    let fit_settled = frame.fit_settled() && source.fit_settled();
+    SharedFrame::Merged { meta: Arc::new(meta), image_source: source.image_source(), fit_settled }
 }
 
 /// The frame a slot takes when `frame` arrives while it holds `waiting`.
-fn superseding(frame: &Value, waiting: Option<&Value>) -> Value {
+fn superseding(frame: &SharedFrame, waiting: Option<&SharedFrame>) -> SharedFrame {
     match waiting {
-        Some(waiting) if !truthy(frame.get("image")) && truthy(waiting.get("image")) => with_image_of(frame, waiting),
+        Some(waiting) if !frame.has_image() && waiting.has_image() => with_image_of(frame, waiting),
         _ => frame.clone(),
     }
 }
@@ -210,7 +307,7 @@ struct Subscription {
     /// The lapse timer: its own token (checked when it fires) and the clock's handle.
     expiry: (u64, u64),
     /// The newest frame not yet sent.
-    slot: Option<Value>,
+    slot: Option<SharedFrame>,
     /// The `seq` of the frame in flight (`Some(Null)` for a frame without one, which no ack matches).
     inflight: Option<Value>,
     sent_at: f64,
@@ -268,7 +365,7 @@ impl Subscription {
 struct State {
     sessions: Vec<(String, Vec<(String, Subscription)>)>,
     /// The latest frame per session, so a phone joining a static page gets one.
-    latest: HashMap<String, Value>,
+    latest: HashMap<String, SharedFrame>,
     tokens: u64,
     /// The effects of the state's changes, in the order they were made, not yet delivered.
     outbox: VecDeque<Effect>,
@@ -287,7 +384,7 @@ impl State {
 }
 
 enum Effect {
-    Send(String, Value),
+    Send(String, SendFrame),
     Request(String, Option<Value>),
     Dropped(String, String),
 }
@@ -390,7 +487,7 @@ impl BrowserStreams {
                 }
             };
             match effect {
-                Effect::Send(client, frame) => self.deps.send(&client, frame),
+                Effect::Send(client, frame) => self.deps.send(&client, frame.into_value()),
                 Effect::Request(session, options) => self.deps.request(&session, options),
                 Effect::Dropped(client, session) => self.deps.on_drop(&client, &session),
             }
@@ -414,21 +511,21 @@ impl BrowserStreams {
     }
 
     /// What one phone is sent of a frame: no picture while it awaits its fitted one, no image while WebRTC owns its view.
-    fn shaped(subscription: &mut Subscription, frame: &Value) -> Value {
+    fn shaped(subscription: &mut Subscription, frame: SharedFrame) -> SendFrame {
         if subscription.awaiting_fit {
-            if truthy(frame.get("fitFailed")) {
+            if frame.fit_failed() {
                 // A fit that failed ends the wait: the take-over falls back to watching.
                 subscription.awaiting_fit = false;
-            } else if !truthy(frame.get("image")) || !truthy(frame.get("fitSettled")) {
-                return without_picture(frame);
+            } else if !frame.has_image() || !frame.fit_settled() {
+                return SendFrame::NoPicture(frame);
             } else {
                 subscription.awaiting_fit = false;
             }
         }
-        if subscription.images || !truthy(frame.get("image")) {
-            return frame.clone();
+        if subscription.images || !frame.has_image() {
+            return SendFrame::Full(frame);
         }
-        Value::Object(without(frame, &["image"]))
+        SendFrame::NoImage(frame)
     }
 
     /// Sends the slot's frame unless one is in flight and its ack window is open; then a retry fires when the window closes.
@@ -454,14 +551,9 @@ impl BrowserStreams {
         let now = self.clock.now();
         let Some(subscription) = state.subscription(session, client) else { return };
         let Some(frame) = subscription.slot.take() else { return };
-        // `inflightSeq = frame.seq`: a `null` seq is nothing in flight, a missing one is in flight and matches no ack.
-        subscription.inflight = match frame.get("seq") {
-            Some(Value::Null) => None,
-            Some(seq) => Some(seq.clone()),
-            None => Some(Value::Null),
-        };
+        subscription.inflight = frame.inflight_seq();
         subscription.sent_at = now;
-        let shaped = Self::shaped(subscription, &frame);
+        let shaped = Self::shaped(subscription, frame);
         effects.push(Effect::Send(client.to_owned(), shaped));
     }
 
@@ -619,7 +711,7 @@ impl BrowserStreams {
             return;
         }
         subscription.images = enabled;
-        if enabled && let Some(cached) = cached.filter(|cached| truthy(cached.get("image"))) {
+        if enabled && let Some(cached) = cached.filter(SharedFrame::has_image) {
             subscription.slot = Some(cached);
             self.flush(&mut state, session, client, &mut effects);
         }
@@ -645,6 +737,7 @@ impl BrowserStreams {
     /// A new frame from the desktop: every live subscriber's slot takes it.
     pub fn publish(&self, frame: Value) {
         let Some(session) = frame.get("sessionId").and_then(Value::as_str).map(str::to_owned) else { return };
+        let frame = SharedFrame::from_value(frame);
         let mut effects = Vec::new();
         let mut state = self.lock();
         let Some(clients) = state.subscriptions(&session).map(|subscriptions| subscriptions.iter().map(|(client, _)| client.clone()).collect::<Vec<_>>())
@@ -705,5 +798,170 @@ impl Clock for SystemClock {
         if let Some(task) = self.tasks.lock().unwrap_or_else(PoisonError::into_inner).1.remove(&handle) {
             task.abort();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[derive(Default)]
+    struct TestClock {
+        now: Mutex<f64>,
+        next_handle: Mutex<u64>,
+    }
+
+    impl Clock for TestClock {
+        fn now(&self) -> f64 {
+            *self.now.lock().unwrap()
+        }
+
+        fn set_timer(&self, _ms: f64, _run: Box<dyn FnOnce() + Send>) -> u64 {
+            let mut next = self.next_handle.lock().unwrap();
+            *next += 1;
+            *next
+        }
+
+        fn clear_timer(&self, _handle: u64) {}
+    }
+
+    #[derive(Default)]
+    struct TestDeps {
+        sent: Mutex<Vec<(String, Value)>>,
+    }
+
+    impl StreamsDeps for TestDeps {
+        fn is_live(&self, _client: &str) -> bool {
+            true
+        }
+
+        fn send(&self, client: &str, frame: Value) {
+            self.sent.lock().unwrap().push((client.to_owned(), frame));
+        }
+
+        fn request(&self, _session: &str, _options: Option<Value>) {}
+
+        fn on_drop(&self, _client: &str, _session: &str) {}
+
+        fn allowed(&self, _client: &str) -> bool {
+            true
+        }
+    }
+
+    fn opts(fit: Fit) -> StreamOptions {
+        StreamOptions { max_width: 1280, max_height: 720, fit }
+    }
+
+    #[test]
+    fn fanout_shares_image_arc_and_preserves_fit_suppression_merge_and_ack_semantics() {
+        let deps = Arc::new(TestDeps::default());
+        let clock = Arc::new(TestClock::default());
+        let streams = BrowserStreams::new(deps.clone(), clock);
+
+        streams.subscribe("full", "s1", opts(Fit::Absent)).unwrap();
+        streams.subscribe("webrtc", "s1", opts(Fit::Absent)).unwrap();
+        streams.subscribe("fitting", "s1", opts(Fit::Viewport(json!({ "width": 800, "height": 600, "deviceScaleFactor": 2 })))).unwrap();
+        streams.set_images("webrtc", "s1", false);
+        streams.deliver_queued();
+
+        let big_image = "A".repeat(16_384);
+        // Frame 1: has image, not yet fitSettled -> `full` gets image, `webrtc` gets metadata without image, `fitting` gets zeroed picture.
+        streams.publish(json!({
+            "sessionId": "s1",
+            "seq": 1,
+            "width": 1280,
+            "height": 720,
+            "viewportWidth": 1280,
+            "viewportHeight": 720,
+            "image": big_image,
+            "fitSettled": false,
+            "url": "https://a.test"
+        }));
+
+        let sent = std::mem::take(&mut *deps.sent.lock().unwrap());
+        assert_eq!(sent.len(), 3);
+        let by_client = |name: &str| sent.iter().find(|(c, _)| c == name).unwrap().1.clone();
+        assert_eq!(by_client("full")["image"], json!(big_image));
+        assert!(by_client("webrtc").get("image").is_none());
+        assert_eq!(by_client("webrtc")["width"], json!(1280));
+        assert!(by_client("fitting").get("image").is_none());
+        assert!(by_client("fitting").get("fitSettled").is_none());
+        assert_eq!(by_client("fitting")["width"], json!(0));
+        assert_eq!(by_client("fitting")["viewportHeight"], json!(0));
+        assert!(streams.awaiting_fit("fitting", "s1"));
+
+        // Frame 2 (with image + fitSettled) and Frame 3 (metadata-only + fitSettled) arrive while seq 1 is still in flight.
+        // Subscriber slots share the exact Arc of Frame 2's image without cloning it under the mutex.
+        let img2 = "B".repeat(16_384);
+        streams.publish(json!({
+            "sessionId": "s1",
+            "seq": 2,
+            "width": 800,
+            "height": 600,
+            "viewportWidth": 800,
+            "viewportHeight": 600,
+            "image": img2,
+            "fitSettled": true,
+            "url": "https://b.test"
+        }));
+        streams.publish(json!({
+            "sessionId": "s1",
+            "seq": 3,
+            "width": 800,
+            "height": 600,
+            "viewportWidth": 800,
+            "viewportHeight": 600,
+            "fitSettled": true,
+            "url": "https://c.test"
+        }));
+
+        {
+            let mut state = streams.lock();
+            let latest_src = state.latest.get("s1").unwrap().image_source();
+            let full_src = state.subscription("s1", "full").unwrap().slot.as_ref().unwrap().image_source();
+            let webrtc_src = state.subscription("s1", "webrtc").unwrap().slot.as_ref().unwrap().image_source();
+            let fit_src = state.subscription("s1", "fitting").unwrap().slot.as_ref().unwrap().image_source();
+            assert!(Arc::ptr_eq(&latest_src, &full_src));
+            assert!(Arc::ptr_eq(&latest_src, &webrtc_src));
+            assert!(Arc::ptr_eq(&latest_src, &fit_src));
+        }
+
+        // Acknowledge seq 1 for all three: each receives merged seq 3 shaped for its viewer state.
+        streams.acknowledge("full", "s1", 1.0);
+        streams.acknowledge("webrtc", "s1", 1.0);
+        streams.acknowledge("fitting", "s1", 1.0);
+
+        let sent = std::mem::take(&mut *deps.sent.lock().unwrap());
+        assert_eq!(sent.len(), 3);
+        let by_client = |name: &str| sent.iter().find(|(c, _)| c == name).unwrap().1.clone();
+        assert_eq!(by_client("full")["seq"], json!(3));
+        assert_eq!(by_client("full")["url"], json!("https://c.test"));
+        assert_eq!(by_client("full")["image"], json!(img2));
+        assert_eq!(by_client("full")["fitSettled"], json!(true));
+        assert_eq!(by_client("webrtc")["seq"], json!(3));
+        assert!(by_client("webrtc").get("image").is_none());
+        assert_eq!(by_client("webrtc")["fitSettled"], json!(true));
+        assert_eq!(by_client("fitting")["image"], json!(img2));
+        assert_eq!(by_client("fitting")["fitSettled"], json!(true));
+        assert!(!streams.awaiting_fit("fitting", "s1"));
+
+        // Re-enabling images on `webrtc` delivers the latest cached image once delivered.
+        streams.acknowledge("webrtc", "s1", 3.0);
+        streams.set_images("webrtc", "s1", true);
+        streams.deliver_queued();
+        let sent = std::mem::take(&mut *deps.sent.lock().unwrap());
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].0, "webrtc");
+        assert_eq!(sent[0].1["image"], json!(img2));
+        assert_eq!(sent[0].1["url"], json!("https://c.test"));
+
+        // New subscriber immediately receives the latest merged frame.
+        streams.subscribe("late", "s1", opts(Fit::Absent)).unwrap();
+        let sent = std::mem::take(&mut *deps.sent.lock().unwrap());
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].0, "late");
+        assert_eq!(sent[0].1["image"], json!(img2));
+        assert_eq!(sent[0].1["seq"], json!(3));
     }
 }

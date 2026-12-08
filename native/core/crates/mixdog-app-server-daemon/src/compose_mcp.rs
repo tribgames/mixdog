@@ -289,8 +289,28 @@ pub struct FanOutSink(pub Vec<Arc<dyn mixdog_workspace::watcher::ChangeSink>>);
 
 impl mixdog_workspace::watcher::ChangeSink for FanOutSink {
     fn changed(&self, watch_id: &str, paths: Vec<String>, kind: mixdog_workspace::watcher::ChangeKind) {
+        let targets: Vec<&Arc<dyn mixdog_workspace::watcher::ChangeSink>> = self.0.iter().filter(|sink| sink.accepts(watch_id)).collect();
+        match targets.as_slice() {
+            [] => {}
+            [only] => only.changed(watch_id, paths, kind),
+            many => {
+                let shared: Arc<[String]> = Arc::from(paths);
+                for sink in many {
+                    sink.changed_shared(watch_id, &shared, kind);
+                }
+            }
+        }
+    }
+
+    fn accepts(&self, watch_id: &str) -> bool {
+        self.0.iter().any(|sink| sink.accepts(watch_id))
+    }
+
+    fn changed_shared(&self, watch_id: &str, paths: &Arc<[String]>, kind: mixdog_workspace::watcher::ChangeKind) {
         for sink in &self.0 {
-            sink.changed(watch_id, paths.clone(), kind);
+            if sink.accepts(watch_id) {
+                sink.changed_shared(watch_id, paths, kind);
+            }
         }
     }
 }
