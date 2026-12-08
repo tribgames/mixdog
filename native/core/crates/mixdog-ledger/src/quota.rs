@@ -786,15 +786,32 @@ fn argon_excluded_windows(conn: &Connection, selection: &Selection, windows: &[&
     if !label.eq_ignore_ascii_case("5H") && !label.eq_ignore_ascii_case("7D") {
         return Ok(Vec::new());
     }
-    let argon_rows = read_quota_rows(conn, selection, "7D Argon")?;
-    if argon_rows.is_empty() {
+    if windows.is_empty() {
         return Ok(Vec::new());
     }
-    Ok(windows
-        .iter()
-        .filter(|w| w.rows.first().is_some_and(|first| argon_rows.iter().any(|r| r.until >= first.ts && r.ts <= w.last_at)))
-        .map(|w| (w.start_ms, w.end_ms))
-        .collect())
+    // `quota_samples` is clustered by `(provider, account, label, ts)` with `seen_until INTEGER NOT NULL`;
+    // `ORDER BY ts DESC` seeks directly to `ts <= ?5` from the newest side instead of scanning older rows.
+    let mut stmt = conn.prepare_cached(
+        "SELECT 1 FROM quota_samples
+         WHERE provider=?1 AND account=?2 AND label=?3 AND ts<=?5 AND seen_until>=?4
+         ORDER BY ts DESC LIMIT 1",
+    )?;
+    let mut excluded = Vec::new();
+    for w in windows {
+        let Some(first) = w.rows.first() else {
+            continue;
+        };
+        if !first.ts.is_finite() || !w.last_at.is_finite() {
+            continue;
+        }
+        let min_until = first.ts.ceil() as i64;
+        let max_ts = w.last_at.floor() as i64;
+        let overlaps = stmt.query_row(params![selection.provider, selection.account, "7D Argon", min_until, max_ts], |_| Ok(())).optional()?.is_some();
+        if overlaps {
+            excluded.push((w.start_ms, w.end_ms));
+        }
+    }
+    Ok(excluded)
 }
 
 /// Model-family limits meter one family rather than the whole subscription: Anthropic's
@@ -1754,17 +1771,19 @@ pub(crate) fn read_quota_history(conn: &Connection, query: &QuotaHistoryQuery, n
         return Ok(Value::Object(base));
     };
     let rows = read_quota_rows(conn, &selection, &selection.label)?;
+    let first_ts = rows[0].ts;
     let mut instances = quota_instances(&rows, &selection.label, now);
+    drop(rows);
     let listed: Vec<usize> = (0..instances.len()).filter(|&i| !instances[i].idle).collect();
     let mut range = Map::new();
-    range.insert("firstDay".into(), day_key(rows[0].ts as i64).into());
+    range.insert("firstDay".into(), day_key(first_ts as i64).into());
     let Some((period, period_from, period_to)) = history_period(query, view, &instances, &listed, now) else {
         base.insert("range".into(), Value::Object(range));
         base.insert("period".into(), Value::Null);
         return Ok(Value::Object(base));
     };
 
-    let domain_from = if period_from > 0.0 { period_from } else { rows[0].ts };
+    let domain_from = if period_from > 0.0 { period_from } else { first_ts };
     let domain_to = max(period_to, domain_from + MINUTE);
     let overlapping = |i: &Instance| i.end_ms > domain_from && i.start_ms < domain_to;
     let shown: Vec<usize> = (0..instances.len()).filter(|&i| overlapping(&instances[i])).collect();
@@ -2742,5 +2761,72 @@ mod tests {
         .unwrap();
         let w2_models: Vec<&str> = w2_history["models"].as_array().unwrap().iter().filter_map(|m| m["model"].as_str()).collect();
         assert_eq!(w2_models, vec!["gemini-4-neon"], "{w2_history}");
+    }
+
+    #[test]
+    fn argon_excluded_windows_respects_inclusive_overlap_boundaries() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        crate::schema::create(&mut conn).unwrap();
+        let reset = 100_000.0;
+        // One `7D Argon` row spanning `[ts = 2_000, seen_until = 5_000]` for `(antigravity-oauth, acct)`,
+        // plus an overlapping row for a different account that must not leak across accounts.
+        record_quota_samples(
+            &mut conn,
+            &[
+                sample_for("antigravity-oauth", "acct", "7D Argon", 2_000.0, 5.0, reset),
+                sample_for("antigravity-oauth", "acct", "7D Argon", 5_000.0, 5.0, reset),
+                sample_for("antigravity-oauth", "other", "7D Argon", 100.0, 5.0, reset),
+                sample_for("antigravity-oauth", "other", "7D Argon", 9_900.0, 5.0, reset),
+            ],
+        )
+        .unwrap();
+
+        let window = |start: f64, end: f64, first_ts: f64, last_at: f64| Instance {
+            start_ms: start,
+            end_ms: end,
+            last_at,
+            rows: vec![Row { ts: first_ts, until: last_at, used_pct: 10.0, reset_at: Some(reset), rolling: false }],
+            ..Instance::default()
+        };
+        let empty = Instance { start_ms: 99.0, end_ms: 199.0, last_at: 3_000.0, rows: Vec::new(), ..Instance::default() };
+
+        let cases = [
+            window(1.0, 10.0, 500.0, 1_999.0),   // strictly before (`argon.ts == last_at + 1`): excluded = false
+            window(2.0, 20.0, 500.0, 2_000.0),   // touching right (`argon.ts == last_at`): excluded = true
+            window(3.0, 30.0, 1_000.0, 3_000.0), // overlapping left edge: excluded = true
+            window(4.0, 40.0, 2_500.0, 4_500.0), // contained inside Argon span: excluded = true
+            window(5.0, 50.0, 4_000.0, 6_000.0), // overlapping right edge: excluded = true
+            window(6.0, 60.0, 5_000.0, 7_000.0), // touching left (`argon.seen_until == first.ts`): excluded = true
+            window(7.0, 70.0, 5_001.0, 7_000.0), // strictly after (`argon.seen_until == first.ts - 1`): excluded = false
+            empty,                               // empty rows: excluded = false
+        ];
+        let refs: Vec<&Instance> = cases.iter().collect();
+        let sel = Selection { provider: "antigravity-oauth".into(), account: "acct".into(), label: "7D".into() };
+        assert_eq!(argon_excluded_windows(&conn, &sel, &refs).unwrap(), vec![(2.0, 20.0), (3.0, 30.0), (4.0, 40.0), (5.0, 50.0), (6.0, 60.0)]);
+
+        // Non-Gemini label and non-Antigravity provider do not exclude.
+        let claude = Selection { provider: "antigravity-oauth".into(), account: "acct".into(), label: "7D Claude/GPT".into() };
+        assert!(argon_excluded_windows(&conn, &claude, &refs).unwrap().is_empty());
+        let other_provider = Selection { provider: "anthropic-oauth".into(), account: "acct".into(), label: "7D".into() };
+        assert!(argon_excluded_windows(&conn, &other_provider, &refs).unwrap().is_empty());
+
+        // Production schema enforces `seen_until INTEGER NOT NULL`.
+        assert!(
+            conn.execute(
+                "INSERT INTO quota_samples(provider,account,label,ts,seen_until,used_pct,reset_at,rolling) VALUES ('antigravity-oauth','acct','7D Argon',8000,NULL,5.0,NULL,0)",
+                [],
+            )
+            .is_err()
+        );
+
+        // Even against a nullable table, a NULL `seen_until` does not match or error.
+        let nullable = Connection::open_in_memory().unwrap();
+        nullable
+            .execute_batch(
+                "CREATE TABLE quota_samples (provider TEXT, account TEXT, label TEXT, ts INTEGER, seen_until INTEGER, used_pct REAL, reset_at INTEGER, rolling INTEGER);
+                 INSERT INTO quota_samples VALUES ('antigravity-oauth','acct','7D Argon',2000,NULL,5.0,NULL,0);",
+            )
+            .unwrap();
+        assert!(argon_excluded_windows(&nullable, &sel, &refs).unwrap().is_empty());
     }
 }

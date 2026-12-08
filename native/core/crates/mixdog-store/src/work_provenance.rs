@@ -30,6 +30,14 @@ struct PersistedState {
     suppressions: Vec<SuppressedCompletion>,
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PersistedStateRef<'a> {
+    version: u32,
+    records: Vec<&'a LaunchProvenance>,
+    suppressions: Vec<&'a SuppressedCompletion>,
+}
+
 struct ActiveFence {
     origin_thread: String,
     turns: HashSet<String>,
@@ -174,11 +182,14 @@ impl WorkProvenanceStore {
         })
     }
 
-    fn snapshot_persisted(state: &StoreState) -> PersistedState {
-        let records = state.order.iter().filter_map(|id| state.records.get(id).cloned()).collect();
-        let mut suppressions: Vec<SuppressedCompletion> = state.suppressed_by_task.values().cloned().collect();
+    fn serialize_persisted(state: &StoreState) -> Result<Vec<u8>, serde_json::Error> {
+        let records: Vec<&LaunchProvenance> = state.order.iter().filter_map(|id| state.records.get(id)).collect();
+        let mut suppressions: Vec<&SuppressedCompletion> = state.suppressed_by_task.values().collect();
         suppressions.sort_by(|a, b| a.task_id.cmp(&b.task_id));
-        PersistedState { version: FORMAT_VERSION, records, suppressions }
+        let persisted = PersistedStateRef { version: FORMAT_VERSION, records, suppressions };
+        let mut bytes = serde_json::to_vec_pretty(&persisted)?;
+        bytes.push(b'\n');
+        Ok(bytes)
     }
 
     async fn flush(&self) -> Result<(), AdmitError> {
@@ -186,11 +197,10 @@ impl WorkProvenanceStore {
             return Ok(());
         };
         let _permit = disk.write_gate.acquire().await.map_err(|_| AdmitError::PersistenceFailed { reason: "provenance write gate closed".to_owned() })?;
-        let persisted = {
+        let bytes = {
             let state = lock(&self.state);
-            Self::snapshot_persisted(&state)
+            Self::serialize_persisted(&state).map_err(|error| AdmitError::PersistenceFailed { reason: error.to_string() })?
         };
-        let value = serde_json::to_value(&persisted).map_err(|error| AdmitError::PersistenceFailed { reason: error.to_string() })?;
         let path = disk.path.clone();
         let job = disk
             .lane
@@ -198,7 +208,7 @@ impl WorkProvenanceStore {
                 if let Some(parent) = path.parent() {
                     let _ = mixdog_statefile::create_dir_all(proof, parent);
                 }
-                mixdog_statefile::write_json(proof, &path, &value, &state_opts()).map(drop).map_err(|error| error.to_string())
+                mixdog_statefile::write_file(proof, &path, &bytes, &state_opts()).map(drop).map_err(|error| error.to_string())
             })
             .map_err(|error| AdmitError::PersistenceFailed { reason: format!("durability lane refused provenance write: {error:?}") })?;
         match job.await {
@@ -748,5 +758,50 @@ mod tests {
 
         let reloaded_shell = store2.get("shell-prior").expect("shell record exists");
         assert_eq!(reloaded_shell.state, WorkState::Admitted);
+    }
+
+    #[tokio::test]
+    async fn serialize_persisted_matches_legacy_value_json_bytes() {
+        let store = WorkProvenanceStore::in_memory();
+        let mut first = record("task-b", "lead", Some("turn-1"), None);
+        first.label = Some("build \"quoted\" & \\path".to_owned());
+        first.settled_at_ms = Some(250);
+        first.state = WorkState::Completed;
+        store.admit(first).await.unwrap();
+
+        let mut second = record("task-a", "worker-1", None, Some("task-b"));
+        second.kind = WorkKind::ShellJob;
+        second.tool_call_id = None;
+        store.admit(second).await.unwrap();
+
+        store
+            .suppress_completions(
+                "undo-1",
+                &[
+                    SuppressionTarget { task_id: "task-b".to_owned(), owner_thread: "lead".to_owned() },
+                    SuppressionTarget { task_id: "task-a".to_owned(), owner_thread: "worker-1".to_owned() },
+                ],
+                500,
+            )
+            .await
+            .unwrap();
+
+        let (direct, legacy_bytes) = {
+            let state = lock(&store.state);
+            let direct = WorkProvenanceStore::serialize_persisted(&state).unwrap();
+            let records: Vec<LaunchProvenance> = state.order.iter().filter_map(|id| state.records.get(id).cloned()).collect();
+            let mut suppressions: Vec<SuppressedCompletion> = state.suppressed_by_task.values().cloned().collect();
+            suppressions.sort_by(|a, b| a.task_id.cmp(&b.task_id));
+            let legacy = PersistedState { version: FORMAT_VERSION, records, suppressions };
+            let value = serde_json::to_value(&legacy).unwrap();
+            let legacy_bytes = mixdog_statefile::json_bytes(&value, &state_opts());
+            (direct, legacy_bytes)
+        };
+
+        assert_eq!(String::from_utf8(direct.clone()).unwrap(), String::from_utf8(legacy_bytes).unwrap());
+        let decoded: PersistedState = serde_json::from_slice(&direct).unwrap();
+        assert_eq!(decoded.version, FORMAT_VERSION);
+        assert_eq!(decoded.records.len(), 2);
+        assert_eq!(decoded.suppressions.len(), 2);
     }
 }
