@@ -377,7 +377,7 @@
       },
       "author": {
         "type": "string",
-        "description": "qa/validate redlining: tracked-change author or provenance label (not action:author)."
+        "description": "validate redlining: tracked-change author or provenance label (not action:author)."
       },
       "downloadDependencies": {
         "type": "boolean",

@@ -31,7 +31,7 @@ async fn the_shipped_default_pack_is_read_from_the_src_folder() {
         r#"{"id":"default","name":"Default","description":"Handle tasks as requested.","source":"built-in","delegatesAgents":true}"#
     );
     assert!(
-        got.pack_context.starts_with("# Active Workflow: Default \u{2014} Handle tasks as requested.\n\nAn explicit request is the approval within its scope"),
+        got.pack_context.starts_with("# Active Workflow: Default \u{2014} Handle tasks as requested.\n\nAn explicit request is approval within its scope"),
         "{}",
         got.pack_context
     );
