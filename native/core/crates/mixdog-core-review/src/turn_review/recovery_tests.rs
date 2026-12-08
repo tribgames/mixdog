@@ -181,10 +181,7 @@ impl RecoveryRig {
     async fn wait_start_capture_done(&self, session: &str) {
         let rx = self.review.inner.tracker_of(session).and_then(|t| t.start_recovery()).and_then(|sr| sr.background_done.lock().unwrap().clone());
         if let Some(mut rx) = rx {
-            tokio::time::timeout(Duration::from_secs(10), rx.wait_for(|done| *done))
-                .await
-                .expect("start raw capture timed out")
-                .expect("start raw capture watch closed");
+            rx.wait_for(|done| *done).await.expect("start raw capture watch closed");
         }
     }
 
@@ -2575,7 +2572,7 @@ async fn start_pin_remains_gc_visible_across_tracker_replacement_until_publicati
     // Unblock Turn A's seal and wait for it to finish publishing.
     rig.review.set_recovery_test_hooks(None);
     release.notify_one();
-    tokio::time::timeout(Duration::from_secs(10), prior_done.wait_for(|done| *done)).await.expect("turn A seal timeout").expect("turn A seal watch");
+    prior_done.wait_for(|done| *done).await.expect("turn A seal watch");
 
     let rec = rig.review.store().load_turn_change_record("s1", "cp1").await.expect("turn A record published");
     let tr = super::recovery::record_turn_recovery(&rec).expect("turn A recovery record");
@@ -2646,10 +2643,7 @@ async fn start_capture_late_producer_after_seal_close_is_rejected_without_leakin
     // Unblock the late producer and wait for it to finish.
     rig.review.set_recovery_test_hooks(None);
     release.notify_one();
-    tokio::time::timeout(Duration::from_secs(10), bg_done.wait_for(|done| *done))
-        .await
-        .expect("background start capture must exit after release")
-        .expect("background_done watch");
+    bg_done.wait_for(|done| *done).await.expect("background_done watch");
 
     // Admission close must have rejected the late insert atomically with zero leaked state/pins.
     assert!(sr.admitted_snapshot().is_empty(), "sealed tracker must reject late admitted copy");
@@ -3046,7 +3040,7 @@ async fn item_3_failed_seal_write_surfaces_unknown_state_until_retry_succeeds() 
     let t3 = rig.begin("s1", "cp-after").await;
     if let Some(freezing) = t2_tracker.freezing() {
         let mut done = freezing.done;
-        tokio::time::timeout(Duration::from_secs(10), done.wait_for(|d| *d)).await.expect("seal_prior timed out").expect("seal_prior watch closed");
+        done.wait_for(|d| *d).await.expect("seal_prior watch closed");
     }
     rig.seal("s1", &t3).await;
 

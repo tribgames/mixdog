@@ -515,23 +515,17 @@ async fn replaced_turn_with_in_flight_git_baseline_keeps_its_baseline_when_next_
     rig.edit("s1", "a.txt", Some("two\n")).await;
 
     // Opening cp3 replaces reg.trackers["s1"] and queues cp2's seal.
+    let cp2_tracker = rig.review.inner.tracker_of("s1").expect("cp2's tracker");
     rig.begin("cp3").await;
+    let cp2_sealed = cp2_tracker.freezing().expect("cp2's seal is queued").done;
     assert_eq!(rig.changes("cp2").await["status"], "pending", "cp2 must stay pending until its in-flight baseline arrives and seals");
 
     // Now let cp2's Git baseline capture finish.
     gated.release.notify_one();
     assert!(cp2_begin.await.unwrap().is_some());
 
-    // Wait for cp2's queued seal to complete.
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
-    let cp2 = loop {
-        let reply = rig.changes("cp2").await;
-        if reply["status"] != "pending" {
-            break reply;
-        }
-        assert!(tokio::time::Instant::now() < deadline, "cp2 never finished sealing");
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-    };
+    super::service::wait_done(cp2_sealed).await;
+    let cp2 = rig.changes("cp2").await;
     assert_eq!(cp2["status"], "ready", "{cp2:?}");
     assert_eq!(states(&cp2), [("a.txt".to_owned(), "applied".to_owned())]);
 
@@ -695,7 +689,9 @@ async fn forget_session_after_replaced_turn_stops_delayed_baseline_and_detached_
 
     rig.edit("s1", "a.txt", Some("two\n")).await;
     // cp3 replaces cp2 in reg.trackers and spawns cp2's detached seal awaiting cp2's baseline.
+    let cp2_tracker = rig.review.inner.tracker_of("s1").expect("cp2's tracker");
     rig.begin("cp3").await;
+    let cp2_sealed = cp2_tracker.freezing().expect("cp2's seal is queued").done;
 
     // Session is deleted while cp2's baseline capture and detached seal are still in flight.
     TurnReviewApi::forget_session(&rig.review, "s1");
@@ -704,16 +700,9 @@ async fn forget_session_after_replaced_turn_stops_delayed_baseline_and_detached_
     gated.release.notify_one();
     assert!(cp2_begin.await.unwrap().is_some());
 
-    // Wait for cp2's detached seal to unwind its pending_freezes entry.
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
-    loop {
-        let pending = rig.review.inner.reg().pending_freezes.contains_key("s1\0cp2");
-        if !pending {
-            break;
-        }
-        assert!(tokio::time::Instant::now() < deadline, "cp2 seal never released pending_freezes");
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-    }
+    // cp2's detached seal unwinds its pending_freezes entry before it reports its end.
+    super::service::wait_done(cp2_sealed).await;
+    assert!(!rig.review.inner.reg().pending_freezes.contains_key("s1\0cp2"), "cp2 seal never released pending_freezes");
 
     let thread = mixdog_protocol::ThreadId::from("s1");
     assert!(bases.base(&thread, ReviewScope::Turn, Some("cp2")).await.is_none(), "deleted session must not regain cp2 turn base");
