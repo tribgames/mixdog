@@ -363,6 +363,8 @@ struct Recorded {
     final_commits: Mutex<Vec<ItemId>>,
     /// Coded notices emitted via `TurnSurface::coded_notice`, with their English fallback text.
     coded_notices: Mutex<Vec<(String, mixdog_agent::env::NoticePayload)>>,
+    /// Cancels `.1` the first time `TurnSurface::stage` reports `.0`.
+    stops_on_stage: Mutex<Option<(&'static str, CancellationToken)>>,
     changed: Notify,
 }
 
@@ -558,6 +560,13 @@ impl TurnSurface for Surface {
     }
 
     async fn stage(&self, stage: &str) -> Result<(), RunError> {
+        let stop = {
+            let mut slot = self.0.stops_on_stage.lock().unwrap();
+            if slot.as_ref().is_some_and(|(target, _)| *target == stage) { slot.take().map(|(_, token)| token) } else { None }
+        };
+        if let Some(stop) = stop {
+            stop.cancel();
+        }
         self.record(Event::Stage(stage.to_owned()))
     }
 
@@ -9243,6 +9252,41 @@ async fn mid_turn_compaction_failure_and_cancellation_stop_cleanly() {
     assert!(matches!(end2, TurnEnd::Interrupted), "expected TurnEnd::Interrupted, got {end2:?}");
     assert!(world2.agents.running(&thread()).is_none(), "old agent session must be ended when cancelled mid-compaction: {:?}", world2.log());
     assert_eq!(watched2.borrow().stage().as_deref(), Some("done"), "progress must settle to done on cancel during compaction");
+
+    // 3. Cancellation racing with `compact_mid_turn` returning an error still ends the old session without emitting Failed.
+    let (world3, tools3) = handing_in(World::official(&[]));
+    let surface3 = Surface::default();
+    let cancel3 = CancellationToken::new();
+    *surface3.0.stops_on_stage.lock().unwrap() = Some(("requesting", cancel3.clone()));
+    let (progress3, watched3) = tokio::sync::watch::channel(mixdog_core_run::run_host::progress::RunProgress::default());
+    let turns3 = Turns {
+        mid_turn_summary: Some(Err("the summary could not be stored: Cancelled")),
+        calls: Some(tools3.calls(&surface3)),
+        auto_compact: true,
+        progress: Some(progress3),
+        ..Turns::default()
+    };
+    let end3 = within(
+        "cancel racing with mid-turn compaction error",
+        world3.serve_with(
+            &surface3,
+            json!({ "role": "user", "content": "midcompact 260687 1048576 read shell" }),
+            None,
+            Some("RULES"),
+            "default",
+            cancel3,
+            turns3,
+        ),
+    )
+    .await;
+    assert!(matches!(end3, TurnEnd::Interrupted), "expected TurnEnd::Interrupted, got {end3:?}");
+    assert!(world3.agents.running(&thread()).is_none(), "old agent session must be ended when cancel races with compaction error: {:?}", world3.log());
+    assert!(
+        !surface3.events().iter().any(|e| matches!(e, Event::Compact(CompactStatus::Failed))),
+        "cancelled compaction must not emit CompactStatus::Failed: {:?}",
+        surface3.events()
+    );
+    assert_eq!(watched3.borrow().stage().as_deref(), Some("done"), "progress must settle to done when cancel races with compaction error");
 }
 
 /// Deterministic rollover guard: a fresh session whose first live `usage_update` is already at or over the trigger

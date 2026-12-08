@@ -984,10 +984,15 @@ async fn serve_with_refusal(
                 summary
             }
             Ok(None) => {
-                let _ = surface.compact_event(pass(due, (context.now_ms)() - began, CompactStatus::NoChange)).await;
                 if context.cancel.is_cancelled() {
+                    drop(session_use.take());
+                    if preset.scope == ProcessScope::Shared {
+                        agents.abandon_shared(preset, &session.session_id);
+                    }
+                    agents.end_process(&thread);
                     break TurnEnd::Interrupted;
                 }
+                let _ = surface.compact_event(pass(due, (context.now_ms)() - began, CompactStatus::NoChange)).await;
                 match rollover {
                     Rollover::Threshold { withheld_tool_results, .. } => {
                         tracing::warn!(
@@ -1008,10 +1013,15 @@ async fn serve_with_refusal(
                 }
             }
             Err(why) => {
-                let _ = surface.compact_event(pass(due, (context.now_ms)() - began, CompactStatus::Failed)).await;
                 if context.cancel.is_cancelled() {
+                    drop(session_use.take());
+                    if preset.scope == ProcessScope::Shared {
+                        agents.abandon_shared(preset, &session.session_id);
+                    }
+                    agents.end_process(&thread);
                     break TurnEnd::Interrupted;
                 }
+                let _ = surface.compact_event(pass(due, (context.now_ms)() - began, CompactStatus::Failed)).await;
                 match rollover {
                     Rollover::Threshold { withheld_tool_results, .. } => {
                         tracing::warn!(

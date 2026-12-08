@@ -218,6 +218,13 @@ impl OutsideAgents for Agent {
                     }
                     made = turn.history.compact_mid_turn(Some(window)) => made,
                 };
+                // Cancel can fire after `ProducerMsg::Compacted` wakes the actor but before `saved` parks, letting
+                // `compact_mid_turn` return `Err(Cancelled)` in the same poll of the second branch.
+                if turn.cancel.is_cancelled() {
+                    assert!(made.is_err(), "cancelled mid-turn compaction must not succeed while commit is held: {made:?}");
+                    cancelled.notify_one();
+                    return RunOutcome::Interrupted;
+                }
                 lock(&self.mid_turn_compacted).push(made.map(|o| o.map(|h| h.render_body(true))));
             } else {
                 let made = turn.history.compact_mid_turn(Some(window)).await;

@@ -1428,7 +1428,7 @@ impl mixdog_core_goal::goal::hooks::GoalTurnHooks for GatedStartGoals {
     }
     async fn turn_settled(&self, thread: &ThreadId, detail: serde_json::Value) -> mixdog_core_goal::goal::GoalResult<Option<mixdog_core_goal::goal::js::Goal>> {
         if self.settle_holding.swap(false, Ordering::SeqCst) {
-            self.reached.notify_waiters();
+            self.reached.notify_one();
             self.release.notified().await;
         }
         self.inner.turn_settled(thread, detail).await
@@ -1467,7 +1467,7 @@ impl mixdog_core_goal::goal::hooks::GoalViewHooks for GatedStartGoals {
     }
     async fn stored_goal(&self, thread: &ThreadId) -> mixdog_core_goal::goal::GoalResult<Option<mixdog_core_goal::goal::js::Goal>> {
         if self.holding.swap(false, Ordering::SeqCst) {
-            self.reached.notify_waiters();
+            self.reached.notify_one();
             self.release.notified().await;
         }
         mixdog_core_goal::goal::hooks::GoalViewHooks::stored_goal(&self.inner, thread).await
@@ -1554,7 +1554,7 @@ async fn undo_claim_rejects_turn_starting_since_preview_and_aborts_previewed_sta
             .is_some_and(|p| p.op_id.as_str() == "op-abort-starting" && p.phase == PendingUndoPhase::Stopping)
     })
     .await;
-    release.notify_waiters();
+    release.notify_one();
 
     let start_res = mixdog_rt::time::timeout(Duration::from_secs(5), start_task).await.expect("start finishes").unwrap();
     assert!(start_res.is_err(), "starting turn must be aborted by undo, got {start_res:?}");
@@ -2408,7 +2408,7 @@ async fn undo_stopping_waits_without_timeout_and_abandons_cleanly() {
     // In-flight `thread/undo` call resolves cleanly (cancelled by abandon), and releasing the turn leaves history uncut.
     let undo_res = mixdog_rt::time::timeout(Duration::from_secs(5), undo_task).await.expect("undo task ends").unwrap();
     assert!(undo_res.is_err(), "in-flight undo cancelled by abandon");
-    release_turn.notify_waiters();
+    release_turn.notify_one();
     wait_until(|| idle(&handle)).await;
     assert!(rows(&handle).len() >= 3, "conversation stays uncut after abandon");
 }
@@ -2743,7 +2743,7 @@ async fn undo_preview_aggregates_cross_turn_files_and_reports_discarded_queued_m
     assert_eq!(preview.discarded_queued_messages.count, 2);
     assert_eq!(preview.discarded_queued_messages.texts, vec!["queued follow-up one", "queued follow-up two"]);
 
-    release_turn.notify_waiters();
+    release_turn.notify_one();
 }
 
 /// Finding 10 regression: `revertedFiles` counts only files actually reverted (excluding a no-op
@@ -4296,7 +4296,7 @@ async fn undo_waits_for_in_flight_tool_write_before_prepare() {
 
     // Once the held tool write lands and ends, prepare proceeds, reverts `a.txt` to `v1\n`, and
     // no late bytes overwrite the reverted file.
-    release_write.notify_waiters();
+    release_write.notify_one();
     let Reply::Value(val) = mixdog_rt::time::timeout(Duration::from_secs(10), undo_task)
         .await
         .expect("undo completes once tool write ends")
@@ -4364,7 +4364,7 @@ async fn ordinary_stop_returns_at_once_when_tool_ignores_cancel() {
     let in_flight = tracker.lock().unwrap().clone().expect("tracker captured");
     assert!(!in_flight.is_empty(), "tool ignoring cancellation is still open after ordinary Stop returned");
 
-    release_write.notify_waiters();
+    release_write.notify_one();
     mixdog_rt::time::timeout(Duration::from_secs(5), in_flight.settled()).await.expect("cleanup releases tool");
 }
 
@@ -4490,7 +4490,7 @@ async fn stuck_in_flight_tool_enters_needs_attention_and_can_be_abandoned() {
     assert!(matches!(abandoned.outcome, UndoOutcome::Abandoned { reason: UndoAbandonReason::UserAbandoned, .. }));
     assert_eq!(env.undo_ops_entries(), 0, "prepare must remain unstarted after abandon");
     assert_eq!(env.read_ws("a.txt").as_deref(), Some("v2\n"), "files remain untouched after abandon");
-    release_write.notify_waiters();
+    release_write.notify_one();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -4629,7 +4629,7 @@ async fn undo_waits_for_worker_turn_detached_tool_write_before_prepare() {
     assert_eq!(env.undo_ops_entries(), 0, "prepare must not start while the worker's detached tool write is open");
     assert!(!undo_task.is_finished(), "undo must wait for the worker's detached tool write");
 
-    release_worker_write.notify_waiters();
+    release_worker_write.notify_one();
     let Reply::Value(val) = mixdog_rt::time::timeout(Duration::from_secs(10), undo_task)
         .await
         .expect("undo completes once worker tool write ends")
@@ -4775,7 +4775,7 @@ async fn undo_waits_for_hidden_role_child_tool_write_across_linked_cancel_and_cl
     assert_eq!(env.undo_ops_entries(), 0, "prepare must not start while hidden-role child write is open");
     assert!(!undo_task.is_finished(), "undo must still wait for hidden-role child write");
 
-    release_child_write.notify_waiters();
+    release_child_write.notify_one();
     let Reply::Value(val) = mixdog_rt::time::timeout(Duration::from_secs(10), undo_task)
         .await
         .expect("undo completes once child write ends")
@@ -4953,7 +4953,7 @@ async fn ordinary_stop_with_queued_prompt_keeps_stopped_turns_changes_card() {
     })
     .await;
 
-    release_stubborn.notify_waiters();
+    release_stubborn.notify_one();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
