@@ -50,6 +50,7 @@ pub mod dispatch_sessions;
 mod durability;
 #[cfg(test)]
 mod durability_settled_tests;
+pub mod failed_prompt;
 pub mod failure_record;
 #[cfg(any(test, feature = "test-support"))]
 pub mod fixture_fs;

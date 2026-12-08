@@ -6,88 +6,12 @@
 //! (`RunPort::context_rewound`), for this run and the turns after it.
 
 use mixdog_core_api::ids::ItemId;
-use mixdog_js::js_trim;
+use mixdog_core_session::session::failed_prompt::trailing_unanswered_prompt_index;
 use mixdog_protocol::thread::SubmitOptions;
 use serde_json::Value;
 
 fn is_role(message: &Value, role: &str) -> bool {
     message.get("role").and_then(Value::as_str) == Some(role)
-}
-
-fn text_part(part: &Value) -> bool {
-    part.is_string() || part.get("type").and_then(Value::as_str) == Some("text")
-}
-
-/// `promptContentText` over text-only content.
-fn content_text(content: &Value) -> String {
-    match content {
-        Value::String(text) => text.clone(),
-        Value::Array(parts) => parts
-            .iter()
-            .map(|part| match part {
-                Value::String(text) => text.clone(),
-                part => part.get("text").and_then(Value::as_str).unwrap_or_default().to_owned(),
-            })
-            .filter(|text| !text.is_empty())
-            .collect::<Vec<_>>()
-            .join("\n"),
-        _ => String::new(),
-    }
-}
-
-/// `stripRuntimeUserContext(message).content`: the producer's own prefix and suffix come off; a
-/// stale boundary leaves the content as stored.
-fn stripped_content(message: &Value) -> Value {
-    let content = message.get("content").cloned().unwrap_or(Value::Null);
-    let context = message.pointer("/meta/runtimeUserContext").filter(|_| is_role(message, "user"));
-    let (Some(prefix), Some(suffix)) =
-        (context.and_then(|context| context.get("prefix")).and_then(Value::as_str), context.and_then(|context| context.get("suffix")).and_then(Value::as_str))
-    else {
-        return content;
-    };
-    match &content {
-        Value::String(text) => {
-            let (text_len, bounds) = (text.encode_utf16().count(), prefix.encode_utf16().count() + suffix.encode_utf16().count());
-            if text_len < bounds || !text.starts_with(prefix) || !text.ends_with(suffix) {
-                return content;
-            }
-            Value::String(text[prefix.len()..text.len() - suffix.len()].to_owned())
-        }
-        Value::Array(parts) => {
-            let block = |part: Option<&Value>, want: &str| {
-                part.is_some_and(|part| part.get("type").and_then(Value::as_str) == Some("text") && part.get("text").and_then(Value::as_str) == Some(want))
-            };
-            if (!prefix.is_empty() && !block(parts.first(), prefix))
-                || (!suffix.is_empty() && !block(parts.last(), suffix))
-                || parts.len() < usize::from(!prefix.is_empty()) + usize::from(!suffix.is_empty())
-            {
-                return content;
-            }
-            Value::Array(parts[usize::from(!prefix.is_empty())..parts.len() - usize::from(!suffix.is_empty())].to_vec())
-        }
-        _ => content,
-    }
-}
-
-/// `trailingUnansweredPromptIndex`: the trailing user row `prompt` repeats verbatim; none when
-/// the tail was answered, the texts differ, or the stored prompt carries media a text
-/// resubmission would lose.
-pub(crate) fn trailing_unanswered_prompt_index(messages: &[Value], prompt: &str) -> Option<usize> {
-    let resubmitted = js_trim(prompt);
-    if resubmitted.is_empty() {
-        return None;
-    }
-    let (index, message) = messages.iter().enumerate().rev().find(|(_, message)| !is_role(message, "system"))?;
-    if !is_role(message, "user") {
-        return None;
-    }
-    let content = stripped_content(message);
-    let text_only = match &content {
-        Value::String(_) => true,
-        Value::Array(parts) => parts.iter().all(text_part),
-        _ => false,
-    };
-    (text_only && js_trim(&content_text(&content)) == resubmitted).then_some(index)
 }
 
 pub(crate) const NOT_LATEST_EXECUTION: &str = "The failed turn is no longer the latest execution.";

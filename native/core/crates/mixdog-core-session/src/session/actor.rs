@@ -6654,7 +6654,7 @@ impl SessionActor {
     }
 
     fn read_retry_provenance(&mut self, start: DeferredStart, retry_turn_id: Option<String>) {
-        let DeferredStart { input, body, op_ref, reply, prompt, wake, retried: _, work } = start;
+        let DeferredStart { input, mut body, op_ref, reply, prompt, wake, retried: _, work } = start;
         let context = ModelContext {
             store: self.deps.store.clone(),
             sensitive: self.deps.sensitive.clone(),
@@ -6673,6 +6673,11 @@ impl SessionActor {
             let prior = super::quota_lane::retained_retry_input(&messages)
                 .filter(|retained| Some(retained.message_id.as_str()) == retry_turn_id.as_deref())
                 .map(|retained| retained.prior());
+            if retry_turn_id.is_none()
+                && let Some(trigger) = super::failed_prompt::repeated_routine_trigger(&messages, &body["content"])
+            {
+                body["meta"]["transcript"]["routineTrigger"] = trigger;
+            }
             let _ = jobs.send(JobDone::RetryProvenance(Box::new(RetryWait { input, body, op_ref, reply, prompt, wake, provenance, prior, work })));
         });
     }
