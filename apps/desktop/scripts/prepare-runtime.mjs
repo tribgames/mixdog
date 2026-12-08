@@ -1,6 +1,5 @@
 import { createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
-import { existsSync } from 'node:fs';
 import { access, chmod, cp, mkdir, open, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { performance } from 'node:perf_hooks';
@@ -205,10 +204,11 @@ const explicitCargoTargetDir = String(process.env.CARGO_TARGET_DIR ?? '').trim()
  *  and independent helper crates can compile concurrently without sharing a Cargo target lock. */
 function nativeToolCargoTargetDir(toolName) {
   if (explicitCargoTargetDir) return resolve(explicitCargoTargetDir);
-  const persistentRoot =
-    process.platform === 'win32' && existsSync('D:\\mixdog-build')
-      ? 'D:\\mixdog-build\\pool\\mixdog-tools-target'
-      : join(desktopDir, '.cache', 'native-cargo-target');
+  // MIXDOG_BUILD_ROOT: the volume a machine keeps its build folders on.
+  const buildRoot = String(process.env.MIXDOG_BUILD_ROOT ?? '').trim();
+  const persistentRoot = buildRoot
+    ? join(buildRoot, 'mixdog-build', 'pool', 'mixdog-tools-target')
+    : join(desktopDir, '.cache', 'native-cargo-target');
   return join(persistentRoot, toolName);
 }
 

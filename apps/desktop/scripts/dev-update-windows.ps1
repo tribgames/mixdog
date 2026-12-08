@@ -753,6 +753,10 @@ else {
         Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
     if ($found) { $found } else { 'C:\mixdog-build\tools\cargo-gate.ps1' }
 }
+# The native tools (prepare-runtime.mjs) keep their build folders on the gate's volume.
+if (-not $env:MIXDOG_BUILD_ROOT -and (Test-Path -LiteralPath $cargoGate -PathType Leaf)) {
+    $env:MIXDOG_BUILD_ROOT = Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $cargoGate))
+}
 
 # `release-local` (native\core\Cargo.toml) is release with more codegen units, for a shorter build: the fast deploy's
 # installed app is this PC's own. Every other mode, and every published build, builds `release`. PROFILE in a build script is `release` for both, so dev_only.rs refuses dev-only features in each.
