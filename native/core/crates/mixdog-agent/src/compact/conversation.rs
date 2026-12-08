@@ -134,7 +134,8 @@ fn bounded(text: &str, limit: usize) -> String {
 /// Keeps `text` whole through `max_units` UTF-16 units; above that keeps up to
 /// `head_units` from the start and `tail_units` from the end without splitting
 /// a surrogate pair, separated by an omission marker reporting the exact
-/// omitted UTF-16 unit count.
+/// omitted UTF-16 unit count. A text cut before keeps its count: a marker in what is left out now is counted as the
+/// units it stood for, not as its own.
 pub(super) fn head_tail_bounded(text: &str, max_units: usize, head_units: usize, tail_units: usize) -> String {
     let units: Vec<u16> = text.encode_utf16().collect();
     if units.len() <= max_units {
@@ -143,8 +144,30 @@ pub(super) fn head_tail_bounded(text: &str, max_units: usize, head_units: usize,
     let head_end = code_point_end(&units, head_units.min(units.len()));
     let raw_tail_start = units.len().saturating_sub(tail_units).max(head_end);
     let tail_start = code_point_start(&units, raw_tail_start);
-    let omitted = tail_start.saturating_sub(head_end);
+    let dropped = String::from_utf16_lossy(&units[head_end..tail_start]);
+    let omitted = tail_start.saturating_sub(head_end) + omitted_before(&dropped);
     format!("{}\n… [{omitted} chars omitted]\n{}", String::from_utf16_lossy(&units[..head_end]), String::from_utf16_lossy(&units[tail_start..]))
+}
+
+/// What the omission markers whole inside `dropped` stood for, less their own length.
+fn omitted_before(dropped: &str) -> usize {
+    const OPEN: &str = "\n… [";
+    const CLOSE: &str = " chars omitted]\n";
+    let mut extra = 0usize;
+    let mut rest = dropped;
+    while let Some(start) = rest.find(OPEN) {
+        let after = &rest[start + OPEN.len()..];
+        let digits = after.bytes().take_while(u8::is_ascii_digit).count();
+        match after[..digits].parse::<usize>() {
+            Ok(count) if after[digits..].starts_with(CLOSE) => {
+                let marker = OPEN.len() + digits + CLOSE.len();
+                extra += count.saturating_sub(utf16_len(&rest[start..start + marker]));
+                rest = &rest[start + marker - 1..];
+            }
+            _ => rest = after,
+        }
+    }
+    extra
 }
 
 /// `text.replace(/\s+/g, ' ')`.
@@ -866,6 +889,15 @@ mod tests {
         assert_eq!(out.trimmed_records, 0);
         assert!(matches!(out.messages, Cow::Borrowed(_)));
         assert_eq!(text_of(&out.messages[0]), text_of(&head[0]));
+    }
+
+    /// Defect caught: a body cut twice reported only the second cut, so 200,000 characters read as some hundreds omitted.
+    #[test]
+    fn a_text_cut_twice_reports_everything_left_out_of_the_original() {
+        let original = "a".repeat(200_000);
+        let once = head_tail_bounded(&original, 1_000, 300, 200);
+        let twice = head_tail_bounded(&once, 100, 30, 20);
+        assert_eq!(twice, format!("{}\n… [199950 chars omitted]\n{}", "a".repeat(30), "a".repeat(20)));
     }
 
     /// Defect caught: trimming must run oldest-first on successful `read`/`grep` only, stop once the target is met,
