@@ -891,3 +891,434 @@ fn a_close_during_a_thread_start_answers_its_job_and_the_late_thread_runs_nothin
     until(&lane, |lane| lane.snapshot().threads == 0);
     assert_eq!(first_answer.try_recv(), Err(mpsc::TryRecvError::Disconnected), "answered once, never run");
 }
+
+fn watch_of(lane: &LaneExec) -> &Arc<Watch> {
+    match &lane.shape {
+        Shape::Pooled(watch) => watch,
+        Shape::PerJob(_) => panic!("expected pooled lane"),
+    }
+}
+
+/// Waits until `pred` holds under the lane's `pending` lock, yielding without fixed sleeps.
+fn wait_pending(lane: &LaneExec, pred: impl Fn(&Pending) -> bool) {
+    let watch = watch_of(lane);
+    let deadline = Instant::now() + TEST_WAIT;
+    loop {
+        if pred(&lock(&watch.pending)) {
+            return;
+        }
+        assert!(Instant::now() < deadline, "timed out waiting for pending state");
+        std::thread::yield_now();
+    }
+}
+
+/// Bursting an elastic lane above its warm count, then sending steady single jobs, keeps waking
+/// the hottest worker (LIFO) so older surplus workers' idle timers expire and they retire.
+#[test]
+fn lifo_waking_retires_surplus_workers_under_steady_single_job_load() {
+    let failures = Arc::new(AtomicU64::new(0));
+    let idle_after = Duration::from_secs(60);
+    let lane = LaneExec::elastic_with(LaneKind::InteractiveIo, Priority::Normal, 1, 4, 4, 4, LEASE, idle_after, &failures, take, start_worker).unwrap();
+
+    // Burst to 4 concurrent jobs so 3 surplus workers start.
+    let mut releases = Vec::new();
+    let mut dones = Vec::new();
+    for _ in 0..4 {
+        let (release, done) = hold(&lane);
+        releases.push(release);
+        dones.push(done);
+    }
+    assert_eq!((lane.snapshot().threads, lane.snapshot().grown), (4, 3));
+    drop(releases);
+    for done in dones {
+        assert_eq!(done.recv_timeout(TEST_WAIT), Ok(()));
+    }
+    wait_pending(&lane, |pending| pending.idle.len() == 4 && pending.idle.iter().all(|s| s.state == IdleState::Waiting));
+
+    // Backdate every idle worker uniformly before steady single-job traffic begins.
+    let t_before = Instant::now().checked_sub(Duration::from_secs(1)).expect("instant 1s ago");
+    {
+        let mut pending = lock(&watch_of(&lane).pending);
+        for slot in &mut pending.idle {
+            slot.since = t_before;
+        }
+    }
+
+    // Run 6 steady single jobs sequentially: LIFO must reuse the same hot worker each time.
+    let mut ran_on = Vec::new();
+    for _ in 0..6 {
+        let (tx, rx) = mpsc::channel();
+        let job = QueuedJob::new(
+            LaneKind::InteractiveIo,
+            CancellationToken::new(),
+            Box::new(move |answer: Answer| {
+                assert_eq!(answer, Answer::Run);
+                tx.send(std::thread::current().id()).unwrap();
+            }),
+        );
+        lane.submit(job).unwrap();
+        ran_on.push(answered(&rx));
+        wait_pending(&lane, |pending| pending.idle.len() == 4 && pending.idle.iter().all(|s| s.state == IdleState::Waiting));
+    }
+    assert!(ran_on.iter().all(|&tid| tid == ran_on[0]), "steady single jobs should reuse the hot worker: {ran_on:?}");
+
+    // Sweeping at `t_before + idle_after` expires the 3 untouched cold workers while keeping the hot one.
+    lane.sweep(t_before + idle_after);
+    until(&lane, |lane| lane.snapshot().threads == 1);
+    assert_eq!(lane.snapshot().grown, 0);
+
+    let (after, after_answer) = answering_job(LaneKind::InteractiveIo);
+    lane.submit(after).unwrap();
+    assert_eq!(answered(&after_answer), Answer::Run);
+}
+
+static RAPID_GATE_ELASTIC: std::sync::OnceLock<std::sync::Barrier> = std::sync::OnceLock::new();
+static RAPID_GATE_FIXED: std::sync::OnceLock<std::sync::Barrier> = std::sync::OnceLock::new();
+
+fn start_gated_pair(
+    gate: &'static std::sync::OnceLock<std::sync::Barrier>,
+    watch: &Arc<Watch>,
+    id: usize,
+    ready: Option<mpsc::Sender<io::Result<()>>>,
+) -> io::Result<()> {
+    if id < 2 {
+        let watch = watch.clone();
+        start_thread(format!("mixdog-{}-{id}", watch.kind.name()), Some(LANE_STACK), move || {
+            let serves = watch.begin_serving(id);
+            if let Some(ready) = ready {
+                let _ = ready.send(Ok(()));
+            }
+            gate.get_or_init(|| std::sync::Barrier::new(3)).wait();
+            if serves {
+                while let Some(job) = watch.next_job(id) {
+                    watch.begin(id);
+                    run_job(&watch.stats, job);
+                    if watch.end(id) {
+                        return;
+                    }
+                }
+            }
+            watch.stats.freed.notify_waiters();
+        })
+        .map(drop)
+    } else {
+        start_worker(watch, id, ready)
+    }
+}
+
+fn start_rapid_elastic(watch: &Arc<Watch>, id: usize, ready: Option<mpsc::Sender<io::Result<()>>>) -> io::Result<()> {
+    start_gated_pair(&RAPID_GATE_ELASTIC, watch, id, ready)
+}
+
+fn start_rapid_fixed(watch: &Arc<Watch>, id: usize, ready: Option<mpsc::Sender<io::Result<()>>>) -> io::Result<()> {
+    start_gated_pair(&RAPID_GATE_FIXED, watch, id, ready)
+}
+
+/// Two rapid enqueues before the first notified worker dequeues select two distinct workers,
+/// without spuriously growing an elastic lane or falsely refusing `Mode::Now` (`try_submit`).
+#[test]
+fn two_rapid_enqueues_wake_two_distinct_workers_without_spurious_growth_or_now_refusal() {
+    let failures = Arc::new(AtomicU64::new(0));
+
+    // Elastic lane (2 warm, 4 max): two rapid `try_submit` calls before either worker dequeues do not grow.
+    let elastic =
+        LaneExec::elastic_with(LaneKind::InteractiveIo, Priority::Normal, 2, 4, 4, 4, LEASE, Duration::MAX, &failures, take, start_rapid_elastic).unwrap();
+    let sync = Arc::new(std::sync::Barrier::new(2));
+    let (tid_tx, tid_rx) = mpsc::channel();
+    for _ in 0..2 {
+        let sync = sync.clone();
+        let tx = tid_tx.clone();
+        let job = QueuedJob::new(
+            LaneKind::InteractiveIo,
+            CancellationToken::new(),
+            Box::new(move |answer: Answer| {
+                assert_eq!(answer, Answer::Run);
+                sync.wait();
+                tx.send(std::thread::current().id()).unwrap();
+            }),
+        );
+        elastic.try_submit(job).unwrap();
+    }
+    assert_eq!(elastic.snapshot().threads, 2, "notified worker must not cause spurious growth");
+    {
+        let pending = lock(&watch_of(&elastic).pending);
+        assert_eq!(pending.idle.len(), 2);
+        assert!(pending.idle.iter().all(|s| s.state == IdleState::Notified));
+    }
+    RAPID_GATE_ELASTIC.get_or_init(|| std::sync::Barrier::new(3)).wait();
+    let t1 = answered(&tid_rx);
+    let t2 = answered(&tid_rx);
+    assert_ne!(t1, t2, "both jobs must run concurrently on two distinct workers");
+    assert_eq!(elastic.snapshot().threads, 2);
+
+    // Capped lane (2 warm, 2 max): two rapid `try_submit` calls both succeed; a third is refused.
+    let fixed =
+        LaneExec::elastic_with(LaneKind::InteractiveIo, Priority::Normal, 2, 2, 4, 4, LEASE, Duration::MAX, &failures, take, start_rapid_fixed).unwrap();
+    let (a, a_answer) = answering_job(LaneKind::InteractiveIo);
+    let (b, b_answer) = answering_job(LaneKind::InteractiveIo);
+    let (c, _c_answer) = answering_job(LaneKind::InteractiveIo);
+    assert_eq!(fixed.try_submit(a), Ok(()));
+    assert_eq!(fixed.try_submit(b), Ok(()));
+    assert_eq!(fixed.try_submit(c), Err(LaneFull { lane: LaneKind::InteractiveIo }));
+    RAPID_GATE_FIXED.get_or_init(|| std::sync::Barrier::new(3)).wait();
+    assert_eq!(answered(&a_answer), Answer::Run);
+    assert_eq!(answered(&b_answer), Answer::Run);
+}
+
+static CANCEL_GATED_BARRIER: std::sync::OnceLock<std::sync::Barrier> = std::sync::OnceLock::new();
+
+fn start_cancel_gated(watch: &Arc<Watch>, id: usize, ready: Option<mpsc::Sender<io::Result<()>>>) -> io::Result<()> {
+    if id == 0 {
+        let watch = watch.clone();
+        start_thread(format!("mixdog-{}-{id}", watch.kind.name()), Some(LANE_STACK), move || {
+            let serves = watch.begin_serving(id);
+            if let Some(ready) = ready {
+                let _ = ready.send(Ok(()));
+            }
+            CANCEL_GATED_BARRIER.get_or_init(|| std::sync::Barrier::new(2)).wait();
+            if serves {
+                while let Some(job) = watch.next_job(id) {
+                    watch.begin(id);
+                    run_job(&watch.stats, job);
+                    if watch.end(id) {
+                        return;
+                    }
+                }
+            }
+            watch.stats.freed.notify_waiters();
+        })
+        .map(drop)
+    } else {
+        start_worker(watch, id, ready)
+    }
+}
+
+/// Cancelling a job before the woken worker runs it leaves that worker's idle timestamp and
+/// ordering untouched, whether the job was reclaimed before pop or discarded during pop.
+#[test]
+fn cancellation_before_dequeue_does_not_refresh_woken_workers_idle_timestamp() {
+    let failures = Arc::new(AtomicU64::new(0));
+    let idle_after = Duration::from_secs(60);
+
+    // Path A: listener off — woken worker pops and answers the cancelled job itself.
+    let lane = LaneExec::elastic_with(LaneKind::InteractiveIo, Priority::Normal, 1, 2, 4, 4, LEASE, idle_after, &failures, take, start_worker).unwrap();
+    let (r1, d1) = hold(&lane);
+    let (r2, d2) = hold(&lane);
+    drop((r1, r2));
+    assert_eq!(d1.recv_timeout(TEST_WAIT), Ok(()));
+    assert_eq!(d2.recv_timeout(TEST_WAIT), Ok(()));
+    wait_pending(&lane, |pending| pending.idle.len() == 2 && pending.idle.iter().all(|s| s.state == IdleState::Waiting));
+
+    let t_cold = Instant::now().checked_sub(Duration::from_secs(2)).expect("instant 2s ago");
+    let t_hot = t_cold + Duration::from_secs(1);
+    let expected_order: Vec<(usize, Instant)> = {
+        let mut pending = lock(&watch_of(&lane).pending);
+        pending.idle[0].since = t_cold;
+        pending.idle[1].since = t_hot;
+        pending.idle.iter().map(|s| (s.id, s.since)).collect()
+    };
+
+    lane.listening(false);
+    let cancel = CancellationToken::new();
+    cancel.cancel();
+    let (cancelled, cancelled_answer) = with_token(LaneKind::InteractiveIo, cancel);
+    lane.submit(cancelled).unwrap();
+    assert_eq!(answered(&cancelled_answer), Answer::Cancelled);
+    wait_pending(&lane, |pending| pending.idle.len() == 2 && pending.idle.iter().all(|s| s.state == IdleState::Waiting));
+
+    let actual_order: Vec<(usize, Instant)> = lock(&watch_of(&lane).pending).idle.iter().map(|s| (s.id, s.since)).collect();
+    assert_eq!(actual_order, expected_order, "cancelled pop must preserve idle timestamp and order");
+
+    // Path B: listener on — job is reclaimed before the notified worker enters `next_job`.
+    let gated = LaneExec::elastic_with(LaneKind::InteractiveIo, Priority::Normal, 1, 2, 4, 4, LEASE, idle_after, &failures, take, start_cancel_gated).unwrap();
+    let original_since = t_cold;
+    {
+        let mut pending = lock(&watch_of(&gated).pending);
+        pending.idle[0].since = original_since;
+    }
+    let cancel = CancellationToken::new();
+    let (job_b, answer_b) = with_token(LaneKind::InteractiveIo, cancel.clone());
+    gated.submit(job_b).unwrap();
+    assert_eq!(lock(&watch_of(&gated).pending).idle[0].state, IdleState::Notified);
+    cancel.cancel();
+    assert_eq!(answered(&answer_b), Answer::Cancelled);
+
+    CANCEL_GATED_BARRIER.get_or_init(|| std::sync::Barrier::new(2)).wait();
+    wait_pending(&gated, |pending| pending.idle.len() == 1 && pending.idle[0].state == IdleState::Waiting);
+    assert_eq!(lock(&watch_of(&gated).pending).idle[0].since, original_since, "empty wakeup after reclaim must preserve idle timestamp");
+}
+
+static RESCUE_GATE: std::sync::OnceLock<std::sync::Barrier> = std::sync::OnceLock::new();
+
+fn start_rescue_gated(watch: &Arc<Watch>, id: usize, ready: Option<mpsc::Sender<io::Result<()>>>) -> io::Result<()> {
+    if id == 1 {
+        let watch = watch.clone();
+        start_thread(format!("mixdog-{}-{id}", watch.kind.name()), Some(LANE_STACK), move || {
+            let serves = watch.begin_serving(id);
+            if let Some(ready) = ready {
+                let _ = ready.send(Ok(()));
+            }
+            RESCUE_GATE.get_or_init(|| std::sync::Barrier::new(2)).wait();
+            if serves {
+                while let Some(job) = watch.next_job(id) {
+                    watch.begin(id);
+                    run_job(&watch.stats, job);
+                    if watch.end(id) {
+                        return;
+                    }
+                }
+            }
+            watch.stats.freed.notify_waiters();
+        })
+        .map(drop)
+    } else {
+        start_worker(watch, id, ready)
+    }
+}
+
+static FLOOR_GATE: std::sync::OnceLock<std::sync::Barrier> = std::sync::OnceLock::new();
+static FLOOR_REFUSE_REPLACEMENT: AtomicBool = AtomicBool::new(false);
+
+fn apply_floor_priority(_: Priority) -> io::Result<()> {
+    if FLOOR_REFUSE_REPLACEMENT.load(SeqCst) { Err(io::Error::from(io::ErrorKind::PermissionDenied)) } else { Ok(()) }
+}
+
+fn start_floor_gated(watch: &Arc<Watch>, id: usize, ready: Option<mpsc::Sender<io::Result<()>>>) -> io::Result<()> {
+    if id == 1 {
+        let watch = watch.clone();
+        start_thread(format!("mixdog-{}-{id}", watch.kind.name()), Some(LANE_STACK), move || {
+            if let Err(e) = (watch.apply)(watch.priority) {
+                watch.failures.fetch_add(1, Relaxed);
+                match ready {
+                    Some(ready) => {
+                        let _ = ready.send(Err(e));
+                    }
+                    None => watch.lose_worker(),
+                }
+                return;
+            }
+            let serves = watch.begin_serving(id);
+            if let Some(ready) = ready {
+                let _ = ready.send(Ok(()));
+            }
+            FLOOR_GATE.get_or_init(|| std::sync::Barrier::new(2)).wait();
+            if serves {
+                while let Some(job) = watch.next_job(id) {
+                    watch.begin(id);
+                    run_job(&watch.stats, job);
+                    if watch.end(id) {
+                        return;
+                    }
+                }
+            }
+            watch.stats.freed.notify_waiters();
+        })
+        .map(drop)
+    } else {
+        start_worker(watch, id, ready)
+    }
+}
+
+/// Covers three concurrency races:
+/// 1. Queued work rescues a worker already marked `Retiring` before it exits.
+/// 2. If another worker wedges before a `Retiring` worker exits and replacement fails, rechecking
+///    the serving floor cancels retirement so the lane stays healthy.
+/// 3. `close` signals every registered idle slot (`Waiting`, `Notified`, `Retiring`) cleanly.
+#[test]
+fn retirement_races_with_enqueue_and_wedge_and_close_wakes_all_waiters() {
+    let failures = Arc::new(AtomicU64::new(0));
+    let idle_after = Duration::from_secs(60);
+
+    // 1. Enqueue rescues a worker marked `Retiring`.
+    let rescue = LaneExec::elastic_with(LaneKind::InteractiveIo, Priority::Normal, 1, 2, 4, 4, LEASE, idle_after, &failures, take, start_rescue_gated).unwrap();
+    let (release_w0, done_w0) = hold(&rescue);
+    let (j1, j1_answer) = answering_job(LaneKind::InteractiveIo);
+    rescue.submit(j1).unwrap();
+    // Wait until grown worker 1 has registered its idle slot (before its barrier).
+    wait_pending(&rescue, |pending| pending.idle.iter().any(|s| s.id == 1));
+    // Free worker 0 to drain j1, wait for it to re-enter idle as the newest `Waiting` slot, then hold it again.
+    drop(release_w0);
+    assert_eq!(done_w0.recv_timeout(TEST_WAIT), Ok(()));
+    assert_eq!(answered(&j1_answer), Answer::Run);
+    wait_pending(&rescue, |pending| pending.idle.len() == 2 && pending.idle.iter().all(|s| s.state == IdleState::Waiting));
+    let (release_w0_b, done_w0_b) = hold(&rescue);
+
+    let t0 = Instant::now().checked_sub(Duration::from_secs(1)).expect("instant 1s ago");
+    {
+        let mut pending = lock(&watch_of(&rescue).pending);
+        let slot = pending.idle.iter_mut().find(|s| s.id == 1).expect("worker 1 is idle");
+        slot.since = t0;
+    }
+    rescue.sweep(t0 + idle_after);
+    assert_eq!(lock(&watch_of(&rescue).pending).idle.iter().find(|s| s.id == 1).map(|s| s.state), Some(IdleState::Retiring));
+
+    // Enqueue while worker 0 is busy and worker 1 is `Retiring` (lane at max_threads = 2).
+    let (rescued, rescued_answer) = answering_job(LaneKind::InteractiveIo);
+    rescue.submit(rescued).unwrap();
+    RESCUE_GATE.get_or_init(|| std::sync::Barrier::new(2)).wait();
+    assert_eq!(answered(&rescued_answer), Answer::Run);
+    assert_eq!(rescue.snapshot().threads, 2, "rescued worker stays alive");
+    drop(release_w0_b);
+    assert_eq!(done_w0_b.recv_timeout(TEST_WAIT), Ok(()));
+
+    // 2. Wedge + failed replacement drops serving to warm floor before a `Retiring` worker exits.
+    FLOOR_REFUSE_REPLACEMENT.store(false, SeqCst);
+    let floor =
+        LaneExec::elastic_with(LaneKind::InteractiveIo, Priority::Normal, 1, 2, 4, 4, LEASE, idle_after, &failures, apply_floor_priority, start_floor_gated)
+            .unwrap();
+    let (release_f0, done_f0) = hold(&floor);
+    let (trigger, trigger_answer) = answering_job(LaneKind::InteractiveIo);
+    floor.submit(trigger).unwrap();
+    wait_pending(&floor, |pending| pending.idle.iter().any(|s| s.id == 1));
+    drop(release_f0);
+    assert_eq!(done_f0.recv_timeout(TEST_WAIT), Ok(()));
+    assert_eq!(answered(&trigger_answer), Answer::Run);
+    wait_pending(&floor, |pending| pending.idle.len() == 2 && pending.idle.iter().all(|s| s.state == IdleState::Waiting));
+    let (release_stuck, done_stuck) = hold(&floor);
+
+    {
+        let mut pending = lock(&watch_of(&floor).pending);
+        let slot = pending.idle.iter_mut().find(|s| s.id == 1).expect("worker 1 is idle");
+        slot.since = t0;
+    }
+    floor.sweep(t0 + idle_after);
+    assert_eq!(lock(&watch_of(&floor).pending).idle.iter().find(|s| s.id == 1).map(|s| s.state), Some(IdleState::Retiring));
+
+    // Worker 0 wedges and its replacement fails priority; serving is now 1 == warm floor.
+    FLOOR_REFUSE_REPLACEMENT.store(true, SeqCst);
+    floor.sweep(after_lease());
+    wait_pending(&floor, |pending| pending.starting == 0);
+    assert!(!floor.is_wedged());
+    assert_eq!((floor.snapshot().threads, floor.snapshot().wedged), (2, 1));
+
+    // Releasing worker 1 lets it recheck the floor, cancel its retirement, and serve new work.
+    FLOOR_GATE.get_or_init(|| std::sync::Barrier::new(2)).wait();
+    wait_pending(&floor, |pending| pending.idle.iter().any(|s| s.id == 1 && s.state == IdleState::Waiting));
+    let (after_wedge, after_wedge_answer) = answering_job(LaneKind::InteractiveIo);
+    floor.submit(after_wedge).unwrap();
+    assert_eq!(answered(&after_wedge_answer), Answer::Run);
+    FLOOR_REFUSE_REPLACEMENT.store(false, SeqCst);
+    drop(release_stuck);
+    assert_eq!(done_stuck.recv_timeout(TEST_WAIT), Ok(()));
+
+    // 3. `close` signals every registered idle slot regardless of state (`Waiting`, `Notified`, `Retiring`).
+    let closing = LaneExec::elastic_with(LaneKind::InteractiveIo, Priority::Normal, 1, 4, 4, 4, LEASE, idle_after, &failures, take, start_worker).unwrap();
+    let mut held = Vec::new();
+    for _ in 0..4 {
+        held.push(hold(&closing));
+    }
+    for (release, done) in held {
+        drop(release);
+        assert_eq!(done.recv_timeout(TEST_WAIT), Ok(()));
+    }
+    wait_pending(&closing, |pending| pending.idle.len() == 4 && pending.idle.iter().all(|s| s.state == IdleState::Waiting));
+    {
+        let mut pending = lock(&watch_of(&closing).pending);
+        pending.idle[0].state = IdleState::Retiring;
+        pending.idle[1].state = IdleState::Notified;
+        pending.idle[2].state = IdleState::Waiting;
+        pending.idle[3].state = IdleState::Waiting;
+    }
+    closing.shut_down_now();
+    until(&closing, |lane| lane.snapshot().threads == 0);
+}

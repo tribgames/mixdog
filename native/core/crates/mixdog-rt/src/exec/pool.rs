@@ -9,7 +9,6 @@
 //! and shutdown. What it decides is delivered after it is released ([`Answers`]).
 
 use std::collections::HashMap;
-use std::collections::HashSet;
 use std::future::Future;
 use std::io;
 use std::panic::AssertUnwindSafe;
@@ -245,12 +244,11 @@ impl LaneExec {
                 idle_after,
                 pending: Mutex::new(Pending {
                     queue: Queue::new(room, queue, owner, stats.clone()),
-                    idle: HashMap::new(),
-                    retiring: HashSet::new(),
+                    wakes: HashMap::new(),
+                    idle: Vec::new(),
                     starting: 0,
                     closed: false,
                 }),
-                available: Condvar::new(),
                 stats: stats.clone(),
                 priority,
                 apply,
@@ -1151,8 +1149,6 @@ struct Watch {
     /// How long a worker above the warm count may stay idle.
     idle_after: Duration,
     pending: Mutex<Pending>,
-    /// Signalled when a job is queued, a worker is told to end, or the lane closes.
-    available: Condvar,
     stats: Arc<LaneStats>,
     priority: Priority,
     apply: ApplyPriority,
@@ -1164,17 +1160,39 @@ struct Watch {
     wake: Condvar,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum IdleState {
+    Waiting,
+    Notified,
+    Retiring,
+}
+
+struct IdleSlot {
+    id: usize,
+    since: Instant,
+    state: IdleState,
+    wake: Arc<Condvar>,
+}
+
 /// The queue of a pooled lane and its idle workers.
 struct Pending {
     queue: Queue,
-    /// Idle workers and when each became idle.
-    idle: HashMap<usize, Instant>,
-    /// Idle workers above the warm count told to end.
-    retiring: HashSet<usize>,
+    /// Per-worker wakeup condvars, kept for the lifetime of each serving worker.
+    wakes: HashMap<usize, Arc<Condvar>>,
+    /// Idle workers ordered by entry into idleness (oldest at front, newest at tail for LIFO waking).
+    idle: Vec<IdleSlot>,
     /// Workers counted in `live` that have not yet started and taken the lane's priority.
     starting: usize,
     /// The lane was dropped: workers end once the queue is empty.
     closed: bool,
+}
+
+impl Pending {
+    fn remove_idle(&mut self, id: usize) {
+        if let Some(pos) = self.idle.iter().position(|slot| slot.id == id) {
+            self.idle.remove(pos);
+        }
+    }
 }
 
 struct Running {
@@ -1223,7 +1241,9 @@ impl Watch {
         let mut pending = lock(&self.pending);
         pending.starting -= 1;
         if self.serving(&pending) <= self.max_threads {
-            pending.idle.insert(id, Instant::now());
+            let wake = Arc::new(Condvar::new());
+            pending.wakes.insert(id, wake.clone());
+            pending.idle.push(IdleSlot { id, since: Instant::now(), state: IdleState::Waiting, wake });
             return true;
         }
         self.stats.live.fetch_sub(1, Relaxed);
@@ -1266,10 +1286,11 @@ impl Watch {
             return false;
         }
         // Lock order: `running`, then `pending` (nothing takes them the other way).
-        let pending = lock(&self.pending);
+        let mut pending = lock(&self.pending);
         self.stats.wedged.fetch_sub(1, Relaxed);
         let surplus = self.serving(&pending) > self.max_threads;
         if surplus {
+            pending.wakes.remove(&id);
             self.stats.live.fetch_sub(1, Relaxed);
         }
         drop(pending);
@@ -1318,23 +1339,29 @@ impl Watch {
         self.retire_idle(now);
     }
 
-    /// Tells the workers above the warm count that have been idle for `idle_after` at `now` to end.
+    /// Tells the oldest workers above the warm count that have been idle for `idle_after` at `now` to end.
     fn retire_idle(&self, now: Instant) {
-        let mut pending = lock(&self.pending);
-        let surplus = self.serving(&pending).saturating_sub(self.threads + pending.retiring.len());
-        let expired: Vec<usize> = pending
-            .idle
-            .iter()
-            .filter(|(id, since)| !pending.retiring.contains(*id) && now.saturating_duration_since(**since) >= self.idle_after)
-            .map(|(id, _)| *id)
-            .take(surplus)
-            .collect();
-        if expired.is_empty() {
-            return;
+        let mut wakes = Vec::new();
+        {
+            let mut pending = lock(&self.pending);
+            let already_retiring = pending.idle.iter().filter(|slot| slot.state == IdleState::Retiring).count();
+            let surplus = self.serving(&pending).saturating_sub(self.threads.saturating_add(already_retiring));
+            if surplus == 0 {
+                return;
+            }
+            for slot in &mut pending.idle {
+                if wakes.len() >= surplus {
+                    break;
+                }
+                if slot.state == IdleState::Waiting && now.saturating_duration_since(slot.since) >= self.idle_after {
+                    slot.state = IdleState::Retiring;
+                    wakes.push(slot.wake.clone());
+                }
+            }
         }
-        pending.retiring.extend(expired);
-        drop(pending);
-        self.available.notify_all();
+        for wake in wakes {
+            wake.notify_one();
+        }
     }
 
     /// Takes `job` at the tail, starting a worker when none is idle and the lane may grow. In
@@ -1345,6 +1372,7 @@ impl Watch {
         let mut answers = Answers::default();
         let mut unqueued = None;
         let mut grow = false;
+        let mut wake_worker = None;
         let mut pending = lock(&self.pending);
         if pending.closed {
             drop(pending);
@@ -1356,15 +1384,22 @@ impl Watch {
             drop(job);
             return Entered::Wedged;
         }
-        let idle = pending.idle.len().saturating_sub(pending.retiring.len());
+        let idle = pending.idle.iter().filter(|slot| slot.state != IdleState::Retiring).count();
         let wants_thread = pending.queue.len() + 1 > idle;
         let entered = if mode == Mode::Now && wants_thread && (self.stats.live.load(Relaxed) >= self.limit || self.healthy() >= self.max_threads) {
             unqueued = Some(job);
             refused
         } else {
+            let queued_before = pending.queue.len() + pending.queue.beyond;
             match pending.queue.push(job, mode == Mode::Wait, &mut answers) {
                 Ok(ticket) => {
-                    grow = wants_thread && self.reserve(&mut pending, true);
+                    if pending.queue.len() + pending.queue.beyond > queued_before {
+                        grow = wants_thread && self.reserve(&mut pending, true);
+                        if let Some(slot) = pending.idle.iter_mut().rev().find(|slot| slot.state == IdleState::Waiting) {
+                            slot.state = IdleState::Notified;
+                            wake_worker = Some(slot.wake.clone());
+                        }
+                    }
                     ticket.map_or(Entered::Admitted, Entered::Waiting)
                 }
                 Err(job) => {
@@ -1374,13 +1409,15 @@ impl Watch {
             }
         };
         drop(pending);
+        if let Some(wake) = wake_worker {
+            wake.notify_one();
+        }
         if grow {
             // A refused start leaves the job queued for the workers there are.
             let _ = self.launch(None);
         }
         drop(answers);
         drop(unqueued);
-        self.available.notify_one();
         entered
     }
 
@@ -1388,12 +1425,16 @@ impl Watch {
     /// handed back for the caller to answer after the lock.
     fn close(&self) -> Answers {
         let mut answers = Answers::default();
+        let wakes: Vec<Arc<Condvar>>;
         {
             let mut pending = lock(&self.pending);
             pending.closed = true;
             pending.queue.take_all(TicketEnd::ShutDown, Answer::ShutDown, &mut answers);
+            wakes = pending.idle.iter().map(|slot| slot.wake.clone()).collect();
         }
-        self.available.notify_all();
+        for wake in wakes {
+            wake.notify_one();
+        }
         *lock(&self.stopped) = true;
         self.wake.notify_all();
         answers
@@ -1406,14 +1447,31 @@ impl Watch {
         let mut pending = lock(&self.pending);
         loop {
             if let Some(job) = pending.queue.pop(&mut answers) {
-                pending.idle.remove(&id);
-                pending.retiring.remove(&id);
+                pending.remove_idle(id);
                 return Some(job);
             }
-            if pending.retiring.remove(&id) || pending.closed {
-                pending.idle.remove(&id);
+            if pending.closed {
+                pending.remove_idle(id);
+                pending.wakes.remove(&id);
                 self.stats.live.fetch_sub(1, Relaxed);
                 return None;
+            }
+            if let Some(pos) = pending.idle.iter().position(|slot| slot.id == id) {
+                match pending.idle[pos].state {
+                    IdleState::Retiring => {
+                        if self.serving(&pending) > self.threads {
+                            pending.idle.remove(pos);
+                            pending.wakes.remove(&id);
+                            self.stats.live.fetch_sub(1, Relaxed);
+                            return None;
+                        }
+                        pending.idle[pos].state = IdleState::Waiting;
+                    }
+                    IdleState::Notified => {
+                        pending.idle[pos].state = IdleState::Waiting;
+                    }
+                    IdleState::Waiting => {}
+                }
             }
             if !answers.is_empty() {
                 // Cancelled jobs met at the head are answered before the worker sleeps.
@@ -1422,8 +1480,15 @@ impl Watch {
                 pending = lock(&self.pending);
                 continue;
             }
-            pending.idle.entry(id).or_insert_with(Instant::now);
-            pending = self.available.wait(pending).unwrap_or_else(PoisonError::into_inner);
+            let wake = match pending.idle.iter().position(|slot| slot.id == id) {
+                Some(pos) => pending.idle[pos].wake.clone(),
+                None => {
+                    let wake = pending.wakes.get(&id).expect("serving worker has a condvar").clone();
+                    pending.idle.push(IdleSlot { id, since: Instant::now(), state: IdleState::Waiting, wake: wake.clone() });
+                    wake
+                }
+            };
+            pending = wake.wait(pending).unwrap_or_else(PoisonError::into_inner);
         }
     }
 }
