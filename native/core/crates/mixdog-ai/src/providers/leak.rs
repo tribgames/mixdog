@@ -328,14 +328,17 @@ impl CloseKind {
         }
     }
 
-    /// Maximum byte length of the fixed non-whitespace prefix of this closing delimiter.
+    /// Maximum byte length of the fixed non-whitespace prefix of this closing delimiter, the optional namespace of an
+    /// XML tag ([`antml`]) included.
     fn max_prefix_len(self) -> usize {
-        match self {
-            Self::Harmony => "<|return|>".len(),
-            Self::Wrapper => "</antml:function_calls".len(),
-            Self::Invoke => "</antml:invoke".len(),
-            Self::Function => "</antml:function".len(),
-        }
+        let namespace = if matches!(self, Self::Harmony) { 0 } else { "antml:".len() };
+        namespace
+            + match self {
+                Self::Harmony => "<|return|>".len(),
+                Self::Wrapper => "</antml:function_calls".len(),
+                Self::Invoke => "</antml:invoke".len(),
+                Self::Function => "</antml:function".len(),
+            }
     }
 }
 
@@ -735,6 +738,22 @@ mod tests {
                     assert_eq!((&emit, &calls), (&whole.0, &whole.1), "split at {i} and {j} of {text:?}");
                 }
             }
+        }
+    }
+
+    /// A namespaced closing tag split over two deltas closes its call on the second: the call is recovered and the text
+    /// after it is shown then, not held until the stream ends.
+    #[test]
+    fn a_namespaced_closing_tag_split_over_two_deltas_closes_its_call() {
+        let ns = "antml:";
+        for (open, close_head, close_tail) in [("invoke name=\"read\"", "inv", "oke"), ("function_calls", "function_calls", "")] {
+            let inner = if close_tail.is_empty() { format!("<{ns}invoke name=\"read\"></{ns}invoke>") } else { String::new() };
+            let mut guard = LeakGuard::new(["read".to_owned()].into_iter().collect::<HashSet<_>>(), false);
+            let (shown, calls) = guard.push(&format!("<{ns}{open}>{inner}</{ns}{close_head}"), false);
+            assert!(shown.is_empty() && calls.is_empty(), "{open}: {shown:?}");
+            let (shown, calls) = guard.push(&format!("{close_tail}> after"), false);
+            assert_eq!(shown, " after", "{open}");
+            assert_eq!(calls.iter().map(|call| call.name.as_str()).collect::<Vec<_>>(), ["read"], "{open}");
         }
     }
 
