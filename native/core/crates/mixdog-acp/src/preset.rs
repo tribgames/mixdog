@@ -450,9 +450,6 @@ pub struct AgentPreset {
     /// The provider of Mixdog's own that signs in with the same vendor and reads the same quota: the agent's usage is
     /// priced as that provider's, and an account connected both ways is one quota entry, the provider's.
     pub same_quota_as: Option<String>,
-    /// The first line of the answer the agent gives, in place of a failure, to a prompt the account's spent quota
-    /// refused: a turn that ends on it is checked against the quota as a reported failure is.
-    pub quota_notice: Option<String>,
 }
 
 fn antigravity_installer() -> Command {
@@ -650,7 +647,6 @@ pub fn builtin() -> Vec<AgentPreset> {
         usage: Some(UsageReport::FromPreset { preset_id: "antigravity-cli".into() }),
         usage_server: None,
         same_quota_as: Some("antigravity-oauth".into()),
-        quota_notice: Some("Usage Limit Reached".into()),
     };
     let cli = AgentPreset {
         id: "antigravity-cli".into(),
@@ -701,7 +697,6 @@ pub fn builtin() -> Vec<AgentPreset> {
         // `agy acp` 1.5.21 does not list it and hands the same text to its model (a 25 s turn of about 49k tokens).
         usage_server: Some(UsageServer { preset_id: "antigravity".into(), command: "usage".into() }),
         same_quota_as: Some("antigravity-oauth".into()),
-        quota_notice: None,
         // Below it the CLI lists only Gemini models to a client that is not an allowed editor.
         minimum_version: Version::new(1, 5, 1),
         quirks: antigravity_quirks(),
